@@ -106,6 +106,8 @@ fn check_contract(scenario: &str, stem: &str, v: &mut Value) {
         "diff-grid" => "engine_diff_limit_grid",
         "hidden_order" => "engine_hidden_order_measurement",
         "tables" => "engine_derived_tables_measurement",
+        "keystroke" => "engine_keystroke_observation",
+        "nv1" => "engine_stale_command_latency",
         _ => panic!("no acceptance row for {scenario}"),
     };
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -220,7 +222,7 @@ fn check_contract(scenario: &str, stem: &str, v: &mut Value) {
             assert_eq!(v["allocator_peak"], maximum);
         }
     }
-    if matches!(scenario, "diff" | "peaks") {
+    if matches!(scenario, "diff" | "peaks" | "keystroke" | "nv1") {
         let source = if cfg!(target_os = "macos") {
             "ru_maxrss"
         } else {
@@ -357,7 +359,7 @@ fn p5_a3_forced_cold_fails() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("warm replay/log read"));
 }
 
-fn reject_mutant(scenario: &str, mutant: &str, message: &str) {
+fn reject_mutant(scenario: &str, mutant: &str, message: &str) -> String {
     let path = std::env::temp_dir().join(format!("p5-{}-{mutant}.json", std::process::id()));
     assert!(!path.exists());
     let mut cmd = binary();
@@ -370,6 +372,7 @@ fn reject_mutant(scenario: &str, mutant: &str, message: &str) {
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.contains(message), "{err}");
     assert!(!path.exists());
+    err.into_owned()
 }
 
 #[test]
@@ -729,15 +732,246 @@ fn p5_darwin_peak_parser() {
     );
     assert_eq!(parse_maxrss("10 peak memory footprint"), None);
 }
-#[test]
-fn p5_later_scenarios_refuse() {
-    for scenario in ["nv1", "keystroke"] {
-        let out = binary()
-            .args([scenario, "--smoke", "--seed", "182"])
-            .output()
-            .unwrap();
-        assert!(
-            !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("not built yet")
+fn check_load(v: &Value) {
+    let c = case(v, "spike2");
+    assert_eq!(c["merge"], false);
+    assert_eq!(c["requests"], 205);
+    for client in c["clients"].as_object().unwrap().values() {
+        assert_eq!(
+            client["offered"],
+            client["committed"].as_u64().unwrap() + client["refused"].as_u64().unwrap()
         );
+    }
+    let all = &v["counts"]["whole_run"];
+    assert_eq!(all["agent_block_whole"]["offered"], 7);
+    assert_eq!(all["agent_block_splices"]["offered"], 8);
+    assert_eq!(all["agent_long_branch_whole"]["offered"], 1);
+    assert_eq!(all["agent_long_branch_splices"]["offered"], 1);
+    assert_eq!(
+        v["diff"]["stop_reasons"],
+        serde_json::json!({"one-sided":8})
+    );
+    assert_eq!(v["diff"]["client_draft"]["count"], 8);
+    assert_eq!(
+        v["baseline"]["source_sha"],
+        "2822122bcdd68ffb0443d64be25c1741dbafa265"
+    );
+    assert_eq!(v["baseline"]["groups"]["agent_block"]["count"], 963);
+    for name in ["agent_block", "agent_edit", "agent_long_branch"] {
+        assert_eq!(v["baseline"]["engine_viewer"][name], v["latency"][name]);
+    }
+}
+
+#[test]
+fn p5_nv1_smoke() {
+    let v = smoke("nv1", &[], None);
+    check_load(&v);
+    let mut n = 0;
+    for name in [
+        "agent_block_whole",
+        "agent_block_splices",
+        "agent_long_branch_whole",
+        "agent_long_branch_splices",
+        "agent_edit",
+        "keystroke",
+        "undo",
+        "redo",
+    ] {
+        let group = &v["latency"]["stale"][name]["committed"];
+        let count = group["count"].as_u64().unwrap();
+        n += count;
+        if count == 0 {
+            continue;
+        }
+        for field in ["command", "scheduled_to_return"] {
+            assert_eq!(group[field]["count"], count);
+            if count < 100 {
+                assert!(
+                    group[field]["maximum_at_percentiles"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&Value::from(99))
+                );
+            }
+        }
+        let phases = v
+            .pointer(v["phase_timings"][name]["committed"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(phases, &group["phases"]);
+        let sum: u64 = phases
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|p| p["sum_ns"].as_u64().unwrap())
+            .sum();
+        assert_eq!(group["command"]["sum_ns"], sum);
+        assert_eq!(phases.get("Diff").is_some(), name.ends_with("_whole"));
+        if !matches!(name, "undo" | "redo") {
+            assert_eq!(phases["ViewLoad"]["count"], count);
+        }
+    }
+    assert_eq!(v["samples"], n);
+    for name in [
+        "agent_block_whole",
+        "agent_block_splices",
+        "agent_long_branch",
+    ] {
+        assert!(v["counts"]["window"][name]["stale"].as_u64().unwrap() > 0);
+    }
+}
+
+#[test]
+fn p5_nv1_replacement_fails() {
+    reject_mutant("nv1", "replace-block", "diff stop is not one-sided");
+}
+#[test]
+fn p5_nv1_extra_answer_fails() {
+    reject_mutant("nv1", "extra-answer", "offered != committed + refused");
+}
+
+#[test]
+fn p5_keystroke_smoke() {
+    let v = smoke("keystroke", &[], None);
+    check_load(&v);
+    let c = case(&v, "spike2");
+    assert_eq!(v["latency"], c["latency"]);
+    assert_eq!(v["phase_timings"], c["phase_timings"]);
+    let n = v["samples"].as_u64().unwrap();
+    for group in [
+        "keystroke",
+        "keystroke_writer_queue",
+        "keystroke_command",
+        "keystroke_return",
+        "keystroke_after_return",
+    ] {
+        let g = &v["latency"][group];
+        assert_eq!(g["count"], n);
+        let times = ["p50_ns", "p95_ns", "p99_ns", "max_ns"].map(|k| g[k].as_u64().unwrap());
+        assert!(times.is_sorted());
+    }
+    for group in [
+        "keystroke_long_history",
+        "keystroke_short_history",
+        "keystroke_warmup",
+        "undo",
+        "redo",
+        "agent_block",
+        "agent_edit",
+        "agent_long_branch",
+        "cold_load",
+        "import_op_whole_run",
+    ] {
+        assert!(
+            v["latency"][group]["count"].as_u64().unwrap() > 0,
+            "{group}"
+        );
+    }
+    assert!(v["latency"].get("keystroke_during_import").is_some());
+    assert_eq!(c["requests"], 205);
+    assert_eq!(c["corpus"]["request_plan"]["requests"], c["requests"]);
+    assert_eq!(n, v["counts"]["window"]["keystroke"]["committed"]);
+    assert_eq!(v["counts"]["window"]["keystroke"]["offered"], 118);
+    for g in c["generators"].as_object().unwrap().values() {
+        let bases = &g["bases"];
+        let count: u64 = [
+            "person_snapshot",
+            "agent_stale_draw",
+            "agent_warm_end",
+            "agent_snapshot",
+            "own_ready",
+            "own_pending",
+            "rebased",
+        ]
+        .iter()
+        .map(|&k| bases[k].as_u64().unwrap())
+        .sum();
+        assert_eq!(g["sent"], count);
+    }
+    for name in ["Authorization", "Trial", "Sign", "Commit", "Events"] {
+        assert_eq!(v["phase_timings"][name]["count"], n);
+        assert!(v["phase_timings"][name]["max_ns"].as_u64().unwrap() > 0);
+    }
+    assert_eq!(c["imports"].as_array().unwrap().len(), 1);
+    assert_eq!(c["viewers_checked"], 8);
+    assert_eq!(c["generators"].as_object().unwrap().len(), 12);
+    for key in ["judging_budget", "view_budget"] {
+        assert_eq!(v["cache_config"][key], 96 << 20);
+    }
+    for key in [
+        "ledger.redb",
+        "ledger-setup.frames",
+        "ledger-setup.json",
+        "imports.frames",
+    ] {
+        assert_eq!(v["inputs_sha256"][key].as_str().unwrap().len(), 64);
+    }
+    assert_eq!(
+        v["references"],
+        serde_json::json!({"p95_ns":16_000_000,"memory_bytes":600_000_000,"binding":false})
+    );
+}
+
+#[test]
+fn p5_keystroke_missing_viewer_fails() {
+    reject_mutant("keystroke", "drop-viewer", "missing viewer completion");
+}
+
+#[test]
+fn p5_nv1_shadow_oracle_fails() {
+    reject_mutant(
+        "nv1",
+        "shadow-oracle",
+        "the shadow oracle ran inside the command",
+    );
+}
+
+/// The run stops when the first agent finds no snapshot, long before its
+/// schedule of 26 s ends, and says how far behind the writer was. The time
+/// is the run's own, from its error: setup runs in another process first.
+#[test]
+fn p5_nv1_lost_history_stops_at_once() {
+    let err = reject_mutant(
+        "nv1",
+        "lose-history",
+        "agent 3: no published version at its staleness",
+    );
+    let at = err
+        .split(" into the run")
+        .next()
+        .and_then(|s| s.rsplit(' ').next())
+        .unwrap_or_default();
+    // `Duration`'s debug form: whole seconds read "s" with no smaller unit.
+    let secs = at
+        .strip_suffix('s')
+        .filter(|n| !n.ends_with(['m', 'µ', 'n']));
+    let secs = secs.map_or(Ok(0.0), str::parse::<f64>);
+    assert!(at.ends_with('s') && secs.is_ok_and(|s| s < 20.0), "{err}");
+    assert!(err.contains("oldest waiting command: "), "{err}");
+}
+
+/// A thread that panics stops the run with its reason and the writer's
+/// lag, not with the panic's own exit code.
+#[test]
+fn p5_nv1_panicked_generator_fails() {
+    let err = reject_mutant("nv1", "panic-generator", "generator: panicked");
+    assert!(err.contains("oldest waiting command: "), "{err}");
+}
+
+#[test]
+fn load_flags() {
+    for scenario in ["keystroke", "nv1"] {
+        let out = binary().args([scenario, "--seed", "182"]).output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stderr).contains("missing --corpus"));
+        for (flag, msg) in [
+            ("--merge-policy", "unknown flag"),
+            ("--judging-budget", "smoke budgets are fixed"),
+            ("--view-budget", "smoke budgets are fixed"),
+        ] {
+            let out = binary()
+                .args([scenario, "--smoke", "--seed", "182", flag, "0"])
+                .output()
+                .unwrap();
+            assert!(String::from_utf8_lossy(&out.stderr).contains(msg));
+        }
     }
 }

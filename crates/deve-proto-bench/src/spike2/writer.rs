@@ -285,16 +285,16 @@ pub fn run(
 /// pushing (their `push` returns `false` once the run failed, full queue
 /// or not), drop their channels, and the streamer's blocked `send` returns
 /// (B6 fourth check 3). Nothing then waits on a writer that is gone.
-pub struct WriterGuard {
+pub struct WriterGuard<I = Item> {
     shared: Arc<Shared>,
-    queues: Arc<Queues>,
+    queues: Arc<Queues<I>>,
     /// Set when the writer returns normally.
     pub returned: bool,
 }
 
-impl WriterGuard {
+impl<I> WriterGuard<I> {
     /// A guard for a writer over `shared` and `queues`.
-    pub fn new(shared: Arc<Shared>, queues: Arc<Queues>) -> Self {
+    pub fn new(shared: Arc<Shared>, queues: Arc<Queues<I>>) -> Self {
         Self {
             shared,
             queues,
@@ -303,7 +303,7 @@ impl WriterGuard {
     }
 }
 
-impl Drop for WriterGuard {
+impl<I> Drop for WriterGuard<I> {
     fn drop(&mut self) {
         if std::thread::panicking() || !self.returned {
             self.shared.fail(if std::thread::panicking() {
@@ -439,6 +439,8 @@ fn run_inner(
             done_at.insert(*d, at);
             {
                 let s = Snapshot {
+                    #[cfg(feature = "engine")]
+                    text: None,
                     at,
                     frontier: Arc::new(r.frontier.iter().copied().collect()),
                     len,
@@ -651,7 +653,7 @@ mod tests {
             interactive_chan: Default::default(),
             bulk_chan: Default::default(),
         });
-        let queues = Arc::new(Queues::new(4, 1));
+        let queues = Arc::new(Queues::<Item>::new(4, 1));
         assert!(
             queues.push_bulk(Item::ImportEnd(0), &shared),
             "the queue is now full"

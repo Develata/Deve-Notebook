@@ -338,3 +338,62 @@ fn field_error_precedes_request_lookup() {
     );
     persisted(&e, &held);
 }
+
+#[test]
+fn field_refusal_never_reads_request_headers() {
+    use deve_core::with_hook_counts;
+
+    let db = Db::host();
+    let mut e = db.engine();
+    let valid = create("valid");
+    let first = committed(&mut e, 1, &valid);
+    let frame = signed(&grant(30, 0, [OpId::from_u64(999)].into()), "R");
+    let inputs = [frame.as_slice()];
+    let claim = RequestV1::signed_entry(repo("R1"), &inputs).unwrap();
+    assert!(matches!(
+        entry(&mut e, req("K", 2), &inputs),
+        Settlement::Waiting { .. }
+    ));
+    let invalid = request(Command::TreeDelete {
+        node: NodeId::ROOT,
+        base: base(1),
+    });
+    for (n, digest, expected) in [
+        (1, first.digest, RequestStatus::Receipt(first)),
+        (2, claim.digest(), RequestStatus::Waiting),
+        (3, valid.digest(), RequestStatus::Unknown),
+    ] {
+        let valid = if n == 3 {
+            create("another")
+        } else {
+            create("valid")
+        };
+        let k = req("K", n);
+        let session = e.open_session(k.creating_key).unwrap();
+        assert_eq!(e.request_status(k, digest).unwrap(), expected);
+        let (answer, counts) =
+            with_hook_counts(|| e.command(&session, k.request_id, &invalid).unwrap());
+        assert_eq!(
+            answer,
+            CommandAnswer::FieldError(FieldError::InvalidParams(ReservedNode))
+        );
+        assert_eq!(counts.request_lookups, 0, "key {n}");
+        e = db.reopen(e);
+        assert_eq!(e.request_status(k, digest).unwrap(), expected);
+        let session = e.open_session(k.creating_key).unwrap();
+        let (answer, counts) = with_hook_counts(|| run_in(&mut e, &session, k.request_id, &valid));
+        assert!(counts.request_lookups > 0, "key {n}");
+        match expected {
+            RequestStatus::Waiting => assert!(matches!(
+                answer,
+                CommandSettlement::Settled {
+                    settlement: Settlement::RequestConflict,
+                    ..
+                }
+            )),
+            RequestStatus::Receipt(held) => assert_eq!(receipt(answer), held),
+            RequestStatus::Unknown => assert_eq!(receipt(answer).state, ReceiptState::Committed),
+            RequestStatus::RequestConflict => unreachable!(),
+        }
+    }
+}

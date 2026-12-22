@@ -1,4 +1,8 @@
-use super::{a3, charge, diff, evidence, hidden_order, peaks, tables};
+use super::{
+    a3, charge, diff, evidence, hidden_order,
+    load::{self, corpus},
+    peaks, tables,
+};
 use crate::{
     alloc_count as heap,
     args::Args,
@@ -12,8 +16,13 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
     time::Instant,
 };
+
+/// Walks of the test kit's shadow oracle in this process's measured calls.
+/// The store has no getter for the setting, but every such walk counts.
+static SHADOW_WALKS: AtomicU64 = AtomicU64::new(0);
 
 // Exhaustive field list: adding a testkit counter must also update the receipt.
 // Use numeric accumulators only in callbacks, including the million-frame case.
@@ -34,6 +43,7 @@ counters! {
     op_encodings,
     op_id_hashes,
     stored_grants,
+    request_lookups,
     signatures,
     verifications,
     key_checks,
@@ -101,6 +111,7 @@ fn boundary(p: Point) -> Option<(Point, bool)> {
             (CommandPreflightBegin, p == CommandPreflightBegin)
         }
         TrialBegin | TrialEnd => (TrialBegin, p == TrialBegin),
+        AuthorizationBegin | AuthorizationEnd => (AuthorizationBegin, p == AuthorizationBegin),
         SignBegin | SignEnd => (SignBegin, p == SignBegin),
         JudgmentBegin | JudgmentEnd => (JudgmentBegin, p == JudgmentBegin),
         IndexAdmissionBegin | IndexAdmissionEnd => (IndexAdmissionBegin, p == IndexAdmissionBegin),
@@ -160,6 +171,7 @@ pub(super) struct Report {
     holds: Vec<u64>,
     samples: Vec<u64>,
     pub restores: usize,
+    pub first_build_load: Option<u64>,
     command: bool,
     stack: Vec<Open>,
 }
@@ -186,6 +198,9 @@ impl Report {
         phase.growth = phase.peak.saturating_sub(live);
         phase.transient = phase.peak.saturating_sub(heap::live_bytes());
         if let Some(parent) = self.stack.last_mut() {
+            if id == Point::ViewLoadBegin && parent.id == Point::SavepointAfter {
+                self.first_build_load.get_or_insert(phase.elapsed);
+            }
             parent.phase.nested += phase.elapsed;
         } else {
             self.whole.nested += phase.elapsed;
@@ -289,6 +304,9 @@ impl Report {
         json!({"whole":self.whole.value(),"elapsed_ns":distribution(&self.samples),
             "writer_hold_ns":distribution(&self.holds),"phases":phases,"tree_restores":self.restores})
     }
+    pub fn phase_ns(&self, id: Point) -> Option<u64> {
+        self.phases.get(&id).map(|p| p.elapsed)
+    }
     pub fn counts(&self) -> HookCounts {
         self.whole.counts
     }
@@ -330,6 +348,10 @@ fn observe<T>(command: bool, f: impl FnOnce() -> T) -> (T, Report) {
     let mut report = Rc::into_inner(report).unwrap().into_inner();
     assert!(report.stack.is_empty());
     report.segment(tail);
+    SHADOW_WALKS.fetch_add(
+        report.whole.counts.observations_without_counts,
+        Ordering::Relaxed,
+    );
     report.whole.calls = 1;
     report.whole.elapsed = elapsed;
     report.whole.transient = report.whole.peak.saturating_sub(heap::live_bytes());
@@ -372,7 +394,7 @@ fn cases(name: &str, smoke: bool, grid: bool) -> Result<Vec<String>> {
         "diff" => diff::cases(grid, smoke),
         "hidden_order" => hidden_order::cases(smoke),
         "tables" => vec!["rebuild".into()],
-        "nv1" | "keystroke" => bail!("{name}: not built yet"),
+        "keystroke" | "nv1" => vec!["spike2".into()],
         _ => bail!("unknown scenario {name}"),
     })
 }
@@ -388,7 +410,7 @@ fn child(scenario: &str, name: &str, args: &Args) -> Result<Value> {
     } else {
         96 << 20
     };
-    let case = Case {
+    let mut case = Case {
         name,
         smoke: args.switch("smoke"),
         // The tables job builds a million-event document before the
@@ -403,7 +425,15 @@ fn child(scenario: &str, name: &str, args: &Args) -> Result<Value> {
         pin: args.switch("pin"),
         grid: args.switch("grid"),
     };
+    if matches!(scenario, "keystroke" | "nv1") {
+        (case.judge, case.view) = corpus::budgets(args)?;
+    }
     let mut data = match scenario {
+        "keystroke" | "nv1" => load::run(
+            case,
+            Path::new(args.get("corpus").context("missing corpus")?),
+            scenario == "nv1",
+        ),
         "a3" => a3::run(case),
         "charge" => charge::run(case),
         "peaks" => peaks::run(case),
@@ -413,10 +443,12 @@ fn child(scenario: &str, name: &str, args: &Args) -> Result<Value> {
         _ => unreachable!(),
     }
     .with_context(|| format!("{scenario}/{name}"))?;
+    let shadow = SHADOW_WALKS.load(Ordering::Relaxed) > 0;
+    ensure!(!shadow, "the shadow oracle ran inside a measured call");
     data["case"] = json!(name);
     data["pid"] = json!(std::process::id());
     data["cache"] = json!({"replica_budget":case.judge,"view_budget":case.view,"main_tree_exempt":true,
-        "redb_bytes":deve_ledger::store::Store::METRICS_REDB_CACHE_BYTES,"os_page_cache":"not dropped","shadow_oracle":false,
+        "redb_bytes":deve_ledger::store::Store::METRICS_REDB_CACHE_BYTES,"os_page_cache":"not dropped","shadow_oracle":shadow,
         "a3_counting":scenario=="a3"});
     data["allocator_run_peak_bytes"] = json!(heap::run_peak_bytes());
     if cfg!(target_os = "linux") {
@@ -459,7 +491,7 @@ fn launch(exe: &Path, scenario: &str, name: &str, raw: &[String]) -> Result<(Val
     ))
 }
 
-fn workspace() -> &'static Path {
+pub(super) fn workspace() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
@@ -534,6 +566,9 @@ pub fn run() -> Result<()> {
                     | "--seed"
                     | "--mutant"
                     | "--out"
+                    | "--corpus"
+                    | "--judging-budget"
+                    | "--view-budget"
             ),
             "unknown flag {arg}"
         );
@@ -554,6 +589,18 @@ pub fn run() -> Result<()> {
                     false,
                     Some("forced-cold" | "warmup-read" | "drop-stale")
                 )
+                | (
+                    "keystroke" | "nv1",
+                    false,
+                    Some(
+                        "drop-viewer"
+                            | "replace-block"
+                            | "extra-answer"
+                            | "shadow-oracle"
+                            | "lose-history"
+                            | "panic-generator"
+                    )
+                )
                 | ("diff", true, Some("cap-w" | "inflate-peak"))
         ),
         "invalid mutant"
@@ -562,6 +609,7 @@ pub fn run() -> Result<()> {
         cfg!(any(target_os = "macos", target_os = "linux")),
         "unsupported peak source"
     );
+    corpus::validate(&scenario, &args)?;
     let source = crate::p2d::source_identity()?;
     let sha = source["commit"].as_str().context("missing source commit")?;
     ensure!(
@@ -570,6 +618,9 @@ pub fn run() -> Result<()> {
     );
     if args.switch("child") {
         let name = args.get("case").context("missing --case")?;
+        if matches!(scenario.as_str(), "keystroke" | "nv1") && smoke && name == "setup" {
+            return corpus::prepare(Path::new(args.get("corpus").unwrap()));
+        }
         ensure!(names.iter().any(|n| n == name), "invalid case {name}");
         println!("{}", child(&scenario, name, &args)?);
         return Ok(());
@@ -603,7 +654,13 @@ pub fn run() -> Result<()> {
     let mut inputs = BTreeMap::new();
     let mut statuses = BTreeMap::new();
     for name in names {
-        let (case, status) = launch(&exe, &scenario, &name, &raw)?;
+        let (case, status) = if matches!(scenario.as_str(), "keystroke" | "nv1") {
+            corpus::with_copy(&exe, &args, &raw, |worker| {
+                launch(&exe, &scenario, &name, worker)
+            })?
+        } else {
+            launch(&exe, &scenario, &name, &raw)?
+        };
         statuses.insert(name, status);
         if let Some(files) = case["inputs_sha256"].as_object() {
             for (file, hash) in files {

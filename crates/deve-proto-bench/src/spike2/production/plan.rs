@@ -8,7 +8,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-pub(super) fn request_id(seed: u64, client: u16, seq: u32) -> [u8; 16] {
+pub(crate) fn request_id(seed: u64, client: u16, seq: u32) -> [u8; 16] {
     let mut id = [0; 16];
     id[..2].copy_from_slice(b"S2");
     id[2..10].copy_from_slice(&seed.to_be_bytes());
@@ -18,7 +18,7 @@ pub(super) fn request_id(seed: u64, client: u16, seq: u32) -> [u8; 16] {
 }
 
 #[derive(Debug, Serialize)]
-pub(super) struct Planned {
+pub(crate) struct Planned {
     pub client: u16,
     pub seq: u32,
     pub class: Class,
@@ -27,7 +27,7 @@ pub(super) struct Planned {
     pub id: [u8; 16],
 }
 
-pub(super) fn planned(meta: &SetupMeta, p: &RunParams) -> Vec<Planned> {
+pub(crate) fn planned(meta: &SetupMeta, p: &RunParams) -> Vec<Planned> {
     let seed = meta.params.seed;
     let warm = Duration::from_secs_f64(p.warmup_secs);
     let end = warm + Duration::from_secs_f64(p.minutes * 60.0);
@@ -83,16 +83,13 @@ pub(super) fn planned(meta: &SetupMeta, p: &RunParams) -> Vec<Planned> {
     out
 }
 
-pub(in crate::spike2) fn plan_digest(
-    meta: &SetupMeta,
-    p: &RunParams,
-) -> anyhow::Result<(String, usize)> {
+pub(crate) fn plan_digest(meta: &SetupMeta, p: &RunParams) -> anyhow::Result<(String, usize)> {
     let plan = planned(meta, p);
     let sha = crate::b3::sha256::hex(&serde_json::to_vec(&plan)?);
     Ok((sha, plan.len()))
 }
 
-pub(in crate::spike2) fn check_requests(
+pub(super) fn check_requests(
     meta: &SetupMeta,
     p: &RunParams,
     records: &[RequestEvidence],

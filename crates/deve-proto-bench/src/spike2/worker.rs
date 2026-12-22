@@ -290,7 +290,7 @@ pub struct WorkerIdentity {
     pub generators: (usize, usize),
 }
 /// The reader thread (module docs).
-enum ColdSource {
+pub(crate) enum ColdSource {
     Prototype(Arc<Database>),
     #[cfg(feature = "metrics")]
     Ledger(deve_ledger::store::MetricsReader),
@@ -302,7 +302,7 @@ enum RunStore {
     Ledger(Box<deve_ledger::store::Store>, Vec<[u8; 32]>, [u64; 2]),
 }
 
-fn reader(
+pub(crate) fn reader(
     shared: Arc<Shared>,
     source: ColdSource,
     cold: Vec<DocId>,
@@ -395,7 +395,7 @@ fn reader(
     Ok(out)
 }
 
-fn text_budget() -> u64 {
+pub(crate) fn text_budget() -> u64 {
     #[cfg(feature = "metrics")]
     return super::production::TEXT_BUDGET;
     #[cfg(not(feature = "metrics"))]
@@ -590,32 +590,8 @@ fn run_with(
         }
     }
 
-    let t0 = Instant::now();
-    let warm_end = t0 + Duration::from_secs_f64(params.warmup_secs);
-    let clock = Clock {
-        t0,
-        warm_end,
-        end: warm_end + Duration::from_secs_f64(params.minutes * 60.0),
-    };
-    let n_clients = people.len() + agents.len();
-    let shared = Arc::new(Shared {
-        clock,
-        hot: initial
-            .into_iter()
-            .map(|(f, len)| {
-                Mutex::new(HotView::new(Snapshot {
-                    at: t0,
-                    frontier: Arc::new(f),
-                    len,
-                }))
-            })
-            .collect(),
-        resolved: (0..n_clients).map(|_| AtomicU64::new(0)).collect(),
-        failed: AtomicBool::new(false),
-        failure: Mutex::new(None),
-        interactive_chan: Level::default(),
-        bulk_chan: Level::default(),
-    });
+    let shared = start(params, initial, people.len() + agents.len());
+    let clock = shared.clock;
     // Both writer queues and both channels are bounded (writer module
     // docs): 4096 interactive items, 8192 bulk items, 4096 frames per
     // channel.
@@ -1187,4 +1163,38 @@ pub fn read_raw(path: &Path) -> (Result<RawRun, String>, Result<Seal, String>) {
         Err("seal: unreadable after the raw results".to_string())
     };
     (raw, seal)
+}
+
+pub(crate) fn start(
+    params: &RunParams,
+    initial: Vec<(Vec<OpId>, u32)>,
+    n_clients: usize,
+) -> Arc<Shared> {
+    let t0 = Instant::now();
+    let warm_end = t0 + Duration::from_secs_f64(params.warmup_secs);
+    let clock = Clock {
+        t0,
+        warm_end,
+        end: warm_end + Duration::from_secs_f64(params.minutes * 60.0),
+    };
+    Arc::new(Shared {
+        clock,
+        hot: initial
+            .into_iter()
+            .map(|(f, len)| {
+                Mutex::new(HotView::new(Snapshot {
+                    #[cfg(feature = "engine")]
+                    text: None,
+                    at: t0,
+                    frontier: Arc::new(f),
+                    len,
+                }))
+            })
+            .collect(),
+        resolved: (0..n_clients).map(|_| AtomicU64::new(0)).collect(),
+        failed: AtomicBool::new(false),
+        failure: Mutex::new(None),
+        interactive_chan: Level::default(),
+        bulk_chan: Level::default(),
+    })
 }

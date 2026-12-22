@@ -26,6 +26,8 @@ pub(super) type Selection = ControlFlow<Decision<'static>, OpId>;
 
 impl Context<'_, '_, '_> {
     pub(super) fn signing(&self, branch: BranchId, capability: u16) -> Result<Selection> {
+        #[cfg(feature = "testkit")]
+        let _authorization = crate::Point::AuthorizationBegin.enter();
         self.select(
             &self.cut.grants(self.call.session.key)?,
             branch,

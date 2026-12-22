@@ -477,7 +477,7 @@ DEVE_BUILD_COMMIT=$(git rev-parse HEAD) cargo run --locked --release \
   tables --seed 182 --smoke --out /tmp/p5-tables-smoke.json
 ```
 
-Use `a3`, `charge`, `peaks`, `diff`, `hidden_order` or `tables`. The launcher
+Use `a3`, `charge`, `peaks`, `diff`, `hidden_order`, `tables`, `keystroke` or `nv1`. The launcher
 checks the embedded build SHA, runs one child at a time, and writes the
 combined JSON only after all cases succeed. Each store is generated in a
 fresh temporary directory. A process peak includes setup and observation
@@ -513,6 +513,10 @@ invisible Move, Undo and rollback. Tree export and the separate two-map
 control retain their own reports. Resident data counts in each window.
 `allocator_run_peak_including_setup` takes the maximum of the children's
 `allocator_run_peak_bytes`. It and `vmhwm.bytes` include setup and validation.
+In `nv1` and `keystroke` the corpus setup runs in another process, so the
+peak does not contain it, as `allocator_run_peak_scope` says.
+`shadow_oracle` is not a constant: the store has no getter, so the worker
+counts the oracle's walks in its measured calls. A run with one walk fails.
 `joint_peak` measures the failed trial with the preview live, by tree case.
 `phase_timings` and the replay entry in `diff_trace` use JSON Pointers
 into `cases` to avoid duplicating detailed reports.
@@ -644,3 +648,179 @@ durations and counts and take maxima of peaks. The writer interval runs
 from the first observed point through Commit End. `BuildAndLookup` starts
 at SavepointAfter and stops at preflight, refusal restore or receipt.
 `TreeRebuild` spans RestoreAfter to RestoreTreeInstall.
+
+### Spike 2 through the engine
+
+Run `keystroke --seed 182 --smoke` or `nv1 --seed 182 --smoke` with the same build command as above.
+Setup runs in a separate process. The small corpus has two synthetic
+traces, six short hot documents, 24 cold documents and one peer import.
+Four people and eight agents run for 2 s of warm-up and a 24 s window.
+Bursts have 12–20 keys and always end in undo and redo if time allows.
+Each smoke cache gets 96 MiB. Both scenarios support the same controls.
+`--mutant drop-viewer` skips a key update, `--mutant replace-block` adds a
+deletion to a whole draft and `--mutant extra-answer` double counts an
+answer. `--mutant shadow-oracle` turns the store's shadow oracle on,
+`--mutant lose-history` dates each hot document's first version at the
+window's end, so an agent finds no version at its staleness, and
+`--mutant panic-generator` makes a generator panic. Each must fail before
+writing the file.
+
+For full observations, first run the P2d setup in a fresh directory
+with the pinned traces. Both judging and views get 184 MiB each
+(192,937,984 bytes) as run settings only. Override either in bytes with
+`--judging-budget` or `--view-budget`. Zero is valid.
+
+```sh
+cargo run --locked --release -p deve-proto-bench --features metrics \
+  --bin deve-proto-bench -- spike2-setup --backend ledger --seed 182 --out-dir "$CORPUS"
+DEVE_BUILD_COMMIT=$(git rev-parse HEAD) cargo run --locked --release \
+  -p deve-proto-bench --features engine --bin p5 -- keystroke --seed 182 \
+  --corpus "$CORPUS" --out "$OUT"
+```
+
+The launcher copies and hashes the four prepared files. It checks the
+signed frame streams and request plan against the official P2d run.
+The measured process opens only the copy. Its peak includes recovery,
+initial reads, recording and validation. Corpus generation is excluded.
+The full schedule has 120 s of warm-up, 30 minutes of measurement,
+five imports and one cold open per second. It includes three undos and
+no redo at this seed.
+
+People use published MAIN document heads at sync. Between syncs they
+chain on their own receipts. A generator queues the previous sequence
+number even if the receipt is pending. The FIFO writer replaces it with
+the exact op ID. `own_ready` and `own_pending` compare receipt return with
+the next scheduled time. `previous_pending` also counts independent sends.
+Redo targets the undo receipt even across a sync. After a control, a key
+that still lacks a length waits for publication and syncs. The schedule
+never moves. Agents draw stale snapshots for blocks and chain small
+edits on the block. A long branch uses the warm-up snapshot and leaves
+that chain intact.
+
+Both scenarios shuffle block identities within each class on separate
+seed-182 streams (`p5-block`, `p5-long`). The first floor(n/2) use whole
+drafts. The others and all small edits use splices. No schedule, content
+or staleness draw is consumed by this split. Published snapshots pair
+heads with a cheap clone of the viewer rope. The generator inserts the
+block into that exact base before offering the request. Draft time includes counting the actual scalar length delta
+for trace validation. The open-loop clock still starts at the scheduled time, so
+it includes a slow generator. Engine call time excludes draft building.
+
+Merge is always off. A recorded `BaseConflict` has a durable receipt
+and no viewer completion. The client never retries it. It refreshes its
+view or continues on a queued successor. A queued command whose base is
+the refused command itself keeps its time, class and content and takes
+current heads at dispatch. Commands in other documents, and commands that
+chain on such a successor, keep their own bases.
+Insert positions clamp to length, deletes to the last start that fits.
+A queued whole draft is rebuilt on those heads before the engine call.
+Its client time includes both builds. The first successor starts the
+new chain. Undo targets the same intent and affects surviving commits.
+If all members were refused, the engine answers `EmptyUndo` and the run
+fails, as it does on any other non-conflict refusal or error. Redo needs
+a real undo receipt. Every planned slot must be filled once and every
+client must have offered = committed + refused.
+
+One engine switches testkit signing devices between clients. Each session
+binds to its own device. Imports keep P2d's interactive priority, 256-frame
+offer, 64 KiB and 4 ms soft limits, with the first frame unconditional.
+The product slice starts its timer inside the transaction. P2d starts it
+before opening the transaction.
+
+Every hot subscription receives the same batch. The writer checks all
+copies against the commit, applies each text delta once to a rope and
+checks every final rope against an engine read. Latency runs from the
+scheduled key to that rope update. P2d groups use scheduled times and
+actual import intervals, inclusive at both ends. Empty groups are null.
+`keystroke_writer_queue` starts at the generator's send and ends at writer
+dispatch. `keystroke_command` covers the engine call. `keystroke_return`
+starts at the schedule and ends at command return. `keystroke_after_return`
+ends at the viewer update. The 16 ms p95 and 600 MB process peak are
+references only.
+
+Keystroke phase samples are inclusive totals per committed window key,
+zero for an unused phase. Authorization covers the grant read and selection, including
+eligibility, maximal grants, tie-breaking and refusal details. For aliases
+it covers one grant read and both applicable branch checks after CAS.
+Session binding, control target discovery and witness construction are
+outside this interval.
+
+#### Stale commands and comparisons
+
+`counts` separates the whole run and the measurement window. Each block
+class has an aggregate and two encoding rows. `refusals` groups whole-run
+timings by class, encoding and receipt sub-code. Only committed keys
+enter viewer groups. `nv1` also reports `latency.stale` for the window,
+with commits and refusals separate. `samples` counts committed stale
+commands there. Nearest-rank percentiles that select the last sample
+are listed in `maximum_at_percentiles`.
+
+Each edit base consists of actual document heads or one own op.
+At dispatch the last published engine heads are current because only
+the single writer updates hot documents. A stale edit must replay B.
+Use the first preparation ViewLoad, excluding loads of a cold current
+version and post-commit loads. A fresh cache miss also loads a view,
+so check dispatch heads as well. Controls use the head check alone and
+have no B replay. The send-time estimate can disagree after queueing or
+receipt resolution. Both directions are counted. Rebased commands have
+no matching send estimate.
+
+`scheduled_to_return` ends at command return. `command` brackets only
+Engine::command. The diff sums trim, slide and replay. The engine point
+trace must show all three, one diff call, no middle collection and no
+search or backtrack. The block adds at most 4,096 scalars. Trim preserves
+the length difference, ruling out precheck. Only one-sided remains.
+The constructor pair (10,000, 100,000,000) is never consulted. Use
+`diff` for search. Trial excludes signing. Rest includes request lookup,
+comparison, preparation, preflight, receipt, publication and other
+unassigned engine time. Sum durations per command before comparing
+totals. Percentiles are not additive.
+
+The launcher reads the pinned P2d artifact outside the worker. Compare
+`baseline.groups` with `baseline.engine_viewer` for the same window,
+all ages and encodings, through the viewer update. P2d has no stale-only
+agent samples or agent return times. Engine authorization,
+signing, testkit observation, refusal, rebasing and separate view memory
+change the workload. Smoke only exercises the path.
+
+#### Lag, writer time and harness memory
+
+`lag` splits every command of the run, refusals included, from its
+schedule to its return: schedule to wake, wake to send, send to writer,
+the writer's preparation and the engine call. The parts add up for each
+command and for the sums. `generators.*.max_send_delay_ns` is each
+generator's largest delay. `queues_high_water` and `depth_at_schedule_end`
+give the levels, and `drain` the time from the schedule's end to the last
+return. `writer` splits the writer's whole span into waiting, engine
+calls, peer slices and the harness's own work.
+
+A generator, the cold reader, the import streamer or a relay that fails
+stops the run at once. The error names the first reason, then the queue
+depths and the age of the oldest waiting command. No depth is a limit.
+The receipt checks and the event checks run after the viewer's time is
+taken.
+
+`harness_memory` gives the viewer ropes, the cold reader's cache and the
+whole drafts queued at their high water. `snapshots` and `recorder` give
+the other two parts. The process peak contains all of them. They are
+estimates and nothing is subtracted.
+
+#### Full-scale storage estimates
+
+On this 64-bit build 29,941 slots × 248 B plus 611,735 peer times × 8 B
+take 12,319,248 B. The lag table copies at most 48 B per key after the run. Refusals also retain their reason strings. A reusable
+sort buffer takes 239,528 B. The cold reader keeps 1,920 records
+separately.
+Frames, receipts, events and phase maps are released as the writer runs.
+
+At the P2d window mean, 12 s × 28,160 / 1,800 gives about 188 versions.
+With eight predecessors, eight current handles and eight warm handles,
+212 snapshots × 40 B take about 8.5 kB, including 8 B per rope handle.
+Budget roughly 196 × 4 × 1 KiB for old copy-on-write paths assuming four
+nodes per edit. Estimate warm text at 1.26 MB using 843,256 trace
+scalars × 1.05 B, six 35 KiB short texts, 61 warm blocks × 2,560 B
+and about 1,537 key bytes. Allow another 1.9 MB if warm text stops
+sharing with current versions (70% leaf occupancy plus internal nodes).
+This estimates about 2.7 MB extra. The eight live ropes come on top: P2d
+measured 31.6 MB of live heap for building them. Bursts, splits, multi-run controls,
+frontiers, queued flat drafts and allocator overhead can change the peak.
