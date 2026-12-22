@@ -134,6 +134,15 @@ features = ["deve-core/testkit"]
 tests = [
   { binary = "deve-core::views", test = "commits::views_random_delivery_commit_condition_v" },
   { binary = "deve-core::views", test = "commits::views_historical_pages_share_budget_and_skip_commits" },
+  { binary = "deve-core::commands", test = "edit::kept::kept_edits_load_once_and_advance" },
+  { binary = "deve-core::commands", test = "edit::kept::kept_subscribed_document_is_advanced" },
+  { binary = "deve-core::commands", test = "edit::kept::kept_stale_edit_keeps_only_the_tip" },
+  { binary = "deve-core::commands", test = "edit::kept::kept_view_then_delivery" },
+  { binary = "deve-core::commands", test = "edit::kept::kept_commit_that_wakes_other_ops" },
+  { binary = "deve-core::commands", test = "edit::kept::kept_branch_tree" },
+  { binary = "deve-core::commands", test = "edit::kept::kept_commit_that_wakes_text_ops" },
+  { binary = "deve-core::commands", test = "edit::kept::kept_control_tree" },
+  { binary = "deve-core::commands", test = "edit::kept::kept_branch_text_refused_and_err" },
 ]
 
 [[flows]]
@@ -489,7 +498,10 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-tests = [{ binary = "deve-core::views", test = "commits::views_stale_version_proof_is_rejected" }]
+tests = [
+  { binary = "deve-core::views", test = "commits::views_stale_version_proof_is_rejected" },
+  { binary = "deve-core::commands", test = "edit::kept::kept_then_missed_commit" },
+]
 
 [[flows]]
 id = "engine_corrupt_view_update"

@@ -2,6 +2,7 @@ mod corruption;
 mod history;
 #[cfg(not(debug_assertions))]
 mod measurements;
+mod signers;
 
 #[cfg(not(debug_assertions))]
 #[allow(dead_code)] // The hot target only runs the generated histories.

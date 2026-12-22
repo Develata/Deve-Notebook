@@ -168,13 +168,8 @@ impl<'a> Context<'a, '_, '_> {
             text: cut.heads(Target::Doc(doc), branch)?,
             tree: cut.heads(Target::Tree, branch)?,
         };
-        let cold_tree;
-        let current = if let Some(t) = self.views.current_tree(branch, &heads.tree) {
-            t
-        } else {
-            cold_tree = tree::tree(cut, &heads.tree, branch)?;
-            &cold_tree
-        };
+        let current = self.current_tree(branch, &heads.tree)?;
+        let current = &*current;
         let mut query = cut.frontier_l(&heads.known);
         if tree::in_base(cut, &mut query, branch, doc)? != Some(NodeKind::Doc) {
             drop(query);
@@ -183,18 +178,18 @@ impl<'a> Context<'a, '_, '_> {
         let same = base::covers(&mut query, &heads.text)?;
         // Only a stale edit needs this query again for parent descent.
         let descent = (!same).then_some(query);
-        let live = self.views.current_text(doc, branch, &heads.text);
         let load = |frontier| {
             cut.text_view(doc, frontier, branch)?
                 .ok_or(StoreError::StoreCorrupt("missing edit view"))
         };
-        let cold;
-        let text = if let Some(view) = live.filter(|_| same) {
-            view
+        // A base that covers the current heads reads the current text. The
+        // base's view of a stale edit is never kept.
+        let text = if same {
+            self.current_text(doc, branch, &heads.text)?
         } else {
-            cold = load(&heads.known)?;
-            &cold
+            std::borrow::Cow::Owned(load(&heads.known)?)
         };
+        let text = &*text;
         let before = Base {
             text,
             len: text.visible_runs().map(|(_, _, len)| len).sum(),
@@ -236,14 +231,8 @@ impl<'a> Context<'a, '_, '_> {
         let changes = if same || edits.is_empty() {
             Changes::clean(edits)
         } else {
-            let tip;
-            let now = if let Some(view) = live {
-                view
-            } else {
-                tip = load(&heads.text)?;
-                &tip
-            };
-            Changes::compare(edits, text, now, merge)?
+            let now = self.current_text(doc, branch, &heads.text)?;
+            Changes::compare(edits, text, &now, merge)?
         };
         if let Some(code) = changes.refusal() {
             let fields = heads.conflict(

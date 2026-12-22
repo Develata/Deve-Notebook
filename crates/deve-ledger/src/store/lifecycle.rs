@@ -503,11 +503,15 @@ impl Decoder {
         }
     }
 
-    fn admitted(self, body: &[u8]) -> std::result::Result<AdmittedRow, Error> {
+    fn admitted(
+        self,
+        body: &[u8],
+        signer_is_valid: impl FnOnce(&SignerKey) -> bool,
+    ) -> std::result::Result<AdmittedRow, Error> {
         match self {
-            Self::V1 => parse_admitted(body),
+            Self::V1 => parse_admitted(body, signer_is_valid),
             #[cfg(feature = "testkit")]
-            Self::Simulated => parse_admitted(body),
+            Self::Simulated => parse_admitted(body, signer_is_valid),
         }
     }
 }
@@ -548,8 +552,14 @@ impl Versions {
         Ok(decoded)
     }
 
-    pub(super) fn stored_admitted(&self, body: &[u8]) -> Result<AdmittedRow> {
-        self.stored_with(body, Decoder::admitted)
+    pub(super) fn stored_admitted(
+        &self,
+        body: &[u8],
+        signer_is_valid: impl FnOnce(&SignerKey) -> bool,
+    ) -> Result<AdmittedRow> {
+        self.stored_with(body, |decoder, body| {
+            decoder.admitted(body, signer_is_valid)
+        })
     }
 
     fn stored_with<T>(

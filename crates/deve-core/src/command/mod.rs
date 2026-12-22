@@ -10,10 +10,12 @@ mod edit;
 mod graph;
 mod tree;
 
-use crate::cache::Views;
+use crate::cache::{Loads, Views};
 pub use deve_ledger::store::DeviceSignError;
 use deve_ledger::store::codec::Detail;
-use deve_ledger::store::{CommandCut, CommandSettlement, FramePlan, Prepared, Result, StoreError};
+use deve_ledger::store::{
+    CommandCut, CommandSettlement, FramePlan, Prepared, Result, StoreError, TextView, TreeView,
+};
 use deve_model::code::Code;
 pub use deve_model::request::FieldError;
 use deve_model::request::{Command, CommandBase, EditInput};
@@ -23,6 +25,7 @@ use deve_model::{
 };
 #[cfg(feature = "testkit")]
 pub(crate) use edit::{NORMALIZED, Normalized, arm_splices, clear_splices};
+use std::borrow::Cow;
 
 /// The device adds the op signature domain tag to the bare canonical body.
 pub trait DeviceSigner {
@@ -219,6 +222,7 @@ impl<'a> Builder<'a> {
         self,
         cut: &CommandCut<'_>,
         views: &Views,
+        loads: &Loads,
         call: Call<'a>,
         defect: &mut Option<crate::diff::DiffDefect>,
     ) -> Result<Decision<'a>> {
@@ -228,7 +232,12 @@ impl<'a> Builder<'a> {
         if call.session.author != Some(call.author) {
             return Ok(Prepared::Unrecorded(Code::AuthorNotBound));
         }
-        let context = Context { cut, views, call };
+        let context = Context {
+            cut,
+            views,
+            loads,
+            call,
+        };
         if let Self::Edit { base, .. }
         | Self::Tree(base, _)
         | Self::Control(base, _)
@@ -255,6 +264,8 @@ impl<'a> Builder<'a> {
 struct Context<'a, 'cut, 'txn> {
     cut: &'cut CommandCut<'txn>,
     views: &'cut Views,
+    /// The current views this command loads for the cache.
+    loads: &'cut Loads,
     call: Call<'a>,
 }
 
@@ -264,6 +275,30 @@ fn refuse(code: Code, detail: Detail) -> Decision<'static> {
     Prepared::Refused {
         code,
         detail: detail.into(),
+    }
+}
+
+impl<'cut> Context<'_, 'cut, '_> {
+    /// The current tree of `branch` at its R `heads`, kept for the cache if
+    /// it will keep it.
+    fn current_tree(&self, branch: BranchId, heads: &Frontier) -> Result<Cow<'cut, TreeView>> {
+        self.views.command_tree(self.loads, branch, heads, || {
+            tree::tree(self.cut, heads, branch)
+        })
+    }
+
+    /// The current text of `doc` at its R `heads`, as [`Self::current_tree`].
+    fn current_text(
+        &self,
+        doc: DocId,
+        branch: BranchId,
+        heads: &Frontier,
+    ) -> Result<Cow<'cut, TextView>> {
+        self.views.command_text(self.loads, doc, branch, heads, || {
+            self.cut
+                .text_view(doc, heads, branch)?
+                .ok_or(StoreError::StoreCorrupt("missing edit view"))
+        })
     }
 }
 
