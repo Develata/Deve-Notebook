@@ -51,6 +51,17 @@
 
 两项都带坏样本对照。改字段会让所有行的旧结果失效，所以要重跑一次完整的 `check`。时间放在 P6 完成之后、P7 开始写自己的行之前，那时没有别的分支在改矩阵。
 
+## 同时做：证据移出 `target/`（D99，所有者 2026-12-22 同意）
+
+现在验收的报告和产物写在 `target/acceptance/`、`target/nextest/`，和编译缓存混在一起，删缓存前每次都要先辨认。以后新证据写到 `<git 公共目录>/deve/evidence/`，和已有的 `acceptance-ledger` 放在一起，所有 worktree 共用，删掉 worktree 也不丢。
+
+- **和精简一起做的原因：** 这也会让所有行重跑一次，而且同样要改 `flows.toml`。
+- **工具：** `tools/acceptance/src/` 的 `matrix.rs`（产物路径必须以 `target/acceptance/` 开头）、`command.rs`（`artifact_path`）、`nextest.rs`（报告目录和清理），以及 `check.rs` 里传入的目录；连同它们的测试和样本。
+- **矩阵：** 46 行的 `artifact`。
+- **写产物的程序：** `crates/deve-proto-bench/src/p5/run.rs`、`tests/p5_smoke.rs` 和它的 README。
+- **文档：** `docs/acceptance/README.md` 里讲路径、发布和保留的几节。
+- **动工时再定：** 旧的证据目录（`target/p1`、`target/p2a1-acceptance`、`target/p2e-acceptance`、`target/p4-r2-evidence`、`target/p4a-evidence`）是否一起搬。它们被 `docs/work/2-p*.md` 引用，搬了就要改引用。在那之前不动。
+
 ## 研究中发现的、与精简无关的问题
 
 | 问题 | 状态 |
