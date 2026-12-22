@@ -28,7 +28,7 @@ The cost: writes by one method to one document, and creates in one directory, go
 | Kinds of file for a request | entry, note, rejected record, conflict record, suffixes | entry, outcome; in `rejected/` both | entry; in `rejected/` one record |
 | Locks | recovery, journal, entry | entry, two modes | entry |
 | Rows of crash windows | 10 | 11 | 3 |
-| Length of S2 §1.8 | 3,452 words | 3,723 | 2,546 as proposed; 2,761 as adopted |
+| Length of S2 §1.8 | 3,452 words | 3,723 | 2,546 as proposed; 2,787 as adopted |
 
 In both new designs a temporary file is locked too, by the process that writes it.
 
@@ -88,7 +88,7 @@ In both new designs a temporary file is locked too, by the process that writes i
 - once the entry was damaged: `repeat`, `lost`, `material`;
 - after `abandon` of a `waiting` or damaged entry: `repeat`, `late`, `lost`, since abandoning withdraws nothing;
 - `wrong`, once the store was restored after the answer;
-- in model 2, a grant whose entry was made after the revocation's final check: it is a concurrent one; a second re-run of the grant, after the first was given the result; and what a revocation promised, once the store was restored after it, since that takes the revocation back too.
+- in model 2, a grant whose entry was made after the revocation's final check: it is a concurrent one; a second re-run of the grant, after the first was given the result; and what a revocation promised, once the store was restored after it, since that takes the revocation back too. **This one hides a cost, seen by taking it out:** the grant's entry is still there, so after a restore to before both, `resend` brings the grant back and nothing brings the revocation back. As signed, the entry was gone by then. S2 names it.
 
 **Where they are blind.** Model 1 has one request, without a method or a target. Model 2 has one pair of actions, without a power loss or `abandon`. Everything else between two actions was tried on paper only, in the table below.
 
