@@ -689,8 +689,8 @@ fn p5_hidden_order_smoke() {
         assert!(timings["merge"]["named_ns"].is_null());
         assert_eq!(c["merge"]["whole"]["hooks"]["diff_since_named"], 0);
         // The named form's time stands on its own in a refusal that needs
-        // names, which a resident walker never does; a `--merge` commit has
-        // none (D93).
+        // names. In the resident case `diff_since` already rebuilds from the
+        // empty prefix and names every run; a `--merge` commit has none (D93).
         let named = &c["refusal"]["phases"]["SinceNamed"];
         if c["walker"] == "resident" {
             assert!(named.is_null());

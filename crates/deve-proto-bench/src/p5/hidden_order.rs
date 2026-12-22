@@ -75,9 +75,10 @@ pub(super) fn run(case: Case) -> Result<Value> {
         );
         // D93: a `--merge` commit never asks for names. A refusal asks
         // when its detail reaches a nameless run: a deleted character older
-        // than the walker's base. A resident walker is rooted at the empty
-        // prefix, so it names every run at no cost and the refusal never
-        // asks there.
+        // than the prefix the list rebuilds from. In the resident case the
+        // concurrent root leaves no critical prefix inside B but the empty
+        // one, so `diff_since` itself rebuilds the whole history and names
+        // every run, and the refusal never asks for names.
         let counts = report.counts();
         ensure!(
             counts.diff_since == 1 && counts.diff_since_named == u64::from(!merge && !resident),

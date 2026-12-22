@@ -92,8 +92,9 @@ pub(super) fn b_chars<'v>(
     hi: u32,
 ) -> impl Iterator<Item = (OpId, u32, u32)> + 'v {
     // A common run's identities are C's at its C positions; a lost run's
-    // are its name's. A nameless lost run gives nothing: callers check the
-    // length.
+    // are its name's. A nameless lost run gives nothing: a refusal checks
+    // the length (`Changes::name`), and a whole text reads the named list,
+    // which has no nameless run.
     enum Part {
         Same(Range<u32>),
         Lost(Option<(OpId, u32, u32)>),
@@ -223,7 +224,7 @@ impl Delta {
             None => lo,
         };
         let hi = match self.touching(hi, hi).last() {
-            Some(s) => (s.hi + 1).min(self.b_len),
+            Some(s) => s.hi.saturating_add(1).min(self.b_len),
             None => hi,
         };
         let (mut b, mut c) = (0, 0);
