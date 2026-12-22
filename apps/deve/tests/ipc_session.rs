@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::oneshot,
+    time::timeout,
 };
 
 async fn next(raw: &mut Raw, id: &str) {
@@ -55,7 +56,10 @@ fn ipc_hello() {
         let release = watch.hold(Point::SessionOpened);
         let (_held, _) = host.client().await;
         watch.until(Point::SessionOpened, 1).await;
-        let (mut client, h) = host.client().await;
+        // The hold lets go by itself after `WAIT`, so the deadline is shorter.
+        let (mut client, h) = timeout(WAIT / 3, host.client())
+            .await
+            .expect("hello waited for the engine");
         assert_eq!(h.version, 1);
         assert!(h.capabilities.is_empty());
         assert_eq!(
