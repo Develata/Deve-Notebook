@@ -2,7 +2,9 @@
 //! of the new op kinds of C1 and C3 that a sound command never tests.
 
 use adoption_model::judge::{History, Reject};
-use adoption_model::op::{Actor, Branch, Dag, Ix, Kind, Link, MAIN, Op, Piece, Set};
+use adoption_model::op::{
+    Actor, Adopts, Branch, Dag, Ix, Kind, Link, MAIN, Op, Piece, Receipt, Set,
+};
 use adoption_model::rights::everything;
 use adoption_model::scenarios::{B, DOC, delete, insert};
 
@@ -21,7 +23,12 @@ impl Line {
     fn write(&mut self, branch: Branch, kind: Kind, link: Option<Link>) -> Result<Ix, Reject> {
         let all = self.h.all();
         let view = self.h.view(all, branch);
-        let parents = self.h.replay_heads(self.h.in_dag(view, DOC));
+        // A first receipt has no parents, since no view holds a receipt.
+        let dag = match &kind {
+            Kind::Receipt(_) => Dag::Repo,
+            _ => DOC,
+        };
+        let parents = self.h.replay_heads(self.h.in_dag(view, dag));
         let auth: Set = self.h.heads(all) - parents;
         let i = self.h.len();
         self.h.push(Op {
@@ -29,7 +36,7 @@ impl Line {
             author: Actor(1),
             intent: u32::try_from(i).expect("a short history"),
             branch,
-            dag: Dag::Text(None),
+            dag,
             parents,
             auth,
             kind,
@@ -66,6 +73,23 @@ fn a_decline_names_ops_of_its_own_proposal() {
     let of_b = line.write(Branch(2), decline(x), None);
     assert_eq!(of_b, Err(Reject::InvalidDecline));
     assert!(line.write(B, decline(x), None).is_ok());
+}
+
+/// A receipt with an empty frontier would adopt nothing.
+#[test]
+fn a_frontier_is_not_empty() {
+    let mut line = Line::new(History::new(everything));
+    let x = line.write(B, insert(2, "1"), None).expect("a proposal");
+    let receipt = |frontier| {
+        Kind::Receipt(Receipt {
+            source: B,
+            adopts: Adopts::Frontier(frontier),
+            generated: Vec::new(),
+        })
+    };
+    let refused = line.write(MAIN, receipt(Set::EMPTY), None);
+    assert_eq!(refused, Err(Reject::InvalidReceipt));
+    assert!(line.write(MAIN, receipt(Set::one(x)), None).is_ok());
 }
 
 /// C1: a `Decline` names parts of primary ops, each once and in order. A

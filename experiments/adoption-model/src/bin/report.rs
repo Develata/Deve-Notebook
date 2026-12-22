@@ -1,12 +1,15 @@
 //! Prints the results. With `default`, writes those of the default tiers to
 //! `results/default-*.md`, and with `release` or `own` those of the release
 //! tiers.
-//! With `alarms` or `clause`, compares two interference detectors. With another word,
-//! prints the scenarios whose names contain it, in detail.
+//! With `alarms` or `clause`, compares two interference detectors, with
+//! `unapproved` the wordings of a report, and with `refusals` two forms of
+//! refusing a control op. With another word, prints the scenarios whose names
+//! contain it, in detail.
 
 use adoption_model::cases::CASES;
 use adoption_model::findings::{self, DEFAULT, OWN, RELEASE, Tier};
 use adoption_model::properties::check_all;
+use adoption_model::refusals;
 use adoption_model::results;
 use adoption_model::review::Design;
 use adoption_model::scenarios::Setting;
@@ -26,6 +29,16 @@ fn main() {
         "clause" => {
             let text = findings::clause_text(Design::C1Guarded, &RELEASE);
             std::fs::write("results/detector-clause.md", text).expect("a file");
+            return;
+        }
+        "unapproved" => {
+            let designs = [Design::C1Ranges, Design::C1Guarded];
+            let text = findings::unapproved_text(designs, &RELEASE);
+            std::fs::write("results/unapproved-text.md", text).expect("a file");
+            return;
+        }
+        "refusals" => {
+            std::fs::write("results/control-refusals.md", refusals::text()).expect("a file");
             return;
         }
         "alarms" => {

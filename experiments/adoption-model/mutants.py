@@ -37,6 +37,7 @@ MUTANTS = {
     "nodes-known-from-anywhere": ("src/judge.rs", "check_move(self, *child, *parent, replay_past, op.link)?", "check_move(self, *child, *parent, self.all(), op.link)?", "agreement"),
     # Receipts and views.
     "receipts-need-no-closure": ("src/judge.rs", "if set.iter().all(closed) {", "if set.iter().all(closed) || !set.is_empty() {", "controls"),
+    "empty-frontiers": ("src/judge.rs", "|| is_frontier && named.is_empty()", "|| is_frontier && named.len() > 99", "judge"),
     "receipts-adopt-the-past": ("src/judge.rs", "Ok(set)\n", "Ok(self.closure(set).filter(on_source))\n", "controls"),
     "adoption-needs-no-undo-level": ("src/rights.rs", "Kind::Receipt(receipt) => Caps::ADOPT.and(reaching(adopted, receipt.source)),", "Kind::Receipt(_) => Caps::ADOPT,", "rights"),
     # Status and detectors.
@@ -69,6 +70,9 @@ MUTANTS = {
     "who-uncovers-wants-only-that": ("src/trace.rs", "review.releases(i, p) && review.keeps(i, p)", "self.h.uncovers(i).iter().any(|c| (c.op, c.k) == (p.op, p.k))", "release_causes"),
     "restores-come-before-the-receipt": ("src/candidates.rs", "    on_source.retain(|(at, _), _| *at == source);\n", "", "release_causes"),
     "adopting-reopens-declines": ("src/candidates.rs", "is_refused(p, on_main) && !is_refused(p, on_source)", "is_refused(p, on_main) && !is_refused(p, on_source) && p.k > 99", "candidates"),
+    # The report of unapproved text.
+    "unrelated-approvals-clear": ("src/closing.rs", "h.held(h.op(z).author, MAIN).covers(Caps::ADOPT) && is_about(review, z, c)", "h.held(h.op(z).author, MAIN).covers(Caps::ADOPT) || is_about(review, z, c) && false", "release_causes"),
+    "anyone-clears": ("src/closing.rs", "h.held(h.op(z).author, MAIN).covers(Caps::ADOPT) && is_about(review, z, c)", "is_about(review, z, c)", "release_causes"),
     # Linked copies (C3).
     "copies-beside-their-sources": ("src/judge.rs", "op.branch == MAIN && follows(p)", "op.branch == MAIN && (follows(p) || true)", "candidates"),
     "copies-of-other-text": ("src/judge.rs", "rest.starts_with(text.as_str())", "rest.len() >= text.len()", "judge"),

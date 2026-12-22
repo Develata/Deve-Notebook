@@ -3,13 +3,14 @@
 //! what a client must do.
 
 use adoption_model::candidates::{decline, redo, restore, undo, undo_adoption};
-use adoption_model::closing::{frees, unapproved};
+use adoption_model::closing::{Clears, frees, unapproved, unapproved_by};
 use adoption_model::commands::{D, E, P, Q, adopt, merge_in_full, undo_agent};
 use adoption_model::interference::alarms;
 use adoption_model::judge::Reject;
 use adoption_model::op::{Adopts, CharId, Dag, Ix, Kind, MAIN, Piece, Receipt, Set};
 use adoption_model::properties::{Property, check_all, shows_unseen};
 use adoption_model::review::Design;
+use adoption_model::rights::Caps;
 use adoption_model::scenarios::{
     B, DOC, Setting, Splice, delete, insert, propose, proposed, reading,
 };
@@ -133,7 +134,10 @@ fn two_cancellations_side_by_side_show_what_neither_did() {
     assert_eq!(reading(&t, known | by_d), "ab2");
     let all = known | by_p | by_d;
     assert_eq!(reading(&t, all), "ab12");
-    assert_eq!(unapproved(&t.h, all), [CharId { op: ONE, k: 0 }]);
+    assert_eq!(
+        unapproved(&t.review(DESIGN), all),
+        [CharId { op: ONE, k: 0 }]
+    );
     assert!(by_d.iter().all(|o| frees(&t.h, o)));
     let review = t.review(DESIGN);
     let approving = review.approving(all);
@@ -195,12 +199,16 @@ fn a_redo_that_uncovers_wants_all_it_brings_back() {
 
 /// The agent writes `12` and deletes `1`. Both are adopted.
 fn adopted(deps: Deps) -> (Trace, Set, Ix) {
-    let setting = Setting::new(DESIGN, deps, Ids::Rising);
+    adopted_in(DESIGN, deps)
+}
+
+fn adopted_in(design: Design, deps: Deps) -> (Trace, Set, Ix) {
+    let setting = Setting::new(design, deps, Ids::Rising);
     let (mut t, _) = proposed(setting, "ab", vec![insert(2, "12")]);
     let known = t.h.all();
     let gone = delete_first(&mut t, known);
     let known = known.with(gone);
-    let known = known | adopt(&mut t, DESIGN, Q, known, B, &[]).unwrap();
+    let known = known | adopt(&mut t, design, Q, known, B, &[]).unwrap();
     assert_eq!(reading(&t, known), "ab2");
     (t, known, gone)
 }
@@ -224,10 +232,60 @@ fn an_undo_right_alone_can_fork_past_the_rule() {
         let all = known | undone | beside;
         assert_eq!(reading(&t, all), "ab12");
         let first = CharId { op: ONE, k: 0 };
-        assert_eq!(unapproved(&t.h, all), [first]);
-        assert_eq!(unapproved(&t.h, known), []);
+        assert_eq!(unapproved(&t.review(DESIGN), all), [first]);
+        assert_eq!(unapproved(&t.review(DESIGN), known), []);
         assert!(!beside.iter().any(|o| frees(&t.h, o)));
         assert!(!undone.iter().any(|o| frees(&t.h, o)));
+    }
+}
+
+/// In C1r nothing refuses an undo that shows text for the first time, and it
+/// needs no `ADOPT`. So the report asks what its signer held.
+#[test]
+fn whoever_holds_adopt_signs_for_what_an_undo_shows() {
+    for (who, is_reported) in [(D, true), (P, false)] {
+        let (mut t, known, gone) = adopted_in(Design::C1Ranges, Deps::Full);
+        let undone = undo(&mut t, who, known, Set::one(gone)).unwrap();
+        assert!(undone.iter().all(|u| !t.h.needs(u).covers(Caps::ADOPT)));
+        let known = known | undone;
+        assert_eq!(reading(&t, known), "ab12");
+        let review = t.review(Design::C1Ranges);
+        assert_eq!(!unapproved(&review, known).is_empty(), is_reported);
+        let by_needs = unapproved_by(&review, known, Clears::NeededAndAbout);
+        assert!(!by_needs.is_empty());
+    }
+}
+
+/// An approval of something else does not clear the report, also when its
+/// signer has the text on `MAIN`, and also when it is for the same proposal.
+/// Whoever holds `ADOPT` signs for the text by an undo and a redo.
+#[test]
+fn an_unrelated_approval_does_not_clear_the_report() {
+    for design in [Design::C1Ranges, Design::C1Guarded] {
+        let (mut t, known, _) = adopted_in(design, Deps::Full);
+        let undone = undo_agent(&mut t, D, known).unwrap();
+        let of_insert = undone.filter(|u| t.h.covers(u).has(ONE));
+        let beside = redo(&mut t, D, known | of_insert, of_insert).unwrap();
+        let known = known | undone | beside;
+        let first = [CharId { op: ONE, k: 0 }];
+        assert_eq!(unapproved(&t.review(design), known), first);
+
+        let more = vec![vec![Splice::One(insert(0, "3"))]];
+        let more = propose(&mut t, design, known, (B, DOC), more).unwrap();
+        let known = known | more.iter().copied().collect();
+        let known = known | adopt(&mut t, design, P, known, B, &[]).unwrap();
+        assert_eq!(reading(&t, known), "3ab12");
+        let review = t.review(design);
+        assert_eq!(unapproved(&review, known), first);
+        for wording in [Clears::Needed, Clears::NeededAndAdopts] {
+            assert_eq!(unapproved_by(&review, known, wording), []);
+        }
+
+        let known = known | undo(&mut t, P, known, Set::one(ONE)).unwrap();
+        let hidden = known.filter(|u| t.h.op(u).author == P && t.h.covers(u).has(ONE));
+        let known = known | redo(&mut t, P, known, hidden).unwrap();
+        assert_eq!(reading(&t, known), "3ab12");
+        assert_eq!(unapproved(&t.review(design), known), []);
     }
 }
 
@@ -249,6 +307,12 @@ fn a_delete_of_hidden_text_does_not_count_as_shown() {
         assert_eq!(reading(&t, known), "ab2");
         let back = undo(&mut t, E, known, Set::one(own));
         assert_eq!(back, Err(Reject::Unauthorized));
+        // Side by side with the other undo it passes, and is reported.
+        let before = known.filter(|i| t.h.op(i).author != D);
+        let beside = undo(&mut t, E, before, Set::one(own)).unwrap();
+        assert_eq!(reading(&t, known | beside), "ab12");
+        let first = [CharId { op: ONE, k: 0 }];
+        assert_eq!(unapproved(&t.review(DESIGN), known | beside), first);
     }
 }
 

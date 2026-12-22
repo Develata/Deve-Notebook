@@ -8,6 +8,7 @@
 
 use crate::judge::History;
 use crate::op::{CharId, Dag, Ix, Kind, MAIN, Piece, Set};
+use crate::review::Review;
 use crate::rights::Caps;
 use std::collections::BTreeSet;
 
@@ -82,16 +83,62 @@ pub fn uncovers(h: &History, o: Ix) -> bool {
     !uncovered(h, o).is_empty()
 }
 
-/// The same asked about a version instead of an op: the text on `MAIN` at `v`
-/// that a proposal had deleted and that no op with `ADOPT` showed. No rule
-/// that reads the past of one op can keep this empty, because two ops that do
-/// not know each other can show it together. A client can report it.
-pub fn unapproved(h: &History, v: Set) -> Vec<CharId> {
-    let dags: BTreeSet<Dag> = v.iter().map(|i| h.op(i).dag).collect();
+// ---- The report ----
+
+/// When an op `z` on `MAIN` clears the report of a character `c`. Each
+/// wording asks that `MAIN` shows `c` right after `z`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Clears {
+    /// `z` needed `ADOPT`. The first wording. An op about something else, by
+    /// someone who has `c` on `MAIN` already, clears it too.
+    Needed,
+    /// `z` needed `ADOPT`, and showed `c` or adopts its insert. Every later
+    /// receipt for the same proposal does.
+    NeededAndAdopts,
+    /// `z` needed `ADOPT` and is about `c`. In C1r an undo needs no `ADOPT`,
+    /// so nobody can sign for what an undo shows.
+    NeededAndAbout,
+    /// The signer of `z` held `ADOPT`, and `z` is about `c`. The one taken.
+    HeldAndAbout,
+}
+
+/// `z` is *about* `c` iff it made `c` visible, so that `MAIN` does not show
+/// `c` at `past(z)`, or it releases `c`: a receipt that brings a restore of
+/// `c`, or an op that cancels what hid `c`.
+fn is_about(review: &Review, z: Ix, c: CharId) -> bool {
+    !shows(review.h, review.h.past(z), c) || review.releases(z, Piece { op: c.op, k: c.k })
+}
+
+fn clears(review: &Review, z: Ix, c: CharId, wording: Clears) -> bool {
+    let h = review.h;
+    let needed = || h.needs(z).covers(Caps::ADOPT);
+    h.op(z).branch == MAIN
+        && shows(h, h.past_plus(z), c)
+        && match wording {
+            Clears::Needed => needed(),
+            Clears::NeededAndAdopts => {
+                needed() && (!shows(h, h.past(z), c) || h.adopted(z).has(c.op))
+            }
+            Clears::NeededAndAbout => needed() && is_about(review, z, c),
+            Clears::HeldAndAbout => {
+                h.held(h.op(z).author, MAIN).covers(Caps::ADOPT) && is_about(review, z, c)
+            }
+        }
+}
+
+/// The uncover rule asked about a version instead of an op: the text on
+/// `MAIN` at `v` that a proposal had deleted and that no op in `v` clears. No
+/// rule that reads the past of one op can keep this empty, because two ops
+/// that do not know each other can show it together. An engine can report it.
+pub fn unapproved(review: &Review, v: Set) -> Vec<CharId> {
+    unapproved_by(review, v, Clears::HeldAndAbout)
+}
+
+pub fn unapproved_by(review: &Review, v: Set, wording: Clears) -> Vec<CharId> {
+    let dags: BTreeSet<Dag> = v.iter().map(|i| review.h.op(i).dag).collect();
     let texts = dags.into_iter().filter(|d| matches!(d, Dag::Text(_)));
-    let mut found: Vec<CharId> = texts.flat_map(|d| undeleted(h, v, d)).collect();
-    let approving = v.filter(|z| h.needs(z).covers(Caps::ADOPT));
-    found.retain(|&c| !approving.iter().any(|z| shows(h, h.past_plus(z), c)));
+    let mut found: Vec<CharId> = texts.flat_map(|d| undeleted(review.h, v, d)).collect();
+    found.retain(|&c| !v.iter().any(|z| clears(review, z, c, wording)));
     found
 }
 

@@ -941,7 +941,9 @@ impl History {
         let maps = |&(op, source): &(Ix, Ix)| {
             past.has(op) && past.has(source) && self.op(op).branch == MAIN && on_source(source)
         };
+        let is_frontier = matches!(receipt.adopts, Adopts::Frontier(_));
         if receipt.source == MAIN
+            || is_frontier && named.is_empty()
             || !named.within(past)
             || !named.iter().all(on_source)
             || !receipt.generated.iter().all(maps)
