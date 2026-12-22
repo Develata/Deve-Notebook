@@ -251,4 +251,7 @@ fn cli_recover_derived() {
     stop(host);
     fs::rename(&f.store, f.base.path().join("aside")).unwrap();
     refused_recovery(recover(&f), "StoreMissing");
+    // Another code of a refused start names no command.
+    let (line, _) = failed(f.command(&["repo", "status"]));
+    assert_eq!(line, "StoreMissing\n");
 }
