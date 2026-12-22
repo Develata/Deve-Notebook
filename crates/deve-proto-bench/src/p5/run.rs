@@ -101,8 +101,8 @@ counters! {
     diff_calls,
     splices,
     admission_copies,
-    order_in_slot,
-    full_order_rebuilds,
+    diff_since,
+    diff_since_named,
 }
 fn boundary(p: Point) -> Option<(Point, bool)> {
     use Point::*;
@@ -127,7 +127,8 @@ fn boundary(p: Point) -> Option<(Point, bool)> {
         DiffBacktrackBegin | DiffBacktrackEnd => (DiffBacktrackBegin, p == DiffBacktrackBegin),
         DiffSlideBegin | DiffSlideEnd => (DiffSlideBegin, p == DiffSlideBegin),
         DiffReplayBegin | DiffReplayEnd => (DiffReplayBegin, p == DiffReplayBegin),
-        OrderInSlotBegin | OrderInSlotEnd => (OrderInSlotBegin, p == OrderInSlotBegin),
+        SinceBegin | SinceEnd => (SinceBegin, p == SinceBegin),
+        SinceNamedBegin | SinceNamedEnd => (SinceNamedBegin, p == SinceNamedBegin),
         _ => return None,
     })
 }
@@ -171,7 +172,6 @@ pub(super) struct Report {
     holds: Vec<u64>,
     samples: Vec<u64>,
     pub restores: usize,
-    pub first_build_load: Option<u64>,
     command: bool,
     stack: Vec<Open>,
 }
@@ -198,9 +198,6 @@ impl Report {
         phase.growth = phase.peak.saturating_sub(live);
         phase.transient = phase.peak.saturating_sub(heap::live_bytes());
         if let Some(parent) = self.stack.last_mut() {
-            if id == Point::ViewLoadBegin && parent.id == Point::SavepointAfter {
-                self.first_build_load.get_or_insert(phase.elapsed);
-            }
             parent.phase.nested += phase.elapsed;
         } else {
             self.whole.nested += phase.elapsed;

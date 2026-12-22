@@ -14,7 +14,7 @@ use anyhow::{Context, Result, ensure};
 use deve_core::Point::{self, *};
 use serde_json::{Value, json};
 
-pub(in crate::p5) const PHASES: [Point; 14] = [
+pub(in crate::p5) const PHASES: [Point; 15] = [
     SavepointAfter,
     ViewLoadBegin,
     ViewReplayBegin,
@@ -28,7 +28,8 @@ pub(in crate::p5) const PHASES: [Point; 14] = [
     CommitInfoBegin,
     CommitBegin,
     EventsBegin,
-    OrderInSlotBegin,
+    SinceBegin,
+    SinceNamedBegin,
 ];
 
 pub(in crate::p5) struct Row {
@@ -147,7 +148,13 @@ impl Recorder for Records {
         r.rebased = c.rebased;
         r.build_ns = c.build_ns;
         if r.stale && !matches!(m.class, Class::Undo | Class::Redo) {
-            r.replay_ns = c.report.first_build_load.context("missing B replay")?;
+            // The older version: the list from C's replica, and its names
+            // when the answer needs them (D93).
+            r.replay_ns = c
+                .report
+                .phase_ns(SinceBegin)
+                .context("missing older version")?
+                + c.report.phase_ns(SinceNamedBegin).unwrap_or(0);
         }
         r.diff_ns = [DiffTrimBegin, DiffSlideBegin, DiffReplayBegin]
             .into_iter()

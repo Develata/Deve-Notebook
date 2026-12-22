@@ -21,7 +21,6 @@ use std::cell::Cell;
 use support::{World, actor, key, repo, seed};
 
 thread_local! {
-    pub(super) static QUERIES: Cell<usize> = const { Cell::new(0) };
     static SIGNED: Cell<usize> = const { Cell::new(0) };
     #[cfg(feature = "testkit")]
     static UNARMED_CHECKS: Cell<usize> = const { Cell::new(0) };
@@ -430,19 +429,22 @@ fn stale_reads_follow_the_edits_since_the_base() {
 }
 
 #[test]
-fn slot_trigger_zero_and_shared_once() {
+fn stale_edit_lists_once_and_names_only_for_a_refusal() {
     let x = Payload::Insert {
         pos: 4,
         text: "X".into(),
     };
     let d = Payload::Delete { pos: 1, len: 4 };
-    for (changes, spans, calls, merge) in [
+    // The list is asked for once per stale edit, whatever it holds; names
+    // only by a refusal whose detail reaches a nameless run (D93): here,
+    // the characters `d` deleted since the base, which held them.
+    for (changes, spans, named, merge) in [
         (vec![x.clone()], vec![(1, 4)], 0, false),
-        (vec![d.clone()], vec![(1, 4)], 0, false),
-        (vec![x.clone(), d.clone()], vec![(3, 0)], 0, false),
-        (vec![x.clone(), d.clone()], vec![(1, 1)], 0, false),
+        (vec![d.clone()], vec![(1, 4)], 1, false),
+        (vec![x.clone(), d.clone()], vec![(3, 0)], 1, false),
+        (vec![x.clone(), d.clone()], vec![(1, 1)], 1, false),
         (vec![x.clone(), d.clone()], vec![(0, 1)], 0, true),
-        (vec![x.clone(), d.clone()], vec![(1, 2), (3, 2)], 1, true),
+        (vec![x.clone(), d.clone()], vec![(1, 2), (3, 2)], 0, true),
         (vec![x, d], vec![(1, 2), (3, 2)], 1, false),
     ] {
         setup(changes, |e, doc, base| {
@@ -468,8 +470,8 @@ fn slot_trigger_zero_and_shared_once() {
             )
             .unwrap();
             let s = e.open_session(key("D2")).unwrap();
-            QUERIES.set(0);
-            let answer = e.command(&s, [1; 16], &r).unwrap();
+            let (answer, counts) =
+                deve_ledger::store::with_hook_counts(|| e.command(&s, [1; 16], &r).unwrap());
             let CommandAnswer::Settled(CommandSettlement::Settled {
                 settlement: Settlement::Receipt(r),
                 ..
@@ -477,15 +479,17 @@ fn slot_trigger_zero_and_shared_once() {
             else {
                 panic!()
             };
+            let overlaps = spans.len() == 2;
             assert_eq!(
                 r.detail_tag,
-                if merge {
-                    if calls == 0 { 0 } else { 4 }
-                } else {
-                    16
+                match (merge, overlaps) {
+                    (true, false) => 0,
+                    (true, true) => 4,
+                    (false, _) => 16,
                 }
             );
-            assert_eq!(QUERIES.get(), calls, "{spans:?}");
+            assert_eq!(counts.diff_since, 1, "{spans:?}");
+            assert_eq!(counts.diff_since_named, named, "{spans:?}");
         });
     }
 }

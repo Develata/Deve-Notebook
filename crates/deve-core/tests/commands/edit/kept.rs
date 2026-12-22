@@ -211,7 +211,8 @@ fn kept_stale_edit_keeps_only_the_tip() {
     admit(&mut e, &peer(b, 20, ins(2, "!")));
     let before = materializations(&e);
     success(&mut e, 1, &edit(b, false, &[(0, 0, "x")]), 1);
-    assert_eq!(materializations(&e) - before, 2, "base and tip");
+    // B comes from the tip's replica (D93): one view, not two.
+    assert_eq!(materializations(&e) - before, 1, "the tip");
     assert_eq!(
         kept_heads(&e, MAIN, Scope::Document(doc())),
         Some(text_heads(&e))

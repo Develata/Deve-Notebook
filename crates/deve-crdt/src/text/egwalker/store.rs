@@ -335,6 +335,13 @@ impl Store {
         *self.ids.get(i as usize)
     }
 
+    pub(super) fn try_id(&self, i: u32) -> Step<OpId> {
+        self.ids
+            .try_get(i as usize)
+            .copied()
+            .ok_or("store event: id index")
+    }
+
     pub(super) fn rec(&self, i: u32) -> EventView {
         self.try_rec(i).expect("event is stored")
     }

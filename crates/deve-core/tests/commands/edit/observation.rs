@@ -136,32 +136,47 @@ fn diff_points_follow_search_backtrack_and_fallback() {
 }
 
 #[test]
-fn hidden_order_points_wrap_the_slot_query() {
+fn since_points_wrap_the_list() {
+    fn check(point: Point, _: usize) {
+        match point {
+            SinceBegin | SinceNamedBegin => {
+                take_hook_counts();
+            }
+            SinceEnd => assert_eq!(take_hook_counts().diff_since, 1),
+            SinceNamedEnd => assert_eq!(take_hook_counts().diff_since_named, 1),
+            _ => {}
+        }
+    }
+    let kinds = [
+        SinceBegin,
+        SinceEnd,
+        SinceNamedBegin,
+        SinceNamedEnd,
+        CommandPreflightBegin,
+    ];
     let (_db, mut e, b) = setup("abcde");
     admit(&mut e, &peer(b, 30, del(2, 1)));
     admit(&mut e, &peer(b, 31, ins(2, "X")));
-    let points = trace_checked(
-        |point, _| match point {
-            OrderInSlotBegin => {
-                take_hook_counts();
-            }
-            OrderInSlotEnd => assert_eq!(take_hook_counts().order_in_slot, 1),
-            _ => {}
-        },
-        || {
-            success(&mut e, 1, &edit(b, true, &[(1, 3, "")]), 1);
-        },
-    );
+    // A refusal reads names; a `--merge` commit does not (D93).
+    let points = trace_checked(check, || {
+        let r = answer(&mut e, 1, &edit(b, false, &[(1, 3, "")]));
+        assert!(matches!(r.state, ReceiptState::Rejected { .. }), "{r:?}");
+    });
     assert_eq!(
-        selected(
-            &points,
-            &[OrderInSlotBegin, OrderInSlotEnd, CommandPreflightBegin]
-        ),
+        selected(&points, &kinds),
         [
-            (OrderInSlotBegin, 1),
-            (OrderInSlotEnd, 1),
-            (CommandPreflightBegin, 1)
+            (SinceBegin, 1),
+            (SinceEnd, 1),
+            (SinceNamedBegin, 1),
+            (SinceNamedEnd, 1)
         ]
+    );
+    let points = trace_checked(check, || {
+        success(&mut e, 2, &edit(b, true, &[(1, 3, "")]), 1);
+    });
+    assert_eq!(
+        selected(&points, &kinds),
+        [(SinceBegin, 1), (SinceEnd, 1), (CommandPreflightBegin, 1)]
     );
     assert_eq!(read(&mut e).text, "aXe");
 }

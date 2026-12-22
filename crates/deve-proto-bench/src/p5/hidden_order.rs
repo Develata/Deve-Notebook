@@ -19,20 +19,23 @@ pub(super) fn cases(smoke: bool) -> Vec<String> {
     histories
         .into_iter()
         .flat_map(|n| {
-            slots.iter().flat_map(move |slot| {
-                ["resident", "rebuild"].map(|mode| format!("{mode}-{n}-{slot}"))
-            })
+            slots
+                .iter()
+                .flat_map(move |slot| ["whole", "tail"].map(|list| format!("{list}-{n}-{slot}")))
         })
         .collect()
 }
 pub(super) fn run(case: Case) -> Result<Value> {
-    let (walker, rest) = case.name.split_once('-').unwrap();
-    let resident = walker == "resident";
+    // `whole`: the list rebuilds the whole history, so every run has its
+    // name. `tail`: it rebuilds from a critical prefix inside B.
+    let (list, rest) = case.name.split_once('-').unwrap();
+    let whole = list == "whole";
     let (history, slot) = rest.split_once('-').unwrap();
     let (history, slot) = (history.parse::<usize>()?, slot.parse::<usize>()?);
     let mut s = Setup::new(case, false)?;
-    // X2 with a long prefix. A linear history leaves the walker cleared.
-    let prefix = history - 2 - slot.div_ceil(1 << 19) - usize::from(resident);
+    // X2 with a long prefix. A linear history keeps a critical prefix
+    // inside B (`tail`).
+    let prefix = history - 2 - slot.div_ceil(1 << 19) - usize::from(whole);
     s.history(prefix)?;
     let b = s.text(ins(prefix, "abcde"))?;
     s.text(Payload::Delete {
@@ -42,9 +45,9 @@ pub(super) fn run(case: Case) -> Result<Value> {
     for i in (0..slot).step_by(1 << 19) {
         s.text(ins(prefix + 2 + i, &"X".repeat((slot - i).min(1 << 19))))?;
     }
-    if resident {
-        // A concurrent root past the test slot forces an empty-prefix
-        // walker. Two open heads keep it resident until the next command.
+    if whole {
+        // A concurrent root past the test slot leaves no critical prefix
+        // inside B but the empty one.
         let root = s.writer.text(
             &s.repo,
             s.doc,
@@ -56,7 +59,7 @@ pub(super) fn run(case: Case) -> Result<Value> {
     }
     let mut h = s.open(case, None)?;
     h.read(MAIN, &At::Tip)?;
-    let mut result = json!({"walker":walker,"history":history,"slot_chars":slot,"hidden_chars":1});
+    let mut result = json!({"list":list,"history":history,"slot_chars":slot,"hidden_chars":1});
     for merge in [false, true] {
         let cmd = h.edit(
             b,
@@ -73,10 +76,15 @@ pub(super) fn run(case: Case) -> Result<Value> {
             "unexpected {:?}",
             r.state
         );
+        // D93: a `--merge` commit never asks for names. A refusal asks
+        // when its detail reaches a nameless run: a deleted character older
+        // than the prefix the list rebuilds from. In `whole` that prefix is
+        // the empty one, so `diff_since` names every run and the refusal
+        // never asks for names.
         let counts = report.counts();
         ensure!(
-            counts.order_in_slot == 1 && counts.full_order_rebuilds == u64::from(!resident),
-            "unexpected slot or rebuild count: {counts:?}"
+            counts.diff_since == 1 && counts.diff_since_named == u64::from(!merge && !whole),
+            "unexpected list counts: {counts:?}"
         );
         result[if merge { "merge" } else { "refusal" }] = report.value();
     }

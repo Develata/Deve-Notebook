@@ -236,8 +236,8 @@ pub struct ReferenceText {
 }
 
 #[cfg(all(test, feature = "testkit"))]
-#[path = "reference/slot_tests.rs"]
-mod slot_tests;
+#[path = "reference/since_tests.rs"]
+mod since_tests;
 
 /// The undo state of one version `V` (spec §2–§3.1), derived from scratch.
 ///

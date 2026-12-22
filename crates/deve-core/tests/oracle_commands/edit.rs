@@ -406,14 +406,46 @@ fn edit_scenario(
         let author = held.author.unwrap_or(actor("P"));
         let now_ms = *rng.pick(&[None, Some(0), Some(0), Some(0), Some(60_000)]);
         let intent = case.intent();
-        let (decision, label) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            case.edit_in(held, author, &draft, intent, limits, now_ms)
-        }))
-        .unwrap_or_else(|e| {
-            eprintln!("edit seed {seed_value}, step {step}");
-            std::panic::resume_unwind(e)
-        });
+        let ((decision, label), counts) =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                deve_core::with_hook_counts(|| {
+                    case.edit_in(held, author, &draft, intent, limits, now_ms)
+                })
+            }))
+            .unwrap_or_else(|e| {
+                eprintln!("edit seed {seed_value}, step {step}");
+                std::panic::resume_unwind(e)
+            });
         let mut reached = |f| *facets.entry(f).or_default() += 1;
+        // D93: only a refusal or a whole text may ask for names.
+        let whole = matches!(draft.input, DraftInput::Whole(_));
+        if counts.diff_since > 0 {
+            reached("a stale edit");
+            match &decision {
+                Decision::Plan(..) if whole => reached("a stale whole text committed"),
+                Decision::Plan(_, Detail::Overlaps(_)) => reached("a stale --merge with overlaps"),
+                Decision::Plan(..) => reached("stale splices committed"),
+                Decision::Refused(..) => reached("a stale edit refused"),
+                _ => {}
+            }
+            if on != BranchId::MAIN {
+                reached("a stale edit on the proposal");
+            }
+            let other = |id: &OpId| {
+                let target = case.world.ops.get(id).map(|op| op.target);
+                target.is_some_and(|t| t != Target::Tree && t != Target::Doc(doc))
+            };
+            if draft.base.iter().any(other) {
+                reached("a stale base with another document's op");
+            }
+        }
+        if counts.diff_since_named > 0 {
+            match &decision {
+                Decision::Refused(..) => reached("names for a refusal"),
+                _ if whole => reached("names for a whole text"),
+                _ => panic!("seed {seed_value}, step {step}: names for {decision:?}"),
+            }
+        }
         match &decision {
             Decision::Plan(ops, detail) => {
                 if matches!(detail, Detail::Overlaps(_)) {
@@ -710,6 +742,15 @@ fn edit_against_oracle() {
         "a refusal with several hunks",
         "an intruder",
         "--merge refused for a slide",
+        "a stale edit",
+        "stale splices committed",
+        "a stale whole text committed",
+        "a stale --merge with overlaps",
+        "a stale edit refused",
+        "a stale edit on the proposal",
+        "a stale base with another document's op",
+        "names for a refusal",
+        "names for a whole text",
     ] {
         assert!(facets.contains_key(f), "{f} never reached");
     }

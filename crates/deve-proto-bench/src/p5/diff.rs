@@ -241,7 +241,7 @@ pub(super) fn run(case: Case) -> Result<Value> {
         "diff: {:?}",
         r.state
     );
-    ensure!(h.e.test_command_reads().fed > 0, "base not replayed");
+    ensure!(report.counts().diff_since == 1, "older version not listed");
     // All synthetic cases are ASCII. Both ends differ whenever the
     // middles are materialized, so each byte becomes one four-byte scalar.
     let mut working = report.diff_working_peak().map(|bytes| bytes as u64);

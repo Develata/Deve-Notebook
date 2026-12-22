@@ -168,14 +168,28 @@ pub(super) fn summarize(out: &mut Value, scenario: &str, cases: &[Value]) -> Res
             )
         }
         "hidden_order" => {
+            // Evidence recorded before D93 times the hidden-order query,
+            // which no longer exists: it is not read as a list's time.
+            for c in cases {
+                for mode in ["refusal", "merge"] {
+                    ensure!(
+                        c[mode]["phases"].get("OrderInSlot").is_none(),
+                        "{}: recorded under the phase OrderInSlot, from before D93",
+                        c["case"]
+                    );
+                }
+            }
             out["timings"] = by_case(cases, |c| {
-                let times = |r: &Value| json!({"command_ns":r["whole"]["ns"], "slot_ns":r["phases"]["OrderInSlot"]["ns"]});
+                let times = |r: &Value| {
+                    json!({"command_ns":r["whole"]["ns"],
+                    "since_ns":r["phases"]["Since"]["ns"], "named_ns":r["phases"]["SinceNamed"]["ns"]})
+                };
                 json!({"refusal":times(&c["refusal"]), "merge":times(&c["merge"])})
             });
             (
-                "Refusal and merge with one hidden target, resident and rebuilt walkers",
-                "order_in_slot call",
-                // Each child asserts one slot call in each of its two commands.
+                "Refusal and merge with one hidden target; the list from the empty prefix (whole) or from one inside the base (tail)",
+                "list since the base",
+                // Each child asserts one list in each of its two commands.
                 2 * trials,
             )
         }

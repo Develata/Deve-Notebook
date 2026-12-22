@@ -631,9 +631,14 @@ into `cases` to avoid duplicating detailed reports.
   peak within the corrected bound. `--mutant inflate-peak` raises the
   measured `joint` peak above it and must prevent publication.
 - `hidden_order` counts visible intruders in the slot, with one additional
-  hidden target. Compare a resident full walker (two heads) with a linear
-  history that forces a whole-history rebuild before the slot call.
-  Each command must make one observed slot call.
+  hidden target, and times the list since the base (D93): the `Since`
+  phase, and apart the `SinceNamed` phase when a refusal needs names.
+  Each command must make one list call; a `--merge` commit makes no named
+  call. The cases are named by what the list does. In `tail` (a linear
+  history) it rebuilds from a critical prefix inside the base, so a refusal
+  asks for names. In `whole` a concurrent root leaves only the empty
+  prefix, so the list rebuilds the whole history, names every run, and a
+  refusal asks for no names.
 - `tables` measures a synthetic signed history, validates answer digests
   across the rebuild, and reports redb table statistics, a single signed
   append’s writes and rebuild writes.
@@ -757,11 +762,11 @@ are listed in `maximum_at_percentiles`.
 
 Each edit base consists of actual document heads or one own op.
 At dispatch the last published engine heads are current because only
-the single writer updates hot documents. A stale edit must replay B.
-Use the first preparation ViewLoad, excluding loads of a cold current
-version and post-commit loads. A fresh cache miss also loads a view,
-so check dispatch heads as well. Controls use the head check alone and
-have no B replay. The send-time estimate can disagree after queueing or
+the single writer updates hot documents. A stale edit lists the runs
+since B from C's replica (D93); B is not replayed. Its `Since` phase,
+with `SinceNamed` when the answer needs names, is the older version.
+A stale edit needs both that phase and a dispatch head check. Controls
+use the head check alone and have no list. The send-time estimate can disagree after queueing or
 receipt resolution. Both directions are counted. Rebased commands have
 no matching send estimate.
 
