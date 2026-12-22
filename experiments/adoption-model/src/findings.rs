@@ -451,9 +451,9 @@ pub fn unapproved_text(designs: [Design; 2], tiers: &[Tier]) -> String {
         let mut visit = |t: &mut Trace, _: &[Step]| {
             let (review, v) = (t.review(design), t.h.all());
             let is_decline = |i| matches!(t.h.op(i).kind, Kind::Decline { .. });
-            let has_declines = usize::from(!v.iter().any(is_decline));
+            let without = usize::from(!v.iter().any(is_decline));
             for (n, (wording, _)) in found.iter_mut().zip(WORDINGS) {
-                n[has_declines] += usize::from(!unapproved_by(&review, v, wording).is_empty());
+                n[without] += usize::from(!unapproved_by(&review, v, wording).is_empty());
             }
         };
         search(design, seed, tier, cap(design, tier), &mut visit);
