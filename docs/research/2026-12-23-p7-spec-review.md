@@ -46,7 +46,7 @@ B2 and B3 are closed with remarks. **B1 stays open:** the fix put the recovery i
 | **N9.** The hand-over takes an entry without comparing it with the record | True, a gap | Compare repository, instance and digest; otherwise `JournalCorrupt` |
 | **N10.** Four wordings | True | As the report says |
 
-With N1 to N3 repaired this way, `init` changes in four places and not two: the chain, the recovery step, the second status after the card, and the error mapping. "The pieces" and "Not verified" would say so. Everything stays inside `apps/deve`. O1 to O13 stay as they are, but for one more erratum under O10.
+With N1 to N3 repaired this way, `init` changes in four places and not two: the chain, the recovery step, the second status after the card, and the error mapping. "The pieces" and "Not verified" would say so. The code stays inside `apps/deve`, but two signed texts change, and both would be new points for the owner under O10: P4b's "The seam" lists the seam's calls, and the recovery step is one more; and S2 §1.8 lets a re-run consume a note by `method` and `target`, where `init` would match by request ID. N7 changes the result table under O4. The other items are not touched.
 
 Headings in the reports are one level lower than in the originals; nothing else is changed.
 
