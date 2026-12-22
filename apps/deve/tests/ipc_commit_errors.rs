@@ -70,9 +70,21 @@ fn ipc_commit_error_no_receipt() {
             let call = prepared.write(&f, "new ");
             let host = commit_failing(&f, error);
             fails(&host, &call, Error::StoreIo(unknown()), "StoreIo").await;
-            let _ = stopped_by(host);
+            // The host ends with the first cause, whatever closing the store
+            // then answers: only the failed publishing leaves it unclosable.
+            match (error, stopped_by(host)) {
+                (CommitError::Refused | CommitError::Published, StoreError::Commit(_)) => {}
+                (CommitError::Returned, StoreError::InjectedSettlementFault(_)) => {}
+                (_, other) => panic!("{error:?}: {other:?}"),
+            }
             assert!(
                 f.log().contains("store_failed cause=StoreIo"),
+                "{}",
+                f.log()
+            );
+            assert_eq!(
+                f.log().contains("close_failed"),
+                error == CommitError::Published,
                 "{}",
                 f.log()
             );

@@ -2,7 +2,7 @@
 //! the reply slot, so a slow reader cannot block its own ReplyFree or Closed.
 use super::{
     Config, Hooks, Point,
-    log::Log,
+    log::{Event, Log},
     missing::Missing,
     read::{self, Reads},
     receipt, settle,
@@ -204,8 +204,14 @@ impl Worker {
                 }
                 #[cfg(not(feature = "testkit"))]
                 writer.run();
-                let result = writer.engine.close();
-                result.and(writer.failure.map_or(Ok(()), Err))
+                let closed = writer.engine.close();
+                if closed.is_err()
+                    && let Some(log) = &writer.log
+                {
+                    log.event(Event::CloseFailed);
+                }
+                // The first cause outranks what closing answers.
+                writer.failure.map_or(closed, Err)
             })?;
         Ok(Self {
             queue,

@@ -264,9 +264,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         Ok(pair) => pair,
         Err(e) => {
             log.event(Event::PublishFailed);
-            if worker.shutdown().is_err() {
-                log.event(Event::CloseFailed);
-            }
+            let _ = worker.shutdown();
             return Err(StartFailure::from(e).into());
         }
     };
@@ -275,9 +273,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     if let Err(error) = hooks.before_ready() {
         drop(listener);
         let _ = remove(meta.as_ref());
-        if worker.shutdown().is_err() {
-            log.event(Event::CloseFailed);
-        }
+        let _ = worker.shutdown();
         return Err(io_failure("before ready", error));
     }
     let server = serve::Server {
@@ -308,9 +304,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         hooks.reached(Point::SocketRemoved);
     }
     let closed = worker.shutdown();
-    if closed.is_err() {
-        log.event(Event::CloseFailed);
-    } else {
+    if closed.is_ok() {
         log.event(Event::Closed(start.elapsed().as_millis()));
     }
     hooks.reached(Point::Closed);

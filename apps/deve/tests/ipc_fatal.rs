@@ -114,9 +114,11 @@ fn ipc_fatal_blocked_subscriber() {
         let f = Fixture::initialized();
         let Damaged { before, after } = damaged(&f).await;
         // Only the fatal deadline can drop the subscriber.
-        let host = f.start_with(|config, _| {
+        let watch = Watch::default();
+        let host = f.start_with(|config, env| {
             config.drain = Duration::from_secs(1);
             config.limits.write_ms = 600_000;
+            env.hooks = Arc::new(watch.clone());
         });
         let (mut subscriber, _) = host.connected().await;
         let call = resume(after.scope(), after.cursor.clone(), after.fingerprint);
@@ -126,14 +128,19 @@ fn ipc_fatal_blocked_subscriber() {
         let large = "z".repeat(600_000);
         let call = splice_call(&f, 400, after.doc, after.head, &[(0, 0, &large)]);
         let head = committed(peer(&host).await.call(&call).await.unwrap());
-        // It stops inside the first push, with a write it has no answer to.
+        // It stops inside the first push, with a write it has no answer to: the
+        // engine has committed it, and the answer waits behind the push.
         let mut received = subscriber.bytes(64).await;
         let mine = splice_call(&f, 401, after.doc, head, &[(0, 0, "mine ")]);
+        let answers = watch.count(Point::Answer(0));
         subscriber.call("w", &mine).await;
+        watch.until(Point::Answer(0), answers + 1).await;
         let stopping = Instant::now();
         corrupt(&host, &before).await;
         let error = stopped_by(host);
         assert!(matches!(error, StoreError::StoreCorrupt(_)), "{error:?}");
+        // Far past the configured second, for a loaded machine. With no
+        // deadline the host would wait out `write_ms`.
         assert!(
             stopping.elapsed() < Duration::from_secs(8),
             "past the deadline"
@@ -143,17 +150,18 @@ fn ipc_fatal_blocked_subscriber() {
         assert!(!opcodes.contains(&8), "a Close reached a blocked writer");
         assert!(cut || received.len() < large.len(), "all of it was sent");
 
+        assert!(
+            !String::from_utf8_lossy(&received).contains(r#""id":"w""#),
+            "the write was answered"
+        );
+
         // The same client, on the next host: its write by its status, then its
         // stream from the last cursor it installed.
         let host = f.start();
         let (id, digest) = request(&mine);
         let mut back = peer(&host).await;
         let found = lookup(&mut back, id, digest).await;
-        if found == StatusOutcome::Unknown {
-            committed(back.call(&mine).await.unwrap());
-        } else {
-            assert!(matches!(found, StatusOutcome::Receipt(_)), "{found:?}");
-        }
+        assert!(matches!(found, StatusOutcome::Receipt(_)), "{found:?}");
         let mut held = after.held;
         let call = resume(before.scope(), after.cursor, after.fingerprint);
         subscribe(&mut back, &call).await;
@@ -274,7 +282,7 @@ fn ipc_read_io_stop() {
         writer.error(Some("b"), stopped).await;
         writer.close(1011, "StoreIo").await;
         let error = stopped_by(host);
-        assert!(!matches!(error, StoreError::StoreCorrupt(_)), "{error:?}");
+        assert!(matches!(error, StoreError::Io(_)), "{error:?}");
 
         let host = f.start();
         let (id, digest) = request(&write);
