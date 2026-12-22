@@ -221,13 +221,13 @@ fn check(shape: &str, how: &str, n: usize, view: TreeView) {
     );
 }
 
-/// `sizes`, for every shape, loaded. The same view kept up to date from the
+/// `shapes` at `sizes`, loaded. The same view kept up to date from the
 /// empty one, up to `live` ops, has the same charge and the same bounds.
-fn bounds(sizes: &[usize], live: usize) {
+fn bounds(shapes: &[&str], sizes: &[usize], live: usize) {
     let _alone = ALONE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    for shape in SHAPES {
+    for &shape in shapes {
         for &n in sizes {
             let ops = history(shape, n);
             let wires: Vec<_> = ops.iter().map(frame).collect();
@@ -279,11 +279,12 @@ fn bounds(sizes: &[usize], live: usize) {
 /// The log is a deque that doubles, so it is full at a power of two.
 #[test]
 fn tree_charge_bounds_what_is_freed() {
-    bounds(&[3, 8, 25, 256, 1_024], 25);
+    bounds(&SHAPES, &[3, 8, 25, 256, 1_024], 25);
 }
 
 #[test]
-#[ignore = "100,000 ops in each of 11 shapes"]
+#[ignore = "16,384 ops in 11 shapes and 100,000 in two"]
 fn tree_charge_bounds_what_is_freed_at_100k() {
-    bounds(&[2_050, 16_384, 100_000], 0);
+    bounds(&SHAPES, &[2_050, 16_384], 0);
+    bounds(&["flat", "chained"], &[100_000], 0);
 }

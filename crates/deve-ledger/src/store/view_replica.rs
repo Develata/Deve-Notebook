@@ -180,7 +180,7 @@ impl TreeCharge {
                 // of the next move of the same node.
                 (600 + 184 * grown + 2 * change.name.len() as u64, 0)
             }
-            TreeOp::Undo { .. } => (640, 140),
+            TreeOp::Undo { .. } => (640, 144),
             TreeOp::Revert { .. } => (640, 96),
         };
         // The first `Undo` allocates the maps that only control ops use.
