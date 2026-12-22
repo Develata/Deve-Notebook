@@ -176,7 +176,8 @@ points! {
         DiffBacktrackBegin => DiffBacktrackEnd,
         DiffSlideBegin => DiffSlideEnd,
         DiffReplayBegin => DiffReplayEnd,
-        OrderInSlotBegin => OrderInSlotEnd,
+        SinceBegin => SinceEnd,
+        SinceNamedBegin => SinceNamedEnd,
     }
 }
 
@@ -318,10 +319,10 @@ pub struct HookCounts {
     pub splices: u64,
     /// Admission vectors copied into a published commit event.
     pub admission_copies: u64,
-    /// Queries counted by the kernel across all replicas on this thread.
-    pub order_in_slot: u64,
-    /// Full-order rebuilds counted by the kernel on this thread.
-    pub full_order_rebuilds: u64,
+    /// Calls of the kernel's `diff_since` on this thread.
+    pub diff_since: u64,
+    /// Calls of the kernel's `diff_since_named` on this thread.
+    pub diff_since_named: u64,
 }
 
 impl HookCounts {
@@ -459,13 +460,10 @@ pub fn with_point_observer<T>(
 // (including unwind) and take. Inner work never leaks into the restored scope.
 fn counts_slot(hooks: &mut Hooks) -> &mut HookCounts {
     use deve_crdt::text::EgWalkerText;
-    let now = (
-        EgWalkerText::order_in_slot_calls(),
-        EgWalkerText::full_order_rebuilds(),
-    );
+    let now = EgWalkerText::diff_since_calls();
     let previous = std::mem::replace(&mut hooks.kernel_snapshot, now);
-    hooks.counts.order_in_slot += now.0 - previous.0;
-    hooks.counts.full_order_rebuilds += now.1 - previous.1;
+    hooks.counts.diff_since += now.0 - previous.0;
+    hooks.counts.diff_since_named += now.1 - previous.1;
     &mut hooks.counts
 }
 

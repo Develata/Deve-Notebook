@@ -198,6 +198,52 @@ mod tests {
         }
     }
 
+    /// The 32 bytes `first`, `rest` 30 times and `last`.
+    fn encoding(first: u8, rest: u8, last: u8) -> SignerKey {
+        let mut key = [rest; 32];
+        key[0] = first;
+        key[31] = last;
+        SignerKey(key)
+    }
+
+    /// `y = 3` is a valid key; `y = 3 + p` decodes to the same point and is
+    /// refused, also right after the key it stands for.
+    #[test]
+    fn accepted_keys_refuse_a_second_encoding() {
+        let canonical = encoding(3, 0, 0);
+        let second = encoding(0xf0, 0xff, 0x7f);
+        let point = |key: &SignerKey| {
+            VerifyingKey::from_bytes(&key.0)
+                .unwrap()
+                .to_edwards()
+                .compress()
+        };
+        assert_eq!(point(&canonical), point(&second));
+        let mut keys = AcceptedKeys::default();
+        for _ in 0..2 {
+            assert!(!keys.accept(&second));
+            assert!(keys.accept(&canonical));
+        }
+        assert!(!keys.accept(&second));
+    }
+
+    /// Small-order points `y = 0` and `y = 1`, each canonical and as `y + p`.
+    #[test]
+    fn accepted_keys_refuse_small_order() {
+        let mut keys = AcceptedKeys::default();
+        for bad in [
+            encoding(0, 0, 0),
+            encoding(1, 0, 0),
+            encoding(0xed, 0xff, 0x7f),
+            encoding(0xee, 0xff, 0x7f),
+        ] {
+            assert!(VerifyingKey::from_bytes(&bad.0).unwrap().is_weak());
+            assert!(!keys.accept(&bad));
+            assert!(keys.accept(&good(1)));
+            assert!(!keys.accept(&bad));
+        }
+    }
+
     proptest::proptest! {
         /// The memory changes no answer, whatever the order: good keys, more
         /// of them than it holds, among their one-byte neighbours.

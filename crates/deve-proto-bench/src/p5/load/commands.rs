@@ -289,9 +289,9 @@ impl Host<'_> {
         );
         let is_edit = !matches!(m.class, Class::Undo | Class::Redo);
         let stale = if is_edit {
-            let replayed = report.first_build_load.is_some();
-            ensure!(!behind || replayed, "stale base without ViewLoad");
-            replayed && behind
+            let listed = report.phase_ns(deve_core::Point::SinceBegin).is_some();
+            ensure!(!behind || listed, "stale base without the older version");
+            listed && behind
         } else {
             behind
         };

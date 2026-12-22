@@ -250,7 +250,7 @@
 use super::control::{self, Flip};
 use super::doc::Doc;
 use super::seq::{Cursor, Item, Seq, Summary};
-use super::slots::SlotRun;
+use super::since::DiffRun;
 use super::store::{Kind, Store};
 use deve_model::{CharId, OpId};
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
@@ -674,54 +674,64 @@ impl Walker {
         })
     }
 
-    /// Enumerates an open interval of a full walker. Both bounds are
-    /// character numbers, so finding the interval does not scan its prefix.
-    pub(super) fn order_in_slot(
-        &self,
-        store: &Store,
-        left: Option<u32>,
-        right: Option<u32>,
-        out: &mut Vec<SlotRun>,
-    ) {
-        debug_assert_eq!(self.base, 0);
-        let anchor = |number| {
-            let key = Key::Char(number);
-            let c = self.lookup(key).expect("slot anchor must have a record");
-            let r = self.seq.get(c);
-            assert!(r.eff.visible(), "slot anchor must be visible");
-            (c, key.minus(r.key))
-        };
-        let right = right.map(anchor);
-        let (mut cursor, mut start) = match left {
-            Some(left) => {
-                let (c, offset) = anchor(left);
-                (Some(c), offset + 1)
+    /// The runs between the prepare version (the older one) and the effect
+    /// version (the newer one), in sequence order: one pass over the
+    /// records (`since` module docs, step 3). A base record has no
+    /// identity, so it is never `New` here, and with `named` never `Lost`
+    /// either; either is an error.
+    pub(super) fn since_runs(&self, store: &Store, named: bool) -> Step<Vec<DiffRun>> {
+        let mut out: Vec<DiffRun> = Vec::new();
+        for r in self.seq.iter() {
+            let len = r.len;
+            match (r.prep.visible(), r.eff.visible()) {
+                (false, false) => {}
+                (true, true) => match out.last_mut() {
+                    Some(DiffRun::Same { len: n }) => *n += len,
+                    _ => out.push(DiffRun::Same { len }),
+                },
+                (false, true) => {
+                    if matches!(r.key, Key::Base(_)) {
+                        return Err("text since: base character only in the newer version");
+                    }
+                    match out.last_mut() {
+                        Some(DiffRun::New { len: n }) => *n += len,
+                        _ => out.push(DiffRun::New { len }),
+                    }
+                }
+                (true, false) => {
+                    let first = match r.key {
+                        Key::Base(_) if named => {
+                            return Err("text since: base character lost in the named form");
+                        }
+                        Key::Base(_) => None,
+                        Key::Char(n) => Some(CharId {
+                            op: store.try_id(r.op)?,
+                            offset: n
+                                .checked_sub(store.try_rec(r.op)?.chars_start)
+                                .ok_or("text since: character number")?,
+                        }),
+                    };
+                    match (out.last_mut(), first) {
+                        (
+                            Some(DiffRun::Lost {
+                                first: None,
+                                len: n,
+                            }),
+                            None,
+                        ) => *n += len,
+                        (
+                            Some(DiffRun::Lost {
+                                first: Some(f),
+                                len: n,
+                            }),
+                            Some(id),
+                        ) if f.op == id.op && f.offset + *n == id.offset => *n += len,
+                        _ => out.push(DiffRun::Lost { first, len }),
+                    }
+                }
             }
-            None => (self.seq.first(), 0),
-        };
-        while let Some(c) = cursor {
-            let r = self.seq.get(c);
-            let stop = right.filter(|&(bound, _)| bound == c);
-            let end = stop.map_or(r.len, |(_, offset)| offset);
-            assert!(start <= end, "slot anchors must be ordered");
-            if start < end {
-                let Key::Char(number) = r.key else {
-                    unreachable!("a full walker has no base records");
-                };
-                out.push(SlotRun {
-                    op: store.id(r.op),
-                    offset: number - store.rec(r.op).chars_start + start,
-                    len: end - start,
-                    visible: r.eff.visible(),
-                });
-            }
-            if stop.is_some() {
-                return;
-            }
-            cursor = self.seq.next(c);
-            start = 0;
         }
-        assert!(right.is_none(), "slot anchors must be ordered");
+        Ok(out)
     }
 
     /// Splits record `c` so that a record starts at its offset `at`, and

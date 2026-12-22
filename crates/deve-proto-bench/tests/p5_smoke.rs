@@ -674,23 +674,34 @@ fn p5_hidden_order_smoke() {
     let v = smoke("hidden_order", &[], None);
     assert_eq!(v["samples"], 16);
     assert_eq!(v["cases"].as_array().unwrap().len(), 8);
-    assert_eq!(case(&v, "resident-8-1")["walker"], "resident");
-    assert_eq!(case(&v, "rebuild-8-1")["walker"], "rebuild");
+    assert_eq!(case(&v, "whole-8-1")["list"], "whole");
+    assert_eq!(case(&v, "tail-8-1")["list"], "tail");
     for c in v["cases"].as_array().unwrap() {
+        let timings = &v["timings"][c["case"].as_str().unwrap()];
         for mode in ["merge", "refusal"] {
-            assert_eq!(
-                v["timings"][c["case"].as_str().unwrap()][mode]["slot_ns"],
-                c[mode]["phases"]["OrderInSlot"]["ns"]
-            );
-            assert_eq!(
-                c[mode]["phases"]["OrderInSlot"]["hooks"]["order_in_slot"],
-                1
-            );
-            assert_eq!(
-                c[mode]["whole"]["hooks"]["full_order_rebuilds"],
-                u64::from(c["walker"] == "rebuild")
-            );
+            let since = &c[mode]["phases"]["Since"];
+            assert_eq!(timings[mode]["since_ns"], since["ns"]);
+            assert_eq!(since["calls"], 1);
+            assert_eq!(since["hooks"]["diff_since"], 1);
+            assert!(c[mode]["phases"].get("OrderInSlot").is_none());
         }
+        assert!(c["merge"]["phases"].get("SinceNamed").is_none());
+        assert!(timings["merge"]["named_ns"].is_null());
+        assert_eq!(c["merge"]["whole"]["hooks"]["diff_since_named"], 0);
+        // The named form's time stands on its own in a refusal that needs
+        // names. In `whole` `diff_since` already rebuilds from the empty
+        // prefix and names every run; a `--merge` commit has none (D93).
+        let named = &c["refusal"]["phases"]["SinceNamed"];
+        if c["list"] == "whole" {
+            assert!(named.is_null());
+            assert_eq!(c["refusal"]["whole"]["hooks"]["diff_since_named"], 0);
+            continue;
+        }
+        assert_eq!(named["calls"], 1);
+        assert_eq!(named["hooks"]["diff_since_named"], 1);
+        assert_eq!(named["hooks"]["diff_since"], 0);
+        assert!(named["ns"].as_u64().unwrap() > 0);
+        assert_eq!(timings["refusal"]["named_ns"], named["ns"]);
     }
 }
 #[test]
@@ -807,7 +818,7 @@ fn p5_nv1_smoke() {
         assert_eq!(group["command"]["sum_ns"], sum);
         assert_eq!(phases.get("Diff").is_some(), name.ends_with("_whole"));
         if !matches!(name, "undo" | "redo") {
-            assert_eq!(phases["ViewLoad"]["count"], count);
+            assert_eq!(phases["OlderVersion"]["count"], count);
         }
     }
     assert_eq!(v["samples"], n);

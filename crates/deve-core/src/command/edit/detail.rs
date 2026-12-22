@@ -41,7 +41,7 @@ impl Delta {
         let (lo, hi) = if r.lo == r.hi {
             (
                 r.lo.saturating_sub(1),
-                r.hi.saturating_add(1).min(self.b.len),
+                r.hi.saturating_add(1).min(self.b_len),
             )
         } else {
             (r.lo, r.hi)

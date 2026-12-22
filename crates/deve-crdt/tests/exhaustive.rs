@@ -206,7 +206,7 @@ use common::replay_past::{Applied, RefPast, asked_since, text_questions, tree_qu
 use deve_crdt::causal_order;
 use deve_crdt::testkit::tree_stats;
 use deve_crdt::text::{EgWalkerText, ReferenceText, TextReplica, VisibleChar, to_string};
-use deve_crdt::tree::{MoveTree, TreeEntry, TreeReplica};
+use deve_crdt::tree::{MoveTree, TreeEntry, TreeLoad, TreeReplica};
 use deve_model::{
     ActorId, CharId, Frontier, IntentId, NodeId, NodeRef, OpId, TextEvent, TextOp, TreeEvent,
     TreeMove, TreeOp,
@@ -1886,9 +1886,26 @@ fn tree_apply(state: &MoveTree, x: &TreeEvent, want: &TreeOutput, all: &[&TreeEv
     state
 }
 
+/// `TreeLoad` over a whole history gives the state of `apply` and places
+/// each move once.
+fn tree_load(all: &[&TreeEvent], want: &MoveTree) {
+    let mut past = RefPast::of_tree(all.iter().copied());
+    let mut load = TreeLoad::default();
+    for e in all {
+        load.apply_admitted(e, &mut past).unwrap();
+    }
+    let got = load.finish().unwrap();
+    let moves = all.iter().filter(|e| matches!(e.op, TreeOp::Move(_)));
+    assert!(
+        got == *want && got.replayed_entries() == moves.count() as u64,
+        "the load disagrees with apply on this history:\n{}",
+        tree_trace(all),
+    );
+}
+
 /// Checks one history `s` one event below the bound in every delivery
 /// order (its down-set lattice), then every history `s + x` at the bound
-/// with `x` maximal.
+/// with `x` maximal, each also through one `TreeLoad`.
 fn tree_check(s: &TreeSet, bound: TreeBound, counts: &mut TreeCounts) {
     let n = s.events.len();
     let full = (1u8 << n) - 1;
@@ -1945,14 +1962,16 @@ fn tree_check(s: &TreeSet, bound: TreeBound, counts: &mut TreeCounts) {
             h.push(x);
             let want = definitional(&h).0;
             let sorted: Vec<&TreeEvent> = order.iter().map(|&i| &h[i]).collect();
+            let mut whole = None;
             for state in finals {
-                tree_apply(state, &h[n], &want, &sorted);
+                whole = Some(tree_apply(state, &h[n], &want, &sorted));
                 counts.applies_top += 1;
             }
             counts.orders_top += orders[usize::from(full)];
             // Count `h` once: at the `x` that is last in its causal order.
             if order.last() == Some(&n) {
                 counts.histories_top += 1;
+                tree_load(&sorted, &whole.expect("one state at least"));
                 if counts.histories_top.is_multiple_of(64) {
                     counts.sampled += 1;
                     for (c, hit) in counts.features.iter_mut().zip(tree_features(&h)) {

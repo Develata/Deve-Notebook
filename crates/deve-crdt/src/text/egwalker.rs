@@ -342,7 +342,7 @@ mod control;
 mod doc;
 mod reporting;
 mod seq;
-mod slots;
+mod since;
 mod store;
 mod walker;
 
@@ -352,7 +352,7 @@ use crate::{ControlState, LogCorrupt, ReplayError, ReplayPast, UndoneOp};
 use control::Counts;
 use deve_model::{CharId, Frontier, OpId, TextEvent, TextOp};
 use doc::{Doc, Edit};
-pub use slots::{FullOrder, SlotRun};
+pub use since::DiffRun;
 use std::collections::{BTreeMap, BTreeSet};
 use store::{Chunked, Critical, Kind, Pending, Store};
 use walker::{Effect, Op, Path, Walker};

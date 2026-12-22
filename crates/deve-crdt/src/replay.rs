@@ -16,7 +16,8 @@ pub trait ReplayPast {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, thiserror::Error)]
 #[error("corrupt replay at {event:?}: {reason}")]
 pub struct LogCorrupt {
-    /// The event being replayed.
+    /// The event being replayed. For [`crate::text::EgWalkerText::diff_since`],
+    /// the head it names (its module docs, "Errors").
     pub event: OpId,
     /// The operation or lookup that could not proceed.
     pub reason: &'static str,

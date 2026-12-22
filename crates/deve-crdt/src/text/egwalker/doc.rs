@@ -138,6 +138,37 @@ impl Doc {
         self.seq.iter()
     }
 
+    /// The parts of the spans that cover visible positions `lo..hi`, in
+    /// document order, without changing the document. Precondition:
+    /// `lo ≤ hi ≤ len()`.
+    pub(super) fn spans_in(&self, lo: usize, hi: usize) -> Step<impl Iterator<Item = Span> + '_> {
+        if lo > hi || hi > self.len() {
+            return Err("document spans: range");
+        }
+        let mut left = u32::try_from(hi - lo).map_err(|_| "document spans: length")?;
+        let mut at = match self.seq.locate(lo, id)? {
+            Some((c, off)) if left > 0 => {
+                let off = u32::try_from(off).map_err(|_| "document spans: offset")?;
+                Some((c, off))
+            }
+            _ => None,
+        };
+        Ok(std::iter::from_fn(move || {
+            let (c, off) = at?;
+            let s = *self.seq.get(c);
+            let len = (s.len - off).min(left);
+            left -= len;
+            at = (left > 0)
+                .then(|| self.seq.next(c))
+                .flatten()
+                .map(|c| (c, 0));
+            Some(Span {
+                start: s.start + off,
+                len,
+            })
+        }))
+    }
+
     /// Splits so that a span starts at visible position `pos`, and returns
     /// that span's cursor (or the end).
     fn boundary(&mut self, pos: usize) -> Step<Option<Cursor>> {

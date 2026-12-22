@@ -473,6 +473,8 @@ Cargo can reuse a stale binary when source mtimes were backdated. Content
 hashing and `--no-reuse` alone cannot force a rebuild. **At phase exit use a
 fresh `CARGO_TARGET_DIR` and `check --no-reuse` on one SHA**, including
 all heavy rows. Do the same after restoring files with old timestamps.
+When the run has ended, delete Cargo's folders in that directory and keep
+its `acceptance/` and `nextest/`, which the ledger's records cite (D99).
 Reuse assumes deterministic tests and commands. Dynamic environment reads outside the
 tracked namespaces, ignored source files, undeclared external data and
 changes to interpreters, tools or wrappers at unchanged paths are outside the fingerprint.

@@ -78,7 +78,7 @@ fn timings<'a>(s: &mut Vec<u64>, rows: impl Iterator<Item = &'a Row> + Clone) ->
         parts(r)?;
     }
     for (i, label) in [
-        "ViewLoad",
+        "OlderVersion",
         "Diff",
         "Authorization",
         "Sign",
@@ -228,7 +228,7 @@ pub(super) fn summarize(
     v["counts"]["window"]["total"] = counts(all().filter(|r| r.scheduled >= warm));
     v["stale_commands"] = v["counts"]["whole_run"]["total"]["stale"].clone();
     v["staleness"] = json!(
-        "Edit B replay at dispatch, excluding current-head cache misses. Controls use document heads without B replay. Heads can advance in the queue, a pending own receipt can become current, and rebased requests have no send estimate."
+        "Edit older version at dispatch: the list from C's replica, excluding current-head cache misses. Controls use document heads without it. Heads can advance in the queue, a pending own receipt can become current, and rebased requests have no send estimate."
     );
     v["diff"] = json!({"trace":"Engine Point trace shows trim, slide and replay without middles or search. The scalar length delta is below D_max, ruling out precheck.","d_max":D_MAX,"w_max":W_MAX,"stop_reasons":{"one-sided":all().filter(|r|r.whole).count()},
         "scope":"All whole inserts stop after trim before either limit. No result depends on these limits. Diff times trim, slide and replay, excluding search.",
@@ -239,7 +239,7 @@ pub(super) fn summarize(
         v["phase_timings"] = pointers;
         v["latency"]["stale"] = latency;
         v["phase_scope"] = json!(
-            "ViewLoad is B alone. Trial excludes Sign. Rest includes lookup, comparison, preparation, preflight, receipt, publication and other unmarked time. Commit includes durable refusal receipts. Sums add per command, percentiles do not."
+            "OlderVersion is diff_since and diff_since_named alone; B is no longer replayed (D93). Trial excludes Sign. Rest includes lookup, comparison, preparation, preflight, receipt, publication and other unmarked time. Commit includes durable refusal receipts. Sums add per command, percentiles do not."
         );
     }
     Ok(())

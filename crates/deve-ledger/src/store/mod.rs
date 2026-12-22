@@ -58,7 +58,7 @@ pub use crash::{
     with_point_observer, with_repair_observer,
 };
 pub use deve_crdt::ReplayError;
-pub use deve_crdt::text::{ChangeSink, FullOrder, SlotRun};
+pub use deve_crdt::text::{ChangeSink, DiffRun};
 pub use deve_crdt::tree::TreeEntry;
 #[cfg(feature = "store-metrics")]
 pub use metrics::{

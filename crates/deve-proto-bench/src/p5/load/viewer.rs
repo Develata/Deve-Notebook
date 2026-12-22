@@ -57,7 +57,8 @@ impl Viewers {
             let flat = read(e, doc)?;
             let live = crate::alloc_count::live_bytes();
             let text = Rope::from_str(&flat);
-            build_bytes += crate::alloc_count::live_bytes() - live;
+            // The count is the process's: another thread may have freed more.
+            build_bytes += crate::alloc_count::live_bytes().saturating_sub(live);
             all.push(Viewer { stream, text, doc });
         }
         Ok(Self { all, build_bytes })

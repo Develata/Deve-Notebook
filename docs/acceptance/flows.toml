@@ -2597,31 +2597,31 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-control = { spec = "docs/work/2-p5.md#D70, the hidden-order query in runs (2026-12-20)", quote = "only the run's first interval taken" }
+control = { spec = "docs/work/2-p5.md#D93, step 3: the hidden-order query goes (2026-12-22)", quote = "a slot whose `Lost` runs do not move its inner gap" }
 tests = [
   { binary = "deve-core::oracle_commands", test = "models::partly_hidden_model" },
 ]
 
 [[flows]]
 id = "library_hidden_order_runs"
-outcome = "The hidden-order query's runs expand to the reference interpreter's order and visibility for every slot of every delivery prefix, and a slot of a million characters in three runs is listed as three."
+outcome = "The list since a stale base expands to the reference interpreter's order and visibility, restricted to the characters visible in either version, for every base picked in random histories and delivery orders, and a slot of a million characters, one new and the rest hidden, is listed as three runs."
 surface = "library"
 audience = "agent"
 phase = "2"
 due = "P5-6"
-spec = "docs/work/2-p5.md#The hidden-order query (owner item 6: S1 as signed)"
-quote = "as runs `(op, offset, length, visible)` of one insert's consecutive characters"
+spec = "docs/work/2-p5.md#The order since a stale base (owner item 6: S1 as signed)"
+quote = "a slot of 8 characters and one of a million, one new and the rest hidden, each list as three runs between the common ends"
 covers = ["deve-crdt"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-crdt/testkit"]
-control = { spec = "docs/work/2-p5.md#D70, the hidden-order query in runs (2026-12-20)", quote = "one run per character" }
+control = { spec = "docs/work/2-p5.md#D93, step 3: the hidden-order query goes (2026-12-22)", quote = "one run per character of a `Lost` run" }
 tests = [
-  { binary = "deve-crdt", test = "text::reference::slot_tests::order_in_slot_lists_runs_not_characters" },
-  { binary = "deve-crdt", test = "text::reference::slot_tests::order_in_slot_owner_item6_vectors" },
-  { binary = "deve-crdt", test = "text::reference::slot_tests::order_in_slot_reference_late_critical_base_and_insert_delete_controls" },
-  { binary = "deve-crdt", test = "text::reference::slot_tests::order_in_slot_reference_random_delivery_prefixes" },
+  { binary = "deve-crdt", test = "text::reference::since_tests::since_late_critical_base" },
+  { binary = "deve-crdt", test = "text::reference::since_tests::since_lists_runs_not_characters" },
+  { binary = "deve-crdt", test = "text::reference::since_tests::since_owner_item6_vectors" },
+  { binary = "deve-crdt", test = "text::reference::since_tests::since_random_histories" },
 ]
 
 [[flows]]
@@ -2640,7 +2640,7 @@ lane = "pr"
 features = ["deve-core/testkit"]
 tests = [
   { binary = "deve-core", test = "command::edit::tests::diff_defect_aborts_without_stopping" },
-  { binary = "deve-core", test = "command::edit::tests::slot_trigger_zero_and_shared_once" },
+  { binary = "deve-core", test = "command::edit::tests::stale_edit_lists_once_and_names_only_for_a_refusal" },
   { binary = "deve-core", test = "command::edit::tests::stale_reads_follow_the_edits_since_the_base" },
   { binary = "deve-core::commands", test = "decode::splices_out_of_order" },
   { binary = "deve-core::commands", test = "decode::splices_out_of_order_on_a_used_key" },
@@ -3821,7 +3821,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "a query that ignores hidden characters (the success pair's receipts become equal)" }
+control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "a new character beside a hidden one that gives no gap (the success pair)" }
 tests = [
   { binary = "deve-core::commands", test = "edit::detail::merge_hidden_receipts" },
 ]
@@ -4552,13 +4552,13 @@ external = { artifact = "target/acceptance/{source_sha}/p5/diff-grid.json", fiel
 
 [[flows]]
 id = "engine_hidden_order_measurement"
-outcome = "Running hidden-order queries with the pinned slot and history sizes records time and peak memory for queries, refusals and merged commits."
+outcome = "Running stale edits with the pinned slot and history sizes records time and peak memory of the list since the base for merged commits, and of the list and, apart, its names for refusals that need them."
 surface = "engine"
 audience = "both"
 phase = "2"
 due = "P5-7"
 spec = "docs/work/2-p5.md#P5-7: acceptance evidence"
-quote = "`order_in_slot`'s time and peak, per call and per refusal or `--merge` commit"
+quote = "the time and peak of `diff_since` for a `--merge` commit, and for a refusal of `diff_since` and, where it needs names, of `diff_since_named`, each phase on its own"
 covers = ["doc.edit"]
 kind = "observation"
 state = "planned"
