@@ -250,6 +250,7 @@
 use super::control::{self, Flip};
 use super::doc::Doc;
 use super::seq::{Cursor, Item, Seq, Summary};
+use super::since::DiffRun;
 use super::slots::SlotRun;
 use super::store::{Kind, Store};
 use deve_model::{CharId, OpId};
@@ -722,6 +723,66 @@ impl Walker {
             start = 0;
         }
         assert!(right.is_none(), "slot anchors must be ordered");
+    }
+
+    /// The runs between the prepare version (the older one) and the effect
+    /// version (the newer one), in sequence order: one pass over the
+    /// records (`since` module docs, step 3). A base record has no
+    /// identity, so it is never `New` here, and with `named` never `Lost`
+    /// either; either is an error.
+    pub(super) fn since_runs(&self, store: &Store, named: bool) -> Step<Vec<DiffRun>> {
+        let mut out: Vec<DiffRun> = Vec::new();
+        for r in self.seq.iter() {
+            let len = r.len;
+            match (r.prep.visible(), r.eff.visible()) {
+                (false, false) => {}
+                (true, true) => match out.last_mut() {
+                    Some(DiffRun::Same { len: n }) => *n += len,
+                    _ => out.push(DiffRun::Same { len }),
+                },
+                (false, true) => {
+                    if matches!(r.key, Key::Base(_)) {
+                        return Err("text since: base character only in the newer version");
+                    }
+                    match out.last_mut() {
+                        Some(DiffRun::New { len: n }) => *n += len,
+                        _ => out.push(DiffRun::New { len }),
+                    }
+                }
+                (true, false) => {
+                    let first = match r.key {
+                        Key::Base(_) if named => {
+                            return Err("text since: base character lost in the named form");
+                        }
+                        Key::Base(_) => None,
+                        Key::Char(n) => Some(CharId {
+                            op: store.try_id(r.op)?,
+                            offset: n
+                                .checked_sub(store.try_rec(r.op)?.chars_start)
+                                .ok_or("text since: character number")?,
+                        }),
+                    };
+                    match (out.last_mut(), first) {
+                        (
+                            Some(DiffRun::Lost {
+                                first: None,
+                                len: n,
+                            }),
+                            None,
+                        ) => *n += len,
+                        (
+                            Some(DiffRun::Lost {
+                                first: Some(f),
+                                len: n,
+                            }),
+                            Some(id),
+                        ) if f.op == id.op && f.offset + *n == id.offset => *n += len,
+                        _ => out.push(DiffRun::Lost { first, len }),
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Splits record `c` so that a record starts at its offset `at`, and

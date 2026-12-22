@@ -89,7 +89,38 @@ impl EgWalkerText {
     /// Streams the visible document as `(op, offset, len)` runs.
     /// Splits a document span at source insert boundaries.
     pub fn visible_runs(&self) -> impl Iterator<Item = (OpId, u32, u32)> + '_ {
-        self.doc.spans().flat_map(move |span| {
+        self.runs_of(self.doc.spans().copied())
+    }
+
+    /// Number of visible characters, in constant time.
+    pub fn visible_len(&self) -> u32 {
+        // Fewer than `u32::MAX` characters are ever inserted: the replica
+        // refuses an event past that (`ReplayError::CapacityExceeded`).
+        self.doc.len() as u32
+    }
+
+    /// The visible runs `(op, offset, len)` of the positions in `range`, as
+    /// [`Self::visible_runs`] splits them. A range past the end is cut at
+    /// [`Self::visible_len`]; an empty or reversed one gives nothing.
+    pub fn visible_runs_in(
+        &self,
+        range: std::ops::Range<u32>,
+    ) -> impl Iterator<Item = (OpId, u32, u32)> + '_ {
+        let hi = range.end.min(self.visible_len()) as usize;
+        let lo = (range.start as usize).min(hi);
+        let spans = self
+            .doc
+            .spans_in(lo, hi)
+            .expect("a clamped range is inside the document");
+        self.runs_of(spans)
+    }
+
+    /// Splits spans of character numbers at their inserts' boundaries.
+    fn runs_of<'a>(
+        &'a self,
+        spans: impl Iterator<Item = super::doc::Span> + 'a,
+    ) -> impl Iterator<Item = (OpId, u32, u32)> + 'a {
+        spans.flat_map(move |span| {
             let mut start = span.start;
             let end = span.start + span.len;
             std::iter::from_fn(move || {

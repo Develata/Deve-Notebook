@@ -239,6 +239,10 @@ pub struct ReferenceText {
 #[path = "reference/slot_tests.rs"]
 mod slot_tests;
 
+#[cfg(all(test, feature = "testkit"))]
+#[path = "reference/since_tests.rs"]
+mod since_tests;
+
 /// The undo state of one version `V` (spec §2–§3.1), derived from scratch.
 ///
 /// Invariants: `effective` holds exactly the control ops of `V` that no
