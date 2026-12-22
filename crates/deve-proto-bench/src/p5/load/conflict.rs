@@ -30,11 +30,19 @@ enum Queued {
     Undo,
     /// Keys in another document.
     Elsewhere,
+    /// A splice and a whole draft on a version the store does not have. Both
+    /// are refused before the list and the diff.
+    Unknown,
 }
 
 #[test]
 fn refused_burst_and_queued_successor() -> Result<()> {
-    for queued in [Queued::Successor, Queued::Undo, Queued::Elsewhere] {
+    for queued in [
+        Queued::Successor,
+        Queued::Undo,
+        Queued::Elsewhere,
+        Queued::Unknown,
+    ] {
         let case = Case {
             name: "conflict",
             smoke: true,
@@ -57,7 +65,8 @@ fn refused_burst_and_queued_successor() -> Result<()> {
             deve_model::Frontier::root(),
             ins(0, "xy"),
         ))?;
-        let mut fixture = setup.open(case, None)?;
+        let limits = deve_core::diff::DiffLimits::for_tests(1000, 1000);
+        let mut fixture = setup.open(case, Some(limits))?;
         let hot = [fixture.doc, other];
         let mut clients = [Client::open(&mut fixture.e, fixture.writer.clone())?];
         let mut viewers = viewer::Viewers::open(&mut fixture.e, &hot)?;
@@ -81,7 +90,10 @@ fn refused_burst_and_queued_successor() -> Result<()> {
         let sender = offer::Sender {
             tx,
             feedback: clients[0].feedback.clone(),
-            whole: Default::default(),
+            whole: (queued == Queued::Unknown)
+                .then_some(3)
+                .into_iter()
+                .collect(),
             drafts: Default::default(),
             replace: false,
         };
@@ -112,6 +124,15 @@ fn refused_burst_and_queued_successor() -> Result<()> {
             }
             Queued::Undo => {
                 schedule.extend([(Class::Undo, Base::Own(1), undo), key(Base::Own(2), 0, "N")])
+            }
+            Queued::Unknown => {
+                let nowhere = std::sync::Arc::new(vec![deve_model::OpId([7; 32])]);
+                let mut version = sh.hot[0].lock().unwrap().current.clone();
+                version.frontier = nowhere.clone();
+                schedule.extend([
+                    key(Base::Published(nowhere), 0, "A"),
+                    key(Base::Block(version), 0, "B"),
+                ])
             }
             Queued::Elsewhere => schedule.extend([
                 key(Base::Published(vec![there].into()), 1, "P"),
@@ -178,6 +199,25 @@ fn refused_burst_and_queued_successor() -> Result<()> {
             for row in &rec.rows[0][1..] {
                 assert!(row.hot == 1 && !row.rebased && !row.stale && row.refusal.is_none());
             }
+            viewers.check(&mut fixture.e)?;
+            continue;
+        }
+        if queued == Queued::Unknown {
+            for _ in 0..2 {
+                host.execute(rx.recv()?, &mut rec)?;
+            }
+            let rows = &rec.rows[0];
+            assert_eq!((rows[1].whole, rows[2].whole), (false, true));
+            for (row, finding) in rows[1..].iter().zip(&rec.findings) {
+                assert_eq!(row.refusal.as_deref(), Some("UnknownBase"));
+                assert_eq!(finding["code"], "UnknownBase");
+                assert!(!row.stale && row.diff_ns == 0);
+            }
+            assert_eq!((rec.findings.len(), rec.answers[0]), (2, (0, 3)));
+            assert_eq!(text(), "abde");
+            let mut summary = json!({});
+            nv1::summarize(&rec.rows, 0, &mut vec![], &mut summary, true)?;
+            assert_eq!(summary["diff"]["stop_reasons"]["one-sided"], 0);
             viewers.check(&mut fixture.e)?;
             continue;
         }

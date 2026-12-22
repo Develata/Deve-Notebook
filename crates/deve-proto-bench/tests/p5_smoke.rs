@@ -639,6 +639,23 @@ fn p5_v1_rerun_smoke() {
     assert_eq!(ran, rows);
 }
 
+/// A full run never writes over a measurement, nor starts beside one.
+#[test]
+fn p5_full_run_keeps_an_existing_output() {
+    let out = std::env::temp_dir().join(format!("p5-kept-{}.json", std::process::id()));
+    std::fs::write(&out, "measured").unwrap();
+    let run = binary()
+        .args(["tables", "--seed", "182", "--out"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&run.stderr);
+    assert!(err.contains("exists: move it away"), "{err}");
+    assert_eq!(std::fs::read(&out).unwrap(), b"measured");
+    assert!(!journal_path(&out).exists());
+    std::fs::remove_file(&out).unwrap();
+}
+
 /// No pair is assumed, and a full run without the traces stops before its first
 /// case.
 #[test]

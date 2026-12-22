@@ -1,5 +1,5 @@
 use super::{
-    a3, charge, diff, evidence, hidden_order,
+    a3, charge, diff, evidence, hidden_order, host,
     journal::Journal,
     load::{self, corpus},
     peaks, tables, v1_rerun,
@@ -576,6 +576,29 @@ fn check_smoke_path(path: &Path, acceptance: &Path) -> Result<()> {
     Ok(())
 }
 
+fn git(args: &[&str]) -> Result<String> {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(workspace())
+        .output()?;
+    ensure!(out.status.success(), "git {args:?}: {}", out.status);
+    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+}
+
+/// Evidence names a commit, but the build only repeats what it was told. So the
+/// checkout must be at that commit and unchanged when a run starts. It cannot
+/// show that a binary was built from changes since undone.
+pub(super) fn check_checkout(sha: &str) -> Result<()> {
+    let head = git(&["rev-parse", "HEAD"])?;
+    ensure!(
+        sha == head,
+        "the checkout is at {head}, this binary says {sha}"
+    );
+    let dirty = git(&["status", "--porcelain"])?;
+    ensure!(dirty.is_empty(), "the checkout has changes:\n{dirty}");
+    Ok(())
+}
+
 /// Run one launcher or private child invocation.
 pub fn run() -> Result<()> {
     let mut cli = std::env::args().skip(1);
@@ -583,6 +606,12 @@ pub fn run() -> Result<()> {
         .next()
         .context("p5 <scenario> --seed 182 [--out FILE] [--smoke]")?;
     let raw = cli.collect::<Vec<_>>();
+    if scenario == "host-check" {
+        let args = Args::parse(&raw, &[])?;
+        return host::check(Path::new(
+            args.get("host-evidence").context("--host-evidence DIR")?,
+        ));
+    }
     for arg in raw.iter().filter(|arg| arg.starts_with("--")) {
         ensure!(
             matches!(
@@ -668,6 +697,10 @@ pub fn run() -> Result<()> {
         return Ok(());
     }
     ensure!(args.get("case").is_none(), "--case needs --child");
+    // Before the first case: hours later is too late to miss an input.
+    if replays && !smoke {
+        diff::check_traces(diff::trace_dir(&args))?;
+    }
     let path = match args.get("out") {
         Some(path) => {
             ensure!(
@@ -682,12 +715,23 @@ pub fn run() -> Result<()> {
             path
         }
     };
+    // The rerun's steps run elsewhere.
+    let path = std::path::absolute(path)?;
     if smoke || rehearse {
         check_smoke_path(&path, &workspace().join("target/acceptance"))?;
-    }
-    // Before the first case: hours later is too late to miss an input.
-    if replays && !smoke {
-        diff::check_traces(diff::trace_dir(&args))?;
+    } else {
+        // One measurement for a commit. A second would hide the first, and a
+        // failed one would leave the first in place.
+        ensure!(
+            !path.exists(),
+            "{} exists: move it away to measure again",
+            path.display()
+        );
+        ensure!(
+            env!("DEVE_P2D_PROFILE") == "release",
+            "a full run needs a release build"
+        );
+        check_checkout(sha)?;
     }
     let machine = crate::p2d::machine()?;
     let os = machine["os"].as_str().context("missing operating system")?;
@@ -720,7 +764,8 @@ pub fn run() -> Result<()> {
     });
     if scenario == "v1-rerun" {
         let pair = pair.context("missing pair")?;
-        return v1_rerun::run(output, &path, &exe, pair, diff::trace_dir(&args), smoke);
+        let traces = std::path::absolute(diff::trace_dir(&args))?;
+        return v1_rerun::run(output, &path, &exe, pair, &traces, smoke);
     }
     let mut journal = Journal::create(&path, &output)?;
     let mut results = Vec::new();
@@ -770,6 +815,12 @@ mod tests {
         // Use existing directories as stand-ins, without creating an artifact.
         let output = workspace().join("crates/../docs/acceptance/a3.json");
         assert!(check_smoke_path(&output, &workspace().join("docs")).is_err());
+    }
+
+    #[test]
+    fn another_commit_is_refused() {
+        let error = check_checkout(&"0".repeat(40)).unwrap_err().to_string();
+        assert!(error.contains("this binary says 000"), "{error}");
     }
 
     #[test]

@@ -287,24 +287,30 @@ impl Host<'_> {
             report.counts().observations_without_counts == 0,
             "the shadow oracle ran inside the command"
         );
+        // D90: a `BaseConflict` is an answer, and any other refusal fails the
+        // run. It fails at the end, as a finding: the load goes on as after a
+        // conflict, so its times are kept. Such a refusal can come before the
+        // list and the diff.
+        let conflict = |code: &str| code.strip_prefix("BaseConflict:").map(str::to_owned);
+        let finding = matches!(&r.state, ReceiptState::Rejected { code, .. }
+            if conflict(code).is_none_or(|reason| reason.is_empty()));
         let is_edit = !matches!(m.class, Class::Undo | Class::Redo);
         let stale = if is_edit {
             let listed = report.phase_ns(deve_core::Point::SinceBegin).is_some();
-            ensure!(!behind || listed, "stale base without the older version");
+            ensure!(
+                !behind || listed || finding,
+                "stale base without the older version"
+            );
             listed && behind
         } else {
             behind
         };
         c.bases.stale += u64::from(stale);
-        check_diff(&report, whole.as_ref())?;
-        let mut finding = false;
+        if !finding || report.counts().diff_calls > 0 {
+            check_diff(&report, whole.as_ref())?;
+        }
         let refusal = match r.state {
             ReceiptState::Rejected { code, .. } => {
-                // D90: a `BaseConflict` is an answer, and any other refusal
-                // fails the run. It fails at the end, as a finding: the
-                // load goes on as after a conflict, so its times are kept.
-                let conflict = code.strip_prefix("BaseConflict:").filter(|s| !s.is_empty());
-                finding = conflict.is_none();
                 ensure!(
                     commit.is_none()
                         && r.op_count == 0
@@ -327,7 +333,11 @@ impl Host<'_> {
                         corrected: None,
                     });
                 }
-                Some(conflict.unwrap_or(&code).to_owned())
+                Some(if finding {
+                    code
+                } else {
+                    conflict(&code).context("a conflict")?
+                })
             }
             ReceiptState::Committed => {
                 ensure!(

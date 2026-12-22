@@ -478,8 +478,11 @@ DEVE_BUILD_COMMIT=$(git rev-parse HEAD) cargo run --locked --release \
 ```
 
 Use `a3`, `charge`, `peaks`, `diff`, `hidden_order`, `tables`, `keystroke`, `nv1` or
-`v1-rerun`. The launcher checks the embedded build SHA, runs one child at a time, and
-writes the combined JSON only after all cases succeed.
+`v1-rerun`. The launcher runs one child at a time, and
+writes the combined JSON only after all cases succeed. A full run needs a release
+build and a clean checkout at the binary's commit, and never writes over an
+existing output. It cannot tell that a binary was built from changes since undone,
+so build it from the clean checkout.
 
 While it runs, `<output>.cases.jsonl` holds one line for the run's identity and one
 for each case, written when the case ends: its result, or its error. A failed case
@@ -635,7 +638,7 @@ into `cases` to avoid duplicating detailed reports.
   count is d_stop for either fallback or d for success. On the pinned
   64-bit build the vector starts empty, allocates four slots on first
   push and doubles thereafter, at 24 bytes per slot. Precheck has no
-  working window. Every grid search at both scales must have a measured
+  working window. Every search past the precheck, at both scales, must have a measured
   peak within the corrected bound. `--mutant inflate-peak` raises the
   measured `joint` peak above it and must prevent publication.
 - `hidden_order` counts visible intruders in the slot, with one additional
@@ -667,7 +670,7 @@ at SavepointAfter and stops at preflight, refusal restore or receipt.
 `v1-rerun` runs the diff's tests, the differential against the oracle, the Python
 reference and the plain `diff` scenario on one commit, and writes `v1-rerun.json`. It
 requires each test by name, since Cargo exits 0 when a filter matches nothing. A full
-run also needs a clean checkout at the binary's commit.
+run checks the checkout again after the tests, which compile it.
 
 It takes no pair: `SIGNED` in `v1_rerun.rs` is the only source, and it is empty until
 the constants commit sets `DiffLimits::V1`. That commit has to give the type an
@@ -796,13 +799,16 @@ crates/deve-proto-bench/run-p5-container.sh remove "$DIR"
   build checks the commit and the traces. The corpus comes from the `metrics`
   build, as P2d's did, and `p5` from the `engine` build.
 - `full` runs P2d's host preflight first. Each run's results, a failed run's too, are
-  copied to a new directory under `DIR`. A full one that passed is also copied to
-  `target/acceptance/<commit>/p5/`, never over an existing file.
+  copied to a new directory under `DIR`, and Ctrl-C stops the container first. After
+  a full run come P2d's checks of the host: no gap in the Low Power Mode samples,
+  both power profiles off, the container's limits. Only then is the output copied to
+  `target/acceptance/<commit>/p5/`, never over an existing one, with the host's and
+  the cgroup's files in `<scenario>-container/`.
 - `rehearsal` is `--rehearse`: the real corpus, all its digest checks, and P2d's
   diagnostic load of 60 s and 3 minutes. It tries the path and is no evidence.
 - **What still differs from P2d's run:** the measured process works on a copy of the
   corpus, made inside the same container, so the copy's page cache starts in the
-  run's cgroup. The kernel can reclaim it. `cgroup.txt` keeps `memory.peak` and
+  run's cgroup, and the launcher stays in it. The kernel can reclaim it. `cgroup.txt` keeps `memory.peak` and
   `memory.events` beside `VmHWM`, which is the measured process alone. There is no
   saturation run before it, and the views have 184 MiB that P2d did not have.
 

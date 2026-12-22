@@ -230,7 +230,7 @@ pub(super) fn summarize(
     v["staleness"] = json!(
         "Edit older version at dispatch: the list from C's replica, excluding current-head cache misses. Controls use document heads without it. Heads can advance in the queue, a pending own receipt can become current, and rebased requests have no send estimate."
     );
-    v["diff"] = json!({"trace":"Engine Point trace shows trim, slide and replay without middles or search. The scalar length delta is below D_max, ruling out precheck.","d_max":D_MAX,"w_max":W_MAX,"stop_reasons":{"one-sided":all().filter(|r|r.whole).count()},
+    v["diff"] = json!({"trace":"Engine Point trace shows trim, slide and replay without middles or search. The scalar length delta is below D_max, ruling out precheck.","d_max":D_MAX,"w_max":W_MAX,"stop_reasons":{"one-sided":all().filter(|r|r.whole && r.diff_ns > 0).count()},
         "scope":"All whole inserts stop after trim before either limit. No result depends on these limits. Diff times trim, slide and replay, excluding search.",
         "client_draft":distribution(s,all().filter(|r|r.whole).map(|r|r.build_ns)),
         "clock":"Client draft construction precedes the offer. A queued rebase rebuilds before the engine call. Scheduled latency includes client delay. Command time excludes it."});

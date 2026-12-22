@@ -1,7 +1,10 @@
 //! After the owner signs the diff's limits: the diff's tests, the differential
 //! against the oracle and the `diff` scenario, once more, on the commit that sets
 //! `DiffLimits::V1` (docs/work/2-p5.md, P5-7).
-use super::{journal::Journal, run::workspace};
+use super::{
+    journal::Journal,
+    run::{check_checkout, workspace},
+};
 use crate::b3::sha256;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -76,15 +79,6 @@ const LONG: [&str; 2] = [
     "docs/research/2026-12-15-p5-diff/diff_v1.py",
 ];
 
-fn text(program: &str, args: &[&str]) -> Result<String> {
-    let out = Command::new(program)
-        .args(args)
-        .current_dir(workspace())
-        .output()?;
-    ensure!(out.status.success(), "{program} {args:?}: {}", out.status);
-    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
-}
-
 /// Each test of the output with its outcome, if the wanted ones all passed. Cargo
 /// exits 0 when a filter matches nothing, so the names count, not the status.
 fn passed(stdout: &str, wanted: &[&str]) -> Result<Value> {
@@ -146,16 +140,17 @@ pub(super) fn run(
     traces: &Path,
     smoke: bool,
 ) -> Result<()> {
-    if !smoke {
-        // The tests compile the checkout, the scenario is this binary.
-        let head = text("git", &["rev-parse", "HEAD"])?;
-        ensure!(
-            out["source_sha"] == head,
-            "the checkout is at {head}, this binary is not"
-        );
-        let dirty = text("git", &["status", "--porcelain"])?;
-        ensure!(dirty.is_empty(), "the checkout has changes:\n{dirty}");
-    }
+    let sha = out["source_sha"]
+        .as_str()
+        .context("missing source")?
+        .to_owned();
+    // A full run leaves its own evidence, a smoke only this summary of it.
+    let evidence = if smoke {
+        PathBuf::from(format!("{}.diff", path.display()))
+    } else {
+        super::artifact_path(&sha, "diff")
+    };
+    ensure!(!evidence.exists(), "{} exists", evidence.display());
     let mut journal = Journal::create(path, &out)?;
     let mut done = BTreeMap::new();
     for (binary, names) in TESTS {
@@ -180,13 +175,11 @@ pub(super) fn run(
         }
     }
 
-    // A full run leaves its own evidence, a smoke only this summary of it.
-    let evidence = if smoke {
-        PathBuf::from(format!("{}.diff", path.display()))
-    } else {
-        let sha = out["source_sha"].as_str().context("missing source")?;
-        super::artifact_path(sha, "diff")
-    };
+    if !smoke {
+        // The tests compiled the checkout, the scenario is this binary. The
+        // launcher saw the checkout before them, this is after.
+        check_checkout(&sha)?;
+    }
     let mut diff = Command::new(exe);
     diff.args(["diff", "--seed", "182"]);
     diff.args(["--d-max", &d.to_string(), "--w-max", &w.to_string()]);

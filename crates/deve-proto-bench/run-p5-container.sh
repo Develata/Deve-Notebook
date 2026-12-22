@@ -15,7 +15,8 @@ Usage: run-p5-container.sh prepare REPO COMMIT TRACES NEW_DIR
   P2D_AC_POWER=yes and P2D_NO_POWER_AUTOMATION=yes. rehearsal is the same
   corpus under P2d's diagnostic load, 60 s and 3 minutes. smoke sets up its
   own small corpus. Only full may become evidence.
-  remove drops the image and the volume. The results in DIR stay.
+  remove drops the image, the volume and any container left. The results in DIR
+  stay.
 USAGE
     exit 2
 }
@@ -65,9 +66,38 @@ prepare() {
     echo "Ready: $dir (image $name:arm64, volume $name-data, commit $commit)"
 }
 
+take() {
+    printf '%s %s\n' "$(date +%s)" "$(pmset -g | awk '/lowpowermode/ { print $2 }')"
+}
+
+# Ends the run, on its own end and on a signal alike: the container stops, and
+# what it measured leaves it before it goes. A detached container would go on
+# beside the next run.
+sampler=
+cid=
+finish() {
+    trap '' INT TERM
+    if [[ -n $sampler ]]; then
+        kill "$sampler" 2>/dev/null || true
+        sampler=
+    fi
+    [[ -n $cid ]] || return 0
+    "${docker_cmd[@]}" stop -t 5 "$cid" >/dev/null || true
+    "${docker_cmd[@]}" inspect "$cid" > "$host/container-state.json" || true
+    "${docker_cmd[@]}" logs "$cid" > "$out/log.txt" 2>&1 || true
+    "${docker_cmd[@]}" cp "$cid:/data/results/$id/." "$out/" || true
+    "${docker_cmd[@]}" rm "$cid" >/dev/null || true
+    cid=
+}
+
+fail() {
+    echo "$1. The results are in $out" >&2
+    exit 1
+}
+
 run() {
     [[ $# = 3 ]] || usage
-    local dir scenario=$2 mode=$3 name commit repo out host image cid code
+    local dir scenario=$2 mode=$3 name commit repo image code evidence
     [[ $scenario = nv1 || $scenario = keystroke ]] || usage
     local args=("$scenario" --seed 182)
     case $mode in
@@ -85,7 +115,16 @@ run() {
     commit=$(jq -er .commit "$dir/run.json")
     repo=$(jq -er .repo "$dir/run.json")
     image=$name:arm64
-    local id
+    evidence=$repo/target/acceptance/$commit/p5
+    if [[ $mode = full && ( -e $evidence/$scenario.json || -e $evidence/$scenario-container ) ]]; then
+        echo "$evidence already has $scenario: move it away to measure again" >&2
+        exit 1
+    fi
+    # Two loads would share the two CPUs.
+    if [[ -n $("${docker_cmd[@]}" ps -q --filter "name=^p5-") ]]; then
+        echo "Another p5 container is running" >&2
+        exit 1
+    fi
     id=$scenario-$mode-$(date +%s)
     out=$dir/$id
     host=$out/host
@@ -104,16 +143,16 @@ run() {
         "${docker_cmd[@]}" run "${platform[@]}" --rm --entrypoint spike2 \
             --mount "type=bind,src=$host,dst=/host,readonly" "$image" \
             spike2-run --mode host-preflight --host-evidence /host
+        [[ $(take) = *' 0' ]] || fail "Low Power Mode is on or unknown"
         printf '%s\n' 'on-ac-power-throughout: yes' 'no-power-mode-automation: yes' \
             > "$host/operator-confirmation.txt"
     fi
-    take() {
-        printf '%s %s\n' "$(date +%s)" "$(pmset -g | awk '/lowpowermode/ { print $2 }')"
-    }
     take > "$host/pmset-window.txt"
+    trap finish EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     (while :; do sleep 10; take; done) >> "$host/pmset-window.txt" &
     sampler=$!
-    trap 'kill "$sampler" 2>/dev/null || true' EXIT
 
     # The scenario copies the corpus and runs on the copy: TMPDIR keeps it on
     # the volume, off the container's overlay. The launcher and the copy's page
@@ -135,55 +174,50 @@ run() {
             rm -rf "/data/tmp/$id"
             exit "$status"
         ' sh "$id" "${args[@]}")
-    code=$("${docker_cmd[@]}" wait "$cid")
+    # In the background, so that a signal is taken at once.
+    "${docker_cmd[@]}" wait "$cid" > "$host/container-wait.txt" &
+    wait $!
+    code=$(cat "$host/container-wait.txt")
     date +%s > "$host/run-end.txt"
     take >> "$host/pmset-window.txt"
-    kill "$sampler" 2>/dev/null || true
-    trap - EXIT
     pmset -g custom > "$host/pmset-custom-after.txt"
     pmset -g batt > "$host/pmset-batt-after.txt"
-    "${docker_cmd[@]}" inspect "$cid" > "$host/container-state.json"
-    "${docker_cmd[@]}" logs "$cid" > "$out/log.txt" 2>&1
-    # Out of the container first: a failed run keeps what it measured.
-    "${docker_cmd[@]}" cp "$cid:/data/results/$id/." "$out/"
-    "${docker_cmd[@]}" rm "$cid" >/dev/null
+    finish
+    trap - EXIT INT TERM
     if [[ $code != 0 ]]; then
         cat "$out/log.txt" >&2
-        echo "$id failed with exit $code. Its results are in $out" >&2
-        exit 1
+        fail "$id failed with exit $code"
     fi
 
-    jq -e '.[0].State | .Status == "exited" and .OOMKilled == false' \
-        "$host/container-state.json" >/dev/null
-    grep -qx 'oom_kill 0' "$out/cgroup.txt"
+    grep -qx 'oom_kill 0' "$out/cgroup.txt" || fail "$id: an OOM kill, or no cgroup counters"
     jq -e --arg commit "$commit" --arg mode "$mode" --arg scenario "$scenario" '
         .source_sha == $commit and .scale == $mode and .scenario == $scenario
         and .exit_code == 0 and .vmhwm.source == "VmHWM" and .vmhwm.bytes > 0
         and (.source.working_tree_diff_sha256 == null)
-    ' "$out/$scenario.json" >/dev/null
+    ' "$out/$scenario.json" >/dev/null || fail "$id: $scenario.json is not this run's"
     if [[ $mode = full ]]; then
-        # Low Power Mode off in every sample, or the times are not evidence.
-        if grep -qv ' 0$' "$host/pmset-window.txt"; then
-            echo "Low Power Mode was on or unknown during the run: $host/pmset-window.txt" >&2
-            exit 1
-        fi
-        local evidence=$repo/target/acceptance/$commit/p5
+        # P2d's own checks: no gap in the samples, both power profiles off, the
+        # container's limits.
+        "${docker_cmd[@]}" run "${platform[@]}" --rm \
+            --mount "type=bind,src=$host,dst=/host,readonly" "$image" \
+            host-check --host-evidence /host || fail "$id is no evidence"
         mkdir -p "$evidence"
-        if [[ -e $evidence/$scenario.json ]]; then
-            echo "Kept in $out: $evidence/$scenario.json already exists" >&2
-            exit 1
-        fi
+        mkdir "$evidence/$scenario-container"
+        cp "$host"/* "$out/cgroup.txt" "$evidence/$scenario-container/"
         cp "$out/$scenario.json" "$evidence/$scenario.json"
-        echo "Evidence: $evidence/$scenario.json"
+        echo "Evidence: $evidence/$scenario.json, its container in $scenario-container"
     fi
     echo "$id passed. Its results are in $out"
 }
 
 remove() {
     [[ $# = 1 ]] || usage
-    local name
+    local name left
     name=$(jq -er .name "$1/run.json")
     [[ $name = p5-* ]]
+    left=$("${docker_cmd[@]}" ps -aq --filter "name=^$name-")
+    # shellcheck disable=SC2086 # one container ID a word
+    [[ -z $left ]] || "${docker_cmd[@]}" rm -f $left
     "${docker_cmd[@]}" volume rm "$name-data"
     "${docker_cmd[@]}" image rm "$name:arm64"
 }

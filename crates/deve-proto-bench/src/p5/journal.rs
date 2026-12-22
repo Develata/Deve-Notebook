@@ -49,9 +49,12 @@ impl Journal {
     }
 
     fn line(&mut self, value: &Value) -> Result<()> {
-        writeln!(self.file, "{value}")?;
-        self.file.sync_data()?;
-        Ok(())
+        let written = writeln!(self.file, "{value}").and_then(|()| self.file.sync_data());
+        if written.is_err() {
+            // A full disk must not lose what was just measured.
+            eprintln!("{value}");
+        }
+        written.with_context(|| format!("writing {}", self.path.display()))
     }
 
     /// Keeps a case's result and gives it back if the case passed. Findings
@@ -103,12 +106,15 @@ impl Journal {
         )
     }
 
-    /// Writes the output, then drops the file: the output holds every case.
+    /// Writes the output whole, then drops the file: the output holds every case.
     pub fn publish(self, output: &Value) -> Result<()> {
         self.check()?;
-        let mut file = File::create(&self.output)?;
+        let mut part = self.output.clone().into_os_string();
+        part.push(".part");
+        let mut file = File::create(&part)?;
         file.write_all(&serde_json::to_vec_pretty(output)?)?;
         file.sync_all()?;
+        std::fs::rename(&part, &self.output)?;
         std::fs::remove_file(&self.path)?;
         Ok(())
     }

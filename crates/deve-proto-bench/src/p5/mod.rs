@@ -5,6 +5,7 @@ mod diff;
 mod evidence;
 mod fixture;
 mod hidden_order;
+mod host;
 mod journal;
 mod keystroke;
 mod load;

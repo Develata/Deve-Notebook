@@ -279,7 +279,7 @@ pub(super) fn run(case: Case) -> Result<Value> {
         working = working.map(|bytes| bytes + bound + 1);
     }
     let exceeded = working.map(|bytes| bytes > bound);
-    if case.limits.is_none() && trace.reason != StopReason::Precheck {
+    if trace.reason != StopReason::Precheck {
         ensure!(
             exceeded == Some(false),
             "{shape} working peak {working:?} missing or exceeds {bound} bytes"
