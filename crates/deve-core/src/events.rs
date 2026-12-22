@@ -107,11 +107,13 @@ impl CommitEvent {
 /// Interest in a branch and scope and the corresponding commit channel.
 /// Dropping it releases the interest. Each message contains the full local
 /// batch so callers can install changes across scopes together.
+#[cfg(feature = "testkit")]
 pub struct Subscription {
     receiver: mpsc::Receiver<Arc<CommitEvent>>,
     _interest: Arc<()>,
 }
 
+#[cfg(feature = "testkit")]
 impl Subscription {
     /// Reads the next available atomic commit notification.
     pub fn try_recv(&self) -> Result<Arc<CommitEvent>, mpsc::TryRecvError> {
@@ -121,6 +123,8 @@ impl Subscription {
 
 type Key = (ViewTarget, BranchId);
 
+// Only a subscription makes one, so without `testkit` the list stays empty.
+#[cfg_attr(not(feature = "testkit"), allow(dead_code))]
 struct Listener {
     key: Key,
     sender: mpsc::Sender<Arc<CommitEvent>>,
@@ -131,6 +135,7 @@ struct Listener {
 pub(crate) struct Interest(Vec<Listener>);
 
 impl Interest {
+    #[cfg(feature = "testkit")]
     pub(crate) fn subscribe(&mut self, branch: BranchId, scope: Scope) -> Subscription {
         let (sender, receiver) = mpsc::channel();
         let interest = Arc::new(());

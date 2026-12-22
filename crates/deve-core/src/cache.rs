@@ -440,6 +440,7 @@ impl Views {
         std::mem::take(&mut self.work)
     }
 
+    #[cfg(feature = "testkit")]
     pub(crate) fn subscribe(&mut self, branch: BranchId, scope: Scope) -> crate::Subscription {
         let subscription = self.interest.subscribe(branch, scope);
         let key = (scope.target(), branch);
