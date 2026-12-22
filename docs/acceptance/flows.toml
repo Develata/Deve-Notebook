@@ -6195,9 +6195,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#5.6 Version references (D50)"
 quote = "and one of 524,288 gets `FrontierTooWide`"
 covers = ["frontier_ref", "FrontierTooWide"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_reads", test = "a_frontier_whose_length_is_no_count_of_heads_is_refused_at_begin" }]
 
 [[flows]]
 id = "ipc_frontier_expired"
