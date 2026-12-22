@@ -75,7 +75,12 @@ pub fn alarms(review: &Review, z: Ix, v: Set) -> Vec<Alarm> {
     let w = beside(review, batch, v);
     let before = h.main(h.past(z) - batch);
     let shown = h.main(h.past_plus(z));
-    let others = h.main(w);
+    let set_aside = if h.has_fault(Fault::OwnOpsSetAside) {
+        review.newly_adopted(z)
+    } else {
+        Set::EMPTY
+    };
+    let others = h.shown(h.view(w, MAIN) - set_aside);
     let mut found = Vec::new();
     let empty = Vec::new();
     for (&dag, new) in &shown.text {

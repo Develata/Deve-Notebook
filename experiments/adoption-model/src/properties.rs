@@ -205,20 +205,27 @@ pub fn alarms_new(t: &Trace, design: Design, new: Set) -> Alarms {
     sum
 }
 
-/// Whether `o` alone breaks P8(b).
-pub fn shows_unseen(t: &Trace, design: Design, o: Ix) -> bool {
-    !Now::new(t, design, t.h.past_plus(o)).p8_unseen().is_empty()
+/// What `o` alone shows on `MAIN` against P8(b), by cause.
+pub fn shows_unseen(t: &Trace, design: Design, o: Ix) -> Vec<String> {
+    let found = Now::new(t, design, t.h.past_plus(o)).p8_unseen();
+    found.into_iter().map(|(cause, _)| cause).collect()
 }
 
-/// Whether interference is reported at `v` for an approving op whose change
-/// is broken, and for one whose change is whole.
-pub fn interference_at(t: &Trace, design: Design, v: Set) -> (bool, bool) {
+/// The ends of the causes of P8(b) where an approver did sign for the
+/// content, although no command of theirs left it on `MAIN`.
+pub const ASKED: &str = ", restored by an approver under an undo";
+pub const BETWEEN: &str = ", shown only between two ops of an approver's command";
+
+/// Per approving op of `v`: whether interference is reported for it at `v`,
+/// and whether others broke what it approved.
+pub fn reports(t: &Trace, design: Design, v: Set) -> Vec<(bool, bool)> {
     let now = Now::new(t, design, v);
     let approving = now.review.approving(v).iter();
-    let reported = approving.filter(|&z| !alarms(&now.review, z, v).is_empty());
-    let (whole, broken): (Vec<Ix>, Vec<Ix>) =
-        reported.partition(|&z| now.broken_by_others(z).is_empty());
-    (!broken.is_empty(), !whole.is_empty())
+    let report = |z: Ix| {
+        let is_reported = !alarms(&now.review, z, v).is_empty();
+        (is_reported, !now.broken_by_others(z).is_empty())
+    };
+    approving.map(report).collect()
 }
 
 fn causes_at(
@@ -445,6 +452,13 @@ impl<'a> Now<'a> {
             let Some(node) = self.t.h.child(m) else {
                 continue;
             };
+            // A move that closed a cycle where it was signed did nothing. If it
+            // does nothing here either, nothing of it is lost.
+            let signed_at = self.t.h.view(self.t.h.past_plus(m), MAIN);
+            let places = |view: Set| self.t.h.placed_by(view, node) == Some(m);
+            if !places(signed_at) && !places(self.view) {
+                continue;
+            }
             // What `m`'s author had on `MAIN` is no surprise.
             let had = self.t.h.view(self.t.h.past(m), MAIN);
             let unseen = self.unseen_with(m) - had;
@@ -693,7 +707,6 @@ impl<'a> Now<'a> {
 
     // ---- P8(b) ----
 
-    /// For the newest op of `v`, if there is one.
     fn p8_unseen(&self) -> Causes {
         let newest = self.v.iter().filter(|&o| self.v == self.t.h.past_plus(o));
         let mut found = Vec::new();
@@ -707,18 +720,26 @@ impl<'a> Now<'a> {
             let past = self.t.h.past(o);
             let is_last = |z: Ix| !past.iter().any(|l| l > z && self.t.same_command(l, z));
             let approving = self.review.approving(past);
-            let approving = approving.filter(|z| is_last(z) && !self.t.same_command(z, o));
-            let approved: Vec<Shown> = approving
-                .iter()
-                .map(|z| self.t.h.main(self.t.h.past_plus(z)))
-                .collect();
+            let approving = approving.filter(|z| !self.t.same_command(z, o));
+            let main_at = |z: Ix| self.t.h.main(self.t.h.past_plus(z));
+            let approved: Vec<Shown> = approving.filter(is_last).iter().map(main_at).collect();
+            let excuse = |shows: &dyn Fn(&Shown) -> bool| {
+                if approving.iter().any(|z| shows(&main_at(z))) {
+                    BETWEEN
+                } else if approving.iter().any(|z| shows(&self.asked_by(z))) {
+                    ASKED
+                } else {
+                    ""
+                }
+            };
             let old = labels(self.t, &before);
             for label in self.labels.keys() {
                 let from_proposal = self.t.h.op(label.op).branch != MAIN;
                 let seen = |s: &Shown| labels(self.t, s).contains_key(label);
                 if from_proposal && !old.contains_key(label) && !approved.iter().any(seen) {
                     let what = format!("{o} shows {:?} without ADOPT", self.t.h.value(*label));
-                    found.push((format!("text of {}", self.shown_by(*label)), what));
+                    let cause = format!("text of {}{}", self.shown_by(*label), excuse(&seen));
+                    found.push((cause, what));
                 }
             }
             for (node, entry) in &self.main.tree {
@@ -729,11 +750,22 @@ impl<'a> Now<'a> {
                 let seen = |s: &Shown| s.tree.get(node) == Some(entry);
                 if by_proposal && is_new && !approved.iter().any(seen) {
                     let what = format!("{o} puts {node:?} at {entry:?} without ADOPT");
-                    found.push((format!("a place that {} gave", self.kind(by)), what));
+                    let cause = format!("a place that {} gave{}", self.kind(by), excuse(&seen));
+                    found.push((cause, what));
                 }
             }
         }
         found
+    }
+
+    /// What `z` would have shown on `MAIN` if no undo without `ADOPT` had
+    /// stood there.
+    fn asked_by(&self, z: Ix) -> Shown {
+        let h = &self.t.h;
+        let is_plain_undo = |c: Ix| {
+            h.op(c).branch == MAIN && h.op(c).is_control() && !h.needs(c).covers(Caps::ADOPT)
+        };
+        h.shown(h.view(h.past_plus(z), MAIN).filter(|c| !is_plain_undo(c)))
     }
 
     // ---- P9 ----

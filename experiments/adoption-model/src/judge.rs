@@ -6,6 +6,7 @@
 //! `docs/work/1b-undo.md` (undo, validity), `docs/work/1b-b5.md` §B.3
 //! (views), DESIGN.md §1 (receipts).
 
+use crate::closing;
 use crate::op::{
     Actor, Adopts, Branch, CharId, Dag, Ix, Key, Kind, Link, MAIN, MAX_OPS, Node, Op, Piece,
     Receipt, Set,
@@ -73,6 +74,8 @@ struct Derived {
     adopted: Set,
     /// Control op: its undo level.
     level: Caps,
+    /// Control op, under the uncover rule: what it uncovers.
+    uncovers: Vec<CharId>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -129,6 +132,10 @@ pub enum Fault {
     UndoStaysInItsPast,
     /// Restoring needs an undo right and no `ADOPT`.
     RestoreWithoutAdopt,
+    /// The interference detector reads the text of others without what the
+    /// approving op itself adopts, also where they adopted it too. Tried
+    /// against false alarms (DESIGN.md §8).
+    OwnOpsSetAside,
 }
 
 /// Admitted ops, in creation order.
@@ -143,6 +150,8 @@ pub struct History {
     rights: Rights,
     /// C3: `MAIN` shows copies, and a receipt makes nothing visible.
     copies: bool,
+    /// Whether the uncover rule holds (`closing::uncovered`).
+    guarded: bool,
     fault: Option<Fault>,
 }
 
@@ -154,6 +163,7 @@ impl History {
             order: BTreeMap::new(),
             rights,
             copies: false,
+            guarded: false,
             fault: None,
         }
     }
@@ -163,6 +173,14 @@ impl History {
         Self {
             copies: true,
             ..Self::new(rights)
+        }
+    }
+
+    /// The same with the uncover rule.
+    pub fn guarded(self) -> Self {
+        Self {
+            guarded: true,
+            ..self
         }
     }
 
@@ -176,6 +194,12 @@ impl History {
             fault: Some(fault),
             ..self
         }
+    }
+
+    /// Changes the wrong rule, for a check that compares two of them on one
+    /// history. Only for a fault that no admission reads.
+    pub fn swap_fault(&mut self, fault: Option<Fault>) -> Option<Fault> {
+        std::mem::replace(&mut self.fault, fault)
     }
 
     pub(crate) fn has_fault(&self, fault: Fault) -> bool {
@@ -632,7 +656,22 @@ impl History {
             let order = self.order_by_definition(self.all(), dag);
             self.order.insert(dag, order);
         }
+        if self.guarded {
+            let found = closing::uncovered(self, i);
+            let op = self.op(i);
+            if !found.is_empty() && !self.held(op.author, op.branch).covers(Caps::ADOPT) {
+                self.pop();
+                return Err(Reject::Unauthorized);
+            }
+            self.derived[i].uncovers = found;
+        }
         Ok(i)
+    }
+
+    /// The proposal text that the control op `i` uncovers on `MAIN`. Empty
+    /// without the uncover rule.
+    pub fn uncovers(&self, i: Ix) -> &[CharId] {
+        &self.derived[i].uncovers
     }
 
     /// An unused ID with exactly `rank` of the history's IDs below it.
@@ -648,7 +687,12 @@ impl History {
 
     /// The capabilities that the op `i` needs on its branch.
     pub fn needs(&self, i: Ix) -> Caps {
-        rights::needs(self, self.op(i), self.adopted(i), self.covers(i))
+        let needs = rights::needs(self, self.op(i), self.adopted(i), self.covers(i));
+        if self.uncovers(i).is_empty() {
+            needs
+        } else {
+            needs.and(Caps::ADOPT)
+        }
     }
 
     pub fn held(&self, actor: Actor, branch: Branch) -> Caps {
@@ -691,6 +735,7 @@ impl History {
             covers: Set::EMPTY,
             adopted: Set::EMPTY,
             level: rights::level(self, op),
+            uncovers: Vec::new(),
         };
         match &op.kind {
             Kind::Insert { pos, text } => {

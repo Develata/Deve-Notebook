@@ -3,7 +3,7 @@
 //! and writes all of its ops or none.
 
 use crate::candidates;
-use crate::candidates::is_refused_in;
+use crate::candidates::{is_refused_in, reopened};
 use crate::judge::{Entry, Reject, position};
 use crate::op::{
     Actor, Adopts, Branch, CharId, Dag, Ix, Key, Kind, MAIN, Node, Piece, Receipt, Set,
@@ -214,6 +214,10 @@ pub(crate) fn choice(
 fn r2_adopt(t: &mut Trace, w: &mut Writer, source: Branch, refuse: &[Piece]) -> Result<(), Reject> {
     // Step 2: the edits, under the receipt's intent, that hide the parts
     // not adopted.
+    let mut declines = refuse.to_vec();
+    let again = reopened(t, Design::R2, w.known, source);
+    declines.extend(again.into_iter().filter(|p| !refuse.contains(p)));
+    let refuse = &declines[..];
     decline_by_edits(t, w, source, refuse)?;
     // Step 3: the receipt.
     let adopted = proposal(t, w.known, source);

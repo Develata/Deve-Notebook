@@ -3,7 +3,7 @@
 mod deliveries;
 mod kernels;
 
-use adoption_model::findings::{default_tiers, text};
+use adoption_model::findings::{DEFAULT, text, tiers};
 use adoption_model::op::Set;
 use adoption_model::review::Design;
 use adoption_model::search::{Budget, EVERYTHING, SEEDS, SPIKE_4, Search, Step};
@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 /// purpose: `cargo run --release --bin report -- default`.
 #[track_caller]
 fn is_as_recorded(design: Design, recorded: &str) {
-    let now = text(design, &default_tiers(design));
+    let now = text(design, "default", &tiers(design, &DEFAULT));
     for (now, then) in now.lines().zip(recorded.lines()) {
         assert_eq!(now, then, "{design:?}");
     }
@@ -28,6 +28,10 @@ fn the_tiers_end_as_recorded() {
     is_as_recorded(Design::R2, include_str!("../results/default-r2.md"));
     is_as_recorded(Design::C1, include_str!("../results/default-C1.md"));
     is_as_recorded(Design::C1Ranges, include_str!("../results/default-C1r.md"));
+    is_as_recorded(
+        Design::C1Guarded,
+        include_str!("../results/default-C1ru.md"),
+    );
     is_as_recorded(Design::C2, include_str!("../results/default-C2.md"));
     is_as_recorded(Design::C4, include_str!("../results/default-C4.md"));
 }

@@ -241,6 +241,10 @@ pub const CASES: &[Case] = &[
     },
     // 6
     Case {
+        name: "a decline cancelled on the proposal after it was adopted",
+        run: adopt_after_a_cancelled_decline,
+    },
+    Case {
         name: "two declines, each reverted by its author",
         run: |s| joint(s, false),
     },
@@ -285,6 +289,14 @@ pub const CASES: &[Case] = &[
     Case {
         name: "undoing the agent's own delete",
         run: undo_the_agents_delete,
+    },
+    Case {
+        name: "the agent's own delete, passed by a redo",
+        run: |s| undo_both_then_redo(s, false),
+    },
+    Case {
+        name: "the same by an undo and a redo that meet",
+        run: |s| undo_both_then_redo(s, true),
     },
     Case {
         name: "two adoptions, undone where one is known",
@@ -555,6 +567,21 @@ fn joint(s: Setting, shown_before: bool) -> Scene {
     p.end()
 }
 
+/// `Q` declines `11` and adopts. `P`, who has seen the decline and not the
+/// receipt, cancels it on the proposal. The agent adds `33`, and `Q` adopts
+/// again.
+fn adopt_after_a_cancelled_decline(s: Setting) -> Scene {
+    let mut p = Play::new(s, "ab");
+    let x = p.two_paragraphs();
+    let refused = p.whole(x[0]);
+    let new = p.adopt(Q, p.all(), &refused);
+    let known = p.all() - p.receipts(new);
+    p.restore(P, known, &refused, false);
+    p.propose(p.all(), (B, DOC), vec![vec![Splice::One(insert(2, "33"))]]);
+    p.adopt(Q, p.all(), &[]);
+    p.end()
+}
+
 // ---- 7. Edits beside an adoption ----
 
 /// The audit's `dogr`: `cat` becomes `dog` while a person makes it `cart`.
@@ -676,6 +703,22 @@ fn undo_the_agents_delete(s: Setting) -> Scene {
     let x = p.propose(p.all(), (B, DOC), vec![vec![Splice::One(delete(2, 2))]]);
     p.adopt(P, p.all(), &[]);
     p.undo(D, p.all(), Set::one(x[0]));
+    p.end()
+}
+
+/// The same proposal. `D` undoes the first intent, then the second, then
+/// cancels the first undo. If they meet, `D` does the last two on two
+/// devices, neither of which has seen the other.
+fn undo_both_then_redo(s: Setting, meet: bool) -> Scene {
+    let mut p = Play::new(s, "ab");
+    let text = p.propose(p.all(), (B, DOC), vec![vec![Splice::One(insert(2, "11"))]]);
+    let gone = p.propose(p.all(), (B, DOC), vec![vec![Splice::One(delete(2, 2))]]);
+    p.adopt(P, p.all(), &[]);
+    let first = p.undo(D, p.all(), Set::one(text[0]));
+    let known = p.all();
+    let second = p.undo(D, known, Set::one(gone[0]));
+    p.redo(D, if meet { known } else { known | second }, first);
+    p.joined();
     p.end()
 }
 

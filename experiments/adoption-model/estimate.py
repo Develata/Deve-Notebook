@@ -15,12 +15,19 @@ to an upper bound. Per seed, for a design whose review commands write no insert
 from collections import Counter
 
 SEED = ("agent+", "agent+")
-FULL = dict(agent=3, withdraw=1, undo=1, person=1, decline=2, adopt=2, restore=1)
+NONE = dict(undo_one=0, redo=0, redo_one=0)
+FULL = dict(NONE, agent=3, withdraw=1, undo=1, person=1, decline=2, adopt=2, restore=1)
 SPIKE = dict(FULL, agent=2, withdraw=0, decline=1)
 REVIEW = dict(FULL, agent=2, person=0, restore=2)
+UNDOS = dict(FULL, withdraw=0, undo=0, person=0, decline=1, undo_one=2, redo_one=1)
 DEFAULT = [("everything", FULL, 2), ("spike 4's commands", SPIKE, 3)]
-RELEASE = [("everything", FULL, 4), ("spike 4's commands", SPIKE, 5), ("everything but edits, 2 restores", REVIEW, 5)]
-SEEDS, CANDIDATES, CONTROLS = 6, 4, 2
+RELEASE = [
+    ("everything", dict(FULL, undo_one=1, redo=1, redo_one=1), 4),
+    ("spike 4's commands", SPIKE, 5),
+    ("everything but edits, 2 restores, 1 redo", dict(REVIEW, redo=1), 5),
+    ("undos of single intents", UNDOS, 5),
+]
+SEEDS, CANDIDATES, CONTROLS = 8, 6, 2
 
 
 def role(command):
@@ -41,6 +48,10 @@ def commands(replica, known, ranks):
         yield "undo", 2  # the agent, or one adoption
         yield "decline", parts
         yield "adopt", 2 if declines else 1  # keep the declines, or merge in full
+        yield "undo_one", parts
+    if known.count("undo") + known.count("undo_one"):
+        yield "redo", 1
+        yield "redo_one", 2 * known.count("undo") + known.count("undo_one")  # one per `Undo`
     if declines:
         yield "restore", 2 * declines  # every decline of the part, or one's own
 
@@ -93,7 +104,7 @@ def unreduced(budget, n):
 
 
 if __name__ == "__main__":
-    for title, tiers, designs in (("default", DEFAULT, CANDIDATES + CONTROLS), ("release", RELEASE, CANDIDATES)):
+    for title, tiers, designs in (("default", DEFAULT, CANDIDATES + CONTROLS), ("release", RELEASE, 2)):
         counts = [reduced(budget, n)[-1] for _, budget, n in tiers]
         for (name, _, n), count in zip(tiers, counts):
             print(f"{title}: {name}, n = {n}: {count} histories")

@@ -153,10 +153,11 @@ pub struct Budget {
     pub decline: usize,
     pub adopt: usize,
     pub restore: usize,
-    /// Undos of one intent of the agent, and redos. The tiers of DESIGN.md
-    /// §7 have none.
+    /// Undos of one intent of the agent, redos, and redos of one `Undo`. The
+    /// default tiers have none.
     pub undo_one: usize,
     pub redo: usize,
+    pub redo_one: usize,
 }
 
 pub const EVERYTHING: Budget = Budget {
@@ -169,6 +170,7 @@ pub const EVERYTHING: Budget = Budget {
     restore: 1,
     undo_one: 0,
     redo: 0,
+    redo_one: 0,
 };
 
 pub const SPIKE_4: Budget = Budget {
@@ -182,6 +184,18 @@ pub const REVIEW: Budget = Budget {
     agent: 0,
     person: 0,
     restore: 2,
+    ..EVERYTHING
+};
+
+/// The release tier for the undos of single intents: the agent deletes its
+/// own text, and an undo right alone takes the undos one by one.
+pub const UNDOS: Budget = Budget {
+    withdraw: 0,
+    person: 0,
+    undo: 0,
+    decline: 1,
+    undo_one: 2,
+    redo_one: 1,
     ..EVERYTHING
 };
 
@@ -205,6 +219,8 @@ pub enum Command {
     UndoOne(Ix),
     /// Cancels every effective `Undo` on `MAIN` of the agent's ops.
     Redo,
+    /// Cancels this one of them.
+    RedoOne(Ix),
     /// One part, without a receipt.
     Decline(usize),
     Adopt,
@@ -226,6 +242,7 @@ impl Command {
             Self::UndoAdoption(_) => "undo adoption",
             Self::UndoOne(_) => "undo one intent",
             Self::Redo => "redo",
+            Self::RedoOne(_) => "redo one undo",
             Self::Decline(_) => "decline",
             Self::Adopt => "adopt",
             Self::AdoptBut(_) => "adopt but one",
@@ -246,6 +263,7 @@ impl Command {
             Self::UndoAgent | Self::UndoAdoption(_) => spend(&mut b.undo),
             Self::UndoOne(_) => spend(&mut b.undo_one),
             Self::Redo => spend(&mut b.redo),
+            Self::RedoOne(_) => spend(&mut b.redo_one),
             Self::Decline(_) => spend(&mut b.decline),
             Self::Adopt | Self::Merge => spend(&mut b.adopt),
             Self::AdoptBut(_) => spend(&mut b.decline).and_then(|()| spend(&mut b.adopt)),
@@ -275,6 +293,19 @@ fn edits(t: &Trace, view: Set, dag: Dag) -> Vec<Edit> {
     inserts.chain((0..len).map(Edit::Delete)).collect()
 }
 
+/// The effective `Undo`s on `MAIN` of ops of the agent. An `Undo` can also be
+/// C2's restore, which is not among them.
+fn agents_undos(t: &Trace, known: Set) -> Set {
+    let view = t.h.view(known, MAIN);
+    t.h.state(view).effective.filter(|u| {
+        let op = t.h.op(u);
+        let is_agents = |i: Ix| t.role(i) == Role::Agent;
+        matches!(op.kind, Kind::Undo { .. })
+            && op.branch == MAIN
+            && t.h.covers(u).iter().any(is_agents)
+    })
+}
+
 /// The commands that `replica` can give when it holds `known`.
 fn commands(t: &Trace, design: Design, dag: Dag, replica: usize, known: Set) -> Vec<Command> {
     let (main, proposal) = (t.h.view(known, MAIN), t.h.view(known, B));
@@ -291,6 +322,7 @@ fn commands(t: &Trace, design: Design, dag: Dag, replica: usize, known: Set) -> 
         found.extend(receipts.map(Command::UndoAdoption));
     }
     found.push(Command::Redo);
+    found.extend(agents_undos(t, known).iter().map(Command::RedoOne));
     let agents = proposal.filter(|i| t.h.op(i).author == AGENT && t.h.op(i).is_primary());
     let is_first = |i: Ix| {
         !agents
@@ -363,18 +395,10 @@ fn run(
         Command::UndoAdoption(z) => undo_adoption(t, [D, P][replica], known, z),
         Command::UndoOne(i) => undo(t, [D, P][replica], known, Set::one(i)),
         Command::Redo => {
-            let view = t.h.view(known, MAIN);
-            // An `Undo` can also be C2's restore, which stays.
-            let on_main = |u: Ix| {
-                let op = t.h.op(u);
-                let is_agents = |i: Ix| t.role(i) == Role::Agent;
-                matches!(op.kind, Kind::Undo { .. })
-                    && op.branch == MAIN
-                    && t.h.covers(u).iter().any(is_agents)
-            };
-            let undos = t.h.state(view).effective.filter(on_main);
+            let undos = agents_undos(t, known);
             redo(t, [D, P][replica], known, undos)
         }
+        Command::RedoOne(u) => redo(t, [D, P][replica], known, Set::one(u)),
         Command::Decline(i) => {
             let part = t.parts()[i].clone();
             decline(t, design, reviewer, known, b, &part)
@@ -577,6 +601,7 @@ pub fn class_of(t: &Trace, steps: &[Step]) -> String {
             let command = match step.command {
                 Command::UndoAdoption(z) => Command::UndoAdoption(place(z)),
                 Command::UndoOne(i) => Command::UndoOne(place(i)),
+                Command::RedoOne(u) => Command::RedoOne(place(u)),
                 other => other,
             };
             name += &format!("{replica}{command:?};");

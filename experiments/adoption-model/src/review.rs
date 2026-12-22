@@ -17,6 +17,8 @@ pub enum Design {
     C1,
     /// `Decline` of pieces: character ranges and single targets.
     C1Ranges,
+    /// The same with the uncover rule (`closing::uncovered`).
+    C1Guarded,
     /// Ordinary edits, each decline under its own intent.
     C2,
     /// Linked copies on `MAIN`.
@@ -27,7 +29,14 @@ pub enum Design {
 }
 
 impl Design {
-    pub const CANDIDATES: [Self; 5] = [Self::C1, Self::C1Ranges, Self::C2, Self::C3, Self::C4];
+    pub const CANDIDATES: [Self; 6] = [
+        Self::C1,
+        Self::C1Ranges,
+        Self::C1Guarded,
+        Self::C2,
+        Self::C3,
+        Self::C4,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -35,6 +44,7 @@ impl Design {
             Self::R2 => "r2",
             Self::C1 => "C1",
             Self::C1Ranges => "C1r",
+            Self::C1Guarded => "C1ru",
             Self::C2 => "C2",
             Self::C3 => "C3",
             Self::C4 => "C4",
@@ -83,7 +93,7 @@ impl Review<'_> {
     pub fn declines(&self, d: Ix, p: Piece) -> bool {
         match self.design {
             Design::R1 | Design::C3 => false,
-            Design::C1 | Design::C1Ranges => match &self.h.op(d).kind {
+            Design::C1 | Design::C1Ranges | Design::C1Guarded => match &self.h.op(d).kind {
                 Kind::Decline { pieces } => pieces.contains(&p),
                 _ => false,
             },
@@ -250,13 +260,14 @@ impl Review<'_> {
     // ---- Approving ops ----
 
     /// The approving ops of `v`: receipts, copies, and what the `ADOPT` rule
-    /// names.
+    /// or the uncover rule names.
     pub fn approving(&self, v: Set) -> Set {
         v.filter(|z| {
             let op = self.h.op(z);
             op.is_receipt()
                 || op.link.is_some()
                 || op.is_control() && rights::restores(self.h, op, self.covers(z))
+                || !self.h.uncovers(z).is_empty()
         })
     }
 
@@ -320,7 +331,10 @@ impl Review<'_> {
             }
             _ => Set::one(z),
         };
-        new.has(p.op) || new.iter().any(|o| self.shows(o, p))
+        let uncovers = |&c: &CharId| (c.op, c.k) == (p.op, p.k);
+        new.has(p.op)
+            || new.iter().any(|o| self.shows(o, p))
+            || self.h.uncovers(z).iter().any(uncovers)
     }
 
     /// What the receipt `z` adopts that its signer did not see on `MAIN`.

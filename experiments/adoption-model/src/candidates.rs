@@ -109,7 +109,22 @@ pub fn withdraw(t: &mut Trace, author: Actor, known: Set, source: Branch) -> Res
 
 // ---- Steps ----
 
-/// Adopts what is pending, after declining `refuse`.
+/// The pieces that `MAIN` refuses and `source` no longer does: someone
+/// cancelled a decline on the proposal and did not know that it was adopted.
+/// Without a new decline an adoption would take the cancellation along.
+pub(crate) fn reopened(t: &Trace, design: Design, known: Set, source: Branch) -> Vec<Piece> {
+    let (on_source, on_main) = (t.h.view(known, source), t.h.view(known, MAIN));
+    let review = t.review(design);
+    let seen = agents(t, proposal(t, known, source));
+    let pieces = seen.iter().flat_map(|i| review.pieces(i));
+    let is_refused = |p, view| is_refused_in(t, design, p, view);
+    pieces
+        .filter(|&p| is_refused(p, on_main) && !is_refused(p, on_source))
+        .collect()
+}
+
+/// Adopts what is pending, after declining `refuse`. What `MAIN` declines
+/// stays declined.
 pub(crate) fn adopt(
     t: &mut Trace,
     w: &mut Writer,
@@ -128,7 +143,10 @@ pub(crate) fn adopt(
         refuse.contains(p) || views.iter().any(|&view| is_refused_in(t, design, *p, view))
     };
     let refused: Vec<Piece> = pieces.filter(is_refused).collect();
-    write_declines(t, w, design, source, refuse)?;
+    let mut declines = refuse.to_vec();
+    let again = reopened(t, design, w.known, source);
+    declines.extend(again.into_iter().filter(|p| !refuse.contains(p)));
+    write_declines(t, w, design, source, &declines)?;
     sign_receipt(t, w, design, source, &refused)
 }
 
@@ -208,7 +226,7 @@ fn write_declines(
                 write_decline_ops(t, w, source, &whole)?;
                 decline_by_hand(t, w, source, &rest)?;
             }
-            Design::C1Ranges => write_decline_ops(t, w, source, &group)?,
+            Design::C1Ranges | Design::C1Guarded => write_decline_ops(t, w, source, &group)?,
             Design::C2 => decline_by_edits(t, w, source, &group)?,
             Design::C4 => {
                 // Whole intents by `Undo`, the rest by edits.
@@ -345,11 +363,13 @@ fn cancel_declines(
             live |= by_hand(t, p, main) | (by_hand(t, p, branch) - main);
         }
         let mine = live.filter(|d| pick != Pick::Own || t.h.op(d).author == w.author);
+        // A decline that is only on the proposal hides nothing on `MAIN`.
+        let is_back = (live & main).within(mine);
         for d in mine.iter() {
             let at = if main.has(d) { MAIN } else { source };
             let entry = found.entry((at, t.h.op(d).dag)).or_default();
             entry.0 = entry.0.with(d);
-            if mine == live && !entry.1.contains(&p) {
+            if is_back && !entry.1.contains(&p) {
                 entry.1.push(p);
             }
         }

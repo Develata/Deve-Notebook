@@ -9,10 +9,12 @@
 use adoption_model::candidates::{decline, redo, restore, undo, undo_adoption, withdraw};
 use adoption_model::commands::{A2, AGENT, D, P, Q, adopt, merge_in_full, undo_agent};
 use adoption_model::judge::Reject;
-use adoption_model::op::{Branch, Kind, MAIN, Piece, Set};
+use adoption_model::op::{Branch, CharId, Kind, MAIN, Piece, Set};
 use adoption_model::review::Design;
 use adoption_model::rights::Caps;
-use adoption_model::scenarios::{B, DOC, Edit, Setting, Splice, insert, propose, spike_4, write};
+use adoption_model::scenarios::{
+    B, DOC, Edit, Setting, Splice, delete, insert, propose, spike_4, write,
+};
 use adoption_model::trace::{Deps, Draft, Ids, Purpose, Role, Trace};
 
 const TEXT: Caps = Caps::TEXT;
@@ -148,6 +150,7 @@ fn a_finer_decline_needs_edit_rights() {
     for (design, row) in [
         (Design::C1, TEXT),
         (Design::C1Ranges, ANY),
+        (Design::C1Guarded, ANY),
         (Design::C2, TEXT),
         (Design::C4, TEXT),
     ] {
@@ -203,6 +206,54 @@ fn the_undo_right_alone_undoes() {
         let restored = restore(&mut t, design, D, known, B, &refuse, false);
         assert_eq!(restored, Err(Reject::Unauthorized), "{design:?}");
     }
+}
+
+/// The uncover rule (`closing::uncovered`): the agent writes `1` and deletes
+/// it, `Q` adopts both. Bringing `1` back takes `ADOPT`, by whichever op, and
+/// whoever has it is then an approver of `1`. After that the undo right is
+/// enough again.
+#[test]
+fn deleted_proposal_text_comes_back_with_adopt_only() {
+    let design = Design::C1Guarded;
+    let (mut t, proposed) = proposal(design);
+    let first = part(&t, proposed, 0)[0];
+    let gone = vec![vec![Splice::One(delete(2, 1))]];
+    let gone = propose(&mut t, design, proposed, (B, DOC), gone).expect("a delete")[0];
+    let known = proposed.with(gone);
+    let known = known | adopt(&mut t, design, Q, known, B, &[]).expect("a receipt");
+    let shows = |t: &Trace, v| t.h.main(v).text[&DOC].contains(&CharId { op: first.op, k: 0 });
+    assert!(!shows(&t, known));
+
+    // By an `Undo` of the delete.
+    let refused = undo(&mut t, D, known, Set::one(gone));
+    assert_eq!(refused, Err(Reject::Unauthorized));
+    let by_p = undo(&mut t, P, known, Set::one(gone)).expect("P holds ADOPT");
+    needs(
+        &t,
+        "undo the agent's delete",
+        by_p,
+        &[(MAIN, ADOPT.and(ANY))],
+    );
+    assert!(shows(&t, known | by_p));
+    let review = t.review(design);
+    // `Q` approved the insert, and the delete with it. `P` approved the text.
+    assert_eq!(review.approvers(first, known | by_p).who, [P, Q]);
+
+    // By a `Revert`, after both intents are undone, which `D` may do.
+    let without = undo(&mut t, D, known, Set::one(first.op)).expect("an undo");
+    let both = known | without;
+    let both = both | undo(&mut t, D, both, Set::one(gone)).expect("an undo");
+    assert!(!shows(&t, both));
+    let refused = redo(&mut t, D, both, without);
+    assert_eq!(refused, Err(Reject::Unauthorized));
+
+    // `D` hides what `P` brought back, and may show it again.
+    let known = known | by_p;
+    let hidden = undo(&mut t, D, known, Set::one(first.op)).expect("an undo");
+    let known = known | hidden;
+    let again = redo(&mut t, D, known, hidden).expect("an approver showed it");
+    needs(&t, "redo", again, &[(MAIN, ANY)]);
+    assert!(shows(&t, known | again));
 }
 
 /// A later receipt extends the frontier. Its signer approves what it adds,

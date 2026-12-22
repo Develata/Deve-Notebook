@@ -4,7 +4,9 @@
 use adoption_model::op::{Dag, Set};
 use adoption_model::properties::{Property, check_all, check_new};
 use adoption_model::review::Design;
-use adoption_model::search::{Budget, EVERYTHING, SEEDS, SPIKE_4, Search, Seed, Step, class_of};
+use adoption_model::search::{
+    Budget, EVERYTHING, SEEDS, SPIKE_4, Search, Seed, Step, UNDOS, class_of,
+};
 use adoption_model::trace::{Deps, Ids, Trace};
 use std::collections::{BTreeSet, HashMap};
 
@@ -162,9 +164,28 @@ two_and_three_commands! {
     r2: R2, 0;
     c1: C1, 0;
     c1_ranges: C1Ranges, 0;
+    c1_guarded: C1Guarded, 0;
     c2: C2, 0;
     c3: C3, 2;
     c4: C4, 0;
+}
+
+/// The undos of single intents, which only the release tiers have, for the
+/// design that runs them: the uncover rule reads which undos came before.
+#[test]
+#[ignore = "a minute; run in release"]
+fn undos_of_single_intents() {
+    let undos = Budget {
+        person: 0,
+        withdraw: 0,
+        decline: 0,
+        restore: 0,
+        ..UNDOS
+    };
+    agree(Design::C1Guarded, Deps::Full, &SEEDS[1], undos, 4);
+    for seed in SEEDS {
+        agree(Design::C1Guarded, Deps::Full, seed, UNDOS, 2);
+    }
 }
 
 /// The smallest text seeds, so that the default run checks something, also

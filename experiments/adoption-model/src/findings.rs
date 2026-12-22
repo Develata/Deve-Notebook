@@ -1,10 +1,15 @@
 //! What a search finds: per property and cause, how many histories fail and
 //! the shortest of them, and how often the detectors report nothing real.
 
-use crate::op::Set;
-use crate::properties::{Alarms, Property, alarms_new, causes_new, interference_at};
+use crate::closing::uncovers;
+use crate::judge::Fault;
+use crate::op::{MAIN, Set};
+use crate::properties::{
+    ASKED, Alarms, BETWEEN, Property, alarms_new, causes_new, reports, shows_unseen,
+};
 use crate::review::Design;
-use crate::search::{Budget, EVERYTHING, SEEDS, SPIKE_4, Search, Seed, Step};
+use crate::rights::Caps;
+use crate::search::{Budget, EVERYTHING, REVIEW, SEEDS, SPIKE_4, Search, Seed, Step, UNDOS};
 use crate::story::{reading, story};
 use crate::trace::{Deps, Ids, Trace};
 use std::collections::BTreeMap;
@@ -46,6 +51,86 @@ pub const DEFAULT: [Tier; 3] = [
     },
 ];
 
+/// The release tiers, for one design and its control.
+pub const RELEASE: [Tier; 4] = [
+    Tier {
+        name: "everything, with 1 undo of an intent and 2 redos",
+        budget: Budget {
+            undo_one: 1,
+            redo: 1,
+            redo_one: 1,
+            ..EVERYTHING
+        },
+        n: 4,
+        deps: Deps::Full,
+        estimate: Some(4_359_901),
+    },
+    Tier {
+        name: "spike 4's commands",
+        budget: SPIKE_4,
+        n: 5,
+        deps: Deps::Full,
+        estimate: Some(2_297_450),
+    },
+    Tier {
+        name: "everything but edits, with 2 restores and 1 redo",
+        budget: Budget { redo: 1, ..REVIEW },
+        n: 5,
+        deps: Deps::Full,
+        estimate: Some(1_950_292),
+    },
+    Tier {
+        name: "undos of single intents",
+        budget: UNDOS,
+        n: 5,
+        deps: Deps::Full,
+        estimate: Some(5_294_260),
+    },
+];
+
+/// The uncover rule against P8(b), over the control ops on `MAIN` that need
+/// no `ADOPT`. Only text that no approver signed for counts as unseen.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Rule {
+    pub ops: usize,
+    /// Unseen, and the rule names them.
+    pub stopped: usize,
+    /// Not unseen, and the rule names them.
+    pub others: usize,
+    /// Unseen, and the rule does not name them.
+    pub missed: usize,
+}
+
+impl std::ops::AddAssign for Rule {
+    fn add_assign(&mut self, o: Self) {
+        self.ops += o.ops;
+        self.stopped += o.stopped;
+        self.others += o.others;
+        self.missed += o.missed;
+    }
+}
+
+impl Rule {
+    fn look(&mut self, t: &Trace, design: Design, new: Set) {
+        let is_plain = |o| {
+            let op = t.h.op(o);
+            op.is_control() && op.branch == MAIN && !t.h.needs(o).covers(Caps::ADOPT)
+        };
+        for o in new.filter(is_plain).iter() {
+            let is_signed_for = |c: &str| c.ends_with(ASKED) || c.ends_with(BETWEEN);
+            let mut causes = shows_unseen(t, design, o).into_iter();
+            let is_unseen = causes.any(|c| c.starts_with("text") && !is_signed_for(&c));
+            self.ops += 1;
+            match (uncovers(&t.h, o), is_unseen) {
+                (true, true) => self.stopped += 1,
+                (true, false) => self.others += 1,
+                (false, true) => self.missed += 1,
+                (false, false) => {}
+            }
+        }
+    }
+}
+
 /// The shortest history with a cause: the fewest commands, then the fewest
 /// ops, then the first one found.
 pub struct Example {
@@ -60,10 +145,11 @@ pub struct Example {
 #[derive(Default)]
 pub struct Findings {
     pub histories: BTreeMap<&'static str, usize>,
-    pub refused: BTreeMap<(&'static str, String), usize>,
+    pub refused: Refused,
     /// Histories that fail by their last command, with the shortest.
     pub causes: BTreeMap<(Property, String), (usize, Example)>,
     pub alarms: Alarms,
+    pub rule: Rule,
     /// Per pair of commands: histories of these two, and of them those that
     /// report interference at the end, really and falsely.
     pub pairs: BTreeMap<[&'static str; 2], [usize; 3]>,
@@ -74,14 +160,15 @@ impl Findings {
     fn look(&mut self, t: &mut Trace, design: Design, seed: &'static str, steps: &[Step]) {
         let new = steps.last().expect("a step").new;
         self.alarms += alarms_new(t, design, new);
+        self.rule.look(t, design, new);
         if let [a, b] = steps {
             let mut pair = [a.command.name(), b.command.name()];
             pair.sort_unstable();
-            let (real, wrong) = interference_at(t, design, t.h.all());
+            let reports = reports(t, design, t.h.all());
             let count = self.pairs.entry(pair).or_default();
             count[0] += 1;
-            count[1] += usize::from(real);
-            count[2] += usize::from(wrong);
+            count[1] += usize::from(reports.contains(&(true, true)));
+            count[2] += usize::from(reports.contains(&(true, false)));
         }
         for (cause, detail) in causes_new(t, design, new) {
             let size = (steps.len(), t.h.len());
@@ -131,6 +218,7 @@ impl Findings {
             }
         }
         self.alarms += other.alarms;
+        self.rule += other.rule;
         for (k, counts) in other.pairs {
             let sum = self.pairs.entry(k).or_default();
             for (sum, n) in sum.iter_mut().zip(counts) {
@@ -140,22 +228,36 @@ impl Findings {
     }
 }
 
-/// Runs one tier on one seed.
-pub fn explore(design: Design, seed: &'static Seed, tier: &Tier, cap: usize) -> Findings {
-    let mut found = Findings::default();
+type Refused = BTreeMap<(&'static str, String), usize>;
+
+/// One tier on one seed: `visit` sees every history. Returns how many there
+/// are, and what was refused.
+fn search(
+    design: Design,
+    seed: &'static Seed,
+    tier: &Tier,
+    cap: usize,
+    visit: &mut dyn FnMut(&mut Trace, &[Step]),
+) -> (usize, Refused) {
     let mut t = seed.trace(design, tier.deps, Ids::Scripted);
     let held: [Set; 2] = [t.h.all(); 2];
-    let mut visit = |t: &mut Trace, steps: &[Step]| found.look(t, design, seed.name, steps);
     let mut search = Search {
         design,
         dag: seed.dag,
         cap,
         histories: 0,
         refused: BTreeMap::new(),
-        visit: &mut visit,
+        visit,
     };
     search.reduced(&mut t, &mut Vec::new(), held, tier.budget, tier.n);
-    let (histories, refused) = (search.histories, search.refused);
+    (search.histories, search.refused)
+}
+
+/// What one tier finds on one seed.
+pub fn explore(design: Design, seed: &'static Seed, tier: &Tier, cap: usize) -> Findings {
+    let mut found = Findings::default();
+    let mut visit = |t: &mut Trace, steps: &[Step]| found.look(t, design, seed.name, steps);
+    let (histories, refused) = search(design, seed, tier, cap, &mut visit);
     found.histories.insert(tier.name, histories);
     found.refused = refused;
     found
@@ -165,17 +267,20 @@ pub fn explore(design: Design, seed: &'static Seed, tier: &Tier, cap: usize) -> 
 /// insert, and 10⁷ elsewhere.
 pub fn cap(design: Design, tier: &Tier) -> usize {
     match (design, tier.estimate) {
-        (Design::C1Ranges, Some(estimate)) => 4 * estimate,
+        (Design::C1Ranges | Design::C1Guarded, Some(estimate)) => 4 * estimate,
         _ => 10_000_000,
     }
 }
 
-/// The default tiers on every seed, with four threads. The result does not
-/// depend on which thread is first.
-pub fn default_tiers(design: Design) -> Findings {
+/// Runs `work` on every seed of every tier, with four threads. The results
+/// come in a fixed order.
+fn on_every_seed<T: Send>(
+    tiers: &[Tier],
+    work: impl Fn(&'static Seed, &Tier) -> T + Sync,
+) -> Vec<T> {
     let jobs: Vec<(&'static Seed, &Tier)> = SEEDS
         .iter()
-        .flat_map(|seed| DEFAULT.iter().map(move |tier| (seed, tier)))
+        .flat_map(|seed| tiers.iter().map(move |tier| (seed, tier)))
         .collect();
     let next = AtomicUsize::new(0);
     let done = Mutex::new(BTreeMap::new());
@@ -185,22 +290,95 @@ pub fn default_tiers(design: Design) -> Findings {
                 while let i = next.fetch_add(1, Ordering::Relaxed)
                     && let Some((seed, tier)) = jobs.get(i)
                 {
-                    let found = explore(design, seed, tier, cap(design, tier));
+                    let found = work(seed, tier);
                     done.lock().expect("no panic").insert(i, found);
                 }
             });
         }
     });
+    let done = done.into_inner().expect("no panic");
+    done.into_values().collect()
+}
+
+/// The tiers on every seed, as one.
+pub fn tiers(design: Design, tiers: &[Tier]) -> Findings {
     let mut sum = Findings::default();
-    for found in done.into_inner().expect("no panic").into_values() {
+    for found in on_every_seed(tiers, |seed, tier| {
+        explore(design, seed, tier, cap(design, tier))
+    }) {
         sum.merge(found);
     }
     sum
 }
 
-pub fn text(design: Design, found: &Findings) -> String {
-    let mut out = format!("# {}, default tiers\n\n", design.name());
-    out += "Generated by `cargo run --release --bin report -- default`.\n\n";
+/// The interference detector as it is, against the one that sets aside what
+/// the approving op itself adopts. Counts approving ops at versions.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Refinement {
+    /// Reports before and after, where others broke what was approved.
+    pub real: [usize; 2],
+    /// The same where nobody did.
+    pub wrong: [usize; 2],
+    /// Real reports before that are none after.
+    pub lost: usize,
+    /// Real reports after that were none before.
+    pub gained: usize,
+}
+
+impl std::ops::AddAssign for Refinement {
+    fn add_assign(&mut self, o: Self) {
+        for i in [0, 1] {
+            self.real[i] += o.real[i];
+            self.wrong[i] += o.wrong[i];
+        }
+        self.lost += o.lost;
+        self.gained += o.gained;
+    }
+}
+
+impl Refinement {
+    fn look(&mut self, t: &mut Trace, design: Design, new: Set) {
+        for v in t.versions().into_iter().filter(|v| v.meets(new)) {
+            let before = reports(t, design, v);
+            let fault = t.h.swap_fault(Some(Fault::OwnOpsSetAside));
+            let after = reports(t, design, v);
+            t.h.swap_fault(fault);
+            for ((is, is_real), (was, _)) in after.into_iter().zip(before) {
+                let count = if is_real {
+                    self.lost += usize::from(was && !is);
+                    self.gained += usize::from(is && !was);
+                    &mut self.real
+                } else {
+                    &mut self.wrong
+                };
+                count[0] += usize::from(was);
+                count[1] += usize::from(is);
+            }
+        }
+    }
+}
+
+/// The comparison over the tiers.
+pub fn refinement(design: Design, tiers: &[Tier]) -> Refinement {
+    let count = |seed: &'static Seed, tier: &Tier| {
+        let mut found = Refinement::default();
+        let mut visit = |t: &mut Trace, steps: &[Step]| {
+            found.look(t, design, steps.last().expect("a step").new);
+        };
+        search(design, seed, tier, cap(design, tier), &mut visit);
+        found
+    };
+    let mut sum = Refinement::default();
+    for found in on_every_seed(tiers, count) {
+        sum += found;
+    }
+    sum
+}
+
+/// The results file. `which` is the argument of `report` that writes it.
+pub fn text(design: Design, which: &str, found: &Findings) -> String {
+    let mut out = format!("# {}, {which} tiers\n\n", design.name());
+    out += &format!("Generated by `cargo run --release --bin report -- {which}`.\n\n");
     for (tier, n) in &found.histories {
         out += &format!("- {n} histories, {tier}\n");
     }
@@ -208,6 +386,17 @@ pub fn text(design: Design, found: &Findings) -> String {
         out += &format!("- refused {n} times: {command}, `{why}`\n");
     }
     out += &format!("- {}\n", found.alarms);
+    if which == "release" {
+        let rule = found.rule;
+        out += &format!(
+            "- of {} control ops on `MAIN` without `ADOPT`, {} show text that no approver signed \
+             for; the uncover rule names {} of them and {} others\n",
+            rule.ops,
+            rule.stopped + rule.missed,
+            rule.stopped,
+            rule.others
+        );
+    }
     let reported = found.pairs.iter().filter(|(_, n)| n[1] + n[2] > 0);
     let row = |([a, b], [n, real, wrong]): (&[&str; 2], &[usize; 3])| {
         format!("| {a} + {b} | {n} | {real} | {wrong} |\n")

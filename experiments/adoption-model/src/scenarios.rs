@@ -64,10 +64,10 @@ impl Setting {
     }
 
     pub(crate) fn trace(self) -> Trace {
-        let h = if self.design == Design::C3 {
-            History::with_copies(roles)
-        } else {
-            History::new(roles)
+        let h = match self.design {
+            Design::C3 => History::with_copies(roles),
+            Design::C1Guarded => History::new(roles).guarded(),
+            _ => History::new(roles),
         };
         let h = match self.fault {
             Some(fault) => h.broken(fault),

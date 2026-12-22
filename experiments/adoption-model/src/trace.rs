@@ -306,11 +306,16 @@ impl Trace {
             assert_eq!(draft.labels.len(), self.h.chars(i).count());
             draft.labels
         };
+        // Who brings hidden text back onto `MAIN` wants it there.
+        let piece = |c: &CharId| Piece { op: c.op, k: c.k };
+        let uncovered = self.h.uncovers(i).iter().map(piece);
+        let mut choice = draft.choice;
+        choice.extend(uncovered.map(|p| (p, Want::Keep)));
         self.ghosts.push(Ghost {
             command: w.command,
             role: draft.role,
             labels,
-            choice: draft.choice,
+            choice,
         });
         w.known |= self.h.past_plus(i);
         Ok(i)

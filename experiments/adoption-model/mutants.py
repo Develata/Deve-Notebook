@@ -50,6 +50,15 @@ MUTANTS = {
     "declined-deletes-hide": ("src/judge.rs", "k.is_some_and(|k| !self.is_declined(Piece { op: d, k }, state))", "k.is_some()", "candidates"),
     "declined-undos-count": ("src/judge.rs", "Kind::Decline { pieces } => cancelled |= pieces.iter().map(|p| p.op).collect(),", "Kind::Decline { .. } => {}", "judge"),
     "declines-name-anything": ("src/judge.rs", "replay_past.has(p.op) && self.op(p.op).branch == op.branch && op.branch != MAIN", "replay_past.has(p.op)", "judge"),
+    # The uncover rule (C1ru).
+    "nobody-is-refused": ("src/judge.rs", "if !found.is_empty() && !self.held(op.author, op.branch).covers(Caps::ADOPT) {", "if found.len() > 99 {", "rights"),
+    "uncovering-needs-no-adopt": ("src/judge.rs", "needs.and(Caps::ADOPT)", "needs", "rights"),
+    "reverts-uncover-nothing": ("src/closing.rs", "    if !is_control_on_main(h, o) {\n        return Vec::new();\n    }\n    let dag", "    if !is_control_on_main(h, o) || !matches!(h.op(o).kind, Kind::Undo { .. }) {\n        return Vec::new();\n    }\n    let dag", "closing_rules"),
+    "shown-before-counts-as-new": ("src/closing.rs", "&& !approving.iter().any(|z| shows(h.past_plus(z), c))", "&& !approving.is_empty()", "closing_rules"),
+    "adopted-counts-as-shown": ("src/closing.rs", "&& !approving.iter().any(|z| shows(h.past_plus(z), c))", "&& !approving.iter().any(|z| h.op(z).is_receipt() && h.adopted(z).has(c.op) && !h.adopted(z).meets(undone))", "closing_rules"),
+    "any-new-text-is-uncovered": ("src/closing.rs", "            && is_deleted(c)\n", "            && (is_deleted(c) || true)\n", "closing_rules"),
+    "who-uncovers-approves-nothing": ("src/review.rs", "|| self.h.uncovers(z).iter().any(uncovers)", "|| self.h.uncovers(z).iter().any(|c| uncovers(c) && c.k > 99)", "rights"),
+    "adopting-reopens-declines": ("src/candidates.rs", "is_refused(p, on_main) && !is_refused(p, on_source)", "is_refused(p, on_main) && !is_refused(p, on_source) && p.k > 99", "candidates"),
     # Linked copies (C3).
     "copies-beside-their-sources": ("src/judge.rs", "op.branch == MAIN && follows(p)", "op.branch == MAIN && (follows(p) || true)", "candidates"),
     "copies-of-other-text": ("src/judge.rs", "rest.starts_with(text.as_str())", "rest.len() >= text.len()", "judge"),
@@ -79,6 +88,7 @@ MUTANTS = {
     "p7-compares-the-signed-op-with-itself": ("src/properties.rs", "signed.filter(|&z| self.main != self.t.h.main(self.t.h.past_plus(z)))", "signed.filter(|&z| self.t.h.main(self.t.h.past_plus(z)) != self.t.h.main(self.t.h.past(z).with(z)))", "controls"),
     "p9-counts-copies-on-main": ("src/properties.rs", "order.retain(|c| self.t.h.op(c.op).branch == branch);", "order.retain(|c| self.v.has(c.op) && self.t.h.op(c.op).branch.0 <= branch.0);", "controls"),
     "p3-blames-what-the-mover-had-seen": ("src/properties.rs", "self.unseen_with(m) - had;", "self.unseen_with(m) - (had - had);", "default_tiers"),
+    "p3-ignores-moves-that-wake-up": ("src/properties.rs", "if !places(signed_at) && !places(self.view) {", "if !places(signed_at) {", "default_tiers"),
     "p8-blames-the-base": ("src/properties.rs", "self.t.h.op(by).branch != MAIN || self.t.h.op(by).link.is_some();", "self.t.h.op(by).id > 0;", "default_tiers"),
 }
 

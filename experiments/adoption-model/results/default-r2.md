@@ -61,7 +61,7 @@ All of it shows `n0@n3 n1@root n2@root n3@n2`. at {0, 1, 2, 3, 4, 5, 6, 7}: 7 le
 
 ## P3 move: the node is where a review edit puts it
 
-1696 histories. The shortest (one node moved twice): adopt but one, person's edit.
+1648 histories. The shortest (one node moved twice): adopt but one, person's edit.
 
     agent: o4 = Move(n3 to n1/n) on b; o5 = Move(n3 to n2/n) on b
     Q: o6 = Move(n3 to n0/n) on b; o7 = Receipt(b, {o4, o5, o6}) on MAIN
