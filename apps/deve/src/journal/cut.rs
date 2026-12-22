@@ -5,7 +5,7 @@
 
 use super::{
     Journal,
-    files::{self, Publication},
+    files::{self, Opened, Publication},
     format::{Fields, Hashed, Name, ReadError},
 };
 use crate::state::StateError;
@@ -180,7 +180,7 @@ pub struct CutRun {
     action: [u8; 32],
     checksum: [u8; 32],
     batches: Vec<Batch>,
-    _lock: File,
+    _lock: Opened,
 }
 
 impl Journal<'_> {

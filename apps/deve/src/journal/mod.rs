@@ -16,7 +16,7 @@ mod fixtures;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use files::Publication;
+use files::{Opened, Publication};
 pub use format::{Entry, EntryId, Head, Rejection, Target, TargetKind};
 
 #[cfg(test)]
@@ -346,7 +346,7 @@ pub struct Work<'j> {
     /// A new entry, before it has its name.
     publication: Option<Publication<'j>>,
     /// The entry's file, and with it the lock once that is taken.
-    file: Option<File>,
+    file: Option<Opened>,
     /// What the file holds, once that was checked.
     entry: Option<Entry>,
     rejection: Option<Rejection>,
@@ -380,7 +380,8 @@ impl<'j> Work<'j> {
     /// Do the steps on files up to the next one that needs the caller.
     ///
     /// An error is a file's or a directory's. The work stops as a kill would stop it: the
-    /// entry stays, or is finished, and the next process starts again.
+    /// entry stays, or is finished, and the next process starts again. After an error the
+    /// work can only be dropped.
     pub fn run(&mut self) -> Result<Want<'_>, StateError> {
         let step = loop {
             let step = self.state.step();

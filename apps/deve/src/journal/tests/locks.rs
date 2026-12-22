@@ -33,7 +33,7 @@ fn a_held_entry_is_left_alone() {
     assert_eq!(After::of(End::InFlight), After::InFlight);
     assert_eq!(setup.journal().in_flight(id(1)).unwrap(), Some(true));
     assert_eq!(setup.host.sends(), [""; 0]);
-    drop(holder);
+    holder.unlock().unwrap();
     assert_eq!(setup.journal().in_flight(id(1)).unwrap(), Some(false));
     assert_eq!(setup.journal().in_flight(id(2)).unwrap(), None);
     assert_eq!(
@@ -64,7 +64,7 @@ fn a_command_of_the_same_action_waits() {
         let setup = Setup::new();
         setup.host.holds(id(1), Answer::Committed);
         let holder = left(&setup);
-        let end = waits(&setup, role, move || drop(holder));
+        let end = waits(&setup, role, move || holder.unlock().unwrap());
         let expected = match role {
             Role::Revocation => End::Settled(Answer::Committed),
             _ => End::Dequeued(Answer::Committed),
@@ -77,7 +77,7 @@ fn a_command_of_the_same_action_waits() {
         let entry = path(&setup);
         let finish = move || {
             fs::remove_file(entry).unwrap();
-            drop(holder);
+            holder.unlock().unwrap();
         };
         assert_eq!(waits(&setup, role, finish), End::Gone, "{role:?}");
         assert_eq!(After::of(End::Gone), After::GoOn);

@@ -7,6 +7,7 @@ use std::{
     ffi::{CStr, CString},
     fs::{File, Permissions, TryLockError},
     io::{self, Write},
+    ops::Deref,
     os::unix::fs::{MetadataExt, PermissionsExt},
     thread,
     time::{Duration, Instant},
@@ -15,6 +16,25 @@ use std::{
 /// How often a waiting command looks at the lock again. `flock` has no time limit of
 /// its own.
 const POLL: Duration = Duration::from_millis(20);
+
+/// An open file. Its lock ends with it, also while a child process that another thread is
+/// starting still has a copy of the descriptor.
+#[derive(Debug)]
+pub(super) struct Opened(File);
+
+impl Deref for Opened {
+    type Target = File;
+
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
 
 /// Take the exclusive lock if it is free.
 pub(super) fn try_lock(file: &File) -> io::Result<bool> {
@@ -42,9 +62,9 @@ pub(super) fn wait_lock(file: &File, deadline: Instant) -> io::Result<bool> {
 }
 
 /// Open a file for reading, or `None` if there is no such name. It may be anything.
-pub(super) fn open(directory: &Directory, name: &CStr) -> io::Result<Option<File>> {
+pub(super) fn open(directory: &Directory, name: &CStr) -> io::Result<Option<Opened>> {
     match directory.open_read(name) {
-        Ok(file) => Ok(Some(file)),
+        Ok(file) => Ok(Some(Opened(file))),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
@@ -130,13 +150,15 @@ impl<'d> Publication<'d> {
 
     /// Give it a name that must be free. The caller fsyncs the directory, and keeps the
     /// lock by keeping the file.
-    pub(crate) fn link(mut self, name: &CStr) -> io::Result<File> {
+    pub(super) fn link(mut self, name: &CStr) -> io::Result<Opened> {
         self.directory.link(self.temp(), name)?;
         #[cfg(test)]
         checkpoint("linked");
         self.directory.unlink(self.temp())?;
         self.temp = None;
-        Ok(self.file.take().expect("open until it has its name"))
+        Ok(Opened(
+            self.file.take().expect("open until it has its name"),
+        ))
     }
 
     /// Give it a name, in place of any file that has it. The caller fsyncs the directory.
