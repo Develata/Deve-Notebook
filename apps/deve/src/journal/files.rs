@@ -123,6 +123,8 @@ impl<'d> Publication<'d> {
             if !leads_to(directory, &temp, &file)? {
                 continue;
             }
+            #[cfg(test)]
+            checkpoint("temp-checked");
             file.set_permissions(Permissions::from_mode(0o600))?;
             return Ok(Self {
                 directory,

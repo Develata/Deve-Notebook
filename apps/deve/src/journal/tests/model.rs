@@ -81,6 +81,9 @@ const FORCE: Kind = (Role::Revocation, Then::Revokes(StandTag::NewAction));
 /// A `--batch` run at a cut that is older than the grant.
 const RESUME: Kind = (Role::Revocation, Then::Revokes(StandTag::Resumed));
 
+/// An entry's own action (S2 §1.8). A result counts as told when one of these gave it.
+const OWN: [Role; 4] = [Role::Maker, Role::Same, Role::SameAsks, Role::Abandon];
+
 /// What the host has of the request.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum Host {
@@ -619,7 +622,10 @@ impl World {
                     }
                     Step::Give(answer) => {
                         let mut told = next;
-                        told.told = Told::Result(answer);
+                        // Whoever else reads it, the entry's own action still waits for it.
+                        if OWN.contains(&process.kind.0) {
+                            told.told = Told::Result(answer);
+                        }
                         to(&told, Event::Done, locks);
                         to(&next, Event::NotGiven, locks);
                     }
@@ -827,8 +833,8 @@ fn holds(kinds: &[Kind], host: Host, budget: Budget) {
         "{kinds:?} {budget:?}: {} states, {} at rest",
         explored.states, explored.rests
     );
-    assert!(explored.rests > 0);
     assert!(explored.broken.is_empty(), "{:?}", explored.broken);
+    assert!(explored.rests > 0);
 }
 
 #[test]

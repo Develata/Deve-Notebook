@@ -34,6 +34,7 @@ fn first_use_is_durable() {
         // The entry's bytes, its name, and the name's durability come before the send.
         "temp-created",
         "temp-locked",
+        "temp-checked",
         "temp-synced",
         "linked",
         "Link",
@@ -45,6 +46,7 @@ fn first_use_is_durable() {
         "root-synced",
         "temp-created",
         "temp-locked",
+        "temp-checked",
         "temp-synced",
         "Record(Rejected)",
         "directory-synced",
@@ -126,6 +128,16 @@ fn a_dead_publishers_file_goes_and_a_living_ones_stays() {
     assert_eq!(names(scratch.path()).len(), kept.len() + 1);
 }
 
+/// Says that a thread is done, also when it panics. The others then go on, and the panic
+/// reaches the test.
+struct Done(usize, mpsc::Sender<(usize, bool)>);
+
+impl Drop for Done {
+    fn drop(&mut self) {
+        let _ = self.1.send((self.0, false));
+    }
+}
+
 type Body<'a> = &'a (dyn Fn() + Sync);
 
 /// Run the bodies in threads that take turns, a turn being the way from one checkpoint to
@@ -142,14 +154,13 @@ fn take_turns(bodies: &[Body<'_>], choices: &[usize]) -> Vec<(usize, Vec<usize>)
                 let (turn, wait) = mpsc::channel::<()>();
                 let says = says.clone();
                 scope.spawn(move || {
-                    let done = says.clone();
+                    let _done = Done(i, says.clone());
                     let pause = move |_: &str| {
                         says.send((i, true)).unwrap();
                         wait.recv().unwrap();
                     };
                     pause("start");
                     observed(pause, body);
-                    done.send((i, false)).unwrap();
                 });
                 turn
             })
