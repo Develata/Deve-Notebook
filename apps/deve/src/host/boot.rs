@@ -345,6 +345,29 @@ mod tests {
     }
 
     #[test]
+    fn windows_must_hold_one_push_and_be_ordered() {
+        let with = |least, most| {
+            let mut limits = HostLimits::default();
+            limits.wire.window_min_bytes = least;
+            limits.window_max_bytes = most;
+            check_limits(&limits)
+        };
+        assert!(with(MIN_WINDOW_BYTES, MIN_WINDOW_BYTES).is_ok());
+        for (least, most) in [
+            (MIN_WINDOW_BYTES - 1, MIN_WINDOW_BYTES),
+            (MIN_WINDOW_BYTES + 1, MIN_WINDOW_BYTES),
+        ] {
+            let Err(RunError::Start {
+                cause: Some(cause), ..
+            }) = with(least, most)
+            else {
+                panic!("windows of {least} to {most} bytes were accepted")
+            };
+            assert!(cause.starts_with("limits: windows"), "{cause}");
+        }
+    }
+
+    #[test]
     fn local_io_causes_are_not_wire_details() {
         for step in ["SocketName::new", "signals::start", "Worker::start"] {
             let error = io_failure(step, io::Error::from_raw_os_error(libc::EAGAIN));

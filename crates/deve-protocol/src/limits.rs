@@ -126,7 +126,8 @@ impl HostLimits {
         // smallest buffer of its queue, is under 1 KiB.
         let streams = message
             .saturating_add(self.window_total_bytes / 4)
-            .saturating_add(KIB * u64::from(self.subscriptions));
+            // A list starts with room for four.
+            .saturating_add(KIB * u64::from(self.subscriptions.max(4)));
         calls.saturating_add(
             handshake
                 + self.inbound_bytes()

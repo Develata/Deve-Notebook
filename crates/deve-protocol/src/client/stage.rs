@@ -71,6 +71,11 @@ struct Stage {
     wide: VecDeque<u64>,
 }
 
+// The fixed charge of a snapshot or commit holds what this client keeps of
+// one apart from its entries: the stage, the event and a live cursor.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Stage>() + size_of::<Event>() + 219 <= STAGED_FIXED_BYTES as usize);
+
 #[derive(Default)]
 pub(super) struct Streams {
     last: u32,

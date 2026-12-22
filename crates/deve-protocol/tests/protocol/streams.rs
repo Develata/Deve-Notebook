@@ -175,6 +175,18 @@ fn a_window_that_is_full_asks_for_no_page() {
     assert_eq!(pulled(&mut s).cursor, live(4));
 }
 
+/// `reservation_bytes` counts the records of unacknowledged pushes by this.
+#[test]
+fn no_push_that_waits_for_an_ack_is_under_128_bytes() {
+    let smallest = Push::StreamPart(StreamPart {
+        subscription: 1,
+        message: 1,
+        part: 0,
+        content: ChangeContent::Text(vec![TextChange::Delete(DeletePayload { pos: 0, len: 1 })]),
+    });
+    assert!(Outgoing::Push(&smallest).to_json().len() >= 128);
+}
+
 #[test]
 fn an_applied_cursor_must_be_one_the_client_can_have_installed() {
     let mut s = streams(1, 4096);
