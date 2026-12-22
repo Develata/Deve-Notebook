@@ -6,6 +6,7 @@
 mod common;
 use common::{
     Fixture, Running, WAIT,
+    faults::damage_delivery,
     host::{Host, command, run, status},
     reads::{Peer, committed, invalid, make, node, refused},
     streams::*,
@@ -27,7 +28,6 @@ use deve_protocol::{
     client::{Client, Response},
     limits::HostLimits,
 };
-use redb::ReadableTable;
 use std::{
     env, fs,
     io::{BufRead, BufReader, Write},
@@ -97,29 +97,6 @@ fn ipc_resume_applied_cursor() {
         assert_eq!(held, scene.read(At::Tip).await.0);
         quiet(&mut back).await;
     });
-}
-
-/// Flip one bit of `op` in the delivery row that admits it.
-fn damage_delivery(f: &Fixture, op: OpId) {
-    let db = redb::Database::open(f.store.join("ledger.redb")).unwrap();
-    let delivery = redb::TableDefinition::<&[u8], &[u8]>::new("delivery");
-    let txn = db.begin_write().unwrap();
-    {
-        let mut rows = txn.open_table(delivery).unwrap();
-        let (key, mut value, at) = rows
-            .iter()
-            .unwrap()
-            .find_map(|row| {
-                let (key, value) = row.unwrap();
-                let value = value.value().to_vec();
-                let at = value.windows(32).position(|w| w == op.0)?;
-                Some((key.value().to_vec(), value, at))
-            })
-            .expect("the row of the commit");
-        value[at] ^= 1;
-        rows.insert(key.as_slice(), value.as_slice()).unwrap();
-    }
-    txn.commit().unwrap();
 }
 
 #[test]

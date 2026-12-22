@@ -1,4 +1,7 @@
 //! Shared store, product process and pipe fixtures.
+/// Hosts that a fault stops.
+#[allow(dead_code)]
+pub mod faults;
 #[allow(dead_code)]
 pub mod host;
 #[allow(dead_code)]
