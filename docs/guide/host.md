@@ -22,7 +22,7 @@ Both take `--runtime-dir <dir>`, a private directory for the socket and the log.
 
 ## Stopping
 
-There is no stop command. A host that a command started stops by itself after ten minutes without a client. To stop any host now, send its process `SIGTERM` (Ctrl-C for one in the foreground). It finishes the writes it has accepted and exits 0; a client that reads too slowly may miss an answer and asks again. To find the process:
+There is no stop command. A host that a command started stops by itself after ten minutes without a client. To stop any host now, send its process `SIGTERM` (Ctrl-C for one in the foreground). It finishes the writes it has accepted and exits 0. It gives the answers five seconds to go out; a client that has not received one by then asks again. To find the process:
 
 ```bash
 pgrep -fl "deve host"
