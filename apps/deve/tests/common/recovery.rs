@@ -406,9 +406,10 @@ pub async fn recover_stream(
 
 const UNCUT: usize = usize::MAX;
 
-/// A relay of the test's own between one client and the host: the test
-/// transport of the spec. Told to cut, it reads the host's next whole frame,
-/// hands the client only the first bytes of it and holds the rest.
+/// A relay of the test's own between one client and the host, standing where
+/// the spec has a test transport inside the host. Told to cut, it reads the
+/// host's next whole frame, hands the client only the first bytes of it and
+/// holds the rest.
 pub struct Relay {
     keep: Arc<AtomicUsize>,
     taken: mpsc::Receiver<Vec<u8>>,
