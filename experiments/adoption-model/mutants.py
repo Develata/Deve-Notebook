@@ -54,7 +54,7 @@ MUTANTS = {
     "declines-name-anything": ("src/judge.rs", "&& self.op(p.op).branch == op.branch\n", "", "judge"),
     "refusals-by-revert-unseen": ("src/review.rs", "Kind::Revert { targets } => targets.has(p.op) && self.is_others(d, p.op),", "Kind::Revert { targets } => targets.has(p.op) && !self.is_others(d, p.op),", "control_refusals"),
     "own-redos-are-refusals": ("src/review.rs", "&& d.author != i.author", "", "control_refusals"),
-    "merges-cancel-refused-undos": ("src/candidates.rs", ".partition(|p| t.h.op(p.op).is_primary());", ".partition(|p| p.k < 99);", "control_refusals"),
+    "merges-cancel-refused-undos": ("src/candidates.rs", ".partition(|p| t.h.op(p.op).is_primary() || is_told);", ".partition(|p| p.k < 99 || is_told);", "control_refusals"),
     # The uncover rule (C1ru).
     "nobody-is-refused": ("src/judge.rs", "if !found.is_empty() && !self.held(op.author, op.branch).covers(Caps::ADOPT) {", "if found.len() > 99 {", "rights"),
     "uncovering-needs-no-adopt": ("src/judge.rs", "needs.and(Caps::ADOPT)", "needs", "rights"),

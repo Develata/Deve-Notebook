@@ -162,12 +162,14 @@ pub(crate) fn merge_in_full(
     }
     let review = t.review(design);
     // A `Revert` on the proposal stays: it can be a reviewer's refusal of an
-    // `Undo`, and as well a second author's redo of it.
+    // `Undo`, and as well a second author's redo of it. A `Decline` of one
+    // could only be the first.
     let seen = agents(t, proposal(t, w.known, source));
+    let is_told = t.h.has_fault(Fault::DeclinesOfControlOps);
     let (all, controls): (Vec<Piece>, Vec<Piece>) = seen
         .iter()
         .flat_map(|i| review.pieces(i))
-        .partition(|p| t.h.op(p.op).is_primary());
+        .partition(|p| t.h.op(p.op).is_primary() || is_told);
     let mut on_source = live_declines(t, w, design, source, &all, Pick::All);
     on_source.retain(|(at, _), _| *at == source);
     // The receipt lies between the two. It takes along the cancellations on

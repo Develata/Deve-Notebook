@@ -48,17 +48,30 @@ fn digest(t: &mut Trace, design: Design, steps: &[Step]) -> u64 {
     hash.finish()
 }
 
-/// Per history, in the order of the search, and how many of them refuse a
-/// control op.
-fn histories(design: Design, seed: &Seed, n: usize, fault: Option<Fault>) -> (Vec<u64>, usize) {
+/// How many histories refuse a control op, and in how many a *merge in full*
+/// comes after that.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct Count {
+    refusing: usize,
+    merging: usize,
+}
+
+/// The digests of the histories without a *merge in full* after a refusal, in
+/// the order of the search.
+fn histories(design: Design, seed: &Seed, n: usize, fault: Option<Fault>) -> (Vec<u64>, Count) {
     let mut t = seed.trace(design, Deps::Full, Ids::Scripted);
     t.h.swap_fault(fault);
     let held: [Set; 2] = [t.h.all(); 2];
-    let (mut found, mut refusing) = (Vec::new(), 0);
+    let (mut found, mut count) = (Vec::new(), Count::default());
     let mut visit = |t: &mut Trace, steps: &[Step]| {
-        found.push(digest(t, design, steps));
-        let refuses = |s: &Step| s.command.name() == "decline a control op";
-        refusing += usize::from(steps.iter().any(refuses));
+        let mut names = steps.iter().map(|s| s.command.name());
+        let is_refusing = names.any(|name| name == "decline a control op");
+        let is_merging = is_refusing && names.any(|name| name == "merge");
+        count.refusing += usize::from(is_refusing);
+        count.merging += usize::from(is_merging);
+        if !is_merging {
+            found.push(digest(t, design, steps));
+        }
     };
     let mut search = Search {
         design,
@@ -75,17 +88,18 @@ fn histories(design: Design, seed: &Seed, n: usize, fault: Option<Fault>) -> (Ve
         ..EVERYTHING
     };
     search.reduced(&mut t, &mut Vec::new(), held, budget, n);
-    (found, refusing)
+    (found, count)
 }
 
+/// Both forms agree, up to what `a_merge_in_full_leaves_reverts` shows.
 fn forms_agree(design: Design, seed: &Seed, n: usize) {
-    let [(now, refusing), (before, _)] = FORMS.map(|fault| histories(design, seed, n, fault));
+    let [(now, count), (before, _)] = FORMS.map(|fault| histories(design, seed, n, fault));
     println!(
-        "{design:?}, {}, n = {n}: {} histories, {refusing} refuse a control op",
+        "{design:?}, {}, n = {n}: {} histories agree; {count:?}",
         seed.name,
         now.len()
     );
-    assert!(refusing > 0);
+    assert!(count.refusing > count.merging && count.merging > 0);
     assert!(now == before, "{}", seed.name);
 }
 
@@ -146,30 +160,34 @@ fn a_revert_keeps_the_level_of_what_it_reaches() {
 }
 
 /// What is lost: the kind of an op no longer tells a refusal from a second
-/// author's redo. So *merge in full* leaves both alone, and nobody's text
-/// goes. Whoever wants the withdrawal after all cancels the `Revert` by name.
+/// author's redo. A `Decline` of the agent's `Undo` could only be a refusal,
+/// so *merge in full* cancelled it, and the withdrawal stood. It leaves a
+/// `Revert` alone, so that nobody's text goes. Whoever wants the withdrawal
+/// after all cancels the `Revert` by name.
 #[test]
-fn a_merge_in_full_leaves_reverts_on_the_proposal() {
-    let by: [Actor; 3] = [Q, A2, AGENT];
-    for who in by {
-        let (mut t, known) = start(Design::C1Guarded, None);
+fn a_merge_in_full_leaves_reverts() {
+    let merged = |who: Actor, fault: Option<Fault>| {
+        let (mut t, known) = start(Design::C1Guarded, fault);
         let gone = withdraw(&mut t, AGENT, known, B).unwrap();
         let known = known | gone;
-        let gone = gone.iter().next().unwrap();
-        let known =
-            known | decline(&mut t, Design::C1Guarded, who, known, B, &[control(gone)]).unwrap();
+        let refused = [control(gone.iter().next().unwrap())];
+        let known = known | decline(&mut t, Design::C1Guarded, who, known, B, &refused).unwrap();
         let known = known | merge_in_full(&mut t, Design::C1Guarded, P, known, B).unwrap();
-        assert_eq!(reading(&t, known), "ab1");
-        let status = t.review(Design::C1Guarded).status(control(gone), known);
-        if who == AGENT {
-            // The author's own redo refuses nothing.
-            assert_eq!(status, Status::Adopted);
-            continue;
-        }
-        assert_eq!(status, Status::Declined(vec![who]));
-        let refused = [control(gone)];
-        let known =
-            known | restore(&mut t, Design::C1Guarded, P, known, B, &refused, false).unwrap();
+        (t, known, refused)
+    };
+    for who in [Q, A2] {
+        let (t, known, _) = merged(who, Some(Fault::DeclinesOfControlOps));
         assert_eq!(reading(&t, known), "ab");
+        let (mut t, known, refused) = merged(who, None);
+        assert_eq!(reading(&t, known), "ab1");
+        let status = t.review(Design::C1Guarded).status(refused[0], known);
+        assert_eq!(status, Status::Declined(vec![who]));
+        let by_name = restore(&mut t, Design::C1Guarded, P, known, B, &refused, false).unwrap();
+        assert_eq!(reading(&t, known | by_name), "ab");
     }
+    // The author's own redo refuses nothing.
+    let (t, known, redone) = merged(AGENT, None);
+    assert_eq!(reading(&t, known), "ab1");
+    let status = t.review(Design::C1Guarded).status(redone[0], known);
+    assert_eq!(status, Status::Adopted);
 }

@@ -80,7 +80,7 @@ This is decidable from `past⁺(d)`. The author's own `Undo` on `b` is a *withdr
 
 **`2-p6.md` part 7.** Under C1, C2 and C4 a `MAIN` op can take a proposal op as parent, so a parent path can leave a branch and return. Under C3 it cannot.
 
-**Merge in full** at any `K`: restore every decline in `K`, on the proposal if the decline is not yet on `MAIN`, then sign a receipt if a piece is pending. In C3: copy every piece that has no copy in `K`, then sign a receipt.
+**Merge in full** at any `K`: restore every decline in `K`, on the proposal if the decline is not yet on `MAIN`, then sign a receipt if a piece is pending. In C1 the refusal of a control op stays (§8). In C3: copy every piece that has no copy in `K`, then sign a receipt.
 
 ### 3.1 C3 in full
 
@@ -266,6 +266,7 @@ The search lists histories, not executions. *Candidate proof* that this loses no
 - **Only the scenarios reach:** two proposal branches; a document in a declined directory; three actors mutually out of step; rights other than `D` undoing the agent; typo fixes, repeated proposals and `A₂`; unequal paragraph counts. The default tiers do not reach spike 4 in full. The release tiers do.
 - **Minimal dependencies** run in the default tiers only. In the release tiers P7(a) and the witnesses are not tested.
 - **`Q` and `D` share a replica with the agent,** so in no tier does either miss an op of the agent that its own replica holds.
+- **Ranges** are not modelled. A `Decline` in the model lists single characters and targets, so their encoding and the canonical form of touching ranges are untested.
 - **Nothing here covers:** the undo horizon, which is derived per command as the list of ops that must still be unfrozen; byte encoding, performance and sync itself; three or more writing replicas in the search; edits longer than one character after the seed.
 - A pass is a proof within the bounds only.
 
@@ -289,7 +290,7 @@ Each change holds for every candidate and both controls, wherever they have the 
 | P8(b): a cause of its own, *which `MAIN` had shown before*, for text that no approver signed for and that is shown at `past(z)` or `past⁺(z)` for some `z` in the past of `o`. It still counts as a failure. The comparison of the uncover rule with P8(b) leaves it out: it asks for the op that shows the text *first*. | The next row: whoever undoes their own `Delete` of such text shows it again. In C1r's release tiers 720 of 29,672 histories move to the new cause. | `19639152d` |
 | Condition 3 of the uncover rule: *no op in the past of `o` had shown `c`*, whatever its rights. It was: *no op that needed `ADOPT`*. C1ru only. | The review of the study. Two cancellations side by side show `1`, and no op with `ADOPT` did. A person who deletes `1` was then refused the undo of their own `Delete` (`tests/closing_rules.rs`). No count of a tier changed: none gets there in so few commands. | `19639152d` |
 | A `Decline` names parts of primary ops, each once, in order and inside its op. It could name a control op too, and then cancelled it. C1, C1r, C1ru. | The review of the study. A v1 `Revert` on the proposal does the same (below). No tier had such a command, so no recorded count changed. | `19639152d` |
-| *Merge in full* leaves a `Revert` of a control op on the proposal as it is. C1, C1r, C1ru. | The same change: by its kind, such a `Revert` can be a refusal and as well a second author's redo. | `19639152d` |
+| *Merge in full* leaves the refusal of a control op on the proposal as it is. It cancelled it. C1, C1r, C1ru. | The same change: a `Revert` there can be a refusal, and as well a second author's redo. | `19639152d` |
 | The ghost choice of a receipt says *refuse* for a part that an earlier edit by hand refused: a character typed again (r2, C2, C4), or text deleted (C1). | "Decline, then adopt" recorded *keep* for a part that the reviewer had just refused, because no signed fact ties the edit to the part. P5 and P6(b) therefore passed in C1, C2 and C4 where the reviewer's wish was lost. | `d13819eb0` |
 
 **Definitions that the text left open,** settled in `cd0fe871b` and `cbf8905f5` with the controls and the scenarios, before the default tiers first ran:
@@ -306,6 +307,8 @@ Each change holds for every candidate and both controls, wherever they have the 
 - **C4 beside its fallback:** an intent that is refused whole is undone. Every other refused piece is declined by C2's edits.
 
 **Bounds.** Two tree seeds were added. C3 runs the same tiers at the same `n`, but its copies take ID ranks, so it has 5 times as many histories in the first tier and about 35 times as many in the other two. Its run takes minutes and is `#[ignore]`d.
+
+**The added tier** ran first with the rules of `19639152d`: 7,927,117 histories, with the same six causes. Two counts of P7(b) differ, 5,716 and 52,291 instead of 5,720 and 52,347; the other four are equal.
 
 **More bounds.** The release tiers of §7 gained undos and redos of single intents, a second redo, and a fourth tier. The text says there which designs they run on.
 
@@ -328,9 +331,9 @@ An op that uncovers a character needs `ADOPT`. Its author is an approver of what
 - **It is no security boundary.** `D` holds an undo right and no `ADOPT`. It signs `w = Undo(insert)`, `u = Undo(delete)` after it, and `v = Revert(w)` that leaves `u` out. Each is admitted, and together they show the deleted text (`an_undo_right_alone_can_fork_past_the_rule`). The same comes about unintended, if `v` is signed by a peer that has only `w` (§8.1, cause 3). *Derived:* so does every rule that reads only the past of one op, and that lets an undo right undo the agent and take that back. What a rule cannot refuse, a client can report: `closing::unapproved` reads signed facts and names such text in a version. In the release tiers it names some in 48,020 histories of C1r and in 828 of C1ru.
 - **For places** no rule as simple was found. The counterpart for a later move of the same node misses a move that was skipped as a cycle, and takes effect when another node's move is undone. A rule that names those too also stops "undo the agent" for someone with an undo right alone.
 
-**A refusal of a control op** (`tests/control_refusals.rs`). The two forms, `Decline` and v1 `Revert`, ran in lockstep on C1r and C1ru: all eight seeds at `n = 3` and one at `n = 4`, with two such refusals, two declines, two adoptions, a restore, an undo and a withdrawal. In 245,000 histories, 26,000 of them with such a refusal, readings, undo state, rights, status, approvers, disputes and failures agree at every version. This takes one rule in the review layer: a `Revert` on the proposal of a control op that *someone else* wrote is a refusal. The forms differ in two ways.
+**A refusal of a control op** (`tests/control_refusals.rs`). The two forms, `Decline` and v1 `Revert`, ran in lockstep on C1r and C1ru: all eight seeds at `n = 3` and one at `n = 4`, with two such refusals, two declines, two adoptions, a restore, an undo and a withdrawal. In 243,000 histories, 24,000 of them with such a refusal, readings, undo state, rights, status, approvers, disputes and failures agree at every version. This takes one rule in the review layer: a `Revert` on the proposal of a control op that *someone else* wrote is a refusal. Left out are 1,901 histories in which a *merge in full* comes after the refusal. The forms differ in two ways.
 
-- **Who wrote the op.** If two authors work on one proposal and one redoes what the other undid, that reads as a refusal. So *merge in full* leaves both alone, and whoever wants the undo after all cancels the `Revert` by name.
+- **What the kind tells.** A `Decline` of the agent's `Undo` could only be a refusal. A `Revert` of it can also be the redo of a second author. So the agent writes `1` and withdraws it, a reviewer refuses that, and someone merges in full: with `Decline` the refusal was cancelled and `MAIN` showed `ab`; with `Revert` it stays, and `MAIN` shows `ab1`. Whoever wants `ab` cancels the `Revert` by name. The other choice is that *merge in full* cancels every `Revert` by someone else. Then nothing changes with one author per proposal, but with two it can take back the redo of one of them.
 - **The right.** `edge` follows a `Revert`, and did not follow a `Decline`. With `Decline`, someone could take along the refusal of their own `Undo` of `MAIN` with `UNDO_OWN`. With `Revert` that needs `UNDO_ANY`, as in v1.
 
 **Tried and not taken**
