@@ -84,8 +84,10 @@ pub struct ChangedDevice {
     pub actor: ActorId,
     /// Verified grant operation.
     pub grant: OpId,
-    /// Whether that grant is admitted; `None` when no host could tell. The
-    /// request's status is the old key's to read (P6, O4).
+    /// Whether that grant is admitted (P6, O4: the request's status is the
+    /// old key's to read). `None` when there is no device key, or no host
+    /// could be reached or could answer: the cause is not kept, and adopt
+    /// mode meets it again and reports it.
     pub admitted: Option<bool>,
 }
 

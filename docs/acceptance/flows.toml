@@ -6984,7 +6984,7 @@ covers = ["N9", "identity.grants"]
 state = "required"
 mode = "automated"
 lane = "linux+macos"
-tests = [{ binary = "deve::ipc_identity", test = "the_seam_reads_the_ledgers_own_cuts_and_authors_however_the_rows_are_cut" }, { binary = "deve::ipc_init", test = "adopt_reports_the_old_record_only_as_far_as_it_can_be_read" }]
+tests = [{ binary = "deve::ipc_identity", test = "the_seam_reads_the_ledgers_own_cuts_and_authors_however_the_rows_are_cut" }, { binary = "deve::ipc_identity", test = "adopt_returns_the_devices_author_from_pages_of_one_row" }, { binary = "deve::ipc_init", test = "adopt_reports_the_old_record_only_as_far_as_it_can_be_read" }]
 
 [[flows]]
 id = "ipc_next_base_reply"

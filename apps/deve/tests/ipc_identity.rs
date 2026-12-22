@@ -13,8 +13,12 @@ use common::{
     spawned::Spawner,
 };
 use deve_app::{
+    device::{DeviceKey, KeyStore},
     identity_ipc::{HostError, HostPlace, HostStore},
     identity_store::{CutError, Entry, IdentityStore, Opener, SeamCut, SeamError, SubmitError},
+    init::{self, Initialized, Launch, Locations, Mode},
+    root_file::{self, UnlockOptions},
+    root_payload::RootPayload,
 };
 use deve_ledger::store::{
     Clock, ReceiptState, RequestStatus, Settlement, StoreError,
@@ -210,6 +214,63 @@ fn the_seam_reads_the_ledgers_own_cuts_and_authors_however_the_rows_are_cut() {
                 .count();
             assert!(twice > 0, "a grant with two revocations");
         }
+    });
+}
+
+#[test]
+fn adopt_returns_the_devices_author_from_pages_of_one_row() {
+    run(async {
+        let f = Fixture::initialized();
+        let _host = f.start_with(|config, _| config.reads.units.grants = 1);
+        let mut ipc = seam(&f);
+        // The repository's root file, as its owner's machine would hold it.
+        let passphrase = || "public-ipc-adopt-test".to_owned().into();
+        let root = f.base.path().join("root.age");
+        let payload = RootPayload::from_seed(&[9; 32], [2; 16]);
+        root_file::seal(&root, &payload.encode(), passphrase()).unwrap();
+        let config = f.base.path().join("config");
+        let device = f.base.path().join("device-b");
+        let adopt = || {
+            let places = Locations {
+                device: &device,
+                config: &config,
+                root: &root,
+                store: &f.store,
+            };
+            let launch = Launch {
+                exe: deve(),
+                runtime_dir: Some(&f.run),
+                deadline: Duration::from_secs(30),
+            };
+            let mode = Mode::Adopt(f.repo);
+            let out = init::init(&places, mode, passphrase(), UnlockOptions::Standard, launch);
+            let Ok(Initialized::Adopted { author, .. }) = out else {
+                panic!("{out:?}")
+            };
+            author
+        };
+        let read = |has_grant, author: Option<ActorId>| AuthorRead { has_grant, author };
+
+        // None: adopt makes the key, which no grant names.
+        assert_eq!(adopt(), read(false, None));
+        let key = DeviceKey::open(&device).unwrap().public_key();
+        let mut head = f.genesis();
+        let mut grant = |ipc: &mut HostStore, n: u8, actors: &[ActorId]| {
+            let op = grant_to(&f, n, &[head], key, actors);
+            commit(ipc, &entry(&f, n, &op));
+            head = id_of(&op);
+            head
+        };
+        grant(&mut ipc, 60, &[actor(1)]);
+        assert_eq!(adopt(), read(true, Some(actor(1))));
+        grant(&mut ipc, 61, &[actor(1)]);
+        assert_eq!(adopt(), read(true, Some(actor(1))), "one actor, twice");
+        let second = grant(&mut ipc, 62, &[actor(2)]);
+        assert_eq!(adopt(), read(true, None), "two actors");
+        // Its revocation is a row, and so a page, of its own.
+        commit(&mut ipc, &entry(&f, 63, &revoke(&f, 63, &[second], second)));
+        assert_eq!(adopt(), read(true, Some(actor(1))));
+        ipc.close().unwrap();
     });
 }
 

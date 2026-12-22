@@ -175,6 +175,10 @@ fn a_changed_device_is_told_what_a_host_can_tell() {
         m.device = m.f.base.path().join("device-b");
         DeviceKey::open_or_create(&m.device).unwrap();
         assert_eq!(changed(m.create()), (actor, grant, Some(true)));
+        // With no host left, one is started for the other key.
+        m.spawner.end();
+        assert_eq!(changed(m.create()), (actor, grant, Some(true)));
+        assert_eq!(m.spawner.pids().len(), 1);
 
         // No key: no host is started, and none is asked.
         m.spawner.end();
@@ -198,6 +202,18 @@ fn a_changed_device_is_told_what_a_host_can_tell() {
         assert_eq!(fs::read_dir(&m.f.store).unwrap().count(), 0);
         assert!(m.spawner.pids().is_empty());
         m.f.store = stay;
+
+        // A record that fails its check names nothing, whatever the key.
+        let record = m.config.join("init.request");
+        let good = fs::read(&record).unwrap();
+        fs::write(&record, forged_record(&m.f.store, m.pin())).unwrap();
+        for device in ["device-b", "device-none"] {
+            m.device = m.f.base.path().join(device);
+            let out = m.create();
+            assert!(matches!(out, Err(InitError::InitRecordCorrupt)), "{out:?}");
+        }
+        assert!(m.spawner.pids().is_empty());
+        fs::write(&record, good).unwrap();
         m.device = m.f.base.path().join("device-b");
 
         // The store is held, so no host can run.

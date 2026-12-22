@@ -381,13 +381,16 @@ async fn missing(
         }
         page += 1;
     }
+    if missing.len() != waiting.count as usize {
+        return Err(HostError::Protocol("more missing ops than counted"));
+    }
     Ok(missing)
 }
 
 /// What `identity.grants` lists at one version, its rows put together again.
 #[derive(Default)]
 struct Listed {
-    /// The governance heads of the first page.
+    /// The governance heads at the version read.
     governance: Frontier,
     /// Each grant's actors.
     grants: BTreeMap<OpId, Vec<ActorId>>,
@@ -482,7 +485,7 @@ async fn pass(
         Cut::Frontier(heads) => register(client, heads).await?,
     };
     let mut listed = Listed::default();
-    let mut governance = None;
+    let mut governance;
     let mut page: Option<wire::Token> = None;
     let mut seen = HashSet::new();
     loop {
@@ -491,7 +494,7 @@ async fn pass(
             grantee,
             page: page.take(),
         });
-        let (next, named) = match client.call(&call).await? {
+        let (next, named, last) = match client.call(&call).await? {
             Response::Result(Reply::IdentityGrants(answer)) => {
                 for row in answer.rows {
                     match row.payload {
@@ -505,8 +508,7 @@ async fn pass(
                         }
                     }
                 }
-                governance.get_or_insert(answer.governance);
-                (answer.next, answer.version.frontier_ref)
+                (answer.next, answer.version.frontier_ref, answer.governance)
             }
             Response::Result(_) => {
                 return Err(HostError::Protocol("the reply of another method").into());
@@ -514,6 +516,8 @@ async fn pass(
             Response::Error(error) => return Err(at_a_version(error)),
         };
         at = At::FrontierRef(named);
+        // One set on every page; the latest reference is the live one.
+        governance = last;
         match next {
             Some(token) if rows => {
                 // A position that comes back would list for ever.
@@ -525,7 +529,6 @@ async fn pass(
             _ => break,
         }
     }
-    let governance = governance.expect("the first page was read");
     listed.governance = heads_of(client, &governance).await?;
     Ok(listed)
 }
