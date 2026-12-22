@@ -392,7 +392,11 @@ pub struct Raw {
 }
 
 async fn upgraded(f: &Fixture, limits: &HostLimits) -> Raw {
-    let mut io = UnixStream::connect(f.socket()).await.unwrap();
+    over(UnixStream::connect(f.socket()).await.unwrap(), f, limits).await
+}
+
+/// A connection over `io`, which reaches the host of `f`, before `hello`.
+pub async fn over(mut io: UnixStream, f: &Fixture, limits: &HostLimits) -> Raw {
     // Use the protocol's upgrade. Take over before the first call because
     // Client checks outgoing calls and discards the peer's Close reason.
     drop(

@@ -5407,9 +5407,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "After the commit, the resend gets the original receipt, and there is one effect."
 covers = ["A1", "G25"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_kills", test = "ipc_resend" }]
 
 [[flows]]
 id = "ipc_waiting_resend"
@@ -5421,9 +5422,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "Before the commit, the claim remains, and the resend is judged afresh."
 covers = ["A1", "G25"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_kills", test = "ipc_waiting_resend" }]
 
 [[flows]]
 id = "ipc_commit_atomicity"
@@ -5435,9 +5437,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "**Inside the commit call:** either the old state or the whole new transaction remains."
 covers = ["A1", "G25"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_kills", test = "ipc_commit_atomicity" }]
 
 [[flows]]
 id = "ipc_restore_request_status"
@@ -5449,9 +5452,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "**A restore** answers by what the backup holds: `unknown` with no record"
 covers = ["A1", "request.status"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_kills", test = "ipc_restore_request_status" }]
 
 [[flows]]
 id = "ipc_commit_error_no_receipt"
@@ -5825,9 +5829,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "a `rejected` receipt, a kill after it is recorded, then a resend and a dependent request"
 covers = ["A1", "G25"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_kills", test = "ipc_rejected_resend" }]
 
 [[flows]]
 id = "cli_spawn_race"
@@ -7313,9 +7318,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Failures (part 8)"
 quote = "If it differs from `hello.host_key`, bind it with the new challenge first."
 covers = ["S2-1.2", "session.bind"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_rebind", test = "ipc_rebind_recovery" }]
 
 [[flows]]
 id = "ipc_rebind_detail"
@@ -7327,9 +7333,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Tests and evidence"
 quote = "Disconnect after the inline page of a 1,025-occurrence receipt and, separately, between missing pages."
 covers = ["request.detail", "session.bind"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_rebind", test = "ipc_rebind_detail" }]
 
 [[flows]]
 id = "ipc_rebind_missing"
@@ -7341,9 +7348,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Tests and evidence"
 quote = "check that the receipt's pages go on, that the old judgment still answers while the host lives, and that a resend gives a fresh one"
 covers = ["request.missing", "session.bind"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_rebind", test = "ipc_rebind_missing" }]
 
 [[flows]]
 id = "ipc_next_base_corrupt_page"
