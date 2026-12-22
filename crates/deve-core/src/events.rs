@@ -174,7 +174,7 @@ impl Interest {
     }
 }
 
-enum RunEdit {
+pub(crate) enum RunEdit {
     Insert {
         pos: u32,
         op: OpId,
@@ -206,6 +206,10 @@ impl ChangeSink for RunEdits {
 }
 
 impl RunEdits {
+    pub(crate) fn into_runs(self) -> Vec<RunEdit> {
+        self.0
+    }
+
     pub(crate) fn finish(self, view: &TextView) -> Vec<TextChange> {
         self.0
             .into_iter()

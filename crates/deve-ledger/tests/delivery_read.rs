@@ -588,9 +588,7 @@ fn a_commit_read_back_needs_its_records() {
     let reader = store.reader();
     let at = deliver(&mut store, &[w.get("g1"), w.get("c0")]).position();
     deliver(&mut store, &[w.get("t0"), w.get("tX")]);
-    store
-        .test_edit_raw_row("ops", &w.id("tX").0, None)
-        .unwrap();
+    store.test_edit_raw_row("ops", &w.id("tX").0, None).unwrap();
     assert!(matches!(
         reader.delivery_commit(at),
         Err(StoreError::StoreCorrupt("delivery admission"))

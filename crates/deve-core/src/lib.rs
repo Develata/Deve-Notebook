@@ -10,6 +10,7 @@ mod engine;
 mod events;
 mod read;
 mod rope;
+mod stream;
 mod version;
 mod wide;
 
@@ -32,5 +33,6 @@ pub use read::{
     ResolvePosition, Scope, SnapshotPage, SnapshotPosition, Start, TextRun, TreePosition, WirePage,
     check_components,
 };
+pub use stream::{StreamChange, StreamLimit, StreamOffset, StreamStep, Taken};
 pub use version::{At, Projection};
 pub use wide::{ViewScope, WidePage, WidePart, WidePosition, WideScope};
