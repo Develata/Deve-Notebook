@@ -10,7 +10,7 @@ Take **the format of `C1r`**: a new op `Decline` that refuses character ranges, 
 
 - It keeps the proposal's own ops, so authors, order and undo stay as in v1. Text appears twice only if the agent proposes it twice.
 - In the default tiers (86,449 histories) it fails one property, because it follows the owner's rule for stale edits.
-- In the release tiers (19.7 million histories) it has the limits listed below. Without the third rule, one op of someone with an undo right alone shows unapproved text in 29,672 of them. With it, in none; but two ops that do not know each other still do so in 828.
+- In the release tiers (19.7 million histories) it has the limits listed below. In 48,020 of them `MAIN` ends with text that the agent had deleted and that no one with `ADOPT` showed. With the third rule it still does in 828, where two ops that do not know each other show it together.
 
 **Changed since the review.** The first version recommended the third rule. As it was, the rule refused a person the undo of their own edit; that is repaired. But the first version took the 828 histories for 48, and did not see that one signer can write both ops. So I now suggest a check and a report in the client instead.
 
@@ -28,20 +28,21 @@ One capability, two payload kinds, two admission rules (or three). No v1 op chan
 \* Suggested. The model admits an empty frontier, which adopts nothing.
 
 - **Ranges** are half-open, `[from, to)`. They count the Unicode scalars of an `Insert` and the targets of a `Delete`. A `Move` is `{op, 0, 1}`.
-- **Canonical form:** sorted by `op`, then `from`; disjoint; not touching. Anything else is invalid.
+- **Canonical form:** sorted by `op`, then `from`; disjoint; not touching. Anything else is invalid. (The model lists single characters and targets, so it does not test this.)
 - **`reviewed`** holds heads of `MAIN` that the signer saw: text and tree ops visible there at `past(R)`. Those of the tree and of the touched documents should do; the model puts all, and does not check them. The field changes no text and serves the interference report.
 
 **Effect of a receipt `R`.** It *adopts* the text and tree ops on `source` in `closure(frontier)`, the closure over both dependency sets, `frontier` included. They are visible on `MAIN` from then on. Receipts add up, and none closes a proposal. The author of a piece is its op's. Its approvers are the signers of the ops with `ADOPT` that brought it to `MAIN`, or back, and showed it (DESIGN.md §5.1).
 
 - An op on `MAIN` can have a parent on a proposal. The receipt that adopted the parent is then a required witness in `auth_deps`.
-- So a proposal can rest on another one only through a receipt for it. The closure reaches the other's ops, but `R` does not adopt them: they are on `MAIN` already.
-- A receipt is no control op. No `Undo` covers it, and no `Revert` lists it. *Undo an adoption* is one `Undo` on `MAIN` per intent of the primary ops that the receipt newly adopted. An intent that an earlier receipt brought in part is undone whole.
+- *Derived:* so a proposal can rest on another one only through a receipt for it. The closure reaches the other's ops, but `R` does not adopt them: they are on `MAIN` already.
+- A receipt is no control op. No `Undo` covers it, and no `Revert` lists it. *Undo an adoption* is one `Undo` on `MAIN` per intent of the primary ops that the receipt newly adopted. *Derived:* an intent that an earlier receipt brought in part is undone whole.
 
 **Effect of a `Decline`,** a control op beside `Undo` and `Revert`. Which control ops are *effective* stays v1's rule. A piece is *declined* iff an effective `Decline` names it.
 
 - A declined character is not visible. A declined target is not hidden by that `Delete`; its other targets are. A declined `Move` is left out of the replay, like an undone one.
 - An `Undo` never covers a `Decline`. A `Revert` may list it. In V3, `level(d) = UNDO_ANY` for every `Decline` `d`, so cancelling even one's own takes `UNDO_ANY`.
-- **A control op cannot be declined.** A reviewer refuses the agent's `Undo` or `Revert` by a v1 `Revert` on the proposal. *Run:* both forms agree in 245,000 histories, 26,000 of them with such a refusal, on what is shown, undone, needed, declined, disputed and failed. One thing is lost. With two authors on one proposal, a refusal looks like one author's redo of what the other undid. So *merge in full* leaves both alone.
+- **A control op cannot be declined.** A reviewer refuses the agent's `Undo` or `Revert` by a v1 `Revert` on the proposal. So `reach` and `edge` stay v1's. *Run:* both forms agree in 243,000 histories, 24,000 of them with such a refusal, on what is shown, undone, needed, declined, disputed and failed.
+- **One thing is lost by that.** The kind no longer says that the op is a refusal; it can also be a second author's redo. So *merge in full* leaves it alone, where it cancelled a `Decline`. The agent writes `1` and withdraws it, a reviewer refuses the withdrawal, then *merge in full*: `ab1`, not `ab`. Whoever wants `ab` cancels the `Revert` by name.
 
 **`ADOPT`** (a new bit, for `MAIN`) is needed on `MAIN` by a receipt, and besides its undo right by:
 
@@ -82,7 +83,7 @@ Every cause left in the release tiers of `C1ru`, with its number of histories. C
   - The mirror image (16,320): `P` has adopted `12`. While the agent is undone, `P` signs a receipt that brings `Q`'s decline of `1`. `MAIN` shows `P` no change, and `ab2` after the redo. The count rests on a convention: a signer has no wish about text an undo hides. A client must list what a receipt declines, not only what changes on screen.
   - A dispute about text that is undone is reported only at the redo (1,366).
 - **Places** (73,670, and 84 that showed only inside one command). The agent moves `n` into `Q`, then `Q` into `n`. The second move closes a cycle and is skipped. Undo the first, and `Q` moves into `n`, which no one saw. In 432 histories a person's concurrent move is affected too. The same happens when a person undoes their *own* move that closed a cycle with the agent's (*added*, 13,312). A rule against this would refuse *undo the agent*, and the undo of one's own move, to someone without `ADOPT`.
-- **Two ops side by side** show unapproved text that neither shows alone (828). The agent writes `12` and deletes `1`. `Q` declines `1` as well; `P` cancels that while `D` undoes the delete (396). Or `D` undoes both of the agent's ops, and `P`, who has only the undo of the insert, redoes it (432). Each time `ab12`, and neither detector looks for it.
+- **Two ops side by side** show unapproved text that neither shows alone (828). The agent writes `12` and deletes `1`. `Q` declines `1` as well; `P` cancels that while `D` undoes the delete (396). Or `D` undoes both of the agent's ops, and `P`, who has only the undo of the insert, redoes it (432; some also count under *half a command* below). Each time `ab12`, and neither detector looks for it.
 - **A dispute counts as settled by any later approval that knows it,** also one about another part (406). Clients should show open disputes before signing.
 - **Half a command.** Half of *undo the agent* can be redone by a peer that has only that half (528), as under v1 (*derived*). A peer that has the receipt of a *merge in full* without its last op sees a restored part hidden (*added*, 256).
 - **Beside a replacement.** S2 §2.2, which the owner signed for stale edits, lets text typed just outside a replaced run stand, and does not ask for its neighbours. The design follows S2; P7(b) is stricter and stays as it was (143,155 and 12,831). In 351 more, an insertion touches the replaced run (`3m12`). There S2 would object and the detector does not, since it sees one change.
