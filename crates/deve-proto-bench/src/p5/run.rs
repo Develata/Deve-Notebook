@@ -46,6 +46,7 @@ counters! {
     request_lookups,
     signatures,
     verifications,
+    key_checks,
     trie_nodes,
     read_bodies,
     parent_heights,

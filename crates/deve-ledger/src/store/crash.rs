@@ -207,6 +207,9 @@ pub struct HookCounts {
     pub signatures: u64,
     /// Calls to verify_op.
     pub verifications: u64,
+    /// Signer keys decoded to a curve point (section A.5, check 1), alone
+    /// or for a signature.
+    pub key_checks: u64,
     /// New nodes written across both reach indexes.
     pub trie_nodes: u64,
     /// Body queries on committed read cuts.
@@ -328,6 +331,10 @@ impl HookCounts {
 
     pub(crate) fn record_verification() {
         count_hook(|c| c.verifications += 1);
+    }
+
+    pub(crate) fn record_key_check() {
+        count_hook(|c| c.key_checks += 1);
     }
 
     pub(crate) fn record_hash(id: deve_model::OpId) {

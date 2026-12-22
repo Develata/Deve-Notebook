@@ -40,8 +40,41 @@ pub fn key_is_valid(key: &SignerKey) -> bool {
     verifying_key(key).is_some()
 }
 
+/// The last distinct keys that passed check 1, for one replay of one log.
+///
+/// Check 1 decodes a curve point, over half of a replay's time when every
+/// row pays for it, and a document has few signers. Its answer depends on
+/// the 32 bytes alone, so an equal key need not be checked again. Only
+/// accepted keys are kept. The size is fixed: a log with more signers than
+/// this checks some keys more than once.
+#[cfg(feature = "store")]
+#[derive(Default)]
+pub(crate) struct AcceptedKeys {
+    keys: [Option<SignerKey>; 16],
+    /// The slot of the oldest key, which the next one replaces.
+    next: usize,
+}
+
+#[cfg(feature = "store")]
+impl AcceptedKeys {
+    /// Whether `key` passes check 1.
+    pub(crate) fn accept(&mut self, key: &SignerKey) -> bool {
+        if self.keys.iter().flatten().any(|known| known == key) {
+            return true;
+        }
+        let valid = key_is_valid(key);
+        if valid {
+            self.keys[self.next] = Some(*key);
+            self.next = (self.next + 1) % self.keys.len();
+        }
+        valid
+    }
+}
+
 /// The verifying key of `key`, if it passes check 1.
 fn verifying_key(key: &SignerKey) -> Option<VerifyingKey> {
+    #[cfg(all(feature = "store", feature = "testkit"))]
+    crate::store::HookCounts::record_key_check();
     let vk = VerifyingKey::from_bytes(&key.0).ok()?;
     let canonical = vk.to_edwards().compress().to_bytes() == key.0;
     (canonical && !vk.is_weak()).then_some(vk)
@@ -130,4 +163,69 @@ fn sign_tagged(seed: &[u8; 32], tag: &[u8], message: &[u8]) -> [u8; SIGNATURE_LE
     SigningKey::from_bytes(seed)
         .sign(&tagged(tag, message))
         .to_bytes()
+}
+
+#[cfg(all(test, feature = "store"))]
+mod tests {
+    use super::*;
+
+    fn good(n: u8) -> SignerKey {
+        public_key(&[n; 32])
+    }
+
+    /// `key` with byte `i` changed so that check 1 refuses it.
+    fn damaged(key: SignerKey, i: usize) -> SignerKey {
+        (1..=u8::MAX)
+            .map(|x| {
+                let mut key = key;
+                key.0[i] ^= x;
+                key
+            })
+            .find(|key| !key_is_valid(key))
+            .expect("a refused neighbour")
+    }
+
+    #[test]
+    fn accepted_keys_compare_every_byte_and_forget_failures() {
+        for i in 0..32 {
+            let mut keys = AcceptedKeys::default();
+            assert!(keys.accept(&good(1)));
+            let bad = damaged(good(1), i);
+            for _ in 0..2 {
+                assert!(!keys.accept(&bad), "byte {i}");
+            }
+            assert!(keys.accept(&good(1)));
+        }
+    }
+
+    proptest::proptest! {
+        /// The memory changes no answer, whatever the order: good keys, more
+        /// of them than it holds, among their one-byte neighbours.
+        #[test]
+        fn accepted_keys_answer_as_check_1(
+            picks in proptest::collection::vec((0u8..24, proptest::option::of((0usize..32, 1u8..))), 0..200),
+        ) {
+            let mut keys = AcceptedKeys::default();
+            for (n, change) in picks {
+                let mut key = good(n);
+                if let Some((i, x)) = change {
+                    key.0[i] ^= x;
+                }
+                assert_eq!(keys.accept(&key), key_is_valid(&key));
+            }
+        }
+    }
+
+    #[test]
+    fn accepted_keys_keep_a_fixed_number() {
+        let mut keys = AcceptedKeys::default();
+        let size = keys.keys.len();
+        for n in 0..=size {
+            assert!(keys.accept(&good(n as u8)));
+        }
+        // The first key left, the last ones stay.
+        assert!(!keys.keys.contains(&Some(good(0))));
+        assert!((1..=size).all(|n| keys.keys.contains(&Some(good(n as u8)))));
+        assert!(keys.accept(&good(0)));
+    }
 }
