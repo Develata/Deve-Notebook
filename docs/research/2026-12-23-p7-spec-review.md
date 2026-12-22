@@ -6,6 +6,7 @@ Two rounds by the Antigravity CLI (`gemini-helium-high`, read-only, D94) on [`do
 |---|---|---|---|
 | 1 | `df3aed896` | The whole draft | 3 blockers, 6 should-fix, 9 nice-to-have, 3 to verify |
 | 2 | `c260156d5` | Only the fixes of the three blockers | **Blocked:** B2 and B3 closed, B1 open; 3 new blockers, all in B1's fix, 6 should-fix, 1 nice-to-have |
+| — | the commit after `6c853f157` | O6 and what follows from it | **Not reviewed** |
 
 ## What became of round 1
 
@@ -29,24 +30,28 @@ Each finding was checked against the files before it was taken.
 
 After round 1 the orchestrating session, which read the draft too, asked for three changes: part 0 split so that the journal can start early (O1), the reason and size of `undo`'s default base (O3), and the owner's items in two groups. They are in the text of round 2, and round 2 did not review them.
 
-## Round 2: blocked, and stopped there
+## Round 2: blocked, then answered by removal
 
-B2 and B3 are closed with remarks. **B1 stays open:** the fix put the recovery inside the wrapped `Opener`, which is the wrong place. By the rule for this item a second round with blockers ends the loop, so **the findings below are checked but not fixed,** and the spec still holds the text they are about.
+B2 and B3 are closed with remarks. **B1 stayed open,** with three new blockers in its fix. By the rule for this item, a second round with blockers ends the loop. The findings were checked, and a first repair was written down at `6c853f157` and not applied.
 
-| Finding | Checked | Proposed repair, not applied |
+**The orchestrating session then named the cause:** `init`'s first request was stored twice, in `init.request` and again as a journal entry. It asked for the second copy to go. The spec now does that (O6): `init` does not use the journal, and the recovery of a rejected genesis has no hand-over. **Nobody has reviewed this change.** A third round needs the owner's word.
+
+| Finding | Checked | Answer |
 |---|---|---|
-| **N1, blocker.** Recovery in `Opener::open` also runs for `init --adopt`, for the probe behind `InitDeviceChanged`, and before the second check of the store's path | True for the first two: `open_store` serves all of them (`init.rs`), and adopt neither signs nor sends (S2 errata, Q-P4b-6). The third is weaker than stated: an entry of another instance is `JournalInstanceMismatch` and is not sent. | Recovery is an explicit step of the seam. Only `init`'s create mode calls it, after `open_store` returns, and so do `grant`, `revoke` and the batches. Adopt, the probe and `--recover-rejected` do not. |
-| **N2, blocker.** "No second card for nothing" needs to know which entry is this configuration's, and the opener is not told | True: `Opener::open` takes a path and a pin | The step takes the active request's key and returns that request's outcome apart from the others |
-| **N3, blocker.** A damaged journal entry would be answered as `InitRecordCorrupt` | True: `finish_first` maps `SubmitError::JournalCorrupt` to it, which was right while there was no journal | The seam's errors get the journal's codes, `RequestInFlight` included, and `init` passes them on. A damaged entry of this request stops `init` before the card. |
-| **N4.** What `Journaled::status` does with a held entry, a note and a closed output | True, a gap | Without the entry's lock it only answers. For `init` and the batches it publishes no note. A failed print is exit 3. |
-| **N5.** `--recover-rejected` can publish a missing `repo.descriptor` and then refuse | True | Its step 2 only reads and compares; a missing descriptor is derived in memory |
+| **N1, blocker.** Recovery in `Opener::open` also runs for `init --adopt`, for the probe behind `InitDeviceChanged`, and before the second check of the store's path | True for the first two: `open_store` serves all of them (`init.rs`), and adopt neither signs nor sends (S2 errata, Q-P4b-6). The third is weaker than stated: an entry of another instance is `JournalInstanceMismatch` and is not sent. | Removed. `init` runs no recovery. For the other writes it is a step of the command, and opening a store resends nothing. |
+| **N2, blocker.** "No second card for nothing" needs to know which entry is this configuration's, and the opener is not told | True: `Opener::open` takes a path and a pin | Removed with that rule. `init` behaves as P4b has it: the card is shown while the request is not committed. |
+| **N3, blocker.** A damaged journal entry would be answered as `InitRecordCorrupt` | True: `finish_first` maps `SubmitError::JournalCorrupt` to it | Removed. `init` has no journal entry. |
+| **N4.** What `Journaled::status` does with a held entry, a note and a closed output | True, a gap | Moot for `init`. For the batches: without the entry's lock it only answers, it publishes no note, and a failed print is exit 3. |
+| **N5.** `--recover-rejected` can publish a missing `repo.descriptor` and then refuse | True | Its checks only read; a missing descriptor is derived in memory |
 | **N6.** On a configuration that does not exist it creates the directory and `.init.lock` | True | No directory: `InitNoRecord` at once |
-| **N7.** The last line repeats receipts that `settled` lines gave | True | `result.entries` keeps the ID and the state only |
-| **N8.** The hand-over without a note is not in the errata list, and `init`'s own note is ambiguous after `request resend` | True | One more erratum of S2 §1.8. `init` matches its own note by request ID. |
-| **N9.** The hand-over takes an entry without comparing it with the record | True, a gap | Compare repository, instance and digest; otherwise `JournalCorrupt` |
-| **N10.** Four wordings | True | As the report says |
+| **N7.** The last line repeats receipts that `settled` lines gave | True | `result.entries` holds IDs and states only |
+| **N8.** The hand-over without a note is not in the errata list, and `init`'s own note is ambiguous after `request resend` | True | Removed. There is no hand-over, and `init` has no notes. |
+| **N9.** The hand-over takes an entry without comparing it with the record | True, a gap | Removed. For the batches, a taken entry passes all of *take*'s checks and the digest is compared. |
+| **N10.** Four wordings | True | Three taken: a receipt goes to standard output, a failed print is exit 3 for every `request` command, and a line holds the receipt's inline part. The fourth, `InitNoRecord` before the check of the configuration's place, is left: it changes nothing on disk. |
 
-With N1 to N3 repaired this way, `init` changes in four places and not two: the chain, the recovery step, the second status after the card, and the error mapping. "The pieces" and "Not verified" would say so. The code stays inside `apps/deve`, but two signed texts change, and both would be new points for the owner under O10: P4b's "The seam" lists the seam's calls, and the recovery step is one more; and S2 §1.8 lets a re-run consume a note by `method` and `target`, where `init` would match by request ID. N7 changes the result table under O4. The other items are not touched.
+The changes of round 1 to B1 and to the hand-over half of B3 are gone with the second copy. What stays of B1 is the second status after the card, for a request that a killed `init` had already sent.
+
+**Dropped as well:** `request abandon --unknown`. Its main reason was the entry of an `init` that had lost to another configuration, which no longer exists. The cases left need two rare things together, or a defect ("Not in P7"). D51 stays as it is.
 
 Headings in the reports are one level lower than in the originals; nothing else is changed.
 
