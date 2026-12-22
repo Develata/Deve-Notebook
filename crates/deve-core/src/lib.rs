@@ -10,6 +10,7 @@ mod engine;
 mod events;
 mod read;
 mod rope;
+mod stream;
 mod version;
 mod wide;
 
@@ -24,7 +25,9 @@ pub use deve_ledger::store::{
     HookCounts, Point, take_hook_counts, with_hook_counts, with_point_observer,
 };
 pub use engine::{Engine, RepoStatus};
-pub use events::{CommitEvent, Subscription, TextChange, TreeChange, ViewChanges, ViewDelta};
+#[cfg(feature = "testkit")]
+pub use events::Subscription;
+pub use events::{CommitEvent, TextChange, TreeChange, ViewChanges, ViewDelta};
 pub use read::{
     AliasCursor, AliasFragment, AliasPosition, AliasStart, AliasWirePage, AmbiguousPath, AnchorRow,
     DocumentPage, GrantFragment, GrantRow, HistoryFilter, HistoryFragment, HistoryPosition,
@@ -32,5 +35,6 @@ pub use read::{
     ResolvePosition, Scope, SnapshotPage, SnapshotPosition, Start, TextRun, TreePosition, WirePage,
     check_components,
 };
+pub use stream::{StreamChange, StreamLimit, StreamOffset, StreamStep, Taken};
 pub use version::{At, Projection};
 pub use wide::{ViewScope, WidePage, WidePart, WidePosition, WideScope};

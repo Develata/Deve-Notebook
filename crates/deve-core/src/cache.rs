@@ -3,6 +3,7 @@
 use crate::events::{CommitEvent, Interest, RunEdits, ViewChanges, ViewDelta, tree_changes};
 use crate::read::{DocumentPage, ReadError, Scope, document_page};
 use crate::rope::Viewer;
+use crate::stream::{Cut, CutView};
 use crate::version::{self, ViewTarget};
 use deve_ledger::store::{
     CommitInfo, DeliveryPosition, ReadCut, Reader, Result, StoreError, TextView, TreeView,
@@ -18,14 +19,16 @@ type Key = (ViewTarget, BranchId);
 const MAIN_TREE: Key = (ViewTarget::Tree, BranchId::MAIN);
 
 // Keep live keys contiguous by target. Only the current MAIN tree is exempt.
-// The two indexes share a single copy of each immutable version.
+// The two indexes share a single copy of each immutable version. `Cut` is what
+// streams keep of a scope at a delivery position (`stream.rs`).
 #[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
 enum CacheKey {
     Live(Key),
     Fixed(Key, Arc<Frontier>),
+    Cut(Key, u64),
 }
 
-use CacheKey::{Fixed, Live};
+use CacheKey::{Cut as At, Fixed, Live};
 
 /// Borrow the page's frontier for ledger queries. Only historical cache
 /// entries need to own it, and all entries from one page share one copy.
@@ -46,6 +49,7 @@ impl<'a> ViewVersion<'a> {
 enum Replica {
     Text(Box<TextView>, Option<Viewer>),
     Tree(Box<TreeView>),
+    Cut(Box<Cut>),
 }
 
 struct Entry {
@@ -59,6 +63,7 @@ impl Entry {
     fn charge(&self) -> Option<u64> {
         match &self.replica {
             Replica::Tree(view) => view.charge(),
+            Replica::Cut(cut) => cut.charge(),
             Replica::Text(view, viewer) => view
                 .charge()?
                 .checked_add(viewer.as_ref().map_or(0, Viewer::charge)),
@@ -165,6 +170,8 @@ pub struct ViewWork {
     pub membership: u64,
     /// Entry updates that consumed an admission commit.
     pub updates: u64,
+    /// Times a stream's heads were read from the delivery rows.
+    pub scans: u64,
 }
 
 /// One resident view. Only the live MAIN tree is exempt from the LRU budget.
@@ -175,8 +182,10 @@ pub struct CacheCharge {
     pub branch: BranchId,
     /// Tree or document.
     pub scope: Scope,
-    /// The immutable key for a fixed view, or None for a live view.
+    /// The immutable key for a fixed view, or None otherwise.
     pub fixed: Option<Frontier>,
+    /// The delivery position of a stream's entry, or None for a view.
+    pub position: Option<u64>,
     /// Estimated bytes, including the viewer and fixed key where present.
     /// Only the exempt MAIN tree may exceed the charge representation.
     pub bytes: Option<u64>,
@@ -350,10 +359,88 @@ impl Views {
         self.trim();
     }
 
+    /// The position of the last commit the views are updated for.
+    pub(crate) fn tip(&self) -> DeliveryPosition {
+        self.tip
+    }
+
+    /// Takes what is kept of `key` at `position`.
+    pub(crate) fn take_cut(&mut self, key: Key, position: DeliveryPosition) -> Option<Cut> {
+        match self.remove(&At(key, position.number))?.replica {
+            Replica::Cut(cut) if cut.position == position => Some(*cut),
+            _ => None,
+        }
+    }
+
+    /// Keeps `cut`, with what is already kept of its position, if it fits.
+    pub(crate) fn put_cut(&mut self, key: Key, mut cut: Cut) {
+        if let Some(held) = self.take_cut(key, cut.position) {
+            cut.fill(held);
+        }
+        self.use_id += 1;
+        let cache_key = At(key, cut.position.number);
+        let entry = Entry {
+            replica: Replica::Cut(Box::new(cut)),
+            heads: Frontier::root(),
+            used: self.use_id,
+            charge: None,
+        };
+        self.insert(cache_key, entry);
+        self.trim();
+    }
+
+    /// A stream's view of a document at commit `number` or later: it holds
+    /// every op admitted up to there.
+    pub(crate) fn stream_text(&self, key: Key, number: u64) -> Option<&TextView> {
+        let mut streams = self.entries.range(At(key, number)..=At(key, u64::MAX));
+        streams.find_map(|(_, entry)| match &entry.replica {
+            Replica::Cut(cut) => match &cut.view {
+                Some(CutView::Text(view)) => Some(&**view),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// A stream's view of `key` at `heads`, counted as a load.
+    pub(crate) fn load_cut(
+        &mut self,
+        cut: &ReadCut<'_>,
+        key: Key,
+        heads: &Frontier,
+    ) -> Result<CutView> {
+        Ok(
+            match self.load(cut, key, heads, Frontier::root())?.replica {
+                Replica::Text(view, _) => CutView::Text(view),
+                Replica::Tree(view) => CutView::Tree(view),
+                Replica::Cut(_) => unreachable!("loaded views are replicas"),
+            },
+        )
+    }
+
+    /// A stream's heads were read from the delivery rows.
+    pub(crate) fn count_scan(&mut self) {
+        self.work.scans = self.work.scans.saturating_add(1);
+    }
+
+    #[cfg(feature = "testkit")]
+    pub(crate) fn evict_cuts(&mut self) {
+        let streams: Vec<_> = self
+            .entries
+            .keys()
+            .filter(|key| matches!(key, At(..)))
+            .cloned()
+            .collect();
+        for key in streams {
+            self.remove(&key);
+        }
+    }
+
     pub(crate) fn take_work(&mut self) -> ViewWork {
         std::mem::take(&mut self.work)
     }
 
+    #[cfg(feature = "testkit")]
     pub(crate) fn subscribe(&mut self, branch: BranchId, scope: Scope) -> crate::Subscription {
         let subscription = self.interest.subscribe(branch, scope);
         let key = (scope.target(), branch);
@@ -444,7 +531,7 @@ impl Views {
         entry
             .charge()?
             .checked_add(match key {
-                Live(_) => 0,
+                Live(_) | At(..) => 0,
                 Fixed(_, f) => (f.len() * size_of::<OpId>()) as u64,
             })
             .filter(|&charge| charge <= self.budget)
@@ -706,6 +793,7 @@ impl Views {
                         }
                         ViewDelta::Tree(reader.at_cut(|cut| tree_changes(&cut, old, view.nodes()))?)
                     }
+                    Replica::Cut(_) => unreachable!("only replicas are live"),
                 };
                 self.work.updates = self.work.updates.saturating_add(1);
                 entry.heads = heads;
@@ -749,13 +837,15 @@ impl Views {
                 branch: BranchId::MAIN,
                 scope: Scope::Tree,
                 fixed: None,
+                position: None,
                 bytes,
             });
         }
         for (key, entry) in &self.entries {
-            let (&(target, branch), fixed) = match key {
-                Live(key) => (key, None),
-                Fixed(key, frontier) => (key, Some(frontier.as_ref().clone())),
+            let (&(target, branch), fixed, position) = match key {
+                Live(key) => (key, None, None),
+                Fixed(key, frontier) => (key, Some(frontier.as_ref().clone()), None),
+                At(key, number) => (key, None, Some(*number)),
             };
             entries.push(CacheCharge {
                 branch,
@@ -764,6 +854,7 @@ impl Views {
                     ViewTarget::Doc(doc) => Scope::Document(doc),
                 },
                 fixed,
+                position,
                 bytes: entry.charge,
             });
         }

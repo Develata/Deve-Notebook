@@ -1,7 +1,9 @@
 //! The repository's single writer and its product read handle.
 
 use crate::cache::{Loads, ViewWork, Views};
-use crate::{CommandAnswer, CommandError, DeviceSigner, Scope, Session, Subscription, command};
+use crate::{CommandAnswer, CommandError, DeviceSigner, Session, command};
+#[cfg(feature = "testkit")]
+use crate::{Scope, Subscription};
 use deve_ledger::store::codec::RequestKey;
 use deve_ledger::store::{
     Clock, CommandSettlement, CommitInfo, DeliverySlice, DeliverySliceLimits, Reader, Result,
@@ -9,7 +11,9 @@ use deve_ledger::store::{
 };
 #[cfg(feature = "testkit")]
 use deve_ledger::store::{CommandCut, FramePlan, Prepared};
-use deve_model::{BranchId, RepoId};
+#[cfg(feature = "testkit")]
+use deve_model::BranchId;
+use deve_model::RepoId;
 use deve_model::{
     SignerKey,
     request::{RequestForm, RequestV1},
@@ -96,7 +100,9 @@ impl Engine {
         Ok(())
     }
 
-    /// Subscribes to future commit boundaries and changes of the given view.
+    /// Testkit: subscribes to future commit boundaries and changes of the given
+    /// view. The product pulls them with [`Engine::stream_page`].
+    #[cfg(feature = "testkit")]
     pub fn subscribe(&mut self, branch: BranchId, scope: Scope) -> Result<Subscription> {
         self.reader.initialized()?;
         Ok(self.views.subscribe(branch, scope))
