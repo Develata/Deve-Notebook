@@ -11,7 +11,8 @@ use deve_ledger::store::{
 };
 use deve_ledger::{Hold, Response, State};
 use deve_model::{
-    BranchId, Frontier, IntentId, IntentKey, Op, OpId, Payload, RepoId, Target, code::Code,
+    BranchId, Frontier, IntentId, IntentKey, NodeId, NodeRef, Op, OpId, Payload, RepoId, Target,
+    TreeMove, code::Code,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
@@ -618,6 +619,43 @@ fn command_cut_materializations_and_previews_count_separately() {
     );
     assert_eq!(store.take_a3_counters(), Default::default());
     assert_eq!(tables(&store), before);
+}
+
+/// A preview judges, so it asks who created a move's nodes; a load does not.
+/// Both charge the same.
+#[test]
+fn command_previewed_tree_charges_as_a_loaded_one() {
+    let world = World::build();
+    let (_db, mut store) = Database::create();
+    deliver(&mut store, &world, &["g1", "c0", "m1"]);
+    let mut op = world.get("m1").op.clone();
+    op.intent = IntentId::from_u64(2220);
+    op.parents = [world.id("m1")].into_iter().collect();
+    op.payload = Payload::Move(TreeMove {
+        child: NodeRef::Existing(node(&world, "c0")),
+        new_parent: NodeId::TRASH,
+        name: "moved".into(),
+    });
+    let ops = [signed(op, "D1"), undo(world.get("m1"), 2221)];
+    let mut previewed = vec![];
+    store
+        .settle_command(request("D1", 1), repo("R1"), [1; 32], CLOCK, |cut| {
+            for op in &ops {
+                let mut tree = cut
+                    .tree_view(&[world.id("m1")].into_iter().collect(), BranchId::MAIN)?
+                    .unwrap();
+                assert_eq!(cut.preview_tree(&mut tree, op.id, &op.op)?, Ok(()));
+                previewed.push(tree.charge());
+            }
+            Ok(Prepared::<Plan<'_>>::Unrecorded(Code::ClockUnavailable))
+        })
+        .unwrap();
+    for (op, previewed) in ops.iter().zip(previewed) {
+        store.deliver(&frame(op), CLOCK).unwrap();
+        let heads = [op.id].into_iter().collect();
+        let view = store.reader().tree_view(&heads, BranchId::MAIN).unwrap();
+        assert_eq!(view.unwrap().0.charge(), previewed);
+    }
 }
 
 fn undo(source: &Signed, intent: u64) -> Signed {

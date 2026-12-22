@@ -6,7 +6,9 @@ use deve_crdt::text::{EgWalkerText, TextReplica};
 use deve_crdt::tree::{MoveTree, TreeReplica};
 use deve_ledger::store::{DeliveryBudget, Options, Store};
 use deve_ledger::{Error, Response, State, decode_body};
-use deve_model::{IntentKey, NodeId, OpId, Payload, Target, TextEvent, TextOp, TreeEvent, TreeOp};
+use deve_model::{
+    BranchId, IntentKey, NodeId, OpId, Payload, Target, TextEvent, TextOp, TreeEvent, TreeOp,
+};
 
 fn controls(
     left: &Signed,
@@ -218,8 +220,8 @@ fn cold_load(n: usize) {
     store.test_check_hot().unwrap();
 }
 
-/// An open redoes no move, on histories whose live replay redoes many: each
-/// move is placed once, undone ones included.
+/// Neither an open nor the load of a view redoes a move, on histories whose
+/// live replay redoes many: each move is placed once, undone ones included.
 #[test]
 fn trusted_open_places_each_move_once() {
     const N: usize = 300;
@@ -268,6 +270,13 @@ fn trusted_open_places_each_move_once() {
         let store = open(&dir, Options::default());
         assert_eq!(store.test_tree(), &live, "{name}");
         assert_eq!(store.test_tree().replayed_entries(), N as u64, "{name}");
+
+        let heads = store.heads(Target::Tree, BranchId::MAIN).unwrap();
+        let heads = heads.into_iter().collect();
+        let view = store.reader().tree_view(&heads, BranchId::MAIN).unwrap();
+        let view = view.unwrap().0;
+        assert_eq!(view.nodes(), live.nodes(), "{name}");
+        assert_eq!(view.test_replayed_entries(), N as u64, "{name}");
     }
 }
 

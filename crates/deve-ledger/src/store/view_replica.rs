@@ -138,14 +138,16 @@ pub struct TreeView {
 ///
 /// The formula and its calibration are in `docs/work/2-p5.md` ("The tree's
 /// own charge"): never below what dropping the tree frees, and at most twice
-/// it on the shapes named there. `tests/tree_charge.rs` holds both bounds.
+/// it but for the shapes named there. `tests/tree_charge.rs` holds both
+/// bounds.
 #[derive(Clone, Copy)]
 struct TreeCharge {
     /// The sum so far, or `None` after an overflow.
     bytes: Option<u64>,
     /// Applied moves, undone ones included.
     moves: u64,
-    /// Whether an `Undo` or a `Revert` was applied.
+    /// Whether an `Undo` was applied. A `Revert` lists control ops, so the
+    /// first control op is an `Undo`.
     controls: bool,
 }
 
@@ -160,9 +162,11 @@ impl TreeCharge {
     /// Adds an applied event. `inside` is [`IndexedReplayPast::inside`] after
     /// it.
     fn add(&mut self, event: &TreeEvent, inside: u64) {
-        // The parents are a B-tree set, whose leaves hold 11 IDs.
-        let parents = 590 * event.parents.len().div_ceil(11) as u64;
-        let own = match &event.op {
+        // The parents are a B-tree set: a leaf of 368 bytes for each 11 IDs,
+        // and inner nodes of 464 from the second leaf on.
+        let parents = 600 * event.parents.len().div_ceil(11) as u64;
+        // What this op adds, and what each op it covers or lists adds.
+        let (own, each) = match &event.op {
             TreeOp::Move(change) => {
                 // The log is a deque of 184-byte entries that doubles when
                 // it is full, from 4 on.
@@ -174,19 +178,21 @@ impl TreeCharge {
                 self.moves += 1;
                 // The log keeps the name, and so does the tree or the record
                 // of the next move of the same node.
-                600 + 184 * grown + 2 * change.name.len() as u64
+                (600 + 184 * grown + 2 * change.name.len() as u64, 0)
             }
-            TreeOp::Undo { .. } | TreeOp::Revert { .. } if self.controls => 300,
-            // The first one allocates the maps that only these ops use.
-            TreeOp::Undo { .. } | TreeOp::Revert { .. } => {
-                self.controls = true;
-                300 + 1800
-            }
+            TreeOp::Undo { .. } => (640, 140),
+            TreeOp::Revert { .. } => (640, 96),
         };
+        // The first `Undo` allocates the maps that only control ops use.
+        let first = match &event.op {
+            TreeOp::Undo { .. } if !self.controls => 1800,
+            _ => 0,
+        };
+        self.controls |= first > 0;
         self.bytes = self.bytes.and_then(|bytes| {
             bytes
-                .checked_add(parents + own)?
-                .checked_add(inside.checked_mul(140)?)
+                .checked_add(parents + own + first)?
+                .checked_add(inside.checked_mul(each)?)
         });
     }
 }
@@ -195,6 +201,13 @@ impl TreeView {
     /// Estimated byte charge, by the tree's own formula.
     pub fn charge(&self) -> Option<u64> {
         self.charge.bytes
+    }
+
+    /// Diagnostics: [`MoveTree::replayed_entries`].
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn test_replayed_entries(&self) -> u64 {
+        self.replica.replayed_entries()
     }
 
     /// Placed nodes and their positions in this view.

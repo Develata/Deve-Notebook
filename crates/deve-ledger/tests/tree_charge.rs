@@ -75,11 +75,15 @@ impl History {
         self.ops.last().map(|op| op.id).into_iter().collect()
     }
 
-    fn undo(&mut self, intent: u64) -> OpId {
-        let target = IntentKey {
+    fn key(&self, intent: u64) -> IntentKey {
+        IntentKey {
             author: self.world.get("c0").op.author,
             intent: IntentId::from_u64(intent),
-        };
+        }
+    }
+
+    fn undo(&mut self, intent: u64) -> OpId {
+        let target = self.key(intent);
         let own = 1 << 40 | self.ops.len() as u64;
         self.push(&self.head(), own, Payload::Undo { target })
     }
@@ -107,7 +111,7 @@ fn rename(node: OpId, name: String) -> Payload {
     })
 }
 
-const SHAPES: [&str; 9] = [
+const SHAPES: [&str; 11] = [
     "flat",
     "chained",
     "long names",
@@ -117,6 +121,8 @@ const SHAPES: [&str; 9] = [
     "undone and redone",
     "renames",
     "an undone intent",
+    "layers of undos",
+    "layers of reverts",
 ];
 
 fn history(shape: &str, n: usize) -> Vec<Signed> {
@@ -161,6 +167,28 @@ fn history(shape: &str, n: usize) -> Vec<Signed> {
             // One intent, undone by up to 12 ops, which all cover all of it.
             "an undone intent" if i as usize + (n / 4).min(12) >= n => h.undo(0),
             "an undone intent" => h.push(&head, 0, create(name)),
+            // 12 parents each: the smallest set of two leaves. Undos of the
+            // 12 creations before them, and reverts of the 12 ops before.
+            "layers of undos" | "layers of reverts" => {
+                let (at, row) = (i as usize, i as usize / 12);
+                let before: Vec<_> = h.ops[(row * 12).saturating_sub(12)..row * 12]
+                    .iter()
+                    .map(|op| op.id)
+                    .collect();
+                let own = 1 << 40 | i;
+                match (shape, row) {
+                    (_, 0) => h.push(&[], i, create(name)),
+                    ("layers of undos", _) if row % 2 == 0 => h.push(&before, i, create(name)),
+                    ("layers of undos", _) | (_, 1) => {
+                        let target = h.key(i - 12);
+                        h.push(&before, own, Payload::Undo { target })
+                    }
+                    _ => {
+                        let targets = vec![before[at % 12]];
+                        h.push(&before, own, Payload::Revert { targets })
+                    }
+                }
+            }
             _ => unreachable!(),
         };
         round = if shape == "many parents" {
@@ -184,7 +212,7 @@ fn check(shape: &str, how: &str, n: usize, view: TreeView) {
     let charge = view.charge().unwrap();
     let before = LIVE.load(Relaxed);
     drop(view);
-    let freed = (before - LIVE.load(Relaxed)) as u64;
+    let freed = before.checked_sub(LIVE.load(Relaxed)).unwrap() as u64;
     let ratio = charge as f64 / freed as f64;
     println!("{shape}, {how}, {n} ops: charged {charge} B, freed {freed} B, {ratio:.3}");
     assert!(
@@ -248,14 +276,14 @@ fn bounds(sizes: &[usize], live: usize) {
     }
 }
 
+/// The log is a deque that doubles, so it is full at a power of two.
 #[test]
 fn tree_charge_bounds_what_is_freed() {
-    bounds(&[3, 8, 23, 90, 260, 700], 23);
-    bounds(&[2_050], 0);
+    bounds(&[3, 8, 25, 256, 1_024], 25);
 }
 
 #[test]
-#[ignore = "100,000 ops in each of nine shapes"]
+#[ignore = "100,000 ops in each of 11 shapes"]
 fn tree_charge_bounds_what_is_freed_at_100k() {
-    bounds(&[20_000, 100_000], 0);
+    bounds(&[2_050, 16_384, 100_000], 0);
 }
