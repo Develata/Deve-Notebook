@@ -1,6 +1,8 @@
 //! Visible heads at a delivery prefix and the single-row transition (P6 N1).
 
-use super::{DeliveryPosition, LiveCutInvalid, raw_heads, validate, visit_delivery};
+use super::{
+    Admission, CommitInfo, DeliveryPosition, LiveCutInvalid, raw_heads, validate, visit_delivery,
+};
 use crate::State;
 use crate::store::disk::{self, ReadRows, Tab};
 use crate::store::lifecycle::Versions;
@@ -105,6 +107,51 @@ impl Reader {
                 heads,
                 affected,
             }))
+        })
+    }
+
+    /// The commit after `at`, as the proof [`Reader::update_text`] and
+    /// [`Reader::update_tree`] take, or `None` at the tip. One snapshot
+    /// validates `at` and reads the delivery row and each admission's record
+    /// header; no frame is decoded.
+    pub fn delivery_commit(
+        &self,
+        at: DeliveryPosition,
+    ) -> Result<std::result::Result<Option<CommitInfo>, LiveCutInvalid>> {
+        self.read(|rows| {
+            let tip = match validate(rows, at)? {
+                Ok(tip) => tip,
+                Err(reason) => return Ok(Err(reason)),
+            };
+            if at.number == tip {
+                return Ok(Ok(None));
+            }
+            let number = at.number + 1;
+            let value = rows.required(Tab::Delivery, &number.to_be_bytes())?;
+            let row = visit_delivery(value.value(), |_, _| {})?;
+            let admissions = row
+                .admissions
+                .iter()
+                .map(|&id| {
+                    let id = OpId(id);
+                    let header = rows
+                        .record(&id)?
+                        .filter(|r| r.state == State::Admitted)
+                        .ok_or(StoreError::StoreCorrupt("delivery admission"))?
+                        .header;
+                    Ok(Admission {
+                        id,
+                        target: header.target,
+                        branch: header.branch,
+                    })
+                })
+                .collect::<Result<_>>()?;
+            Ok(Ok(Some(CommitInfo {
+                generation: at.generation,
+                number,
+                fingerprint: row.fingerprint,
+                admissions,
+            })))
         })
     }
 
