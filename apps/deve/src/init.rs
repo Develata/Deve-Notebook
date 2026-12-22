@@ -5,8 +5,8 @@ mod record;
 use crate::{
     device::{DeviceKey, DeviceKeyError, KeyStore},
     drill::Verified,
-    identity_ipc::HostError,
-    identity_store::{Direct, Entry, IdentityStore, Opener, SeamError, SubmitError},
+    identity_ipc::{HostError, HostPlace},
+    identity_store::{Entry, IdentityStore, Opener, SeamError, SubmitError},
     key_file::{Directory, LeftoverTemps, parent_directory},
     paper_card::PaperCard,
     root_file::{self, InitRootError, Passphrase, UnlockOptions},
@@ -15,8 +15,8 @@ use crate::{
 use deve_ledger::{
     Descriptor, key_is_valid,
     store::{
-        Clock, Options, Receipt, ReceiptState, RequestStatus, Settlement, StoreError,
-        codec::RequestKey, identity::AuthorRead,
+        Clock, Receipt, ReceiptState, RequestStatus, Settlement, StoreError, codec::RequestKey,
+        identity::AuthorRead,
     },
 };
 use deve_model::{
@@ -30,6 +30,7 @@ use std::{
     io::{self, Read, Write},
     os::unix::{ffi::OsStrExt, fs::DirBuilderExt},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 // A realpath, the largest legal request and the record's fixed-size fields.
@@ -83,13 +84,12 @@ pub struct ChangedDevice {
     pub actor: ActorId,
     /// Verified grant operation.
     pub grant: OpId,
-    /// Status in the original namespace.
-    pub status: RequestStatus,
+    /// Whether that grant is admitted; `None` when no host could tell. The
+    /// request's status is the old key's to read (P6, O4).
+    pub admitted: Option<bool>,
 }
 
-/// What an adopt found of the owner's old first-grant record (P6, O4). Whether
-/// a verified grant is admitted is read through the store seam and joins this
-/// answer with the IPC seam.
+/// What an adopt found of the owner's old first-grant record (P6, O4).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OldRecord {
     /// This configuration has no `init.request`.
@@ -103,6 +103,8 @@ pub enum OldRecord {
         actor: ActorId,
         /// The first grant's operation ID.
         grant: OpId,
+        /// Whether that grant is admitted.
+        admitted: bool,
     },
 }
 
@@ -289,6 +291,15 @@ fn realpath(path: &Path) -> Result<PathBuf, InitError> {
     })
 }
 
+/// The store path, which must be the one the record names.
+fn recorded_instance(store: &Path, record: &Record) -> Result<PathBuf, InitError> {
+    let instance = realpath(store)?;
+    if instance.as_os_str().as_bytes() != record.instance {
+        return Err(InitError::InitInstanceMismatch);
+    }
+    Ok(instance)
+}
+
 fn open_store<O: Opener>(
     opener: O,
     places: &Locations<'_>,
@@ -302,10 +313,7 @@ fn open_store<O: Opener>(
         return Ok((open_existing(opener, places.store, pin)?, instance));
     }
     if let Some(record) = record {
-        let instance = realpath(places.store)?;
-        if instance.as_os_str().as_bytes() != record.instance {
-            return Err(InitError::InitInstanceMismatch);
-        }
+        let instance = recorded_instance(places.store, record)?;
         checkpoint("instance-checked");
         let store = open_existing(opener, places.store, pin)?;
         if fs::canonicalize(places.store).ok().as_deref() != Some(instance.as_path()) {
@@ -326,17 +334,32 @@ fn open_store<O: Opener>(
     Ok((store, instance))
 }
 
-/// Create or adopt using the production Store-backed seam.
+/// How `init` reaches the repository's host, and starts one when none answers.
+pub struct Launch<'a> {
+    /// The `deve` executable to start.
+    pub exe: &'a Path,
+    /// `None` uses the account's default.
+    pub runtime_dir: Option<&'a Path>,
+    /// The total time to reach a host.
+    pub deadline: Duration,
+}
+
+/// Create or adopt through the repository's host. This process holds no store.
 pub fn init(
     places: &Locations<'_>,
     mode: Mode<'_>,
     passphrase: Passphrase,
     unlock: UnlockOptions,
-    options: Options<'_>,
-    clock: Clock<'_>,
+    launch: Launch<'_>,
 ) -> Result<Initialized, InitError> {
-    let store = Direct { options, clock };
-    run(store, places, mode, passphrase, unlock, clock)
+    let host = HostPlace {
+        exe: launch.exe.to_owned(),
+        device_dir: places.device.to_owned(),
+        runtime_dir: launch.runtime_dir.map(Path::to_owned),
+        deadline: launch.deadline,
+    };
+    // The host stamps what it admits, so the seam's clock is not read.
+    run(host, places, mode, passphrase, unlock, &|| None)
 }
 
 pub(crate) fn run<O: Opener>(
@@ -418,17 +441,52 @@ pub(crate) fn run<O: Opener>(
     // otherwise never be reported (P6, "init and the identity commands").
     // Create stops on a record that fails it. Adopt never does (P4b step 6,
     // P6 O4): the answer then says that the old record could not be read.
-    let old_record = match record.as_ref().map(|r| r.verified(repo, descriptor)) {
+    // `Some(None)`: an adopt found a record that fails it.
+    let verified = match record.as_ref().map(|r| r.verified(repo, descriptor)) {
         Some(Err(error)) if !adopt => return Err(error),
-        Some(Err(_)) => OldRecord::Unreadable,
-        Some(Ok((actor, grant))) => OldRecord::Verified { actor, grant },
-        None => OldRecord::Absent,
+        found => found.map(Result::ok),
     };
+    // Another key's request cannot be read from a host, so a record under a
+    // missing or another key is answered here, with what a host can tell.
+    if let Some(record) = record.as_ref().filter(|_| !adopt)
+        && key != Some(record.entry.key().creating_key)
+    {
+        let (actor, grant) = verified.flatten().expect("create checked the record");
+        recorded_instance(places.store, record)?;
+        // Without the key no host is started.
+        let admitted = match key {
+            None => None,
+            Some(_) => match open_existing(opener, places.store, repo) {
+                Ok(store) => {
+                    let admitted = store.grant_admitted(grant).ok();
+                    // The report matters more than how the handle closed.
+                    let _ = store.close();
+                    admitted
+                }
+                Err(InitError::LedgerLost) => return Err(InitError::LedgerLost),
+                Err(_) => None,
+            },
+        };
+        return Err(InitError::InitDeviceChanged(Box::new(ChangedDevice {
+            actor,
+            grant,
+            admitted,
+        })));
+    }
     let (mut store, instance) =
         open_store(opener, places, record.as_ref(), adopt, descriptor, repo)?;
     let result = (|| match mode {
         Mode::Adopt(_) => {
             let device = key.expect("adopt opened a device key");
+            let old_record = match verified {
+                None => OldRecord::Absent,
+                Some(None) => OldRecord::Unreadable,
+                Some(Some((actor, grant))) => OldRecord::Verified {
+                    actor,
+                    grant,
+                    admitted: store.grant_admitted(grant)?,
+                },
+            };
             Ok(Initialized::Adopted {
                 repo,
                 device,
@@ -458,9 +516,10 @@ pub(crate) fn run<O: Opener>(
                 record
             };
             checkpoint("record-published");
-            let (actor, grant) = match old_record {
-                OldRecord::Verified { actor, grant } => (actor, grant),
-                _ => record.verified(repo, descriptor)?,
+            let (actor, grant) = match verified.flatten() {
+                Some(ids) => ids,
+                // The record was made just now.
+                None => record.verified(repo, descriptor)?,
             };
             let entry = &record.entry;
             let status = store.status(entry.key(), entry.digest())?;
@@ -468,13 +527,6 @@ pub(crate) fn run<O: Opener>(
                 && !entry.matches(r)
             {
                 return Err(InitError::Settlement(Box::new(Settlement::RequestConflict)));
-            }
-            if key != Some(entry.key().creating_key) {
-                return Err(InitError::InitDeviceChanged(Box::new(ChangedDevice {
-                    actor,
-                    grant,
-                    status,
-                })));
             }
             let receipt = finish_first(&dir, &mut store, &root, presenter, entry, status, clock)?;
             checkpoint("settled");

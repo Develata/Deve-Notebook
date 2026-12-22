@@ -23,7 +23,7 @@ use deve_ledger::{
     },
 };
 use deve_model::{
-    ActorId, Frontier, OpId, RepoId, SignerKey,
+    ActorId, BranchId, Frontier, OpId, RepoId, SignerKey,
     code::Code,
     request::RequestV1,
     wire::{self, At, Bytes, Call, Empty, Reply, Signature},
@@ -260,6 +260,10 @@ impl IdentityStore for HostStore {
 
     fn author(&self, key: SignerKey) -> Result<AuthorRead, SeamError> {
         self.with(async |client| author(client, key).await)
+    }
+
+    fn grant_admitted(&self, grant: OpId) -> Result<bool, SeamError> {
+        self.with(async |client| admitted(client, grant).await)
     }
 
     fn settle(&mut self, entry: &Entry, _clock: Clock<'_>) -> Result<Settlement, SubmitError> {
@@ -572,6 +576,22 @@ async fn cut(client: &mut Peer, at: &Cut, grants: Grants) -> Result<SeamCut, Cut
             })
             .collect(),
     })
+}
+
+/// `view.inclusion` on main at the tip (P6, O4).
+async fn admitted(client: &mut Peer, grant: OpId) -> Result<bool, SeamError> {
+    let call = Call::ViewInclusion(wire::ViewInclusion {
+        branch: BranchId::MAIN,
+        at: At::Tip,
+        ops: vec![grant],
+    });
+    match client.call(&call).await.map_err(HostError::from)? {
+        Response::Result(Reply::ViewInclusion(answer)) => match answer.answers.as_slice() {
+            [one] => Ok(!matches!(one.state, wire::InclusionState::Unknown)),
+            _ => Err(HostError::Protocol("not one answer for one op").into()),
+        },
+        other => Err(unexpected(other).into()),
+    }
 }
 
 /// N9's read over the wire: the same accumulator as the ledger's own.

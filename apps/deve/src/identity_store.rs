@@ -194,6 +194,8 @@ pub trait IdentityStore: Sized {
     fn cut(&self, at: &Cut, grants: Grants) -> Result<SeamCut, CutError>;
     /// Default author binding at tip.
     fn author(&self, key: SignerKey) -> Result<AuthorRead, SeamError>;
+    /// Whether the grant is admitted at the tip. A revoked one still is.
+    fn grant_admitted(&self, grant: OpId) -> Result<bool, SeamError>;
     /// Conditional settlement of any entry, including a raw resend.
     fn settle(&mut self, entry: &Entry, clock: Clock<'_>) -> Result<Settlement, SubmitError>;
     /// Release the exclusive writer.
@@ -226,6 +228,13 @@ impl IdentityStore for Store {
     }
     fn author(&self, key: SignerKey) -> Result<AuthorRead, SeamError> {
         Ok(self.identity_author(key)?)
+    }
+    fn grant_admitted(&self, grant: OpId) -> Result<bool, SeamError> {
+        match self.identity_cut(&Cut::Tip, Grants::One(grant)) {
+            Ok(cut) => Ok(!cut.grants.is_empty()),
+            Err(IdentityError::Store(error)) => Err(error.into()),
+            Err(IdentityError::UnknownBase(_)) => unreachable!("the tip names no op"),
+        }
     }
     fn close(self) -> Result<(), SeamError> {
         Ok(Store::close(self)?)

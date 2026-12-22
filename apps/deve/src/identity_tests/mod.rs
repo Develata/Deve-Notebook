@@ -197,12 +197,16 @@ impl Paths {
         }
     }
     fn run(&self, mode: Mode<'_>) -> Result<Initialized, InitError> {
-        super::init::init(
+        let store = crate::identity_store::Direct {
+            options: Options::default(),
+            clock: NOW,
+        };
+        super::init::run(
+            store,
             &self.places(),
             mode,
             pass(),
             UnlockOptions::Standard,
-            Options::default(),
             NOW,
         )
     }

@@ -92,6 +92,9 @@ impl IdentityStore for Recording {
     fn author(&self, k: SignerKey) -> Result<AuthorRead, SeamError> {
         self.store.author(k)
     }
+    fn grant_admitted(&self, grant: OpId) -> Result<bool, SeamError> {
+        self.store.grant_admitted(grant)
+    }
     fn cut(&self, c: &Cut, g: Grants) -> Result<SeamCut, CutError> {
         self.store.cut(c, g)
     }
@@ -812,9 +815,10 @@ fn record_requires_original_ledger_and_verified_device() {
         let Err(InitError::InitDeviceChanged(info)) = out else {
             panic!("changed device {out:?}")
         };
+        // Another key's host tells that the grant is in; no key starts none.
         assert_eq!(
-            (info.actor, info.grant, info.status),
-            (a, g, RequestStatus::Receipt(r.clone()))
+            (info.actor, info.grant, info.admitted),
+            (a, g, (!missing).then_some(true))
         );
         assert_eq!((n, t.sends.len()), (0, 0));
         assert_eq!(p.dev.join("device.key").exists(), !missing);
@@ -1009,7 +1013,8 @@ fn adopt_checks_the_independent_pin_and_never_creates_a_ledger_or_root() {
         old_record,
         OldRecord::Verified {
             actor: person,
-            grant
+            grant,
+            admitted: true
         }
     );
     let mut another = Paths::new(tmp.path());
