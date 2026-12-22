@@ -136,34 +136,47 @@ fn diff_points_follow_search_backtrack_and_fallback() {
 }
 
 #[test]
-fn hidden_order_points_wrap_the_slot_query() {
-    let (_db, mut e, b) = setup("abcde");
-    // The old query runs only in the old comparison (D93, step 2).
-    e.test_comparison(true, false);
-    admit(&mut e, &peer(b, 30, del(2, 1)));
-    admit(&mut e, &peer(b, 31, ins(2, "X")));
-    let points = trace_checked(
-        |point, _| match point {
-            OrderInSlotBegin => {
+fn since_points_wrap_the_list() {
+    fn check(point: Point, _: usize) {
+        match point {
+            SinceBegin | SinceNamedBegin => {
                 take_hook_counts();
             }
-            OrderInSlotEnd => assert_eq!(take_hook_counts().order_in_slot, 1),
+            SinceEnd => assert_eq!(take_hook_counts().diff_since, 1),
+            SinceNamedEnd => assert_eq!(take_hook_counts().diff_since_named, 1),
             _ => {}
-        },
-        || {
-            success(&mut e, 1, &edit(b, true, &[(1, 3, "")]), 1);
-        },
-    );
+        }
+    }
+    let kinds = [
+        SinceBegin,
+        SinceEnd,
+        SinceNamedBegin,
+        SinceNamedEnd,
+        CommandPreflightBegin,
+    ];
+    let (_db, mut e, b) = setup("abcde");
+    admit(&mut e, &peer(b, 30, del(2, 1)));
+    admit(&mut e, &peer(b, 31, ins(2, "X")));
+    // A refusal reads names; a `--merge` commit does not (D93).
+    let points = trace_checked(check, || {
+        let r = answer(&mut e, 1, &edit(b, false, &[(1, 3, "")]));
+        assert!(matches!(r.state, ReceiptState::Rejected { .. }), "{r:?}");
+    });
     assert_eq!(
-        selected(
-            &points,
-            &[OrderInSlotBegin, OrderInSlotEnd, CommandPreflightBegin]
-        ),
+        selected(&points, &kinds),
         [
-            (OrderInSlotBegin, 1),
-            (OrderInSlotEnd, 1),
-            (CommandPreflightBegin, 1)
+            (SinceBegin, 1),
+            (SinceEnd, 1),
+            (SinceNamedBegin, 1),
+            (SinceNamedEnd, 1)
         ]
+    );
+    let points = trace_checked(check, || {
+        success(&mut e, 2, &edit(b, true, &[(1, 3, "")]), 1);
+    });
+    assert_eq!(
+        selected(&points, &kinds),
+        [(SinceBegin, 1), (SinceEnd, 1), (CommandPreflightBegin, 1)]
     );
     assert_eq!(read(&mut e).text, "aXe");
 }
@@ -433,7 +446,6 @@ fn warm_append_a3_and_live_fixed_cache_charges() {
         Box::new(|| Some(1000)),
     )
     .unwrap();
-    e.test_comparison(false, true);
     let head = success(&mut e, 1, &edit(b, false, &[(3, 0, "x")]), 1).inline_ops[0].id;
     e.test_take_a3_counters();
     success(&mut e, 2, &edit(head, false, &[(4, 0, "y")]), 1);
@@ -582,7 +594,6 @@ fn command_write_work() {
             Box::new(|| Some(1000)),
         )
         .unwrap();
-        e.test_comparison(false, true);
         let session = e.open_session(key("K")).unwrap();
         // Warm the judging replica independently of the core view.
         let warm = request(Command::DocEdit {

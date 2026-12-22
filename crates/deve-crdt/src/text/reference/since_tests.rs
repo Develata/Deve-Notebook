@@ -537,6 +537,16 @@ fn undo(id: u64, parents: &[u64], target: u64) -> TextEvent {
     )
 }
 
+fn redo(id: u64, parent: u64, target: u64) -> TextEvent {
+    ev(
+        id,
+        &[parent],
+        TextOp::Revert {
+            targets: vec![OpId::from_u64(target)],
+        },
+    )
+}
+
 fn heads(ids: &[u64]) -> Frontier {
     ids.iter().copied().map(OpId::from_u64).collect()
 }
@@ -567,6 +577,82 @@ fn chain(n: u64) -> Vec<TextEvent> {
             insert(i, &parents, (i - 1) as u32, "x")
         })
         .collect()
+}
+
+/// A critical base late in the history, and undo and redo of an insert
+/// and of a delete: every prefix of two delivery orders, from every base
+/// `bases` picks, on every build.
+#[test]
+fn since_late_critical_base() {
+    let events = [
+        insert(1, &[], 0, "abc"),
+        delete(2, &[1], 1, 1),
+        insert(3, &[2], 1, "X"),
+        insert(4, &[2], 2, "Y"),
+        undo(5, &[3, 4], 2),
+        redo(6, 5, 5),
+        undo(7, &[6], 3),
+        redo(8, 7, 7),
+        insert(9, &[8], 0, "Z"),
+    ];
+    let mut probe = EgWalkerText::new();
+    for e in &events[..4] {
+        probe.apply(e).unwrap();
+    }
+    assert_eq!(probe.internal_base(), Some(2));
+    let mut t = Tally::default();
+    let mut rng = Rng::new(17);
+    for order in [[0, 1, 2, 3, 4, 5, 6, 7, 8], [0, 1, 3, 2, 4, 5, 6, 7, 8]] {
+        let mut reference = ReferenceText::default();
+        let mut builds = Builds::new();
+        let mut applied: Vec<&TextEvent> = Vec::new();
+        for (step, i) in order.into_iter().enumerate() {
+            let e = &events[i];
+            let past = reference.version(&e.text_parents);
+            reference.apply(e).unwrap();
+            builds.apply(e, past);
+            applied.push(e);
+            for h in bases(&reference, &applied, &mut rng) {
+                let label = (order, step);
+                check_base(&reference, &builds.asked(), &applied, &h, &mut t, &label);
+            }
+        }
+        builds.unchanged();
+    }
+    assert!(t.late > 0 && t.lost_and_new > 0, "{t:?}");
+}
+
+/// The list follows runs, not characters (D70): between two visible
+/// characters, `n - 2` deleted since `B` and a new one in their middle
+/// list as three runs, whatever `n`.
+#[test]
+fn since_lists_runs_not_characters() {
+    for n in [9, 1_000_001] {
+        let mut replica = EgWalkerText::new();
+        replica
+            .apply(&insert(1, &[], 0, &"a".repeat(n as usize)))
+            .unwrap();
+        replica.apply(&insert(2, &[1], n / 2, "X")).unwrap();
+        replica.apply(&delete(3, &[1], 1, n - 2)).unwrap();
+        let lost = |offset, len| DiffRun::Lost {
+            first: Some(CharId {
+                op: OpId::from_u64(1),
+                offset,
+            }),
+            len,
+        };
+        let want = [
+            DiffRun::Same { len: 1 },
+            lost(1, n / 2 - 1),
+            DiffRun::New { len: 1 },
+            lost(n / 2, n - 1 - n / 2),
+            DiffRun::Same { len: 1 },
+        ];
+        let b = heads(&[1]);
+        assert_eq!(replica.diff_since_named(&b).unwrap(), want, "{n}");
+        let list = replica.diff_since(&b).unwrap();
+        assert_eq!(list.len(), want.len(), "{n}: {list:?}");
+    }
 }
 
 /// The histories the README lists, each checked by every oracle.

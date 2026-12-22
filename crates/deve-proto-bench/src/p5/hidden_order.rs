@@ -73,10 +73,15 @@ pub(super) fn run(case: Case) -> Result<Value> {
             "unexpected {:?}",
             r.state
         );
+        // D93: a `--merge` commit never asks for names. A refusal asks
+        // when its detail reaches a nameless run: a deleted character older
+        // than the walker's base. A resident walker is rooted at the empty
+        // prefix, so it names every run at no cost and the refusal never
+        // asks there.
         let counts = report.counts();
         ensure!(
-            counts.order_in_slot == 1 && counts.full_order_rebuilds == u64::from(!resident),
-            "unexpected slot or rebuild count: {counts:?}"
+            counts.diff_since == 1 && counts.diff_since_named == u64::from(!merge && !resident),
+            "unexpected list counts: {counts:?}"
         );
         result[if merge { "merge" } else { "refusal" }] = report.value();
     }

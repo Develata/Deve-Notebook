@@ -1,6 +1,8 @@
 //! Branch-scoped replicas. Both writer preparation and readers load views
 //! from admitted rows without borrowing the judging cache.
 
+#[cfg(feature = "testkit")]
+use super::Point;
 use super::disk::{Key, Rows, Value};
 use super::engine::{self, text_event, tree_event};
 use super::lifecycle::Versions;
@@ -10,7 +12,7 @@ use super::replay::IndexedReplayPast;
 use super::{Admission, CommitInfo, Limits, Reader, Result, StoreError};
 use crate::{State, key_is_valid};
 use deve_crdt::ReplayError;
-use deve_crdt::text::{ChangeSink, DiffRun, EgWalkerText, FullOrder};
+use deve_crdt::text::{ChangeSink, DiffRun, EgWalkerText};
 use deve_crdt::tree::{MoveTree, TreeEntry, TreeReplica};
 use deve_model::{ActorId, BranchId, DocId, Frontier, NodeId, Op, OpId, Target};
 use redb::ReadableTable;
@@ -75,6 +77,8 @@ impl TextView {
     /// are `heads` and this one (`EgWalkerText::diff_since`). A head this
     /// view does not hold, or a broken replica, is `StoreCorrupt`.
     pub fn diff_since(&self, heads: &Frontier) -> Result<Vec<DiffRun>> {
+        #[cfg(feature = "testkit")]
+        let _phase = Point::SinceBegin.enter();
         self.replica
             .diff_since(heads)
             .map_err(|_| StoreError::StoreCorrupt("text since"))
@@ -83,14 +87,11 @@ impl TextView {
     /// As [`Self::diff_since`], with every `Lost` run named
     /// (`EgWalkerText::diff_since_named`).
     pub fn diff_since_named(&self, heads: &Frontier) -> Result<Vec<DiffRun>> {
+        #[cfg(feature = "testkit")]
+        let _phase = Point::SinceNamedBegin.enter();
         self.replica
             .diff_since_named(heads)
             .map_err(|_| StoreError::StoreCorrupt("text since"))
-    }
-
-    /// A reusable view of the full order, including hidden characters.
-    pub fn full_order(&self) -> FullOrder<'_> {
-        self.replica.full_order()
     }
 
     /// Current text in Unicode scalar order.

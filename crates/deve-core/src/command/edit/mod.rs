@@ -31,43 +31,6 @@ thread_local! {
     static SPLICES_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Which comparison a stale edit runs, for the test kit's side-by-side
-/// check before the old one goes (D93, step 2).
-#[cfg(feature = "testkit")]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Comparison {
-    /// The list from C's replica.
-    Since,
-    /// B's view by replay, and the hidden-order query.
-    Old,
-    /// The list's answer, after checking it against the old comparison.
-    Both,
-}
-
-#[cfg(feature = "testkit")]
-thread_local! {
-    static COMPARISON: std::cell::Cell<Comparison> = const { std::cell::Cell::new(Comparison::Since) };
-}
-
-/// In `Both`, the old comparison's work stays out of the counts and points
-/// the tests read: it is not the edit's.
-#[cfg(feature = "testkit")]
-fn quietly<T>(mode: Comparison, run: impl FnOnce() -> T) -> T {
-    if mode != Comparison::Both {
-        return run();
-    }
-    deve_ledger::store::with_point_observer(
-        |_, _| {},
-        || deve_ledger::store::with_hook_counts(run).0,
-    )
-}
-
-/// Set the comparison of every later edit on this thread.
-#[cfg(feature = "testkit")]
-pub(crate) fn set_comparison(c: Comparison) {
-    COMPARISON.set(c);
-}
-
 /// Record the splices of every later edit on this thread, and clear the last.
 #[cfg(feature = "testkit")]
 pub(crate) fn arm_splices() {
@@ -236,18 +199,6 @@ impl<'a> Context<'a, '_, '_> {
             let list = now.diff_since(&parents)?;
             (parents, Some(list))
         };
-        #[cfg(feature = "testkit")]
-        let mode = COMPARISON.get();
-        // The old way: B's view by replay, never kept.
-        #[cfg(feature = "testkit")]
-        let old = match mode {
-            Comparison::Old | Comparison::Both if !same => Some(quietly(mode, || {
-                cut.text_view(doc, &heads.known, branch)?.ok_or(
-                    deve_ledger::store::StoreError::StoreCorrupt("missing edit view"),
-                )
-            })?),
-            _ => None,
-        };
         let b_len = |list: &[DiffRun]| {
             let lens = list.iter().map(|run| match *run {
                 DiffRun::Same { len } | DiffRun::Lost { len, .. } => len,
@@ -267,15 +218,6 @@ impl<'a> Context<'a, '_, '_> {
             text: now,
             len: list.as_deref().map_or(now.visible_len(), b_len),
             list: list.as_deref(),
-        };
-        #[cfg(feature = "testkit")]
-        let before = match (&old, mode) {
-            (Some(text), Comparison::Old) => Base {
-                text,
-                list: None,
-                len: text.visible_runs().map(|(_, _, len)| len).sum(),
-            },
-            _ => before,
         };
         if let EditInput::Splices(list) = input
             && list
@@ -311,32 +253,13 @@ impl<'a> Context<'a, '_, '_> {
             let _check = (!SPLICES_ARMED.get()).then(tests::unarmed_allocates_nothing);
             record_splices(&edits);
         }
-        let changes = match &list {
+        let mut changes = match &list {
             Some(list) if !edits.is_empty() => Changes::since(edits, list, merge)?,
             _ => Changes::clean(edits),
         };
-        #[cfg(feature = "testkit")]
-        let (mut changes, old) = match old {
-            Some(old) if !changes.edits.is_empty() => {
-                let edits = changes.edits.to_vec();
-                let old = quietly(mode, || Changes::compare(edits, &old, now, merge))?;
-                (changes, Some(old))
-            }
-            _ => (changes, None),
-        };
-        #[cfg(not(feature = "testkit"))]
-        let mut changes = changes;
         if let Some(code) = changes.refusal() {
             if let Some(list) = &list {
                 changes.name(now, list, || now.diff_since_named(&parents))?;
-            }
-            #[cfg(feature = "testkit")]
-            if let Some(old) = old {
-                if mode == Comparison::Old {
-                    changes = old;
-                } else {
-                    changes.assert_same(&old);
-                }
             }
             let fields = heads.conflict(
                 cut,
@@ -349,14 +272,6 @@ impl<'a> Context<'a, '_, '_> {
                 code,
                 detail: changes.conflict(fields),
             });
-        }
-        #[cfg(feature = "testkit")]
-        if let Some(old) = old {
-            if mode == Comparison::Old {
-                changes = old;
-            } else {
-                changes.assert_same(&old);
-            }
         }
         let grant = match self.signing(branch, Caps::TEXT)? {
             Selection::Continue(id) => id,

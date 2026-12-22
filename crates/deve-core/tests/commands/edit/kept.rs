@@ -6,7 +6,7 @@ use std::{cell::RefCell, rc::Rc};
 const UNBOUNDED: u64 = u64::MAX;
 
 fn engine_at(db: &Db, budget: u64) -> Engine {
-    let mut e = Engine::with_diff_limits(
+    Engine::with_diff_limits(
         db.open(),
         db.0.path(),
         budget,
@@ -14,9 +14,7 @@ fn engine_at(db: &Db, budget: u64) -> Engine {
         Box::new(|| Some(1000)),
         DiffLimits::for_tests(100, 10000),
     )
-    .unwrap();
-    e.test_comparison(false, true);
-    e
+    .unwrap()
 }
 
 fn edit_on<'a>(base: &Frontier, n: u64, splices: &[(u32, u32, &'a str)]) -> RequestV1<'a> {
@@ -210,8 +208,6 @@ fn kept_nothing_on_err() {
 fn kept_stale_edit_keeps_only_the_tip() {
     let (db, b) = seed_db("ab");
     let mut e = engine_at(&db, UNBOUNDED);
-    // The count is the new comparison's alone.
-    e.test_comparison(false, false);
     admit(&mut e, &peer(b, 20, ins(2, "!")));
     let before = materializations(&e);
     success(&mut e, 1, &edit(b, false, &[(0, 0, "x")]), 1);

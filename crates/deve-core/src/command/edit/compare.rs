@@ -14,20 +14,6 @@ use deve_ledger::store::{
 use deve_model::{CharId, OpId, code::Code};
 use std::{ops::Range, rc::Rc};
 
-#[cfg(feature = "testkit")]
-fn query_slot(
-    order: &deve_ledger::store::FullOrder<'_>,
-    left: Option<CharId>,
-    right: Option<CharId>,
-    out: &mut Vec<deve_ledger::store::SlotRun>,
-) {
-    #[cfg(test)]
-    super::tests::QUERIES.set(super::tests::QUERIES.get() + 1);
-    #[cfg(feature = "testkit")]
-    let _order = crate::Point::OrderInSlotBegin.enter();
-    order.order_in_slot(left, right, out);
-}
-
 /// Maximal runs over positions `start..len`; outside them it knows nothing.
 #[derive(Default)]
 pub(super) struct Runs {
@@ -36,11 +22,6 @@ pub(super) struct Runs {
 }
 
 impl Runs {
-    #[cfg(feature = "testkit")]
-    fn new(text: &TextView) -> Self {
-        Self::over(0, maximal_runs(text.visible_runs()))
-    }
-
     fn over(start: u32, runs: impl Iterator<Item = Run>) -> Self {
         let mut out = Self {
             rows: vec![],
@@ -269,75 +250,6 @@ impl Delta {
         }
     }
 
-    /// The test kit's side-by-side check against the old comparison.
-    #[cfg(feature = "testkit")]
-    fn assert_same(&self, old: &Self) {
-        assert_eq!(self.b_len, old.b_len, "B's length");
-        assert_eq!(self.slots, old.slots, "slots");
-        assert_eq!(self.gaps, old.gaps, "gaps");
-        let first = |r: &Runs| r.rows.first().map_or(r.len, |(at, _)| *at);
-        for p in first(&self.b)..self.b.len {
-            assert_eq!(self.b.id(p), old.b.id(p), "B at {p}");
-        }
-        for p in first(&self.c)..self.c.len {
-            assert_eq!(self.c.id(p), old.c.id(p), "C at {p}");
-        }
-    }
-
-    #[cfg(feature = "testkit")]
-    fn between(b: Runs, c: Runs) -> Result<Self> {
-        let mut order: Vec<_> = (0..b.rows.len()).collect();
-        order.sort_unstable_by_key(|&i| {
-            let r = b.rows[i].1;
-            (r.op, r.offset)
-        });
-        let mut slots = vec![];
-        let (mut x, mut y) = (0, 0);
-        for &(at, r) in &c.rows {
-            let i = order.partition_point(|&i| {
-                let old = b.rows[i].1;
-                (old.op, old.offset + old.len) <= (r.op, r.offset)
-            });
-            for &i in &order[i..] {
-                let (pos, old) = b.rows[i];
-                if old.op != r.op || old.offset >= r.offset + r.len {
-                    break;
-                }
-                let shared = old.offset.max(r.offset);
-                let n = (old.offset + old.len).min(r.offset + r.len) - shared;
-                let hi = pos + (shared - old.offset);
-                let end = at + (shared - r.offset);
-                if hi < x || end < y {
-                    return Err(StoreError::StoreCorrupt("common character order"));
-                }
-                if x != hi || y != end {
-                    slots.push(Slot {
-                        lo: x,
-                        hi,
-                        start: y,
-                        end,
-                    })
-                }
-                (x, y) = (hi + n, end + n);
-            }
-        }
-        if x != b.len || y != c.len {
-            slots.push(Slot {
-                lo: x,
-                hi: b.len,
-                start: y,
-                end: c.len,
-            })
-        }
-        Ok(Self {
-            b_len: b.len,
-            b,
-            c,
-            slots,
-            gaps: vec![],
-        })
-    }
-
     pub fn touching(&self, lo: u32, hi: u32) -> &[Slot] {
         let i = self.slots.partition_point(|s| s.hi < lo);
         let j = self.slots.partition_point(|s| s.lo <= hi);
@@ -350,70 +262,6 @@ impl Delta {
 
     pub fn ambiguous(&self, e: Change<'_>) -> bool {
         e.last > e.pos && !self.touching(e.pos, e.slide_end()).is_empty()
-    }
-
-    #[cfg(feature = "testkit")]
-    fn locate_gaps(&mut self, edits: &[Change<'_>], now: &TextView) -> Result<()> {
-        let mut order = None;
-        let mut out: Vec<deve_ledger::store::SlotRun> = Vec::new();
-        let mut runs = edits
-            .iter()
-            .copied()
-            .filter(|e| e.width() > 1 && !self.ambiguous(*e))
-            .peekable();
-        let mut gaps = Vec::new();
-        for slot in &self.slots {
-            if slot.start == slot.end {
-                continue;
-            }
-            while runs.peek().is_some_and(|e| e.end <= slot.lo) {
-                runs.next();
-            }
-            if runs.peek().is_none_or(|e| e.pos >= slot.hi) {
-                continue;
-            }
-            if slot.lo == slot.hi {
-                gaps.push(slot.lo);
-                continue;
-            }
-            // The run has an inner gap in this slot and at least one
-            // hidden target. One query serves all runs sharing the slot.
-            let left = slot.lo.checked_sub(1).and_then(|p| self.b.id(p));
-            let right = self.b.id(slot.hi);
-            query_slot(
-                order.get_or_insert_with(|| now.full_order()),
-                left,
-                right,
-                &mut out,
-            );
-            let mut gap = slot.lo;
-            for r in &out {
-                if r.visible {
-                    if gaps.last() != Some(&gap) {
-                        gaps.push(gap)
-                    }
-                    continue;
-                }
-                // Pass the run's targets by interval. Its other characters
-                // were already hidden in B, or never in it.
-                let (mut at, end) = (r.offset, r.offset + r.len);
-                while gap < slot.hi
-                    && at < end
-                    && let Some(t) = self.b.slice(gap, slot.hi).next()
-                    && t.op == r.op
-                    && (at..end).contains(&t.offset)
-                {
-                    let n = t.len.min(end - t.offset);
-                    gap += n;
-                    at = t.offset + n;
-                }
-            }
-            if gap != slot.hi {
-                return Err(StoreError::StoreCorrupt("missing hidden targets"));
-            }
-        }
-        self.gaps = gaps;
-        Ok(())
     }
 
     pub fn gap(&self, e: Change<'_>) -> u32 {
@@ -553,33 +401,6 @@ impl<'a> Changes<'a> {
             return Err(StoreError::StoreCorrupt("text since: names"));
         }
         Ok(())
-    }
-
-    /// The test kit's side-by-side check against the old comparison.
-    #[cfg(feature = "testkit")]
-    pub fn assert_same(&self, old: &Self) {
-        assert_eq!(self.slides_only, old.slides_only, "slides only");
-        self.delta.assert_same(&old.delta);
-    }
-
-    #[cfg(feature = "testkit")]
-    pub fn compare(
-        edits: Vec<Change<'a>>,
-        before: &TextView,
-        now: &TextView,
-        merge: bool,
-    ) -> Result<Self> {
-        let mut delta = Delta::between(Runs::new(before), Runs::new(now))?;
-        let slides_only = merge && edits.iter().any(|&e| delta.ambiguous(e));
-        if !slides_only {
-            delta.locate_gaps(&edits, now)?
-        }
-        Ok(Self {
-            edits: edits.into(),
-            delta,
-            slides_only,
-            merge,
-        })
     }
 
     pub fn ranges(&self) -> impl Iterator<Item = (Change<'a>, Overlap)> + '_ {

@@ -369,21 +369,6 @@ impl Engine {
         crate::command::arm_splices();
     }
 
-    /// How later stale `doc.edit`s on this thread compare B with C, until
-    /// the old comparison goes (D93): `old` reads B by replay with the
-    /// hidden-order query; `both` answers from the kernel's list after
-    /// checking its slots, gaps and identities against the old comparison;
-    /// neither answers from the list alone.
-    #[doc(hidden)]
-    pub fn test_comparison(&mut self, old: bool, both: bool) {
-        use crate::command::Comparison::*;
-        crate::command::set_comparison(match (old, both) {
-            (true, _) => Old,
-            (false, true) => Both,
-            (false, false) => Since,
-        });
-    }
-
     /// Take the splices the last `doc.edit` on this thread reached after the
     /// diff and the slide: index, position, length, last start, text. `None` if
     /// it was refused before them, or if recording is not armed.

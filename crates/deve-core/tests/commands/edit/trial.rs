@@ -114,7 +114,6 @@ fn exercise(fault: Fault) {
         Box::new(|| Some(1000)),
     )
     .unwrap();
-    e.test_comparison(false, true);
     let stream = e.subscribe(MAIN, Scope::Document(doc())).unwrap();
     let before = read(&mut e);
     let tip = e.test_reader().live_tip(&[]).unwrap();

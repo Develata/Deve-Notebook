@@ -236,10 +236,6 @@ pub struct ReferenceText {
 }
 
 #[cfg(all(test, feature = "testkit"))]
-#[path = "reference/slot_tests.rs"]
-mod slot_tests;
-
-#[cfg(all(test, feature = "testkit"))]
 #[path = "reference/since_tests.rs"]
 mod since_tests;
 
