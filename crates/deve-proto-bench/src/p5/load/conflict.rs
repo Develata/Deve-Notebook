@@ -255,7 +255,7 @@ fn slow_writer_shows_its_lag() -> Result<()> {
     assert_eq!(n(&w["span_ns"])?, sum);
     // The pauses are the harness's own time.
     assert!(n(&w["other_ns"])? >= 205 * 60_000_000);
-    let pauses = (205 * 60_000_000) as f64 / n(&w["span_ns"])? as f64;
+    let pauses = 205.0 * 60e6 / n(&w["span_ns"])? as f64;
     assert!(w["busy_share"].as_f64().context("a share")? >= pauses);
     let mut commands = 0;
     for (class, lag) in v["lag"]["classes"].as_object().context("classes")? {
