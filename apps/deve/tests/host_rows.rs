@@ -758,13 +758,21 @@ fn refused_log(f: &Fixture, uid: u32) {
     assert!(!log.contains("connected"), "{log}");
 }
 
+/// Bounds the reads of a client the host may refuse at once. macOS answers
+/// `EINVAL` if the host has closed by now, and then a read does not wait.
+fn bound_reads(peer: &UnixStream) {
+    if let Err(e) = peer.set_read_timeout(Some(WAIT)) {
+        assert_eq!(e.raw_os_error(), Some(libc::EINVAL), "{e}");
+    }
+}
+
 #[test]
 fn ipc_peer_uid_refusal() {
     let f = Fixture::new();
     let host = Host::start(&f, "peer");
     assert_eq!(host.event(), PipeEvent::Ready);
     let mut peer = UnixStream::connect(f.socket()).unwrap();
-    peer.set_read_timeout(Some(WAIT)).unwrap();
+    bound_reads(&peer);
     // A silent peer must be refused without waiting for an upgrade.
     assert_eq!(peer.read(&mut [0]).unwrap(), 0);
     refused_log(&f, f.store.metadata().unwrap().uid().wrapping_add(1));
@@ -901,8 +909,11 @@ fn ipc_peer_uid_refusal_client() {
     }
     let path = fs::read_to_string(dir.join("path")).unwrap();
     let mut stream = UnixStream::connect(path).unwrap();
-    stream.set_read_timeout(Some(WAIT)).unwrap();
-    stream.write_all(UPGRADE).unwrap();
+    bound_reads(&stream);
+    // The read below judges, also if the host has closed before this.
+    if let Err(e) = stream.write_all(UPGRADE) {
+        assert_eq!(e.kind(), io::ErrorKind::BrokenPipe, "{e}");
+    }
     let mut first = [0];
     let verdict = match stream.read(&mut first) {
         Ok(0) => "refused",
