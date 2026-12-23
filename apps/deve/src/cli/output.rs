@@ -124,6 +124,7 @@ impl<'a> Output<'a> {
             if let Some(detail) = &failure.detail {
                 error = error.json("detail", detail);
             }
+            error = error.put("message", explanation(failure).as_str());
             let mut last = self.last(failure.outcome).json("error", &error.end());
             if let Some(hint) = failure
                 .start
@@ -166,22 +167,15 @@ impl<'a> Output<'a> {
         }
         said.push_str(": ");
         said.push_str(&failure.code);
-        let start = failure.start.as_deref();
-        if let Some(reason) = start.and_then(|start| start.reason.as_ref()) {
+        if let Some(reason) = failure
+            .start
+            .as_ref()
+            .and_then(|start| start.reason.as_ref())
+        {
             said.push_str(&format!(":{reason:?}"));
         }
         said.push('\n');
-        // What to do is the one line of explanation where there is something to do (D98).
-        let hint = start.and_then(|start| start.hint.as_ref());
-        said.push_str(&printable(hint.unwrap_or(&failure.text)));
-        for line in start
-            .iter()
-            .filter_map(|start| start.host_said.as_ref())
-            .flat_map(|text| text.lines())
-        {
-            said.push_str("\n  ");
-            said.push_str(&printable(line));
-        }
+        said.push_str(&explanation(failure));
         said.push('\n');
         self.err.write_all(said.as_bytes())?;
         self.err.flush()
@@ -198,6 +192,21 @@ impl<'a> Output<'a> {
         }
         Outcome::Refused
     }
+}
+
+/// What people get after the code, and programs as the `message` (D105): one line of
+/// explanation, then the end of what a host wrote.
+fn explanation(failure: &Failure) -> String {
+    let start = failure.start.as_deref();
+    // What to do is that line where there is something to do (D98).
+    let hint = start.and_then(|start| start.hint.as_ref());
+    let mut said = printable(hint.unwrap_or(&failure.text));
+    let host_said = start.and_then(|start| start.host_said.as_deref());
+    for line in host_said.into_iter().flat_map(str::lines) {
+        said.push_str("\n  ");
+        said.push_str(&printable(line));
+    }
+    said
 }
 
 /// `text` as a terminal may get it: a control character other than a newline and a tab,
@@ -279,7 +288,7 @@ mod tests {
             (Outcome::Unsettled, 3, "unsettled"),
         ] {
             let expected = format!(
-                r#"{{"outcome":"{name}","command":"repo status","error":{{"code":"StoreCorrupt","detail":{{"found":4}}}},"notices":{{"hint":"copy \"it\""}}}}"#
+                r#"{{"outcome":"{name}","command":"repo status","error":{{"code":"StoreCorrupt","detail":{{"found":4}},"message":"copy \"it\"\n  one\n  two\\u{{d}}"}},"notices":{{"hint":"copy \"it\""}}}}"#
             ) + "\n";
             let failure = failure(outcome);
             assert_eq!(
@@ -301,6 +310,26 @@ mod tests {
             err,
             "deve repo status: StoreCorrupt\ncopy \"it\"\n  one\n  two\\u{d}\n"
         );
+    }
+
+    /// The message is what people get after the code, and carries no more and nothing raw.
+    #[test]
+    fn programs_get_the_text_that_people_get() {
+        let hinted = failure(Outcome::Refused);
+        let bare = Failure {
+            start: None,
+            ..failure(Outcome::Refused)
+        };
+        for (failure, text) in [
+            (hinted, "copy \"it\"\n  one\n  two\\u{d}"),
+            (bare, "a\\u{1b}[31m row"),
+        ] {
+            let (_, _, people) = said(false, false, Some(&failure));
+            assert_eq!(people, format!("deve repo status: StoreCorrupt\n{text}\n"));
+            let (_, line, _) = said(true, false, Some(&failure));
+            let line: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(line["error"]["message"], text);
+        }
     }
 
     #[test]

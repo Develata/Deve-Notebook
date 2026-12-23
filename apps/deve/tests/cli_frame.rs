@@ -96,6 +96,17 @@ fn refused(command: Command, code: &str) -> String {
         .to_owned()
 }
 
+/// The one line of a `--json` command that failed, and the message in it apart: that is for
+/// people.
+fn failed_line(command: Command) -> (i32, Value, String) {
+    let (exit, mut line) = last_line(command);
+    let error = line["error"].as_object_mut().unwrap();
+    let Some(Value::String(message)) = error.remove("message") else {
+        panic!("{line}")
+    };
+    (exit, line, message)
+}
+
 /// The one line of a `--json` command that reads nothing in pages.
 fn last_line(command: Command) -> (i32, Value) {
     let (exit, out, err) = said(command);
@@ -250,13 +261,16 @@ fn argument_errors() {
         let (exit, out, err) = said(command());
         assert_eq!((exit, &out[..]), (2, ""), "{args:?}");
         let first = format!("{}: Usage", format!("deve {words}").trim_end());
-        assert_eq!(err.lines().next(), Some(&first[..]));
-        assert!(err.contains(part), "{part}: {err}");
+        let text = err.strip_prefix(&format!("{first}\n")).unwrap();
+        assert!(text.contains(part), "{part}: {err}");
 
         let mut json = command();
         json.arg("--json");
         let last = json!({"outcome": "usage", "command": words, "error": {"code": "Usage"}});
-        assert_eq!(last_line(json), (2, last), "{args:?}");
+        let (exit, line, message) = failed_line(json);
+        assert_eq!((exit, line), (2, last), "{args:?}");
+        // `clap` names the arguments that are there, and `--json` is one of them.
+        assert!(message.contains(part), "{part}: {message}");
     }
     assert_eq!(everything(f.base.path()), before, "nothing is created");
     endpoint.check();
@@ -449,29 +463,33 @@ fn the_last_line() {
     assert_eq!(out, expected);
     drop(host);
 
-    let (exit, line) = last_line(status(&f, &["--store", store, "--json"]));
-    let refused = json!({
+    let (exit, line, message) = failed_line(status(&f, &["--store", store, "--json"]));
+    let expected = json!({
         "outcome": "refused",
         "command": "repo status",
         "error": {"code": "RepositoryUnknown"},
     });
-    assert_eq!((exit, line), (1, refused));
+    assert_eq!((exit, line), (1, expected));
+    let text = refused(status(&f, &["--store", store]), "RepositoryUnknown");
+    assert_eq!(text, message + "\n");
 
     // The detail is the wire's, and D98's advice is the hint.
     fs::remove_file(f.socket()).unwrap();
     fs::write(f.store.join("ledger.redb"), b"no database").unwrap();
-    let (exit, line) = last_line(status(&f, &["--store", store, "--repo", &pin, "--json"]));
+    let (exit, line, message) =
+        failed_line(status(&f, &["--store", store, "--repo", &pin, "--json"]));
     let command = format!(
         "copy the store directory, then run `deve recover --store '{}' --repo {pin}`",
         real.display()
     );
-    let refused = json!({
+    assert_eq!(message.lines().next(), Some(&command[..]));
+    let expected = json!({
         "outcome": "refused",
         "command": "repo status",
         "error": {"code": "StoreCorrupt", "detail": {}},
         "notices": {"hint": command},
     });
-    assert_eq!((exit, line), (1, refused));
+    assert_eq!((exit, line), (1, expected));
 }
 
 /// The streams of a CLI that runs in the test's process.
@@ -593,7 +611,7 @@ fn the_deadline() {
     assert_eq!(seen.methods(), ["hello", "repo.status"]);
     let mut json = status(&f, &bound);
     json.arg("--json");
-    let (exit, line) = last_line(json);
+    let (exit, line, _) = failed_line(json);
     assert_eq!(
         (exit, &line["error"]),
         (1, &json!({"code": "DeadlineExceeded"}))
@@ -616,7 +634,7 @@ fn a_refused_start_has_the_hosts_code() {
     let f = Fixture::empty();
     let (store, pin) = (f.store.to_str().unwrap(), f.pin());
     let args = ["--store", store, "--repo", &pin, "--json"];
-    let (exit, line) = last_line(status(&f, &args));
+    let (exit, line, _) = failed_line(status(&f, &args));
     let error = json!({"code": Code::StoreMissing.name(), "detail": {}});
     assert_eq!((exit, &line["error"]), (1, &error));
     assert!(line.get("repo").is_none(), "no host was reached: {line}");
@@ -624,7 +642,7 @@ fn a_refused_start_has_the_hosts_code() {
 
     // The reason stands in the wire's detail, and for people beside the code.
     mode(&f.run, 0o755);
-    let (exit, line) = last_line(status(&f, &args));
+    let (exit, line, message) = failed_line(status(&f, &args));
     let detail = StartDetail {
         path: Some(Bytes(f.run.as_os_str().as_bytes().to_vec())),
         reason: Some(EndpointReason::Mode),
@@ -636,4 +654,5 @@ fn a_refused_start_has_the_hosts_code() {
     assert_eq!((exit, &line["error"]), (1, &error));
     let said = refused(status(&f, &args[..4]), "EndpointRefused:Mode");
     assert!(said.contains("--runtime-dir"), "{said}");
+    assert_eq!(said, message + "\n");
 }

@@ -201,37 +201,53 @@ mod macos {
     }
 }
 
+/// The length of a POSIX ACL, which also goes into `buffer` unless that is empty. `None`
+/// means that there is no entry.
 #[cfg(target_os = "linux")]
-pub(crate) fn has_entries(file: &File) -> io::Result<bool> {
-    use std::ffi::CStr;
+fn posix_acl(file: &File, name: &std::ffi::CStr, buffer: &mut [u8]) -> io::Result<Option<usize>> {
     use std::os::fd::AsRawFd;
 
+    // SAFETY: the descriptor is live, the name is terminated, and buffer is valid for
+    // writes up to its length (a zero length only queries the size).
+    #[allow(unsafe_code)]
+    let size = unsafe {
+        libc::fgetxattr(
+            file.as_raw_fd(),
+            name.as_ptr(),
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+        )
+    };
+    usize::try_from(size).map_or_else(
+        |_| no_entry(io::Error::last_os_error()),
+        |size| Ok(Some(size)),
+    )
+}
+
+/// Whether an ACL that could not be read is one without an entry (D105): there is none, or
+/// the file system has no POSIX ACLs. NFSv4 answers like the latter, and has ACLs of its
+/// own, which are not seen here.
+#[cfg(any(target_os = "linux", test))]
+fn no_entry(error: io::Error) -> io::Result<Option<usize>> {
+    match error.raw_os_error() {
+        Some(libc::ENODATA | libc::EOPNOTSUPP) => Ok(None),
+        _ => Err(error),
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn has_entries(file: &File) -> io::Result<bool> {
     // Linux exports a four-byte version followed by eight bytes per entry.
     // Only the kernel's three mode entries may be present on the access ACL.
-    fn count(file: &File, name: &CStr) -> io::Result<usize> {
-        // SAFETY: the file is live, name is terminated, and size zero only
-        // queries the length, so the kernel writes no bytes.
-        #[allow(unsafe_code)]
-        let size =
-            unsafe { libc::fgetxattr(file.as_raw_fd(), name.as_ptr(), std::ptr::null_mut(), 0) };
-        if size < 0 {
-            let error = io::Error::last_os_error();
-            return match error.raw_os_error() {
-                Some(libc::ENODATA | libc::EOPNOTSUPP) => Ok(0),
-                _ => Err(error),
-            };
-        }
-        if size < 28 || (size - 4) % 8 != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid POSIX ACL size",
-            ));
-        }
-        Ok((size as usize - 4) / 8)
-    }
-
-    Ok(count(file, c"system.posix_acl_access")? > 3
-        || count(file, c"system.posix_acl_default")? > 0)
+    let count = |name| match posix_acl(file, name, &mut [])? {
+        None => Ok(0),
+        Some(size) if size >= 28 && (size - 4) % 8 == 0 => Ok((size - 4) / 8),
+        Some(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid POSIX ACL size",
+        )),
+    };
+    Ok(count(c"system.posix_acl_access")? > 3 || count(c"system.posix_acl_default")? > 0)
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -241,38 +257,23 @@ pub(crate) fn has_entries(_: &File) -> io::Result<bool> {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn allows_others(file: &File) -> io::Result<bool> {
-    use std::os::fd::AsRawFd;
-
+    const NAME: &std::ffi::CStr = c"system.posix_acl_access";
     // Linux limits xattrs to 64 KiB. Query the size first so the common case
-    // (no ACL) allocates nothing and a changed size fails closed.
-    let read_acl = |buffer: &mut [u8]| {
-        // SAFETY: fd is live, the name is NUL terminated, and buffer is valid
-        // for writes up to its length (a zero length only queries the size).
-        #[allow(unsafe_code)]
-        let size = unsafe {
-            libc::fgetxattr(
-                file.as_raw_fd(),
-                c"system.posix_acl_access".as_ptr(),
-                buffer.as_mut_ptr().cast(),
-                buffer.len(),
-            )
-        };
-        usize::try_from(size).map_err(|_| io::Error::last_os_error())
-    };
-    let size = match read_acl(&mut []) {
-        Ok(size @ 1..=65536) => size,
-        Ok(_) => {
+    // (no ACL) allocates nothing and a grown one fails closed.
+    let mut bytes = match posix_acl(file, NAME, &mut [])? {
+        None => return Ok(false),
+        Some(size @ 1..=65536) => vec![0; size],
+        Some(_) => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "invalid ACL size",
             ));
         }
-        Err(error) if error.raw_os_error() == Some(libc::ENODATA) => return Ok(false),
-        Err(error) => return Err(error),
     };
-    let mut bytes = vec![0; size];
-    let len = read_acl(&mut bytes)?;
-    posix_allows_others(&bytes[..len], crate::key_file::uid())
+    match posix_acl(file, NAME, &mut bytes)? {
+        None => Ok(false),
+        Some(len) => posix_allows_others(&bytes[..len], crate::key_file::uid()),
+    }
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -324,6 +325,41 @@ pub(crate) fn allows_others(_: &File) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_acl_that_cannot_be_read_is_no_entry_only_where_there_is_none() {
+        let read = |errno| no_entry(io::Error::from_raw_os_error(errno));
+        for none in [libc::ENODATA, libc::EOPNOTSUPP] {
+            assert_eq!(read(none).unwrap(), None);
+        }
+        for unknown in [libc::EACCES, libc::EIO, libc::ENOSYS, libc::ERANGE] {
+            assert_eq!(read(unknown).unwrap_err().raw_os_error(), Some(unknown));
+        }
+    }
+
+    /// `/proc` has no POSIX ACLs on any Linux.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_system_without_acls_has_no_entry() {
+        use std::os::fd::AsRawFd;
+
+        let file = File::open("/proc/self").unwrap();
+        // SAFETY: the descriptor is live, the name is terminated, and a zero length only
+        // queries the size.
+        #[allow(unsafe_code)]
+        let size = unsafe {
+            libc::fgetxattr(
+                file.as_raw_fd(),
+                c"system.posix_acl_access".as_ptr(),
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        let error = io::Error::last_os_error();
+        assert_eq!((size, error.raw_os_error()), (-1, Some(libc::EOPNOTSUPP)));
+        assert!(!allows_others(&file).unwrap());
+        assert!(!has_entries(&file).unwrap());
+    }
 
     #[test]
     fn linux_acl_wire_format_and_permissions() {

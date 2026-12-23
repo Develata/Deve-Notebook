@@ -349,6 +349,16 @@ mod tests {
         }
         let long = format!("repo status --store /s --repo {}", "é".repeat(32));
         wrong(&long);
+        // Complete, but for `--json`, which these two do not have (D105).
+        let complete = format!("--store /s --repo {}", "ab".repeat(32));
+        for line in [
+            format!("recover {complete}"),
+            format!("host --device-dir /d {complete}"),
+        ] {
+            assert!(parsed(&line, None).is_ok(), "{line}");
+            let (_, _, text) = wrong(&format!("{line} --json"));
+            assert!(text.contains("--json"), "{text}");
+        }
         assert!(matches!(
             parsed("repo status", Some("")),
             Err(Stop::Wrong { .. })
