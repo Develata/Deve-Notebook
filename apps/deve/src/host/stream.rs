@@ -1,6 +1,6 @@
-//! Streams on the engine thread (P6 part 7): one push per pull, rebuilt from
-//! the stream's position and offset, encoded, and then dropped. Between pulls
-//! the host holds no page, view or read transaction of a stream (S2 §5.4).
+//! Streams on the engine thread (P6 part 7): a run of pushes per pull, each
+//! rebuilt from the stream's position and offset and encoded. Between pulls the
+//! host holds no page, view or read transaction of a stream (S2 §5.4).
 //!
 //! A push takes at most `pull.room` bytes: a message, or the window if that is
 //! smaller. One piece of content always fits an empty push there, so a stream
@@ -16,8 +16,8 @@ use super::{
     versions::fingerprint,
 };
 use deve_core::{
-    At, Engine, ReadError, Scope, Start, StreamChange, StreamLimit, StreamOffset, StreamStep,
-    Taken, TreeChange as CoreTreeChange, ViewScope, WidePart, WidePosition,
+    Engine, ReadError, Scope, StreamChange, StreamLimit, StreamOffset, StreamStep, Taken,
+    TreeChange as CoreTreeChange, WidePart, WidePosition,
 };
 use deve_ledger::store::{DeliveryPosition, LiveCutInvalid, StoreError};
 use deve_model::{
@@ -200,8 +200,42 @@ impl Streams<'_> {
         }))
     }
 
+    /// The run `pull` asks for: its push, and those that follow it, as many as
+    /// `pull.pushes` and `pull.bytes` allow. Each is built as a pull of its own
+    /// would build it, at most one commit a call of core.
+    pub fn run(&mut self, pull: &Pull) -> Result<Vec<Page>, StoreError> {
+        let mut pull = *pull;
+        let mut pages = Vec::new();
+        let mut bytes = 0;
+        for _ in 0..pull.pushes {
+            let loads = self.engine.view_loads();
+            let mut page = self.page(&pull)?;
+            let Page::Push { text, next, .. } = &mut page else {
+                // The tip or a reset ends the run.
+                pages.push(page);
+                break;
+            };
+            let len = text.len();
+            text.shrink_to_fit();
+            bytes += len;
+            pull.cursor = *next;
+            pull.message += 1;
+            pages.push(page);
+            // A page past the bound is handed on too: the session refuses it
+            // and learns its length, so it is not built again before there is
+            // credit for it. Where another as long as this one would not fit,
+            // none is built. A page that had to replay a view ends the run
+            // too: the view may not be kept, and the next page would replay it
+            // again.
+            if bytes + len > pull.bytes || self.engine.view_loads() != loads {
+                break;
+            }
+        }
+        Ok(pages)
+    }
+
     /// The push `pull` asks for.
-    pub fn page(&mut self, pull: &Pull) -> Result<Page, StoreError> {
+    fn page(&mut self, pull: &Pull) -> Result<Page, StoreError> {
         let result = match pull.cursor {
             Cursor::Open => self.open(pull),
             Cursor::Snapshot {
@@ -310,35 +344,37 @@ impl Streams<'_> {
         version: &Frontier,
         from: SnapshotNext,
     ) -> Result<Option<(Push<'static>, SnapshotNext)>, End> {
-        let first = At::Frontier(version.clone());
         let mut units = self.units.max(1);
         loop {
-            let start = match from {
-                SnapshotNext::Start => Start::At(&first),
-                SnapshotNext::Tree(next) => Start::Continue(version, WidePosition::Tree { next }),
-                SnapshotNext::Doc(doc, offset) => Start::Continue(
-                    version,
-                    WidePosition::Doc {
-                        doc,
-                        offset: usize::try_from(offset)
-                            .map_err(|_| StoreError::StoreCorrupt("an offset past usize"))?,
-                    },
-                ),
+            // `version` is the scope's version already, from the cut or from
+            // the delivery rows, so it is read as it is.
+            let position = match from {
+                SnapshotNext::Start => None,
+                SnapshotNext::Tree(next) => Some(WidePosition::Tree { next }),
+                SnapshotNext::Doc(doc, offset) => Some(WidePosition::Doc {
+                    doc,
+                    offset: usize::try_from(offset)
+                        .map_err(|_| StoreError::StoreCorrupt("an offset past usize"))?,
+                }),
                 SnapshotNext::End => return Ok(None),
             };
             let limit = NonZeroUsize::new(units).expect("at least one unit");
-            let scope = ViewScope::Single(core_scope(pull.scope));
-            let page = match self.engine.view_get_page(pull.branch, start, scope, limit) {
-                Ok(page) => page,
-                Err(ReadError::Store(e)) => return Err(e.into()),
-                Err(_) => return Err(self.defect("a snapshot's version cannot be read")),
-            };
+            let scope = core_scope(pull.scope);
+            let page =
+                match self
+                    .engine
+                    .view_wide_page(pull.branch, version, scope, position, limit)
+                {
+                    Ok(page) => page,
+                    Err(ReadError::Store(e)) => return Err(e.into()),
+                    Err(_) => return Err(self.defect("a snapshot's version cannot be read")),
+                };
             let next = match page.next {
                 None => SnapshotNext::End,
                 Some(WidePosition::Tree { next }) => SnapshotNext::Tree(next),
                 Some(WidePosition::Doc { doc, offset }) => SnapshotNext::Doc(doc, offset as u64),
             };
-            let Some(content) = page.items.into_iter().next().and_then(snapshot_content) else {
+            let Some(content) = page.parts.into_iter().next().and_then(snapshot_content) else {
                 return Ok(None);
             };
             let push = Push::SnapshotPart(SnapshotPart {

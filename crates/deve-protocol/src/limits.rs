@@ -41,6 +41,12 @@ pub struct HostLimits {
     pub window_max_bytes: u32,
     /// Sum of the windows of a connection's streams. Provisional until part 9.
     pub window_total_bytes: u64,
+    /// Pushes of one stream the host may build in one turn of its engine. Those
+    /// of a run take one message at most together. Each commit's end registers
+    /// a version, so one run takes at most a quarter of the host's 64 version
+    /// slots; a round of four connections can take them all. Provisional until
+    /// part 9.
+    pub run_pushes: u32,
     /// Provisional codec read chunk, at most 16 KiB.
     pub read_buffer_bytes: usize,
     /// Provisional upgrade deadline on either end.
@@ -76,6 +82,7 @@ impl Default for HostLimits {
             subscriptions: 8,
             window_max_bytes: 4 * MIB as u32,
             window_total_bytes: 8 * MIB,
+            run_pushes: 16,
             read_buffer_bytes: 16 * 1024,
             handshake_ms: 5_000,
             hello_ms: 10_000,
@@ -138,12 +145,16 @@ impl HostLimits {
         let assembly_overhead = size_of::<crate::server::assembly::Assembler>() as u64;
         // Includes the identity and a simultaneous small session answer.
         let session = 64 * KIB;
-        // The one push waiting for the transport, and what is remembered of
-        // pushes not yet acknowledged: none is under 128 bytes and each takes
-        // 8, under 24 with spare capacity and while a queue grows. A
-        // subscription's record, with the growth of their list and the
-        // smallest buffer of its queue, is under 1 KiB.
+        // The pushes of one run waiting for the transport, one message
+        // together, and 512 bytes of bookkeeping for each: its page as the run
+        // arrives (under 192) and its place in the queue (32), both with spare
+        // capacity. Then what is remembered of pushes not yet acknowledged:
+        // none is under 128 bytes and each takes 8, under 24 with spare
+        // capacity and while a queue grows. A subscription's record, with the
+        // growth of their list and the smallest buffer of its queue, is under
+        // 1 KiB.
         let streams = message
+            .saturating_add(512 * u64::from(self.run_pushes))
             .saturating_add(self.window_total_bytes / 4)
             // A list starts with room for four.
             .saturating_add(KIB * u64::from(self.subscriptions.max(4)));
@@ -168,6 +179,7 @@ impl HostLimits {
             && w.request_bytes <= REQUEST_BYTES
             && w.request_bytes.div_ceil(w.part_bytes) <= w.parts
             && self.calls > 0
+            && self.run_pushes > 0
             && self.call_bytes >= w.message_bytes.into()
             && self.reservation_bytes() != u64::MAX
     }

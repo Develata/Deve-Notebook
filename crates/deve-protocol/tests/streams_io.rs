@@ -219,7 +219,7 @@ impl Host for Made {
     fn pull(&mut self, pull: Pull) {
         let subscription = pull.subscription;
         let page = self.page(pull);
-        self.answer(Completion::Page(subscription, page));
+        self.answer(Completion::Pages(subscription, vec![page]));
     }
     fn applied(&mut self, cursor: &Token, _: BranchId, _: StreamScope) -> Option<u64> {
         cursor.0.first().copied().map(u64::from)

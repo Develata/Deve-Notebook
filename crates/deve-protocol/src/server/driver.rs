@@ -49,8 +49,8 @@ pub enum Completion {
     Answer(Answer),
     /// A `stream.resume` judged. It counts as the one outstanding answer.
     Resumed(Ticket, Result<Resumed, Box<Error<'static>>>),
-    /// A stream's push. It counts as the one outstanding answer.
-    Page(u32, Page),
+    /// A stream's run of pushes. It counts as the one outstanding answer.
+    Pages(u32, Vec<Page>),
     /// Stop input but continue accepting answers.
     Halt,
     /// Drain both slots, then send Close.
@@ -193,7 +193,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin, H: Host>(
                         session.reply(a).map_err(|_| SessionError::Unexpected)?
                     }
                     Completion::Resumed(t, result) => session.resumed(t, result)?,
-                    Completion::Page(subscription, page) => session.page(subscription, page),
+                    Completion::Pages(subscription, pages) => session.pages(subscription, pages),
                     Completion::Halt => {
                         session.halt();
                         hello = None;
