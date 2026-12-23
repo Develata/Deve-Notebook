@@ -33,7 +33,7 @@ Each row has one owner. Others ask it, or hold a copy that carries the proof of 
 |---|---|---|
 | The file, every row in it, every transaction | `Store` (`store/mod.rs`) | Read through `Reader`, inside a closure; no row leaves it (`store/reader.rs`) |
 | Whether an operation is admitted, waits or is refused | the judging code (`store/engine.rs`), by the shared rules of `crates/deve-ledger/src/rules.rs` | The engine prepares operations. It never admits one |
-| The judging replicas: the tree with all branches, and texts between writes | `Store`: `tree` and `hot` (`store/hot.rs`) | Nobody else sees them. Views are loaded from the rows, not from here |
+| The judging replicas: the tree with all branches, and texts between writes | `Store`: its fields `tree` and `hot` (`store/mod.rs`; the cache is `store/hot.rs`) | Nobody else sees them. Views are loaded from the rows, not from here |
 | Receipts and claims of requests | `store/requests.rs`, `store/settlement.rs`, `store/command.rs` | The host only translates them (`host/receipt.rs`) |
 | Commit numbers and the delivery history | `store/commits.rs` | Hold a position and have it checked at each use |
 | "The store has stopped" | one flag (`store/stop.rs`) | The host keeps the first cause for its answers (`host/engine.rs`) |
@@ -57,9 +57,9 @@ The file is `ledger.redb`. `store/disk.rs` names all tables.
 
 **What rebuilds the derived tables:**
 
-- `deve recover`, with no host running. It drops them, walks the operations in causal order and projects each one again, in one transaction (`Store::recover_derived`, `store/rebuild.rs`). It changes no primary row, and success does not prove that the primary rows are whole (D98).
+- `deve recover`, with no host running. It drops them, walks the operations in causal order and projects each one again, in one transaction (`recover` in `store/lifecycle.rs`, `rebuild` in `store/rebuild.rs`). It changes no primary row, and success does not prove that the primary rows are whole (D98).
 - `Engine::rebuild_derived` does the same for an open store and then resets the views. No product code calls it.
-- **A start never rebuilds.** If the tables of heights, history order or intents are missing or have the wrong length, it stops with `DerivedMissing`. If any other table is missing, it stops with `StoreCorrupt` (`store/lifecycle.rs`).
+- **A start never rebuilds.** If the tables of heights, history order or intents are missing or have the wrong length, it stops with `DerivedMissing`. If any other table is missing, it stops with `StoreCorrupt` (`store/disk.rs`).
 - A rebuild begins a new delivery generation, so every stream takes a new snapshot afterwards.
 
 **Opening** takes a lock and checks the schema, the pinned `RepoId`, the limits and the row counts. It then loads the judging tree from the log. A store is created under a temporary name and linked into place, so a crash leaves no half store.
@@ -137,7 +137,7 @@ Specs: [S2](../work/2-s2.md) §1.4 to §1.7.
 
 `core/events.rs` also has events with the changes in them. Only tests can subscribe to those (`testkit`).
 
-**A position** is generation, number and fingerprint. It proves which prefix of commits its holder has seen. The store compares it with the delivery rows and says why, if it cannot serve it: another generation, ahead of the store, evicted, or another history (`LiveCutInvalid`). The last one happens after a backup is restored.
+**A position** is generation, number and fingerprint. It proves which prefix of commits its holder has seen. The store compares it with the delivery rows and says why, if it cannot serve it: another generation, ahead of the store, evicted, or another history (`LiveCutInvalid`). The last one is what a client meets after a backup was restored and written on ([the guide](../guide/host.md)).
 
 The delivery history is a cache with a limit. It decides how far behind a stream may be before it needs a snapshot. It is not the document's history, which is the log.
 
@@ -208,13 +208,13 @@ There are two layers. The ledger's flag protects every handle on the store. The 
 | The update of the views after a durable commit | set, for every error | the same |
 | A read that finds damage (`StoreCorrupt`) | set | stops |
 | A read with another storage error | not set | stops |
-| A panic in the host process | — | the hook installed by `main.rs` logs the place and aborts |
+| A panic in the host process | — | the hook that `apps/deve/src/main.rs` installs logs the place and aborts |
 
 - **The first cause is kept.** Every later call, `hello` included, gets `StoreStopped` with that cause. No queued write is tried.
 - **`outcome: unknown` is honest.** The host may not know whether the commit reached the disk. The client asks for the request's status at the next host, or sends it again.
 - **A crash at any point is safe by the same rule:** the transaction is there whole or not at all, and a resend settles it once.
 
-Code: `store/stop.rs`, `finish_write` in `store/mod.rs`, `Engine::after_commit`, `fail` in `host/engine.rs`, `host/log.rs`. Specs: [P6](../work/2-p6.md), "Failures"; [S1](../work/2-s1.md) §10.
+Code: `store/stop.rs`, `finish_write` in `store/mod.rs`, `after_commit` in `core/engine.rs`, `fail` in `host/engine.rs`, `host/log.rs`. Specs: [P6](../work/2-p6.md), "Failures"; [S1](../work/2-s1.md) §10.
 
 ## Budgets
 
@@ -223,13 +223,13 @@ The values are the code's defaults. Those marked * are provisional until P6's pa
 | Budget | Default | Covers | At the limit |
 |---|---|---|---|
 | redb's cache (`store/lifecycle.rs`) | 64 MiB | pages of the file | redb evicts |
-| `replica_budget` * (`store/hot.rs`) | 0 | judging texts between writes | the least recently used goes; at 0 each write replays its document |
-| `view_budget` * (`core/cache.rs`) | 8 MiB | views of old versions too, and what streams keep | the least recently used goes; the next use replays it |
+| `replica_budget` * (`host/mod.rs`; used in `store/hot.rs`) | 0 | judging texts between writes | the least recently used goes; at 0 each write replays its document |
+| `view_budget` * (`host/mod.rs`; used in `core/cache.rs`) | 8 MiB | views of old versions too, and what streams keep | the least recently used goes; the next use replays it |
 | Frontier maps (`store/reach/map.rs`) | 32 MiB for each read or command | the map of a set of heads | single probes, same answer |
 | Delivery history, on disk (`store/mod.rs`) | 1 MiB a commit, 32 MiB in all | how far a stream may be behind | the oldest goes; a commit too large for a row clears the history |
 | Issued head sets (`host/versions.rs`) * | 64 sets, 32 MiB of IDs | versions named by reference | the least recently used goes; its name expires |
 | Missing lists (`host/missing.rs`) * | 16 lists, 24 MiB | waiting entries | the oldest goes; the client sends the entry again |
-| Connections (`crates/deve-protocol/src/limits.rs`) * | 4, 192 MiB | the buffers and queued calls of each, reserved before its first byte is read | refused with HTTP 503 |
+| Connections (`crates/deve-protocol/src/limits.rs`) * | 4, 192 MiB in all | the buffers and queued calls of each connection, reserved before its first byte is read | refused with HTTP 503 |
 | Decoding (same file) | 9 MiB once per host | the I/O thread's work on one message (D76) | never reached: one message at a time |
 | Uploads in parts (same file) | 64 MiB in all | large requests until they are settled | the upload is refused |
 
@@ -237,7 +237,7 @@ The values are the code's defaults. Those marked * are provisional until P6's pa
 
 ## The host's one engine thread
 
-`host/engine.rs` runs one thread, `deve-engine`. It owns the `Engine`, the waiting lists and the issued head sets. The main thread does all network input and output.
+`host/engine.rs` runs one thread, `deve-engine`. It owns the `Engine`, the waiting lists and the issued head sets. The thread that starts the host does all network input and output (`host/boot.rs`).
 
 **What crosses:**
 
@@ -255,7 +255,7 @@ The values are the code's defaults. Those marked * are provisional until P6's pa
 
 **Stopping:** close the listener, take no new jobs, settle the accepted writes, close the store. The connections have 5 s to take their answers; the writes have no such limit. A host started by a command stops by itself after 10 minutes without a client or work.
 
-**Who opens a store in the product:** the host, and `deve recover` when no host runs. `identity_store.rs` can also open one directly; no command does.
+**Who opens a store in the product:** the host, and `deve recover` when no host runs. `apps/deve/src/identity_store.rs` can also open one directly; no command does.
 
 Specs: [P6](../work/2-p6.md), "The pieces", "Order and fairness", "Limits".
 
@@ -265,7 +265,7 @@ Designed or proposed, and not on `main` at `be8fd7c13`. The files named in code 
 
 - **Streams without a replica of their own** (D109, step 1): a stream then reads its text from the live view. P6 is building it.
 - **One replica for judging and viewing** (D109, step 2): `docs/work/2-one-replica.md`. Parked by the owner; nothing of it is built.
-- **What a damaged store may answer:** `docs/work/2-damaged-store.md`, a proposal. Today's rule is in [P5](../work/2-p5.md), "Errors on a damaged store".
+- **What a damaged store may answer:** `docs/work/2-damaged-store.md`, a proposal. Today's rule is in [P5](../work/2-p5.md), "P5-7", the item "Errors on a damaged store".
 - **The defaults marked * above:** [P6, part 9](../work/2-p6-9.md).
 - **Edits that send the whole text** are refused until the limits of the comparison are set: [P5](../work/2-p5.md), "P5-7".
 - **The commands that write, with the client's journal of requests** (P7, part 4): [P7](../work/2-p7.md).
