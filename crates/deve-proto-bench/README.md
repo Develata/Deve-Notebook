@@ -785,7 +785,10 @@ outside this interval.
 
 `run-p5-container.sh` runs `nv1` or `keystroke` where P2d's official run was: a fresh
 clone at the commit, a named ext4 volume, setup in a process of its own, then
-768,000,000 bytes, no swap and CPUs 0 and 1. It needs Docker Desktop and `jq`.
+768,000,000 bytes, no swap and CPUs 0 and 1. It needs Docker Desktop and `jq`. The
+memory is `MEMORY` in the script, and `P5_MEMORY` replaces it for one run. Each run
+records the value it started with, and the checks after it compare both Docker's
+limit and the kernel's with that record.
 
 ```sh
 crates/deve-proto-bench/run-p5-container.sh prepare . "$COMMIT" crates/deve-proto-bench/traces "$DIR"

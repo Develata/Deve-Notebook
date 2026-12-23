@@ -1,12 +1,10 @@
 //! P2d's checks of the host around a container run, for `run-p5-container.sh`.
-use crate::spike2::{
-    harness::CGROUP_MAX,
-    receipt::{ContainerState, HostEvidence},
-};
+use crate::spike2::receipt::{ContainerState, HostEvidence};
 use anyhow::{Result, ensure};
 use std::path::Path;
 
-/// `dir` holds what the script recorded, under P2d's file names.
+/// `dir` holds what the script recorded, under P2d's file names, and in
+/// `memory.txt` the limit it started the container with, in bytes.
 pub(super) fn check(dir: &Path) -> Result<()> {
     let host = HostEvidence::read(dir)?;
     let mut bad = host.power_failures();
@@ -16,14 +14,20 @@ pub(super) fn check(dir: &Path) -> Result<()> {
     match state.map(|text| ContainerState::parse(text)) {
         Some(Ok(c)) => {
             bad.extend(c.evidence_errors(None));
-            let limit = Some(CGROUP_MAX as i64);
+            let memory = host.files.get("memory.txt");
+            let limit = memory.and_then(|text| text.trim().parse::<i64>().ok());
+            if limit.is_none_or(|bytes| bytes <= 0) {
+                bad.push(format!("no limit in memory.txt: {memory:?}"));
+            }
             if (c.exit_code, c.oom_killed) != (Some(0), Some(false)) {
                 bad.push(format!("exit {:?}, OOM {:?}", c.exit_code, c.oom_killed));
             }
             if (c.memory, c.memory_swap) != (limit, limit)
                 || c.cpuset_cpus.as_deref() != Some("0,1")
             {
-                bad.push(format!("not the run's limits: {c:?}"));
+                bad.push(format!(
+                    "not the limits the run was started with ({limit:?}): {c:?}"
+                ));
             }
         }
         other => bad.push(format!("no container state: {other:?}")),
@@ -43,7 +47,7 @@ fn a_gap_a_mode_or_a_limit_is_refused() -> Result<()> {
     let state = |memory: u64, oom: bool| {
         format!(
             r#"[{{"State":{{"Status":"exited","ExitCode":0,"OOMKilled":{oom}}},
-            "HostConfig":{{"Memory":{memory},"MemorySwap":768000000,"CpusetCpus":"0,1"}}}}]"#
+            "HostConfig":{{"Memory":{memory},"MemorySwap":{memory},"CpusetCpus":"0,1"}}}}]"#
         )
     };
     let good = || -> Result<()> {
@@ -54,9 +58,13 @@ fn a_gap_a_mode_or_a_limit_is_refused() -> Result<()> {
         write("run-end.txt", "120\n")?;
         let yes = "on-ac-power-throughout: yes\nno-power-mode-automation: yes\n";
         write("operator-confirmation.txt", yes)?;
+        write("memory.txt", "768000000\n")?;
         Ok(write("container-state.json", &state(768_000_000, false))?)
     };
     good()?;
+    check(&dir)?;
+    write("memory.txt", "512000000\n")?;
+    write("container-state.json", &state(512_000_000, false))?;
     check(&dir)?;
     for (name, text, why) in [
         // The host slept: every line that is there says off.
@@ -69,6 +77,11 @@ fn a_gap_a_mode_or_a_limit_is_refused() -> Result<()> {
             "does not confirm",
         ),
         ("container-state.json", state(0, false), "limits"),
+        // Either side can be the wrong one: no figure is built in.
+        ("container-state.json", state(512_000_000, false), "limits"),
+        ("memory.txt", "512000000\n".into(), "limits"),
+        ("memory.txt", "0\n".into(), "no limit"),
+        ("memory.txt", String::new(), "no limit"),
         ("container-state.json", state(768_000_000, true), "OOM"),
     ] {
         good()?;

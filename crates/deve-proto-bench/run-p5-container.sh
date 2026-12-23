@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 # The engine's spike 2 scenarios (nv1, keystroke) in P2d's container: a fresh
 # clone at the commit, a named ext4 volume, setup in a process of its own, then
-# the run under 768,000,000 bytes, no swap and CPUs 0,1.
+# the run under MEMORY bytes, no swap and CPUs 0,1.
 set -euo pipefail
+
+# The container's memory in bytes, with no swap beside it. P5_MEMORY replaces it
+# for one run. Each run writes the value it started with to host/memory.txt, and
+# the checks after it compare with that.
+MEMORY=${P5_MEMORY:-768000000}
 
 usage() {
     cat >&2 <<'USAGE'
@@ -15,6 +20,7 @@ Usage: run-p5-container.sh prepare REPO COMMIT TRACES NEW_DIR
   P2D_AC_POWER=yes and P2D_NO_POWER_AUTOMATION=yes. rehearsal is the same
   corpus under P2d's diagnostic load, 60 s and 3 minutes. smoke sets up its
   own small corpus. Only full may become evidence.
+  P5_MEMORY replaces the container's memory, in bytes, for that run.
   remove drops the image, the volume and any container left. The results in DIR
   stay.
 USAGE
@@ -109,6 +115,10 @@ run() {
         smoke) args+=(--smoke) ;;
         *) usage ;;
     esac
+    if [[ ! $MEMORY =~ ^[1-9][0-9]*$ ]]; then
+        echo "P5_MEMORY is not a number of bytes: $MEMORY" >&2
+        exit 2
+    fi
     dir=$(cd "$1" && pwd -P)
     [[ -f $dir/ready ]] || { echo "$dir: prepare did not finish" >&2; exit 1; }
     name=$(jq -er .name "$dir/run.json")
@@ -129,6 +139,7 @@ run() {
     out=$dir/$id
     host=$out/host
     mkdir "$out" "$host"
+    printf '%s\n' "$MEMORY" > "$host/memory.txt"
 
     # The host's side of P2d's evidence, under the same file names.
     uptime > "$host/uptime-before.txt"
@@ -151,7 +162,7 @@ run() {
     # today. The imports are mostly commits, so no time compares without it.
     if [[ $mode != smoke ]]; then
         "${docker_cmd[@]}" run "${platform[@]}" --rm --name "$name-$id-saturation" \
-            --memory=768000000 --memory-swap=768000000 --cpuset-cpus=0,1 \
+            --memory="$MEMORY" --memory-swap="$MEMORY" --cpuset-cpus=0,1 \
             --mount "type=volume,src=$name-data,dst=/data" --entrypoint sh "$image" -ec '
                 spike2 spike2-saturate --setup-dir /data/corpus --work-dir "/data/$1"
                 rm -rf "/data/$1"
@@ -169,7 +180,7 @@ run() {
     # cache share the run's cgroup, so its own counters are kept beside VmHWM.
     date +%s > "$host/run-start.txt"
     cid=$("${docker_cmd[@]}" run -d "${platform[@]}" --name "$name-$id" \
-        --memory=768000000 --memory-swap=768000000 --cpuset-cpus=0,1 \
+        --memory="$MEMORY" --memory-swap="$MEMORY" --cpuset-cpus=0,1 \
         --mount "type=volume,src=$name-data,dst=/data" --entrypoint sh "$image" -c '
             id=$1
             shift
@@ -199,6 +210,9 @@ run() {
         fail "$id failed with exit $code"
     fi
 
+    # What the kernel enforced, beside what Docker was asked for.
+    [[ $(sed -n '/^== memory.max$/{n;p;}' "$out/cgroup.txt") = "$MEMORY" ]] \
+        || fail "$id: the cgroup's limit is not $MEMORY"
     grep -qx 'oom_kill 0' "$out/cgroup.txt" || fail "$id: an OOM kill, or no cgroup counters"
     jq -e --arg commit "$commit" --arg mode "$mode" --arg scenario "$scenario" '
         .source_sha == $commit and .scale == $mode and .scenario == $scenario
