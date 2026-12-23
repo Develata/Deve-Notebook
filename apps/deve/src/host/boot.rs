@@ -156,6 +156,8 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     // publishes, and opens an existing store exactly as `open` does, so the
     // binding is checked here first: a descriptor of another repository is
     // refused whether or not a store exists.
+    let mut options = env.options;
+    options.replica_budget = config.replica_budget;
     let store = match &config.descriptor {
         Some(descriptor)
             if deve_ledger::repo_id(&descriptor.root_key, &descriptor.nonce) != config.repo =>
@@ -164,14 +166,10 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
                 deve_ledger::LedgerError::DescriptorMismatch,
             ))
         }
-        Some(descriptor) => Store::create(
-            &store_dir,
-            descriptor,
-            config.repo,
-            env.options,
-            &*env.clock,
-        ),
-        None => Store::open(&store_dir, config.repo, env.options, &*env.clock),
+        Some(descriptor) => {
+            Store::create(&store_dir, descriptor, config.repo, options, &*env.clock)
+        }
+        None => Store::open(&store_dir, config.repo, options, &*env.clock),
     }
     .map_err(store_failure)?;
     hooks.reached(Point::StoreOpened);
@@ -208,6 +206,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     }
     config.limits.whole_text = engine.accepts_whole_text();
     let admission = admit(&config)?;
+    let session = engine.open_session(host_key).map_err(store_failure)?;
     hooks.reached(Point::EngineBuilt);
     let log = match Log::open(&dir, &name) {
         Ok(log) => log,
@@ -225,7 +224,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         #[cfg(feature = "testkit")]
         scope: env.engine_scope,
     };
-    let mut worker = Worker::start(engine, host_key, &config, instance, services)
+    let mut worker = Worker::start(engine, session, host_key, &config, instance, services)
         .map_err(|e| io_failure("Worker::start", e))?;
     let remove = |meta: Option<&std::fs::Metadata>| match meta {
         Some(meta) => endpoint::remove_if_same(&path, meta.dev(), meta.ino()),

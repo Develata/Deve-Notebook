@@ -1,8 +1,9 @@
 //! The protocol borrows input for one callback. Only owned jobs cross to
-//! the writer. Flights retains the byte charge until handoff.
+//! the writer. Flights retains the byte charge until handoff. `hello` is
+//! answered here, from the session the writer published.
 use super::{
     Point,
-    engine::{Job, Queue},
+    engine::{self, Job, Opening, Queue},
     read,
     stream::Binding,
     write,
@@ -10,18 +11,22 @@ use super::{
 use deve_model::{
     BranchId, SignerKey,
     session::TAG_LOCAL_SESSION,
-    wire::{Call, Signature, Token},
+    wire::{Call, Error, Signature, StopCause, Token},
 };
 use deve_protocol::{
     parts::{Identity, Payload},
-    server::{Host, Pull, StreamScope, Ticket},
+    server::{Completion, Host, Pull, Sender, StreamScope, Ticket},
 };
+use tokio::sync::watch;
 
 pub(super) struct Connection {
     pub conn: u64,
     pub queue: Queue,
     pub closed: bool,
     pub binding: Binding,
+    pub hello: watch::Receiver<Opening>,
+    /// Until `hello` is answered.
+    pub opening: Option<Sender>,
 }
 impl Connection {
     fn submit(&self, job: Job) {
@@ -42,7 +47,26 @@ impl Host for Connection {
         deve_ledger::verify_ed25519(&tagged, &key, &signature.0).is_ok()
     }
     fn open(&mut self, ticket: Ticket) {
-        self.submit(Job::Open(self.conn, ticket));
+        let tx = self.opening.take().expect("one hello");
+        // A draining host answers nothing new.
+        if self.queue.draining.get() {
+            self.queue.hooks.reached(Point::Dropped);
+            return;
+        }
+        let session = *self.hello.borrow();
+        let (reply, keep) = match session {
+            Ok(session) => (Completion::Opened(ticket, session.author()), Some(session)),
+            Err(cause) => {
+                let error = Error::StoreStopped(StopCause { cause });
+                (engine::answer(ticket, Err(&error)), None)
+            }
+        };
+        // The driver that called is the receiver.
+        let sent = tx.send(reply);
+        debug_assert!(sent.is_ok(), "{sent:?}");
+        if let Some(session) = keep {
+            self.submit(Job::Open(self.conn, session));
+        }
     }
     fn bind(&mut self, ticket: Ticket, key: SignerKey) {
         self.submit(Job::Bind(self.conn, ticket, key));

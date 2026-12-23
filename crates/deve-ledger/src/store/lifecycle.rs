@@ -60,6 +60,7 @@ pub(super) fn open(
 ) -> Result<(Store, Option<CommitInfo>)> {
     let versions = Versions::new(options)?;
     let directory = directory.canonicalize().map_err(missing)?;
+    unused(&directory)?;
     let lock = || publication_lock(&directory);
     #[cfg(feature = "store-metrics")]
     let lock = || super::metrics_open::timed(|p| &mut p.lock, lock);
@@ -73,6 +74,15 @@ fn missing(error: io::Error) -> StoreError {
     } else {
         error.into()
     }
+}
+
+/// Refuses a directory that holds neither a store nor the lock a creator
+/// takes before it writes one, so that a wrong path gets no file.
+fn unused(directory: &Path) -> Result<()> {
+    if !directory.join(FINAL).try_exists()? && !directory.join(LOCK).try_exists()? {
+        return Err(StoreError::StoreMissing);
+    }
+    Ok(())
 }
 
 fn publication_lock(directory: &Path) -> Result<File> {
@@ -276,6 +286,7 @@ pub(super) fn binding(txn: &redb::ReadTransaction, pin: RepoId) -> Result<(Signe
 pub(super) fn recover(directory: &Path, pin: RepoId, options: Options<'_>) -> Result<()> {
     let versions = Versions::new(options)?;
     let directory = directory.canonicalize().map_err(missing)?;
+    unused(&directory)?;
     let db = connect_existing(
         &directory,
         publication_lock(&directory)?,

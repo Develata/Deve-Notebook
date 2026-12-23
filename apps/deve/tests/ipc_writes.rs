@@ -557,6 +557,24 @@ async fn bind(peer: &mut Peer, device: &DeviceKey, author: Option<ActorId>) {
 }
 
 #[test]
+fn host_budgets_reach_the_engine() {
+    run(async {
+        let f = Fixture::initialized();
+        let (tx, budgets) = std::sync::mpsc::channel();
+        let _host = f.start_with(|config, env| {
+            config.view_budget = 11;
+            config.replica_budget = 13;
+            env.tune_engine = Some(Box::new(move |engine| {
+                let views = engine.test_cache_charges().budget;
+                let replicas = engine.test_store().test_replica_budget();
+                tx.send((views, replicas)).unwrap();
+            }));
+        });
+        assert_eq!(budgets.try_recv(), Ok((11, 13)));
+    });
+}
+
+#[test]
 fn ipc_session_author_fixed() {
     run(async {
         let f = Fixture::initialized();

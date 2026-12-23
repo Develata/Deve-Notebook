@@ -72,6 +72,10 @@ pub struct Config {
     /// Bytes of views the engine may keep between calls. Without them every
     /// page of a stream replays its document.
     pub view_budget: u64,
+    /// Bytes of judging replicas the ledger may keep between requests, by its
+    /// estimate. At zero every write reloads its document from the log. A
+    /// default above zero is the owner's to give (P2d, owner item 5).
+    pub replica_budget: u64,
     /// Enable idle shutdown.
     pub spawned: bool,
     /// Continuous time without connections or work.
@@ -93,6 +97,7 @@ impl Config {
             missing: MissingLimits::default(),
             reads: ReadLimits::default(),
             view_budget: VIEW_BYTES_PROVISIONAL,
+            replica_budget: 0,
             spawned: false,
             idle: Duration::from_secs(600),
             drain: Duration::from_secs(5),
