@@ -40,6 +40,6 @@ A second fresh Opus agent, read-only, read what came after the first round, D107
 
 Left as it is: if the host drops a version of more than 64 heads, which the user named, between its registration and the first call that uses it, the lookup of a path ends with the host's code. O11 speaks of the pages.
 
-**What came after this round had no review:** the reads at `tip`, `Start` in `session.rs`, and the tests above.
+**What came after this round had no independent review:** the reads at `tip`, `Start` in `session.rs`, and the tests above. The ordering session read `document`, `find`, `newest`, `Start`, `pages` and the last test below at `a799b893f`, and found nothing to change. That is a check by a session of the same model family. **The cross-model review of part 3 is owed,** with that of part 1.
 
 **Found after it, by the author:** every page went by the first answer's reference. Had the host really dropped that one, the heads would have been given again before every later page. The tests did not see it, since the host in them only said so. `a_version_that_the_host_forgot_is_given_to_it_once` makes a host drop it.
