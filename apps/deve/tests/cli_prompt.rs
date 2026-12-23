@@ -4,16 +4,13 @@
 #[allow(dead_code)]
 mod common;
 
-use common::{Running, WAIT};
+use common::{Running, WAIT, cli::terminal};
 use deve_app::cli::prompt;
 use std::{
     env,
     fs::File,
     io::{self, Read, Write},
-    os::{
-        fd::{AsRawFd, FromRawFd},
-        unix::process::CommandExt,
-    },
+    os::{fd::AsRawFd, unix::process::CommandExt},
     process::Command,
     sync::mpsc,
     thread,
@@ -68,19 +65,6 @@ fn ask(terminal: Option<&File>) -> String {
         .split_once("answer: ")
         .unwrap_or_else(|| panic!("{out}"));
     answer.1.lines().next().unwrap().to_owned()
-}
-
-/// Both ends of a new pseudo-terminal: the user's, and the program's.
-fn terminal() -> (File, File) {
-    let (mut user, mut program) = (-1, -1);
-    // SAFETY: both descriptors are writable, and the other arguments may be null.
-    #[allow(unsafe_code)]
-    unsafe {
-        use std::ptr::null_mut;
-        let made = libc::openpty(&mut user, &mut program, null_mut(), null_mut(), null_mut());
-        assert_eq!(made, 0, "{}", io::Error::last_os_error());
-        (File::from_raw_fd(user), File::from_raw_fd(program))
-    }
 }
 
 #[test]

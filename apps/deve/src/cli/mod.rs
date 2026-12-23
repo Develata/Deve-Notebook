@@ -7,24 +7,20 @@ mod host;
 mod output;
 pub mod path;
 pub mod prompt;
+mod read;
 
 pub use output::Outcome;
 
 use self::{
-    args::{Command, Common, Invocation, Stop},
+    args::{Ask, Command, Common, Invocation, Stop},
     error::Failure,
-    output::Output,
+    output::{Answer, Output},
 };
-use crate::{
-    key_file, launch,
-    session::{self, CallError, Client},
-    state,
-};
-use deve_model::wire::{Bytes, Call, Empty, Reply, RepoState, RepoStatusResult};
-use deve_protocol::client::Response;
+use crate::{checkout::Target, key_file, session, state};
+use deve_model::wire::Bytes;
 use std::{
     ffi::OsString,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     os::unix::ffi::OsStringExt,
     path::PathBuf,
     time::Duration,
@@ -48,6 +44,8 @@ pub struct Env {
     pub uid: u32,
     /// Standard output.
     pub out: Box<dyn Write>,
+    /// Whether that is a terminal.
+    pub terminal: bool,
     /// Standard error.
     pub err: Box<dyn Write>,
 }
@@ -62,6 +60,7 @@ impl Env {
             exe: std::env::current_exe(),
             uid: key_file::uid(),
             out: Box::new(io::stdout()),
+            terminal: io::stdout().is_terminal(),
             err: Box::new(io::stderr()),
         }
     }
@@ -79,7 +78,7 @@ pub fn run(mut env: Env) -> u8 {
             words,
             json,
             failure,
-        }) => Output::new(json, words, &mut env.out, &mut env.err).failed(&failure),
+        }) => Output::new(json, words, env.terminal, &mut env.out, &mut env.err).failed(&failure),
     };
     outcome.code()
 }
@@ -88,22 +87,8 @@ fn execute(env: Env, invocation: Invocation) -> Outcome {
     match invocation.command {
         Command::Host(config) => own_texts(env, host::serve(*config)),
         Command::Recover { store, repo } => own_texts(env, host::recover(&store, repo)),
-        Command::RepoStatus(common) => {
-            let form = (invocation.json, invocation.words);
-            at_host(env, form, common, repo_status, |status, out| {
-                let state = match status.state {
-                    RepoState::Initialized => "initialized",
-                    RepoState::Uninitialized => "uninitialized",
-                };
-                let instance = String::from_utf8_lossy(&status.instance.0);
-                writeln!(
-                    out,
-                    "repo: {}\ninstance: {}\nstate: {state}\nreadable_versions: {:?}",
-                    launch::repo_to_hex(status.repo),
-                    output::printable(&instance).replace('\n', "\\n"),
-                    status.readable_versions
-                )
-            })
+        Command::AtHost(common, ask) => {
+            at_host(env, (invocation.json, invocation.words), *common, ask)
         }
     }
 }
@@ -120,32 +105,17 @@ fn own_texts(mut env: Env, result: Result<(), String>) -> Outcome {
     Outcome::Refused
 }
 
-async fn repo_status(client: &mut Client) -> Result<RepoStatusResult, CallError> {
-    match client.call(&Call::RepoStatus(Empty {})).await? {
-        Response::Result(Reply::RepoStatus(status)) => Ok(status),
-        other => Err(session::unexpected(other)),
-    }
-}
-
-/// Run `job` with the store's host, and give its result in the form asked for.
-fn at_host<T: deve_model::json::Encode>(
-    mut env: Env,
-    (json, words): (bool, String),
-    common: Common,
-    job: impl AsyncFnOnce(&mut Client) -> Result<T, CallError>,
-    people: impl FnOnce(&T, &mut dyn Write) -> io::Result<()>,
-) -> Outcome {
-    let mut output = Output::new(json, words, &mut env.out, &mut env.err);
+/// Ask the store's host, and give its answer in the form asked for.
+fn at_host(mut env: Env, (json, words): (bool, String), common: Common, ask: Ask) -> Outcome {
+    let mut output = Output::new(json, words, env.terminal, &mut env.out, &mut env.err);
     let place = Place {
         state_dir: env.state_dir,
         exe: env.exe,
         uid: env.uid,
         common,
     };
-    match place.reach(&mut output, job) {
-        Ok(result) => output.done(&result, |out| people(&result, out)),
-        Err(failure) => output.failed(&failure),
-    }
+    let end = place.reach(&mut output, ask);
+    output.end(end)
 }
 
 /// Where a command finds its host.
@@ -157,11 +127,7 @@ struct Place {
 }
 
 impl Place {
-    fn reach<T>(
-        self,
-        output: &mut Output<'_>,
-        job: impl AsyncFnOnce(&mut Client) -> Result<T, CallError>,
-    ) -> Result<T, Failure> {
+    fn reach(self, output: &mut Output<'_>, ask: Ask) -> Answer {
         let Common {
             store,
             repo,
@@ -182,7 +148,6 @@ impl Place {
         let root = state::root(&root)?;
         let instance = state::instance(&store)?;
         let repo = state::repository(&root, &instance, repo)?;
-        let instance = Bytes(instance.into_os_string().into_vec());
         let device_dir = match device_dir {
             Some(directory) => directory,
             None => {
@@ -191,6 +156,11 @@ impl Place {
                 own
             }
         };
+        let target = match &ask {
+            Ask::Checkout(_, _, Some(file)) => Some(Target::find(file, &[&instance, &root])?),
+            _ => None,
+        };
+        let instance = Bytes(instance.into_os_string().into_vec());
         let place = session::Place {
             exe: self.exe.map_err(Failure::host_io)?,
             store: store.clone(),
@@ -211,13 +181,13 @@ impl Place {
                     .await
                     .map_err(|error| Failure::start(error, &store, repo))?;
                 output.reached(repo, instance);
-                let result = match until {
-                    Some(until) => timeout_at(until, job(&mut client))
+                let answer = read::answer(&mut client, output, ask, target);
+                match until {
+                    Some(until) => timeout_at(until, answer)
                         .await
                         .map_err(|_| Failure::deadline())?,
-                    None => job(&mut client).await,
-                };
-                Ok(result?)
+                    None => answer.await,
+                }
             })
     }
 }

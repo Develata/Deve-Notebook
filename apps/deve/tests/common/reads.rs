@@ -1,7 +1,8 @@
 //! Calls and writes that the read suites share.
 use super::{Fixture, host::command};
+use deve_app::device::{DeviceKey, Domain, KeyStore};
 use deve_model::{
-    BranchId, IntentId, NodeId, NodeKind, OpId,
+    BranchId, IntentId, NodeId, NodeKind, NodeRef, OpId, Payload, TreeMove,
     request::{Command, CommandBase, EditInput, Splice},
     wire::*,
 };
@@ -125,4 +126,37 @@ pub fn resealed(mut body: Vec<u8>) -> Token {
     sealed.update(&body);
     body.extend_from_slice(&sealed.finalize()[..16]);
     Bytes(body)
+}
+
+/// `count` more nodes of the name and kind of the node `template` made, each
+/// concurrent with it: the same parents and grant, signed by the host's own
+/// key. A command refuses a second node of a name, and an entry does not.
+/// Request and intent numbers start at `first`.
+pub fn namesakes(f: &Fixture, template: OpId, kinds: &[NodeKind], first: u8) -> Vec<EntrySubmit> {
+    let store = f.open();
+    let read = store.test_read().unwrap();
+    let op = read.op(&template).unwrap().unwrap();
+    drop(read);
+    store.close().unwrap();
+    let Payload::Move(base) = op.payload.clone() else {
+        panic!("the template is a creation");
+    };
+    let key = DeviceKey::open(&f.device).unwrap();
+    kinds
+        .iter()
+        .zip(first..)
+        .map(|(kind, n)| {
+            let op = deve_model::Op {
+                intent: IntentId([n; 16]),
+                payload: Payload::Move(TreeMove {
+                    child: NodeRef::New(*kind),
+                    ..base.clone()
+                }),
+                ..op.clone()
+            };
+            let body = deve_ledger::encode(&op);
+            let signature = key.sign(Domain::OpSig, &body).unwrap();
+            f.entry(n, &deve_ledger::encode_frame(&body, &signature))
+        })
+        .collect()
 }

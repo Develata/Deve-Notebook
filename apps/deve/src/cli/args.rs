@@ -1,10 +1,18 @@
 //! The command line to one typed command (P7, "The commands"). It reads no file, and asks
 //! nobody.
 
-use super::error::Failure;
-use crate::{host, launch};
-use clap::{Arg, ArgAction, ArgMatches, Command as Clap, value_parser};
-use deve_model::RepoId;
+use super::{
+    error::Failure,
+    path::{self, PathError},
+};
+use crate::{
+    host, launch,
+    session::{Branch, Node, Version},
+};
+use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command as Clap, value_parser};
+use deve_model::{
+    ActorId, BranchId, Frontier, IntentId, NodeId, OpId, RepoId, SignerKey, wire::TreeRoot,
+};
 use std::{ffi::OsString, path::PathBuf, time::Duration};
 
 /// One command with its arguments.
@@ -18,8 +26,62 @@ pub enum Command {
         /// Its repository.
         repo: RepoId,
     },
+    /// Ask the store's host.
+    AtHost(Box<Common>, Ask),
+}
+
+/// What a command asks its host.
+#[derive(Debug, Eq, PartialEq)]
+pub enum Ask {
     /// The state of the repository.
-    RepoStatus(Common),
+    RepoStatus,
+    /// The nodes in a directory.
+    TreeList(Cut, Node),
+    /// The node of a path.
+    TreeResolve(Cut, TreeRoot, Vec<String>),
+    /// A version, to read.
+    View(Cut, Scope),
+    /// A version, to keep: in this file, or on standard output.
+    Checkout(Cut, Scope, Option<PathBuf>),
+    /// The operations on a document.
+    History {
+        /// Up to where.
+        cut: Cut,
+        /// The document.
+        node: Node,
+        /// Only this author's.
+        author: Option<ActorId>,
+        /// Only this action's.
+        intent: Option<IntentId>,
+    },
+    /// The named versions, or those of one name.
+    AnchorList(Cut, Option<String>),
+    /// The branches that have a name on this host.
+    BranchList,
+    /// The branch of a name.
+    BranchResolve(String),
+    /// Who may write, or what one device may.
+    IdentityGrants(Version, Option<SignerKey>),
+}
+
+/// A branch at a version.
+#[derive(Debug, Eq, PartialEq)]
+pub struct Cut {
+    /// `--branch` or `--branch-id`, else `main`.
+    pub branch: Branch,
+    /// `--at`, else the newest.
+    pub at: Version,
+}
+
+/// How much of a version is read.
+#[derive(Debug, Eq, PartialEq)]
+pub enum Scope {
+    /// One document.
+    Node(Node),
+    /// The tree.
+    Tree,
+    /// The tree and every document.
+    Repository,
 }
 
 /// What every command that contacts a host takes.
@@ -108,30 +170,131 @@ fn words(tree: &Clap, args: &[OsString]) -> String {
 fn command(matches: &ArgMatches, store: Option<OsString>) -> Result<Command, Failure> {
     Ok(match matches.subcommand().expect("required") {
         ("host", args) => {
-            let mut config =
-                host::Config::new(path(args, "store"), repo(args), path(args, "device-dir"));
+            let mut config = host::Config::new(
+                required(args, "store"),
+                repo(args),
+                required(args, "device-dir"),
+            );
             config.runtime_dir = optional(args, "runtime-dir");
             config.spawned = args.get_flag("spawned");
             config.descriptor = args.get_one("descriptor").copied();
             Command::Host(Box::new(config))
         }
         ("recover", args) => Command::Recover {
-            store: path(args, "store"),
+            store: required(args, "store"),
             repo: repo(args),
         },
-        ("repo", args) => match args.subcommand().expect("required") {
-            ("status", args) => Command::RepoStatus(common(args, store)?),
-            _ => unreachable!("a command of the tree"),
+        (group, args) => {
+            let (name, args) = args.subcommand().unwrap_or(("", args));
+            // What stands in the line comes first: an `InvalidPath` needs no store.
+            let ask = ask(group, name, args)?;
+            Command::AtHost(Box::new(common(args, store)?), ask)
+        }
+    })
+}
+
+fn ask(group: &str, name: &str, args: &ArgMatches) -> Result<Ask, Failure> {
+    Ok(match (group, name) {
+        ("repo", "status") => Ask::RepoStatus,
+        ("tree", "list") => {
+            let top = Node::Path(start(args), Vec::new());
+            Ask::TreeList(cut(args), node(args)?.unwrap_or(top))
+        }
+        ("tree", "resolve") => match node(args)?.expect("required") {
+            Node::Path(root, names) => Ask::TreeResolve(cut(args), root, names),
+            Node::Id(_) => unreachable!("it has no --id"),
         },
+        ("view", _) => Ask::View(cut(args), scope(args)?),
+        ("checkout", _) => Ask::Checkout(cut(args), scope(args)?, optional(args, "output")),
+        ("history", _) => Ask::History {
+            cut: cut(args),
+            node: node(args)?.expect("required"),
+            author: args.get_one("author").copied().map(ActorId),
+            intent: args.get_one("intent").copied().map(IntentId),
+        },
+        ("anchor", "list") => Ask::AnchorList(cut(args), args.get_one("name").cloned()),
+        ("branch", "list") => Ask::BranchList,
+        ("branch", "resolve") => {
+            Ask::BranchResolve(args.get_one::<String>("name").expect("required").clone())
+        }
+        ("identity", "grants") => {
+            Ask::IdentityGrants(at(args), args.get_one("grantee").copied().map(SignerKey))
+        }
         _ => unreachable!("a command of the tree"),
     })
+}
+
+fn at(args: &ArgMatches) -> Version {
+    args.get_one("at").cloned().unwrap_or(Version::Tip)
+}
+
+fn cut(args: &ArgMatches) -> Cut {
+    let id = args.get_one("branch-id").copied().map(BranchId);
+    let branch = match args.get_one::<String>("branch") {
+        Some(name) => Branch::Alias(name.clone()),
+        // Its alias is fixed, so nothing has to be looked up.
+        None => Branch::Id(id.unwrap_or(BranchId::MAIN)),
+    };
+    let at = at(args);
+    Cut { branch, at }
+}
+
+fn start(args: &ArgMatches) -> TreeRoot {
+    match args.get_flag("trash") {
+        true => TreeRoot::Trash,
+        false => TreeRoot::Root,
+    }
+}
+
+/// The node that the line names, if it names one.
+fn node(args: &ArgMatches) -> Result<Option<Node>, PathError> {
+    let given = |name| args.try_get_one::<OsString>(name).ok().flatten();
+    let names = match (given("path"), given("path-encoded")) {
+        (Some(literal), _) => path::literal(path::text(literal)?)?,
+        (_, Some(encoded)) => path::encoded(path::text(encoded)?)?,
+        _ => {
+            let id = args.try_get_one::<[u8; 32]>("id").ok().flatten();
+            return Ok(id.copied().map(NodeId).map(Node::Id));
+        }
+    };
+    Ok(Some(Node::Path(start(args), names)))
+}
+
+fn scope(args: &ArgMatches) -> Result<Scope, PathError> {
+    if args.get_flag("tree") {
+        return Ok(Scope::Tree);
+    }
+    if args.get_flag("repository") {
+        return Ok(Scope::Repository);
+    }
+    Ok(Scope::Node(node(args)?.expect("required")))
+}
+
+/// `tip`, `heads:ID,ID,…`, `anchor:ID` or `ref:HEX32`.
+fn version(text: &str) -> Result<Version, &'static str> {
+    const FORMS: &str = "expected tip, heads:ID,ID,…, anchor:ID or ref:HEX, with 64 hexadecimal digits for each ID and 32 for a ref";
+    if text == "tip" {
+        return Ok(Version::Tip);
+    }
+    let (kind, rest) = text.split_once(':').ok_or(FORMS)?;
+    match kind {
+        "heads" if rest.is_empty() => Some(Version::Heads(Frontier::root())),
+        "heads" => {
+            let heads: Option<Frontier> = rest.split(',').map(|id| hex(id).map(OpId)).collect();
+            heads.map(Version::Heads)
+        }
+        "anchor" => hex(rest).map(OpId).map(Version::Anchor),
+        "ref" => hex(rest).map(Version::Ref),
+        _ => None,
+    }
+    .ok_or(FORMS)
 }
 
 fn optional(args: &ArgMatches, name: &str) -> Option<PathBuf> {
     args.get_one::<PathBuf>(name).cloned()
 }
 
-fn path(args: &ArgMatches, name: &str) -> PathBuf {
+fn required(args: &ArgMatches, name: &str) -> PathBuf {
     optional(args, name).expect("required")
 }
 
@@ -176,6 +339,96 @@ fn pin() -> Arg {
         .value_parser(read)
 }
 
+/// An ID or a key.
+fn digits32(name: &'static str) -> Arg {
+    let read = |text: &str| hex::<32>(text).ok_or("expected 64 hexadecimal digits");
+    Arg::new(name)
+        .long(name)
+        .value_name("HEX64")
+        .value_parser(read)
+}
+
+fn digits16(name: &'static str) -> Arg {
+    let read = |text: &str| hex::<16>(text).ok_or("expected 32 hexadecimal digits");
+    Arg::new(name)
+        .long(name)
+        .value_name("HEX32")
+        .value_parser(read)
+}
+
+fn flag(name: &'static str) -> Arg {
+    Arg::new(name).long(name).action(ArgAction::SetTrue)
+}
+
+fn version_at() -> Arg {
+    Arg::new("at")
+        .long("at")
+        .value_name("VERSION")
+        .value_parser(version)
+        .help("tip, heads:ID,ID,…, anchor:ID or ref:HEX. The newest by default")
+}
+
+/// `--branch`, `--branch-id` and `--at`.
+fn with_cut(command: Clap) -> Clap {
+    command
+        .arg(
+            Arg::new("branch")
+                .long("branch")
+                .value_name("NAME")
+                .help("A branch by its name on this host, main by default"),
+        )
+        .arg(
+            digits16("branch-id")
+                .conflicts_with("branch")
+                .help("A branch by its ID"),
+        )
+        .arg(version_at())
+}
+
+/// Two spellings of a path, and `--trash`.
+fn with_path(command: Clap) -> Clap {
+    let spelled = |name| {
+        Arg::new(name)
+            .long(name)
+            .value_name("PATH")
+            .value_parser(value_parser!(OsString))
+    };
+    command
+        .arg(spelled("path").help("A node by its names, each as it is: /notes/a b"))
+        .arg(spelled("path-encoded").help("The same with %HH for a byte: /notes/a%20b"))
+        .arg(flag("trash").help("Start the path at the trash"))
+        .group(ArgGroup::new("node").args(["path", "path-encoded"]))
+}
+
+/// A path or an ID.
+fn with_node(command: Clap) -> Clap {
+    with_path(command)
+        .arg(
+            digits32("id")
+                .conflicts_with("trash")
+                .help("A node by its ID, which is never looked up as a name"),
+        )
+        .mut_group("node", |group| group.arg("id"))
+}
+
+/// A document, the tree or everything.
+fn with_scope(command: Clap) -> Clap {
+    with_node(command)
+        .arg(
+            flag("tree")
+                .conflicts_with("trash")
+                .help("Every node of the tree in place of a document"),
+        )
+        .arg(
+            flag("repository")
+                .conflicts_with("trash")
+                .help("The tree and every document"),
+        )
+        .mut_group("node", |group| {
+            group.args(["tree", "repository"]).required(true)
+        })
+}
+
 /// Exactly the digits of `N` bytes.
 fn hex<const N: usize>(text: &str) -> Option<[u8; N]> {
     let digits = text.as_bytes();
@@ -208,12 +461,15 @@ fn at_host(name: &'static str) -> Clap {
                 .value_parser(value_parser!(u64))
                 .help("Give up after this time"),
         )
-        .arg(
-            Arg::new("json")
-                .long("json")
-                .action(ArgAction::SetTrue)
-                .help("One JSON object on each line"),
-        )
+        .arg(flag("json").help("One JSON object on each line"))
+}
+
+/// Commands under one word.
+fn group(name: &'static str, about: &'static str) -> Clap {
+    Clap::new(name)
+        .about(about)
+        .subcommand_required(true)
+        .arg_required_else_help(true)
 }
 
 fn tree() -> Clap {
@@ -230,12 +486,7 @@ fn tree() -> Clap {
                 .arg(pin().required(true))
                 .arg(directory("device-dir").required(true))
                 .arg(directory("runtime-dir"))
-                .arg(
-                    Arg::new("spawned")
-                        .long("spawned")
-                        .action(ArgAction::SetTrue)
-                        .help("Report startup on stdout and exit when idle"),
-                )
+                .arg(flag("spawned").help("Report startup on stdout and exit when idle"))
                 .arg(
                     Arg::new("descriptor")
                         .long("descriptor")
@@ -248,13 +499,69 @@ fn tree() -> Clap {
                 ),
         )
         .subcommand(
-            Clap::new("repo")
-                .about("The repository")
-                .subcommand_required(true)
-                .arg_required_else_help(true)
+            group("repo", "The repository").subcommand(
+                at_host("status").about("Its state, and the versions it can be read in"),
+            ),
+        )
+        .subcommand(
+            group("tree", "Directories and documents")
+                .subcommand(with_node(with_cut(
+                    at_host("list").about("What is in a directory, / by default"),
+                )))
                 .subcommand(
-                    at_host("status").about("Its state, and the versions it can be read in"),
+                    with_path(with_cut(at_host("resolve").about("The node of a path")))
+                        .mut_group("node", |group| group.required(true)),
                 ),
+        )
+        .subcommand(with_scope(with_cut(at_host("view").about(
+            "A document, the tree or everything, with the version it is at",
+        ))))
+        .subcommand(
+            with_scope(with_cut(at_host("checkout").about(
+                "One version, to keep: a document's text, or a JSON object for each node",
+            )))
+            .arg(
+                Arg::new("output")
+                    .long("output")
+                    .value_name("FILE")
+                    .value_parser(value_parser!(PathBuf))
+                    .help("A new file, in place of standard output"),
+            ),
+        )
+        .subcommand(
+            with_node(with_cut(
+                at_host("history").about("The operations on a document"),
+            ))
+            .arg(digits32("author").help("Only this author's"))
+            .arg(digits16("intent").help("Only those of this action"))
+            .mut_group("node", |group| group.required(true)),
+        )
+        .subcommand(
+            group("anchor", "Versions with a name").subcommand(
+                with_cut(at_host("list").about("Every anchor, or those of one name")).arg(
+                    Arg::new("name")
+                        .long("name")
+                        .value_name("NAME")
+                        .help("Only those of this name"),
+                ),
+            ),
+        )
+        .subcommand(
+            group("branch", "Names of branches on this host")
+                .subcommand(at_host("list").about("Every name, with its branch"))
+                .subcommand(
+                    at_host("resolve")
+                        .about("The branch of a name")
+                        .arg(Arg::new("name").value_name("NAME").required(true)),
+                ),
+        )
+        .subcommand(
+            group("identity", "Who may write").subcommand(
+                at_host("grants")
+                    .about("Every grant and revocation")
+                    .arg(digits32("grantee").help("Only those of this device"))
+                    .arg(version_at()),
+            ),
         )
         .subcommand(
             Clap::new("recover")
@@ -299,7 +606,7 @@ mod tests {
     #[test]
     fn the_places_and_their_defaults() {
         let status = |line, store| match parsed(line, store).ok().unwrap().command {
-            Command::RepoStatus(common) => common,
+            Command::AtHost(common, Ask::RepoStatus) => common,
             _ => panic!("another command"),
         };
         let bare = status("repo status", Some("/env"));
@@ -316,6 +623,186 @@ mod tests {
         assert_eq!(full.device_dir, Some("/d".into()));
         assert_eq!(full.runtime_dir, Some("/r".into()));
         assert_eq!(full.deadline, Some(Duration::from_millis(7)));
+    }
+
+    /// What a line asks. Its words are split at spaces.
+    fn asked(line: &str) -> Ask {
+        match parsed(line, Some("/s")) {
+            Ok(Invocation {
+                command: Command::AtHost(_, ask),
+                ..
+            }) => ask,
+            Err(Stop::Wrong { failure, .. }) => panic!("{line}: {}", failure.text),
+            _ => panic!("{line}"),
+        }
+    }
+
+    #[test]
+    fn a_node_is_a_path_or_an_id() {
+        let main = || Cut {
+            branch: Branch::Id(BranchId::MAIN),
+            at: Version::Tip,
+        };
+        let path = |root, names: &[&str]| {
+            Node::Path(root, names.iter().map(|&name| name.to_owned()).collect())
+        };
+        let id = "0aB1".repeat(16);
+        let known = NodeId([0x0a, 0xb1].repeat(16).try_into().unwrap());
+        for (line, node) in [
+            ("", path(TreeRoot::Root, &[])),
+            ("--trash", path(TreeRoot::Trash, &[])),
+            ("--path /", path(TreeRoot::Root, &[])),
+            ("--path /a%2F/b", path(TreeRoot::Root, &["a%2F", "b"])),
+            ("--path-encoded /a%20/b", path(TreeRoot::Root, &["a ", "b"])),
+            ("--trash --path /a", path(TreeRoot::Trash, &["a"])),
+            (&format!("--id {id}"), Node::Id(known)),
+            // A name that looks like an ID is a name.
+            (&format!("--path /{id}"), path(TreeRoot::Root, &[&id])),
+        ] {
+            assert_eq!(
+                asked(&format!("tree list {line}")),
+                Ask::TreeList(main(), node),
+                "{line}"
+            );
+        }
+        assert_eq!(
+            asked("tree resolve --trash --path /a"),
+            Ask::TreeResolve(main(), TreeRoot::Trash, vec!["a".to_owned()])
+        );
+        assert_eq!(asked("view --tree"), Ask::View(main(), Scope::Tree));
+        assert_eq!(
+            asked("checkout --repository --output new"),
+            Ask::Checkout(main(), Scope::Repository, Some("new".into()))
+        );
+        let digits = "ab".repeat(16);
+        assert_eq!(
+            asked(&format!(
+                "history --id {id} --author {id} --intent {digits}"
+            )),
+            Ask::History {
+                cut: main(),
+                node: Node::Id(known),
+                author: Some(ActorId(known.0)),
+                intent: Some(IntentId([0xab; 16])),
+            }
+        );
+        assert_eq!(
+            asked(&format!("identity grants --grantee {id}")),
+            Ask::IdentityGrants(Version::Tip, Some(SignerKey(known.0)))
+        );
+
+        // Two names for one thing, or none where one is needed.
+        for line in [
+            "tree list --path /a --path-encoded /a",
+            &format!("tree list --path /a --id {id}"),
+            &format!("tree list --trash --id {id}"),
+            "tree list --id 12",
+            "tree list /a",
+            "tree resolve",
+            "tree resolve --trash",
+            &format!("tree resolve --id {id}"),
+            "view",
+            "view --trash",
+            "view --tree --repository",
+            "view --tree --path /a",
+            "view --tree --trash",
+            "view --path /a --output new",
+            "checkout --output new",
+            "history",
+            "branch resolve",
+            "branch list --at tip",
+            "identity grants --branch main",
+        ] {
+            wrong(&format!("{line} --store /s"));
+        }
+    }
+
+    #[test]
+    fn a_branch_and_a_version() {
+        let cut = |line: &str| match asked(&format!("tree list {line}")) {
+            Ask::TreeList(cut, _) => (cut.branch, cut.at),
+            ask => panic!("{ask:?}"),
+        };
+        let digits = "0c".repeat(16);
+        let main = Branch::Id(BranchId::MAIN);
+        assert_eq!(cut("").0, main);
+        assert_eq!(cut("--branch main").0, Branch::Alias("main".to_owned()));
+        // The text of an ID is a name like any other.
+        assert_eq!(
+            cut(&format!("--branch {digits}")).0,
+            Branch::Alias(digits.clone())
+        );
+        assert_eq!(
+            cut(&format!("--branch-id {digits}")).0,
+            Branch::Id(BranchId([12; 16]))
+        );
+        let (one, two) = ("01".repeat(32), "02".repeat(32));
+        let op = |n| OpId([n; 32]);
+        for (text, version) in [
+            ("tip", Version::Tip),
+            ("heads:", Version::Heads(Frontier::root())),
+            (&format!("heads:{one}"), Version::Heads([op(1)].into())),
+            (
+                &format!("heads:{two},{one}"),
+                Version::Heads([op(1), op(2)].into()),
+            ),
+            (&format!("anchor:{two}"), Version::Anchor(op(2))),
+            (&format!("ref:{digits}"), Version::Ref([12; 16])),
+        ] {
+            assert_eq!(cut(&format!("--at {text}")).1, version, "{text}");
+        }
+        for text in [
+            "",
+            "Tip",
+            "tip:",
+            "newest",
+            &one,
+            "heads",
+            "heads:12",
+            &format!("heads:{one},"),
+            &format!("heads:{one};{two}"),
+            "anchor:",
+            &format!("anchor:{digits}"),
+            &format!("ref:{one}"),
+        ] {
+            let (_, _, said) = wrong(&format!("tree list --store /s --at={text}"));
+            assert!(said.contains("--at"), "{text}: {said}");
+        }
+        wrong(&format!(
+            "tree list --store /s --branch a --branch-id {digits}"
+        ));
+    }
+
+    #[test]
+    fn a_wrong_path_is_found_before_the_store() {
+        use std::os::unix::ffi::OsStringExt;
+        let code = |args: Vec<OsString>| match parse(&args, None) {
+            Err(Stop::Wrong { failure, .. }) => {
+                assert_eq!(failure.outcome, Outcome::Usage);
+                (failure.code, failure.text)
+            }
+            _ => panic!("{args:?} is understood"),
+        };
+        for (option, text) in [
+            ("--path", "a"),
+            ("--path", ""),
+            ("--path", "/a//b"),
+            ("--path", "/a/"),
+            ("--path", "/a/../b"),
+            ("--path-encoded", "/a%2Fb"),
+            ("--path-encoded", "/a%2"),
+            ("--path-encoded", "/%ff"),
+        ] {
+            let args = ["tree", "resolve", option, text].map(OsString::from);
+            assert_eq!(code(args.into()).0, "InvalidPath", "{option} {text}");
+        }
+        for option in ["--path", "--path-encoded"] {
+            let mut args = ["view", option].map(OsString::from).to_vec();
+            args.push(OsString::from_vec(b"/a/\xff".to_vec()));
+            let (code, text) = code(args);
+            assert_eq!(code, "InvalidPath");
+            assert!(text.contains("component 1"), "{text}");
+        }
     }
 
     #[test]

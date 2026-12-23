@@ -1,0 +1,685 @@
+//! The reads (P7, "The commands"): the calls of each, and its answer for people. Programs
+//! get the wire's own values.
+
+use super::{
+    args::{Ask, Cut, Scope},
+    error::Failure,
+    output::{Answer, End, Object, Output, Paper, line},
+    path,
+};
+use crate::{
+    checkout::{Draft, Export, Target},
+    session::{self, CallError, Client, Node, Version, pages, spelled, unexpected},
+};
+use deve_model::{
+    BranchId, DocId, NodeId, NodeKind, SignerKey,
+    json::Encode,
+    wire::{self, At, Call, Empty, Reply, TreeRoot},
+};
+use deve_protocol::client::Response;
+use std::io::{self, Write};
+
+/// Ask the host, and write the answer. `target` is where a checkout's file goes.
+pub async fn answer(
+    client: &mut Client,
+    output: &mut Output<'_>,
+    ask: Ask,
+    target: Option<Target>,
+) -> Answer {
+    match ask {
+        Ask::RepoStatus => repo_status(client, output).await,
+        Ask::TreeList(cut, node) => tree_list(client, output, &cut, &node).await,
+        Ask::TreeResolve(cut, root, names) => {
+            tree_resolve(client, output, &cut, &root, &names).await
+        }
+        Ask::View(cut, scope) => view(client, output, &cut, &scope).await,
+        Ask::Checkout(cut, scope, _) => {
+            checkout(client, output, &cut, &scope, target.as_ref()).await
+        }
+        Ask::History {
+            cut,
+            node,
+            author,
+            intent,
+        } => {
+            let filter = wire::HistoryFilter { author, intent };
+            history(client, output, &cut, &node, filter).await
+        }
+        Ask::AnchorList(cut, name) => anchor_list(client, output, &cut, name.as_deref()).await,
+        Ask::BranchList => branch_list(client, output).await,
+        Ask::BranchResolve(name) => branch_resolve(client, output, name).await,
+        Ask::IdentityGrants(at, grantee) => identity_grants(client, output, &at, grantee).await,
+    }
+}
+
+/// A version as `--at` takes it.
+fn version(version: &wire::Version) -> String {
+    match &version.heads {
+        Some(heads) => {
+            let heads: Vec<_> = heads.iter().map(|head| spelled(head)).collect();
+            format!("heads:{}", heads.join(","))
+        }
+        // The host holds it for a while.
+        None => format!("ref:{}", spelled(&version.frontier_ref)),
+    }
+}
+
+/// The branch and the version of a command.
+async fn place(client: &mut Client, cut: &Cut) -> Result<(BranchId, At), CallError> {
+    let branch = session::branch(client, &cut.branch).await?;
+    Ok((branch, session::at(client, &cut.at).await?))
+}
+
+/// The node's ID, and its kind if a path says it: no method says what an ID is.
+async fn find(
+    client: &mut Client,
+    (branch, at): (BranchId, &At),
+    node: &Node,
+) -> Result<(NodeId, Option<NodeKind>), CallError> {
+    Ok(match node {
+        Node::Id(id) => (*id, None),
+        Node::Path(root, names) if names.is_empty() => (top(root), Some(NodeKind::Dir)),
+        Node::Path(root, names) => {
+            let found = session::resolve(client, branch, at.clone(), root, names).await?;
+            (found.id, Some(found.kind))
+        }
+    })
+}
+
+fn top(root: &TreeRoot) -> NodeId {
+    match root {
+        TreeRoot::Root => NodeId::ROOT,
+        TreeRoot::Trash => NodeId::TRASH,
+    }
+}
+
+async fn document(client: &mut Client, place: (BranchId, &At), node: &Node) -> Result<DocId, End> {
+    match find(client, place, node).await? {
+        (_, Some(NodeKind::Dir)) => Err(Failure::not_a_document().into()),
+        (id, _) => Ok(id),
+    }
+}
+
+/// A page that the session gives for another call.
+fn other() -> End {
+    CallError::Unexpected("the reply of another method").into()
+}
+
+async fn repo_status(client: &mut Client, output: &mut Output<'_>) -> Answer {
+    let status = match client
+        .call(&Call::RepoStatus(Empty {}))
+        .await
+        .map_err(CallError::from)?
+    {
+        Response::Result(Reply::RepoStatus(status)) => status,
+        other => return Err(unexpected(other).into()),
+    };
+    output.people(|out| {
+        let state = match status.state {
+            wire::RepoState::Initialized => "initialized",
+            wire::RepoState::Uninitialized => "uninitialized",
+        };
+        writeln!(
+            out,
+            "repo: {}\ninstance: {}\nstate: {state}\nreadable_versions: {:?}",
+            spelled(&status.repo),
+            line(&String::from_utf8_lossy(&status.instance.0)),
+            status.readable_versions
+        )
+    })?;
+    Ok(Some(Box::new(status)))
+}
+
+async fn tree_resolve(
+    client: &mut Client,
+    output: &mut Output<'_>,
+    cut: &Cut,
+    root: &TreeRoot,
+    names: &[String],
+) -> Answer {
+    let (branch, at) = place(client, cut).await?;
+    let found = session::resolve(client, branch, at, root, names).await?;
+    output.people(|out| {
+        writeln!(
+            out,
+            "version: {}\nid: {}\nkind: {}",
+            version(&found.version),
+            spelled(&found.id),
+            spelled(&found.kind)
+        )
+    })?;
+    Ok(Some(Box::new(found)))
+}
+
+/// How a node in this directory is named on the command line. Below an ID there is no
+/// path, so only its own ID names it.
+fn named(directory: &Node, name: &str) -> String {
+    let (root, names) = match directory {
+        Node::Path(root, names) => (root, &names[..]),
+        Node::Id(NodeId::ROOT) => (&TreeRoot::Root, &[][..]),
+        Node::Id(NodeId::TRASH) => (&TreeRoot::Trash, &[][..]),
+        Node::Id(_) => return path::printed([name])[1..].to_owned(),
+    };
+    let names = names.iter().map(String::as_str).chain([name]);
+    let trash = match root {
+        TreeRoot::Root => "",
+        TreeRoot::Trash => "--trash ",
+    };
+    format!("{trash}--path-encoded '{}'", path::printed(names))
+}
+
+async fn tree_list(client: &mut Client, output: &mut Output<'_>, cut: &Cut, node: &Node) -> Answer {
+    let (branch, at) = place(client, cut).await?;
+    let parent = match find(client, (branch, &at), node).await? {
+        (_, Some(NodeKind::Doc)) => return Err(Failure::not_a_directory().into()),
+        (id, _) => id,
+    };
+    let call = |at, page| {
+        Call::TreeList(wire::TreeList {
+            branch,
+            at,
+            parent,
+            page,
+        })
+    };
+    let mut first = true;
+    pages(client, at, cut.at.registered(), call, |reply| {
+        let Reply::TreeList(page) = reply else {
+            return Err(other());
+        };
+        output.page(page, |out| {
+            head(out, &mut first, &page.version)?;
+            for row in &page.nodes {
+                let (kind, id) = (spelled(&row.kind), spelled(&row.id));
+                writeln!(out, "{kind} {id} {}", named(node, &row.name))?;
+            }
+            Ok(())
+        })
+    })
+    .await?;
+    Ok(None)
+}
+
+/// The version of a listing, once.
+fn head(out: &mut Paper<'_>, first: &mut bool, at: &wire::Version) -> io::Result<()> {
+    if std::mem::take(first) {
+        writeln!(out, "version: {}", version(at))?;
+    }
+    Ok(())
+}
+
+/// Nodes in no order of their paths.
+fn nodes(out: &mut Paper<'_>, nodes: &[wire::Node<'_>]) -> io::Result<()> {
+    for node in nodes {
+        writeln!(
+            out,
+            "{} {} in {} {}",
+            spelled(&node.kind),
+            spelled(&node.id),
+            spelled(&node.parent),
+            &path::printed([&*node.name])[1..]
+        )?;
+    }
+    Ok(())
+}
+
+async fn wire_scope(
+    client: &mut Client,
+    place: (BranchId, &At),
+    scope: &Scope,
+) -> Result<wire::Scope, End> {
+    Ok(match scope {
+        Scope::Node(node) => wire::Scope::Doc(document(client, place, node).await?),
+        Scope::Tree => wire::Scope::Tree,
+        Scope::Repository => wire::Scope::Repository,
+    })
+}
+
+async fn view(client: &mut Client, output: &mut Output<'_>, cut: &Cut, scope: &Scope) -> Answer {
+    let (branch, at) = place(client, cut).await?;
+    let scope = wire_scope(client, (branch, &at), scope).await?;
+    let call = |at, page| {
+        Call::ViewGet(wire::ViewGet {
+            branch,
+            at,
+            scope: scope.clone(),
+            page,
+        })
+    };
+    let one = matches!(scope, wire::Scope::Doc(_));
+    let mut first = true;
+    let mut open = None;
+    pages(client, at, cut.at.registered(), call, |reply| {
+        let Reply::ViewGet(page) = reply else {
+            return Err(other());
+        };
+        output.page(page, |out| {
+            head(out, &mut first, &page.version)?;
+            for part in &page.parts {
+                match part {
+                    wire::ViewPart::Tree(part) => nodes(out, part)?,
+                    wire::ViewPart::Doc(part) => {
+                        if open != Some(part.doc) {
+                            open = Some(part.doc);
+                            match one {
+                                true => writeln!(out)?,
+                                false => writeln!(out, "\ndoc {}\n", spelled(&part.doc))?,
+                            }
+                        }
+                        out.content(&part.text)?;
+                    }
+                }
+            }
+            Ok(())
+        })
+    })
+    .await?;
+    Ok(None)
+}
+
+/// What programs get when a checkout went to a file.
+struct Exported(wire::Version);
+
+impl Encode for Exported {
+    fn write_json(&self, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(Object::new().put("version", &self.0).end().as_bytes())
+    }
+}
+
+async fn checkout(
+    client: &mut Client,
+    output: &mut Output<'_>,
+    cut: &Cut,
+    scope: &Scope,
+    target: Option<&Target>,
+) -> Answer {
+    let (branch, mut at) = place(client, cut).await?;
+    let scope = wire_scope(client, (branch, &at), scope).await?;
+    let mut draft = target.map(Target::begin).transpose()?;
+    // An export in lines starts with every head of its version, so those come first.
+    let lines = match scope {
+        wire::Scope::Doc(_) => None,
+        _ => Some(whole(client, branch, at.clone(), &scope).await?),
+    };
+    let mut heads = cut.at.registered().cloned();
+    let mut export = Export::Text;
+    if let Some(version) = &lines {
+        let all = session::heads(client, version).await?;
+        export = Export::lines(&all, &version.fingerprint, &mut |text: &str| {
+            put(&mut draft, output, text)
+        })?;
+        at = session::again(version);
+        heads = Some(all);
+    }
+    let call = |at, page| {
+        Call::ViewCheckout(wire::ViewCheckout {
+            branch,
+            at,
+            scope: scope.clone(),
+            page,
+        })
+    };
+    let mut exported = None;
+    pages(client, at, heads.as_ref(), call, |reply| {
+        let Reply::ViewCheckout(page) = reply else {
+            return Err(other());
+        };
+        if lines
+            .as_ref()
+            .is_some_and(|version| version.fingerprint != page.version.fingerprint)
+        {
+            return Err(CallError::Unexpected("an export at another version").into());
+        }
+        if draft.is_none() {
+            // Programs get the pages, and people the bytes that a file would get.
+            output.page(page, |_| Ok(()))?;
+        }
+        for part in &page.parts {
+            export.part(part, &mut |text: &str| put(&mut draft, output, text))?;
+        }
+        exported.get_or_insert_with(|| page.version.clone());
+        Ok(())
+    })
+    .await?;
+    export.end(&mut |text: &str| put(&mut draft, output, text))?;
+    let Some(draft) = draft else {
+        return Ok(None);
+    };
+    let exported = exported.expect("a read has a page");
+    draft.publish()?;
+    output.people(|out| writeln!(out, "version: {}", version(&exported)))?;
+    Ok(Some(Box::new(Exported(exported))))
+}
+
+/// The bytes of an export go to its file, or to people.
+fn put(draft: &mut Option<Draft<'_>>, output: &mut Output<'_>, text: &str) -> Result<(), End> {
+    match draft {
+        Some(draft) => Ok(draft.write(text)?),
+        None => output.people(|out| out.content(text)),
+    }
+}
+
+/// The version of the tree, or of the tree with every document.
+async fn whole(
+    client: &mut Client,
+    branch: BranchId,
+    at: At,
+    scope: &wire::Scope,
+) -> Result<wire::Version, CallError> {
+    if matches!(scope, wire::Scope::Tree) {
+        let found = session::resolve(client, branch, at, &TreeRoot::Root, &[]).await?;
+        return Ok(found.version);
+    }
+    let call = Call::ViewInclusion(wire::ViewInclusion {
+        branch,
+        at,
+        ops: Vec::new(),
+    });
+    match client.call(&call).await? {
+        Response::Result(Reply::ViewInclusion(answer)) => Ok(answer.version),
+        other => Err(unexpected(other)),
+    }
+}
+
+/// Milliseconds since 1970 as a time that people read, in UTC.
+fn utc(ms: u64) -> String {
+    let (days, ms) = (ms / 86_400_000, ms % 86_400_000);
+    // Howard Hinnant's `civil_from_days`, for days from 1970 on: eras of 400 years that
+    // start on the first of March, so that a leap day is the last of its year.
+    let days = days + 719_468;
+    let (era, day) = (days / 146_097, days % 146_097);
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let date = day - (153 * month + 2) / 5 + 1;
+    let (month, year) = match month < 10 {
+        true => (month + 3, era * 400 + year),
+        false => (month - 9, era * 400 + year + 1),
+    };
+    let (seconds, ms) = (ms / 1000, ms % 1000);
+    let (hour, minute, second) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    format!("{year:04}-{month:02}-{date:02}T{hour:02}:{minute:02}:{second:02}.{ms:03}Z")
+}
+
+async fn history(
+    client: &mut Client,
+    output: &mut Output<'_>,
+    cut: &Cut,
+    node: &Node,
+    filter: wire::HistoryFilter,
+) -> Answer {
+    let (branch, at) = place(client, cut).await?;
+    let doc = document(client, (branch, &at), node).await?;
+    let call = |at, page| {
+        Call::HistoryList(wire::HistoryList {
+            branch,
+            at,
+            doc,
+            filter: Some(filter.clone()),
+            page,
+        })
+    };
+    let mut first = true;
+    // Whether the last fragment left its row open.
+    let mut open = false;
+    pages(client, at, cut.at.registered(), call, |reply| {
+        let Reply::HistoryList(page) = reply else {
+            return Err(other());
+        };
+        output.page(page, |out| {
+            head(out, &mut first, &page.version)?;
+            for row in &page.rows {
+                history_row(out, row, open)?;
+                open = row.more;
+            }
+            Ok(())
+        })
+    })
+    .await?;
+    Ok(None)
+}
+
+/// A row, or what a fragment adds to it.
+fn history_row(out: &mut Paper<'_>, row: &wire::HistoryRow<'_>, open: bool) -> io::Result<()> {
+    use wire::HistoryPayload::{Delete, Insert, Revert, Undo};
+    if !open {
+        let what = match &row.payload {
+            Insert(insert) => format!("insert at {}", insert.pos),
+            Delete(delete) => format!("delete {} at {}", delete.len, delete.pos),
+            Undo(undo) => format!(
+                "undo {} of {}",
+                spelled(&undo.target_intent),
+                spelled(&undo.target_author)
+            ),
+            Revert(_) => "revert".to_owned(),
+        };
+        let when = row.received_ms_local.map_or_else(|| "-".to_owned(), utc);
+        writeln!(
+            out,
+            "{} {what}\n  author {} intent {} received {when}",
+            spelled(&row.op_id),
+            spelled(&row.author),
+            spelled(&row.intent)
+        )?;
+        if matches!(row.payload, Insert(_)) {
+            write!(out, "  ")?;
+        }
+    }
+    match &row.payload {
+        Insert(insert) => {
+            // In one line, so that a row cannot look like another.
+            write!(out, "{}", line(&insert.text))?;
+            if !row.more {
+                writeln!(out)?;
+            }
+        }
+        Revert(revert) => {
+            for target in revert.targets.iter() {
+                writeln!(out, "  of {}", spelled(target))?;
+            }
+        }
+        Delete(_) | Undo(_) => {}
+    }
+    Ok(())
+}
+
+async fn anchor_list(
+    client: &mut Client,
+    output: &mut Output<'_>,
+    cut: &Cut,
+    name: Option<&str>,
+) -> Answer {
+    let (branch, at) = place(client, cut).await?;
+    let call = |at, page| {
+        Call::AnchorList(wire::AnchorList {
+            branch,
+            at,
+            name: name.map(Into::into),
+            page,
+        })
+    };
+    let mut first = true;
+    pages(client, at, cut.at.registered(), call, |reply| {
+        let Reply::AnchorList(page) = reply else {
+            return Err(other());
+        };
+        output.page(page, |out| {
+            head(out, &mut first, &page.version)?;
+            for anchor in &page.anchors {
+                writeln!(
+                    out,
+                    "anchor:{} {}\n  at {}",
+                    spelled(&anchor.id),
+                    line(&anchor.name),
+                    version(&anchor.frontier)
+                )?;
+                if !anchor.message.is_empty() {
+                    writeln!(out, "  {}", line(&anchor.message))?;
+                }
+            }
+            Ok(())
+        })
+    })
+    .await?;
+    Ok(None)
+}
+
+async fn branch_list(client: &mut Client, output: &mut Output<'_>) -> Answer {
+    let call = |_, page| Call::BranchAliasList(wire::BranchAliasList { page });
+    let mut open = false;
+    pages(client, At::Tip, None, call, |reply| {
+        let Reply::BranchAliasList(page) = reply else {
+            return Err(other());
+        };
+        output.page(page, |out| {
+            for row in &page.aliases {
+                if !open {
+                    write!(out, "{} ", spelled(&row.branch))?;
+                }
+                write!(out, "{}", line(&row.name))?;
+                open = row.more;
+                if !open {
+                    writeln!(out)?;
+                }
+            }
+            Ok(())
+        })
+    })
+    .await?;
+    Ok(None)
+}
+
+async fn branch_resolve(client: &mut Client, output: &mut Output<'_>, name: String) -> Answer {
+    let branch = session::branch(client, &session::Branch::Alias(name)).await?;
+    output.people(|out| writeln!(out, "id: {}", spelled(&branch)))?;
+    Ok(Some(Box::new(wire::BranchAliasResolveResult {
+        branch: Some(branch),
+    })))
+}
+
+async fn identity_grants(
+    client: &mut Client,
+    output: &mut Output<'_>,
+    named: &Version,
+    grantee: Option<SignerKey>,
+) -> Answer {
+    let at = session::at(client, named).await?;
+    let call = |at, page| Call::IdentityGrants(wire::IdentityGrants { at, grantee, page });
+    let mut first = true;
+    let mut open = false;
+    pages(client, at, named.registered(), call, |reply| {
+        let Reply::IdentityGrants(page) = reply else {
+            return Err(other());
+        };
+        output.page(page, |out| {
+            if first {
+                head(out, &mut first, &page.version)?;
+                writeln!(out, "governance: {}", version(&page.governance))?;
+            }
+            for row in &page.rows {
+                grant_row(out, row, open)?;
+                open = row.more;
+            }
+            Ok(())
+        })
+    })
+    .await?;
+    Ok(None)
+}
+
+/// A row, or what a fragment adds to it.
+fn grant_row(out: &mut Paper<'_>, row: &wire::GrantRow<'_>, open: bool) -> io::Result<()> {
+    let grant = match &row.payload {
+        wire::GrantPayload::Grant(grant) => grant,
+        wire::GrantPayload::Revocation(revocation) if !open => {
+            return writeln!(
+                out,
+                "{} revokes {} {}",
+                spelled(&row.op_id),
+                spelled(&revocation.grant),
+                spelled(&revocation.reason)
+            );
+        }
+        wire::GrantPayload::Revocation(_) => return Ok(()),
+    };
+    if !open {
+        writeln!(
+            out,
+            "{} grants {} {}\n  main {} caps {:#06x} lease_term {}",
+            spelled(&row.op_id),
+            spelled(&grant.grantee),
+            line(&grant.label),
+            grant.main,
+            grant.caps,
+            grant.lease_term
+        )?;
+    }
+    for author in &grant.authors {
+        writeln!(
+            out,
+            "  author {} {} {}",
+            spelled(&author.actor),
+            spelled(&author.kind),
+            line(&author.label)
+        )?;
+    }
+    match &grant.proposals {
+        wire::ProposalScope::None => {}
+        wire::ProposalScope::Any if open => {}
+        wire::ProposalScope::Any => writeln!(out, "  every proposal branch")?,
+        wire::ProposalScope::List(branches) => {
+            for branch in branches {
+                writeln!(out, "  proposal branch {}", spelled(branch))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_for_people() {
+        for (ms, text) in [
+            (0, "1970-01-01T00:00:00.000Z"),
+            (951_782_400_000, "2000-02-29T00:00:00.000Z"),
+            (951_868_800_000, "2000-03-01T00:00:00.000Z"),
+            (1_703_980_799_999, "2023-12-30T23:59:59.999Z"),
+            (1_798_675_200_000, "2026-12-31T00:00:00.000Z"),
+            (4_107_542_399_000, "2100-02-28T23:59:59.000Z"),
+            (4_107_542_400_000, "2100-03-01T00:00:00.000Z"),
+        ] {
+            assert_eq!(utc(ms), text);
+        }
+        // Nothing overflows.
+        assert!(utc(u64::MAX).ends_with('Z'));
+    }
+
+    #[test]
+    fn a_node_is_named_as_the_command_line_takes_it() {
+        let below = |root, names: &[&str]| {
+            Node::Path(root, names.iter().map(|&name| name.to_owned()).collect())
+        };
+        for (directory, text) in [
+            (below(TreeRoot::Root, &[]), "--path-encoded '/a%0A%27b'"),
+            (
+                below(TreeRoot::Root, &["x y"]),
+                "--path-encoded '/x%20y/a%0A%27b'",
+            ),
+            (
+                below(TreeRoot::Trash, &[]),
+                "--trash --path-encoded '/a%0A%27b'",
+            ),
+            (Node::Id(NodeId::ROOT), "--path-encoded '/a%0A%27b'"),
+            (
+                Node::Id(NodeId::TRASH),
+                "--trash --path-encoded '/a%0A%27b'",
+            ),
+            (Node::Id(NodeId::from_u64(7)), "a%0A%27b"),
+        ] {
+            assert_eq!(named(&directory, "a\n'b"), text);
+        }
+    }
+}

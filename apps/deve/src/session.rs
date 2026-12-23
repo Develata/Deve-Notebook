@@ -6,7 +6,7 @@ use deve_ledger::Descriptor;
 use deve_model::{
     BranchId, Frontier, NodeId, OpId, RepoId,
     json::Encode,
-    wire::{self, At, Bytes, Call, ErrorCode, FrontierRef, Reply, TreeRoot},
+    wire::{self, At, Bytes, Call, ErrorCode, FrontierRef, Reply, Token, TreeRoot},
 };
 use deve_protocol::{
     client::{Failure, Response},
@@ -62,7 +62,7 @@ pub enum CallError {
     #[error("the host connection failed: {0}")]
     Connection(#[from] Failure),
     /// The host's refusal.
-    #[error("the host refused: {}", .0.text)]
+    #[error("{}", .0.text)]
     Refused(Refusal),
     /// An answer that a correct host cannot give.
     #[error("unexpected host answer: {0}")]
@@ -79,7 +79,7 @@ pub struct Refusal {
     pub code: ErrorCode,
     /// Its detail, as the wire writes it.
     pub detail: String,
-    /// The error's own text.
+    /// What it means, for people.
     pub text: String,
 }
 
@@ -94,9 +94,38 @@ impl From<wire::Error<'_>> for Refusal {
         Self {
             code: error.code(),
             detail: detail.expect("an error has a detail").to_owned(),
-            text: error.to_string(),
+            text: explained(&error),
         }
     }
+}
+
+/// A refusal in one line. A path's says where the lookup stopped, and an ambiguous one
+/// names what it found: the user goes on with one of the IDs (S2 §7).
+fn explained(error: &wire::Error<'_>) -> String {
+    use wire::Error::{AmbiguousPath, PathNotADirectory, PathNotFound};
+    match error {
+        PathNotFound(at) => format!("component {} of the path names nothing", at.component),
+        PathNotADirectory(at) => {
+            format!("component {} of the path is below a document", at.component)
+        }
+        AmbiguousPath(at) => {
+            let mut text = format!("component {} of the path names", at.component);
+            for (n, node) in at.candidates.iter().enumerate() {
+                text.push_str(if n == 0 { " " } else { ", " });
+                text.push_str(&format!("{} {}", spelled(&node.kind), spelled(&node.id)));
+            }
+            if at.next.is_some() {
+                text.push_str(" and more");
+            }
+            text + ": name one with --id"
+        }
+        error => format!("the host refused: {error}"),
+    }
+}
+
+/// An ID, a key or a choice in the wire's own spelling.
+pub fn spelled(value: &dyn Encode) -> String {
+    value.to_json().trim_matches('"').to_owned()
 }
 
 /// What a response of another kind than the wanted one is.
@@ -146,23 +175,41 @@ pub enum Version {
     Ref(FrontierRef),
 }
 
+impl Version {
+    /// Its heads, if a message cannot name them: the host may forget them.
+    pub fn registered(&self) -> Option<&Frontier> {
+        match self {
+            Self::Heads(heads) if heads.len() > INLINE_HEADS => Some(heads),
+            _ => None,
+        }
+    }
+}
+
 /// The version as a read names it.
 pub async fn at(client: &mut Client, version: &Version) -> Result<At, CallError> {
     Ok(match version {
         Version::Tip => At::Tip,
         Version::Heads(heads) if heads.len() <= INLINE_HEADS => At::Frontier(heads.clone()),
-        Version::Heads(heads) => At::FrontierRef(register(client, heads).await?),
+        Version::Heads(heads) => At::FrontierRef(register(client, heads).await?.frontier_ref),
         Version::Anchor(anchor) => At::Anchor(*anchor),
         Version::Ref(held) => At::FrontierRef(*held),
     })
 }
 
+/// A version that the host answered with, as a later read names it.
+pub fn again(version: &wire::Version) -> At {
+    match &version.heads {
+        Some(heads) => At::Frontier(heads.iter().copied().collect()),
+        None => At::FrontierRef(version.frontier_ref),
+    }
+}
+
 /// Give the host more heads than a message names (`frontier.begin`).
-async fn register(client: &mut Client, heads: &Frontier) -> Result<FrontierRef, CallError> {
+async fn register(client: &mut Client, heads: &Frontier) -> Result<wire::Version, CallError> {
     let plan =
         UploadPlan::frontier(heads).ok_or(CallError::Unexpected("heads over the request limit"))?;
     match client.upload(&plan).await? {
-        Response::Result(Reply::FrontierFinish(answer)) => Ok(answer.version.frontier_ref),
+        Response::Result(Reply::FrontierFinish(answer)) => Ok(answer.version),
         other => Err(unexpected(other)),
     }
 }
@@ -193,6 +240,72 @@ pub async fn heads(client: &mut Client, version: &wire::Version) -> Result<Front
     Ok(heads.into_iter().collect())
 }
 
+/// Read a listing to its end. `call` makes the call for one page, and `each` gets its
+/// answer. The first answer fixes the version, and the others are at that one. `heads` are
+/// the version's, where the caller knows them: they are registered again if the host has
+/// dropped a version that is too wide for a message (S2 §5.6).
+pub async fn pages<'c, E: From<CallError>>(
+    client: &mut Client,
+    mut at: At,
+    heads: Option<&Frontier>,
+    call: impl Fn(At, Option<Token>) -> Call<'c>,
+    mut each: impl FnMut(&Reply<'_>) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut page = None;
+    let mut fingerprint = None;
+    let mut registered = false;
+    loop {
+        let call = call(at.clone(), page.clone());
+        let refusal = match client.call(&call).await.map_err(CallError::from)? {
+            Response::Error(error) => Refusal::from(error),
+            Response::Result(reply) => {
+                let (version, next) =
+                    place(&reply).ok_or(CallError::Unexpected("the reply of another method"))?;
+                if let Some(version) = version {
+                    at = again(version);
+                    fingerprint = Some(version.fingerprint);
+                }
+                each(&reply)?;
+                if next.is_some() && next == page.as_ref() {
+                    // It would be read for ever.
+                    return Err(CallError::Unexpected("a page that is followed by itself").into());
+                }
+                page = next.cloned();
+                registered = false;
+                if page.is_none() {
+                    return Ok(());
+                }
+                continue;
+            }
+        };
+        match heads {
+            Some(heads) if refusal.code == ErrorCode::FrontierRefExpired && !registered => {
+                let version = register(client, heads).await?;
+                if fingerprint.is_some_and(|known| known != version.fingerprint) {
+                    return Err(CallError::Refused(refusal).into());
+                }
+                at = At::FrontierRef(version.frontier_ref);
+                registered = true;
+            }
+            _ => return Err(CallError::Refused(refusal).into()),
+        }
+    }
+}
+
+/// The version of a page, for a method that has one, and where the next page starts.
+fn place<'r>(reply: &'r Reply<'_>) -> Option<(Option<&'r wire::Version>, Option<&'r Token>)> {
+    Some(match reply {
+        Reply::TreeList(page) => (Some(&page.version), page.next.as_ref()),
+        Reply::ViewGet(page) => (Some(&page.version), page.next.as_ref()),
+        Reply::ViewCheckout(page) => (Some(&page.version), page.next.as_ref()),
+        Reply::HistoryList(page) => (Some(&page.version), page.next.as_ref()),
+        Reply::AnchorList(page) => (Some(&page.version), page.next.as_ref()),
+        Reply::IdentityGrants(page) => (Some(&page.version), page.next.as_ref()),
+        Reply::BranchAliasList(page) => (None, page.next.as_ref()),
+        _ => return None,
+    })
+}
+
 /// A node, as the user names it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Node {
@@ -200,6 +313,27 @@ pub enum Node {
     Path(TreeRoot, Vec<String>),
     /// By its ID, which is never looked up as a name.
     Id(NodeId),
+}
+
+/// Look up a path from `root` down. The empty one is there at every version.
+pub async fn resolve(
+    client: &mut Client,
+    branch: BranchId,
+    at: At,
+    root: &TreeRoot,
+    names: &[String],
+) -> Result<wire::TreeResolveResult, CallError> {
+    let call = Call::TreeResolve(wire::TreeResolve {
+        branch,
+        at,
+        root: root.clone(),
+        components: names.iter().collect(),
+        page: None,
+    });
+    match client.call(&call).await? {
+        Response::Result(Reply::TreeResolve(found)) => Ok(found),
+        other => Err(unexpected(other)),
+    }
 }
 
 /// The node's ID, and the version at which it was looked up. An ID stays as it is given,
@@ -210,20 +344,10 @@ pub async fn node(
     at: At,
     node: &Node,
 ) -> Result<(NodeId, wire::Version), CallError> {
-    // The empty path is there at every version.
     let (id, root, names) = match node {
         Node::Path(root, names) => (None, root, &names[..]),
         Node::Id(id) => (Some(*id), &TreeRoot::Root, &[][..]),
     };
-    let call = Call::TreeResolve(wire::TreeResolve {
-        branch,
-        at,
-        root: root.clone(),
-        components: names.iter().collect(),
-        page: None,
-    });
-    match client.call(&call).await? {
-        Response::Result(Reply::TreeResolve(found)) => Ok((id.unwrap_or(found.id), found.version)),
-        other => Err(unexpected(other)),
-    }
+    let found = resolve(client, branch, at, root, names).await?;
+    Ok((id.unwrap_or(found.id), found.version))
 }

@@ -39,15 +39,34 @@ impl Outcome {
     }
 }
 
+/// How a command stops before its end.
+#[derive(Debug)]
+pub enum End {
+    /// It failed.
+    Failed(Failure),
+    /// Nobody gets the answer: standard output is closed or full.
+    Unwritten(io::Error),
+}
+
+/// The end of a command. `Ok` has the result for programs, which a listing has given in its
+/// pages.
+pub type Answer = Result<Option<Box<dyn Encode>>, End>;
+
+impl<E: Into<Failure>> From<E> for End {
+    fn from(error: E) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
 /// A JSON object, written member by member.
-struct Object(String);
+pub(super) struct Object(String);
 
 impl Object {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self("{".to_owned())
     }
 
-    fn put(self, key: &str, value: &(impl Encode + ?Sized)) -> Self {
+    pub(super) fn put(self, key: &str, value: &(impl Encode + ?Sized)) -> Self {
         self.json(key, &value.to_json())
     }
 
@@ -61,15 +80,42 @@ impl Object {
         self
     }
 
-    fn end(mut self) -> String {
+    pub(super) fn end(mut self) -> String {
         self.0.push('}');
         self.0
+    }
+}
+
+/// Standard output for people.
+pub struct Paper<'a> {
+    out: &'a mut dyn Write,
+    terminal: bool,
+}
+
+impl Paper<'_> {
+    /// Text of a document. It goes out as it is, except to a terminal.
+    pub fn content(&mut self, text: &str) -> io::Result<()> {
+        match self.terminal {
+            true => self.out.write_all(printable(text).as_bytes()),
+            false => self.out.write_all(text.as_bytes()),
+        }
+    }
+}
+
+impl Write for Paper<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.out.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
     }
 }
 
 /// The two streams of one command, in one of the two forms.
 pub struct Output<'a> {
     json: bool,
+    terminal: bool,
     command: String,
     host: Option<(RepoId, Bytes)>,
     out: &'a mut dyn Write,
@@ -77,15 +123,17 @@ pub struct Output<'a> {
 }
 
 impl<'a> Output<'a> {
-    /// The output of `command`, whose words these are.
+    /// The output of `command`, whose words these are. `terminal` says whether `out` is one.
     pub fn new(
         json: bool,
         command: String,
+        terminal: bool,
         out: &'a mut dyn Write,
         err: &'a mut dyn Write,
     ) -> Self {
         Self {
             json,
+            terminal,
             command,
             host: None,
             out,
@@ -98,22 +146,52 @@ impl<'a> Output<'a> {
         self.host = Some((repo, instance));
     }
 
-    /// The command is done. `result` is the wire's own value, and `people` writes the same
-    /// for people.
-    pub fn done(
-        mut self,
-        result: &dyn Encode,
-        people: impl FnOnce(&mut dyn Write) -> io::Result<()>,
-    ) -> Outcome {
-        let written = if self.json {
-            let last = self.last(Outcome::Done).put("result", result);
-            self.line(last)
+    /// One page of a listing: programs get the wire's own value, and people what `people`
+    /// writes.
+    pub fn page(
+        &mut self,
+        page: &dyn Encode,
+        people: impl FnOnce(&mut Paper<'_>) -> io::Result<()>,
+    ) -> Result<(), End> {
+        if self.json {
+            self.line(Object::new().json("page", &page.to_json()))
+                .map_err(End::Unwritten)
         } else {
-            people(self.out).and_then(|()| self.out.flush())
-        };
+            self.people(people)
+        }
+    }
+
+    /// What only people get here. Programs get it in a line of the output.
+    pub fn people(
+        &mut self,
+        people: impl FnOnce(&mut Paper<'_>) -> io::Result<()>,
+    ) -> Result<(), End> {
+        if self.json {
+            return Ok(());
+        }
+        people(&mut Paper {
+            out: self.out,
+            terminal: self.terminal,
+        })
+        .map_err(End::Unwritten)
+    }
+
+    /// The command is at its end.
+    pub fn end(mut self, end: Answer) -> Outcome {
+        let written = end.and_then(|result| {
+            if !self.json {
+                return self.out.flush().map_err(End::Unwritten);
+            }
+            let mut last = self.last(Outcome::Done);
+            if let Some(result) = result {
+                last = last.put("result", &*result);
+            }
+            self.line(last).map_err(End::Unwritten)
+        });
         match written {
             Ok(()) => Outcome::Done,
-            Err(error) => self.unwritten(&error),
+            Err(End::Failed(failure)) => self.failed(&failure),
+            Err(End::Unwritten(error)) => self.unwritten(&error),
         }
     }
 
@@ -194,6 +272,11 @@ impl<'a> Output<'a> {
     }
 }
 
+/// `text` in one line, as a terminal may get it: a name or a message, not a document.
+pub fn line(text: &str) -> String {
+    printable(text).replace('\n', "\\n").replace('\t', "\\t")
+}
+
 /// What people get after the code, and programs as the `message` (D105): one line of
 /// explanation, then the end of what a host wrote.
 fn explanation(failure: &Failure) -> String {
@@ -258,13 +341,16 @@ mod tests {
     /// Gives the exit code and both streams.
     fn said(json: bool, reached: bool, failure: Option<&Failure>) -> (u8, String, String) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let mut output = Output::new(json, "repo status".to_owned(), &mut out, &mut err);
+        let mut output = Output::new(json, "repo status".to_owned(), false, &mut out, &mut err);
         if reached {
             output.reached(RepoId([0xab; 32]), Bytes(b"/s".to_vec()));
         }
         let outcome = match failure {
             Some(failure) => output.failed(failure),
-            None => output.done(&"value", |out| out.write_all(b"state: value\n")),
+            None => {
+                let end = output.people(|out| out.write_all(b"state: value\n"));
+                output.end(end.map(|()| Some(Box::new("value") as Box<dyn Encode>)))
+            }
         };
         let text = |bytes| String::from_utf8(bytes).unwrap();
         (outcome.code(), text(out), text(err))
@@ -336,16 +422,77 @@ mod tests {
     fn an_answer_that_cannot_be_written_is_no_success() {
         for json in [false, true] {
             let (mut out, mut err) = (Closed, Vec::new());
-            let output = Output::new(json, "repo status".to_owned(), &mut out, &mut err);
-            let outcome = output.done(&"value", |out| out.write_all(b"value"));
-            assert_eq!(outcome, Outcome::Refused);
+            let name = || "repo status".to_owned();
+            let output = Output::new(json, name(), false, &mut out, &mut err);
+            assert_eq!(output.end(Ok(Some(Box::new("value")))), json_only(json));
+            let mut output = Output::new(json, name(), false, &mut out, &mut err);
+            let page = output.page(&"value", |out| out.write_all(b"value"));
+            assert!(matches!(page, Err(End::Unwritten(_))));
+            assert_eq!(output.end(page.map(|()| None)), Outcome::Refused);
             assert_eq!(err.is_empty(), json);
+        }
+    }
+
+    /// Where people got nothing to read, nothing was lost.
+    fn json_only(json: bool) -> Outcome {
+        match json {
+            true => Outcome::Refused,
+            false => Outcome::Done,
+        }
+    }
+
+    #[test]
+    fn a_listing_is_its_pages_and_then_the_last_line() {
+        let listing = |json, end: fn() -> Answer| {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let mut output = Output::new(json, "tree list".to_owned(), false, &mut out, &mut err);
+            for page in ["one", "two"] {
+                output
+                    .page(&page, |out| writeln!(out, "row {page}"))
+                    .unwrap();
+            }
+            let outcome = output.end(end());
+            let text = |bytes| String::from_utf8(bytes).unwrap();
+            (outcome, text(out), text(err))
+        };
+        let pages = "{\"page\":\"one\"}\n{\"page\":\"two\"}\n";
+        let (outcome, out, err) = listing(true, || Ok(None));
+        assert_eq!((outcome, &err[..]), (Outcome::Done, ""));
+        assert_eq!(
+            out,
+            pages.to_owned() + "{\"outcome\":\"done\",\"command\":\"tree list\"}\n"
+        );
+        let (outcome, out, _) = listing(false, || Ok(None));
+        assert_eq!((outcome, &out[..]), (Outcome::Done, "row one\nrow two\n"));
+
+        // It stopped between two pages: those before stay, and the last line says it.
+        let (outcome, out, _) = listing(true, || Err(Failure::deadline().into()));
+        assert_eq!(outcome, Outcome::Refused);
+        let last = out.strip_prefix(pages).unwrap();
+        assert!(last.starts_with("{\"outcome\":\"refused\""), "{last}");
+        let (outcome, out, err) = listing(false, || Err(Failure::deadline().into()));
+        assert_eq!(
+            (outcome, &out[..]),
+            (Outcome::Refused, "row one\nrow two\n")
+        );
+        assert!(err.starts_with("deve tree list: DeadlineExceeded\n"));
+    }
+
+    #[test]
+    fn text_goes_out_as_it_is_but_to_a_terminal() {
+        let text = "a\u{1b}[31m\n\tb\u{202e}";
+        for (terminal, shown) in [(false, text), (true, "a\\u{1b}[31m\n\tb\\u{202e}")] {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let mut output = Output::new(false, String::new(), terminal, &mut out, &mut err);
+            output.people(|out| out.content(text)).unwrap();
+            assert_eq!(String::from_utf8(out).unwrap(), shown);
         }
     }
 
     #[test]
     fn nothing_that_steers_a_terminal_is_printed() {
         assert_eq!(printable("a\tb\né"), "a\tb\né");
+        assert_eq!(line("a\tb\né\u{1b}"), "a\\tb\\né\\u{1b}");
         assert_eq!(
             printable("\u{7}\u{9b}\u{202e}\u{2066}"),
             "\\u{7}\\u{9b}\\u{202e}\\u{2066}"
