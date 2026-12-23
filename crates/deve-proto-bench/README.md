@@ -898,3 +898,48 @@ sharing with current versions (70% leaf occupancy plus internal nodes).
 This estimates about 2.7 MB extra. The eight live ropes come on top: P2d
 measured 31.6 MB of live heap for building them. Bursts, splits, multi-run controls,
 frontiers, queued flat drafts and allocator overhead can change the peak.
+
+## P6 part 9: the wire driver
+
+`wire` drives a product `deve host` over `deve.v1` with spike 2's people and agents
+([2-p6-9.md](../../docs/work/2-p6-9.md), "The wire driver"). It links nothing of the
+host. `load` is run A; the other runs are not built yet.
+
+```sh
+cargo build --locked --release -p deve
+DEVE_BUILD_COMMIT=$(git rev-parse HEAD) \
+  cargo build --locked --release -p deve-proto-bench --features wire
+# The corpus, once: spike2-setup --backend ledger --seed 182 --out-dir "$CORPUS"
+target/release/wire load --corpus "$CORPUS" --work "$NEW_DIR" \
+  --host target/release/deve --out load.json \
+  --memory-limit 768000000 --peak-line 700000000
+```
+
+- `--people` and `--agents` (4 and 8), `--warmup-secs` and `--minutes` (120 and 30).
+  `--smoke` is seconds of a small load. A run that is not a smoke needs a release build
+  with `DEVE_BUILD_COMMIT`, and never writes over an artifact. The shipped host takes
+  four connections, so more clients need a host built for them.
+- `--memory-limit` and `--peak-line` are recorded, and the host's peak is compared with
+  the line. They set no limit: the container does.
+- `--work` must not exist. It gets a copy of the store, checked against the setup
+  record, the device key of the corpus's first person and the host's runtime directory.
+  The host's log is `host.log` there.
+- With the host in a container of its own, `wire prepare --corpus DIR --work NEW_DIR`
+  makes the directory on the shared volume and prints the repository to pin. `load`
+  then takes `--attach PID`, and needs the host's PID namespace to read its memory.
+
+A command counts as resolved once a viewer has published its op, so a generator never
+takes a version that lacks its own edit. `latency.answer` is from an op's scheduled
+time to its receipt, `latency.viewer` to the push that shows it. Every client writes as
+the host's one author (D103). The load has no imports and opens no cold documents. It
+fails on a refusal other than `BaseConflict` (an `EmptyUndo` to one of the plan's undos
+is counted), on a reset stream, and if a watched document differs at the end from what
+the host then sends.
+
+`tests/wire_smoke.rs` builds the product `deve` under `target/product` and runs `load`
+on a small corpus:
+
+```sh
+cargo test --locked -p deve-proto-bench --features wire
+cargo clippy --locked -p deve-proto-bench --all-targets --features wire -- -D warnings
+```

@@ -1,0 +1,189 @@
+//! The driver's runs on a small corpus, through the product `deve`, with at most
+//! four clients, so they fit the shipped limits. Counts only; no time or size
+//! is judged.
+#![cfg(feature = "wire")]
+
+use serde_json::Value;
+use std::{
+    fs,
+    io::{self, BufRead},
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+/// A hang guard for one command.
+const DEADLINE: Duration = Duration::from_secs(600);
+
+/// A private directory under `/tmp`: a socket's path must be short.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let path = PathBuf::from(format!("/tmp/dw-{}-{name}", std::process::id()));
+        // Left by a dead process that had this PID.
+        let _ = fs::remove_dir_all(&path);
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // A failed run keeps its log and artifact.
+        if !std::thread::panicking() {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+/// The product `deve`, built apart from the test's features under the lock the
+/// app's tests take, and copied to `to`.
+fn product(to: &Path) -> PathBuf {
+    let target = Path::new(env!("CARGO_BIN_EXE_wire"))
+        .ancestors()
+        .nth(2)
+        .unwrap();
+    let product = target.join("product");
+    fs::create_dir_all(&product).unwrap();
+    let lock = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(product.join("build.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let mut cargo = Command::new(env!("CARGO"));
+    cargo
+        .args(["build", "--locked", "-p", "deve"])
+        .arg("--message-format=json-render-diagnostics")
+        .env("CARGO_TARGET_DIR", &product)
+        .stdout(Stdio::piped());
+    if !cfg!(debug_assertions) {
+        cargo.arg("--release");
+    }
+    let mut build = cargo.spawn().unwrap();
+    let mut paths = Vec::new();
+    for line in io::BufReader::new(build.stdout.take().unwrap()).lines() {
+        let message: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        if message["reason"] == "compiler-artifact"
+            && message["target"]["name"] == "deve"
+            && let Some(path) = message["executable"].as_str()
+        {
+            paths.push(PathBuf::from(path));
+        }
+    }
+    assert!(build.wait().unwrap().success());
+    assert_eq!(paths.len(), 1, "one deve executable: {paths:?}");
+    let binary = to.join("deve");
+    fs::copy(&paths[0], &binary).unwrap();
+    binary
+}
+
+fn corpus(to: &Path) {
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut setup = Command::new(env!("CARGO_BIN_EXE_deve-proto-bench"));
+    setup
+        .args(["spike2-setup", "--backend", "ledger", "--seed", "182"])
+        .args(["--cold-docs", "24", "--cold-min-bytes", "512"])
+        .args(["--cold-max-bytes", "2048", "--max-person-edits", "4"])
+        .args(["--max-blocks", "2", "--people", "2", "--agents", "2"])
+        .args(["--hot-traces", "", "--imports", "", "--hot-short", "2"])
+        .args(["--hot-min-bytes", "2048", "--hot-max-bytes", "4096"])
+        .arg("--trace-dir")
+        .arg(package.join("traces"))
+        .arg("--sha-file")
+        .arg(package.join("traces.sha256"))
+        .arg("--out-dir")
+        .arg(to)
+        .stdout(Stdio::null());
+    finish(setup, "spike2-setup");
+}
+
+/// Runs `command` to its end, within [`DEADLINE`].
+fn finish(mut command: Command, what: &str) {
+    let mut child = command.spawn().unwrap();
+    let end = Instant::now() + DEADLINE;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success(), "{what}: {status}");
+            return;
+        }
+        if Instant::now() > end {
+            let _ = child.kill();
+            panic!("{what} did not end");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn load_runs_the_workload_through_the_host() {
+    let scratch = Scratch::new("load");
+    let dir = &scratch.0;
+    let deve = product(dir);
+    let data = dir.join("corpus");
+    corpus(&data);
+    let out = dir.join("load.json");
+    let mut load = Command::new(env!("CARGO_BIN_EXE_wire"));
+    load.args(["load", "--smoke", "--people", "2", "--agents", "2"])
+        .args(["--memory-limit", "768000000", "--peak-line", "700000000"])
+        .arg("--corpus")
+        .arg(&data)
+        .arg("--work")
+        .arg(dir.join("work"))
+        .arg("--host")
+        .arg(&deve)
+        .arg("--out")
+        .arg(&out);
+    finish(load, "wire load");
+
+    let v: Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
+    assert_eq!(v["exit_code"], 0);
+    assert_eq!(v["scale"], "smoke");
+    for empty in ["findings", "incomplete"] {
+        assert_eq!(v[empty], serde_json::json!([]), "{empty}");
+    }
+    assert_eq!(v["failure"], Value::Null);
+    assert_eq!(v["unpublished"], 0);
+    // Both hot documents, as the host has them after the last commit.
+    assert_eq!(v["watched"], 2);
+    assert_eq!(v["watched_differing"], serde_json::json!([]));
+
+    let count = |key: &str| v["counts"][key].as_u64().unwrap();
+    for key in [
+        "keystrokes",
+        "undos",
+        "redos",
+        "agent_blocks",
+        "agent_edits",
+        "long_branches",
+        "committed",
+        // The clients do write beside each other.
+        "stale",
+    ] {
+        assert!(count(key) > 0, "no {key}");
+    }
+    let conflicts: u64 = v["counts"]["conflicts"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|n| n.as_u64().unwrap())
+        .sum();
+    // Every scheduled command was answered, or its redo had no target.
+    assert_eq!(
+        count("sent"),
+        count("committed") + conflicts + count("empty_undo") + count("redo_without_target")
+    );
+    for latency in ["answer", "viewer"] {
+        assert!(
+            v["latency"][latency]["keystroke"]["count"]
+                .as_u64()
+                .is_some_and(|n| n > 0),
+            "no {latency} latency"
+        );
+    }
+    assert!(v["memory"]["readings"].as_u64().unwrap() > 0);
+    assert!(v["memory"]["host_resident_peak"].as_u64().unwrap() > 0);
+}

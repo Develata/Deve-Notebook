@@ -1,0 +1,690 @@
+//! Run A: spike 2's people and agents write through the host, the people
+//! watching the hot documents, and one artifact says what it took.
+
+use super::{
+    board::{Board, Viewed},
+    client::{self, Connection, Drafts, Job, Run, Tally, Target, Watched, class_name},
+    process::{self, Host, Layout, Setup},
+};
+use crate::{
+    args::Args,
+    host::host_info,
+    spike2::{
+        base::Feedback,
+        corpus::{SetupMeta, parse_hex32, sha256_file},
+        harness::RunParams,
+        ids::Repo,
+        load::{self, Ctx, GenReport},
+        shared::Shared,
+        worker,
+    },
+    stats::percentiles,
+};
+use anyhow::{Context, Result, bail, ensure};
+use deve_model::{DocId, NodeId, OpId, RepoId, wire::*};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashMap},
+    future::Future,
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc as std_mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use tokio::sync::mpsc;
+
+/// How long after the window the last commands may take to be answered and
+/// published.
+const SETTLE: Duration = Duration::from_secs(60);
+/// The period of the host's memory samples.
+const SAMPLE: Duration = Duration::from_millis(100);
+/// How long a connection may take to watch its documents, and the check of
+/// them at the end: a hang guard.
+const STEP: Duration = Duration::from_secs(300);
+
+/// `step`, or an error after [`STEP`]: a push that never comes would
+/// otherwise hold the run for ever.
+async fn bounded<T>(step: impl Future<Output = Result<T>>) -> Result<T> {
+    tokio::time::timeout(STEP, step)
+        .await
+        .context("no end within the step's bound")?
+}
+
+/// The load of one run.
+struct Plan {
+    params: RunParams,
+    smoke: bool,
+    people: usize,
+    agents: usize,
+    /// The container's memory and the line the host's peak is judged by.
+    memory_limit: Option<u64>,
+    peak_line: Option<u64>,
+}
+
+impl Plan {
+    fn from(args: &Args) -> Result<Self> {
+        let smoke = args.switch("smoke");
+        let mut params = RunParams::plan(0);
+        params.import_at_s = Vec::new();
+        if smoke {
+            params.warmup_secs = 2.;
+            params.minutes = 0.4;
+            params.burst_keys = (12, 20);
+            params.undo_p = 1.;
+            params.redo_p = 1.;
+            params.long_branch_every_s = 8.;
+        }
+        params.warmup_secs = args.num("warmup-secs", params.warmup_secs)?;
+        params.minutes = args.num("minutes", params.minutes)?;
+        params.people = args.num("people", params.people)?;
+        params.agents = args.num("agents", params.agents)?;
+        let bytes = |key: &str| -> Result<Option<u64>> {
+            args.get(key)
+                .map(|v| v.parse().with_context(|| format!("--{key} is not bytes")))
+                .transpose()
+        };
+        let (people, agents) = (params.people, params.agents);
+        ensure!(people > 0, "a person has to watch the documents");
+        Ok(Self {
+            params,
+            smoke,
+            people,
+            agents,
+            memory_limit: bytes("memory-limit")?,
+            peak_line: bytes("peak-line")?,
+        })
+    }
+
+    fn scale(&self) -> &'static str {
+        let full = RunParams::plan(0);
+        if self.smoke {
+            "smoke"
+        } else if (self.people, self.agents) == (full.people, full.agents)
+            && self.params.warmup_secs == full.warmup_secs
+            && self.params.minutes == full.minutes
+        {
+            "full"
+        } else {
+            "other"
+        }
+    }
+}
+
+/// What a connection reports once it watches its documents.
+type Initial = Result<Vec<(usize, Vec<OpId>, u32)>>;
+
+/// What a connection ends with.
+struct Ended {
+    tally: Tally,
+    watched: HashMap<u32, Watched>,
+}
+
+struct Client {
+    start: std_mpsc::Sender<Run>,
+    drafts: mpsc::UnboundedSender<Job>,
+    feedback: Arc<Mutex<Feedback>>,
+    thread: thread::JoinHandle<Result<Ended>>,
+}
+
+struct Seat {
+    index: u16,
+    target: Target,
+    /// The hot documents this client watches: their indices and ids.
+    watches: Vec<(usize, DocId)>,
+    start: std_mpsc::Receiver<Run>,
+    jobs: mpsc::UnboundedReceiver<Job>,
+    feedback: Arc<Mutex<Feedback>>,
+}
+
+async fn attend(seat: &mut Seat, ready: &std_mpsc::Sender<(u16, Initial)>) -> Result<Connection> {
+    let mut host = client::connect(&seat.target).await?;
+    let mut watched = HashMap::new();
+    let window = host.limits.window_min_bytes;
+    for &(hot, doc) in &seat.watches {
+        client::open(&mut host.client, &mut watched, hot, doc, window).await?;
+    }
+    let initial = watched
+        .values()
+        .map(|w| (w.hot, w.heads.clone(), w.text.len_chars() as u32))
+        .collect();
+    let _ = ready.send((seat.index, Ok(initial)));
+    Ok(Connection {
+        index: seat.index,
+        host,
+        watched,
+        feedback: seat.feedback.clone(),
+        tip: None,
+        tally: Tally::default(),
+    })
+}
+
+/// The thread of one connection, with a runtime of its own.
+fn connection(mut seat: Seat, ready: std_mpsc::Sender<(u16, Initial)>) -> Result<Ended> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let mut connection = match runtime.block_on(bounded(attend(&mut seat, &ready))) {
+        Ok(connection) => connection,
+        Err(e) => {
+            let why = format!("{e:#}");
+            let _ = ready.send((seat.index, Err(e)));
+            bail!(why);
+        }
+    };
+    // Gone if another connection never got this far.
+    let Ok(run) = seat.start.recv() else {
+        bail!("the run did not start");
+    };
+    if let Err(e) = runtime.block_on(connection.serve(&run, &mut seat.jobs)) {
+        run.shared
+            .fail(format!("client {}: {e:#}", connection.index));
+        return Err(e);
+    }
+    Ok(Ended {
+        tally: connection.tally,
+        watched: connection.watched,
+    })
+}
+
+/// The connections, and each hot document's heads and length as they opened it.
+type Opened = (Vec<Client>, Vec<(Vec<OpId>, u32)>);
+
+fn open_clients(plan: &Plan, target: &Target, hot: &[DocId]) -> Result<Opened> {
+    let (ready, readied) = std_mpsc::channel();
+    let mut clients = Vec::new();
+    for index in 0..plan.people + plan.agents {
+        let (start, started) = std_mpsc::channel();
+        let (drafts, jobs) = mpsc::unbounded_channel();
+        let feedback = Arc::new(Mutex::new(Feedback::default()));
+        let watches = hot
+            .iter()
+            .enumerate()
+            .filter(|(h, _)| index < plan.people && h % plan.people == index)
+            .map(|(h, &doc)| (h, doc))
+            .collect();
+        let seat = Seat {
+            index: index as u16,
+            target: target.clone(),
+            watches,
+            start: started,
+            jobs,
+            feedback: feedback.clone(),
+        };
+        let ready = ready.clone();
+        clients.push(Client {
+            start,
+            drafts,
+            feedback,
+            thread: thread::spawn(move || connection(seat, ready)),
+        });
+    }
+    let mut initial: Vec<Option<(Vec<OpId>, u32)>> = vec![None; hot.len()];
+    for _ in 0..clients.len() {
+        let (index, watched) = readied.recv().context("a connection's thread ended")?;
+        for (h, heads, len) in watched.with_context(|| format!("client {index}"))? {
+            initial[h] = Some((heads, len));
+        }
+    }
+    let initial = initial
+        .into_iter()
+        .map(|view| view.context("a hot document that nobody watches"))
+        .collect::<Result<_>>()?;
+    Ok((clients, initial))
+}
+
+/// The host's memory over a run, as sampled.
+#[derive(Default)]
+struct Peak {
+    resident: u64,
+    high_water: Option<u64>,
+    samples: u64,
+}
+
+impl Peak {
+    fn sample(&mut self, host: &Host) {
+        if let Some(memory) = host.memory() {
+            self.resident = self.resident.max(memory.resident);
+            self.high_water = self.high_water.max(memory.high_water);
+            self.samples += 1;
+        }
+    }
+
+    /// The larger of the two readings, as far as they exist.
+    fn value(&self) -> Option<u64> {
+        (self.samples > 0).then(|| self.resident.max(self.high_water.unwrap_or(0)))
+    }
+}
+
+struct Driven {
+    clock: crate::spike2::shared::Clock,
+    generators: Vec<GenReport>,
+    ended: Vec<Ended>,
+    viewed: Vec<Viewed>,
+    unpublished: usize,
+    failure: Option<String>,
+}
+
+/// What the load of one run works on.
+struct Stage<'a> {
+    plan: &'a Plan,
+    meta: &'a SetupMeta,
+    repo: RepoId,
+    hot: Vec<DocId>,
+}
+
+/// Starts the generators, and waits until every command is answered and every
+/// commit published.
+fn drive(
+    stage: &Stage<'_>,
+    clients: Vec<Client>,
+    sh: Arc<Shared>,
+    host: &mut Host,
+    peak: &mut Peak,
+) -> Result<Driven> {
+    let Stage {
+        plan,
+        meta,
+        repo,
+        ref hot,
+    } = *stage;
+    let seed = meta.params.seed;
+    let board = Arc::new(Board::default());
+    let done = Arc::new(AtomicBool::new(false));
+    let run = Run {
+        shared: sh.clone(),
+        board: board.clone(),
+        hot: Arc::new(hot.clone()),
+        repo,
+        seed,
+        done: done.clone(),
+    };
+    for c in &clients {
+        c.start.send(run.clone()).context("a connection ended")?;
+    }
+    let ctx = Ctx {
+        shared: sh.clone(),
+        repo: Repo::from_seed(seed),
+        hot: hot.clone(),
+        seed,
+        undo_p: plan.params.undo_p,
+        redo_p: plan.params.redo_p,
+        burst_keys: plan.params.burst_keys,
+        long_branch_every: Duration::from_secs_f64(plan.params.long_branch_every_s),
+    };
+    let mut generators = Vec::new();
+    let mut connections = Vec::new();
+    for (index, c) in clients.into_iter().enumerate() {
+        let (ctx, writer) = (ctx.clone(), process::host_writer(meta)?);
+        let drafts = Drafts {
+            tx: c.drafts,
+            feedback: c.feedback,
+        };
+        let (people, agents) = (plan.people, plan.agents);
+        generators.push(thread::spawn(move || {
+            let client = index as u16;
+            if index < people {
+                load::person_to(ctx, index, client, writer, drafts)
+            } else {
+                load::agent_to(ctx, index - people, agents, client, writer, drafts)
+            }
+        }));
+        connections.push(c.thread);
+    }
+
+    let deadline = sh.clock.end + SETTLE;
+    let mut reports: Vec<Option<GenReport>> = generators.iter().map(|_| None).collect();
+    let mut generators: Vec<_> = generators.into_iter().map(Some).collect();
+    loop {
+        peak.sample(host);
+        if let Err(e) = host.running() {
+            sh.fail(format!("{e:#}"));
+        }
+        for (slot, report) in generators.iter_mut().zip(&mut reports) {
+            if let Some(handle) = slot.take_if(|h| h.is_finished()) {
+                match handle.join() {
+                    Ok(r) => *report = Some(r),
+                    Err(_) => sh.fail("a generator panicked".into()),
+                }
+            }
+        }
+        let settled = reports.iter().enumerate().all(|(i, r)| {
+            r.as_ref()
+                .is_some_and(|r| r.sent == sh.resolved[i].load(Ordering::SeqCst))
+        });
+        if settled || sh.is_failed() {
+            break;
+        }
+        if Instant::now() > deadline {
+            sh.fail("commands not answered and published within 60 s of the window".into());
+        }
+        thread::sleep(SAMPLE);
+    }
+    done.store(true, Ordering::SeqCst);
+    for handle in generators.into_iter().flatten() {
+        // A failed run: its generators stop at their next look.
+        if let Ok(report) = handle.join() {
+            let index = usize::from(report.client);
+            reports[index] = Some(report);
+        }
+    }
+    let mut ended = Vec::new();
+    for handle in connections {
+        match handle.join() {
+            Ok(Ok(end)) => ended.push(end),
+            Ok(Err(e)) => sh.fail(format!("{e:#}")),
+            Err(_) => sh.fail("a connection panicked".into()),
+        }
+    }
+    peak.sample(host);
+    let (viewed, unpublished) = board.take();
+    let failure = sh.failure.lock().expect("failure").clone();
+    Ok(Driven {
+        clock: sh.clock,
+        generators: reports.into_iter().flatten().collect(),
+        ended,
+        viewed,
+        unpublished,
+        failure,
+    })
+}
+
+/// Reads every watched document again, on a connection of its own, and gives
+/// those the watcher does not hold as the host does.
+async fn verify(target: &Target, hot: &[DocId], watched: &[&Watched]) -> Result<Vec<usize>> {
+    let mut host = client::connect(target).await?;
+    let window = host.limits.window_min_bytes;
+    let mut differ = Vec::new();
+    for held in watched {
+        let mut fresh = HashMap::new();
+        let subscription = client::open(
+            &mut host.client,
+            &mut fresh,
+            held.hot,
+            hot[held.hot],
+            window,
+        )
+        .await?;
+        let now = &fresh[&subscription];
+        let (mut a, mut b) = (now.heads.clone(), held.heads.clone());
+        a.sort();
+        b.sort();
+        if now.text != held.text || a != b {
+            differ.push(held.hot);
+        }
+        let close = Call::StreamClose(StreamClose { subscription });
+        host.client.call(&close).await?;
+    }
+    Ok(differ)
+}
+
+fn summary(samples: impl Iterator<Item = (&'static str, u64)>) -> Value {
+    let mut by_class: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
+    for (class, ns) in samples {
+        by_class.entry(class).or_default().push(ns);
+    }
+    let classes = by_class
+        .into_iter()
+        .map(|(class, ns)| (class.to_string(), json!(percentiles(&ns))))
+        .collect::<serde_json::Map<_, _>>();
+    Value::Object(classes)
+}
+
+/// Latencies of the commands scheduled inside the measured window.
+fn latency(driven: &Driven) -> (Value, usize) {
+    let inside = |at: Instant| driven.clock.in_window(at);
+    let answered = || {
+        driven
+            .ended
+            .iter()
+            .flat_map(|e| &e.tally.answered)
+            .filter(|a| inside(a.scheduled))
+    };
+    let viewed = || driven.viewed.iter().filter(|v| inside(v.scheduled));
+    let value = json!({
+        "answer": summary(answered().map(|a| (class_name(a.class), a.from_scheduled_ns))),
+        "answer_from_send": summary(answered().map(|a| (class_name(a.class), a.from_sent_ns))),
+        "wait_before_send": summary(answered().map(|a| (class_name(a.class), a.wait_ns))),
+        "viewer": summary(viewed().map(|v| (class_name(v.class), v.from_scheduled_ns))),
+        "viewer_from_send": summary(viewed().map(|v| (class_name(v.class), v.from_sent_ns))),
+        "viewer_samples_behind_a_call": viewed().filter(|v| v.behind_call).count(),
+    });
+    (value, answered().count() + viewed().count())
+}
+
+fn counts(driven: &Driven) -> Value {
+    let tallies = || driven.ended.iter().map(|e| &e.tally);
+    let mut conflicts: BTreeMap<&str, u64> = BTreeMap::new();
+    for t in tallies() {
+        for (reason, n) in &t.conflicts {
+            *conflicts.entry(reason).or_default() += n;
+        }
+    }
+    let total = |of: fn(&Tally) -> u64| tallies().map(of).sum::<u64>();
+    let generated = |of: fn(&GenReport) -> u64| driven.generators.iter().map(of).sum::<u64>();
+    json!({
+        "sent": generated(|g| g.sent),
+        "committed": total(|t| t.committed),
+        "conflicts": conflicts,
+        "empty_undo": total(|t| t.empty_undo),
+        "redo_without_target": total(|t| t.redo_without_target),
+        "rebased": total(|t| t.rebased),
+        "corrected": total(|t| t.corrected),
+        "stale": total(|t| t.stale),
+        "multi_head": total(|t| t.multi_head),
+        "keystrokes": generated(|g| g.keystrokes),
+        "undos": generated(|g| g.undos),
+        "redos": generated(|g| g.redos),
+        "agent_blocks": generated(|g| g.blocks),
+        "agent_edits": generated(|g| g.edits),
+        "long_branches": generated(|g| g.long_branch),
+    })
+}
+
+/// The memory cgroup the driver runs in, if it has one.
+fn cgroup() -> Value {
+    let read = |file: &str| {
+        std::fs::read_to_string(format!("/sys/fs/cgroup/{file}"))
+            .ok()
+            .map(|s| s.trim().to_string())
+    };
+    json!({
+        "memory_max": read("memory.max"),
+        "memory_peak": read("memory.peak"),
+        "cpuset": read("cpuset.cpus.effective"),
+    })
+}
+
+fn identity(
+    args: &Args,
+    corpus: &Path,
+    plan: &Plan,
+    setup: &Setup,
+    store_db: &str,
+) -> Result<Value> {
+    let driver = sha256_file(&std::env::current_exe()?)?;
+    let host = sha256_file(Path::new(args.get("host").context("missing --host")?))?;
+    let build = crate::host::build_info();
+    let source = build.build_commit.clone().or(build.git_commit.clone());
+    let source = source.context("no source commit: build with DEVE_BUILD_COMMIT")?;
+    if plan.scale() != "smoke" {
+        ensure!(
+            build.build_commit.is_some() && build.profile == "release",
+            "a run that is not a smoke needs a release build with DEVE_BUILD_COMMIT"
+        );
+    }
+    let command: Vec<String> = std::env::args().collect();
+    let machine = host_info();
+    Ok(json!({
+        "scenario": "load",
+        "scale": plan.scale(),
+        "source_sha": source,
+        "source_dirty": build.git_source_dirty,
+        "toolchain": env!("DEVE_P2D_RUSTC"),
+        "profile": env!("DEVE_P2D_PROFILE"),
+        "os": format!("{} {}", machine.os, machine.os_version.unwrap_or_default()),
+        "hardware": machine.cpu_model.unwrap_or(machine.arch),
+        "command": command,
+        "seed": setup.meta.params.seed,
+        "binary_identity": {"host": host, "driver": driver},
+        "inputs_sha256": {
+            "host_binary": host,
+            "driver_binary": driver,
+            "store_db": store_db,
+            "setup_record": sha256_file(&corpus.join("ledger-setup.json"))?,
+        },
+        "workload": {
+            "people": plan.people,
+            "agents": plan.agents,
+            "warmup_secs": plan.params.warmup_secs,
+            "minutes": plan.params.minutes,
+            "hot_docs": setup.meta.hot.len(),
+            "cold_docs": setup.meta.cold_docs,
+            "undo_p": plan.params.undo_p,
+            "redo_p": plan.params.redo_p,
+            "burst_keys": [plan.params.burst_keys.0, plan.params.burst_keys.1],
+            "long_branch_every_s": plan.params.long_branch_every_s,
+            "edits": "doc.edit, undo.intent and redo.ops, one in flight a connection, one author",
+            "imports": "none",
+            "cold_opens": "none",
+        },
+    }))
+}
+
+pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result<()> {
+    let plan = Plan::from(args)?;
+    ensure!(
+        plan.smoke || !out.exists(),
+        "{} exists: move it away to measure again",
+        out.display()
+    );
+    let attach = args
+        .get("attach")
+        .map(|pid| pid.parse::<u32>().context("--attach is not a process id"))
+        .transpose()?;
+    if attach.is_none() {
+        process::prepare(corpus, work)?;
+    }
+    let setup = process::setup(corpus)?;
+    let store_db = setup.audit_db_sha256()?;
+    let mut artifact = identity(args, corpus, &plan, &setup, &store_db)?;
+    let layout = Layout::at(work);
+    let seed = setup.meta.params.seed;
+    let repo = Repo::from_seed(seed).id;
+    let hot = setup
+        .meta
+        .hot
+        .iter()
+        .map(|h| parse_hex32(&h.doc).map(NodeId))
+        .collect::<Result<Vec<_>>>()?;
+    let binary = Path::new(args.get("host").context("missing --host")?);
+    let mut host = match attach {
+        Some(pid) => Host::Attached(pid),
+        None => Host::spawn(binary, &layout, repo, &work.join("host.log"))?,
+    };
+    let ready_by = Instant::now() + Duration::from_secs(600);
+    let socket = loop {
+        host.running()?;
+        if let Some(socket) = layout.socket() {
+            break socket;
+        }
+        ensure!(Instant::now() < ready_by, "the host made no socket");
+        thread::sleep(Duration::from_millis(20));
+    };
+    let target = Target {
+        socket,
+        repo,
+        instance: layout.instance()?,
+    };
+    let mut peak = Peak::default();
+    let (clients, initial) = open_clients(&plan, &target, &hot)?;
+    peak.sample(&host);
+    let resident_at_start = peak.value();
+    let sh = worker::start(&plan.params, initial, plan.people + plan.agents);
+    let stage = Stage {
+        plan: &plan,
+        meta: &setup.meta,
+        repo,
+        hot,
+    };
+    let driven = drive(&stage, clients, sh, &mut host, &mut peak)?;
+    let hot = stage.hot;
+    let watched: Vec<&Watched> = driven
+        .ended
+        .iter()
+        .flat_map(|e| e.watched.values())
+        .collect();
+    let differ = match &driven.failure {
+        Some(_) => None,
+        None => {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            Some(runtime.block_on(bounded(verify(&target, &hot, &watched)))?)
+        }
+    };
+    host.stop()?;
+
+    let findings: Vec<&String> = driven
+        .ended
+        .iter()
+        .flat_map(|e| &e.tally.findings)
+        .collect();
+    let incomplete: Vec<String> = driven
+        .generators
+        .iter()
+        .filter_map(|g| {
+            let why = g.incomplete.clone();
+            why.or_else(|| {
+                (g.snapshot_gaps + g.cover_timeouts > 0).then(|| format!("{}: gaps", g.label))
+            })
+        })
+        .collect();
+    let ok = driven.failure.is_none()
+        && findings.is_empty()
+        && incomplete.is_empty()
+        && driven.unpublished == 0
+        && differ.as_ref().is_some_and(Vec::is_empty);
+    let (latencies, samples) = latency(&driven);
+    let measured = peak.value();
+    let fields = json!({
+        "latency": latencies,
+        "samples": samples,
+        "counts": counts(&driven),
+        "container_config": {
+            "memory_limit": plan.memory_limit,
+            "peak_line": plan.peak_line,
+            "attached": attach.is_some(),
+            "driver_cgroup": cgroup(),
+        },
+        "memory": {
+            "host_resident_before_load": resident_at_start,
+            "host_resident_peak": peak.resident,
+            "host_high_water": peak.high_water,
+            "readings": peak.samples,
+            "period_ms": SAMPLE.as_millis() as u64,
+            "under_peak_line": plan.peak_line.zip(measured).map(|(line, peak)| peak <= line),
+        },
+        "findings": findings,
+        "incomplete": incomplete,
+        "failure": driven.failure,
+        "unpublished": driven.unpublished,
+        "watched": watched.len(),
+        "watched_differing": differ,
+        "exit_code": u8::from(!ok),
+    });
+    let Value::Object(fields) = fields else {
+        unreachable!("an object")
+    };
+    artifact.as_object_mut().expect("an object").extend(fields);
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(out, serde_json::to_vec_pretty(&artifact)?)
+        .with_context(|| format!("writing {}", out.display()))?;
+    ensure!(ok, "the load failed: see {}", out.display());
+    Ok(())
+}
