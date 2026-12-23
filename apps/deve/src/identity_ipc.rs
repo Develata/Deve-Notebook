@@ -7,12 +7,13 @@
 
 use crate::{
     device::{DeviceKey, DeviceKeyError, Domain, KeyStore},
-    host,
     identity_store::{
         AuthorRow, AuthorRows, CutError, Entry, IdentityStore, Opener, SeamCut, SeamError,
         SeamGrant, SubmitError,
     },
     key_file, launch,
+    session::{self, CallError, Refusal, Version},
+    state,
 };
 use deve_ledger::{
     Descriptor,
@@ -26,10 +27,10 @@ use deve_model::{
     ActorId, BranchId, Frontier, OpId, RepoId, SignerKey,
     code::Code,
     request::RequestV1,
-    wire::{self, At, Bytes, Call, Empty, Reply, Signature},
+    wire::{self, At, Bytes, Call, Empty, ErrorCode, Reply, Signature},
 };
 use deve_protocol::{
-    client::{Client, Failure, Response},
+    client::{Failure, Response},
     parts::UploadPlan,
 };
 use std::{
@@ -41,7 +42,7 @@ use std::{
     thread,
     time::Duration,
 };
-use tokio::{net::UnixStream, runtime::Runtime};
+use tokio::runtime::Runtime;
 
 /// How often a listing starts again because the host no longer held its
 /// version.
@@ -88,7 +89,7 @@ pub enum HostError {
 /// Why the client's runtime is gone before the handle is.
 const RUNNING: &str = "the runtime lives as long as the handle";
 
-type Peer = Client<UnixStream>;
+type Peer = session::Client;
 
 /// The client, and the runtime its socket belongs to.
 struct Link {
@@ -131,6 +132,17 @@ fn unexpected(response: Response<'_>) -> HostError {
     }
 }
 
+impl From<CallError> for HostError {
+    fn from(error: CallError) -> Self {
+        match error {
+            CallError::Connection(failure) => Self::Connection(failure),
+            CallError::Refused(refusal) => Self::Refused(refusal.text),
+            CallError::Unexpected(what) => Self::Protocol(what),
+            CallError::NoBranch(_) => Self::Protocol("a branch that nobody asked for"),
+        }
+    }
+}
+
 fn started(error: launch::StartError) -> SeamError {
     match error {
         // The one start refusal that `init` reads: there is no store to open.
@@ -150,26 +162,25 @@ impl HostPlace {
     ) -> Result<HostStore, SeamError> {
         let device = DeviceKey::open(&self.device_dir).map_err(HostError::from)?;
         let key = device.public_key();
-        let instance = store
-            .canonicalize()
-            .map(|path| path.into_os_string().into_vec())
-            .unwrap_or_default();
-        let mut config = launch::Config::new(repo, Bytes(instance), key_file::uid(), self.deadline);
-        config.runtime_dir = self.runtime_dir.clone();
-        let mut child = host::Config::new(store.to_owned(), repo, self.device_dir);
-        child.runtime_dir = self.runtime_dir;
-        child.descriptor = descriptor;
-        let exe = self.exe;
+        let instance = state::instance(store).map(|path| path.into_os_string().into_vec());
+        let place = session::Place {
+            exe: self.exe,
+            store: store.to_owned(),
+            instance: Bytes(instance.unwrap_or_default()),
+            repo,
+            device_dir: self.device_dir,
+            runtime_dir: self.runtime_dir,
+            uid: key_file::uid(),
+            descriptor,
+        };
+        let deadline = self.deadline;
         on_thread(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .map_err(HostError::from)?;
             let client = runtime.block_on(async {
-                let env = launch::Env {
-                    child: Box::new(move || launch::host_command(&exe, &child)),
-                };
-                let mut client = launch::start(config, env).await.map_err(started)?;
+                let mut client = session::start(place, deadline).await.map_err(started)?;
                 let sign = |message: &[u8; 99]| {
                     let signed = device.sign(Domain::LocalSession, message);
                     signed.ok().map(Signature)
@@ -422,57 +433,25 @@ impl From<Failure> for Pass {
     }
 }
 
+impl From<CallError> for Pass {
+    fn from(error: CallError) -> Self {
+        match error {
+            CallError::Refused(refusal) => at_a_version(refusal),
+            other => HostError::from(other).into(),
+        }
+    }
+}
+
 /// An error at a version: the two that a fresh read can put right, the one that
 /// a caller reads, and the rest.
-fn at_a_version(error: wire::Error<'_>) -> Pass {
-    match error {
-        wire::Error::FrontierRefExpired(_) | wire::Error::PageCursorInvalidFrontierUnknown(_) => {
+fn at_a_version(refusal: Refusal) -> Pass {
+    match refusal.code {
+        ErrorCode::FrontierRefExpired | ErrorCode::PageCursorInvalidFrontierUnknown => {
             Pass::Expired
         }
-        wire::Error::UnknownBase(_) => Pass::Failed(CutError::UnknownBase(None)),
-        other => refused(other).into(),
+        ErrorCode::UnknownBase => Pass::Failed(CutError::UnknownBase(None)),
+        _ => HostError::Refused(refusal.text).into(),
     }
-}
-
-/// Registers more heads than a message names (`frontier.begin`).
-async fn register(client: &mut Peer, heads: &Frontier) -> Result<At, Pass> {
-    let plan =
-        UploadPlan::frontier(heads).ok_or(HostError::Protocol("heads over the request limit"))?;
-    match client.upload(&plan).await? {
-        Response::Result(Reply::FrontierFinish(answer)) => {
-            Ok(At::FrontierRef(answer.version.frontier_ref))
-        }
-        Response::Result(_) => Err(HostError::Protocol("the reply of another method").into()),
-        Response::Error(error) => Err(at_a_version(error)),
-    }
-}
-
-/// The IDs of a version whose heads are too many to come with it.
-async fn heads_of(client: &mut Peer, version: &wire::Version) -> Result<Frontier, Pass> {
-    if let Some(heads) = &version.heads {
-        return Ok(heads.iter().copied().collect());
-    }
-    let mut heads = BTreeSet::new();
-    let mut page = 0;
-    while heads.len() < version.count as usize {
-        let call = Call::FrontierHeads(wire::FrontierHeads {
-            frontier_ref: version.frontier_ref,
-            page,
-        });
-        let before = heads.len();
-        match client.call(&call).await? {
-            Response::Result(Reply::FrontierHeads(answer)) => heads.extend(answer.heads),
-            Response::Result(_) => {
-                return Err(HostError::Protocol("the reply of another method").into());
-            }
-            Response::Error(error) => return Err(at_a_version(error)),
-        }
-        if heads.len() == before {
-            return Err(HostError::Protocol("a page of heads with nothing new").into());
-        }
-        page += 1;
-    }
-    Ok(heads.into_iter().collect())
 }
 
 /// One pass: the first page fixes the version, and later pages name its
@@ -484,11 +463,11 @@ async fn pass(
     grantee: Option<SignerKey>,
     rows: bool,
 ) -> Result<Listed, Pass> {
-    let mut at = match at {
-        Cut::Tip => At::Tip,
-        Cut::Frontier(heads) if heads.len() <= 64 => At::Frontier(heads.clone()),
-        Cut::Frontier(heads) => register(client, heads).await?,
+    let version = match at {
+        Cut::Tip => Version::Tip,
+        Cut::Frontier(heads) => Version::Heads(heads.clone()),
     };
+    let mut at = session::at(client, &version).await?;
     let mut listed = Listed::default();
     let mut governance;
     let mut page: Option<wire::Token> = None;
@@ -518,7 +497,7 @@ async fn pass(
             Response::Result(_) => {
                 return Err(HostError::Protocol("the reply of another method").into());
             }
-            Response::Error(error) => return Err(at_a_version(error)),
+            Response::Error(error) => return Err(at_a_version(error.into())),
         };
         at = At::FrontierRef(named);
         // One set on every page; the latest reference is the live one.
@@ -534,7 +513,7 @@ async fn pass(
             _ => break,
         }
     }
-    listed.governance = heads_of(client, &governance).await?;
+    listed.governance = session::heads(client, &governance).await?;
     Ok(listed)
 }
 

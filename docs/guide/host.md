@@ -20,6 +20,18 @@ Both take `--runtime-dir <dir>`, a private directory for the socket and the log.
 
 `StoreLocked` means that a host, or a running `deve recover`, already holds the store.
 
+## Your private directories
+
+The state root holds what belongs to you and not to the store: this device's key, and which repository each store holds. It is `.deve` under your account's home directory, or what `--state-dir` names.
+
+- **The state root and the directories in it** must be yours, with mode 0700 and no ACL that lets another user in. A command that takes `--state-dir` checks those it uses before it contacts a host. If one is open to others, it stops with `StateInsecure` and names it.
+- **A directory that you give with `--device-dir`** is checked by the host in the same way. It does not start otherwise.
+- **The runtime directory** must have mode 0700 and no ACL entry at all. Otherwise the host does not start, with `EndpointRefused`.
+
+Nothing is repaired for you.
+
+**On Linux, the check sees POSIX ACLs only.** A file system with ACLs of another kind, such as NFSv4, looks like one without any, so an entry there can let another user read the device key without a warning. Keep these directories elsewhere, or look at such ACLs yourself, for NFSv4 with `nfs4_getfacl`.
+
 ## Stopping
 
 There is no stop command. A host that a command started stops by itself after ten minutes without a client. To stop any host now, send its process `SIGTERM` (Ctrl-C for one in the foreground). It finishes the writes it has accepted and exits 0. It gives the answers five seconds to go out; a client that has not received one by then asks again. To find the process:
@@ -42,7 +54,7 @@ A store that fails under a running host stops it with `StoreCorrupt`, `StoreIo` 
 The command prints the code and exits 1. After `StoreCorrupt` or `DerivedMissing` it adds what to do, for example:
 
 ```text
-DerivedMissing
+deve repo status: DerivedMissing
 copy the store directory, then run `deve recover --store '/path/to/store' --repo <hex>`
 ```
 

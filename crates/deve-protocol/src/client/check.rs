@@ -238,7 +238,8 @@ impl Expected {
                         IncompatibleReason::Capability(c) => {
                             self.version == 1 && self.number > 0 && c.index == 0
                         }
-                        IncompatibleReason::Version(v) => self.version != 1 && v.supported == [1],
+                        // A host does not refuse a version that it says it speaks.
+                        IncompatibleReason::Version(v) => !v.supported.contains(&self.version),
                     }
             }
             Error::InvalidPath(p) => {

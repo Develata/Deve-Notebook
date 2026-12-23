@@ -1,9 +1,6 @@
 //! Process-wide setup belongs to the executable, before parsing or threads.
 
 #[cfg(unix)]
-mod cli;
-
-#[cfg(unix)]
 fn initialize() {
     // SAFETY: this is the first operation in the single-threaded entry.
     #[allow(unsafe_code)]
@@ -16,7 +13,7 @@ fn initialize() {
 #[cfg(unix)]
 fn main() -> std::process::ExitCode {
     initialize();
-    cli::run()
+    deve_app::cli::run(deve_app::cli::Env::product()).into()
 }
 
 #[cfg(not(unix))]

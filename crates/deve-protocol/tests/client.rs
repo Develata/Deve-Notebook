@@ -96,6 +96,38 @@ fn correlation() {
     assert!(s.receive(&Outgoing::Result("2", &wrong).to_json()).is_err());
 }
 
+#[test]
+fn a_host_of_another_version() {
+    for (sent, supported, understood) in [
+        (1, &[2][..], true),
+        (1, &[2, 3], true),
+        (2, &[1], true),
+        // No host refuses the version that it says it speaks.
+        (1, &[1], false),
+        (1, &[1, 2], false),
+        (2, &[1, 2], false),
+    ] {
+        let Call::Hello(mut call) = hello() else {
+            unreachable!()
+        };
+        call.version = sent;
+        let answer = Error::IncompatibleClient(IncompatibleDetail {
+            reason: IncompatibleReason::Version(SupportedVersions {
+                supported: supported.to_vec(),
+            }),
+        });
+        let mut s = Session::new(context().repo, context().instance);
+        s.start(&Call::Hello(call)).unwrap();
+        let text = Outgoing::Error(Some("1"), &answer).to_json();
+        match s.receive(&text) {
+            Ok(Some(Response::Error(error))) => assert!(understood && error == answer, "{text}"),
+            Err(Failure::Protocol) => assert!(!understood, "{text}"),
+            other => panic!("{text}: {other:?}"),
+        }
+        assert!(s.closed(), "the host closes after it");
+    }
+}
+
 fn version() -> Version {
     Version {
         count: 0,

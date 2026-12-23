@@ -6,7 +6,7 @@ use std::io::{self, Seek};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::ptr::NonNull;
 
 pub(crate) fn uid() -> u32 {
@@ -21,6 +21,16 @@ pub(crate) fn parent_directory(path: &Path) -> &Path {
     path.parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
+}
+
+/// The real path of the directory that holds `path`, and the name in it. A link at the
+/// name itself is not followed, also not for a trailing slash.
+pub(crate) fn placed(path: &Path) -> io::Result<PathBuf> {
+    let path: PathBuf = path.components().collect();
+    match path.file_name() {
+        Some(name) => Ok(parent_directory(&path).canonicalize()?.join(name)),
+        None => path.canonicalize(),
+    }
 }
 
 /// Make a directory's own name durable.
