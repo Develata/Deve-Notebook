@@ -265,6 +265,33 @@ fn ipc_slow_subscriber_transactions() {
 }
 
 #[test]
+fn ipc_stream_run_ends_at_a_replay() {
+    const BEHIND: usize = 20;
+    run(async {
+        let f = Fixture::initialized();
+        let watch = Watch::default();
+        let host = f.start_with(|config, env| {
+            watched(&watch)(config, env);
+            config.view_budget = 0;
+        });
+        let mut scene = Scene::new(&f, host.client().await.0).await;
+        let (mut raw, _) = host.connected().await;
+        let left = leave(&mut raw, scene.scope()).await;
+        for _ in 0..BEHIND {
+            scene.prepend("x").await;
+        }
+        let before = watch.settled(Point::Page(0)).await;
+        let got = resumed(&mut raw, &[left], SMALL).await;
+        let ends = |p: &&String| p.contains("\"commit.end\"");
+        assert_eq!(got[0].iter().filter(ends).count(), BEHIND);
+        // Every commit's page replayed the document: each had a turn of its
+        // own, between which other connections' jobs go.
+        let turns = watch.settled(Point::Page(0)).await - before;
+        assert!(turns >= BEHIND, "{turns} turns for {BEHIND} replays");
+    });
+}
+
+#[test]
 fn ipc_stream_keeps_up() {
     const BEHIND: usize = 40;
     // Far more than the writer makes before the stream has caught up.
@@ -301,10 +328,11 @@ fn ipc_stream_keeps_up() {
                 while got < BEHIND {
                     got += ends(&[push(&mut raw).await]);
                 }
-                // What it was behind came in a few turns, one commit a part
-                // and an end: far fewer than its pushes.
+                // What it was behind came in a few turns, of up to 16 pushes
+                // each where a commit is a part and an end: far fewer than its
+                // 80 pushes.
                 let turns = watch.count(Point::Page(0)) - before;
-                assert!(turns <= 4, "{turns} turns for {BEHIND} commits");
+                assert!(turns <= 10, "{turns} turns for {BEHIND} commits");
                 caught_up.set(true);
                 got
             },
@@ -331,12 +359,14 @@ fn ipc_snapshot_handover() {
     run(async {
         let f = Fixture::initialized();
         let watch = Watch::default();
-        let host = f.start_with(watched(&watch));
+        // One push a turn, so that a turn ends between the cut and the first
+        // page.
+        let host = f.start_with(|config, env| {
+            watched(&watch)(config, env);
+            config.limits.run_pushes = 1;
+        });
         let mut scene = Scene::new(&f, host.client().await.0).await;
-        // More than a window of text: the first part does not fit beside
-        // snapshot.begin, so the engine's first run ends there.
-        let before = "before".repeat(4000);
-        scene.prepend(&before).await;
+        scene.prepend("before").await;
         let (mut sub, _) = host.client().await;
         // The engine stops once it has handed over snapshot.begin: the cut is
         // taken and no page is kept.
@@ -354,12 +384,11 @@ fn ipc_snapshot_handover() {
         let snapshot = installable(&mut sub).await;
         let mut held = HeldText::default();
         held.apply(&snapshot.content);
-        assert!(parts(&snapshot.content) > 1);
-        assert_eq!(held.string(), before);
+        assert_eq!(held.string(), "before");
         install(&mut sub, &snapshot).await;
         let commit = installable(&mut sub).await;
         held.apply(&commit.content);
-        assert_eq!(held.string(), format!("after {before}"));
+        assert_eq!(held.string(), "after before");
         assert_eq!(held.scalars[0].1, op);
         assert_installed(&mut scene, &commit, &held).await;
         install(&mut sub, &commit).await;
@@ -721,14 +750,24 @@ fn ipc_stream_run_differential() {
                     }
                 });
                 let (mut raw, _) = host.connected().await;
-                resumed(&mut raw, &left, window).await
+                let mut got = resumed(&mut raw, &left, window).await;
+                // And what is there now, as snapshots.
+                let (mut raw, _) = host.connected().await;
+                let text = raw_open(&mut raw, "text", left[0].scope.clone(), window).await;
+                let (tree, before) =
+                    raw_open_after(&mut raw, "tree", left[1].scope.clone(), window).await;
+                got.extend(to_the_end(&mut raw, &[text, tree], before).await);
+                got
             };
             // A window cuts the parts of a large commit, so each has its own.
             for window in [SMALL, WINDOW] {
                 let one = at(1, window, None).await;
-                for stream in &one {
+                for stream in &one[..2] {
                     let ends = |p: &&String| p.contains("\"commit.end\"");
                     assert_eq!(stream.iter().filter(ends).count(), 12);
+                }
+                for snapshot in &one[2..] {
+                    assert!(snapshot.iter().any(|p| p.contains("\"snapshot.end\"")));
                 }
                 for (pushes, views) in [(2, Some(0)), (5, Some(64 << 10)), (64, None)] {
                     let got = at(pushes, window, views).await;

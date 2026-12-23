@@ -293,9 +293,12 @@ impl Streams {
         let Some(i) = self.position(id) else {
             return Ok(());
         };
+        // What still waits in a run is not sent yet.
+        let waiting = self.out.iter().filter(|(owner, _)| *owner == id).count();
         let s = &mut self.list[i];
-        let ahead = || Error::InvalidAck(LastSent { sent: s.sent });
-        if consumed > s.sent {
+        let sent = s.sent - waiting as u64;
+        let ahead = || Error::InvalidAck(LastSent { sent });
+        if consumed > sent {
             return Err(ahead());
         }
         let consumed = consumed.max(s.consumed);

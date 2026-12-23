@@ -520,11 +520,15 @@ fn a_close_or_a_halt_inside_a_run() {
         pushes: vec![(100, false); 3],
         reset: false,
     };
-    // Closed while two pushes wait: they are not sent.
+    // Closed while two pushes wait: they are not sent, and until then they
+    // cannot be acknowledged.
     let mut s = runs_of(64, 2048);
     let pull = pulled(&mut s);
     s.pages(1, made.run(pull.cursor, 10));
     sent(&mut s);
+    let detail = error(ack(&mut s, 1, 2, None), "InvalidAck");
+    assert_eq!(detail, json!({"sent":"1"}));
+    ok(ack(&mut s, 1, 1, None));
     ok(close(&mut s, 1));
     assert!(s.take_push().is_none());
     assert!(pulls(&mut s).is_empty());

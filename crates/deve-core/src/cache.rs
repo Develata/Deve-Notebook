@@ -419,6 +419,11 @@ impl Views {
     }
 
     /// A stream's heads were read from the delivery rows.
+    /// Views read from the log since the counters were last taken.
+    pub(crate) fn loads(&self) -> u64 {
+        self.work.loads
+    }
+
     pub(crate) fn count_scan(&mut self) {
         self.work.scans = self.work.scans.saturating_add(1);
     }

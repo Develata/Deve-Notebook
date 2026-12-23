@@ -208,6 +208,7 @@ impl Streams<'_> {
         let mut pages = Vec::new();
         let mut bytes = 0;
         for _ in 0..pull.pushes {
+            let loads = self.engine.view_loads();
             let mut page = self.page(&pull)?;
             let Page::Push { text, next, .. } = &mut page else {
                 // The tip or a reset ends the run.
@@ -224,7 +225,9 @@ impl Streams<'_> {
             pull.message += 1;
             pages.push(page);
             // Another as long as this one would not fit, so it is not built.
-            if bytes + len > pull.bytes {
+            // A page that had to replay a view ends the run too: the view may
+            // not be kept, and the next page would replay it again.
+            if bytes + len > pull.bytes || self.engine.view_loads() != loads {
                 break;
             }
         }

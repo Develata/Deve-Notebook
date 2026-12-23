@@ -42,7 +42,9 @@ pub struct HostLimits {
     /// Sum of the windows of a connection's streams. Provisional until part 9.
     pub window_total_bytes: u64,
     /// Pushes of one stream the host may build in one turn of its engine. Those
-    /// of a run take one message at most together. Provisional until part 9.
+    /// of a run take one message at most together. Each commit's end registers
+    /// a version, so the default is a quarter of the host's 64 version slots.
+    /// Provisional until part 9.
     pub run_pushes: u32,
     /// Provisional codec read chunk, at most 16 KiB.
     pub read_buffer_bytes: usize,
@@ -79,7 +81,7 @@ impl Default for HostLimits {
             subscriptions: 8,
             window_max_bytes: 4 * MIB as u32,
             window_total_bytes: 8 * MIB,
-            run_pushes: 64,
+            run_pushes: 16,
             read_buffer_bytes: 16 * 1024,
             handshake_ms: 5_000,
             hello_ms: 10_000,

@@ -5695,8 +5695,8 @@ covers = ["subscription-backpressure"]
 state = "required"
 mode = "automated"
 lane = "linux+macos"
-tests = [{ binary = "deve::ipc_streams", test = "ipc_stream_keeps_up" }, { binary = "deve::ipc_streams", test = "ipc_stream_run_differential" }, { binary = "deve-protocol::protocol", test = "streams::a_run_of_any_length_sends_what_one_at_a_time_sends" }]
-control = { spec = "docs/work/2-p6-9.md#A. A run of pushes in one turn", quote = "one push a turn (81 turns for 40 commits)" }
+tests = [{ binary = "deve::ipc_streams", test = "ipc_stream_keeps_up" }, { binary = "deve::ipc_streams", test = "ipc_stream_run_ends_at_a_replay" }, { binary = "deve::ipc_streams", test = "ipc_stream_run_differential" }, { binary = "deve-protocol::protocol", test = "streams::a_run_of_any_length_sends_what_one_at_a_time_sends" }]
+control = { spec = "docs/work/2-p6-9.md#A. A run of pushes in one turn", quote = "one push a turn (80 turns for 40 commits)" }
 
 [[flows]]
 id = "ipc_stream_no_history_walk"

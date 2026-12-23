@@ -108,6 +108,12 @@ impl Engine {
         Ok(self.views.subscribe(branch, scope))
     }
 
+    /// Views read from the log since the counters were last taken: what a
+    /// caller compares to see that a read had to replay.
+    pub fn view_loads(&self) -> u64 {
+        self.views.loads()
+    }
+
     /// Returns and resets work counters for the view replicas.
     pub fn take_view_work(&mut self) -> ViewWork {
         self.views.take_work()
