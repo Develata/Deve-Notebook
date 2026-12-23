@@ -591,25 +591,26 @@ fn the_deadline() {
     let _host = ready(&f, deve());
     f.run = run;
     let (store, pin) = (f.store.to_str().unwrap(), f.pin());
-    let bound = ["--store", store, "--repo", &pin, "--deadline-ms", "700"];
-    let within = |started: Instant| {
+    let bound = |ms| ["--store", store, "--repo", &pin, "--deadline-ms", ms];
+    let within = |started: Instant, ms| {
         let took = started.elapsed();
         assert!(
-            (Duration::from_millis(700)..WAIT).contains(&took),
+            (Duration::from_millis(ms)..WAIT).contains(&took),
             "{took:?}"
         );
     };
 
-    // The host is there, and does not answer the request.
+    // The host is there, and does not answer the request. The bound leaves room for the
+    // command's start and its hello on a busy machine.
     let seen = relay(&f, &elsewhere, |text| match text.contains("repo.status") {
         true => Fate::Hold,
         false => Fate::Pass,
     });
     let started = Instant::now();
-    refused(status(&f, &bound), "DeadlineExceeded");
-    within(started);
+    refused(status(&f, &bound("3000")), "DeadlineExceeded");
+    within(started, 3000);
     assert_eq!(seen.methods(), ["hello", "repo.status"]);
-    let mut json = status(&f, &bound);
+    let mut json = status(&f, &bound("3000"));
     json.arg("--json");
     let (exit, line, _) = failed_line(json);
     assert_eq!(
@@ -622,8 +623,8 @@ fn the_deadline() {
     fs::remove_file(f.socket()).unwrap();
     let seen = relay(&f, &elsewhere, |_| Fate::Hold);
     let started = Instant::now();
-    refused(status(&f, &bound), "HostStartTimeout");
-    within(started);
+    refused(status(&f, &bound("700")), "HostStartTimeout");
+    within(started, 700);
     assert_eq!(seen.methods()[0], "hello");
     assert!(!seen.methods().contains(&"repo.status".to_owned()));
 }
