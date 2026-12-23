@@ -2,6 +2,8 @@
 //! is compared with the events `Engine::subscribe` reports from the live views,
 //! and the state it builds with a snapshot at the version it was given.
 
+mod live;
+
 use super::*;
 use deve_core::Subscription;
 use deve_core::{
@@ -816,6 +818,10 @@ fn a_commit_the_delivery_log_does_not_keep_resets_a_stream_behind_it() {
         let client = Client::open(&mut e, MAIN, scope);
         let events = e.subscribe(MAIN, scope).unwrap();
         e.view_get(MAIN, &At::Tip, scope, None, ALL).unwrap();
+        // A page at the tip: the commit records its step, and the log's
+        // refusal stands all the same.
+        let at_tip = client.page(&mut e, StreamOffset::default(), 1, &mut Read::default());
+        assert_eq!(at_tip.unwrap(), StreamStep::Tip);
         admit_names(&mut e, &w, &["t0", "tX", "m1"]);
         // The resident views still get the whole event.
         assert!(!events.try_recv().unwrap().reset);

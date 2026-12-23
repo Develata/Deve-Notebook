@@ -1,6 +1,8 @@
 //! Current and immutable branch replicas share one byte-budgeted LRU.
 
-use crate::events::{CommitEvent, Interest, RunEdits, ViewChanges, ViewDelta, tree_changes};
+use crate::events::{
+    CommitEvent, Interest, Recorded, RecordedDelta, RunEdits, ViewChanges, ViewDelta, tree_changes,
+};
 use crate::read::{DocumentPage, ReadError, Scope, document_page};
 use crate::rope::Viewer;
 use crate::stream::{Cut, CutView};
@@ -11,12 +13,30 @@ use deve_ledger::store::{
 };
 use deve_model::{BranchId, DocId, Frontier, NodeKind, OpId};
 use std::borrow::Cow;
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 type Key = (ViewTarget, BranchId);
 const MAIN_TREE: Key = (ViewTarget::Tree, BranchId::MAIN);
+
+/// The commits of a followed view, with no page of a stream of it in between,
+/// at which its mark ends. Provisional.
+const MARK_COMMITS: u16 = 256;
+
+/// The marks held at most: one for each stream the candidate limits let be open
+/// at once, 12 connections (D103) of 8 subscriptions. A stream with credit pages
+/// after every commit, so at the cap the mark followed longest ago is a closed
+/// stream's or one that waits for credit. Losing a mark costs a replay.
+const MOST_MARKS: usize = 12 * 8;
+
+/// What a followed view is held to.
+struct Mark {
+    /// The use that was its last page.
+    followed: u128,
+    /// The commits of its view since then.
+    commits: u16,
+}
 
 // Keep live keys contiguous by target. Only the current MAIN tree is exempt.
 // The two indexes share a single copy of each immutable version. `Cut` is what
@@ -129,6 +149,8 @@ struct Slot {
 pub(crate) struct Loads {
     tree: OnceCell<Slot>,
     text: OnceCell<Slot>,
+    /// The resident text the command read in place.
+    borrowed: Cell<Option<Key>>,
 }
 
 impl Loads {
@@ -142,18 +164,24 @@ impl Loads {
 
     /// The views to store once the command has settled.
     pub(crate) fn kept(self) -> Kept {
-        Kept(
-            [self.tree, self.text]
+        Kept {
+            loaded: [self.tree, self.text]
                 .into_iter()
                 .filter_map(OnceCell::into_inner)
                 .map(|slot| (slot.key, slot.entry, slot.held))
                 .collect(),
-        )
+            borrowed: self.borrowed.get(),
+        }
     }
 }
 
-/// The loaded views the cache will keep after the command settles.
-pub(crate) struct Kept(Vec<(Key, Entry, Held)>);
+/// What the cache does with a settled command's views.
+pub(crate) struct Kept {
+    /// The loaded views it will keep.
+    loaded: Vec<(Key, Entry, Held)>,
+    /// The resident text the command read, whose age it renews.
+    borrowed: Option<Key>,
+}
 
 /// View-cache work counted independently of the ledger's judging cache.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -215,6 +243,10 @@ pub(crate) struct Views {
     applied: DeliveryPosition,
     tip: DeliveryPosition,
     work: ViewWork,
+    /// The views a stream follows, at most [`MOST_MARKS`]. A commit records the
+    /// step of a followed view it updates.
+    marks: BTreeMap<Key, Mark>,
+    mark_commits: u16,
     pub(crate) interest: Interest,
 }
 
@@ -231,6 +263,8 @@ impl Views {
             applied: position,
             tip: position,
             work: ViewWork::default(),
+            marks: BTreeMap::new(),
+            mark_commits: MARK_COMMITS,
             interest: Interest::default(),
         };
         reader.at_cut(|cut| {
@@ -328,6 +362,7 @@ impl Views {
     ) -> Result<Cow<'v, TextView>> {
         let key = (ViewTarget::Doc(doc), branch);
         if let Some(view) = self.current_text(doc, branch, heads) {
+            loads.borrowed.set(Some(key));
             return Ok(Cow::Borrowed(view));
         }
         if let Some(slot) = loads.text.get()
@@ -345,18 +380,101 @@ impl Views {
         })
     }
 
-    /// Stores the views a settled command kept, as a read stores a load.
+    /// Stores the views a settled command kept, as a read stores a load, and
+    /// renews the age of the text it read in place: the commit that follows
+    /// and the streams of the document need that view.
     pub(crate) fn keep(&mut self, kept: Kept) {
         if self.applied != self.tip {
             return;
         }
-        for (key, mut entry, _held) in kept.0 {
+        if let Some(key) = kept.borrowed {
+            self.renew(&Live(key));
+        }
+        for (key, mut entry, _held) in kept.loaded {
             self.use_id += 1;
             entry.used = self.use_id;
             self.remove(&Live(key));
             self.insert(Live(key), entry);
         }
         self.trim();
+    }
+
+    /// A page of a stream of `key`: the commits after it record their steps,
+    /// until the mark ends. A cache that keeps nothing marks nothing.
+    pub(crate) fn follow(&mut self, key: Key) {
+        if self.budget == 0 {
+            return;
+        }
+        if self.marks.len() >= MOST_MARKS && !self.marks.contains_key(&key) {
+            let oldest = self.marks.iter().min_by_key(|(_, mark)| mark.followed);
+            if let Some((&oldest, _)) = oldest {
+                self.marks.remove(&oldest);
+            }
+        }
+        self.use_id += 1;
+        let followed = self.use_id;
+        let mark = Mark {
+            followed,
+            commits: 0,
+        };
+        self.marks.insert(key, mark);
+    }
+
+    /// Counts a commit against the marks of what it admits to, resident or
+    /// not, and ends those that are old. An admission to `MAIN` is one to
+    /// every branch's view of the target.
+    fn age_marks(&mut self, admitted: &BTreeSet<Key>) {
+        let mut changed = BTreeSet::new();
+        for &key @ (target, branch) in admitted {
+            let last = if branch == BranchId::MAIN {
+                (target, BranchId([u8::MAX; 16]))
+            } else {
+                key
+            };
+            changed.extend(self.marks.range(key..=last).map(|(&key, _)| key));
+        }
+        for key in changed {
+            let mark = self.marks.get_mut(&key).expect("a mark");
+            mark.commits = mark.commits.saturating_add(1);
+            if mark.commits >= self.mark_commits {
+                self.marks.remove(&key);
+            }
+        }
+    }
+
+    /// The live view of `key`, if it holds every op admitted up to `next`.
+    fn live(&self, key: Key, next: DeliveryPosition) -> Option<&Entry> {
+        let applied = self.applied;
+        (applied.generation == next.generation && applied.number >= next.number)
+            .then(|| self.get(key))
+            .flatten()
+    }
+
+    /// Whether a stream need not hold a view of `key` to go on from `next`.
+    pub(crate) fn live_holds(&self, key: Key, next: DeliveryPosition) -> bool {
+        self.live(key, next).is_some()
+    }
+
+    /// The text of the live view of a document, as [`Self::live`].
+    pub(crate) fn live_text(&self, key: Key, next: DeliveryPosition) -> Option<&TextView> {
+        match &self.live(key, next)?.replica {
+            Replica::Text(view, _) => Some(view),
+            _ => None,
+        }
+    }
+
+    /// Makes the live view of `key` the newest entry, if there is one.
+    pub(crate) fn renew_live(&mut self, key: Key) {
+        self.renew(&Live(key));
+    }
+
+    fn renew(&mut self, key: &CacheKey) {
+        if let Some(entry) = self.entries.get_mut(key) {
+            self.by_use.remove(&(entry.used, key.clone()));
+            self.use_id += 1;
+            entry.used = self.use_id;
+            self.by_use.insert((entry.used, key.clone()));
+        }
     }
 
     /// The position of the last commit the views are updated for.
@@ -441,6 +559,29 @@ impl Views {
         }
     }
 
+    #[cfg(feature = "testkit")]
+    pub(crate) fn evict_live(&mut self) {
+        let live: Vec<_> = self
+            .entries
+            .keys()
+            .filter(|key| matches!(key, Live(_)))
+            .cloned()
+            .collect();
+        for key in live {
+            self.remove(&key);
+        }
+    }
+
+    #[cfg(feature = "testkit")]
+    pub(crate) fn marks(&self) -> usize {
+        self.marks.len()
+    }
+
+    #[cfg(feature = "testkit")]
+    pub(crate) fn set_mark_commits(&mut self, commits: u16) {
+        self.mark_commits = commits;
+    }
+
     pub(crate) fn take_work(&mut self) -> ViewWork {
         std::mem::take(&mut self.work)
     }
@@ -463,6 +604,7 @@ impl Views {
         self.by_use.clear();
         self.entries.clear();
         self.main = None;
+        self.marks.clear();
     }
 
     pub(crate) fn rebuilt(&mut self, reader: &Reader) -> Result<()> {
@@ -682,7 +824,14 @@ impl Views {
         })
     }
 
-    pub(crate) fn update(&mut self, reader: &Reader, commit: &CommitInfo) -> Result<CommitEvent> {
+    /// Applies `commit` to the resident views. Beside the commit's event it
+    /// gives the record of each followed view it updated.
+    pub(crate) fn update(
+        &mut self,
+        reader: &Reader,
+        commit: &CommitInfo,
+    ) -> Result<(CommitEvent, Vec<Recorded>)> {
+        let reset = || (CommitEvent::reset(commit), Vec::new());
         self.tip = commit.position();
         let previous = self.applied;
         self.applied = self.tip;
@@ -691,7 +840,7 @@ impl Views {
             || previous.number.checked_add(1) != Some(self.tip.number)
         {
             self.clear();
-            return Ok(CommitEvent::reset(commit));
+            return Ok(reset());
         }
 
         let watched = self.interest.keys();
@@ -700,6 +849,7 @@ impl Views {
             .iter()
             .filter_map(|entry| Some((ViewTarget::from_target(entry.target)?, entry.branch)))
             .collect();
+        self.age_marks(&admitted);
         let mut touched = BTreeSet::new();
         for key @ (target, branch) in admitted {
             if branch == BranchId::MAIN {
@@ -736,7 +886,7 @@ impl Views {
         } else {
             let Ok(prior) = reader.live_cut(previous, &groups)? else {
                 self.clear();
-                return Ok(CommitEvent::reset(commit));
+                return Ok(reset());
             };
             prior.heads
         };
@@ -769,6 +919,7 @@ impl Views {
         })?;
 
         let mut deltas = BTreeMap::new();
+        let mut followed = BTreeMap::new();
         touched.extend(missing);
         for key in touched {
             let mut entry = self
@@ -777,16 +928,21 @@ impl Views {
                 .expect("resident or loaded view");
             let live = watched.contains(&key);
             if let Some(heads) = after.remove(&key) {
+                let marked = self.marks.contains_key(&key);
                 let delta = match &mut entry.replica {
                     Replica::Text(view, viewer) => {
                         let mut sink = RunEdits::default();
                         if !reader.update_text(view, commit, &mut sink)? {
                             self.clear();
-                            return Ok(CommitEvent::reset(commit));
+                            return Ok(reset());
                         }
                         let edits = sink.finish(view);
                         if let Some(viewer) = viewer.as_mut().filter(|_| live) {
                             viewer.apply(&edits);
+                        }
+                        if marked {
+                            let runs = RecordedDelta::Text(sink.into_runs());
+                            followed.insert(key, (heads.clone(), runs));
                         }
                         ViewDelta::Text(edits)
                     }
@@ -794,9 +950,14 @@ impl Views {
                         let old = view.nodes();
                         if !reader.update_tree(view, commit)? {
                             self.clear();
-                            return Ok(CommitEvent::reset(commit));
+                            return Ok(reset());
                         }
-                        ViewDelta::Tree(reader.at_cut(|cut| tree_changes(&cut, old, view.nodes()))?)
+                        let list = reader.at_cut(|cut| tree_changes(&cut, old, view.nodes()))?;
+                        if marked {
+                            let list = RecordedDelta::Tree(list.clone());
+                            followed.insert(key, (heads.clone(), list));
+                        }
+                        ViewDelta::Tree(list)
                     }
                     Replica::Cut(_) => unreachable!("only replicas are live"),
                 };
@@ -809,6 +970,8 @@ impl Views {
             }
         }
         self.trim();
+        let mut recorded = Vec::with_capacity(followed.len());
+        let next = self.tip;
         let views = reader.at_cut(|cut| {
             let keys: BTreeSet<_> = watched.into_iter().chain(deltas.keys().copied()).collect();
             keys.into_iter()
@@ -817,10 +980,22 @@ impl Views {
                         ViewTarget::Tree => (Scope::Tree, None),
                         ViewTarget::Doc(doc) => (Scope::Document(doc), Some(doc)),
                     };
+                    let version = version::branch_tip(&cut, branch, doc, false)?;
+                    if let Some((heads, delta)) = followed.remove(&key) {
+                        recorded.push(Recorded {
+                            at: previous,
+                            next,
+                            branch,
+                            scope,
+                            version: version.clone(),
+                            heads,
+                            delta,
+                        });
+                    }
                     Ok(ViewChanges {
                         branch,
                         scope,
-                        version: version::branch_tip(&cut, branch, doc, false)?,
+                        version,
                         delta: deltas
                             .remove(&key)
                             .unwrap_or_else(|| ViewDelta::empty(target)),
@@ -828,7 +1003,7 @@ impl Views {
                 })
                 .collect::<Result<Vec<_>>>()
         })?;
-        Ok(CommitEvent::from_commit(commit, views))
+        Ok((CommitEvent::from_commit(commit, views), recorded))
     }
 
     #[cfg(feature = "testkit")]

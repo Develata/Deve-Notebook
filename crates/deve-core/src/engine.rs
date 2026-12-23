@@ -47,6 +47,9 @@ pub struct Engine {
     skip_commit_info: bool,
     #[cfg(feature = "testkit")]
     fail_next_diff_check: bool,
+    /// Stream pages that offered a step a commit recorded.
+    #[cfg(feature = "testkit")]
+    pub(crate) recorded_served: u64,
 }
 
 impl Engine {
@@ -74,6 +77,8 @@ impl Engine {
             skip_commit_info: false,
             #[cfg(feature = "testkit")]
             fail_next_diff_check: false,
+            #[cfg(feature = "testkit")]
+            recorded_served: 0,
         })
     }
 
@@ -86,8 +91,8 @@ impl Engine {
         }
         #[cfg(feature = "testkit")]
         let _events = crate::Point::EventsBegin.enter();
-        let events = match self.views.update(&self.reader, commit) {
-            Ok(events) => events,
+        let (events, recorded) = match self.views.update(&self.reader, commit) {
+            Ok(updated) => updated,
             Err(error) => {
                 // Covers all reads in Views::update, including the live cut,
                 // delivery proofs and placements outside replica updates.
@@ -96,6 +101,9 @@ impl Engine {
                 return Err(error);
             }
         };
+        for record in recorded {
+            self.keep_step(record);
+        }
         self.views.interest.publish(events, commit);
         Ok(())
     }

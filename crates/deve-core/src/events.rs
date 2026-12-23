@@ -179,6 +179,30 @@ impl Interest {
     }
 }
 
+/// What one commit did to a view a stream follows, as whatever applied the
+/// commit to that view reports it (P6 part 9, option C). Plain data: the
+/// stream makes its step from this and does not ask who applied the commit.
+pub(crate) struct Recorded {
+    /// The delivery position before the commit.
+    pub(crate) at: DeliveryPosition,
+    /// The position after it.
+    pub(crate) next: DeliveryPosition,
+    pub(crate) branch: BranchId,
+    pub(crate) scope: Scope,
+    /// The scope's tip after the commit, as the commit's event gives it.
+    pub(crate) version: Frontier,
+    /// The heads of the scope's own target after it: what a view is loaded at.
+    pub(crate) heads: Frontier,
+    pub(crate) delta: RecordedDelta,
+}
+
+pub(crate) enum RecordedDelta {
+    /// The runs as the view reported them, not yet joined.
+    Text(Vec<RunEdit>),
+    Tree(Vec<TreeChange>),
+}
+
+#[derive(Clone, Copy)]
 pub(crate) enum RunEdit {
     Insert {
         pos: u32,
@@ -215,10 +239,10 @@ impl RunEdits {
         self.0
     }
 
-    pub(crate) fn finish(self, view: &TextView) -> Vec<TextChange> {
+    pub(crate) fn finish(&self, view: &TextView) -> Vec<TextChange> {
         self.0
-            .into_iter()
-            .map(|edit| match edit {
+            .iter()
+            .map(|&edit| match edit {
                 RunEdit::Insert {
                     pos,
                     op,
