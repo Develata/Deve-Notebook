@@ -18,9 +18,8 @@ use common::{
         run,
     },
     pages::{MOST_PAGES, Pages},
-    private,
     reads::{Peer, committed, make, namesakes, node, splice},
-    relay::{Fate, Seen, relay},
+    relay::{Fate, Seen, answered, behind},
 };
 use deve_model::{
     ActorId, BranchId, Frontier, IntentId, NodeId, NodeKind, OpId, Payload, Revocation,
@@ -781,35 +780,9 @@ fn failed_line_or_done(command: Process) -> String {
     }
 }
 
-/// An error of the host's, in answer to `call`.
-fn answered(call: &str, error: &Error<'_>) -> Fate {
-    let call: Value = serde_json::from_str(call).unwrap();
-    Fate::Say(format!(
-        r#"{{"jsonrpc":"2.0","id":{},"error":{}}}"#,
-        call["id"],
-        error.to_json()
-    ))
-}
-
 /// The host's answer to `call`, made up.
 fn replied(call: &Value, result: &Value) -> Fate {
     Fate::Say(json!({"jsonrpc": "2.0", "id": call["id"], "result": result}).to_string())
-}
-
-/// The CLI's side of a host that serves elsewhere from now on. A relay with this `fate`
-/// stands at its place.
-fn behind(f: &mut Fixture, fate: impl Fn(&str) -> Fate + Send + Sync + 'static) -> (Fixture, Seen) {
-    let elsewhere = f.base.path().join("elsewhere");
-    private(&elsewhere);
-    let front = Fixture {
-        base: tempfile::tempdir().unwrap(),
-        repo: f.repo,
-        store: f.store.clone(),
-        device: f.device.clone(),
-        run: std::mem::replace(&mut f.run, elsewhere.clone()),
-    };
-    let seen = relay(&front, &elsewhere, fate);
-    (front, seen)
 }
 
 /// `behind`, and the host drops the version before each later page of a view for which the

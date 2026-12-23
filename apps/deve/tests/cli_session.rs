@@ -97,10 +97,10 @@ fn a_node_and_a_version_as_the_user_names_them() {
         let encoded = path::encoded("/lit%252F/100%2525").unwrap();
         assert_eq!(literal, encoded);
         let wanted = Node::Path(TreeRoot::Root, literal);
-        let (id, tip) = session::node(&mut client, main, At::Tip, &wanted)
+        let (id, kind, tip) = session::node(&mut client, main, At::Tip, &wanted)
             .await
             .unwrap();
-        assert_eq!(id, node(doc));
+        assert_eq!((id, kind), (node(doc), Some(NodeKind::Doc)));
         let heads = session::heads(&mut client, &tip).await.unwrap();
         assert!(heads.iter().any(|&head| head == doc), "{heads:?}");
 
@@ -114,7 +114,7 @@ fn a_node_and_a_version_as_the_user_names_them() {
         ] {
             let at = session::at(&mut client, &version).await.unwrap();
             match session::node(&mut client, main, at, &wanted).await {
-                Ok((id, _)) => assert!(there && id == node(doc), "{version:?}"),
+                Ok((id, ..)) => assert!(there && id == node(doc), "{version:?}"),
                 Err(CallError::Refused(refusal)) => {
                     assert!(!there, "{version:?}: {refusal:?}");
                     assert_eq!(refusal.code.name(), Code::PathNotFound.name());
@@ -137,12 +137,12 @@ fn a_node_and_a_version_as_the_user_names_them() {
         )
         .await;
         let named = Node::Path(TreeRoot::Root, vec![name.to_owned()]);
-        let (id, version) = session::node(&mut client, main, At::Tip, &Node::Id(unknown))
+        let (id, kind, version) = session::node(&mut client, main, At::Tip, &Node::Id(unknown))
             .await
             .unwrap();
-        assert_eq!(id, unknown);
+        assert_eq!((id, kind), (unknown, None), "nobody says what an ID is");
         assert_eq!(version.heads.unwrap().len(), version.count as usize);
-        let (by_name, _) = session::node(&mut client, main, At::Tip, &named)
+        let (by_name, ..) = session::node(&mut client, main, At::Tip, &named)
             .await
             .unwrap();
         assert_ne!(by_name, unknown);

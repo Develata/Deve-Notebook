@@ -5,13 +5,14 @@
 mod common;
 
 use common::{
-    Fixture, WAIT,
+    Fixture,
     cli::{Stream, Untouched, ask, configure, done, listed, refused_as, result, root, said},
     deve,
     host::{command, run},
+    killed::killed,
     mode, private,
     reads::{Peer, committed, make, node, splice},
-    ready, until,
+    ready,
 };
 use deve_app::{cli, steps};
 use deve_model::{
@@ -24,15 +25,10 @@ use deve_protocol::client::Response;
 use serde_json::{Value, json};
 use std::{
     cell::Cell,
-    env,
-    ffi::OsString,
     fs,
     os::unix::fs::{MetadataExt, symlink},
-    path::{Path, PathBuf},
-    process::{Command as Process, Stdio},
+    path::Path,
     rc::Rc,
-    thread,
-    time::{Duration, Instant},
 };
 
 fn with_cli(test: impl Future<Output = ()>) {
@@ -316,63 +312,9 @@ fn an_export_is_a_line_for_each_node_and_document_however_the_host_pages() {
 
 // ---------------------------------------------------------------- kills
 
-/// The arguments of a checkout inside a child of the test, and the step at which it stops.
-const ARGS: &str = "DEVE_CHECKOUT_TEST_ARGS";
-const STOP: &str = "DEVE_CHECKOUT_TEST_STOP";
-const MARK: &str = "DEVE_CHECKOUT_TEST_MARK";
-
-/// The CLI of the library, which counts the steps of a checkout. The product has none.
 #[test]
-fn checkout_child() {
-    let Ok(args) = env::var(ARGS) else { return };
-    let stop: usize = env::var(STOP).unwrap().parse().unwrap();
-    let mark = PathBuf::from(env::var_os(MARK).unwrap());
-    let taken = Cell::new(0);
-    steps::observe(move |step| {
-        taken.set(taken.get() + 1);
-        if taken.get() == stop {
-            fs::write(&mark, step).unwrap();
-            // Only the kill ends this.
-            thread::sleep(Duration::from_secs(600));
-        }
-    });
-    let args: Vec<String> = serde_json::from_str(&args).unwrap();
-    let exit = cli::run(cli::Env {
-        args: args.into_iter().map(OsString::from).collect(),
-        exe: Ok(deve().to_owned()),
-        ..cli::Env::product()
-    });
-    assert_eq!(exit, 0);
-}
-
-fn arguments(command: &Process) -> Vec<String> {
-    let args = command.get_args();
-    args.map(|arg| arg.to_str().unwrap().to_owned()).collect()
-}
-
-/// Run a checkout to its step number `stop`, and kill it there. Its step is `None` if it
-/// ended before.
-fn killed(line: &Process, stop: usize, mark: &Path) -> Option<String> {
-    let mut child = Process::new(env::current_exe().unwrap())
-        .args(["--exact", "checkout_child", "--nocapture"])
-        .env(ARGS, serde_json::to_string(&arguments(line)).unwrap())
-        .env(STOP, stop.to_string())
-        .env(MARK, mark)
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut ended = None;
-    until(Instant::now() + WAIT, || {
-        ended = child.try_wait().unwrap();
-        ended.is_some() || fs::read_to_string(mark).is_ok_and(|step| !step.is_empty())
-    });
-    if let Some(status) = ended {
-        assert!(status.success());
-        return None;
-    }
-    child.kill().unwrap();
-    child.wait().unwrap();
-    Some(fs::read_to_string(mark).unwrap())
+fn cli_child() {
+    common::killed::child();
 }
 
 /// `cli_checkout_atomic`: a kill at any step.
@@ -400,7 +342,7 @@ fn a_killed_checkout_leaves_its_target_whole_or_absent() {
             private(&out);
             let target = out.join("new");
             let mark = f.base.path().join(format!("mark{stop}"));
-            let Some(step) = killed(&line(&target), stop, &mark) else {
+            let Some(step) = killed(&line(&target), stop, &mark, Path::new("/dev/null")) else {
                 assert_eq!(names(&out), ["new"]);
                 break;
             };

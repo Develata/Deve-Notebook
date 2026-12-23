@@ -4,16 +4,17 @@
 #[allow(dead_code)]
 mod common;
 
-use common::{Running, WAIT, cli::terminal};
+use common::{
+    Running, WAIT,
+    cli::{at_terminal, terminal, types},
+};
 use deve_app::cli::prompt;
 use std::{
     env,
     fs::File,
-    io::{self, Read, Write},
-    os::{fd::AsRawFd, unix::process::CommandExt},
+    io::{self, Write},
+    os::unix::process::CommandExt,
     process::Command,
-    sync::mpsc,
-    thread,
     time::Instant,
 };
 
@@ -41,23 +42,7 @@ fn ask(terminal: Option<&File>) -> String {
         .arg0(CHILD)
         .args(["--exact", "asker", "--nocapture"])
         .stdin(input);
-    let terminal = terminal.map(AsRawFd::as_raw_fd);
-    // SAFETY: setsid and ioctl are async-signal-safe, and act on the child alone. The
-    // parent keeps the descriptor open until the child has started.
-    #[allow(unsafe_code)]
-    unsafe {
-        child.pre_exec(move || {
-            if libc::setsid() == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            match terminal {
-                Some(fd) if libc::ioctl(fd, libc::TIOCSCTTY as _, 0) == -1 => {
-                    Err(io::Error::last_os_error())
-                }
-                _ => Ok(()),
-            }
-        });
-    }
+    at_terminal(&mut child, terminal);
     let out = Running::spawn(child).output(Instant::now() + WAIT);
     assert!(out.status.success(), "{out:?}");
     let out = String::from_utf8(out.stdout).unwrap();
@@ -81,27 +66,11 @@ fn only_a_typed_yes_confirms() {
         let (mut user, program) = terminal();
         // Typed too early.
         user.write_all(b"yes\n").unwrap();
-        // What the child writes is read meanwhile: on macOS its end waits until the
-        // terminal is drained.
-        let (send, shown) = mpsc::channel();
-        thread::spawn(move || {
-            let (mut bytes, mut all) = ([0; 256], Vec::new());
-            let mut typed = Some(typed);
-            while let Ok(count @ 1..) = user.read(&mut bytes) {
-                all.extend_from_slice(&bytes[..count]);
-                if all.ends_with(b"to go on: ")
-                    && let Some(typed) = typed.take()
-                {
-                    user.write_all(typed.as_bytes()).unwrap();
-                }
-            }
-            let _ = send.send(all);
-        });
+        let shown = types(user, typed);
         assert_eq!(ask(Some(&program)), answer, "{typed:?}");
         drop(program);
         // The end of the terminal ends the reader.
-        let all = shown.recv_timeout(WAIT).unwrap();
-        let shown = String::from_utf8_lossy(&all);
+        let shown = shown.recv_timeout(WAIT).unwrap();
         assert!(shown.contains("Merge onto \\u{1b}[2J"), "{shown:?}");
         assert!(!shown.contains('\u{1b}'), "{shown:?}");
     }

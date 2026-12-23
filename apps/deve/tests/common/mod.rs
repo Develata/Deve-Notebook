@@ -2,11 +2,17 @@
 /// What the CLI's suites share.
 #[allow(dead_code)]
 pub mod cli;
+/// Hosts that are killed at a point of a commit.
+#[allow(dead_code)]
+pub mod doomed;
 /// Hosts that a fault stops.
 #[allow(dead_code)]
 pub mod faults;
 #[allow(dead_code)]
 pub mod host;
+/// The CLI, killed at a step.
+#[allow(dead_code)]
+pub mod killed;
 #[allow(dead_code)]
 pub mod pages;
 /// Helpers of the read suites.
@@ -26,6 +32,9 @@ pub mod spawned;
 pub mod streams;
 #[allow(dead_code)]
 pub mod upload;
+/// What the suites of the CLI's writes share.
+#[allow(dead_code)]
+pub mod writes;
 
 use deve_app::{device::DeviceKey, endpoint::SocketName};
 use deve_ledger::{

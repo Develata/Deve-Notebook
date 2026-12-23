@@ -7,14 +7,16 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     fs::{self, File},
-    io::{self, Write},
+    io::{self, Read, Write},
     os::{
-        fd::FromRawFd,
-        unix::{fs::MetadataExt, net::UnixListener},
+        fd::{AsRawFd, FromRawFd},
+        unix::{fs::MetadataExt, net::UnixListener, process::CommandExt},
     },
     path::{Path, PathBuf},
     process::{Command, Output},
     rc::Rc,
+    sync::mpsc,
+    thread,
     time::Instant,
 };
 
@@ -217,4 +219,58 @@ pub fn terminal() -> (File, File) {
         assert_eq!(made, 0, "{}", io::Error::last_os_error());
         (File::from_raw_fd(user), File::from_raw_fd(program))
     }
+}
+
+/// Give the child a session of its own, and with it `terminal` as its controlling one, or
+/// none. The caller keeps the terminal open until the child has started.
+pub fn at_terminal(command: &mut Command, terminal: Option<&File>) {
+    let terminal = terminal.map(AsRawFd::as_raw_fd);
+    // SAFETY: setsid and ioctl are async-signal-safe, and act on the child alone.
+    #[allow(unsafe_code)]
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            match terminal {
+                Some(fd) if libc::ioctl(fd, libc::TIOCSCTTY as _, 0) == -1 => {
+                    Err(io::Error::last_os_error())
+                }
+                _ => Ok(()),
+            }
+        });
+    }
+}
+
+/// Type `typed` once the program at this terminal asks, and give all that it showed after
+/// its end. What the child writes is read meanwhile: on macOS its end waits until the
+/// terminal is drained.
+pub fn types(mut user: File, typed: &'static str) -> mpsc::Receiver<String> {
+    let (send, shown) = mpsc::channel();
+    thread::spawn(move || {
+        let (mut bytes, mut all) = ([0; 256], Vec::new());
+        let mut typed = Some(typed);
+        while let Ok(count @ 1..) = user.read(&mut bytes) {
+            all.extend_from_slice(&bytes[..count]);
+            if all.ends_with(b"to go on: ")
+                && let Some(typed) = typed.take()
+            {
+                user.write_all(typed.as_bytes()).unwrap();
+            }
+        }
+        let _ = send.send(String::from_utf8_lossy(&all).into_owned());
+    });
+    shown
+}
+
+/// Run a command at a terminal where its user types this when asked. Gives what it says as
+/// [`said`] does, and what the terminal showed.
+pub fn asked(mut command: Command, typed: &'static str) -> ((i32, String, String), String) {
+    let (user, program) = terminal();
+    at_terminal(&mut command, Some(&program));
+    let shown = types(user, typed);
+    let said = said(command);
+    // The end of the terminal ends the reader.
+    drop(program);
+    (said, shown.recv_timeout(WAIT).unwrap())
 }

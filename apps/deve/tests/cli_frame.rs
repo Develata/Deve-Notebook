@@ -12,7 +12,7 @@ use common::{
         refused_as, root, said,
     },
     deve, mode, private, ready,
-    relay::{Fate, relay},
+    relay::{Fate, answered, behind, relay},
     spawned::Spawner,
 };
 use deve_app::cli;
@@ -438,6 +438,7 @@ fn the_last_line() {
         "repo": pin,
         "instance": instance,
         "result": result,
+        "notices": {"orphaned": 0},
     });
     assert_eq!(line, done);
     let (exit, out, err) = said(status(&f, &["--store", store, "--repo", &pin]));
@@ -506,6 +507,29 @@ fn a_host_of_another_version() {
     let said = refused(status(&f, &args), "IncompatibleClient");
     assert!(said.contains("another version"), "{said}");
     assert_eq!(seen.methods(), ["hello"], "no request is sent");
+}
+
+/// A host that is about to end says so to a new client. The CLI asks the next one.
+#[test]
+fn a_host_that_is_stopping_is_not_the_last_word() {
+    let mut f = Fixture::new();
+    let first = std::sync::Mutex::new(true);
+    let (front, seen) = behind(&mut f, move |text| {
+        match std::mem::replace(&mut *first.lock().unwrap(), false) {
+            true => answered(
+                text,
+                &Error::StoreStopped(StopCause {
+                    cause: ErrorCode::StoreIo,
+                }),
+            ),
+            false => Fate::Pass,
+        }
+    });
+    let _host = ready(&f, deve());
+    let args = ["--store", front.store.to_str().unwrap(), "--repo", &f.pin()];
+    let (exit, out, err) = said(status(&front, &args));
+    assert_eq!((exit, &err[..]), (0, ""), "{out}");
+    assert_eq!(seen.methods(), ["hello", "hello", "repo.status"]);
 }
 
 #[test]
