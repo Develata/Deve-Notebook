@@ -620,6 +620,7 @@ fn a_refused_start_has_the_hosts_code() {
     let error = json!({"code": Code::StoreMissing.name(), "detail": {}});
     assert_eq!((exit, &line["error"]), (1, &error));
     assert!(line.get("repo").is_none(), "no host was reached: {line}");
+    assert_eq!(fs::read_dir(&f.store).unwrap().count(), 0, "a wrong place");
 
     // The reason stands in the wire's detail, and for people beside the code.
     mode(&f.run, 0o755);
