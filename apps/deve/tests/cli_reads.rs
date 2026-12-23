@@ -12,14 +12,18 @@ use common::{
         terminal,
     },
     deve,
-    host::{command, entry, grant::AUTHOR, run},
+    host::{
+        command,
+        grant::{AUTHOR, grant_op, signed},
+        run,
+    },
     pages::{MOST_PAGES, Pages},
     private,
     reads::{Peer, committed, make, namesakes, node, splice},
     relay::{Fate, Seen, relay},
 };
 use deve_model::{
-    ActorId, BranchId, Frontier, IntentId, NodeId, NodeKind, OpId,
+    ActorId, BranchId, Frontier, IntentId, NodeId, NodeKind, OpId, Payload,
     json::Encode,
     request::{Command, CommandBase},
     wire::*,
@@ -31,7 +35,10 @@ use std::{
     io::Read,
     os::fd::OwnedFd,
     process::{Command as Process, Stdio},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     thread,
     time::Instant,
 };
@@ -121,7 +128,12 @@ async fn notebook(f: &Fixture, peer: &mut Peer) -> Notebook {
         };
         write(f, peer, n, put).await;
     }
-    let grant = Call::EntrySubmit(entry(f, 20));
+    let mut grant = grant_op(f.repo, f.key(), 20, [f.genesis()].into());
+    if let Payload::Grant(grant) = &mut grant.payload {
+        grant.label = "la\u{1b}ptop".into();
+        grant.authors[0].label = "Al\nice".into();
+    }
+    let grant = Call::EntrySubmit(f.entry(20, &signed(&grant)));
     committed(peer.call(&grant).await.unwrap());
     Notebook {
         notes,
@@ -324,13 +336,19 @@ fn every_listing_is_what_a_raw_client_reads() {
                 "version: heads:",
             ),
             case(&["branch", "list"], vec![], aliases, 3, " a\\nb\n"),
-            case(&["identity", "grants"], vec![], grants(None), 2, "Alice"),
+            case(
+                &["identity", "grants"],
+                vec![],
+                grants(None),
+                2,
+                " Al\\nice\n",
+            ),
             case(
                 &["identity", "grants"],
                 vec!["--grantee", &key_text],
                 grants(Some(key)),
                 2,
-                "device",
+                " la\\u{1b}ptop\n",
             ),
         ];
         for case in cases {
@@ -721,9 +739,9 @@ fn answered(call: &str, error: &Error<'_>) -> Fate {
     ))
 }
 
-/// The CLI's side of a host that drops a version between two pages, `drops` times. The host
-/// of `f` serves elsewhere from now on, and a relay stands at its place.
-fn dropping(f: &mut Fixture, drops: usize) -> (Fixture, Seen) {
+/// The CLI's side of a host that drops a version between two pages, as often as the counter
+/// says. The host of `f` serves elsewhere from now on, and a relay stands at its place.
+fn dropping(f: &mut Fixture, drops: usize) -> (Fixture, Seen, Arc<AtomicUsize>) {
     let elsewhere = f.base.path().join("elsewhere");
     private(&elsewhere);
     let front = Fixture {
@@ -733,7 +751,8 @@ fn dropping(f: &mut Fixture, drops: usize) -> (Fixture, Seen) {
         device: f.device.clone(),
         run: std::mem::replace(&mut f.run, elsewhere.clone()),
     };
-    let left = AtomicUsize::new(drops);
+    let drops = Arc::new(AtomicUsize::new(drops));
+    let left = drops.clone();
     let seen = relay(&front, &elsewhere, move |text| {
         let take = |left: usize| left.checked_sub(1);
         let later_page = text.contains("\"view.get\"") && text.contains("\"page\"");
@@ -746,14 +765,14 @@ fn dropping(f: &mut Fixture, drops: usize) -> (Fixture, Seen) {
         }
         Fate::Pass
     });
-    (front, seen)
+    (front, seen, drops)
 }
 
 #[test]
 fn a_dropped_version_is_registered_again_if_its_heads_are_known() {
     with_cli(async {
         let mut f = Fixture::initialized();
-        let (front, seen) = dropping(&mut f, 1);
+        let (front, seen, drops) = dropping(&mut f, 1);
         let host = f.start_with(|config, _| config.reads.units.view = 100);
         let (mut peer, _) = host.client().await;
         // Each document has one head. The tree's last op is below one of them.
@@ -790,6 +809,13 @@ fn a_dropped_version_is_registered_again_if_its_heads_are_known() {
         let version = version.unwrap();
         assert!(version.starts_with("ref:"), "{version}");
         assert_eq!(done(ask(&front, &view, &["--at", version])), text);
+
+        // A host that drops it each time is asked once more, and no further.
+        drops.store(usize::MAX, Ordering::SeqCst);
+        let (exit, _, err) = said(ask(&front, &view, &["--at", &at]));
+        assert_eq!(exit, 1);
+        assert!(err.starts_with("deve view: FrontierRefExpired\n"), "{err}");
+        assert_eq!(count("frontier.finish"), 4);
     });
 }
 
@@ -797,7 +823,7 @@ fn a_dropped_version_is_registered_again_if_its_heads_are_known() {
 fn a_dropped_version_whose_heads_are_not_known_ends_the_read() {
     with_cli(async {
         let mut f = Fixture::initialized();
-        let (front, seen) = dropping(&mut f, usize::MAX);
+        let (front, seen, _) = dropping(&mut f, usize::MAX);
         let host = f.start_with(|config, _| config.reads.units.view = 1);
         let (mut peer, _) = host.client().await;
         let doc = make(&f, &mut peer, 2, NodeKind::Doc, NodeId::ROOT, "doc", &[]).await;

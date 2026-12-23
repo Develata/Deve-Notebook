@@ -152,6 +152,8 @@ impl Draft<'_> {
         let failed = |source| target.failed(source);
         self.file.flush().map_err(failed)?;
         self.file.get_ref().sync_all().map_err(failed)?;
+        #[cfg(test)]
+        crate::test_support::synced(self.file.get_ref(), None);
         #[cfg(feature = "testkit")]
         reached("synced");
         match target.directory.link(self.temp.name(), &target.name) {
@@ -323,6 +325,28 @@ mod tests {
 
         fs::create_dir(&root).unwrap();
         assert_eq!(refused(find("root/new")), "CheckoutRefused:InsideData");
+    }
+
+    #[cfg(feature = "testkit")]
+    #[test]
+    fn the_text_is_durable_before_its_name_and_the_name_at_the_end() {
+        use crate::test_support::{is_durable, is_durably_gone};
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("new");
+        let bytes = |path: &Path| is_durable(path, path, true);
+        let named = path.clone();
+        crate::steps::observe(move |step| {
+            if step == "linked" {
+                assert!(bytes(&named));
+            }
+        });
+        let target = Target::find(&path, &[]).unwrap();
+        let mut draft = target.begin().unwrap();
+        draft.write("whole").unwrap();
+        let temporary = draft.temp.name().to_str().unwrap().to_owned();
+        draft.publish().unwrap();
+        assert!(is_durable(scratch.path(), &path, true));
+        assert!(is_durably_gone(&scratch.path().join(temporary)));
     }
 
     #[test]
