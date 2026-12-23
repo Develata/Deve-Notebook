@@ -108,6 +108,14 @@ impl Session {
     pub fn limits(&self) -> Option<&Limits> {
         self.peer.as_ref().map(|p| &p.limits)
     }
+    /// The host's own key, which every session has until it is bound to another.
+    pub fn host_key(&self) -> Option<SignerKey> {
+        self.peer.as_ref().map(|p| p.host)
+    }
+    /// The author that the host's key had at hello.
+    pub fn author(&self) -> Option<ActorId> {
+        self.peer.as_ref().and_then(|p| p.author)
+    }
     fn message_limit(&self) -> usize {
         self.limits().map_or(self.local_max, |w| {
             self.local_max.min(w.message_bytes as usize)

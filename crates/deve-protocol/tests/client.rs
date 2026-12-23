@@ -52,6 +52,14 @@ fn check(call: Call<'_>, reply: Reply<'_>, ok: bool) {
     assert_eq!(s.closed(), !ok);
 }
 #[test]
+fn the_host_and_its_author_are_known_since_hello() {
+    let s = Session::new(context().repo, context().instance);
+    assert_eq!((s.host_key(), s.author()), (None, None));
+    let s = ready();
+    assert_eq!(s.host_key(), Some(context().host_key));
+    assert_eq!(s.author(), Some(ActorId([5; 32])));
+}
+#[test]
 fn correlation() {
     let status = Reply::RepoStatus(RepoStatusResult {
         repo: context().repo,
