@@ -7,7 +7,7 @@
 use crate::spike2::shared::{Class, Shared};
 use deve_model::OpId;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, VecDeque, hash_map::Entry},
     sync::{Mutex, atomic::Ordering},
     time::Instant,
 };
@@ -69,7 +69,9 @@ impl Board {
         if let Some(open) = inner.waiting.remove(&op) {
             inner.viewed(&open, at, behind_call);
             sh.resolved[usize::from(open.client)].fetch_add(1, Ordering::SeqCst);
-        } else if inner.arrived.insert(op, (at, behind_call)).is_none() {
+        } else if let Entry::Vacant(first) = inner.arrived.entry(op) {
+            // Every later push names a head again: the first one is the time.
+            first.insert((at, behind_call));
             inner.order.push_back(op);
             if inner.order.len() > KEEP
                 && let Some(old) = inner.order.pop_front()
@@ -101,6 +103,7 @@ impl Board {
 mod tests {
     use super::*;
     use crate::spike2::{harness::RunParams, worker};
+    use std::time::Duration;
 
     #[test]
     fn a_command_resolves_once_its_op_is_published_in_either_order() {
@@ -119,7 +122,9 @@ mod tests {
         assert_eq!(resolved(), 0, "answered, not yet published");
         board.published(&sh, first, Instant::now(), false);
         assert_eq!(resolved(), 1);
-        board.published(&sh, second, Instant::now(), true);
+        let soon = |ms| now + Duration::from_millis(ms);
+        board.published(&sh, second, soon(1), true);
+        board.published(&sh, second, soon(5), false);
         assert_eq!(resolved(), 1, "published, not yet answered");
         board.committed(&sh, second, open);
         assert_eq!(resolved(), 2);
@@ -129,5 +134,6 @@ mod tests {
         let (viewed, unpublished) = board.take();
         assert_eq!((viewed.len(), unpublished), (2, 0));
         assert!(!viewed[0].behind_call && viewed[1].behind_call);
+        assert_eq!(viewed[1].from_scheduled_ns, 1_000_000, "the first push");
     }
 }
