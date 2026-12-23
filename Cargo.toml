@@ -115,3 +115,8 @@ opt-level = 3
 
 [profile.dev.package.sha2]
 opt-level = 3
+
+# On x86-64 this crate takes its AVX2 code. Without optimisation a debug host spent
+# more than 8 ms of CPU an op on it, and `test_bench_wire` did not end on CI.
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
