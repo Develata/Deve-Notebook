@@ -2,7 +2,7 @@
 //! "Naming the repository"). It only reads.
 
 use super::{StateError, StateRoot};
-use crate::key_file::parent_directory;
+use crate::key_file::placed;
 use deve_model::RepoId;
 use sha2::{Digest, Sha256};
 use std::{
@@ -61,9 +61,7 @@ pub fn instance(store: &Path) -> Result<PathBuf, LookupError> {
     };
     match store.canonicalize() {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let name = store.file_name().ok_or_else(missing)?;
-            let parent = parent_directory(store).canonicalize().map_err(failed)?;
-            let path = parent.join(name);
+            let path = placed(store).map_err(failed)?;
             match path.symlink_metadata() {
                 // A link that leads nowhere is there itself.
                 Ok(_) => Err(missing()),

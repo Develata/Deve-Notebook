@@ -125,9 +125,12 @@ impl<'a> Output<'a> {
                 error = error.json("detail", detail);
             }
             let mut last = self.last(failure.outcome).json("error", &error.end());
-            if let Some(hint) = failure.start.as_ref().and_then(|start| start.hint.as_ref()) {
-                let hint = String::from_utf8_lossy(hint);
-                last = last.json("notices", &Object::new().put("hint", &hint).end());
+            if let Some(hint) = failure
+                .start
+                .as_ref()
+                .and_then(|start| start.hint.as_deref())
+            {
+                last = last.json("notices", &Object::new().put("hint", hint).end());
             }
             self.line(last)
         } else {
@@ -168,22 +171,19 @@ impl<'a> Output<'a> {
             said.push_str(&format!(":{reason:?}"));
         }
         said.push('\n');
-        let mut said = said.into_bytes();
         // What to do is the one line of explanation where there is something to do (D98).
-        match start.and_then(|start| start.hint.as_ref()) {
-            Some(hint) => said.extend_from_slice(hint),
-            None => said.extend_from_slice(printable(&failure.text).as_bytes()),
-        }
+        let hint = start.and_then(|start| start.hint.as_ref());
+        said.push_str(&printable(hint.unwrap_or(&failure.text)));
         for line in start
             .iter()
             .filter_map(|start| start.host_said.as_ref())
             .flat_map(|text| text.lines())
         {
-            said.extend_from_slice(b"\n  ");
-            said.extend_from_slice(printable(line).as_bytes());
+            said.push_str("\n  ");
+            said.push_str(&printable(line));
         }
-        said.push(b'\n');
-        self.err.write_all(&said)?;
+        said.push('\n');
+        self.err.write_all(said.as_bytes())?;
         self.err.flush()
     }
 
@@ -240,7 +240,7 @@ mod tests {
             text: "a\u{1b}[31m row".to_owned(),
             start: Some(Box::new(Start {
                 reason: None,
-                hint: Some(b"copy \"it\"".to_vec()),
+                hint: Some("copy \"it\"".to_owned()),
                 host_said: Some("one\ntwo\r".to_owned()),
             })),
         }

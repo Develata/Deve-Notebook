@@ -109,13 +109,13 @@ fn execute(env: Env, invocation: Invocation) -> Outcome {
 }
 
 /// The end of a command whose texts are P6's.
-fn own_texts(mut env: Env, result: Result<(), Vec<u8>>) -> Outcome {
+fn own_texts(mut env: Env, result: Result<(), String>) -> Outcome {
     let Err(mut said) = result else {
         return Outcome::Done;
     };
     if !said.is_empty() {
-        said.push(b'\n');
-        let _ = env.err.write_all(&said);
+        said.push('\n');
+        let _ = env.err.write_all(said.as_bytes());
     }
     Outcome::Refused
 }
@@ -179,15 +179,24 @@ impl Place {
                 .map_err(state::StateError::io(PathBuf::from("~/.deve")))?,
         };
         // Everything local comes before the host is contacted.
+        let root = state::root(&root)?;
         let instance = state::instance(&store)?;
         let repo = state::repository(&root, &instance, repo)?;
         let instance = Bytes(instance.into_os_string().into_vec());
+        let device_dir = match device_dir {
+            Some(directory) => directory,
+            None => {
+                let own = root.join("device");
+                state::StateRoot::find(&own)?;
+                own
+            }
+        };
         let place = session::Place {
             exe: self.exe.map_err(Failure::host_io)?,
             store: store.clone(),
             instance: instance.clone(),
             repo,
-            device_dir: device_dir.unwrap_or_else(|| root.join("device")),
+            device_dir,
             runtime_dir,
             uid: self.uid,
             descriptor: None,

@@ -1,6 +1,9 @@
 //! From every error to its one stable code (S2 §8; P7, "Codes of the CLI only").
 
-use super::{output::Outcome, path::PathError};
+use super::{
+    output::{Outcome, printable},
+    path::PathError,
+};
 use crate::{
     endpoint, launch,
     session::CallError,
@@ -40,8 +43,8 @@ pub struct Start {
     /// For people, after the code: the reason of an `EndpointRefused`, which is in the
     /// detail of the wire's code.
     pub reason: Option<EndpointReason>,
-    /// What to do about it. Bytes, so that a path in it stays the path.
-    pub hint: Option<Vec<u8>>,
+    /// What to do about it.
+    pub hint: Option<String>,
     /// The end of what the host wrote.
     pub host_said: Option<String>,
 }
@@ -224,27 +227,40 @@ pub(super) fn told(detail: &StartDetail) -> String {
 }
 
 /// What to do about a store that a host refused: the copy first (D98).
-pub(super) fn advice(code: Code, store: &Path, repo: RepoId) -> Option<Vec<u8>> {
+pub(super) fn advice(code: Code, store: &Path, repo: RepoId) -> Option<String> {
     if !matches!(code, Code::StoreCorrupt | Code::DerivedMissing) {
         return None;
     }
     let store = store.canonicalize().unwrap_or_else(|_| store.to_owned());
-    let mut said = b"copy the store directory, then run `deve recover --store ".to_vec();
-    quote(&mut said, store.as_os_str().as_bytes());
-    said.extend_from_slice(format!(" --repo {}`", launch::repo_to_hex(repo)).as_bytes());
-    Some(said)
+    Some(format!(
+        "copy the store directory, then run `deve recover --store {} --repo {}`",
+        quoted(&store),
+        launch::repo_to_hex(repo)
+    ))
 }
 
-/// One word of a POSIX shell.
-fn quote(out: &mut Vec<u8>, word: &[u8]) {
-    out.push(b'\'');
-    for &byte in word {
-        match byte {
-            b'\'' => out.extend_from_slice(b"'\\''"),
-            byte => out.push(byte),
-        }
+/// A path as one word of a shell. One that would steer the terminal, or that is no text,
+/// takes the form that spells its bytes out. Their digits are octal: every shell ends such
+/// a byte after three of them.
+fn quoted(path: &Path) -> String {
+    use std::fmt::Write;
+    if let Some(text) = path.to_str()
+        && printable(text) == text
+        && !text.contains(['\n', '\t'])
+    {
+        return format!("'{}'", text.replace('\'', r"'\''"));
     }
-    out.push(b'\'');
+    let mut word = String::from("$'");
+    for &byte in path.as_os_str().as_bytes() {
+        match byte {
+            b'\'' | b'\\' => write!(word, "\\{byte:03o}"),
+            b' '..=b'~' => write!(word, "{}", byte as char),
+            _ => write!(word, "\\{byte:03o}"),
+        }
+        .expect("a string takes everything");
+    }
+    word.push('\'');
+    word
 }
 
 fn explained(code: Code) -> &'static str {
@@ -409,11 +425,34 @@ mod tests {
                 "copy the store directory, then run `deve recover --store '/no such/store'\\''s' --repo {}`",
                 "11".repeat(32)
             );
-            assert_eq!(
-                refused(code, EMPTY).start.unwrap().hint,
-                Some(command.into_bytes())
-            );
+            assert_eq!(refused(code, EMPTY).start.unwrap().hint, Some(command));
         }
+    }
+
+    /// Pasted back, the word is the path, and on the way it steers no terminal.
+    #[test]
+    fn a_path_in_the_advice_is_one_word_of_a_shell() {
+        for path in [
+            &b"/plain"[..],
+            b"/the user's store \\ $HOME `x`",
+            b"/\x1b]0;title\x07 it's \\ here",
+            "/\u{202e}\u{e9}".as_bytes(),
+            b"/two\nlines\tand 1",
+            b"/no text \xff1",
+        ] {
+            let path = Path::new(OsStr::from_bytes(path));
+            let word = quoted(path);
+            assert_eq!(printable(&word), word);
+            assert_eq!(word.lines().count(), 1, "{word}");
+            let script = format!("printf %s {word}");
+            let out = std::process::Command::new("bash")
+                .args(["-c", &script])
+                .output()
+                .unwrap();
+            assert_eq!(OsStr::from_bytes(&out.stdout), path.as_os_str(), "{word}");
+        }
+        // D98's form, wherever it can be read.
+        assert_eq!(quoted(Path::new("/é it's")), r"'/é it'\''s'");
     }
 
     /// The detail of every error of the shared examples, taken from the error's own JSON.
@@ -427,10 +466,10 @@ mod tests {
             let Ok(Incoming::Error(_, error)) = json::incoming(&message) else {
                 panic!("{message}")
             };
-            let code = error.code().name();
             let failure = Failure::from(CallError::Refused(error.into()));
-            assert_eq!(failure.code, code);
             let value: serde_json::Value = serde_json::from_str(&message).unwrap();
+            let code = &value["error"]["data"]["code"];
+            assert_eq!(failure.code, *code);
             let detail: serde_json::Value = serde_json::from_str(&failure.detail.unwrap()).unwrap();
             assert_eq!(detail, value["error"]["data"]["detail"], "{code}");
             seen += 1;

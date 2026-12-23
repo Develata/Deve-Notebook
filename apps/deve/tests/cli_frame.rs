@@ -38,10 +38,14 @@ fn bare(f: &Fixture, args: &[&str]) -> Command {
 
 /// `repo status` in the places of `f`, which are its state root, its key and its sockets.
 fn status(f: &Fixture, args: &[&str]) -> Command {
+    status_in(f, &root(f), args)
+}
+
+fn status_in(f: &Fixture, state_dir: &Path, args: &[&str]) -> Command {
     let mut command = bare(f, &["repo", "status"]);
     command
         .arg("--state-dir")
-        .arg(root(f))
+        .arg(state_dir)
         .arg("--device-dir")
         .arg(&f.device)
         .arg("--runtime-dir")
@@ -51,7 +55,7 @@ fn status(f: &Fixture, args: &[&str]) -> Command {
 }
 
 fn root(f: &Fixture) -> PathBuf {
-    f.base.path().join("state")
+    f.base.path().canonicalize().unwrap().join("state")
 }
 
 /// Give the store at `store` a configuration with this pin.
@@ -149,22 +153,30 @@ fn help_has_no_side_effects() {
     // The copy of the binary is built before the look.
     deve();
     let before = everything(f.base.path());
-    for command in [
+    let (store, pin) = (f.store.to_str().unwrap(), f.pin());
+    // Each with the places it takes, so that one it touched would be seen.
+    for words in [
         &[][..],
         &["host"],
         &["recover"],
         &["repo"],
         &["repo", "status"],
     ] {
-        for more in [&["--help"][..], &["-h"], &["--help", "--what"]] {
-            let args: Vec<_> = command.iter().chain(more).copied().collect();
-            let mut command = bare(&f, &args);
-            command
-                .env("HOME", f.base.path())
-                .env("DEVE_STORE", &f.store);
-            let (exit, out, err) = said(command);
-            assert_eq!((exit, &err[..]), (0, ""), "{args:?}");
-            assert!(out.contains("Usage: deve"), "{args:?}: {out}");
+        for help in [&["--help"][..], &["-h"], &["--help", "--what"]] {
+            let mut command = bare(&f, words);
+            match words {
+                ["host"] | ["repo", "status"] => f.args(&mut command),
+                ["recover"] => {
+                    command.args(["--store", store, "--repo", &pin]);
+                }
+                _ => {}
+            }
+            let (exit, out, err) = said({
+                command.args(help);
+                command
+            });
+            assert_eq!((exit, &err[..]), (0, ""), "{words:?}");
+            assert!(out.contains("Usage: deve"), "{words:?}: {out}");
         }
     }
     assert_eq!(everything(f.base.path()), before);
@@ -193,59 +205,55 @@ fn a_bare_command_gives_a_hint() {
 #[test]
 fn argument_errors() {
     let f = Fixture::new();
+    configure(&f, &f.store, &f.repo.0);
     let endpoint = Untouched::new(&f);
     let deadline = u64::MAX.to_string() + "0";
-    let store = f.store.to_str().unwrap();
+    let (store, run, pin) = (f.store.to_str().unwrap(), f.run.to_str().unwrap(), f.pin());
+    deve();
     let before = everything(f.base.path());
     // (the command's words, the rest, a part of what people read)
     for (words, args, part) in [
         ("", &["nothing"][..], "nothing"),
         ("", &["--store", store], "--store"),
-        ("repo", &["repo", "state"], "state"),
-        ("repo status", &["repo", "status"], "DEVE_STORE"),
-        ("repo status", &["repo", "status", "--store"], "--store"),
+        ("repo", &["state"], "state"),
+        ("repo status", &[], "DEVE_STORE"),
+        ("repo status", &["--store"], "--store"),
+        ("repo status", &["--store", store, "--what"], "--what"),
+        ("repo status", &["--store", store, "extra"], "extra"),
+        ("repo status", &["--store", store, "--repo", "12"], "64 hex"),
         (
             "repo status",
-            &["repo", "status", "--store", store, "--what"],
-            "--what",
-        ),
-        (
-            "repo status",
-            &["repo", "status", "--store", store, "extra"],
-            "extra",
-        ),
-        (
-            "repo status",
-            &["repo", "status", "--store", store, "--repo", "12"],
-            "64 hex",
-        ),
-        (
-            "repo status",
-            &["repo", "status", "--store", store, "--store", store],
+            &["--store", store, "--store", store],
             "--store",
         ),
         (
             "repo status",
-            &[
-                "repo",
-                "status",
-                "--store",
-                store,
-                "--deadline-ms",
-                &deadline,
-            ],
+            &["--store", store, "--deadline-ms", &deadline],
             "--deadline-ms",
         ),
-        ("recover", &["recover", "--store", store], "--repo"),
-        ("host", &["host", "--store", store], "--device-dir"),
+        ("recover", &["--store", store], "--repo"),
+        (
+            "host",
+            &["--store", store, "--repo", &pin, "--runtime-dir", run],
+            "--device-dir",
+        ),
     ] {
-        let (exit, out, err) = said(bare(&f, args));
+        // `repo status` gets its places too, so a host that it contacted would be this one.
+        let command = || match words {
+            "repo status" => status(&f, args),
+            _ => {
+                let mut command = bare(&f, &words.split_whitespace().collect::<Vec<_>>());
+                command.args(args);
+                command
+            }
+        };
+        let (exit, out, err) = said(command());
         assert_eq!((exit, &out[..]), (2, ""), "{args:?}");
         let first = format!("{}: Usage", format!("deve {words}").trim_end());
         assert_eq!(err.lines().next(), Some(&first[..]));
         assert!(err.contains(part), "{part}: {err}");
 
-        let mut json = bare(&f, args);
+        let mut json = command();
         json.arg("--json");
         let last = json!({"outcome": "usage", "command": words, "error": {"code": "Usage"}});
         assert_eq!(last_line(json), (2, last), "{args:?}");
@@ -276,13 +284,28 @@ fn an_insecure_state_root() {
     fs::rename(root(&f), &aside).unwrap();
     symlink(&aside, root(&f)).unwrap();
     insecure(&root(&f));
+    // Nor does a slash at the end follow it.
+    let said = refused(status_in(&f, Path::new("state/"), &store), "StateInsecure");
+    assert!(said.starts_with(&format!("{:?} ", root(&f))), "{said}");
     fs::remove_file(root(&f)).unwrap();
     fs::rename(&aside, root(&f)).unwrap();
+
+    // The key's directory, where it is the root's own.
+    let own = root(&f).join("device");
+    fs::rename(&f.device, &own).unwrap();
+    mode(&own, 0o755);
+    let mut command = bare(&f, &["repo", "status", "--runtime-dir"]);
+    command.arg(&f.run).args(store);
+    command.arg("--state-dir").arg(root(&f));
+    let said = refused(command, "StateInsecure");
+    assert!(said.starts_with(&format!("{own:?} ")), "{said}");
 
     #[cfg(target_os = "macos")]
     acl(&root(&f), "allow list");
     #[cfg(target_os = "linux")]
-    acl(&root(&f), "u:0:r-x");
+    acl(&root(&f), "u:0:r-x,m::---");
+    // The mode shows nothing of it.
+    assert_eq!(root(&f).metadata().unwrap().mode() & 0o777, 0o700);
     insecure(&root(&f));
     endpoint.check();
 }
@@ -312,6 +335,13 @@ fn the_repository_of_a_store() {
     symlink(f.base.path(), f.base.path().join("link")).unwrap();
     for spelling in [store, "store", "./link/store/"] {
         done(status(&f, &["--json", "--store", spelling]));
+    }
+    for spelling in ["state", "state/", "./state/.", "store/../state"] {
+        done(status_in(
+            &f,
+            Path::new(spelling),
+            &["--json", "--store", store],
+        ));
     }
     let mut from_the_environment = status(&f, &["--json"]);
     from_the_environment.env("DEVE_STORE", store);

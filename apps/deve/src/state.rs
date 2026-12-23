@@ -8,7 +8,7 @@ mod repository;
 
 pub use repository::{LookupError, configuration, instance, repository};
 
-use crate::key_file::{Directory, parent_directory, sync_parent};
+use crate::key_file::{Directory, parent_directory, placed, sync_parent};
 #[cfg(test)]
 use crate::test_support::checkpoint;
 use std::{
@@ -54,6 +54,16 @@ impl StateError {
 /// `~/.deve` from the account record, never from `HOME`.
 pub fn default_root() -> io::Result<PathBuf> {
     Ok(crate::unlock::account_home()?.join(".deve"))
+}
+
+/// The root's path as its directories are checked: without `..`, and without a slash at
+/// its end.
+pub fn root(path: &Path) -> Result<PathBuf, StateError> {
+    match placed(path) {
+        // There is no root either, and whoever opens it says so.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(path.components().collect()),
+        result => result.map_err(StateError::io(path.to_owned())),
+    }
 }
 
 /// The open state root.

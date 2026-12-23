@@ -12,9 +12,8 @@ use std::{
     sync::Arc,
 };
 
-/// What a failed command says on standard error. Bytes, so that a path in it stays the
-/// path. Empty if it was said elsewhere.
-type Said = Vec<u8>;
+/// What a failed command says on standard error. Empty if it was said elsewhere.
+type Said = String;
 
 fn line(failure: &StartFailure) -> String {
     let mut line = failure.code.name().to_owned();
@@ -43,7 +42,7 @@ pub(super) fn recover(store: &Path, repo: RepoId) -> Result<(), Said> {
          prove the primary tables are whole: a damaged row the rebuild does not read is found \
          only when it is read. If the same error returns, restore a backup."
     )
-    .map_err(|e| e.to_string().into_bytes())
+    .map_err(|e| e.to_string())
 }
 
 struct Spawned;
@@ -78,13 +77,13 @@ pub(super) fn serve(config: host::Config) -> Result<(), Said> {
         // Already reported through the pipe or the local diagnostic writer.
         host::RunError::Start { cause, .. } if spawned || cause.is_some() => Said::new(),
         host::RunError::Start { failure, .. } => {
-            let mut said = format!("deve host: {}", line(&failure)).into_bytes();
+            let mut said = format!("deve host: {}", line(&failure));
             if let Some(advice) = advice(failure.code, &store, repo) {
-                said.push(b'\n');
-                said.extend(advice);
+                said.push('\n');
+                said.push_str(&advice);
             }
             said
         }
-        other => format!("deve host: {other}").into_bytes(),
+        other => format!("deve host: {other}"),
     })
 }

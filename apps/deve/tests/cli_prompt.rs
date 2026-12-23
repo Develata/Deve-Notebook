@@ -95,25 +95,28 @@ fn only_a_typed_yes_confirms() {
         ("\u{4}", "Some(false)"),
     ] {
         let (mut user, program) = terminal();
-        // The terminal keeps the line until the child reads it. What the child writes is
-        // read meanwhile: on macOS its end waits until the terminal is drained.
-        user.write_all(typed.as_bytes()).unwrap();
+        // Typed too early.
+        user.write_all(b"yes\n").unwrap();
+        // What the child writes is read meanwhile: on macOS its end waits until the
+        // terminal is drained.
         let (send, shown) = mpsc::channel();
         thread::spawn(move || {
-            let mut bytes = [0; 256];
+            let (mut bytes, mut all) = ([0; 256], Vec::new());
+            let mut typed = Some(typed);
             while let Ok(count @ 1..) = user.read(&mut bytes) {
-                if send.send(bytes[..count].to_vec()).is_err() {
-                    break;
+                all.extend_from_slice(&bytes[..count]);
+                if all.ends_with(b"to go on: ")
+                    && let Some(typed) = typed.take()
+                {
+                    user.write_all(typed.as_bytes()).unwrap();
                 }
             }
+            let _ = send.send(all);
         });
         assert_eq!(ask(Some(&program)), answer, "{typed:?}");
         drop(program);
-        // The end of the terminal ends the reader, and with it this list.
-        let mut all = Vec::new();
-        while let Ok(more) = shown.recv_timeout(WAIT) {
-            all.extend(more);
-        }
+        // The end of the terminal ends the reader.
+        let all = shown.recv_timeout(WAIT).unwrap();
         let shown = String::from_utf8_lossy(&all);
         assert!(shown.contains("Merge onto \\u{1b}[2J"), "{shown:?}");
         assert!(!shown.contains('\u{1b}'), "{shown:?}");
