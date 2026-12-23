@@ -19,7 +19,10 @@
 //!   the bound is at most 2.4 times the map's bytes, and two nodes.
 //!
 //! The last two describe the std of the pinned toolchain, not a promise of
-//! std. The tests below hold them against the allocator, on their own.
+//! std. The tests hold them against the allocator, on their own. One thing
+//! under the first is not promised either: that `Vec::reserve_exact` and
+//! `with_capacity` give no more than was asked, so that a full chunk of a
+//! `Chunked` has exactly its size. The tests and a debug assertion hold it.
 
 use std::collections::{BTreeMap, HashMap};
 

@@ -527,8 +527,8 @@ impl EgWalkerText {
     /// its maps: at most 23 bytes for the intents, and up to 1.4 times their
     /// own bytes and two nodes for each B-tree map, of the authors and of a
     /// kept internal state (`heap` module docs). Two replicas of one history
-    /// can differ: a clone has no spare room, and a refused event can leave
-    /// some behind. Not counted: the value itself (`size_of`), and what the
+    /// can differ: a clone's `Vec`s have no spare capacity, and a refused
+    /// event can leave some behind. Not counted: the value itself (`size_of`), and what the
     /// allocator adds to each block.
     ///
     /// Constant time: no event, character, chunk or tree node is visited.

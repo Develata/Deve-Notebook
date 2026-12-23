@@ -89,19 +89,25 @@ fn heap_of_a_btree_map_is_bounded() {
             assert!(freed(map) <= bound);
         }
     }
-    // Ascending keys leave six entries in a leaf and seven leaves under an
-    // inner node; without one of each six the leaves are at their least,
-    // and the bound has 3% left.
-    let mut map = BTreeMap::new();
-    for i in 0..5_000u64 {
-        map.insert([i, i], 0u32);
-    }
-    for i in (0..5_000).step_by(7) {
-        map.remove(&[i, i]);
-    }
-    check(&map, 232);
-    let (bound, held) = (btree_map(&map), freed(map));
-    assert!(100 * bound < 104 * held, "{bound} against {held}");
+    // Ascending keys leave six entries in a leaf and seven children under an
+    // inner node. Without one key of each leaf the leaves are at their least,
+    // and 3% of the bound is left. Without a leaf of each seven the inner
+    // nodes are at theirs too, and 1% is left.
+    let least = |inner: bool, percent| {
+        let mut map = BTreeMap::new();
+        for i in 0..9_800u64 {
+            map.insert([i, i], 0u32);
+        }
+        for i in (0..9_800).filter(|i| i % 7 == 0 || inner && i % 49 < 7) {
+            map.remove(&[i, i]);
+        }
+        check(&map, 232);
+        let (bound, held) = (btree_map(&map), freed(map));
+        assert!(held <= bound, "{held} > {bound}");
+        assert!(100 * bound < percent * held, "{bound} against {held}");
+    };
+    least(false, 104);
+    least(true, 101);
     shapes(0u32, 232);
     shapes([0u64; 4], 544);
 }
@@ -333,6 +339,35 @@ fn heap_of_a_chunked_list_is_exact() {
             }
         }
     }
+}
+
+/// One op each of up to 40 authors, in a line and side by side: small
+/// replicas in which the maps have a large part.
+#[test]
+fn heap_is_exact_with_many_authors() {
+    let mut worst = 0.0f64;
+    for authors in 1..=40 {
+        for side_by_side in [false, true] {
+            let mut line = Line::new();
+            for author in 0..authors {
+                let parents = line.head.filter(|_| !side_by_side).into_iter().collect();
+                let text = "x".into();
+                let mut event = line.event(parents, 1, TextOp::Insert { pos: 0, text });
+                event.author = ActorId::from_u64(author + 1);
+                line.text.apply(&event).unwrap();
+                line.head = Some(event.id);
+                line.ops += 1;
+            }
+            let case = format!("{authors} authors, side by side: {side_by_side}");
+            audit(line.text.clone(), &format!("a clone, {case}"));
+            let clone = line.text.clone();
+            let claimed = clone.heap_bytes() as f64;
+            worst = worst.max(claimed / freed(clone) as f64);
+            audit(line.text, &case);
+        }
+    }
+    println!("a clone is charged at most {worst:.3} of its heap");
+    assert!(worst < 1.5);
 }
 
 /// The edit log is on only inside a call, so no replica above shows it.
