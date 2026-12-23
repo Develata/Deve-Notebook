@@ -988,6 +988,28 @@ target/release/wire idle --corpus "$CORPUS" --work "$D_WORK" \
   `--latency-out`, a second connection then sends the parts of a 16 MiB request and
   aborts, again and again for `--transfer-secs` (60), with the small commands beside it.
 
+### Run A in containers
+
+`run-wire-container.sh` puts the host in a container of its own (768,000,000 bytes, no
+swap, CPUs 0 and 1) and the driver in a second one on the other CPUs, on one named ext4
+volume, with the host's PID namespace. It needs Docker Desktop and `jq`.
+`WIRE_MEMORY` and `WIRE_PEAK_LINE` (600,000,000, R2) replace the two figures for a run,
+and the artifact records them, both containers' cgroups among `container_config`. What it
+shares with `run-p5-container.sh` (the records of the host, the power samples, the
+limit's check, publishing) is `container-common.sh`, and both check an evidence run with
+P2d's rules.
+
+```sh
+crates/deve-proto-bench/run-wire-container.sh prepare . "$COMMIT" crates/deve-proto-bench/traces "$DIR"
+crates/deve-proto-bench/run-wire-container.sh run "$DIR" smoke
+P2D_AC_POWER=yes P2D_NO_POWER_AUTOMATION=yes \
+  crates/deve-proto-bench/run-wire-container.sh run "$DIR" full
+crates/deve-proto-bench/run-wire-container.sh remove "$DIR"
+```
+
+`full` is D40's 12 clients, and the shipped host takes four: it needs the candidate
+build of [2-p6-9.md](../../docs/work/2-p6-9.md), section 4.
+
 `tests/wire_smoke.rs` builds the product `deve` under `target/product` and runs each
 command on a small corpus, with a synthetic trace to import, so it needs no download. A second
 test sends scripted commands through the driver's client, for what the load reaches only

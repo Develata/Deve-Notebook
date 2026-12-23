@@ -1,0 +1,106 @@
+# shellcheck shell=bash
+# What run-p5-container.sh and run-wire-container.sh share: P2d's records of the
+# host around a measured container, its power samples, the check that the
+# container's limit held, and the publishing of evidence. Sourced, not run: the
+# caller defines `fail MESSAGE`, and its image holds P2d's bench as `spike2`.
+
+# The D40 container's memory in bytes, with no swap beside it.
+# shellcheck disable=SC2034 # read by the scripts that source this
+default_memory=768000000
+docker_cmd=(docker --context desktop-linux)
+platform=(--platform linux/arm64)
+
+require_bytes() {
+    [[ $2 =~ ^[1-9][0-9]*$ ]] || {
+        echo "$1 is not a number of bytes: $2" >&2
+        exit 2
+    }
+}
+
+# A sample of the power mode: the time and pmset's lowpowermode.
+take() {
+    printf '%s %s\n' "$(date +%s)" "$(pmset -g | awk '/lowpowermode/ { print $2 }')"
+}
+
+# The host's side of P2d's evidence, under the same file names, into $1.
+record_host() {
+    uptime > "$1/uptime-before.txt"
+    uname -a > "$1/uname.txt"
+    sysctl machdep.cpu.brand_string hw.memsize > "$1/hardware.txt"
+    pmset -g custom > "$1/pmset-custom-before.txt"
+    pmset -g batt > "$1/pmset-batt-before.txt"
+    docker context inspect desktop-linux > "$1/docker-context.json"
+    "${docker_cmd[@]}" version > "$1/docker-version.txt"
+    "${docker_cmd[@]}" info --format '{{json .}}' > "$1/docker-info.json"
+}
+
+# Before an evidence run: P2d's host preflight through image $1, on the records
+# in $2. Low Power Mode has to be off, and the caller's operator has confirmed
+# AC power and no power automation.
+preflight() {
+    "${docker_cmd[@]}" run "${platform[@]}" --rm --entrypoint spike2 \
+        --mount "type=bind,src=$2,dst=/host,readonly" "$1" \
+        spike2-run --mode host-preflight --host-evidence /host
+    [[ $(take) = *' 0' ]] || fail "Low Power Mode is on or unknown"
+    printf '%s\n' 'on-ac-power-throughout: yes' 'no-power-mode-automation: yes' \
+        > "$2/operator-confirmation.txt"
+}
+
+# Samples the power mode every 10 s into $1/pmset-window.txt until
+# stop_sampling.
+sampler=
+start_sampling() {
+    take > "$1/pmset-window.txt"
+    (while :; do sleep 10; take; done) >> "$1/pmset-window.txt" &
+    sampler=$!
+}
+
+stop_sampling() {
+    if [[ -n $sampler ]]; then
+        kill "$sampler" 2>/dev/null || true
+        sampler=
+    fi
+}
+
+record_host_after() {
+    date +%s > "$1/run-end.txt"
+    take >> "$1/pmset-window.txt"
+    pmset -g custom > "$1/pmset-custom-after.txt"
+    pmset -g batt > "$1/pmset-batt-after.txt"
+}
+
+# Run inside a container by `sh -c`: its cgroup's limits and counters, each
+# file under a "== name" line.
+# shellcheck disable=SC2034,SC2016 # read, and expanded, by the runners' containers
+cgroup_dump='for f in memory.max memory.swap.max memory.peak memory.events memory.stat cpuset.cpus.effective; do
+    echo "== $f"
+    cat "/sys/fs/cgroup/$f"
+done'
+
+# What the kernel enforced, beside what Docker was asked for: the dump $1 has
+# the limit $2 and no OOM kill. $3 names the run.
+check_cgroup() {
+    [[ $(sed -n '/^== memory.max$/{n;p;}' "$1") = "$2" ]] \
+        || fail "$3: the cgroup's limit is not $2"
+    grep -qx 'oom_kill 0' "$1" || fail "$3: an OOM kill, or no cgroup counters"
+}
+
+# Publishes the artifact $3 as $1/$2.json, and the files after it as that run's
+# container in $1/$2-container.
+publish() {
+    local evidence=$1 name=$2 artifact=$3
+    shift 3
+    mkdir -p "$evidence"
+    mkdir "$evidence/$name-container"
+    cp "$@" "$evidence/$name-container/"
+    cp "$artifact" "$evidence/$name.json"
+    echo "Evidence: $evidence/$name.json, its container in $name-container"
+}
+
+# A run that exists is not measured again over its evidence.
+refuse_published() {
+    if [[ -e $1/$2.json || -e $1/$2-container ]]; then
+        echo "$1 already has $2: move it away to measure again" >&2
+        exit 1
+    fi
+}

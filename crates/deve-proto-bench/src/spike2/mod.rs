@@ -27,6 +27,8 @@ pub(crate) mod base;
 pub mod corpus;
 pub mod frames;
 pub mod harness;
+#[cfg(any(feature = "engine", feature = "wire"))]
+pub(crate) mod host_check;
 pub mod ids;
 pub mod load;
 #[cfg(feature = "metrics")]

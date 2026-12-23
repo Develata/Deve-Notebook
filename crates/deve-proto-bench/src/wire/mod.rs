@@ -54,6 +54,7 @@ pub fn run() -> Result<()> {
         "ready" => ready::run(&args, &path("corpus")?, &path("work")?, &path("out")?),
         "idle" => idle::run(&args, &path("corpus")?, &path("work")?, &path("out")?),
         "hold" => ready::hold(&args),
+        "host-check" => crate::spike2::host_check::check(&path("host-evidence")?),
         other => bail!("unknown command {other}"),
     }
 }

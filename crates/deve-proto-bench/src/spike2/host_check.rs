@@ -1,11 +1,12 @@
-//! P2d's checks of the host around a container run, for `run-p5-container.sh`.
+//! P2d's checks of the host around a container run, for
+//! `run-p5-container.sh` and `run-wire-container.sh`.
 use crate::spike2::receipt::{ContainerState, HostEvidence};
 use anyhow::{Result, ensure};
 use std::path::Path;
 
 /// `dir` holds what the script recorded, under P2d's file names, and in
 /// `memory.txt` the limit it started the container with, in bytes.
-pub(super) fn check(dir: &Path) -> Result<()> {
+pub(crate) fn check(dir: &Path) -> Result<()> {
     let host = HostEvidence::read(dir)?;
     let mut bad = host.power_failures();
     bad.extend(host.window_reasons());
@@ -39,7 +40,7 @@ pub(super) fn check(dir: &Path) -> Result<()> {
 #[test]
 fn a_gap_a_mode_or_a_limit_is_refused() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("p5-host-{}", std::process::id()));
-    let _remove = super::fixture::Directory(dir.clone());
+    let _remove = Directory(dir.clone());
     std::fs::create_dir(&dir)?;
     let write = |name: &str, text: &str| std::fs::write(dir.join(name), text);
     let custom =
@@ -90,4 +91,14 @@ fn a_gap_a_mode_or_a_limit_is_refused() -> Result<()> {
         assert!(error.contains(why), "{name}: {error}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+struct Directory(std::path::PathBuf);
+
+#[cfg(test)]
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }

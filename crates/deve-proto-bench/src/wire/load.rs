@@ -627,16 +627,19 @@ fn counts(driven: &Driven) -> Value {
     })
 }
 
-/// The memory cgroup the driver runs in, if it has one.
-fn cgroup() -> Value {
+/// The limits and counters of the memory cgroup under `root`, as far as they
+/// can be read: the driver's own, or through `/proc/PID/root` the host's.
+fn cgroup(root: &str) -> Value {
     let read = |file: &str| {
-        std::fs::read_to_string(format!("/sys/fs/cgroup/{file}"))
+        std::fs::read_to_string(format!("{root}/sys/fs/cgroup/{file}"))
             .ok()
             .map(|s| s.trim().to_string())
     };
     json!({
         "memory_max": read("memory.max"),
+        "memory_swap_max": read("memory.swap.max"),
         "memory_peak": read("memory.peak"),
+        "memory_events": read("memory.events"),
         "cpuset": read("cpuset.cpus.effective"),
     })
 }
@@ -830,7 +833,9 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
             "memory_limit": plan.memory_limit,
             "peak_line": plan.peak_line,
             "attached": attach.is_some(),
-            "driver_cgroup": cgroup(),
+            "driver_cgroup": cgroup(""),
+            // A host the driver started shares the driver's.
+            "host_cgroup": attach.map(|pid| cgroup(&format!("/proc/{pid}/root"))),
         },
         "memory": {
             "host_resident_before_load": resident_at_start,

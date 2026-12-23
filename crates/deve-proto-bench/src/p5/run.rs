@@ -1,5 +1,5 @@
 use super::{
-    a3, charge, diff, evidence, hidden_order, host,
+    a3, charge, diff, evidence, hidden_order,
     journal::Journal,
     load::{self, corpus},
     peaks, tables, v1_rerun,
@@ -608,7 +608,7 @@ pub fn run() -> Result<()> {
     let raw = cli.collect::<Vec<_>>();
     if scenario == "host-check" {
         let args = Args::parse(&raw, &[])?;
-        return host::check(Path::new(
+        return crate::spike2::host_check::check(Path::new(
             args.get("host-evidence").context("--host-evidence DIR")?,
         ));
     }
