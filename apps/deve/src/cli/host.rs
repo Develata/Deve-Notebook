@@ -1,7 +1,7 @@
 //! `deve host` and `deve recover`, with P6's own texts: a spawner and the user's guide
 //! rely on them.
 
-use super::error::{advice, refusal};
+use super::error::{advice, told};
 use crate::host;
 use deve_model::{RepoId, wire::StartFailure};
 use std::{
@@ -17,11 +17,16 @@ use std::{
 type Said = Vec<u8>;
 
 fn line(failure: &StartFailure) -> String {
-    let (code, more) = refusal(failure);
-    match more.is_empty() {
-        true => code,
-        false => format!("{code} {more}"),
+    let mut line = failure.code.name().to_owned();
+    if let Some(reason) = &failure.detail.reason {
+        line.push_str(&format!(":{reason:?}"));
     }
+    let more = told(&failure.detail);
+    if !more.is_empty() {
+        line.push(' ');
+        line.push_str(&more);
+    }
+    line
 }
 
 /// Rebuild the derived tables of a store that no host holds (D98).

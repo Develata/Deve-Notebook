@@ -163,18 +163,22 @@ impl<'a> Output<'a> {
         }
         said.push_str(": ");
         said.push_str(&failure.code);
+        let start = failure.start.as_deref();
+        if let Some(reason) = start.and_then(|start| start.reason.as_ref()) {
+            said.push_str(&format!(":{reason:?}"));
+        }
         said.push('\n');
         let mut said = said.into_bytes();
-        let (hint, host_said) = match &failure.start {
-            Some(start) => (start.hint.as_ref(), start.host_said.as_ref()),
-            None => (None, None),
-        };
         // What to do is the one line of explanation where there is something to do (D98).
-        match hint {
+        match start.and_then(|start| start.hint.as_ref()) {
             Some(hint) => said.extend_from_slice(hint),
             None => said.extend_from_slice(printable(&failure.text).as_bytes()),
         }
-        for line in host_said.iter().flat_map(|text| text.lines()) {
+        for line in start
+            .iter()
+            .filter_map(|start| start.host_said.as_ref())
+            .flat_map(|text| text.lines())
+        {
             said.extend_from_slice(b"\n  ");
             said.extend_from_slice(printable(line).as_bytes());
         }
@@ -235,6 +239,7 @@ mod tests {
             detail: Some(r#"{"found":4}"#.to_owned()),
             text: "a\u{1b}[31m row".to_owned(),
             start: Some(Box::new(Start {
+                reason: None,
                 hint: Some(b"copy \"it\"".to_vec()),
                 host_said: Some("one\ntwo\r".to_owned()),
             })),

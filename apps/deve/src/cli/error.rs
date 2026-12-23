@@ -10,7 +10,7 @@ use deve_model::{
     RepoId,
     code::Code,
     json::Encode,
-    wire::{EndpointReason, StartFailure},
+    wire::{EndpointReason, StartDetail},
 };
 use std::{
     ffi::OsStr,
@@ -37,6 +37,9 @@ pub struct Failure {
 /// What a start that failed leaves to say.
 #[derive(Debug, Default)]
 pub struct Start {
+    /// For people, after the code: the reason of an `EndpointRefused`, which is in the
+    /// detail of the wire's code.
+    pub reason: Option<EndpointReason>,
     /// What to do about it. Bytes, so that a path in it stays the path.
     pub hint: Option<Vec<u8>>,
     /// The end of what the host wrote.
@@ -54,11 +57,11 @@ impl Failure {
         }
     }
 
-    fn after(mut self, hint: Option<Vec<u8>>, host_said: Option<String>) -> Self {
-        if hint.is_some() || host_said.is_some() {
-            self.start = Some(Box::new(Start { hint, host_said }));
+    fn after(self, start: Start) -> Self {
+        Self {
+            start: Some(Box::new(start)),
+            ..self
         }
-        self
     }
 
     /// The arguments cannot be understood.
@@ -87,16 +90,20 @@ impl Failure {
                 failure,
                 diagnostic,
             } => {
-                let (code, more) = refusal(&failure);
                 let mut text = explained(failure.code).to_owned();
+                let more = told(&failure.detail);
                 if !more.is_empty() {
                     text = format!("{text}: {more}");
                 }
                 let failed = Self {
                     detail: Some(failure.detail.to_json()),
-                    ..Self::new(&code, text)
+                    ..Self::new(failure.code.name(), text)
                 };
-                failed.after(advice(failure.code, store, repo), diagnostic)
+                failed.after(Start {
+                    reason: failure.detail.reason,
+                    hint: advice(failure.code, store, repo),
+                    host_said: diagnostic,
+                })
             }
             StartError::Final(FinalError::Peer) => {
                 Self::new("PeerMismatch", "the endpoint belongs to another user")
@@ -112,11 +119,17 @@ impl Failure {
             StartError::StoreLocked => Self::new("StoreLocked", explained(Code::StoreLocked)),
             StartError::HostStartTimeout { reason, diagnostic } => {
                 let text = format!("no host answered in time: {reason:?}");
-                Self::new("HostStartTimeout", text).after(None, diagnostic)
+                Self::new("HostStartTimeout", text).after(Start {
+                    host_said: diagnostic,
+                    ..Start::default()
+                })
             }
             StartError::HostDied { status, diagnostic } => {
                 let text = format!("the host ended twice: {status}");
-                Self::new("HostDied", text).after(None, diagnostic)
+                Self::new("HostDied", text).after(Start {
+                    host_said: diagnostic,
+                    ..Start::default()
+                })
             }
             StartError::Io(error) => Self::host_io(error),
         }
@@ -185,17 +198,14 @@ impl From<CallError> for Failure {
     }
 }
 
-/// A start's stable code, and what its detail says.
-pub(super) fn refusal(failure: &StartFailure) -> (String, String) {
+/// What the detail of a start says beside its reason.
+pub(super) fn told(detail: &StartDetail) -> String {
     use std::fmt::Write;
-    let mut code = failure.code.name().to_owned();
-    let detail = &failure.detail;
     let mut more = String::new();
     if let Some(found) = detail.found {
         write!(more, "found={found}").expect("a string takes everything");
     }
     if let (Some(reason), Some(path)) = (&detail.reason, &detail.path) {
-        write!(code, ":{reason:?}").expect("a string takes everything");
         write!(more, "{:?}", OsStr::from_bytes(&path.0)).expect("a string takes everything");
         if let Some(errno) = detail.errno {
             write!(more, " errno={errno}").expect("a string takes everything");
@@ -210,7 +220,7 @@ pub(super) fn refusal(failure: &StartFailure) -> (String, String) {
         more.push_str(" (remove ACLs with setfacl -b -k if applicable)");
         more.push_str(" or use --runtime-dir with a private 0700 directory");
     }
-    (code, more)
+    more
 }
 
 /// What to do about a store that a host refused: the copy first (D98).
@@ -262,7 +272,7 @@ mod tests {
     use deve_model::{
         json::{self, Incoming},
         testkit,
-        wire::StartDetail,
+        wire::StartFailure,
     };
 
     const REPO: RepoId = RepoId([0x11; 32]);
@@ -356,10 +366,8 @@ mod tests {
                 !failure.text.is_empty() && !failure.text.contains('\n'),
                 "{failure:?}"
             );
-            assert!(
-                failure.detail.is_none() && failure.start.is_none(),
-                "{code}"
-            );
+            assert!(failure.detail.is_none(), "{code}");
+            assert!(failure.start.is_none_or(|start| start.hint.is_none()));
         }
         for (failure, code) in [
             (Failure::usage("no such flag"), "Usage"),
@@ -391,7 +399,8 @@ mod tests {
             ..EMPTY
         };
         let long = refused(Code::EndpointRefused, long);
-        assert_eq!(long.code, "EndpointRefused:TooLong");
+        assert_eq!(long.code, "EndpointRefused");
+        assert_eq!(long.start.unwrap().reason, Some(EndpointReason::TooLong));
         assert!(long.text.contains("(3 bytes, limit 103)"), "{}", long.text);
         assert!(!long.text.contains('\u{1b}'));
 

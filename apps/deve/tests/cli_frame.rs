@@ -19,6 +19,7 @@ use std::{
     fs,
     io::{self, Write},
     os::unix::{
+        ffi::OsStrExt,
         fs::{MetadataExt, symlink},
         net::UnixListener,
     },
@@ -553,4 +554,19 @@ fn a_refused_start_has_the_hosts_code() {
     let error = json!({"code": Code::StoreMissing.name(), "detail": {}});
     assert_eq!((exit, &line["error"]), (1, &error));
     assert!(line.get("repo").is_none(), "no host was reached: {line}");
+
+    // The reason stands in the wire's detail, and for people beside the code.
+    mode(&f.run, 0o755);
+    let (exit, line) = last_line(status(&f, &args));
+    let detail = StartDetail {
+        path: Some(Bytes(f.run.as_os_str().as_bytes().to_vec())),
+        reason: Some(EndpointReason::Mode),
+        errno: None,
+        found: None,
+    };
+    let detail: Value = serde_json::from_str(&detail.to_json()).unwrap();
+    let error = json!({"code": "EndpointRefused", "detail": detail});
+    assert_eq!((exit, &line["error"]), (1, &error));
+    let said = refused(status(&f, &args[..4]), "EndpointRefused:Mode");
+    assert!(said.contains("--runtime-dir"), "{said}");
 }
