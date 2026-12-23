@@ -1,6 +1,6 @@
-//! Streams on the engine thread (P6 part 7): one push per pull, rebuilt from
-//! the stream's position and offset, encoded, and then dropped. Between pulls
-//! the host holds no page, view or read transaction of a stream (S2 §5.4).
+//! Streams on the engine thread (P6 part 7): a run of pushes per pull, each
+//! rebuilt from the stream's position and offset and encoded. Between pulls the
+//! host holds no page, view or read transaction of a stream (S2 §5.4).
 //!
 //! A push takes at most `pull.room` bytes: a message, or the window if that is
 //! smaller. One piece of content always fits an empty push there, so a stream
@@ -200,8 +200,39 @@ impl Streams<'_> {
         }))
     }
 
+    /// The run `pull` asks for: its push, and those that follow it, as many as
+    /// `pull.pushes` and `pull.bytes` allow. Each is built as a pull of its own
+    /// would build it, at most one commit a call of core.
+    pub fn run(&mut self, pull: &Pull) -> Result<Vec<Page>, StoreError> {
+        let mut pull = *pull;
+        let mut pages = Vec::new();
+        let mut bytes = 0;
+        for _ in 0..pull.pushes {
+            let mut page = self.page(&pull)?;
+            let Page::Push { text, next, .. } = &mut page else {
+                // The tip or a reset ends the run.
+                pages.push(page);
+                break;
+            };
+            let len = text.len();
+            if !pages.is_empty() && bytes + len > pull.bytes {
+                break;
+            }
+            text.shrink_to_fit();
+            bytes += len;
+            pull.cursor = *next;
+            pull.message += 1;
+            pages.push(page);
+            // Another as long as this one would not fit, so it is not built.
+            if bytes + len > pull.bytes {
+                break;
+            }
+        }
+        Ok(pages)
+    }
+
     /// The push `pull` asks for.
-    pub fn page(&mut self, pull: &Pull) -> Result<Page, StoreError> {
+    fn page(&mut self, pull: &Pull) -> Result<Page, StoreError> {
         let result = match pull.cursor {
             Cursor::Open => self.open(pull),
             Cursor::Snapshot {

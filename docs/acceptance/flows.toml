@@ -5683,6 +5683,22 @@ lane = "linux+macos"
 tests = [{ binary = "deve::ipc_streams", test = "ipc_slow_subscriber_transactions" }]
 
 [[flows]]
+id = "ipc_stream_keeps_up"
+outcome = "A stream behind the tip is sent many commits in one turn of the engine, with the pushes of one at a time, so it has what it missed in a bounded number of turns while another connection writes without pause."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-9.md#A. A run of pushes in one turn"
+quote = "A turn of the engine builds a run of pushes of one stream"
+covers = ["subscription-backpressure"]
+state = "required"
+mode = "automated"
+lane = "linux+macos"
+tests = [{ binary = "deve::ipc_streams", test = "ipc_stream_keeps_up" }, { binary = "deve::ipc_streams", test = "ipc_stream_run_differential" }, { binary = "deve-protocol::protocol", test = "streams::a_run_of_any_length_sends_what_one_at_a_time_sends" }]
+control = { spec = "docs/work/2-p6-9.md#A. A run of pushes in one turn", quote = "one push a turn (81 turns for 40 commits)" }
+
+[[flows]]
 id = "ipc_version_refusal"
 outcome = "A client with an unsupported version is refused before any write, as verified after reconnect with the supported version."
 surface = "ipc"

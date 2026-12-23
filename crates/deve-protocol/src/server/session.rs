@@ -55,8 +55,8 @@ pub trait Host {
     /// `stream.resume`, which is answered with
     /// [Completion::Resumed](super::Completion::Resumed).
     fn call(&mut self, ticket: Ticket, text: &str, call: Call<'_>);
-    /// Build one push of a stream and return it in
-    /// [Completion::Page](super::Completion::Page). At most one is
+    /// Build a run of pushes of a stream and return it in
+    /// [Completion::Pages](super::Completion::Pages). At most one is
     /// outstanding on a connection.
     fn pull(&mut self, pull: Pull);
     /// The commit a live cursor names, when it is one of this instance,
@@ -286,12 +286,13 @@ impl<H: Host> Session<H> {
         }
         push
     }
-    /// The engine's push, or what else it found. A page of a subscription that
-    /// has ended is dropped.
-    pub fn page(&mut self, subscription: u32, page: Page) {
+    /// The engine's run of pushes, or what else it found. Pages of a
+    /// subscription that has ended are dropped, as is every page after one that
+    /// cannot be taken.
+    pub fn pages(&mut self, subscription: u32, pages: impl IntoIterator<Item = Page>) {
         if self.phase != Phase::Closed {
             self.streams
-                .page(subscription, page, self.reservation.limits());
+                .pages(subscription, pages, self.reservation.limits());
             self.pump();
         }
         self.host.reply_free();

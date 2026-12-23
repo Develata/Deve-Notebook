@@ -121,6 +121,8 @@ fn pull(message: u64, room: usize) -> Pull {
         cursor: Cursor::Open,
         message,
         room,
+        pushes: 1,
+        bytes: room,
     }
 }
 
@@ -257,6 +259,8 @@ fn a_fresh_part_at_the_smallest_window_takes_every_kind_of_change() {
         cursor: Cursor::Open,
         message: u64::MAX,
         room: MIN_WINDOW_BYTES as usize,
+        pushes: 1,
+        bytes: MIN_WINDOW_BYTES as usize,
     };
     let node = Node {
         id: NodeId(ID),
@@ -357,6 +361,8 @@ fn an_offset_core_did_not_give_resets_one_stream_and_logs_it() {
         },
         message: 1,
         room: 1 << 20,
+        pushes: 1,
+        bytes: 1 << 20,
     };
     let reset = streams.page(&live(7)).unwrap();
     let evicted = ErrorCode::CursorInvalidEvicted;

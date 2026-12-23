@@ -1,6 +1,6 @@
 //! Subscriptions of one connection: numbering, credit, acknowledgements and
 //! what each stream asks the host for next. No content passes through here but
-//! the one push that is about to go.
+//! the pushes that are about to go, one message of them at most.
 //!
 //! A paused stream holds its scope, its cursor, its counters and the sizes of
 //! what is not yet acknowledged (S2 §5.4). A push that does not fit the credit
@@ -77,7 +77,8 @@ pub enum Cursor {
     },
 }
 
-/// One push the host is asked to build.
+/// A run of pushes of one stream, which the host is asked to build: the push at
+/// `cursor`, and those that follow it while `pushes` and `bytes` allow.
 #[derive(Clone, Copy, Debug)]
 pub struct Pull {
     /// Which subscription.
@@ -88,10 +89,15 @@ pub struct Pull {
     pub scope: StreamScope,
     /// What to build.
     pub cursor: Cursor,
-    /// The number the push will carry.
+    /// The number the first push will carry; the others follow it.
     pub message: u64,
-    /// The most bytes it may take: a message, or the window if smaller.
+    /// The most bytes one push may take: a message, or the window if smaller.
     pub room: usize,
+    /// The most pushes of the run.
+    pub pushes: u32,
+    /// The most bytes the run may take with more than one push: the credit, or
+    /// a message if smaller. The first push is bounded by `room` alone.
+    pub bytes: usize,
 }
 
 /// The scopes a stream may have.
@@ -184,7 +190,8 @@ impl Stream {
 
 // What `HostLimits::reservation_bytes` counts for a subscription.
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(size_of::<Sent>() == 8 && size_of::<Stream>() <= 320);
+const _: () =
+    assert!(size_of::<Sent>() == 8 && size_of::<Stream>() <= 320 && size_of::<Page>() <= 192);
 
 /// The subscriptions of one connection.
 #[derive(Default)]
@@ -194,8 +201,8 @@ pub(super) struct Streams {
     last: u32,
     /// The stream whose page the host is building.
     pulling: Option<u32>,
-    /// The one push waiting for the transport, and whose it is.
-    out: Option<(u32, String)>,
+    /// The pushes waiting for the transport, and whose each is.
+    out: VecDeque<(u32, String)>,
     /// The stream holding the one snapshot slot.
     snapshot: Option<u32>,
     /// Where the round robin goes on.
@@ -331,9 +338,7 @@ impl Streams {
     /// `stream.close`: drop what is still queued and forget the subscription.
     pub(super) fn close(&mut self, id: u32) -> Result<(), Error<'static>> {
         self.get(id)?;
-        if self.out.as_ref().is_some_and(|(owner, _)| *owner == id) {
-            self.out = None;
-        }
+        self.out.retain(|(owner, _)| *owner != id);
         self.end(id);
         Ok(())
     }
@@ -347,10 +352,10 @@ impl Streams {
         }
     }
 
-    /// The next page to ask for, if the last one has been dealt with and a
+    /// The next run to ask for, if the last one has been dealt with and a
     /// stream has credit and something to send.
     pub(super) fn next_pull(&mut self, limits: &HostLimits) -> Option<Pull> {
-        if self.pulling.is_some() || self.out.is_some() {
+        if self.pulling.is_some() || !self.out.is_empty() {
             return None;
         }
         // The slot goes to the earliest subscription that waits for it.
@@ -375,19 +380,37 @@ impl Streams {
                 cursor: s.cursor,
                 message: s.sent + 1,
                 room: (limits.wire.message_bytes.min(s.window)) as usize,
+                pushes: limits.run_pushes,
+                bytes: s.credit().min(limits.wire.message_bytes.into()) as usize,
             });
         }
         None
     }
 
-    /// Take the host's page. The subscription may have ended meanwhile.
-    pub(super) fn page(&mut self, id: u32, page: Page, limits: &HostLimits) {
+    /// Take the host's run, page by page as far as it can be taken. What is
+    /// not taken is asked for again. The subscription may have ended meanwhile.
+    pub(super) fn pages(
+        &mut self,
+        id: u32,
+        pages: impl IntoIterator<Item = Page>,
+        limits: &HostLimits,
+    ) {
         if self.pulling == Some(id) {
             self.pulling = None;
         }
+        for page in pages {
+            if !self.page(id, page, limits) {
+                break;
+            }
+        }
+    }
+
+    /// One page of a run. `false` ends the run.
+    fn page(&mut self, id: u32, page: Page, limits: &HostLimits) -> bool {
         let Some(i) = self.position(id) else {
-            return;
+            return false;
         };
+        let queued: usize = self.out.iter().map(|(_, text)| text.len()).sum();
         let s = &mut self.list[i];
         match page {
             Page::Tip(number) => s.caught_up = Some(number),
@@ -404,7 +427,10 @@ impl Streams {
                     self.reset(id, ErrorCode::CursorInvalidEvicted, None);
                 } else if bytes > s.credit() {
                     s.need = bytes;
-                } else {
+                } else if self.out.len() < limits.run_pushes as usize
+                    // The queue's bound, whatever the host has built.
+                    && queued + text.len() <= limits.wire.message_bytes as usize
+                {
                     s.sent += 1;
                     s.in_flight += bytes;
                     s.unacked.push_back(Sent {
@@ -421,10 +447,12 @@ impl Streams {
                     if done && self.snapshot == Some(id) {
                         self.snapshot = None;
                     }
-                    self.out = Some((id, text));
+                    self.out.push_back((id, text));
+                    return true;
                 }
             }
         }
+        false
     }
 
     /// The last push of a subscription. It needs no credit.
@@ -440,11 +468,12 @@ impl Streams {
         });
         let text = Outgoing::Push(&push).to_json();
         self.end(id);
-        self.out = Some((id, text));
+        // Behind the pushes of its run, which are numbered before it.
+        self.out.push_back((id, text));
     }
 
-    /// Hand the waiting push to the transport.
+    /// Hand the next waiting push to the transport.
     pub(super) fn take(&mut self) -> Option<String> {
-        self.out.take().map(|(_, text)| text)
+        self.out.pop_front().map(|(_, text)| text)
     }
 }

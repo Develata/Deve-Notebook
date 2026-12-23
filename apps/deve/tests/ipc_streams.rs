@@ -13,7 +13,7 @@ use common::{
 use deve_app::host::{Config, Env, Point};
 use deve_ledger::store::DeliveryBudget;
 use deve_model::{
-    BranchId, IntentId, NodeId, NodeKind,
+    BranchId, IntentId, NodeId, NodeKind, OpId,
     request::{Command, CommandBase, CommandV1, EditInput, RequestForm, RequestV1, Splice},
     wire::*,
 };
@@ -21,7 +21,7 @@ use deve_protocol::{
     client::{Content, Response},
     parts::UploadPlan,
 };
-use std::sync::Arc;
+use std::{cell::Cell, sync::Arc};
 
 fn watched(watch: &Watch) -> impl FnOnce(&mut Config, &mut Env) {
     let hooks = Arc::new(watch.clone());
@@ -259,16 +259,81 @@ fn ipc_slow_subscriber_transactions() {
 }
 
 #[test]
+fn ipc_stream_keeps_up() {
+    const BEHIND: usize = 40;
+    // Far more than the writer makes before the stream has caught up.
+    const MOST_WRITES: usize = 400;
+    run(async {
+        let f = Fixture::initialized();
+        let watch = Watch::default();
+        let host = f.start_with(watched(&watch));
+        let mut scene = Scene::new(&f, host.client().await.0).await;
+        let (mut raw, _) = host.connected().await;
+        let left = leave(&mut raw, scene.scope()).await;
+        for _ in 0..BEHIND {
+            scene.prepend("x").await;
+        }
+        let ends = |pushes: &[Pushed]| pushes.iter().filter(|p| p.name == "commit.end").count();
+        // The stream comes back that far behind, while the writer goes on.
+        let caught_up = Cell::new(false);
+        let before = watch.count(Point::Page(0));
+        let ((written, turns_at_stop), mut got) = both(
+            async {
+                let mut written = 0;
+                while !caught_up.get() {
+                    assert!(written < MOST_WRITES, "the stream does not catch up");
+                    scene.prepend("y").await;
+                    written += 1;
+                }
+                (written, watch.count(Point::Page(0)))
+            },
+            async {
+                let call = resume(left.scope.clone(), left.cursor.clone(), left.fingerprint);
+                raw.call("resume", &call).await;
+                let (_, pushes) = answer(&mut raw, "resume").await;
+                let mut got = ends(&pushes);
+                while got < BEHIND {
+                    got += ends(&[push(&mut raw).await]);
+                }
+                // What it was behind came in a few turns, one commit a part
+                // and an end: far fewer than its pushes.
+                let turns = watch.count(Point::Page(0)) - before;
+                assert!(turns <= 4, "{turns} turns for {BEHIND} commits");
+                caught_up.set(true);
+                got
+            },
+        )
+        .await;
+        // The writer has stopped, and the tip is a few turns away.
+        for _ in 0..2 * (BEHIND + MOST_WRITES) {
+            if got == BEHIND + written {
+                break;
+            }
+            got += ends(&[push(&mut raw).await]);
+        }
+        assert_eq!(got, BEHIND + written);
+        let turns = watch.count(Point::Page(0)) - turns_at_stop;
+        assert!(
+            turns <= 4,
+            "{turns} turns after the last of {written} writes"
+        );
+    });
+}
+
+#[test]
 fn ipc_snapshot_handover() {
     run(async {
         let f = Fixture::initialized();
         let watch = Watch::default();
         let host = f.start_with(watched(&watch));
         let mut scene = Scene::new(&f, host.client().await.0).await;
-        scene.prepend("before").await;
+        // More than a window of text: the first part does not fit beside
+        // snapshot.begin, so the engine's first run ends there.
+        let before = "before".repeat(4000);
+        scene.prepend(&before).await;
         let (mut sub, _) = host.client().await;
         // The engine stops once it has handed over snapshot.begin: the cut is
-        // taken and no page has been read.
+        // taken and no page is kept.
         let release = watch.hold(Point::Page(0));
         subscribe(&mut sub, &open(scene.scope(), SMALL)).await;
         watch.until(Point::Page(0), 1).await;
@@ -283,11 +348,12 @@ fn ipc_snapshot_handover() {
         let snapshot = installable(&mut sub).await;
         let mut held = HeldText::default();
         held.apply(&snapshot.content);
-        assert_eq!(held.string(), "before");
+        assert!(parts(&snapshot.content) > 1);
+        assert_eq!(held.string(), before);
         install(&mut sub, &snapshot).await;
         let commit = installable(&mut sub).await;
         held.apply(&commit.content);
-        assert_eq!(held.string(), "after before");
+        assert_eq!(held.string(), format!("after {before}"));
         assert_eq!(held.scalars[0].1, op);
         assert_installed(&mut scene, &commit, &held).await;
         install(&mut sub, &commit).await;
@@ -454,6 +520,211 @@ async fn raw_open_after(raw: &mut Raw, id: &str, scope: Scope, window: u32) -> (
         panic!("{text}")
     };
     (s.subscription, before)
+}
+
+/// Pseudo-random numbers for a generated history, the same on every run.
+struct Draws(u64);
+
+impl Draws {
+    fn below(&mut self, n: u64) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        u32::try_from(self.0 % n).unwrap()
+    }
+}
+
+/// Where a stream was left: what `stream.resume` asks for.
+struct Left {
+    scope: Scope,
+    cursor: Token,
+    fingerprint: Digest,
+}
+
+/// Open a stream, take its snapshot and close it again.
+async fn leave(raw: &mut Raw, scope: Scope) -> Left {
+    let subscription = raw_open(raw, "open", scope.clone(), WINDOW).await;
+    let snapshot = until_push(raw, "snapshot.end").await;
+    let Push::SnapshotEnd(end) = snapshot.last().unwrap().push() else {
+        panic!("{snapshot:?}")
+    };
+    let left = Left {
+        scope,
+        cursor: end.cursor.clone(),
+        fingerprint: end.fingerprint,
+    };
+    raw.call("close", &close(subscription)).await;
+    answer(raw, "close").await;
+    left
+}
+
+/// One command of these splices, which makes one commit. A replacement makes a
+/// deletion and an insert that are concurrent, so the edit is based on all the
+/// heads of the document as it stands.
+async fn write(scene: &mut Scene<'_>, splices: &[(u32, u32, &str)]) {
+    let (_, version) = scene.read(At::Tip).await;
+    let heads = version.heads.expect("a narrow version");
+    scene.n += 1;
+    let call = splice_on(scene.f, scene.n, scene.doc, &heads, splices);
+    scene.head = committed_many(scene.peer.call(&call).await.unwrap());
+}
+
+/// The last op of a committed write.
+fn committed_many(response: Response<'_>) -> OpId {
+    let Response::Result(Reply::Command(answer)) = response else {
+        panic!("an answer: {response:?}")
+    };
+    let WriteOutcome::Receipt(receipt) = answer.outcome else {
+        panic!("a receipt")
+    };
+    assert_eq!(receipt.state, ReceiptState::Committed);
+    receipt.ops.last().expect("an op").op
+}
+
+/// Twelve commits: edits of every size at any place, two places at once, an
+/// insert of several messages' length, and new nodes.
+async fn history(scene: &mut Scene<'_>, seed: u64) {
+    let mut draws = Draws(seed);
+    let mut len = 0;
+    for step in 0..12u32 {
+        match draws.below(5) {
+            0 => {
+                let name = String::leak(format!("n{seed}-{step}"));
+                scene.n += 1;
+                let (f, n) = (scene.f, scene.n);
+                make(
+                    f,
+                    &mut scene.peer,
+                    n,
+                    NodeKind::Doc,
+                    NodeId::ROOT,
+                    name,
+                    &[],
+                )
+                .await;
+            }
+            1 => {
+                let text = "é".repeat(9_000 + draws.below(9_000) as usize);
+                let pos = draws.below(u64::from(len) + 1);
+                write(scene, &[(pos, 0, &text)]).await;
+                len += text.chars().count() as u32;
+            }
+            2 => {
+                write(scene, &[(0, 0, "p"), (len, 0, "q\u{1}")]).await;
+                len += 3;
+            }
+            _ => {
+                let pos = draws.below(u64::from(len) + 1);
+                let delete = draws.below(u64::from((len - pos).min(300)) + 1);
+                let text = "x".repeat(draws.below(200) as usize + 1);
+                write(scene, &[(pos, delete, &text)]).await;
+                len = len - delete + text.len() as u32;
+            }
+        }
+    }
+}
+
+/// The push without the one thing a restarted host does not repeat: the
+/// handle it registers a version under.
+fn without_handle(text: String) -> String {
+    const HANDLE: &str = "\"frontier_ref\":\"";
+    let Some(at) = text.find(HANDLE) else {
+        return text;
+    };
+    let from = at + HANDLE.len();
+    let to = from + text[from..].find('"').expect("a closing quote");
+    format!("{}{}", &text[..from], &text[to..])
+}
+
+/// Every push of the streams resumed from `left`, each stream's apart, until
+/// nothing more comes.
+async fn resumed(raw: &mut Raw, left: &[Left], window: u32) -> Vec<Vec<String>> {
+    let mut got = vec![Vec::new(); left.len()];
+    let mut ids = Vec::new();
+    let mut pushes = Vec::new();
+    for l in left {
+        let call = Call::StreamResume(StreamResume {
+            branch: BranchId::MAIN,
+            scope: l.scope.clone(),
+            cursor: l.cursor.clone(),
+            frontier_fingerprint: l.fingerprint,
+            window_bytes: window,
+        });
+        raw.call("resume", &call).await;
+        let (text, before) = answer(raw, "resume").await;
+        pushes.extend(before);
+        match common::host::result(&text, "resume", Method::StreamResume) {
+            Reply::StreamResume(s) => ids.push(s.subscription),
+            other => panic!("{other:?}"),
+        }
+    }
+    for _ in 0..256 {
+        pushes.extend(drain(raw).await);
+        if pushes.is_empty() {
+            return got;
+        }
+        let mut last = vec![0; left.len()];
+        for push in pushes.drain(..) {
+            let i = ids.iter().position(|&id| id == push.subscription).unwrap();
+            last[i] = push.message;
+            got[i].push(without_handle(push.text));
+        }
+        for (i, message) in last.into_iter().enumerate() {
+            if message > 0 {
+                raw.call("ack", &ack(ids[i], message, None)).await;
+                let (_, before) = answer(raw, "ack").await;
+                pushes.extend(before);
+            }
+        }
+    }
+    panic!(
+        "a runaway: {} pushes",
+        got.iter().map(Vec::len).sum::<usize>()
+    )
+}
+
+#[test]
+fn ipc_stream_run_differential() {
+    run(async {
+        for seed in [0x9e37_79b9, 0x1234_5678_9abc] {
+            let f = Fixture::initialized();
+            let left = {
+                let host = f.start();
+                let mut scene = Scene::new(&f, host.client().await.0).await;
+                let (mut raw, _) = host.connected().await;
+                let left = [
+                    leave(&mut raw, scene.scope()).await,
+                    leave(&mut raw, Scope::Tree).await,
+                ];
+                history(&mut scene, seed).await;
+                left
+            };
+            // The pushes after `left` through a host of this run length.
+            let at = async |pushes, window, views: Option<u64>| {
+                let host = f.start_with(|config, env| {
+                    small_windows(config, env);
+                    config.limits.run_pushes = pushes;
+                    if let Some(bytes) = views {
+                        config.view_budget = bytes;
+                    }
+                });
+                let (mut raw, _) = host.connected().await;
+                resumed(&mut raw, &left, window).await
+            };
+            // A window cuts the parts of a large commit, so each has its own.
+            for window in [SMALL, WINDOW] {
+                let one = at(1, window, None).await;
+                for stream in &one {
+                    let ends = |p: &&String| p.contains("\"commit.end\"");
+                    assert_eq!(stream.iter().filter(ends).count(), 12);
+                }
+                for (pushes, views) in [(2, Some(0)), (5, Some(64 << 10)), (64, None)] {
+                    let got = at(pushes, window, views).await;
+                    assert_eq!(one, got, "{pushes} a run, a window of {window}");
+                }
+            }
+        }
+    });
 }
 
 #[test]

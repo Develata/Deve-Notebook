@@ -53,13 +53,13 @@ fn live(number: u64) -> Cursor {
 /// The host's page: `len` bytes, after which the stream stands at `next`.
 fn give(s: &mut S, id: u32, len: usize, next: Cursor, installs: Option<u64>) {
     let text = "x".repeat(len);
-    s.page(
+    s.pages(
         id,
-        Page::Push {
+        [Page::Push {
             text,
             next,
             installs,
-        },
+        }],
     );
 }
 fn sent(s: &mut S) -> usize {
@@ -263,12 +263,12 @@ fn a_reset_needs_no_credit_and_ends_the_subscription() {
     let mut s = streams(4, 8192);
     open(&mut s, 1024);
     pulled(&mut s);
-    s.page(
+    s.pages(
         1,
-        Page::Reset {
+        [Page::Reset {
             code: ErrorCode::SnapshotTooLarge,
             limit: Some(77),
-        },
+        }],
     );
     let reset = pushed(&mut s);
     assert_eq!(reset["method"], "stream.reset");
@@ -338,7 +338,7 @@ fn a_resume_is_judged_by_the_host_and_then_waits_for_the_log() {
         json!({"subscription":1,"window_bytes":1500})
     );
     assert_eq!(pulled(&mut s).cursor, live(3));
-    s.page(1, Page::Tip(3));
+    s.pages(1, [Page::Tip(3)]);
     assert!(pulls(&mut s).is_empty());
     s.tip(3);
     assert!(pulls(&mut s).is_empty());
@@ -348,4 +348,204 @@ fn a_resume_is_judged_by_the_host_and_then_waits_for_the_log() {
     let t = ask(&mut s);
     s.resumed(t, judged(3)).unwrap();
     error(reply(&mut s), "ResourceExhausted:Subscriptions");
+}
+
+/// A made-up host of one stream: its pushes by place, each with its length and
+/// whether it installs a commit, then the tip or a reset.
+#[derive(Debug)]
+struct Made {
+    pushes: Vec<(usize, bool)>,
+    reset: bool,
+}
+
+impl Made {
+    /// The pages of a run of `length` that goes on at `cursor`, whatever the
+    /// pull allows: the session holds its own bounds.
+    fn run(&self, cursor: Cursor, length: usize) -> Vec<Page> {
+        let from = match cursor {
+            Cursor::Open => 0,
+            Cursor::Live { at, .. } => at.number,
+            other => panic!("{other:?}"),
+        };
+        let mut pages = Vec::new();
+        for place in from..from + length as u64 {
+            let Some(&(len, installs)) = self.pushes.get(place as usize) else {
+                pages.push(if self.reset {
+                    Page::Reset {
+                        code: ErrorCode::CursorInvalidEvicted,
+                        limit: None,
+                    }
+                } else {
+                    Page::Tip(0)
+                });
+                break;
+            };
+            pages.push(Page::Push {
+                text: format!("{place:08}{}", "x".repeat(len - 8)),
+                next: live(place + 1),
+                installs: installs.then_some(place + 1),
+            });
+        }
+        pages
+    }
+}
+
+fn runs_of(run_pushes: u32, window: u32) -> S {
+    let limits = HostLimits {
+        run_pushes,
+        window_max_bytes: 2048,
+        ..limits()
+    };
+    let mut s = ready(&Admission::new(limits).unwrap());
+    open(&mut s, window);
+    s
+}
+
+/// Every push the client gets: the host's runs have the lengths of `runs` in
+/// turn, and the client acknowledges all it has after the pushes `acks` names,
+/// and whenever nothing moves. Each run is held to its two bounds on the way.
+fn delivered(
+    made: &Made,
+    window: u32,
+    run_pushes: u32,
+    runs: &[usize],
+    acks: &[bool],
+) -> Vec<String> {
+    let mut s = runs_of(run_pushes, window);
+    let mut got: Vec<String> = Vec::new();
+    let mut waited = false;
+    for step in 0.. {
+        assert!(step < 1000, "a runaway");
+        let mut pulls = pulls(&mut s);
+        let Some(pull) = pulls.pop() else {
+            // Nothing is asked for: the window is full, or the stream is done.
+            if std::mem::replace(&mut waited, true) {
+                return got;
+            }
+            if !got.is_empty() {
+                // An ended subscription takes the ack all the same.
+                ok(ack(&mut s, 1, got.len() as u64, None));
+            }
+            continue;
+        };
+        assert!(pulls.is_empty(), "one run at a time");
+        assert_eq!(pull.message, got.len() as u64 + 1);
+        assert_eq!(pull.pushes, run_pushes);
+        assert!(pull.bytes <= 1024.min(window as usize));
+        s.pages(1, made.run(pull.cursor, runs[step % runs.len()]));
+        let (mut bytes, mut count) = (0, 0);
+        while let Some(text) = s.take_push() {
+            waited = false;
+            if !text.starts_with('{') {
+                bytes += text.len();
+                count += 1;
+            }
+            got.push(text);
+            if acks[got.len() % acks.len()] {
+                ok(ack(&mut s, 1, got.len() as u64, None));
+            }
+        }
+        assert!(bytes <= 1024 && count <= run_pushes, "{bytes} in {count}");
+    }
+    unreachable!()
+}
+
+proptest::proptest! {
+    /// For any lengths of the host's runs, the pushes are those of one at a
+    /// time, whatever the window and the acknowledgements cut out of them.
+    #[test]
+    fn a_run_of_any_length_sends_what_one_at_a_time_sends(
+        pushes in proptest::collection::vec(
+            (proptest::prop_oneof![8usize..100, 8usize..1000], proptest::bool::ANY),
+            0..40,
+        ),
+        reset in proptest::bool::ANY,
+        window in 1024u32..=2048,
+        run_pushes in 1u32..8,
+        runs in proptest::collection::vec(1usize..12, 1..8),
+        acks in proptest::collection::vec(proptest::bool::weighted(0.3), 1..8),
+    ) {
+        let made = Made { pushes, reset };
+        let one = delivered(&made, window, 1, &[1], &acks);
+        proptest::prop_assert_eq!(one.len(), made.pushes.len() + usize::from(made.reset));
+        let run = delivered(&made, window, run_pushes, &runs, &acks);
+        proptest::prop_assert_eq!(one, run);
+    }
+}
+
+#[test]
+fn a_run_is_taken_as_far_as_its_bounds_and_the_credit_go() {
+    let hundreds = Made {
+        pushes: vec![(100, false); 10],
+        reset: false,
+    };
+    // The count.
+    let mut s = runs_of(4, 2048);
+    let first = pulled(&mut s);
+    assert_eq!((first.pushes, first.bytes), (4, 1024));
+    s.pages(1, hundreds.run(first.cursor, 10));
+    for _ in 0..4 {
+        sent(&mut s);
+    }
+    assert!(s.take_push().is_none());
+    let next = pulled(&mut s);
+    assert_eq!((next.cursor, next.message), (live(4), 5));
+    // One message in all.
+    let large = Made {
+        pushes: vec![(400, false); 10],
+        reset: false,
+    };
+    let mut s = runs_of(64, 2048);
+    let first = pulled(&mut s);
+    s.pages(1, large.run(first.cursor, 10));
+    assert_eq!((sent(&mut s), sent(&mut s)), (400, 400));
+    assert!(s.take_push().is_none());
+    assert_eq!(pulled(&mut s).cursor, live(2));
+    // The credit: the third does not fit what is left, and is asked for again
+    // once it does.
+    let mut s = runs_of(64, 1024);
+    let first = pulled(&mut s);
+    assert_eq!(first.bytes, 1024);
+    s.pages(1, large.run(first.cursor, 10));
+    assert_eq!((sent(&mut s), sent(&mut s)), (400, 400));
+    assert!(pulls(&mut s).is_empty());
+    ok(ack(&mut s, 1, 1, None));
+    let next = pulled(&mut s);
+    assert_eq!((next.cursor, next.message, next.bytes), (live(2), 3, 624));
+}
+
+#[test]
+fn a_close_or_a_halt_inside_a_run() {
+    let made = Made {
+        pushes: vec![(100, false); 3],
+        reset: false,
+    };
+    // Closed while two pushes wait: they are not sent.
+    let mut s = runs_of(64, 2048);
+    let pull = pulled(&mut s);
+    s.pages(1, made.run(pull.cursor, 10));
+    sent(&mut s);
+    ok(close(&mut s, 1));
+    assert!(s.take_push().is_none());
+    assert!(pulls(&mut s).is_empty());
+    // Closed while the host builds the run: all of it is dropped.
+    let mut s = runs_of(64, 2048);
+    let pull = pulled(&mut s);
+    ok(close(&mut s, 1));
+    s.pages(1, made.run(pull.cursor, 10));
+    assert!(s.take_push().is_none());
+    // Halted while the host builds the run: what comes is sent, and nothing
+    // more is asked for.
+    let more = Made {
+        pushes: vec![(100, false); 10],
+        reset: false,
+    };
+    let mut s = runs_of(2, 2048);
+    let pull = pulled(&mut s);
+    s.halt();
+    s.pages(1, more.run(pull.cursor, 10));
+    sent(&mut s);
+    sent(&mut s);
+    assert!(s.take_push().is_none());
+    assert!(pulls(&mut s).is_empty());
 }
