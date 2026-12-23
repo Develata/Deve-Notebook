@@ -15,7 +15,7 @@ use deve_app::host::Point;
 use deve_ledger::store::{
     RequestStatus, StoreError, ViewUpdateFault, ViewUpdatePoint,
     codec::{RequestKey, Section},
-    with_view_update_fault,
+    with_commit_failure, with_view_update_fault,
 };
 use deve_model::{BranchId, wire::*};
 use deve_protocol::client::Response;
@@ -152,6 +152,47 @@ fn frames(mut bytes: &[u8]) -> (Vec<u8>, bool) {
         bytes = &bytes[end..];
     }
     (opcodes, false)
+}
+
+/// After the cause no push that still waits may start (P6, "Failures"): a
+/// subscriber that has not read its run gets what was already being sent, and
+/// the Close.
+#[test]
+fn ipc_fatal_drops_queued_pushes() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let mut scene = Scene::new(&f, peer(&host).await).await;
+        // Six bytes a scalar on the wire: a run of parts far over what a
+        // socket holds.
+        scene.prepend(&"\u{1}".repeat(300_000)).await;
+        let (doc, head, scope) = (scene.doc, scene.head, scene.scope());
+        drop(scene);
+        drop(host);
+        let watch = Watch::default();
+        let host = f.start_with(|config, env| {
+            config.drain = Duration::from_secs(10);
+            env.hooks = Arc::new(watch.clone());
+            env.engine_scope = Some(Box::new(|run| with_commit_failure(run)));
+        });
+        let (mut subscriber, _) = host.connected().await;
+        raw_open(&mut subscriber, "open", scope, WINDOW).await;
+        // It reads nothing more: the whole run waits in the host.
+        watch.settled(Point::Page(0)).await;
+        let call = splice_call(&f, 300, doc, head, &[(0, 0, "x")]);
+        let mut writer = peer(&host).await;
+        let failed = writer.call(&call).await.unwrap();
+        assert!(
+            matches!(failed, Response::Error(Error::StoreIo(_))),
+            "{failed:?}"
+        );
+        let (opcodes, cut) = frames(&subscriber.rest().await);
+        assert!(!cut);
+        assert_eq!(opcodes.last(), Some(&8), "no Close");
+        let pushes = opcodes.iter().filter(|o| **o == 1).count();
+        assert!((1..6).contains(&pushes), "{pushes} pushes");
+        stopped_by(host);
+    });
 }
 
 #[test]

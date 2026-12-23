@@ -411,6 +411,7 @@ fn arrival_order_before_lookup() {
     let db = Db::new();
     let (tx, rx) = mpsc::channel();
     let queue = Queue {
+        failed: Default::default(),
         tx,
         repo: db.config.repo,
         activity: Arc::default(),

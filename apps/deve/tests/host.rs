@@ -451,6 +451,14 @@ fn drain_orders_answers_and_unlock() {
     assert!(matches!(open(&cfg), Err(StoreError::StoreLocked)));
     send(&mut b, "late", &call);
     run.until(Point::Dropped);
+    // Nor a call the session would answer by itself.
+    let subscribe = Call::StreamOpen(StreamOpen {
+        branch: BranchId([0; 16]),
+        scope: Scope::Tree,
+        window_bytes: 2 << 20,
+    });
+    send(&mut b, "open", &subscribe);
+    run.until(Point::Dropped);
     drop(held);
     let mut sent = Vec::new();
     let removed = loop {

@@ -68,6 +68,18 @@ pub trait Host {
     fn reply_free(&mut self);
     /// No further calls. Already queued writes still settle.
     fn closed(&mut self);
+    /// Asked before a message is taken: whether a drain has begun. From then
+    /// on no call is taken (P6, "Starting a host", state 8).
+    fn draining(&self) -> bool {
+        false
+    }
+    /// A message came while [Host::draining], and was dropped.
+    fn refused(&mut self) {}
+    /// Asked before a push starts: whether the store has failed. From then on
+    /// none that still waits may start (P6, "Failures").
+    fn failed(&self) -> bool {
+        false
+    }
 }
 
 /// Transport framing verdict.
@@ -280,6 +292,10 @@ impl<H: Host> Session<H> {
     /// Take the next push of a stream. Ask after both replies, so that the
     /// answer to `stream.open` or `stream.resume` precedes its first push.
     pub fn take_push(&mut self) -> Option<String> {
+        // What is queued, and what a run still brings, never starts.
+        if self.host.failed() {
+            self.streams = Streams::default();
+        }
         let push = self.streams.take();
         if push.is_some() {
             self.pump();
@@ -443,6 +459,11 @@ impl<H: Host> Session<H> {
         self.expire(now);
         if !self.can_read() {
             return Err(SessionError::Paused);
+        }
+        if self.host.draining() {
+            // No answer and no effect: the Close says why.
+            self.host.refused();
+            return Ok(());
         }
         match input {
             Input::Text(s) if s.len() <= self.max() => self.text(now, s),

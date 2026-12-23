@@ -28,7 +28,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     thread,
@@ -99,6 +99,9 @@ pub(super) struct Queue {
     tx: mpsc::Sender<Job>,
     activity: Arc<Activity>,
     pub draining: Rc<Cell<bool>>,
+    /// The store has failed. Set by the engine's thread before it tells
+    /// anyone else.
+    pub failed: Arc<AtomicBool>,
     pub hooks: Arc<dyn Hooks>,
 }
 impl Queue {
@@ -183,9 +186,11 @@ impl Worker {
             tx,
             activity: Arc::default(),
             draining: Rc::default(),
+            failed: Arc::default(),
             hooks: hooks.clone(),
         };
         let activity = queue.activity.clone();
+        let failed = queue.failed.clone();
         let thread = thread::Builder::new()
             .name("deve-engine".into())
             .spawn(move || {
@@ -204,6 +209,7 @@ impl Worker {
                     rx,
                     ring: VecDeque::new(),
                     activity,
+                    failed,
                     hooks,
                     stop: Some(stop),
                     failure: None,
@@ -302,6 +308,7 @@ struct Writer {
     rx: mpsc::Receiver<Job>,
     ring: VecDeque<Client>,
     activity: Arc<Activity>,
+    failed: Arc<AtomicBool>,
     hooks: Arc<dyn Hooks>,
     stop: Option<oneshot::Sender<&'static str>>,
     failure: Option<StoreError>,
@@ -469,6 +476,7 @@ impl Writer {
 
     fn fail(&mut self, error: StoreError) {
         self.failure = Some(error);
+        self.failed.store(true, Ordering::Release);
         let _ = self.opening.send_replace(Err(self.cause()));
         let _ = self.stop.take().unwrap().send(self.cause().name());
     }

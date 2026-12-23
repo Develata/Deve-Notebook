@@ -17,6 +17,7 @@ use deve_protocol::{
     parts::{Identity, Payload},
     server::{Completion, Host, Pull, Sender, StreamScope, Ticket},
 };
+use std::sync::atomic::Ordering;
 use tokio::sync::watch;
 
 pub(super) struct Connection {
@@ -48,11 +49,6 @@ impl Host for Connection {
     }
     fn open(&mut self, ticket: Ticket) {
         let tx = self.opening.take().expect("one hello");
-        // A draining host answers nothing new.
-        if self.queue.draining.get() {
-            self.queue.hooks.reached(Point::Dropped);
-            return;
-        }
         let session = *self.hello.borrow();
         let (reply, keep) = match session {
             Ok(session) => (Completion::Opened(ticket, session.author()), Some(session)),
@@ -127,6 +123,15 @@ impl Host for Connection {
     }
     fn reply_free(&mut self) {
         self.queue.send(Job::ReplyFree(self.conn));
+    }
+    fn draining(&self) -> bool {
+        self.queue.draining.get()
+    }
+    fn failed(&self) -> bool {
+        self.queue.failed.load(Ordering::Acquire)
+    }
+    fn refused(&mut self) {
+        self.queue.hooks.reached(Point::Dropped);
     }
     fn closed(&mut self) {
         if !self.closed {
