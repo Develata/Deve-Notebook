@@ -528,10 +528,10 @@ fn a_path_to_the_wrong_kind_of_node_is_refused() {
         let doc = make(&f, &mut peer, 3, NodeKind::Doc, NodeId::ROOT, "doc", &[dir]).await;
         for (words, path, code) in [
             (&["tree", "list"][..], "/doc", "PathNotADirectory"),
-            (&["view"], "/dir", "NotADocument"),
-            (&["view"], "/", "NotADocument"),
-            (&["checkout"], "/dir", "NotADocument"),
-            (&["history"], "/dir", "NotADocument"),
+            (&["view"], "/dir", "PathNotADocument"),
+            (&["view"], "/", "PathNotADocument"),
+            (&["checkout"], "/dir", "PathNotADocument"),
+            (&["history"], "/dir", "PathNotADocument"),
         ] {
             refused_as(ask(&f, words, &["--path", path]), &words.join(" "), code);
         }

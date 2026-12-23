@@ -83,7 +83,7 @@ impl Failure {
 
     /// The path leads to a directory, and the command reads a document.
     pub fn not_a_document() -> Self {
-        Self::new("NotADocument", "the path leads to a directory")
+        Self::new("PathNotADocument", "the path leads to a directory")
     }
 
     /// The path leads to a document, and the command reads a directory.
