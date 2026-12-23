@@ -1,0 +1,121 @@
+--- a/crates/deve-crdt/src/text/egwalker/reporting.rs
++++ b/crates/deve-crdt/src/text/egwalker/reporting.rs
+@@ -34,6 +34,29 @@
+         self.report_admitted_edits(log, applied, event.id, sink)
+     }
+ 
++    /// Scratch: the checked entry with the run sink.
++    pub fn apply_checked_reporting(
++        &mut self,
++        event: &TextEvent,
++        past: &mut impl ReplayPast,
++        sink: &mut (impl ChangeSink + ?Sized),
++    ) -> Result<Result<(), crate::ReplayError>, LogCorrupt> {
++        let applied = self.store.len();
++        self.doc.start_log(Vec::new());
++        let result = self.apply_checked(event, past);
++        let log = self.doc.take_log().unwrap_or_default();
++        match result {
++            Ok(Ok(())) => self
++                .report_admitted_edits(log, applied, event.id, sink)
++                .map(Ok),
++            Ok(Err(_)) if !log.is_empty() => Err(LogCorrupt {
++                event: event.id,
++                reason: "refused event edited document",
++            }),
++            other => other,
++        }
++    }
++
+     fn report_admitted_edits(
+         &self,
+         mut log: Vec<Edit>,
+@@ -44,7 +67,16 @@
+         let applied = self
+             .check_edits(&log, applied)
+             .map_err(|reason| LogCorrupt { event, reason })?;
+-        coalesce_deletes(&mut log);
++        if CUT.load(std::sync::atomic::Ordering::Relaxed) {
++            log = cut(log);
++        }
++        let raw = log.len();
++        if std::env::var_os("NO_COALESCE").is_none() {
++            coalesce_deletes(&mut log);
++        }
++        if raw != log.len() {
++            COALESCED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++        }
+         for edit in log {
+             match edit {
+                 Edit::Insert {
+@@ -141,6 +173,34 @@
+     }
+ }
+ 
++/// Scratch: cut every reported edit into single characters, as a walker with
++/// other record boundaries could.
++pub static CUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++fn cut(log: Vec<Edit>) -> Vec<Edit> {
++    log.into_iter()
++        .flat_map(|edit| match edit {
++            Edit::Insert {
++                pos,
++                event,
++                start,
++                len,
++            } => (0..len)
++                .map(|i| Edit::Insert {
++                    pos: pos + i,
++                    event,
++                    start: start + i,
++                    len: 1,
++                })
++                .collect::<Vec<_>>(),
++            Edit::Delete { pos, len } => vec![Edit::Delete { pos, len: 1 }; len as usize],
++        })
++        .collect()
++}
++
++/// Scratch: reports whose deletes were merged.
++pub static COALESCED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++
+ /// Apply the same cascading delete merges as `report`, using the checked
+ /// edit buffer itself as the stack. Inserts separate groups of deletes.
+ fn coalesce_deletes(log: &mut Vec<Edit>) {
+--- a/crates/deve-crdt/src/text/egwalker.rs
++++ b/crates/deve-crdt/src/text/egwalker.rs
+@@ -342,7 +342,7 @@
+ mod control;
+ mod doc;
+ mod heap;
+-mod reporting;
++pub mod reporting;
+ mod seq;
+ mod since;
+ mod store;
+--- a/crates/deve-crdt/src/text/mod.rs
++++ b/crates/deve-crdt/src/text/mod.rs
+@@ -7,7 +7,7 @@
+ //! the optimized Eg-walker replay. Tests drive both through
+ //! [`TextReplica`] and require identical output.
+ 
+-mod egwalker;
++pub mod egwalker;
+ mod reference;
+ 
+ pub use egwalker::{DiffRun, EgWalkerStats, EgWalkerText};
+--- a/crates/deve-crdt/src/text/reference.rs
++++ b/crates/deve-crdt/src/text/reference.rs
+@@ -291,6 +291,11 @@
+             .collect()
+     }
+ 
++    /// Scratch: every character in document order, hidden ones included.
++    pub fn scratch_order(&self) -> Vec<CharId> {
++        self.traversal_at(&self.everything()).0
++    }
++
+     /// The version holding every applied event.
+     fn everything(&self) -> BTreeSet<OpId> {
+         self.closures.keys().copied().collect()

@@ -1,6 +1,13 @@
 # Phase 2: one shared text replica
 
-- **Status: draft r3, 2026-12-24. Reviewed three times** (Codex, `gpt-6.3-astra`, static reading), **one open blocker (R3-B1, "On a damaged store"), not signed.** The corrections made after the third review are not reviewed. Nothing is built before the owner signs (D109, step 2), and there is no further review before the owner decides whether step 2 goes on.
+- **Status: parked by D110** (owner, 2026-12-24: "先停，只做第一步"). **Draft r3, unsigned. One blocker is open: R3-B1,** in "On a damaged store". Nothing of this is built. Run A measures with P6's step 1 alone.
+- **To take it up again,** in this order:
+  1. The owner decides whether step 2 is still wanted, with run A's figures.
+  2. The owner decides R3-B1 (point 7): the promise for each changed call site, or for the whole answer. The rest of "On a damaged store" and T6 follow from it.
+  3. The code citations and the amendments are checked against `main` of that day: the draft was read before P6's step 1 was merged.
+  4. The corrections made after the third review are not reviewed. One more review needs the owner's word, since two rounds in a row had blockers.
+  5. The other owner points at the end.
+- **Evidence:** three reviews, how each finding was closed, the scratch test and its logs, in [`docs/research/2026-12-24-one-replica/`](../research/2026-12-24-one-replica/README.md).
 - **Phase:** 2, work item P5. It follows P6's step 1, which removes the stream's replica.
 - **Read at** `cb827c11d`; every line number is of that commit.
 - **Marks.** **[O]** observed: read in the signed text or the code, or run. **[I]** inferred: follows from marked statements by the argument given. **[U]** unverified.
@@ -145,7 +152,7 @@ The review's example, `Delete(1,1), Delete(0,2)` against `Delete(1,1), Delete(0,
 
 ### Evidence
 
-A scratch property test on this commit [O], not committed; part 1 brings it in as T1. It has the checked entry with the product's run sink, and an oracle that uses `ReferenceText` alone: it lists the changed characters one by one in the order of C5, step 2, and applies the merge rule to single characters.
+A scratch property test on this commit [O], kept [outside the build](../research/2026-12-24-one-replica/README.md); part 1 would bring it in as T1. It has the checked entry with the product's run sink, and an oracle that uses `ReferenceText` alone: it lists the changed characters one by one in the order of C5, step 2, and applies the merge rule to single characters.
 
 | 1,000 random histories, 1 to 4 branches | |
 |---|---|
@@ -320,7 +327,7 @@ Today's load asks the L index about every row and meets the lost one by chance. 
 **Two ways out,** for the owner (point 7):
 
 - **(a) Narrow the promise to what D78 says, each changed call site:** given the heads and the version it gets as input, the text or the runs are the sound store's, today's or an error. The version of the scope stays as right or wrong as today. T6 then compares per call site, and the two histories stand in it as known cases.
-- **(b) Keep it for the whole answer,** with a proof of its own for the version, and an error where it cannot be given. Asking the L index about every row, as today, would answer the first history on a cold load, but neither a hit nor the second one. A proof for the tree's heads, like the text's, looks sufficient for both histories. That is a new rule, so it is only noted here, not designed. [U]
+- **(b) Keep it for the whole answer,** with a proof of its own for the version, and an error where it cannot be given. Asking the L index about every row, as today, would answer the first history on a cold load, but neither a hit nor the second one. A proof for the tree's heads, like the text's, looks sufficient for both histories. That is a new rule, so it is only [noted](../research/2026-12-24-one-replica/README.md), not designed. [U]
 
 **In both cases** any missing or undecodable row that is read stops the handle, and no such error is swallowed. Damage that stays in range cannot be seen without re-validation (S1 §9), and nothing is promised for it.
 
