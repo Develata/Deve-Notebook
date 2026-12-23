@@ -14,7 +14,7 @@ use std::{
         fd::{AsRawFd, FromRawFd},
         unix::process::CommandExt,
     },
-    process::{Command, Stdio},
+    process::Command,
     sync::mpsc,
     thread,
     time::Instant,
@@ -36,11 +36,14 @@ fn asker() {
 /// Run [asker] in a session of its own, with `terminal` as its controlling terminal. Its
 /// standard input always says yes.
 fn ask(terminal: Option<&File>) -> String {
+    // In the pipe before the child starts: a child that does not read it may be gone first.
+    let (input, mut yes) = io::pipe().unwrap();
+    yes.write_all(b"yes\n").unwrap();
     let mut child = Command::new(env::current_exe().unwrap());
     child
         .arg0(CHILD)
         .args(["--exact", "asker", "--nocapture"])
-        .stdin(Stdio::piped());
+        .stdin(input);
     let terminal = terminal.map(AsRawFd::as_raw_fd);
     // SAFETY: setsid and ioctl are async-signal-safe, and act on the child alone. The
     // parent keeps the descriptor open until the child has started.
@@ -58,10 +61,7 @@ fn ask(terminal: Option<&File>) -> String {
             }
         });
     }
-    let mut child = Running::spawn(child);
-    let mut input = child.child().stdin.take().unwrap();
-    input.write_all(b"yes\n").unwrap();
-    let out = child.output(Instant::now() + WAIT);
+    let out = Running::spawn(child).output(Instant::now() + WAIT);
     assert!(out.status.success(), "{out:?}");
     let out = String::from_utf8(out.stdout).unwrap();
     let answer = out
