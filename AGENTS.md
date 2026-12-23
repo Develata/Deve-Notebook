@@ -55,6 +55,6 @@ Changes to `deve-crdt`, `deve-ledger`, sync or history also need property or dif
 - Rust edition 2024; toolchain pinned in `rust-toolchain.toml`. `thiserror` in libraries, `anyhow` only in binaries.
 - Identity by IDs; an ID miss never falls back to a path lookup.
 - This repository is public. Nothing from a private repository goes into a file, a commit message or a review record: link to it, and state only what Deve decides (D73).
-- Server target: 768 MB RAM. Justify the memory cost of every new dependency.
+- Server target: 512 MB RAM (D104). Justify the memory cost of every new dependency.
 - No new crate, concept or dependency without a reason written in the work item.
 - Conventional commit messages; stage exact paths.

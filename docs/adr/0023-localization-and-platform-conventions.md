@@ -21,7 +21,7 @@ It also had costs:
 
 Constraints:
 
-- **Memory**: the server target is 768 MB, so no ICU data tables.
+- **Memory**: the server target is 512 MB (D104; 768 MB when this was written), so no ICU data tables.
 - **Dependencies**: no new runtime dependency without a reason.
 - **Locales**: English needs one/other plural forms; Chinese needs none.
 
