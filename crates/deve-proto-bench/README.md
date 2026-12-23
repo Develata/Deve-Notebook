@@ -926,7 +926,8 @@ target/release/wire load --corpus "$CORPUS" --work "$NEW_DIR" \
   The host's log is `host.log` there.
 - With the host in a container of its own, `wire prepare --corpus DIR --work NEW_DIR`
   makes the directory on the shared volume and prints the repository to pin. `load`
-  then takes `--attach PID`, and needs the host's PID namespace to read its memory.
+  then takes `--attach PID` instead of `--host`, and needs the host's PID namespace to
+  read its binary and its memory.
 
 A command counts as resolved once a viewer has published its op, so a generator never
 takes a version that lacks its own edit. `latency.answer` is from an op's scheduled

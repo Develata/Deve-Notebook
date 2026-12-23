@@ -7,6 +7,7 @@
 //! wire prepare --corpus DIR --work NEW_DIR
 //! wire load --corpus DIR --work NEW_DIR --host DEVE --out FILE
 //! wire load --corpus DIR --work PREPARED_DIR --attach PID --out FILE
+//!   (attached, the host's binary is read from /proc/PID/exe)
 //! ```
 //!
 //! `DIR` is what `spike2-setup --backend ledger` wrote. `load` takes

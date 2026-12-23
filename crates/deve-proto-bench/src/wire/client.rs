@@ -44,6 +44,8 @@ pub(super) struct Target {
     pub socket: PathBuf,
     pub repo: RepoId,
     pub instance: Vec<u8>,
+    /// Whom the driver's device key makes the host's sessions.
+    pub author: ActorId,
 }
 
 /// A connection that has said `hello`.
@@ -327,10 +329,7 @@ impl Connection {
             }
             if let Some(next) = job.take() {
                 self.send(run, next).await?;
-                // What arrived during the call, and what it left owed.
-                while let Some(event) = self.host.client.event_or(std::future::ready(())).await? {
-                    self.apply(run, event, true).await?;
-                }
+                self.drain(run).await?;
                 continue;
             }
             if !open && run.done.load(Ordering::SeqCst) {
@@ -349,7 +348,17 @@ impl Connection {
             });
             if let Some(event) = self.host.client.event_or(stop).await? {
                 self.apply(run, event, false).await?;
+                self.drain(run).await?;
             }
+        }
+        Ok(())
+    }
+
+    /// Installs what arrived during a call, an install being one, and pays what
+    /// the streams are owed. Its samples are marked as behind that call.
+    async fn drain(&mut self, run: &Run) -> Result<()> {
+        while let Some(event) = self.host.client.event_or(std::future::ready(())).await? {
+            self.apply(run, event, true).await?;
         }
         Ok(())
     }

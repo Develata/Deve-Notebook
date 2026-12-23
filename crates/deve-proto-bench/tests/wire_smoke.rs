@@ -118,6 +118,31 @@ fn finish(mut command: Command, what: &str) {
     }
 }
 
+/// The fields the acceptance row of run A's latency wants. The lock has no
+/// TOML reader, so Python's standard library reads the matrix.
+fn row_fields() -> Vec<String> {
+    let matrix = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/acceptance/flows.toml");
+    let read = Command::new("python3")
+        .arg("-c")
+        .arg(
+            r#"
+import json, sys, tomllib
+with open(sys.argv[1], "rb") as matrix:
+    rows = tomllib.load(matrix)["flows"]
+print(json.dumps(next(r for r in rows if r["id"] == "ipc_host_tail_latency")["external"]["fields"]))
+"#,
+        )
+        .arg(matrix)
+        .output()
+        .expect("the row check needs Python 3.11+");
+    assert!(
+        read.status.success(),
+        "{}",
+        String::from_utf8_lossy(&read.stderr)
+    );
+    serde_json::from_slice(&read.stdout).unwrap()
+}
+
 #[test]
 fn load_runs_the_workload_through_the_host() {
     let scratch = Scratch::new("load");
@@ -160,7 +185,7 @@ fn load_runs_the_workload_through_the_host() {
         "agent_edits",
         "long_branches",
         "committed",
-        // The clients do write beside each other.
+        // Some command names a version that is not the newest.
         "stale",
     ] {
         assert!(count(key) > 0, "no {key}");
@@ -176,13 +201,23 @@ fn load_runs_the_workload_through_the_host() {
         count("sent"),
         count("committed") + conflicts + count("empty_undo") + count("redo_without_target")
     );
-    for latency in ["answer", "viewer"] {
+    // Only a committed op that a viewer published gives a viewer sample: an
+    // undo or a redo that did nothing would give none.
+    for (latency, class) in [
+        ("answer", "keystroke"),
+        ("viewer", "keystroke"),
+        ("viewer", "undo"),
+        ("viewer", "redo"),
+    ] {
         assert!(
-            v["latency"][latency]["keystroke"]["count"]
+            v["latency"][latency][class]["count"]
                 .as_u64()
                 .is_some_and(|n| n > 0),
-            "no {latency} latency"
+            "no {latency} latency of {class}"
         );
+    }
+    for field in row_fields() {
+        assert!(!v[&field].is_null(), "the row's field {field}");
     }
     assert!(v["memory"]["readings"].as_u64().unwrap() > 0);
     assert!(v["memory"]["host_resident_peak"].as_u64().unwrap() > 0);

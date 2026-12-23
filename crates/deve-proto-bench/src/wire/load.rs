@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
     future::Future,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -142,6 +142,11 @@ struct Seat {
 
 async fn attend(seat: &mut Seat, ready: &std_mpsc::Sender<(u16, Initial)>) -> Result<Connection> {
     let mut host = client::connect(&seat.target).await?;
+    // An undo names its author, and every client is the host's one.
+    ensure!(
+        host.author == seat.target.author,
+        "the host writes as another author than the driver's key"
+    );
     let mut watched = HashMap::new();
     let window = host.limits.window_min_bytes;
     for &(hot, doc) in &seat.watches {
@@ -499,14 +504,14 @@ fn cgroup() -> Value {
 }
 
 fn identity(
-    args: &Args,
     corpus: &Path,
     plan: &Plan,
     setup: &Setup,
     store_db: &str,
+    host_binary: &Path,
 ) -> Result<Value> {
     let driver = sha256_file(&std::env::current_exe()?)?;
-    let host = sha256_file(Path::new(args.get("host").context("missing --host")?))?;
+    let host = sha256_file(host_binary)?;
     let build = crate::host::build_info();
     let source = build.build_commit.clone().or(build.git_commit.clone());
     let source = source.context("no source commit: build with DEVE_BUILD_COMMIT")?;
@@ -529,7 +534,7 @@ fn identity(
         "hardware": machine.cpu_model.unwrap_or(machine.arch),
         "command": command,
         "seed": setup.meta.params.seed,
-        "binary_identity": {"host": host, "driver": driver},
+        "binary_identity": host,
         "inputs_sha256": {
             "host_binary": host,
             "driver_binary": driver,
@@ -570,7 +575,11 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     }
     let setup = process::setup(corpus)?;
     let store_db = setup.audit_db_sha256()?;
-    let mut artifact = identity(args, corpus, &plan, &setup, &store_db)?;
+    let binary = match attach {
+        Some(pid) => PathBuf::from(format!("/proc/{pid}/exe")),
+        None => args.get("host").context("missing --host")?.into(),
+    };
+    let mut artifact = identity(corpus, &plan, &setup, &store_db, &binary)?;
     let layout = Layout::at(work);
     let seed = setup.meta.params.seed;
     let repo = Repo::from_seed(seed).id;
@@ -580,10 +589,9 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         .iter()
         .map(|h| parse_hex32(&h.doc).map(NodeId))
         .collect::<Result<Vec<_>>>()?;
-    let binary = Path::new(args.get("host").context("missing --host")?);
     let mut host = match attach {
         Some(pid) => Host::Attached(pid),
-        None => Host::spawn(binary, &layout, repo, &work.join("host.log"))?,
+        None => Host::spawn(&binary, &layout, repo, &work.join("host.log"))?,
     };
     let ready_by = Instant::now() + Duration::from_secs(600);
     let socket = loop {
@@ -598,6 +606,7 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         socket,
         repo,
         instance: layout.instance()?,
+        author: process::host_writer(&setup.meta)?.author,
     };
     let mut peak = Peak::default();
     let (clients, initial) = open_clients(&plan, &target, &hot)?;
