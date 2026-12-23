@@ -1,41 +1,74 @@
-# Damaged store files, read in three ways
+# Damaged store files, read in four ways
 
-For [the proposal](../../work/2-damaged-store.md). Run on 2026-12-24 on macOS, on a copy of `be8fd7c13` with redb 5.0.0.
+For [the proposal](../../work/2-damaged-store.md). Run on 2026-12-24 on macOS, on a copy of `be8fd7c13` with redb 5.0.0. The first version of this experiment had a judge that could hide a wrong answer behind a later error, and tried two ways only; [the reviews](reviews.md) found that. Everything here was run again with the new judge.
 
 | File | What |
 |---|---|
-| `verify-reads.patch` | The prototype on redb 5.0.0's `src`: a page is compared with the checksum in its parent. Off unless switched on |
-| `damage.rs` | The experiment, a module of `deve-core`'s `commands` tests |
+| `guard.rs` | The remembering disk, as a prototype: a storage backend below redb |
+| `verify-reads.patch` | The first version's prototype, on redb 5.0.0's `src`: a page is compared with the checksum in its parent. Off unless switched on. With prints that say why redb refuses a file |
+| `wiring.patch` | What the experiment changes in `deve-ledger`: the modes, and the fault inside a transaction |
+| `damage.rs` | The experiment, a module of `deve-core`'s `commands` tests: `damage`, `inside` and `table` |
 | `drive.py` | Runs one mode. A fault that aborts the whole process is counted, skipped, and the run repeated |
 | `results.txt` | The output |
 
 ## Method
 
-- **The store:** about 160 ops: the P5 fixtures, a document with 100 edits, 51 directories, then an edit (scenario 1) and a revocation (scenario 2) as the last commit. The file has 137 blocks of 4 KiB.
-- **The faults:** four flipped bits in each block; each block that the last commit wrote, set back to what it held before; and each pair of those. They are applied to the closed file, and to the file under an open store. A third set hits a file as a killed process leaves it.
-- **The questions:** the text, the tree, the grants and the history at the tip, a scan of 26 tables, and one write followed by all scans. A fault counts by its worst answer.
-- **The modes:** *today*; *open*, redb's full check at each open; *read*, the prototype.
-- **No page cache in any mode,** so that every access goes to the file. The syncs were left out for speed; this does not change what is read.
+- **The store:** about 160 ops: the P5 fixtures, a document with 100 edits, 51 directories. The last commit is an edit after many others, or an edit or a revocation as the first or second commit after the store was opened again. The file has 137 blocks of 4 KiB.
+- **The modes:** *today*; *full check*, redb's check of the whole file at each open; *patch*, `verify-reads.patch`; *disk*, `guard.rs`. The run prints which one is really on.
+- **The faults:**
+  - in the closed file, and in the file under an open store before a question: flipped bits, each block that the last commit wrote set back to what it held before, and each pair of those;
+  - in the file as a killed process leaves it: the same;
+  - inside a transaction: a page that the write has written and reads again comes back with one bit changed, for each such read and four places;
+  - in the table of checksums: 64 flipped bits, each also together with a damaged page, half a table, one of an earlier close, none.
+- **The questions:** the text, the tree, the grants and the history at the tip, a scan of 26 tables, and one write followed by all scans. Each is asked alone, on an instance of its own; then all on one instance, which goes on after an error; then the store is opened again and scanned.
+- **The judge:** every answer that was completed is compared, also when an error or a panic came with it. *Wrong*: an answer that differs from the sound store's. *Older*: the answers differ, and all are those of the file before its last commit. *Error*: no answer is wrong, and at least one question ended in an error. Panics are counted apart.
+- **No page cache,** so that every access goes to the file, except where the table says so. The syncs were left out for speed; this does not change what is read.
 
 ## Results
 
-Both scenarios together. "Wrong" is an answer that differs from the sound store's.
+**The closed file, and the open store.** Two last commits: an edit after many, and a revocation as the first after opening.
 
-| | Faults | Sound | Error | Panic or abort | Wrong |
+| | Faults | Sound | Error | Wrong | With a panic |
 |---|---|---|---|---|---|
-| Closed file, today | 1,967 | 706 | 374 | 57 | **830** |
-| Closed file, open | 1,967 | 672 | 1,295 | 0 | 0 |
-| Closed file, read | 1,967 | 673 | 1,294 | 0 | **0** |
-| Open store, today | 1,967 | 710 | 3 | 60 | **1,194** |
-| Open store, open | 1,967 | 710 | 3 | 60 | **1,194** |
-| Open store, read | 1,967 | 686 | 1,281 | 0 | **0** |
+| Closed, today | 1,419 | 378 | 386 | **655** | 77 |
+| Closed, full check | 1,419 | 351 | 1,068 | 0 | 0 |
+| Closed, patch | 1,419 | 352 | 1,067 | 0 | 0 |
+| Closed, disk | 1,419 | 189 | 1,230 | **0** | 0 |
+| Open, today | 1,419 | 381 | 46 | **992** | 109 |
+| Open, full check | 1,419 | 374 | 53 | **992** | 109 |
+| Open, patch | 1,419 | 359 | 1,060 | 0 | 0 |
+| Open, disk | 1,419 | 185 | 1,234 | **0** | 0 |
 
-- **Sound** means that the fault hit bytes nobody uses.
-- **After a kill** redb repairs at the next open in every mode, and the three modes give the same counts, up to one fault. No answer was wrong, but in scenario 1 the store went back to the commit before the last one for 30 of 548 flipped bits, 29 of 31 lost writes, 464 of 465 pairs and the lost header. In scenario 2 all of these were errors; why the two differ was not looked into.
-- **With two-phase commits** (one more sync per commit) only the lost header still went back.
-- **Two rows deleted through the API,** so that the file stays valid: `heads(u)` alone gives a wrong text page in every mode. With `reach_L_op(i)` gone too, every mode stops. No check of the file can see such a deletion.
-- **A sound store is not refused:** the 828 tests of `deve-core` and `deve-ledger` passed on the prototype with the check on and no page cache.
+The disk refuses more: it compares whole blocks, so damage in the unused end of a page is an error too.
+
+**Inside a transaction.** The write reads 69 pages again.
+
+| | Faults | Sound | Error | Wrong | With a panic |
+|---|---|---|---|---|---|
+| Today | 276 | 236 | 18 | **22** | 10 |
+| Patch | 276 | 232 | 22 | **22** | 10 |
+| Disk | 276 | 0 | 276 | **0** | 0 |
+
+All 22 stay wrong after the store is opened again: the commit computed valid checksums over the changed pages.
+
+**The table itself:** 131 cases, 0 wrong. Each damaged, missing or foreign table alone gave the sound answers, by a full check.
+
+**After a kill** no answer was wrong. What differs is whether the store goes back to the commit before the last one, or refuses to open. Five kinds of last commit, on the disk:
+
+| | Lost writes, single and pairs | Lost header | Flipped bits |
+|---|---|---|---|
+| No page cache, an edit after many | 493 of 496 older | older | 10 of 137 older |
+| No page cache, first or second commit after opening (four kinds) | all but 12 of 1,831 an error | error | none older |
+| The product's page cache (five kinds) | all 2,090 older | older | 7 to 11 of 137 older |
+| The same, two-phase commits | all 2,090 an error | older | none older |
+
+- **Why the first two rows differ:** once a commit is durable, redb frees the pages that only the commit before needed, and goes on writing. Without a page cache these pages reach the file at once, and may land on freed ones. Then the older commit is no longer whole, and redb has nothing to go back to. In the traces, the table that failed was `allocator_state` of the closing commit, or `dag_log` of the commit before. With the page cache the writes stay in memory until the next commit.
+- **So the older commit is what the product would come back with.** The first version of this record had this wrong for the revocation.
+
+**Two rows deleted through the API,** so that the file stays valid: `heads(u)` alone gives a wrong text page in every mode. With `reach_L_op(i)` gone too, every mode stops. No check of the file can see such a deletion.
+
+**A sound store is not refused:** the tests of `deve-core` and `deve-ledger` on the disk, with the product's page cache: 1,164 passed, 5 failed, 19 were ignored. Four of the five compare the list of files in the directory, which has the new one. The fifth is a test of redb's quick repair, which the product does not use: it expects an open without a full check.
 
 ## Limits
 
-One store of one size, one platform, fixed positions of the bits. The prototype does not cover the walks that free a table or compact the file, nor multimap tables. No time was measured (D68).
+One store of one size, one platform, fixed positions of the bits. In the prototype a refused block comes out as redb's I/O error, not yet as `StoreCorrupt`. Several threads on one store, a kill in the middle of writing or removing the table, and damage while the table is written were not tried. No time was measured (D68).

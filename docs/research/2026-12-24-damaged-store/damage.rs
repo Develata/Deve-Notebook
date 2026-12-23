@@ -1,4 +1,4 @@
-//! Scratch experiment: damaged store files, three ways to read them.
+//! Scratch experiment: damaged store files, read in four ways.
 use super::*;
 use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -77,40 +77,34 @@ fn store<T: std::fmt::Debug>(r: Result<T, StoreError>) -> Out {
 }
 use deve_ledger::store::StoreError;
 
-fn dump(e: &mut Engine) -> Out {
-    let mut all = String::new();
+fn dump(e: &mut Engine) -> Vec<Out> {
+    let mut all = Vec::new();
     for t in TABLES {
-        match store(e.test_store().table_rows(t)) {
-            Out::Answer(a) => all += &a,
-            bad => return bad,
-        }
+        all.push(store(e.test_store().table_rows(t)));
+        if !matches!(all.last(), Some(Out::Answer(_))) { break; }
     }
-    Out::Answer(all)
+    all
 }
 
-type Ask = Box<dyn Fn(&mut Engine) -> Out + Send + Sync>;
+type Ask = Box<dyn Fn(&mut Engine) -> Vec<Out> + Send + Sync>;
 
 /// The questions, the last of which writes.
 fn asks(doc: NodeId, next: Vec<u8>) -> Vec<(String, Ask)> {
     let mut asks: Vec<(String, Ask)> = vec![
-        ("text".into(), Box::new(move |e| read(e.view_get(MAIN, &At::Tip, Scope::Document(doc), None, ALL)))),
-        ("tree".into(), Box::new(|e| read(e.tree_list(MAIN, &At::Tip, NodeId::ROOT, None, ALL)))),
-        ("grants".into(), Box::new(|e| read(e.identity_grants(&At::Tip, None, None, ALL)))),
+        ("text".into(), Box::new(move |e| vec![read(e.view_get(MAIN, &At::Tip, Scope::Document(doc), None, ALL))])),
+        ("tree".into(), Box::new(|e| vec![read(e.tree_list(MAIN, &At::Tip, NodeId::ROOT, None, ALL))])),
+        ("grants".into(), Box::new(|e| vec![read(e.identity_grants(&At::Tip, None, None, ALL))])),
         ("history".into(), Box::new(move |e| {
-            read(e.history_list(MAIN, &At::Tip, doc, deve_core::HistoryFilter::default(), None, ALL))
+            vec![read(e.history_list(MAIN, &At::Tip, doc, deve_core::HistoryFilter::default(), None, ALL))]
         })),
     ];
     for t in TABLES {
-        asks.push((format!("scan {t}"), Box::new(move |e| store(e.test_store().table_rows(t)))));
+        asks.push((format!("scan {t}"), Box::new(move |e| vec![store(e.test_store().table_rows(t))])));
     }
     asks.push(("write".into(), Box::new(move |e| {
-        match store(e.deliver_product_slice(&[&next], DeliverySliceLimits::default(), CLOCK).map(|r| r.responses)) {
-            Out::Answer(a) => match dump(e) {
-                Out::Answer(b) => Out::Answer(a + &b),
-                bad => bad,
-            },
-            bad => bad,
-        }
+        let mut all = vec![store(e.deliver_product_slice(&[&next], DeliverySliceLimits::default(), CLOCK))];
+        if matches!(all[0], Out::Answer(_)) { all.extend(dump(e)); }
+        all
     })));
     asks
 }
@@ -134,49 +128,84 @@ fn text(p: Box<dyn std::any::Any + Send>) -> String {
         .unwrap_or_default()
 }
 
-/// Every question on `image`, with `late` written into the file under the open store.
-fn answers(image: &Image, late: Option<&Image>, asks: &[(String, Ask)]) -> Vec<Out> {
-    let mut out = Vec::new();
-    let start = || {
-        let db = image.put();
-        let e = engine(&db)?;
-        if let Some(late) = late {
-            use std::io::{Seek, SeekFrom, Write};
-            let mut late = late.clone();
-            let mut base = image.clone();
-            let mut f = std::fs::OpenOptions::new().write(true).open(file(db.0.path())).unwrap();
-            for (i, (a, b)) in base.store().chunks(BLOCK).zip(late.store().chunks(BLOCK)).enumerate() {
+/// Everything one fault was asked: each question on an instance of its own, then all of
+/// them on one instance that goes on after an error, then the tables after a restart.
+#[derive(Clone, PartialEq, Eq)]
+struct Got {
+    alone: Vec<Vec<Out>>,
+    together: Vec<Vec<Out>>,
+    restarted: Vec<Out>,
+}
+
+fn start(image: &Image, late: Option<&Image>) -> Result<(Db, Engine), Out> {
+    let db = image.put();
+    let e = engine(&db)?;
+    if let Some(late) = late {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut late = late.clone();
+        let mut base = image.clone();
+        let mut f = std::fs::OpenOptions::new().write(true).open(file(db.0.path())).unwrap();
+        for (i, (a, b)) in base.store().chunks(BLOCK).zip(late.store().chunks(BLOCK)).enumerate() {
+            if a == b { continue; }
+            for (k, (a, b)) in a.iter().zip(b).enumerate() {
                 if a != b {
-                    f.seek(SeekFrom::Start((i * BLOCK) as u64)).unwrap();
-                    f.write_all(b).unwrap();
+                    // The changed byte alone: what the open wrote meanwhile stays.
+                    f.seek(SeekFrom::Start((i * BLOCK + k) as u64)).unwrap();
+                    f.write_all(&[*b]).unwrap();
                 }
             }
         }
-        Ok::<_, Out>((db, e))
-    };
-    let mut live = None;
-    for (i, (_, ask)) in asks.iter().enumerate() {
-        if live.is_none() || i + 1 == asks.len() {
-            let old = live.take();
-            let _ = catch_unwind(AssertUnwindSafe(|| drop(old)));
-            match start() {
-                Ok(l) => live = Some(l),
-                Err(bad) => {
-                    out.push(bad);
-                    continue;
-                }
-            }
-        }
-        let e = &mut live.as_mut().unwrap().1;
-        let got = catch_unwind(AssertUnwindSafe(|| ask(e))).unwrap_or_else(|p| Out::Panic(text(p)));
-        if !matches!(got, Out::Answer(_)) {
-            let old = live.take();
-            let _ = catch_unwind(AssertUnwindSafe(|| drop(old)));
-        }
-        out.push(got);
     }
-    let _ = catch_unwind(AssertUnwindSafe(|| drop(live)));
-    out
+    Ok((db, e))
+}
+
+fn put(e: &mut Engine, ask: &Ask) -> Vec<Out> {
+    catch_unwind(AssertUnwindSafe(|| ask(e))).unwrap_or_else(|p| vec![Out::Panic(text(p))])
+}
+
+fn close(e: Engine) -> Option<Out> {
+    match catch_unwind(AssertUnwindSafe(|| e.close())) {
+        Ok(Ok(())) => None,
+        Ok(Err(e)) => Some(Out::Error(format!("close {e:?}"))),
+        Err(p) => Some(Out::Panic(text(p))),
+    }
+}
+
+fn answers(image: &Image, late: Option<&Image>, asks: &[(String, Ask)], write: bool) -> Got {
+    let mut got = Got { alone: Vec::new(), together: Vec::new(), restarted: Vec::new() };
+    for (_, ask) in asks {
+        got.alone.push(match start(image, late) {
+            Ok((db, mut e)) => {
+                let mut out = put(&mut e, ask);
+                out.extend(close(e));
+                drop(db);
+                out
+            }
+            Err(bad) => vec![bad],
+        });
+    }
+    match start(image, late) {
+        Err(bad) => got.together.push(vec![bad]),
+        Ok((db, mut e)) => {
+            for (i, (_, ask)) in asks.iter().enumerate() {
+                if i + 1 == asks.len() && !write { break; }
+                let out = put(&mut e, ask);
+                let dead = out.iter().any(|o| matches!(o, Out::Panic(_)));
+                got.together.push(out);
+                if dead { break; }
+            }
+            let _ = close(e);
+            got.restarted = match engine(&db) {
+                Err(bad) => vec![bad],
+                Ok(mut e) => {
+                    let out = catch_unwind(AssertUnwindSafe(|| dump(&mut e))).unwrap_or_else(|p| vec![Out::Panic(text(p))]);
+                    let _ = close(e);
+                    out
+                }
+            };
+        }
+    }
+    got
 }
 
 #[derive(Default, Clone, Copy, Debug)]
@@ -184,47 +213,61 @@ struct Tally {
     faults: usize,
     sound: usize,
     error: usize,
-    panic: usize,
     stale: usize,
     wrong: usize,
+    /// Faults with a panic, whatever else they are.
+    panicked: usize,
 }
 
 struct Case {
     asks: Vec<(String, Ask)>,
-    sound: Vec<Out>,
-    before: Vec<Out>,
+    /// Of the undamaged file, and of the file before its last commit: with the write, and
+    /// without it.
+    sound: [Got; 2],
+    before: [Got; 2],
+}
+
+/// The first answer in `got` that `want` does not give there. Errors are not answers.
+fn differs(got: &[Out], want: &[Out]) -> Option<usize> {
+    got.iter().enumerate().position(|(i, g)| matches!(g, Out::Answer(_)) && want.get(i) != Some(g))
 }
 
 impl Case {
-    /// The worst answer over all questions decides a fault's class.
-    fn judge(&self, tally: &mut Tally, label: &str, got: &[Out]) {
-        tally.faults += 1;
-        let mut worst = (0, String::new());
-        for (i, g) in got.iter().enumerate() {
-            let class = match g {
-                g if *g == self.sound[i] => 0,
-                Out::Error(_) => 1,
-                Out::Panic(_) => 2,
-                g if *g == self.before[i] => 3,
-                Out::Answer(_) => 4,
-            };
-            if class > worst.0 {
-                let what = match g {
-                    Out::Answer(_) => String::new(),
-                    Out::Error(e) | Out::Panic(e) => e.chars().take(110).collect(),
-                };
-                worst = (class, format!("{}: {what}", self.asks[i].0));
+    /// Every answer that was given must be of one file: the undamaged one, or the one
+    /// before the last commit. The file after a restart may lack the write only where the
+    /// write was not answered.
+    fn against(&self, got: &Got, want: &[Got; 2]) -> Option<String> {
+        for (list, want, how) in [(&got.alone, &want[0].alone, "alone"), (&got.together, &want[0].together, "together")] {
+            for (i, g) in list.iter().enumerate() {
+                if let Some(at) = differs(g, &want[i]) {
+                    return Some(format!("{} {how} {at}", self.asks[i].0));
+                }
             }
         }
-        match worst.0 {
-            0 => tally.sound += 1,
-            1 => tally.error += 1,
-            2 => tally.panic += 1,
-            3 => tally.stale += 1,
-            _ => tally.wrong += 1,
+        let written = matches!(got.together.get(self.asks.len() - 1).and_then(|g| g.first()), Some(Out::Answer(_)));
+        let with = differs(&got.restarted, &want[0].restarted);
+        let without = differs(&got.restarted, &want[1].restarted);
+        match (written, with, without) {
+            (_, None, _) | (false, _, None) => None,
+            (_, Some(at), _) => Some(format!("restarted {at}")),
         }
-        if worst.0 > 0 && std::env::var_os("DMG_SHOW").is_some() {
-            println!("  {label} class {} {}", worst.0, worst.1);
+    }
+
+    fn judge(&self, tally: &mut Tally, label: &str, got: &Got) {
+        tally.faults += 1;
+        let all = || got.alone.iter().chain(&got.together).flatten().chain(&got.restarted);
+        let bad = all().find(|o| !matches!(o, Out::Answer(_)));
+        tally.panicked += usize::from(all().any(|o| matches!(o, Out::Panic(_))));
+        let what = match self.against(got, &self.sound) {
+            None if bad.is_none() => { tally.sound += 1; return; }
+            None => { tally.error += 1; format!("error {:?}", bad.unwrap()) }
+            Some(at) => match self.against(got, &self.before) {
+                None => { tally.stale += 1; format!("stale {at}; {bad:?}") }
+                Some(old) => { tally.wrong += 1; format!("WRONG {at} / {old}; {bad:?}") }
+            },
+        };
+        if std::env::var_os("DMG_SHOW").is_some() {
+            println!("  {label} {}", what.chars().take(230).collect::<String>());
         }
     }
 }
@@ -241,10 +284,10 @@ struct Built {
 fn build() -> Built {
     let db = Db::host();
     let mut e = db.engine();
-    let session = e.open_session(key("K")).unwrap();
     let mut n = 0u32;
     let mut go = |e: &mut Engine, r: &RequestV1<'_>| {
         n += 1;
+        let session = e.open_session(key("K")).unwrap();
         let mut id = [7; 16];
         id[..4].copy_from_slice(&n.to_be_bytes());
         let got = receipt(run_in(e, &session, id, r));
@@ -270,28 +313,38 @@ fn build() -> Built {
     let (i, b) = go(&mut e, &request(edit(doc, &b, 901, "a")));
     let mut images = Vec::new();
     let u0 = Image::take(db.0.path());
-    let (j, _) = go(&mut e, &request(edit(doc, &b, 902, "b")));
+    let (_, b) = go(&mut e, &request(edit(doc, &b, 902, "b")));
     let u1 = Image::take(db.0.path());
     drop(e);
     let c1 = Image::take(db.0.path());
-    images.push(("edit", u0, u1, c1));
-    let mut e = db.engine();
-    let r0 = Image::take(db.0.path());
-    let g1 = world().id("g1");
-    let mut op = revoke(g1);
-    op.intent = IntentId::from_u64(9900);
-    let heads = e.test_store().table_rows("dag_log").unwrap().len();
-    assert!(heads > 100);
-    let got = deliver(&mut e, &signed(&op, "R"));
-    println!("revocation: {got:?}");
-    let r1 = Image::take(db.0.path());
-    // one more edit, signed by hand, for the write question
-    let mut op = self::op(&e, j);
+    // The write question: an edit signed by hand, whose parent every image has.
+    let e = db.engine();
+    let mut op = self::op(&e, i);
     op.intent = IntentId::from_u64(9901);
-    op.parents = [j].into();
+    op.parents = [i].into();
     let next = signed(&op, "K");
     drop(e);
-    images.push(("revocation", r0, r1, Image::take(db.0.path())));
+    let revocation = |e: &mut Engine| {
+        let mut op = revoke(world().id("g1"));
+        op.intent = IntentId::from_u64(9900);
+        let got = deliver(e, &signed(&op, "R"));
+        assert!(format!("{got:?}").contains("Admitted"), "{got:?}");
+    };
+    images.push(("edit-many", u0, u1, c1.clone()));
+    for (name, first_edit, revokes) in [
+        ("revoke-first", false, true), ("edit-first", false, false),
+        ("revoke-second", true, true), ("edit-second", true, false),
+    ] {
+        let db = c1.put();
+        let mut e = db.engine();
+        let mut b = b.clone();
+        if first_edit { b = go(&mut e, &request(edit(doc, &b, 903, "c"))).1; }
+        let r0 = Image::take(db.0.path());
+        if revokes { revocation(&mut e) } else { go(&mut e, &request(edit(doc, &b, 904, "d"))); }
+        let r1 = Image::take(db.0.path());
+        drop(e);
+        images.push((name, r0, r1, Image::take(db.0.path())));
+    }
     Built { doc, u, i, images, next }
 }
 
@@ -331,28 +384,30 @@ fn damage() {
     let mode = std::env::var("DMG_MODE").unwrap_or_default();
     let b = build();
     let flips: usize = std::env::var("DMG_FLIPS").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
-    println!("mode {mode:?}");
+    println!("mode {mode:?} {}", deve_ledger::store::dmg_mode());
     let only = std::env::var("DMG_ONLY").unwrap_or_default();
     for (name, u0, u1, c1) in &b.images {
         if !name.contains(only.as_str()) { continue; }
+        let which = std::env::var("DMG_STATE").unwrap_or_default();
         for (state, image, lost_from, lost) in [
             ("clean ", c1, u0, differing(u0, u1).into_iter().filter(|i| !differing(u1, c1).contains(i)).collect::<Vec<_>>()),
             ("killed", u1, u0, differing(u0, u1)),
         ] {
+            if !state.contains(which.as_str()) { continue; }
             let case = Case {
                 asks: asks(b.doc, b.next.clone()),
-                sound: answers(image, None, &asks(b.doc, b.next.clone())),
-                before: answers(u0, None, &asks(b.doc, b.next.clone())),
+                sound: [true, false].map(|w| answers(image, None, &asks(b.doc, b.next.clone()), w)),
+                before: [true, false].map(|w| answers(u0, None, &asks(b.doc, b.next.clone()), w)),
             };
-            for (i, s) in case.sound.iter().enumerate() {
-                assert!(matches!(s, Out::Answer(_)), "{}: {s:?}", case.asks[i].0);
-            }
-            for (i, (a, b)) in case.sound.iter().zip(answers(image, None, &case.asks)).enumerate() {
-                assert!(*a == b, "{} does not repeat", case.asks[i].0);
-            }
+            assert!(case.sound[0].alone.iter().chain(&case.sound[0].together).flatten().chain(&case.sound[0].restarted)
+                .all(|o| matches!(o, Out::Answer(_))), "the undamaged file gives an error");
+            assert!(case.sound[0] == answers(image, None, &case.asks, true), "the answers do not repeat");
+            assert!(case.sound[0].alone == case.sound[0].together, "the order of the questions matters");
+            assert!(case.sound[0].restarted != case.sound[1].restarted, "the write changes nothing");
+            assert!(case.against(&case.before[0], &case.sound).is_some(), "the last commit shows nowhere");
             for late in [false, true] {
                 if late && state == "killed" { continue; }
-                let ask = |bad: &Image| if late { answers(image, Some(bad), &case.asks) } else { answers(bad, None, &case.asks) };
+                let ask = |bad: &Image| if late { answers(image, Some(bad), &case.asks, true) } else { answers(bad, None, &case.asks, true) };
                 let when = if late { "while open" } else { "at rest   " };
                 let skip = std::env::var("DMG_SKIP").unwrap_or_default();
                 let just = std::env::var("DMG_JUST").unwrap_or_default();
@@ -411,7 +466,7 @@ fn damage() {
     }
     // R3-B1: two rows gone from a valid file
     let (_, _, _, c1) = &b.images[0];
-    let sound = answers(c1, None, &asks(b.doc, b.next.clone()));
+    let sound = answers(c1, None, &asks(b.doc, b.next.clone()), true).alone;
     for (label, rows) in [
         ("heads(u)", vec!["heads"]),
         ("heads(u), reach_L_op(i)", vec!["heads", "reach_L_op"]),
@@ -424,11 +479,103 @@ fn damage() {
             e.test_store().test_edit_raw_row(t, &key, None).unwrap();
         }
         e.close().unwrap();
-        let got = answers(&Image::take(db.0.path()), None, &asks(b.doc, b.next.clone()));
-        println!("row loss {label}: text {}", match &got[0] {
+        let got = answers(&Image::take(db.0.path()), None, &asks(b.doc, b.next.clone()), true).alone;
+        println!("row loss {label}: text {}", match &got[0][0] {
             Out::Answer(_) if got[0] == sound[0] => "sound".into(),
             Out::Answer(_) => "WRONG".to_string(),
             bad => format!("{bad:?}"),
         });
     }
+}
+
+/// A page that the transaction wrote and reads again comes back changed.
+#[test]
+#[ignore]
+fn inside() {
+    use deve_ledger::store::backend::REREAD;
+    std::panic::set_hook(Box::new(|_| {}));
+    let b = build();
+    println!("inside {}", deve_ledger::store::dmg_mode());
+    let (_, _, _, c1) = b.images.iter().find(|i| i.0 == "edit-many").unwrap();
+    let asks = asks(b.doc, b.next.clone());
+    let write = &asks.last().unwrap().1;
+    let run = |fault: Option<(usize, usize)>| {
+        let (db, mut e) = start(c1, None).unwrap();
+        REREAD.with(|r| *r.borrow_mut() = (fault, Default::default(), 0));
+        let got = put(&mut e, write);
+        let n = REREAD.with(|r| std::mem::take(&mut *r.borrow_mut()).2);
+        let closed = close(e);
+        let after = match engine(&db) {
+            Err(bad) => vec![bad],
+            Ok(mut e) => catch_unwind(AssertUnwindSafe(|| dump(&mut e))).unwrap_or_else(|p| vec![Out::Panic(text(p))]),
+        };
+        (got, closed, after, n)
+    };
+    let (sound, _, sound_after, n) = run(None);
+    let before = answers(c1, None, &asks, false).restarted;
+    let mut tally = Tally::default();
+    let mut kept = 0;
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    for i in 0..n {
+        for _ in 0..4 {
+            seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
+            let (got, closed, after, _) = run(Some((i, seed as usize % 65536)));
+            tally.faults += 1;
+            let all = || got.iter().chain(&after).chain(&closed);
+            let said = matches!(got[0], Out::Answer(_));
+            let bad = all().any(|o| !matches!(o, Out::Answer(_)));
+            tally.panicked += usize::from(all().any(|o| matches!(o, Out::Panic(_))));
+            let wrong_after = differs(&after, &sound_after).is_some() && (said || differs(&after, &before).is_some());
+            if differs(&got, &sound).is_some() || wrong_after {
+                tally.wrong += 1;
+                kept += usize::from(wrong_after);
+            } else if bad { tally.error += 1 } else { tally.sound += 1 }
+        }
+    }
+    println!("inside: {n} re-reads, {tally:?}, of the wrong ones {kept} stay wrong after a restart");
+}
+
+/// The table of the remembering disk is damaged itself, missing, or of another moment.
+#[test]
+#[ignore]
+fn table() {
+    std::panic::set_hook(Box::new(|_| {}));
+    let b = build();
+    println!("table {}", deve_ledger::store::dmg_mode());
+    let asks = asks(b.doc, b.next.clone());
+    let clean = |name: &str| b.images.iter().find(|i| i.0 == name).unwrap().3.clone();
+    let (old, new) = (clean("edit-many"), clean("edit-first"));
+    let at = |i: &Image| i.0.iter().position(|f| f.0 == "ledger.sums");
+    let sound = answers(&new, None, &asks, true);
+    let mut count = [0; 3];
+    let mut judge = |label: String, image: &Image, may_fail: bool| {
+        let got = answers(image, None, &asks, true);
+        let same = got == sound;
+        let wrong = got.alone.iter().zip(&sound.alone).chain(got.together.iter().zip(&sound.together))
+            .any(|(g, s)| differs(g, s).is_some()) || differs(&got.restarted, &sound.restarted).is_some() && !may_fail;
+        count[if wrong { 2 } else if same { 0 } else { 1 }] += 1;
+        if wrong || !same && !may_fail { println!("  {label}: wrong {wrong}, same {same}"); }
+    };
+    let mut without = new.clone();
+    if let Some(i) = at(&new) {
+        let len = new.0[i].1.len();
+        for k in 0..64 {
+            let mut bad = new.clone();
+            bad.0[i].1[k * len / 64] ^= 1 << (k % 8);
+            judge(format!("flip {k}"), &bad, false);
+            // And a page of the file with it.
+            let page = 1 + k * (new.clone().store().len() / BLOCK - 1) / 64;
+            bad.store()[page * BLOCK + 40] ^= 4;
+            judge(format!("flip {k} and page {page}"), &bad, true);
+        }
+        let mut bad = new.clone();
+        bad.0[i].1.truncate(len / 2);
+        judge("half".into(), &bad, false);
+        let mut bad = new.clone();
+        bad.0[i] = old.0[at(&old).unwrap()].clone();
+        judge("of an earlier close".into(), &bad, false);
+        without.0.remove(i);
+    }
+    judge("missing".into(), &without, false);
+    println!("table: {} sound, {} error, {} wrong", count[0], count[1], count[2]);
 }

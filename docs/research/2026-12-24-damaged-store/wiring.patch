@@ -1,0 +1,145 @@
+diff -ru a/crates/deve-ledger/src/store/backend.rs b/crates/deve-ledger/src/store/backend.rs
+--- a/crates/deve-ledger/src/store/backend.rs
++++ b/crates/deve-ledger/src/store/backend.rs
+@@ -157,6 +157,7 @@
+         self.counts.reads.fetch_add(1, Relaxed);
+         self.counts.read_bytes.fetch_add(out.len() as u64, Relaxed);
+         let result = self.inner.read(offset, out);
++        reread(offset, out);
+         #[cfg(feature = "testkit")]
+         if result.is_ok() {
+             self.observe_header(offset, out, false);
+@@ -193,6 +194,7 @@
+             .written_bytes
+             .fetch_add(data.len() as u64, Relaxed);
+         let result = self.inner.write(offset, data);
++        REREAD.with(|r| r.borrow_mut().1.insert(offset));
+         #[cfg(feature = "store-metrics")]
+         if result.is_ok() && self.counts.trace_enabled.load(Relaxed) {
+             let mut trace = self.counts.trace.lock().unwrap();
+@@ -222,6 +224,7 @@
+         super::crash::barrier(Point::SyncDataBefore);
+         self.counts.syncs.fetch_add(1, Relaxed);
+         let result = self.inner.sync_data();
++        REREAD.with(|r| r.borrow_mut().1.clear());
+         #[cfg(feature = "store-metrics")]
+         if result.is_ok() && self.counts.trace_enabled.load(Relaxed) {
+             let mut trace = self.counts.trace.lock().unwrap();
+@@ -305,4 +308,23 @@
+     backend.write(0, &header).unwrap();
+     backend.sync_data().expect_err("publication sync must fail");
+     backend.sync_data().expect("fault must fire only once");
++}
++
++thread_local! {
++    /// Experiment: (which re-read of a block written since the last sync, which byte of the
++    /// page); what was written since then; how many such re-reads there were.
++    pub static REREAD: std::cell::RefCell<(Option<(usize, usize)>, std::collections::HashSet<u64>, usize)> = Default::default();
++}
++
++fn reread(offset: u64, out: &mut [u8]) {
++    REREAD.with(|r| {
++        let mut r = r.borrow_mut();
++        if offset != 0 && r.1.contains(&offset) {
++            r.2 += 1;
++            if let Some((n, at)) = r.0 && n + 1 == r.2 {
++                let at = at % out.len();
++                out[at] ^= 1;
++            }
++        }
++    });
+ }
+diff -ru a/crates/deve-ledger/src/store/lifecycle.rs b/crates/deve-ledger/src/store/lifecycle.rs
+--- a/crates/deve-ledger/src/store/lifecycle.rs
++++ b/crates/deve-ledger/src/store/lifecycle.rs
+@@ -237,6 +237,7 @@
+     }
+     #[cfg(feature = "testkit")]
+     super::crash::barrier(Point::RedbOpenBefore);
++    PLACE.with(|p| *p.borrow_mut() = directory.to_owned());
+     let db = connect(
+         file,
+         #[cfg(feature = "testkit")]
+@@ -315,6 +316,8 @@
+     Ok(())
+ }
+
++thread_local!(static PLACE: std::cell::RefCell<std::path::PathBuf> = Default::default());
++
+ fn connect(
+     file: File,
+     #[cfg(feature = "testkit")] lock_fault: Option<super::LockFault>,
+@@ -352,12 +355,24 @@
+     #[cfg(any(feature = "testkit", feature = "store-metrics"))]
+     let backend = super::backend::ObservedFile::new(backend, io.clone());
+     let mut builder = Builder::new();
+-    builder.set_cache_size(CACHE_BYTES);
++    builder.set_cache_size(if std::env::var_os("DMG_MODE").is_some() && std::env::var_os("DMG_CACHE").is_none() { 0 } else { CACHE_BYTES });
++    let mode = std::env::var("DMG_MODE").unwrap_or_default();
++    builder.set_check_integrity_on_open(mode.contains("open"));
++    redb::VERIFY_READS.store(mode.contains("read"), std::sync::atomic::Ordering::Relaxed);
+     #[cfg(feature = "testkit")]
+     super::crash::configure(&mut builder);
+     #[cfg(feature = "store-metrics")]
+     super::metrics_open::configure(&mut builder);
+-    let connect = || builder.create_with_backend(backend);
++    let connect = || {
++        if mode.contains("guard") {
++            let place = PLACE.with(|p| p.borrow().clone());
++            let (guard, check) = super::guard::Guard::new(backend, &place)?;
++            builder.set_check_integrity_on_open(check);
++            builder.create_with_backend(guard)
++        } else {
++            builder.create_with_backend(backend)
++        }
++    };
+     #[cfg(feature = "store-metrics")]
+     let connect = || super::metrics_open::timed(|p| &mut p.redb, connect);
+     connect().map_err(|e| match e {
+@@ -392,6 +407,7 @@
+     #[cfg(feature = "testkit")]
+     super::crash::barrier(Point::TempCreateAfter);
+     let temp = Temp(path);
++    PLACE.with(|p| *p.borrow_mut() = directory.to_owned());
+     let db = connect(
+         file,
+         #[cfg(feature = "testkit")]
+diff -ru a/crates/deve-ledger/src/store/mod.rs b/crates/deve-ledger/src/store/mod.rs
+--- a/crates/deve-ledger/src/store/mod.rs
++++ b/crates/deve-ledger/src/store/mod.rs
+@@ -2,7 +2,8 @@
+ //! B5's stage decisions use the same rules as the in-memory ledger.
+
+ #[cfg(any(feature = "testkit", feature = "store-metrics"))]
+-mod backend;
++pub mod backend;
++pub mod guard;
+ mod bytes;
+ pub mod codec;
+ mod command;
+@@ -239,7 +240,10 @@
+
+ impl From<redb::Error> for StoreError {
+     fn from(e: redb::Error) -> Self {
+-        Self::Redb(e)
++        match e {
++            redb::Error::Corrupted(_) if std::env::var("DMG_MODE").is_ok_and(|m| m.contains("read")) => Self::StoreCorrupt("redb page"),
++            e => Self::Redb(e),
++        }
+     }
+ }
+
+@@ -710,5 +714,13 @@
+ fn immediate(db: &Database) -> Result<WriteTransaction> {
+     let mut txn = db.begin_write()?;
+     txn.set_durability(Durability::Immediate)?;
++    txn.set_two_phase_commit(std::env::var("DMG_MODE").is_ok_and(|m| m.contains("two")));
+     Ok(txn)
++}
++
++/// Experiment: what the mode really set.
++pub fn dmg_mode() -> String {
++    let mode = std::env::var("DMG_MODE").unwrap_or_default();
++    format!("verify_reads={} check_on_open={} two_phase={} guard={} page_cache={} fsync=off",
++        redb::VERIFY_READS.load(std::sync::atomic::Ordering::Relaxed), mode.contains("open"), mode.contains("two"), mode.contains("guard"), if std::env::var_os("DMG_CACHE").is_some() { "64MiB" } else { "0" })
+ }

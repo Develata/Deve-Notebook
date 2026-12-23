@@ -1,119 +1,226 @@
-== today edit
-edit       clean  at rest    lost writes  Tally { faults: 30, sound: 7, error: 5, panic: 1, stale: 0, wrong: 17 }
-edit       clean  at rest    lost pairs   Tally { faults: 435, sound: 21, error: 133, panic: 23, stale: 0, wrong: 258 }
-edit       clean  at rest    flipped bits Tally { faults: 548, sound: 339, error: 27, panic: 10, stale: 0, wrong: 172 }
-edit       clean  while open lost writes  Tally { faults: 30, sound: 7, error: 0, panic: 1, stale: 0, wrong: 22 }
-edit       clean  while open lost pairs   Tally { faults: 435, sound: 21, error: 0, panic: 7, stale: 0, wrong: 407 }
-edit       clean  while open flipped bits Tally { faults: 547, sound: 340, error: 2, panic: 9, stale: 0, wrong: 196 }
-edit       killed at rest    lost writes  Tally { faults: 31, sound: 2, error: 0, panic: 0, stale: 29, wrong: 0 }
-edit       killed at rest    lost pairs   Tally { faults: 465, sound: 1, error: 0, panic: 0, stale: 464, wrong: 0 }
-edit       killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, panic: 0, stale: 1, wrong: 0 }
-edit       killed at rest    flipped bits Tally { faults: 548, sound: 331, error: 187, panic: 0, stale: 30, wrong: 0 }
-row loss heads(u): text WRONG
-row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
-aborts of the whole process: {('edit/clean/while open', 'flip'): 1}
+# The closed file and the open store, no page cache
 
-== today revocation
-revocation clean  at rest    lost writes  Tally { faults: 28, sound: 2, error: 8, panic: 1, stale: 0, wrong: 17 }
-revocation clean  at rest    lost pairs   Tally { faults: 378, sound: 1, error: 174, panic: 10, stale: 0, wrong: 193 }
-revocation clean  at rest    flipped bits Tally { faults: 548, sound: 336, error: 27, panic: 12, stale: 0, wrong: 173 }
-revocation clean  while open lost writes  Tally { faults: 28, sound: 2, error: 0, panic: 2, stale: 0, wrong: 24 }
-revocation clean  while open lost pairs   Tally { faults: 378, sound: 1, error: 0, panic: 29, stale: 0, wrong: 348 }
-revocation clean  while open flipped bits Tally { faults: 548, sound: 339, error: 1, panic: 11, stale: 0, wrong: 197 }
-revocation killed at rest    lost writes  Tally { faults: 29, sound: 2, error: 27, panic: 0, stale: 0, wrong: 0 }
-revocation killed at rest    lost pairs   Tally { faults: 406, sound: 1, error: 405, panic: 0, stale: 0, wrong: 0 }
-revocation killed at rest    lost header  Tally { faults: 1, sound: 0, error: 1, panic: 0, stale: 0, wrong: 0 }
-revocation killed at rest    flipped bits Tally { faults: 548, sound: 332, error: 216, panic: 0, stale: 0, wrong: 0 }
+== guard edit-many
+edit-many  clean  at rest    lost writes  Tally { faults: 30, sound: 4, error: 26, stale: 0, wrong: 0, panicked: 0 }
+edit-many  clean  at rest    lost pairs   Tally { faults: 435, sound: 6, error: 429, stale: 0, wrong: 0, panicked: 0 }
+edit-many  clean  at rest    flipped bits Tally { faults: 274, sound: 92, error: 182, stale: 0, wrong: 0, panicked: 0 }
+edit-many  clean  while open lost writes  Tally { faults: 30, sound: 4, error: 26, stale: 0, wrong: 0, panicked: 0 }
+edit-many  clean  while open lost pairs   Tally { faults: 435, sound: 6, error: 429, stale: 0, wrong: 0, panicked: 0 }
+edit-many  clean  while open flipped bits Tally { faults: 274, sound: 90, error: 184, stale: 0, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
 aborts of the whole process: {}
 
-== open edit
-edit       clean  at rest    lost writes  Tally { faults: 30, sound: 4, error: 26, panic: 0, stale: 0, wrong: 0 }
-edit       clean  at rest    lost pairs   Tally { faults: 435, sound: 6, error: 429, panic: 0, stale: 0, wrong: 0 }
-edit       clean  at rest    flipped bits Tally { faults: 548, sound: 333, error: 215, panic: 0, stale: 0, wrong: 0 }
-edit       clean  while open lost writes  Tally { faults: 30, sound: 7, error: 0, panic: 1, stale: 0, wrong: 22 }
-edit       clean  while open lost pairs   Tally { faults: 435, sound: 21, error: 0, panic: 7, stale: 0, wrong: 407 }
-edit       clean  while open flipped bits Tally { faults: 547, sound: 340, error: 2, panic: 9, stale: 0, wrong: 196 }
-edit       killed at rest    lost writes  Tally { faults: 31, sound: 2, error: 0, panic: 0, stale: 29, wrong: 0 }
-edit       killed at rest    lost pairs   Tally { faults: 465, sound: 1, error: 0, panic: 0, stale: 464, wrong: 0 }
-edit       killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, panic: 0, stale: 1, wrong: 0 }
-edit       killed at rest    flipped bits Tally { faults: 548, sound: 331, error: 187, panic: 0, stale: 30, wrong: 0 }
-row loss heads(u): text WRONG
-row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
-aborts of the whole process: {('edit/clean/while open', 'flip'): 1}
-
-== open revocation
-revocation clean  at rest    lost writes  Tally { faults: 28, sound: 2, error: 26, panic: 0, stale: 0, wrong: 0 }
-revocation clean  at rest    lost pairs   Tally { faults: 378, sound: 1, error: 377, panic: 0, stale: 0, wrong: 0 }
-revocation clean  at rest    flipped bits Tally { faults: 548, sound: 326, error: 222, panic: 0, stale: 0, wrong: 0 }
-revocation clean  while open lost writes  Tally { faults: 28, sound: 2, error: 0, panic: 2, stale: 0, wrong: 24 }
-revocation clean  while open lost pairs   Tally { faults: 378, sound: 1, error: 0, panic: 29, stale: 0, wrong: 348 }
-revocation clean  while open flipped bits Tally { faults: 548, sound: 339, error: 1, panic: 11, stale: 0, wrong: 197 }
-revocation killed at rest    lost writes  Tally { faults: 29, sound: 2, error: 27, panic: 0, stale: 0, wrong: 0 }
-revocation killed at rest    lost pairs   Tally { faults: 406, sound: 1, error: 405, panic: 0, stale: 0, wrong: 0 }
-revocation killed at rest    lost header  Tally { faults: 1, sound: 0, error: 1, panic: 0, stale: 0, wrong: 0 }
-revocation killed at rest    flipped bits Tally { faults: 548, sound: 333, error: 215, panic: 0, stale: 0, wrong: 0 }
+== guard revoke-first
+revoke-first clean  at rest    lost writes  Tally { faults: 28, sound: 2, error: 26, stale: 0, wrong: 0, panicked: 0 }
+revoke-first clean  at rest    lost pairs   Tally { faults: 378, sound: 1, error: 377, stale: 0, wrong: 0, panicked: 0 }
+revoke-first clean  at rest    flipped bits Tally { faults: 274, sound: 84, error: 190, stale: 0, wrong: 0, panicked: 0 }
+revoke-first clean  while open lost writes  Tally { faults: 28, sound: 2, error: 26, stale: 0, wrong: 0, panicked: 0 }
+revoke-first clean  while open lost pairs   Tally { faults: 378, sound: 1, error: 377, stale: 0, wrong: 0, panicked: 0 }
+revoke-first clean  while open flipped bits Tally { faults: 274, sound: 82, error: 192, stale: 0, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
 aborts of the whole process: {}
 
-== read edit
-edit       clean  at rest    lost writes  Tally { faults: 30, sound: 4, error: 26, panic: 0, stale: 0, wrong: 0 }
-edit       clean  at rest    lost pairs   Tally { faults: 435, sound: 6, error: 429, panic: 0, stale: 0, wrong: 0 }
-edit       clean  at rest    flipped bits Tally { faults: 548, sound: 333, error: 215, panic: 0, stale: 0, wrong: 0 }
-edit       clean  while open lost writes  Tally { faults: 30, sound: 4, error: 26, panic: 0, stale: 0, wrong: 0 }
-edit       clean  while open lost pairs   Tally { faults: 435, sound: 6, error: 429, panic: 0, stale: 0, wrong: 0 }
-edit       clean  while open flipped bits Tally { faults: 548, sound: 338, error: 210, panic: 0, stale: 0, wrong: 0 }
-edit       killed at rest    lost writes  Tally { faults: 31, sound: 2, error: 0, panic: 0, stale: 29, wrong: 0 }
-edit       killed at rest    lost pairs   Tally { faults: 465, sound: 1, error: 0, panic: 0, stale: 464, wrong: 0 }
-edit       killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, panic: 0, stale: 1, wrong: 0 }
-edit       killed at rest    flipped bits Tally { faults: 548, sound: 331, error: 187, panic: 0, stale: 30, wrong: 0 }
+== open edit-many
+edit-many  clean  at rest    lost writes  Tally { faults: 30, sound: 4, error: 26, stale: 0, wrong: 0, panicked: 0 }
+edit-many  clean  at rest    lost pairs   Tally { faults: 435, sound: 6, error: 429, stale: 0, wrong: 0, panicked: 0 }
+edit-many  clean  at rest    flipped bits Tally { faults: 274, sound: 169, error: 105, stale: 0, wrong: 0, panicked: 0 }
+edit-many  clean  while open lost writes  Tally { faults: 30, sound: 6, error: 2, stale: 0, wrong: 22, panicked: 2 }
+edit-many  clean  while open lost pairs   Tally { faults: 435, sound: 15, error: 13, stale: 0, wrong: 407, panicked: 47 }
+edit-many  clean  while open flipped bits Tally { faults: 274, sound: 175, error: 4, stale: 0, wrong: 95, panicked: 3 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
 aborts of the whole process: {}
 
-== read revocation
-revocation clean  at rest    lost writes  Tally { faults: 28, sound: 2, error: 26, panic: 0, stale: 0, wrong: 0 }
-revocation clean  at rest    lost pairs   Tally { faults: 378, sound: 1, error: 377, panic: 0, stale: 0, wrong: 0 }
-revocation clean  at rest    flipped bits Tally { faults: 548, sound: 327, error: 221, panic: 0, stale: 0, wrong: 0 }
-revocation clean  while open lost writes  Tally { faults: 28, sound: 2, error: 26, panic: 0, stale: 0, wrong: 0 }
-revocation clean  while open lost pairs   Tally { faults: 378, sound: 1, error: 377, panic: 0, stale: 0, wrong: 0 }
-revocation clean  while open flipped bits Tally { faults: 548, sound: 335, error: 213, panic: 0, stale: 0, wrong: 0 }
-revocation killed at rest    lost writes  Tally { faults: 29, sound: 2, error: 27, panic: 0, stale: 0, wrong: 0 }
-revocation killed at rest    lost pairs   Tally { faults: 406, sound: 1, error: 405, panic: 0, stale: 0, wrong: 0 }
-revocation killed at rest    lost header  Tally { faults: 1, sound: 0, error: 1, panic: 0, stale: 0, wrong: 0 }
-revocation killed at rest    flipped bits Tally { faults: 548, sound: 332, error: 216, panic: 0, stale: 0, wrong: 0 }
+== open revoke-first
+revoke-first clean  at rest    lost writes  Tally { faults: 28, sound: 2, error: 26, stale: 0, wrong: 0, panicked: 0 }
+revoke-first clean  at rest    lost pairs   Tally { faults: 378, sound: 1, error: 377, stale: 0, wrong: 0, panicked: 0 }
+revoke-first clean  at rest    flipped bits Tally { faults: 274, sound: 169, error: 105, stale: 0, wrong: 0, panicked: 0 }
+revoke-first clean  while open lost writes  Tally { faults: 28, sound: 2, error: 2, stale: 0, wrong: 24, panicked: 2 }
+revoke-first clean  while open lost pairs   Tally { faults: 378, sound: 1, error: 29, stale: 0, wrong: 348, panicked: 53 }
+revoke-first clean  while open flipped bits Tally { faults: 274, sound: 175, error: 3, stale: 0, wrong: 96, panicked: 2 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
 aborts of the whole process: {}
 
-== read-two edit
-edit       clean  at rest    lost writes  Tally { faults: 30, sound: 4, error: 26, panic: 0, stale: 0, wrong: 0 }
-edit       clean  at rest    lost pairs   Tally { faults: 435, sound: 6, error: 429, panic: 0, stale: 0, wrong: 0 }
-edit       clean  at rest    flipped bits Tally { faults: 548, sound: 333, error: 215, panic: 0, stale: 0, wrong: 0 }
-edit       clean  while open lost writes  Tally { faults: 30, sound: 4, error: 26, panic: 0, stale: 0, wrong: 0 }
-edit       clean  while open lost pairs   Tally { faults: 435, sound: 6, error: 429, panic: 0, stale: 0, wrong: 0 }
-edit       clean  while open flipped bits Tally { faults: 548, sound: 338, error: 210, panic: 0, stale: 0, wrong: 0 }
-edit       killed at rest    lost writes  Tally { faults: 31, sound: 2, error: 29, panic: 0, stale: 0, wrong: 0 }
-edit       killed at rest    lost pairs   Tally { faults: 465, sound: 1, error: 464, panic: 0, stale: 0, wrong: 0 }
-edit       killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, panic: 0, stale: 1, wrong: 0 }
-edit       killed at rest    flipped bits Tally { faults: 548, sound: 331, error: 217, panic: 0, stale: 0, wrong: 0 }
+== read edit-many
+edit-many  clean  at rest    lost writes  Tally { faults: 30, sound: 4, error: 26, stale: 0, wrong: 0, panicked: 0 }
+edit-many  clean  at rest    lost pairs   Tally { faults: 435, sound: 6, error: 429, stale: 0, wrong: 0, panicked: 0 }
+edit-many  clean  at rest    flipped bits Tally { faults: 274, sound: 169, error: 105, stale: 0, wrong: 0, panicked: 0 }
+edit-many  clean  while open lost writes  Tally { faults: 30, sound: 4, error: 26, stale: 0, wrong: 0, panicked: 0 }
+edit-many  clean  while open lost pairs   Tally { faults: 435, sound: 6, error: 429, stale: 0, wrong: 0, panicked: 0 }
+edit-many  clean  while open flipped bits Tally { faults: 274, sound: 172, error: 102, stale: 0, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
 aborts of the whole process: {}
 
-== read-two revocation
-revocation clean  at rest    lost writes  Tally { faults: 28, sound: 2, error: 26, panic: 0, stale: 0, wrong: 0 }
-revocation clean  at rest    lost pairs   Tally { faults: 378, sound: 1, error: 377, panic: 0, stale: 0, wrong: 0 }
-revocation clean  at rest    flipped bits Tally { faults: 548, sound: 327, error: 221, panic: 0, stale: 0, wrong: 0 }
-revocation clean  while open lost writes  Tally { faults: 28, sound: 2, error: 26, panic: 0, stale: 0, wrong: 0 }
-revocation clean  while open lost pairs   Tally { faults: 378, sound: 1, error: 377, panic: 0, stale: 0, wrong: 0 }
-revocation clean  while open flipped bits Tally { faults: 548, sound: 335, error: 213, panic: 0, stale: 0, wrong: 0 }
-revocation killed at rest    lost writes  Tally { faults: 29, sound: 2, error: 27, panic: 0, stale: 0, wrong: 0 }
-revocation killed at rest    lost pairs   Tally { faults: 406, sound: 1, error: 405, panic: 0, stale: 0, wrong: 0 }
-revocation killed at rest    lost header  Tally { faults: 1, sound: 0, error: 1, panic: 0, stale: 0, wrong: 0 }
-revocation killed at rest    flipped bits Tally { faults: 548, sound: 332, error: 216, panic: 0, stale: 0, wrong: 0 }
+== read revoke-first
+revoke-first clean  at rest    lost writes  Tally { faults: 28, sound: 2, error: 26, stale: 0, wrong: 0, panicked: 0 }
+revoke-first clean  at rest    lost pairs   Tally { faults: 378, sound: 1, error: 377, stale: 0, wrong: 0, panicked: 0 }
+revoke-first clean  at rest    flipped bits Tally { faults: 274, sound: 170, error: 104, stale: 0, wrong: 0, panicked: 0 }
+revoke-first clean  while open lost writes  Tally { faults: 28, sound: 2, error: 26, stale: 0, wrong: 0, panicked: 0 }
+revoke-first clean  while open lost pairs   Tally { faults: 378, sound: 1, error: 377, stale: 0, wrong: 0, panicked: 0 }
+revoke-first clean  while open flipped bits Tally { faults: 274, sound: 174, error: 100, stale: 0, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
 aborts of the whole process: {}
+
+== today edit-many
+edit-many  clean  at rest    lost writes  Tally { faults: 30, sound: 7, error: 6, stale: 0, wrong: 17, panicked: 2 }
+edit-many  clean  at rest    lost pairs   Tally { faults: 435, sound: 21, error: 156, stale: 0, wrong: 258, panicked: 42 }
+edit-many  clean  at rest    flipped bits Tally { faults: 274, sound: 174, error: 14, stale: 0, wrong: 86, panicked: 3 }
+edit-many  clean  while open lost writes  Tally { faults: 30, sound: 7, error: 1, stale: 0, wrong: 22, panicked: 2 }
+edit-many  clean  while open lost pairs   Tally { faults: 435, sound: 21, error: 7, stale: 0, wrong: 407, panicked: 47 }
+edit-many  clean  while open flipped bits Tally { faults: 274, sound: 175, error: 4, stale: 0, wrong: 95, panicked: 3 }
+row loss heads(u): text WRONG
+row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+aborts of the whole process: {}
+
+== today revoke-first
+revoke-first clean  at rest    lost writes  Tally { faults: 28, sound: 2, error: 9, stale: 0, wrong: 17, panicked: 1 }
+revoke-first clean  at rest    lost pairs   Tally { faults: 378, sound: 1, error: 184, stale: 0, wrong: 193, panicked: 27 }
+revoke-first clean  at rest    flipped bits Tally { faults: 274, sound: 173, error: 17, stale: 0, wrong: 84, panicked: 2 }
+revoke-first clean  while open lost writes  Tally { faults: 28, sound: 2, error: 2, stale: 0, wrong: 24, panicked: 2 }
+revoke-first clean  while open lost pairs   Tally { faults: 378, sound: 1, error: 29, stale: 0, wrong: 348, panicked: 53 }
+revoke-first clean  while open flipped bits Tally { faults: 274, sound: 175, error: 3, stale: 0, wrong: 96, panicked: 2 }
+row loss heads(u): text WRONG
+row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+aborts of the whole process: {}
+
+# A page changed inside a transaction, no page cache
+
+inside verify_reads=false check_on_open=false two_phase=false page_cache=0 fsync=off
+inside: 69 re-reads, Tally { faults: 276, sound: 0, error: 276, stale: 0, wrong: 0, panicked: 0 }, of the wrong ones 0 stay wrong after a restart
+
+inside verify_reads=true check_on_open=false two_phase=false page_cache=0 fsync=off
+inside: 69 re-reads, Tally { faults: 276, sound: 232, error: 22, stale: 0, wrong: 22, panicked: 10 }, of the wrong ones 22 stay wrong after a restart
+
+inside verify_reads=false check_on_open=false two_phase=false page_cache=0 fsync=off
+inside: 69 re-reads, Tally { faults: 276, sound: 236, error: 18, stale: 0, wrong: 22, panicked: 10 }, of the wrong ones 22 stay wrong after a restart
+
+# A killed process, no page cache, the remembering disk
+
+mode "guard" verify_reads=false check_on_open=false two_phase=false page_cache=0 fsync=off
+edit-many  killed at rest    lost writes  Tally { faults: 31, sound: 2, error: 0, stale: 29, wrong: 0, panicked: 0 }
+edit-many  killed at rest    lost pairs   Tally { faults: 465, sound: 1, error: 0, stale: 464, wrong: 0, panicked: 0 }
+edit-many  killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, stale: 1, wrong: 0, panicked: 0 }
+edit-many  killed at rest    flipped bits Tally { faults: 137, sound: 80, error: 47, stale: 10, wrong: 0, panicked: 0 }
+
+mode "guard" verify_reads=false check_on_open=false two_phase=false page_cache=0 fsync=off
+revoke-first killed at rest    lost writes  Tally { faults: 29, sound: 2, error: 27, stale: 0, wrong: 0, panicked: 0 }
+revoke-first killed at rest    lost pairs   Tally { faults: 406, sound: 1, error: 405, stale: 0, wrong: 0, panicked: 0 }
+revoke-first killed at rest    lost header  Tally { faults: 1, sound: 0, error: 1, stale: 0, wrong: 0, panicked: 0 }
+revoke-first killed at rest    flipped bits Tally { faults: 137, sound: 80, error: 57, stale: 0, wrong: 0, panicked: 0 }
+
+mode "guard" verify_reads=false check_on_open=false two_phase=false page_cache=0 fsync=off
+edit-first killed at rest    lost writes  Tally { faults: 30, sound: 2, error: 28, stale: 0, wrong: 0, panicked: 0 }
+edit-first killed at rest    lost pairs   Tally { faults: 435, sound: 1, error: 434, stale: 0, wrong: 0, panicked: 0 }
+edit-first killed at rest    lost header  Tally { faults: 1, sound: 0, error: 1, stale: 0, wrong: 0, panicked: 0 }
+edit-first killed at rest    flipped bits Tally { faults: 137, sound: 77, error: 60, stale: 0, wrong: 0, panicked: 0 }
+row loss heads(u): text WRONG
+row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+
+mode "guard" verify_reads=false check_on_open=false two_phase=false page_cache=0 fsync=off
+edit-second killed at rest    lost writes  Tally { faults: 31, sound: 2, error: 29, stale: 0, wrong: 0, panicked: 0 }
+edit-second killed at rest    lost pairs   Tally { faults: 465, sound: 1, error: 464, stale: 0, wrong: 0, panicked: 0 }
+edit-second killed at rest    lost header  Tally { faults: 1, sound: 0, error: 1, stale: 0, wrong: 0, panicked: 0 }
+edit-second killed at rest    flipped bits Tally { faults: 137, sound: 79, error: 58, stale: 0, wrong: 0, panicked: 0 }
+row loss heads(u): text WRONG
+row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+
+mode "guard" verify_reads=false check_on_open=false two_phase=false page_cache=0 fsync=off
+revoke-second killed at rest    lost writes  Tally { faults: 29, sound: 2, error: 27, stale: 0, wrong: 0, panicked: 0 }
+revoke-second killed at rest    lost pairs   Tally { faults: 406, sound: 1, error: 405, stale: 0, wrong: 0, panicked: 0 }
+revoke-second killed at rest    lost header  Tally { faults: 1, sound: 0, error: 1, stale: 0, wrong: 0, panicked: 0 }
+revoke-second killed at rest    flipped bits Tally { faults: 137, sound: 79, error: 58, stale: 0, wrong: 0, panicked: 0 }
+row loss heads(u): text WRONG
+row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+
+# A killed process, the product's page cache, the remembering disk
+
+mode "guard" verify_reads=false check_on_open=false two_phase=false guard=true page_cache=64MiB fsync=off
+edit-first killed at rest    lost writes  Tally { faults: 28, sound: 0, error: 0, stale: 28, wrong: 0, panicked: 0 }
+edit-first killed at rest    lost pairs   Tally { faults: 378, sound: 0, error: 0, stale: 378, wrong: 0, panicked: 0 }
+edit-first killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, stale: 1, wrong: 0, panicked: 0 }
+edit-first killed at rest    flipped bits Tally { faults: 137, sound: 77, error: 49, stale: 11, wrong: 0, panicked: 0 }
+row loss heads(u): text WRONG
+row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+
+mode "guard" verify_reads=false check_on_open=false two_phase=false guard=true page_cache=64MiB fsync=off
+edit-many  killed at rest    lost writes  Tally { faults: 29, sound: 0, error: 0, stale: 29, wrong: 0, panicked: 0 }
+edit-many  killed at rest    lost pairs   Tally { faults: 406, sound: 0, error: 0, stale: 406, wrong: 0, panicked: 0 }
+edit-many  killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, stale: 1, wrong: 0, panicked: 0 }
+edit-many  killed at rest    flipped bits Tally { faults: 137, sound: 80, error: 47, stale: 10, wrong: 0, panicked: 0 }
+row loss heads(u): text WRONG
+row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+
+mode "guard" verify_reads=false check_on_open=false two_phase=false guard=true page_cache=64MiB fsync=off
+edit-second killed at rest    lost writes  Tally { faults: 30, sound: 0, error: 0, stale: 30, wrong: 0, panicked: 0 }
+edit-second killed at rest    lost pairs   Tally { faults: 435, sound: 0, error: 0, stale: 435, wrong: 0, panicked: 0 }
+edit-second killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, stale: 1, wrong: 0, panicked: 0 }
+edit-second killed at rest    flipped bits Tally { faults: 137, sound: 79, error: 48, stale: 10, wrong: 0, panicked: 0 }
+row loss heads(u): text WRONG
+row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+
+mode "guard" verify_reads=false check_on_open=false two_phase=false guard=true page_cache=64MiB fsync=off
+revoke-first killed at rest    lost writes  Tally { faults: 27, sound: 0, error: 0, stale: 27, wrong: 0, panicked: 0 }
+revoke-first killed at rest    lost pairs   Tally { faults: 351, sound: 0, error: 0, stale: 351, wrong: 0, panicked: 0 }
+revoke-first killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, stale: 1, wrong: 0, panicked: 0 }
+revoke-first killed at rest    flipped bits Tally { faults: 137, sound: 80, error: 48, stale: 9, wrong: 0, panicked: 0 }
+row loss heads(u): text WRONG
+row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+
+mode "guard" verify_reads=false check_on_open=false two_phase=false guard=true page_cache=64MiB fsync=off
+revoke-second killed at rest    lost writes  Tally { faults: 28, sound: 0, error: 0, stale: 28, wrong: 0, panicked: 0 }
+revoke-second killed at rest    lost pairs   Tally { faults: 378, sound: 0, error: 0, stale: 378, wrong: 0, panicked: 0 }
+revoke-second killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, stale: 1, wrong: 0, panicked: 0 }
+revoke-second killed at rest    flipped bits Tally { faults: 137, sound: 79, error: 51, stale: 7, wrong: 0, panicked: 0 }
+row loss heads(u): text WRONG
+row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+
+# The same with two-phase commits
+
+mode "guard-two" verify_reads=false check_on_open=false two_phase=true guard=true page_cache=64MiB fsync=off
+edit-first killed at rest    lost writes  Tally { faults: 28, sound: 0, error: 28, stale: 0, wrong: 0, panicked: 0 }
+edit-first killed at rest    lost pairs   Tally { faults: 378, sound: 0, error: 378, stale: 0, wrong: 0, panicked: 0 }
+edit-first killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, stale: 1, wrong: 0, panicked: 0 }
+edit-first killed at rest    flipped bits Tally { faults: 137, sound: 77, error: 60, stale: 0, wrong: 0, panicked: 0 }
+row loss heads(u): text WRONG
+row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+
+mode "guard-two" verify_reads=false check_on_open=false two_phase=true guard=true page_cache=64MiB fsync=off
+edit-many  killed at rest    lost writes  Tally { faults: 29, sound: 0, error: 29, stale: 0, wrong: 0, panicked: 0 }
+edit-many  killed at rest    lost pairs   Tally { faults: 406, sound: 0, error: 406, stale: 0, wrong: 0, panicked: 0 }
+edit-many  killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, stale: 1, wrong: 0, panicked: 0 }
+edit-many  killed at rest    flipped bits Tally { faults: 137, sound: 80, error: 57, stale: 0, wrong: 0, panicked: 0 }
+row loss heads(u): text WRONG
+row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+
+mode "guard-two" verify_reads=false check_on_open=false two_phase=true guard=true page_cache=64MiB fsync=off
+edit-second killed at rest    lost writes  Tally { faults: 30, sound: 0, error: 30, stale: 0, wrong: 0, panicked: 0 }
+edit-second killed at rest    lost pairs   Tally { faults: 435, sound: 0, error: 435, stale: 0, wrong: 0, panicked: 0 }
+edit-second killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, stale: 1, wrong: 0, panicked: 0 }
+edit-second killed at rest    flipped bits Tally { faults: 137, sound: 79, error: 58, stale: 0, wrong: 0, panicked: 0 }
+row loss heads(u): text WRONG
+row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+
+mode "guard-two" verify_reads=false check_on_open=false two_phase=true guard=true page_cache=64MiB fsync=off
+revoke-first killed at rest    lost writes  Tally { faults: 27, sound: 0, error: 27, stale: 0, wrong: 0, panicked: 0 }
+revoke-first killed at rest    lost pairs   Tally { faults: 351, sound: 0, error: 351, stale: 0, wrong: 0, panicked: 0 }
+revoke-first killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, stale: 1, wrong: 0, panicked: 0 }
+revoke-first killed at rest    flipped bits Tally { faults: 137, sound: 80, error: 57, stale: 0, wrong: 0, panicked: 0 }
+row loss heads(u): text WRONG
+row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+
+mode "guard-two" verify_reads=false check_on_open=false two_phase=true guard=true page_cache=64MiB fsync=off
+revoke-second killed at rest    lost writes  Tally { faults: 28, sound: 0, error: 28, stale: 0, wrong: 0, panicked: 0 }
+revoke-second killed at rest    lost pairs   Tally { faults: 378, sound: 0, error: 378, stale: 0, wrong: 0, panicked: 0 }
+revoke-second killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, stale: 1, wrong: 0, panicked: 0 }
+revoke-second killed at rest    flipped bits Tally { faults: 137, sound: 79, error: 58, stale: 0, wrong: 0, panicked: 0 }
+row loss heads(u): text WRONG
+row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+
+# The table itself damaged, missing or of another moment
+
+table: 90 sound, 41 error, 0 wrong

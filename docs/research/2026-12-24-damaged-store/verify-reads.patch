@@ -1,3 +1,26 @@
+--- a/src/db.rs
++++ b/src/db.rs
+@@ -1580,6 +1580,12 @@
+         mem: &mut Arc<TransactionalMemory>, // Only &mut to ensure exclusivity
+         repair_callback: &(dyn Fn(&mut RepairSession) + 'static),
+     ) -> Result<[Option<BtreeHeader>; 2], DatabaseError> {
++        let why = std::env::var_os("DMG_WHY").is_some();
++        let say = |mem: &Arc<TransactionalMemory>, what: &str| if why {
++            std::println!("    {what}: {:?}, data root {:?}, system root {:?}, two-phase {}", mem.get_last_committed_transaction_id(),
++                mem.get_data_root().map(|r| r.root), mem.get_system_root().map(|r| r.root), mem.used_two_phase_commit());
++        };
++        say(mem, "repair of");
+         if !Self::primary_verifies(mem)? {
+             if mem.used_two_phase_commit() {
+                 return Err(DatabaseError::Storage(StorageError::Corrupted(
+@@ -1599,6 +1605,7 @@
+             // have poisoned it with pages that just got rolled back by repair_primary_corrupted(), since
+             // that rolls back a partially committed transaction.
+             mem.clear_read_cache();
++            say(mem, if fell_back { "back to" } else { "no way back from" });
+             if !fell_back || !Self::primary_verifies(mem)? {
+                 return Err(DatabaseError::Storage(StorageError::Corrupted(
+                     "Failed to repair database. All roots are corrupted".to_string(),
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -94,6 +94,8 @@
@@ -580,3 +603,23 @@
  }
  
  fn ceil_log2(x: usize) -> u8 {
+--- a/src/tree_store/table_tree.rs
++++ b/src/tree_store/table_tree.rs
+@@ -93,7 +93,9 @@
+     }
+ 
+     pub(crate) fn verify_checksums(&self) -> Result<bool> {
++        let why = std::env::var_os("DMG_WHY").is_some();
+         if !self.tree.verify_checksum()? {
++            if why { std::println!("    why: the catalogue itself"); }
+             return Ok(false);
+         }
+ 
+@@ -117,6 +119,7 @@
+                         )
+                         .verify_checksum()?
+                     {
++                        if why { std::println!("    why: table {} root {:?}", entry.key(), header.root); }
+                         return Ok(false);
+                     }
+                 }

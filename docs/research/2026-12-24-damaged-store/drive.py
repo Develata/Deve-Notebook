@@ -6,7 +6,7 @@ env = dict(os.environ, TMPDIR="<a RAM disk>", DMG_MODE=mode, DMG_ONLY=only, DMG_
 aborted = set()
 def run(**more):
     r = subprocess.run([f"{S}/dmg-run", "damage::damage", "--exact", "--nocapture"], cwd=f"{S}/dmg/crates/deve-core",
-        env={**env, **more}, capture_output=True, text=True, errors="replace", timeout=120)
+        env={**env, **more}, capture_output=True, text=True, errors="replace", timeout=600)
     return r.returncode, r.stdout + r.stderr
 while True:
     code, out = run(DMG_SKIP=",".join(aborted))
@@ -23,7 +23,7 @@ while True:
             aborted.add(label)
     if len(aborted) == before:
         sys.exit(f"no single fault aborts among {open_}")
-open(f"{S}/dmg-{mode}-{only}.txt", "w").write(out)
+open(f"{S}/dmg-out-{mode}-{only}.txt", "w").write(out)
 lines = [l for l in out.splitlines() if re.search("Tally|row loss", l)]
 print(f"== {mode} {only}\n" + "\n".join(lines))
 groups = {}
