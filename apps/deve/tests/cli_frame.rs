@@ -334,6 +334,13 @@ fn the_repository_of_a_store() {
         status(&f, &["--store", moved.to_str().unwrap()]),
         "RepositoryUnknown",
     );
+    // Its place may still be made, by `init`: so the host answers for it, and makes nothing.
+    let said = refused(
+        status(&f, &["--store", store, "--repo", &pin]),
+        "StoreMissing",
+    );
+    assert!(said.contains("no ledger"), "{said}");
+    assert!(!f.store.exists());
     symlink("nowhere", f.base.path().join("dangling")).unwrap();
     for missing in ["dangling", "absent/store"] {
         refused(
