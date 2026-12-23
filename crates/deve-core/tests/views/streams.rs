@@ -966,3 +966,100 @@ fn a_reopened_engine_opens_streams_at_its_log() {
     assert_eq!(e.delivery_position().number, tip.number);
     assert_eq!(e.stream_open(MAIN, client.scope).unwrap().1, version);
 }
+
+/// Takes each stream to the tip, and compares the version it holds, the one
+/// an open gives and the one a resume gives with the version of a read.
+fn check_versions(e: &mut Engine, clients: &mut [Client]) {
+    for client in clients {
+        while client.commit(e, u32::MAX, &mut |_| {}).is_some() {}
+        let (b, scope) = (client.branch, client.scope);
+        let read = e.view_get(b, &At::Tip, scope, None, ALL).unwrap().version;
+        assert_eq!(client.version, read, "commit on {b:?} {scope:?}");
+        let opened = e.stream_open(b, scope).unwrap().1;
+        assert_eq!(opened, read, "open on {b:?} {scope:?}");
+        let resumed = e.stream_resume(b, scope, client.position).unwrap();
+        assert_eq!(resumed, Ok(read), "resume on {b:?} {scope:?}");
+    }
+}
+
+/// The tree's version is `T`, its heads along the tree's own parents (S2
+/// §5.3): a head that another names only in `auth_deps` stays one, for a
+/// stream as for a read.
+#[test]
+fn a_tree_stream_gives_the_version_a_read_gives() {
+    let w = World::build();
+    let (_dir, mut e) = engine(u64::MAX);
+    bootstrap(&mut e, &w);
+    admit_names(&mut e, &w, &["g2", "c0"]);
+    // A node made as `c0` is, on `parents`, with `after` as its dependencies.
+    let node = |proposal: bool, parents: OpId, after: Frontier, n: u64| {
+        let mut op = w.get("c0").op.clone();
+        op.parents = [parents].into();
+        op.auth_deps = after;
+        op.intent = IntentId::from_u64(n);
+        if proposal {
+            let delegated = &w.get("k1").op;
+            op.branch = branch("B");
+            op.signer = delegated.signer;
+            op.author = delegated.author;
+            op.grant = delegated.grant;
+        }
+        let Payload::Move(moved) = &mut op.payload else {
+            panic!("{:?}", op.payload)
+        };
+        moved.name = format!("{n}.md");
+        signed(op, if proposal { "K" } else { "D1" })
+    };
+    let (c0, g2) = (w.id("c0"), w.id("g2"));
+    let first = node(false, c0, Frontier::root(), 4001);
+    // Beside `first` in the tree, after it in the ledger.
+    let second = node(false, c0, [first.id].into(), 4002);
+    let hidden = node(true, c0, [first.id, g2].into(), 4003);
+    // Over `second`, so `second` is no head of the proposal.
+    let over = node(true, second.id, [g2].into(), 4004);
+    let branches = [MAIN, branch("B")];
+    let mut clients = branches.map(|b| Client::open(&mut e, b, Scope::Tree));
+    for op in [&first, &second, &hidden, &over] {
+        admit(&mut e, &[op]);
+        check_versions(&mut e, &mut clients);
+    }
+    assert_eq!(clients[0].version, [first.id, second.id].into());
+    assert_eq!(clients[1].version, [first.id, hidden.id, over.id].into());
+}
+
+/// Three siblings on each DAG, the third naming the first only in `auth_deps`,
+/// then an op past the other two (`commands/control/branches.rs`). The tree
+/// keeps all the heads, the document's version does not.
+#[test]
+fn streams_give_the_versions_of_reads_over_three_siblings() {
+    let w = World::build();
+    let (_dir, mut e) = engine(u64::MAX);
+    bootstrap(&mut e, &w);
+    admit_names(&mut e, &w, &["c0", "m1", "t0"]);
+    let doc = Scope::Document(id(&w, "c0"));
+    let mut clients = [Scope::Tree, doc].map(|s| Client::open(&mut e, MAIN, s));
+    let mut text = w.get("tX").op.clone();
+    let mut tree = w.get("m2").op.clone();
+    // In turns: the text ops at even places, the tree ops at odd ones.
+    let mut ids: Vec<OpId> = Vec::new();
+    for n in 0..4u64 {
+        text.intent = IntentId::from_u64(90 + n);
+        tree.intent = text.intent;
+        if n == 2 {
+            text.auth_deps = [ids[0]].into();
+            tree.auth_deps = [ids[1]].into();
+        }
+        if n == 3 {
+            text.parents = [ids[2], ids[4]].into();
+            tree.parents = [ids[3], ids[5]].into();
+        }
+        for op in [&text, &tree] {
+            let op = signed(op.clone(), "D1");
+            admit(&mut e, &[&op]);
+            ids.push(op.id);
+            check_versions(&mut e, &mut clients);
+        }
+    }
+    assert!(clients[0].version.contains(&ids[1]));
+    assert!(!clients[1].version.contains(&ids[0]));
+}

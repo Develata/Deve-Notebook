@@ -569,9 +569,10 @@ fn a_new_generation_drops_the_recorded_steps() {
 }
 
 /// A tree head of a proposal can be in the past of another by a causal
-/// dependency and not by a parent. The tip the commit's event gives keeps both.
+/// dependency and not by a parent. Both stay in the tree's version, which is
+/// `T`: a recorded step gives it as the commit's tip has it.
 #[test]
-fn a_recorded_tree_version_is_the_maximal_one() {
+fn a_recorded_tree_version_keeps_every_tree_head() {
     let w = World::build();
     let mut pair = Pair::new(&w, u64::MAX, 256);
     pair.deliver(&[w.get("g2"), w.get("c0")]);
@@ -608,7 +609,7 @@ fn a_recorded_tree_version_is_the_maximal_one() {
     }
     assert_eq!(
         pair.sides[0].streams[proposal_tree].client.version,
-        [hidden.id].into()
+        [main.id, hidden.id].into()
     );
     assert!(pair.finish()[proposal_tree] > 0);
 }

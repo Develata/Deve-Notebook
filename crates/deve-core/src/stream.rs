@@ -361,27 +361,19 @@ impl Engine {
     }
 
     /// N4: the cut a stream of `scope` opens at: the latest position and the
-    /// scope's version there, the groups' heads read with it in one snapshot.
+    /// scope's version there.
     pub fn stream_open(
         &self,
         branch: BranchId,
         scope: Scope,
     ) -> Result<(DeliveryPosition, Frontier)> {
-        let mut wanted = groups(branch, scope);
-        if branch != BranchId::MAIN {
-            wanted.extend(groups(BranchId::MAIN, scope));
-        }
-        let cut = self.reader.live_tip(&wanted)?;
-        // Covering between admitted ops never changes: reducing later is exact.
-        let union: Frontier = cut
-            .heads
-            .iter()
-            .flat_map(|group| group.iter().copied())
-            .collect();
-        let version = self
+        let position = self.reader.live_tip(&[])?.position;
+        // A proposal's groups come merged with `MAIN`'s by the parents' cover.
+        let heads = self
             .reader
-            .at_cut(|current| version::maximal(&current, &union))?;
-        Ok((cut.position, version))
+            .delivery_heads(position, &groups(branch, scope))?
+            .map_err(|_| StoreError::StoreCorrupt("no heads at the tip"))?;
+        Ok((position, self.version_of(scope, &heads)?))
     }
 
     /// The scope's version at a position a client resumes from, or why the
@@ -404,7 +396,7 @@ impl Engine {
                 Err(reason) => return Ok(Err(reason)),
             },
         };
-        let version = self.version_of(&heads)?;
+        let version = self.version_of(scope, &heads)?;
         cut.heads = Some(heads);
         self.views.put_cut(key, cut);
         Ok(Ok(version))
@@ -557,17 +549,9 @@ impl Engine {
         };
         // The tree's tip is its heads as they are, and a stream's version is
         // their maximal members. A document's tip already is, and one head is.
-        let version = match record.scope {
-            Scope::Document(_) => record.version,
-            Scope::Tree if record.version.len() <= 1 => record.version,
-            Scope::Tree => {
-                let tip = &record.version;
-                self.reader.at_cut(|cut| version::maximal(&cut, tip))?
-            }
-        };
         let step = Step {
             next: record.next,
-            version,
+            version: record.version,
             heads: record.heads,
             changes,
             #[cfg(feature = "testkit")]
@@ -646,9 +630,14 @@ impl Engine {
         self.reader.delivery_heads(at, &groups(branch, scope))
     }
 
-    /// `heads_L` of the union of a scope's heads. Covering between admitted
-    /// ops does not change, so the current cut answers for a past position.
-    fn version_of(&self, heads: &DeliveryHeads) -> Result<Frontier> {
+    /// A scope's version from the visible heads of its groups (S2 §5.3): the
+    /// tree's are its version, `T`; a document's is `heads_L(D ∪ T)`.
+    /// Covering between admitted ops does not change, so the current cut
+    /// answers for a past position.
+    fn version_of(&self, scope: Scope, heads: &DeliveryHeads) -> Result<Frontier> {
+        if let Scope::Tree = scope {
+            return Ok(heads.heads()[0].clone());
+        }
         let union: Frontier = heads
             .heads()
             .iter()
@@ -742,7 +731,7 @@ impl Engine {
         let next = commit.position();
         here.step = Some(Step {
             next,
-            version: self.version_of(&heads)?,
+            version: self.version_of(scope, &heads)?,
             heads: heads.heads()[0].clone(),
             changes,
             #[cfg(feature = "testkit")]
