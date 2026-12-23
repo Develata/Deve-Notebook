@@ -932,8 +932,10 @@ target/release/wire load --corpus "$CORPUS" --work "$NEW_DIR" \
 
 A command counts as resolved once a viewer has published its op, so a generator never
 takes a version that lacks its own edit. `latency.answer` is from an op's scheduled
-time to its receipt, `latency.viewer` to the push that shows it. Every client writes as
-the host's one author (D103).
+time to its receipt, `latency.viewer` to the push that shows it, and `samples` their
+number. Both, which the rows are judged by, are of commands that committed: a refusal is
+quick and commits nothing, so it is apart, in `answer_refused` (and
+`answer_refused_from_send`). Every client writes as the host's one author (D103).
 
 Beside the typing, as in spike 2, both on the agents' connections, which watch nothing:
 
@@ -958,6 +960,8 @@ The artifact is written before this step, with `stress_error` "did not finish" a
 `exit_code` 1, and again after it: a host that dies in the step takes, in a container,
 the driver with it, and the load's figures are already there. What goes wrong at the end
 check, the step or the host's stop is in `check_error`, `stress_error` and `stop_error`.
+`void_because` says why a run does not count although its figures stand there: a failed
+load, a last step that failed, was refused or did not finish, a host that did not stop.
 A run that has failed drops the calls still waiting, so a host that stops answering ends
 it, `--settle-secs` (60) after the window.
 
@@ -966,8 +970,10 @@ it, `--settle-secs` (60) after the window.
 Each takes `--corpus DIR --work NEW_DIR --host DEVE --out FILE` and works on a copy of the
 pristine store. `--from WORK` takes the store an earlier run left in its work directory
 instead (B and C run on A's store). `source_sha` is the driver's build commit and the
-host is recorded by its digest only, so build both from one commit. Outside a smoke a run
-does not write over an artifact.
+host is recorded by its digest only, so build both from one commit: `run-wire-rows.sh`
+does. Outside a smoke a run does not write over an artifact, and `full` is a run with the
+plan's sizes on its corpus. `--host-cpus LIST` (Linux) starts the host under `taskset`.
+`placement` records that list, the CPUs the host and the driver ran on, and the cgroup.
 
 ```sh
 target/release/wire writer --corpus "$CORPUS" --from "$A_WORK" --work "$B_WORK" \
@@ -1025,6 +1031,29 @@ A run leaves its store in `DIR/<run>/work`, which `--from` takes; the volume kee
 run until the copies of its artifact and store match. The host's cgroup is in the
 artifact before and after the last step. `full` is D40's 12 clients, and the shipped host takes four: it needs the candidate
 build of [2-p6-9.md](../../docs/work/2-p6-9.md), section 4.
+
+### Runs B, C and D through their runner
+
+`run-wire-rows.sh` ties each artifact to the commit and to the host binary's SHA-256, and
+publishes it under `target/acceptance/<commit>/p6/linux` or `macos`.
+
+- **linux** takes the `DIR` that `run-wire-container.sh prepare` made, so run A's image and
+  volume. One container with the memory limit of A's host (`WIRE_MEMORY` replaces it), no
+  swap; it holds the driver too. The host is on CPUs 0 and 1, the driver on the others.
+- **macos** builds `wire` and `deve` from a fresh clone at the commit and records their
+  digests; nothing limits or places the processes.
+
+`FROM` is a run directory of run A, whose store the run starts from: `full` needs it for
+`writer` and `ready`, on macOS too.
+
+```sh
+crates/deve-proto-bench/run-wire-rows.sh linux "$DIR" writer smoke
+P2D_AC_POWER=yes P2D_NO_POWER_AUTOMATION=yes \
+  crates/deve-proto-bench/run-wire-rows.sh linux "$DIR" writer full "$DIR/full-…"
+crates/deve-proto-bench/run-wire-rows.sh prepare-macos . "$COMMIT" crates/deve-proto-bench/traces "$MAC"
+P2D_AC_POWER=yes P2D_NO_POWER_AUTOMATION=yes \
+  crates/deve-proto-bench/run-wire-rows.sh macos "$MAC" writer full "$DIR/full-…"
+```
 
 `tests/wire_smoke.rs` builds the product `deve` under `target/product` and runs each
 command on a small corpus, with a synthetic trace to import, so it needs no download. A second
