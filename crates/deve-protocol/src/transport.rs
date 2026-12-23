@@ -51,6 +51,14 @@ pub enum Error {
     /// No more messages.
     #[error("connection ended")]
     Closed,
+    /// The peer said why it ends the connection.
+    #[error("the peer closed the connection: {code} {reason}")]
+    PeerClosed {
+        /// The close code.
+        code: u16,
+        /// The reason, which may be empty.
+        reason: String,
+    },
     /// Upgrade or framing error.
     #[error("websocket: {0}")]
     Socket(#[source] Box<dyn std::error::Error + Send + Sync>),
@@ -94,6 +102,8 @@ pub(crate) struct Socket<S> {
     write_time: Duration,
     control: bool,
     alarm: Option<Pin<Box<Sleep>>>,
+    /// What the peer's Close says.
+    closed: Option<CloseFrame>,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
@@ -144,6 +154,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
             write_time: ms(limits.write_ms),
             control: false,
             alarm: None,
+            closed: None,
         })
     }
 
@@ -192,7 +203,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
                 self.control = true;
                 self.write
                     .get_or_insert_with(|| Instant::now() + self.write_time);
-                if m.is_close() {
+                if let Message::Close(frame) = m {
+                    self.closed = frame;
                     Event::PeerClose
                 } else {
                     Event::Control
@@ -301,7 +313,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
                     if let Some(code) = code {
                         self.close(code, "")?;
                     }
-                    self.drained().await?;
+                    let said = self.closed.take();
+                    // The peer that has closed may be gone before the answer to that is out.
+                    let drained = self.drained().await;
+                    if let Some(said) = said {
+                        return Err(Error::PeerClosed {
+                            code: said.code.into(),
+                            reason: said.reason.to_string(),
+                        });
+                    }
+                    drained?;
                     return Err(Error::Closed);
                 }
             }

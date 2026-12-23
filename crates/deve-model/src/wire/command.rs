@@ -109,15 +109,21 @@ fn splices<'a>(raw: Raw<'a>, opt: Options, scratch: &'a mut Scratch) -> Result<V
     })
 }
 
-/// The splices of a `doc.edit` from a JSON array alone, with the rules of the wire. Their
-/// texts borrow `text`, or `scratch` where they had an escape. `None`: it is no JSON.
+/// The input of a `doc.edit` from the JSON array of its splices alone, with every rule of
+/// the wire. Their texts borrow `text`, or `scratch` where they had an escape. `None`: it is
+/// no JSON.
 pub fn read_splices<'a>(
     text: &'a str,
     scratch: &'a mut Scratch,
-) -> Option<std::result::Result<Vec<Splice<'a>>, Error<'static>>> {
+) -> Option<std::result::Result<EditInput<'a>, Error<'static>>> {
     let raw = parse::parse(text)?;
     scratch.0.clear();
-    Some(splices(raw, Options::default(), scratch).map_err(|e| e.render("splices")))
+    let read = splices(raw, Options::default(), scratch).and_then(|splices| {
+        let input = EditInput::Splices(splices);
+        bounds::edit(&input, false).map_err(bound)?;
+        Ok(input)
+    });
+    Some(read.map_err(|e| e.render("splices")))
 }
 
 fn input<'a>(raw: Raw<'a>, opt: Options, scratch: &'a mut Scratch) -> Result<EditInput<'a>> {

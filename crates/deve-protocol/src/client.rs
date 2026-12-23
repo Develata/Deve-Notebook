@@ -112,9 +112,10 @@ impl Session {
     pub fn host_key(&self) -> Option<SignerKey> {
         self.peer.as_ref().map(|p| p.host)
     }
-    /// The author that the host's key had at hello.
+    /// The author of this session's key. The host names its own key's only, at hello.
     pub fn author(&self) -> Option<ActorId> {
-        self.peer.as_ref().and_then(|p| p.author)
+        let peer = self.peer.as_ref().filter(|p| p.key == p.host)?;
+        peer.author
     }
     fn message_limit(&self) -> usize {
         self.limits().map_or(self.local_max, |w| {

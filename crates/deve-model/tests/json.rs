@@ -251,7 +251,9 @@ fn json_splices_alone() {
     let text = " [{\"pos\":1,\"len\":2,\"text\":\"a\\n\"},{\"text\":\"b\",\"len\":0,\"pos\":9}]\n";
     // Twice: what the first left in the scratch is none of the second's.
     for _ in 0..2 {
-        let v = json::splices(text, &mut scratch).unwrap().unwrap();
+        let EditInput::Splices(v) = json::splices(text, &mut scratch).unwrap().unwrap() else {
+            panic!("splices");
+        };
         let v: Vec<_> = v.iter().map(|s| (s.pos, s.len, s.text)).collect();
         assert_eq!(v, [(1, 2, "a\n"), (9, 0, "b")]);
     }
@@ -276,6 +278,11 @@ fn json_splices_alone() {
         };
         assert_eq!(error, Error::InvalidParams(expected), "{text}");
     }
+    // The rule of the whole array too: the second starts inside the first.
+    let text =
+        r#"[{"pos":0,"len":1,"text":""},{"pos":2,"len":2,"text":""},{"pos":3,"len":0,"text":"a"}]"#;
+    let error = json::splices(text, &mut scratch).unwrap().unwrap_err();
+    assert_eq!(error, Error::SplicesOutOfOrder(SpliceIndex { index: 2 }));
 }
 
 #[test]

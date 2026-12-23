@@ -59,6 +59,21 @@ fn the_host_and_its_author_are_known_since_hello() {
     assert_eq!(s.host_key(), Some(context().host_key));
     assert_eq!(s.author(), Some(ActorId([5; 32])));
 }
+/// The host names its own key's author only, so a session of another key has none.
+#[test]
+fn a_session_of_another_key_has_no_author() {
+    for (key, author) in [
+        (context().host_key, Some(ActorId([5; 32]))),
+        (SignerKey([9; 32]), None),
+    ] {
+        let mut s = ready();
+        s.bind(key, |_| Some(Signature([1; 64]))).unwrap();
+        let bound = Reply::SessionBind(SessionBindResult { key, author });
+        s.receive(&Outgoing::Result("2", &bound).to_json()).unwrap();
+        assert_eq!(s.host_key(), Some(context().host_key));
+        assert_eq!(s.author(), author);
+    }
+}
 #[test]
 fn correlation() {
     let status = Reply::RepoStatus(RepoStatusResult {
@@ -469,6 +484,51 @@ fn local_size() {
         futures_util::future::join(host, peer).await;
         tx.send(Completion::Close(Stop::Clean)).unwrap();
         task.await.unwrap().unwrap();
+    });
+}
+
+/// Whoever waits for an answer learns why the host ended the connection instead.
+#[cfg(unix)]
+#[test]
+fn a_close_says_why() {
+    use deve_protocol::transport::Error as TransportError;
+    over_pair(async {
+        for (stop, code, reason) in [
+            (Stop::Clean, 1001, ""),
+            (Stop::StoreCorrupt, 1011, "StoreCorrupt"),
+            (Stop::StoreIo, 1011, "StoreIo"),
+        ] {
+            let (io, other) = tokio::net::UnixStream::pair().unwrap();
+            let limits = HostLimits::default();
+            let (tx, rx) = server::channel();
+            let (h, mut jobs) = host();
+            let permit = Admission::new(limits.clone()).unwrap().reserve().unwrap();
+            let task = tokio::spawn(server::serve(other, permit, context(), h, rx));
+            let mut c = Client::connect(io, &limits, context().repo, context().instance)
+                .await
+                .unwrap();
+            let host = async {
+                let Some(Job::Open(t)) = jobs.recv().await else {
+                    panic!()
+                };
+                tx.send(Completion::Opened(t, None)).unwrap();
+                assert!(matches!(jobs.recv().await, Some(Job::Call(..))));
+                tx.send(Completion::Close(stop)).unwrap();
+            };
+            let peer = async {
+                c.call(&hello()).await.unwrap();
+                match c.call(&status()).await {
+                    Err(Failure::Transport(TransportError::PeerClosed {
+                        code: found,
+                        reason: said,
+                    })) => assert_eq!((found, said.as_str()), (code, reason)),
+                    other => panic!("{other:?}"),
+                }
+                assert!(matches!(c.call(&status()).await, Err(Failure::State)));
+            };
+            futures_util::future::join(host, peer).await;
+            task.await.unwrap().unwrap();
+        }
     });
 }
 

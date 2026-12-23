@@ -40,9 +40,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     pub fn host_key(&self) -> Option<SignerKey> {
         self.session.host_key()
     }
-    /// The author that the host's key had at hello.
+    /// The author of this session's key, as far as the host has named it.
     pub fn author(&self) -> Option<ActorId> {
         self.session.author()
+    }
+    /// The limits negotiated by hello.
+    pub fn limits(&self) -> Option<&Limits> {
+        self.session.limits()
     }
     /// Send one typed request.
     pub async fn call(&mut self, call: &Call<'_>) -> Result<Response<'_>, Failure> {
