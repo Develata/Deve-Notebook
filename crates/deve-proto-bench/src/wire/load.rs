@@ -2,6 +2,7 @@
 //! watching the hot documents, and one artifact says what it took.
 
 use super::{
+    artifact,
     background::{self, ENTRY_BYTES, ENTRY_FRAMES, Imported},
     board::{Board, Viewed},
     client::{self, Connection, Drafts, Job, Run, Tally, Target, Watched, class_name},
@@ -9,7 +10,6 @@ use super::{
 };
 use crate::{
     args::Args,
-    host::host_info,
     spike2::{
         base::Feedback,
         corpus::{ImportSection, SetupMeta, parse_hex32, sha256_file},
@@ -647,64 +647,35 @@ fn identity(
     store_db: &str,
     host_binary: &Path,
 ) -> Result<Value> {
-    let driver = sha256_file(&std::env::current_exe()?)?;
-    let host = sha256_file(host_binary)?;
-    let build = crate::host::build_info();
-    let source = build.build_commit.clone().or(build.git_commit.clone());
-    let source = source.context("no source commit: build with DEVE_BUILD_COMMIT")?;
-    if plan.scale() != "smoke" {
-        ensure!(
-            build.build_commit.is_some() && build.profile == "release",
-            "a run that is not a smoke needs a release build with DEVE_BUILD_COMMIT"
-        );
-    }
-    let command: Vec<String> = std::env::args().collect();
-    let machine = host_info();
-    Ok(json!({
-        "scenario": "load",
-        "scale": plan.scale(),
-        "source_sha": source,
-        "source_dirty": build.git_source_dirty,
-        "toolchain": env!("DEVE_P2D_RUSTC"),
-        "profile": env!("DEVE_P2D_PROFILE"),
-        "os": format!("{} {}", machine.os, machine.os_version.unwrap_or_default()),
-        "hardware": machine.cpu_model.unwrap_or(machine.arch),
-        "command": command,
-        "seed": setup.meta.params.seed,
-        "binary_identity": host,
-        "inputs_sha256": {
-            "host_binary": host,
-            "driver_binary": driver,
-            "store_db": store_db,
-            "setup_record": sha256_file(&corpus.join("ledger-setup.json"))?,
+    let seed = setup.meta.params.seed;
+    let mut head = artifact::header("load", plan.scale(), corpus, seed, store_db, host_binary)?;
+    head["workload"] = json!({
+        "people": plan.people,
+        "agents": plan.agents,
+        "warmup_secs": plan.params.warmup_secs,
+        "minutes": plan.params.minutes,
+        "hot_docs": setup.meta.hot.len(),
+        "cold_docs": setup.cold.len(),
+        "undo_p": plan.params.undo_p,
+        "redo_p": plan.params.redo_p,
+        "burst_keys": [plan.params.burst_keys.0, plan.params.burst_keys.1],
+        "long_branch_every_s": plan.params.long_branch_every_s,
+        "edits": "doc.edit, undo.intent and redo.ops, one in flight a connection, one author",
+        "imports": {
+            "traces": setup.meta.imports.iter().map(|s| &s.name).collect::<Vec<_>>(),
+            "at_s": plan.params.import_at_s,
+            "as": "entry.submit, one in flight, on the last agent's connection",
+            "entry_frames": ENTRY_FRAMES,
+            "entry_bytes": ENTRY_BYTES,
         },
-        "workload": {
-            "people": plan.people,
-            "agents": plan.agents,
-            "warmup_secs": plan.params.warmup_secs,
-            "minutes": plan.params.minutes,
-            "hot_docs": setup.meta.hot.len(),
-            "cold_docs": setup.cold.len(),
-            "undo_p": plan.params.undo_p,
-            "redo_p": plan.params.redo_p,
-            "burst_keys": [plan.params.burst_keys.0, plan.params.burst_keys.1],
-            "long_branch_every_s": plan.params.long_branch_every_s,
-            "edits": "doc.edit, undo.intent and redo.ops, one in flight a connection, one author",
-            "imports": {
-                "traces": setup.meta.imports.iter().map(|s| &s.name).collect::<Vec<_>>(),
-                "at_s": plan.params.import_at_s,
-                "as": "entry.submit, one in flight, on the last agent's connection",
-                "entry_frames": ENTRY_FRAMES,
-                "entry_bytes": ENTRY_BYTES,
-            },
-            "cold_opens": {
-                "every_ms": plan.params.cold_open_ms,
-                "as": "stream.open, its snapshot installed, stream.close",
-                "on": "the agents' connections in turn",
-                "client_cache": "none",
-            },
+        "cold_opens": {
+            "every_ms": plan.params.cold_open_ms,
+            "as": "stream.open, its snapshot installed, stream.close",
+            "on": "the agents' connections in turn",
+            "client_cache": "none",
         },
-    }))
+    });
+    Ok(head)
 }
 
 pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result<()> {
@@ -865,15 +836,7 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         "peak_line_verdict": verdict,
         "exit_code": u8::from(!ok),
     });
-    let Value::Object(fields) = fields else {
-        unreachable!("an object")
-    };
-    artifact.as_object_mut().expect("an object").extend(fields);
-    if let Some(parent) = out.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(out, serde_json::to_vec_pretty(&artifact)?)
-        .with_context(|| format!("writing {}", out.display()))?;
+    artifact::write(out, artifact, fields)?;
     ensure!(ok, "the load failed: see {}", out.display());
     Ok(())
 }

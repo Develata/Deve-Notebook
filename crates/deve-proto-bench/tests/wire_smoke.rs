@@ -141,9 +141,9 @@ fn finish(mut command: Command, what: &str) {
     }
 }
 
-/// The fields the acceptance row of run A's latency wants. The lock has no
+/// The fields an acceptance row wants of its artifact. The lock has no
 /// TOML reader, so Python's standard library reads the matrix.
-fn row_fields() -> Vec<String> {
+fn row_fields(row: &str) -> Vec<String> {
     let matrix = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/acceptance/flows.toml");
     let read = Command::new("python3")
         .arg("-c")
@@ -152,10 +152,11 @@ fn row_fields() -> Vec<String> {
 import json, sys, tomllib
 with open(sys.argv[1], "rb") as matrix:
     rows = tomllib.load(matrix)["flows"]
-print(json.dumps(next(r for r in rows if r["id"] == "ipc_host_tail_latency")["external"]["fields"]))
+print(json.dumps(next(r for r in rows if r["id"] == sys.argv[2])["external"]["fields"]))
 "#,
         )
         .arg(matrix)
+        .arg(row)
         .output()
         .expect("the row check needs Python 3.11+");
     assert!(
@@ -252,7 +253,7 @@ fn load_runs_the_workload_through_the_host() {
             "no {latency} latency of {class}"
         );
     }
-    for field in row_fields() {
+    for field in row_fields("ipc_host_tail_latency") {
         assert!(!v[&field].is_null(), "the row's field {field}");
     }
     assert!(v["memory"]["readings"].as_u64().unwrap() > 0);
@@ -282,4 +283,144 @@ fn a_refused_command_rebases_the_one_that_names_it() {
     assert_eq!(seen.empty_undo, 1);
     assert_eq!(seen.redo_without_target, 1);
     assert_eq!(seen.text, seen.expected);
+}
+
+/// A corpus, the product host and a directory for one run.
+fn stand(name: &str) -> (Scratch, PathBuf, PathBuf) {
+    let scratch = Scratch::new(name);
+    let deve = product(&scratch.0);
+    let data = scratch.0.join("corpus");
+    corpus(&data, &scratch.0);
+    (scratch, deve, data)
+}
+
+/// `wire <run>` on `data`, to its end.
+fn wire(run: &str, data: &Path, work: &Path, deve: &Path, out: &Path, more: &[&str]) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_wire"));
+    command
+        .args([run, "--smoke"])
+        .args(more)
+        .arg("--corpus")
+        .arg(data)
+        .arg("--work")
+        .arg(work)
+        .arg("--host")
+        .arg(deve)
+        .arg("--out")
+        .arg(out);
+    finish(command, run);
+}
+
+/// The artifact at `path`, which has every field `row` wants and ended well.
+fn artifact(path: &Path, row: &str) -> Value {
+    let v: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    for field in row_fields(row) {
+        assert!(!v[&field].is_null(), "{row}: no {field}");
+    }
+    assert_eq!(v["exit_code"], 0);
+    assert_eq!(v["scale"], "smoke");
+    v
+}
+
+#[test]
+fn writer_commits_a_request_in_parts_with_commands_beside_it() {
+    let (scratch, deve, data) = stand("writer");
+    let dir = &scratch.0;
+    let out = dir.join("writer.json");
+    let more = ["--ops", "30000", "--runs", "2"];
+    wire("writer", &data, &dir.join("work"), &deve, &out, &more);
+
+    let v = artifact(&out, "ipc_writer_latency");
+    let requests = v["requests"].as_array().unwrap();
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        assert_eq!(request["refused"], Value::Null);
+        assert_eq!(request["ops"], 30000);
+        // More than one message's worth.
+        assert!(request["parts"].as_u64().unwrap() >= 2);
+    }
+    for beside in ["outside", "settling"] {
+        let seen = &v["latency"][beside];
+        assert!(seen["sent"].as_u64().unwrap() > 0, "{beside}");
+        assert_eq!(seen["refused"], serde_json::json!({}), "{beside}");
+    }
+    // A connection closed while the engine settles keeps its slot until the
+    // engine has seen it close, so a later one may be refused: a result, and
+    // the only refusal there may be.
+    let new = &v["latency"]["new_connection"];
+    assert!(new["sent"].as_u64().unwrap() > 0);
+    let refused = new["refused"].as_object().unwrap();
+    assert!(
+        refused.keys().all(|why| why == "connection limit reached"),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn ready_times_a_start_after_each_kind_of_cut_commit() {
+    let (scratch, deve, data) = stand("ready");
+    let dir = &scratch.0;
+    // A store an earlier run would have left.
+    let mut prepare = Command::new(env!("CARGO_BIN_EXE_wire"));
+    prepare
+        .args(["prepare", "--corpus"])
+        .arg(&data)
+        .arg("--work")
+        .arg(dir.join("earlier"))
+        .stdout(Stdio::null());
+    finish(prepare, "wire prepare");
+    let out = dir.join("ready.json");
+    let earlier = dir.join("earlier");
+    let more = ["--samples", "1", "--from", earlier.to_str().unwrap()];
+    wire("ready", &data, &dir.join("work"), &deve, &out, &more);
+
+    let v = artifact(&out, "ipc_host_ready_measurement");
+    assert_eq!(v["repair_modes"], serde_json::json!(["full", "quick"]));
+    let starts = v["samples"].as_array().unwrap();
+    assert_eq!(starts.len(), 2);
+    for (start, quick) in starts.iter().zip([false, true]) {
+        assert_eq!(start["recovery_required"], true);
+        assert_eq!(start["two_phase_commit"], quick);
+        // redb rebuilds what a full repair rebuilds only after a full commit.
+        let steps = start["full_repair_callbacks"].as_u64().unwrap();
+        assert_eq!(steps > 0, !quick);
+        assert!(start["ready_ns"].as_u64().unwrap() > 0);
+    }
+    let copied = sha256_file(&earlier.join("store/ledger.redb")).unwrap();
+    assert_eq!(v["inputs_sha256"]["store_db"], copied);
+}
+
+#[test]
+fn idle_reads_memory_by_connection_and_times_commands_beside_transfers() {
+    let (scratch, deve, data) = stand("idle");
+    let dir = &scratch.0;
+    let out = dir.join("idle.json");
+    let latency = dir.join("transfer.json");
+    let more = [
+        "--settle-ms",
+        "100",
+        "--transfer-secs",
+        "1",
+        "--latency-out",
+        latency.to_str().unwrap(),
+    ];
+    wire("idle", &data, &dir.join("work"), &deve, &out, &more);
+
+    let v = artifact(&out, "ipc_buffer_idle_measurement");
+    let readings = v["idle_memory"]["resident_bytes_by_connections"]
+        .as_array()
+        .unwrap();
+    assert_eq!(readings.len(), 5);
+    assert!(readings.iter().all(|r| r.as_u64().unwrap() > 0));
+    // The host's default is four connections.
+    let one_more = v["idle_memory"]["one_more"].as_str().unwrap();
+    assert!(one_more.starts_with("refused"), "{one_more}");
+
+    let v = artifact(&latency, "ipc_buffer_latency_measurement");
+    assert_eq!(v["transfer_size"], 16 << 20);
+    assert!(v["transfers"].as_u64().unwrap() >= 1);
+    for window in ["small_command_p99", "outside_transfers"] {
+        assert!(v[window]["sent"].as_u64().unwrap() > 0, "{window}");
+        assert_eq!(v[window]["refused"], serde_json::json!({}), "{window}");
+    }
 }

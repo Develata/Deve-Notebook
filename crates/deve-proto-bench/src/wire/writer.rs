@@ -1,0 +1,220 @@
+//! Run B (`ipc_writer_latency`, NV2): one request near the limit, settled in
+//! one write transaction, with a small command every 50 ms beside it and a new
+//! connection every second.
+
+use super::{
+    artifact::{self, Prepared},
+    beside::{self, Sample, committed, latencies, send_parts},
+    client::{self, Target},
+    load::bounded,
+};
+use crate::{args::Args, spike2::production::plan::request_id};
+use anyhow::{Context, Result, ensure};
+use deve_model::{
+    BranchId, DocId, IntentId, NodeId,
+    request::{Command, CommandBase, EditInput, RequestV1, Splice},
+};
+use deve_protocol::parts::UploadPlan;
+use serde_json::{Value, json};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+
+/// The ops of a request: P5's largest edit that commits, about 13 MB.
+const OPS: u32 = 1_000_000;
+/// How many such requests a run sends, each on a document of its own.
+const RUNS: u32 = 3;
+const CADENCE: Duration = Duration::from_millis(50);
+const PROBE: Duration = Duration::from_secs(1);
+/// The small commands alone before a request begins, and after its answer.
+const LEAD: Duration = Duration::from_secs(2);
+const TAIL: Duration = Duration::from_secs(1);
+/// Indexes of request ids that no client of a load has.
+const LARGE: u16 = 200;
+const SMALL: u16 = 201;
+
+/// One large request and what ran beside it.
+struct Request {
+    bytes: usize,
+    parts: u32,
+    begin: Instant,
+    /// The host has every part: what follows is the settlement.
+    held: Instant,
+    answered: Instant,
+    refused: Option<String>,
+    commands: Vec<Sample>,
+    probes: Vec<Sample>,
+}
+
+impl Request {
+    /// The commands due or in flight while the host settled the request: one
+    /// held back by the one before it waited for that too.
+    fn settling(&self, s: &Sample) -> bool {
+        s.scheduled < self.answered && s.answered > self.held
+    }
+
+    /// Those due or in flight while the parts were sent.
+    fn sending(&self, s: &Sample) -> bool {
+        !self.settling(s) && s.scheduled < self.held && s.answered > self.begin
+    }
+}
+
+pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result<()> {
+    let smoke = args.switch("smoke");
+    let ops = args.num("ops", OPS)?;
+    let runs = args.num("runs", RUNS)?;
+    let scale = artifact::scale(smoke, (ops, runs) == (OPS, RUNS));
+    ensure!(ops > 0 && runs > 0, "a run sends at least one request");
+    let prepared = Prepared::new(args, corpus, work)?;
+    let seed = prepared.seed;
+    let docs: Vec<DocId> = prepared.setup.cold.iter().map(|&id| NodeId(id)).collect();
+    ensure!(
+        docs.len() > runs as usize,
+        "each request and the commands need a cold document of their own"
+    );
+    let small = *docs.last().context("no cold document")?;
+    let head = artifact::header(
+        "writer",
+        scale,
+        corpus,
+        seed,
+        &prepared.store_db,
+        &prepared.binary,
+    )?;
+    let (mut host, target) = prepared.spawn()?;
+    let mut requests = Vec::new();
+    for (number, &doc) in (0..runs).zip(&docs) {
+        host.running()?;
+        requests.push(request(&target, seed, number, ops, doc, small)?);
+    }
+    host.stop()?;
+
+    let all = |of: fn(&Request) -> &Vec<Sample>| requests.iter().flat_map(of).count();
+    // One command's samples are pooled over the requests, each sorted by the
+    // request it ran beside.
+    let pooled = |keep: fn(&Request, &Sample) -> bool| {
+        let samples: Vec<Sample> = requests
+            .iter()
+            .flat_map(|r| r.commands.iter().filter(|s| keep(r, s)))
+            .cloned()
+            .collect();
+        latencies(&samples, |_| true)
+    };
+    let probes: Vec<Sample> = requests
+        .iter()
+        .flat_map(|r| r.probes.iter().cloned())
+        .collect();
+    let ok = requests.iter().all(|r| r.refused.is_none());
+    let each: Vec<Value> = requests
+        .iter()
+        .map(|r| {
+            let ns = |from: Instant, to: Instant| to.saturating_duration_since(from).as_nanos();
+            json!({
+                "ops": ops,
+                "bytes": r.bytes,
+                "parts": r.parts,
+                "parts_ns": ns(r.begin, r.held) as u64,
+                // The whole of the settlement, as its sender saw it.
+                "finish_ns": ns(r.held, r.answered) as u64,
+                "refused": r.refused,
+            })
+        })
+        .collect();
+    let fields = json!({
+        "workload": {
+            "requests": runs,
+            "ops_each": ops,
+            "request": "doc.edit of one-character inserts at one position, in parts, \
+                        each on a cold document of its own",
+            "commands": "one-character doc.edit on another document, one in flight, \
+                         each naming the version the one before made",
+            "cadence_ms": CADENCE.as_millis() as u64,
+            "probe_ms": PROBE.as_millis() as u64,
+        },
+        "latency": {
+            "settling": pooled(|r, s| r.settling(s)),
+            "sending": pooled(|r, s| r.sending(s)),
+            "outside": pooled(|r, s| !r.settling(s) && !r.sending(s)),
+            "new_connection": latencies(&probes, |_| true),
+        },
+        "requests": each,
+        "samples": all(|r| &r.commands),
+        "exit_code": u8::from(!ok),
+    });
+    artifact::write(out, head, fields)?;
+    ensure!(ok, "a large request did not commit: see {}", out.display());
+    Ok(())
+}
+
+fn request(
+    target: &Target,
+    seed: u64,
+    number: u32,
+    ops: u32,
+    doc: DocId,
+    small: DocId,
+) -> Result<Request> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let mut host = client::connect(target).await?;
+        let base = bounded(client::heads(&mut host, doc)).await?;
+        let id = request_id(seed, LARGE, number);
+        let splices = vec![
+            Splice {
+                pos: 0,
+                len: 0,
+                text: "a",
+            };
+            ops as usize
+        ];
+        let edit = Command::DocEdit {
+            doc,
+            base: CommandBase {
+                branch: BranchId::MAIN,
+                base: base.iter().copied().collect(),
+                intent: IntentId(id),
+            },
+            merge: false,
+            input: EditInput::Splices(splices),
+        };
+        let request = RequestV1::command(target.repo, host.author, edit)?;
+        let digest = request.digest();
+        let plan = UploadPlan::write(host.host_key, id, &request)
+            .context("the request is over the host's limit")?;
+        let bytes = request.encode();
+        drop(request);
+
+        // A command's id has the run's number in it, so that no two requests
+        // of a run share one.
+        let index = SMALL + u16::try_from(number)?;
+        let commands = beside::commands(target.clone(), small, seed, index, CADENCE);
+        let probes = beside::probes(target.clone(), PROBE);
+        tokio::time::sleep(LEAD).await;
+
+        let begin = Instant::now();
+        let (_, parts) = bounded(send_parts(&mut host, id, digest, &bytes)).await?;
+        // With every part held, this is `write.begin`'s count and then
+        // `write.finish`.
+        let held = Instant::now();
+        let response = bounded(async { Ok(host.client.upload(&plan).await?) }).await?;
+        let answered = Instant::now();
+        let refused = committed(response, digest, u64::from(ops))?.err();
+
+        let until = Instant::now() + TAIL;
+        let commands = commands.stop(until)?;
+        let probes = probes.stop(until)?;
+        Ok(Request {
+            bytes: bytes.len(),
+            parts,
+            begin,
+            held,
+            answered,
+            refused,
+            commands,
+            probes,
+        })
+    })
+}

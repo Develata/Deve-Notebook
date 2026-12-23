@@ -1,0 +1,191 @@
+//! Run D (Q7): resident memory of the host with idle connections
+//! (`ipc_buffer_idle_measurement`), and with `--latency-out` the small
+//! commands' latency while another connection sends 16 MiB
+//! (`ipc_buffer_latency_measurement`). The host has one buffer profile (D102).
+
+use super::{
+    artifact::{self, Prepared},
+    beside::{self, latencies, send_parts},
+    client::{self, Target},
+    load::bounded,
+    process::Host,
+};
+use crate::{args::Args, spike2::production::plan::request_id};
+use anyhow::{Context, Result, bail, ensure};
+use deve_model::{NodeId, wire::*};
+use deve_protocol::{client::Response, limits::HostLimits};
+use serde_json::json;
+use std::{
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
+
+/// The host's default connection limit.
+const CONNECTIONS: u32 = 4;
+/// How long a connection sits before the host's memory is read.
+const SETTLE: Duration = Duration::from_secs(2);
+/// How long the transfers go on.
+const TRANSFER_SECS: f64 = 60.;
+/// No run sends more transfers than this.
+const MOST: u32 = 20_000;
+const CADENCE: Duration = Duration::from_millis(50);
+const LEAD: Duration = Duration::from_secs(2);
+const TAIL: Duration = Duration::from_secs(1);
+/// Indexes of request ids that no client of a load has.
+const BULK: u16 = 300;
+const SMALL: u16 = 301;
+
+pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result<()> {
+    let smoke = args.switch("smoke");
+    let connections = args.num("connections", CONNECTIONS)?;
+    let settle = Duration::from_millis(args.num("settle-ms", SETTLE.as_millis() as u64)?);
+    let secs = args.num("transfer-secs", TRANSFER_SECS)?;
+    ensure!(connections > 0, "a run holds at least one connection");
+    let latency_out = args.get("latency-out").map(Path::new);
+    let as_planned = connections == CONNECTIONS && settle == SETTLE;
+    let prepared = Prepared::new(args, corpus, work)?;
+    let head = |scenario: &str, as_planned: bool| {
+        artifact::header(
+            scenario,
+            artifact::scale(smoke, as_planned),
+            corpus,
+            prepared.seed,
+            &prepared.store_db,
+            &prepared.binary,
+        )
+    };
+    let idle_head = head("idle", as_planned)?;
+    let latency_head = latency_out
+        .map(|_| head("transfer", as_planned && secs == TRANSFER_SECS))
+        .transpose()?;
+    let small = NodeId(*prepared.setup.cold.last().context("no cold document")?);
+
+    let (mut host, target) = prepared.spawn()?;
+    let limits = HostLimits::default();
+    let profiles = json!([{
+        "name": "shipped",
+        "read_buffer_bytes": limits.read_buffer_bytes,
+        "write_buffer_bytes": 0,
+        "max_write_buffer_bytes": limits.write_buffer_bytes(),
+    }]);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let (readings, one_more) = runtime.block_on(held(&target, &mut host, connections, settle))?;
+    let (first, last) = (readings[0], readings[readings.len() - 1]);
+    let fields = json!({
+        "workload": {
+            "connections": "each has said hello and then sends nothing",
+            "settle_ms": settle.as_millis() as u64,
+        },
+        "profiles": profiles,
+        "connections": connections,
+        "idle_memory": {
+            "resident_bytes_by_connections": readings,
+            "per_connection_bytes":
+                (last as i64 - first as i64) / i64::from(connections),
+            // What the host does with one more: taken, or why not.
+            "one_more": one_more,
+        },
+        "samples": readings.len(),
+        "exit_code": 0,
+    });
+    artifact::write(out, idle_head, fields)?;
+
+    if let Some((out, head)) = latency_out.zip(latency_head) {
+        let commands = beside::commands(target.clone(), small, prepared.seed, SMALL, CADENCE);
+        thread::sleep(LEAD);
+        let (size, windows) = runtime.block_on(transfers(&target, prepared.seed, secs))?;
+        let samples = commands.stop(Instant::now() + TAIL)?;
+        let during = |s: &beside::Sample| {
+            windows
+                .iter()
+                .any(|&(from, to)| s.sent < to && s.answered > from)
+        };
+        let fields = json!({
+            "workload": {
+                "transfers": "write.begin, every part and write.abort, one after another",
+                "for_secs": secs,
+                "commands": "one-character doc.edit on a cold document, one in flight, \
+                             each naming the version the one before made",
+                "cadence_ms": CADENCE.as_millis() as u64,
+            },
+            "profiles": profiles,
+            "transfer_size": size,
+            "transfers": windows.len(),
+            "small_command_p99": latencies(&samples, during),
+            "outside_transfers": latencies(&samples, |s| !during(s)),
+            "samples": samples.len(),
+            "exit_code": 0,
+        });
+        artifact::write(out, head, fields)?;
+    }
+    host.stop()
+}
+
+/// The host's resident memory with no connection, then after each one more,
+/// and what it says to one past `connections`.
+async fn held(
+    target: &Target,
+    host: &mut Host,
+    connections: u32,
+    settle: Duration,
+) -> Result<(Vec<u64>, String)> {
+    let resident = |host: &Host| {
+        host.memory()
+            .map(|m| m.resident)
+            .context("the host's memory is not readable")
+    };
+    // The first connection a host ever takes is not the idle cost of one: it
+    // is made and closed before the first reading.
+    drop(client::connect(target).await?);
+    tokio::time::sleep(settle).await;
+    let mut readings = vec![resident(host)?];
+    let mut open = Vec::new();
+    for _ in 0..connections {
+        open.push(client::connect(target).await?);
+        tokio::time::sleep(settle).await;
+        host.running()?;
+        readings.push(resident(host)?);
+    }
+    let one_more = match client::hello(target).await {
+        Ok(_) => "taken".into(),
+        Err(e) => format!("refused: {e:#}"),
+    };
+    Ok((readings, one_more))
+}
+
+/// Sends the largest request's parts and gives them up, again and again for
+/// `secs`. Gives the size of one and when each was in flight.
+async fn transfers(
+    target: &Target,
+    seed: u64,
+    secs: f64,
+) -> Result<(u32, Vec<(Instant, Instant)>)> {
+    let mut host = client::connect(target).await?;
+    let size = host.limits.request_bytes;
+    let bytes = vec![0; size as usize];
+    let digest = [0; 32];
+    let mut windows = Vec::new();
+    let end = Instant::now() + Duration::from_secs_f64(secs);
+    for number in 0..MOST {
+        let id = request_id(seed, BULK, number);
+        let begin = Instant::now();
+        let (upload_id, _) = bounded(send_parts(&mut host, id, digest, &bytes)).await?;
+        windows.push((begin, Instant::now()));
+        let abort = Call::WriteAbort(WriteAbort {
+            upload_id,
+            creating_key: host.host_key,
+            request_id: id,
+            digest,
+        });
+        if let Response::Error(e) = host.client.call(&abort).await? {
+            bail!("write.abort: {e:?}");
+        }
+        if Instant::now() >= end {
+            break;
+        }
+    }
+    Ok((size, windows))
+}

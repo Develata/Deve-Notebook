@@ -60,7 +60,7 @@ pub(super) struct Connected {
     pub limits: Limits,
 }
 
-async fn hello(target: &Target) -> Result<Connected> {
+pub(super) async fn hello(target: &Target) -> Result<Connected> {
     let io = UnixStream::connect(&target.socket).await?;
     let instance = Bytes(target.instance.clone());
     let mut client = Client::connect(io, &HostLimits::default(), target.repo, instance).await?;
@@ -193,6 +193,22 @@ pub(super) async fn open(
             return Ok(subscription);
         }
     }
+}
+
+/// The version `doc` is at: its snapshot is installed and the stream closed.
+pub(super) async fn heads(host: &mut Connected, doc: DocId) -> Result<Vec<OpId>> {
+    let window = host.limits.window_min_bytes;
+    // Its own map: the caller's connection watches nothing else.
+    let mut fresh = HashMap::new();
+    let subscription = open(&mut host.client, &mut fresh, usize::MAX, doc, window).await?;
+    let close = Call::StreamClose(StreamClose { subscription });
+    if let Response::Error(e) = host.client.call(&close).await? {
+        bail!("stream.close: {e:?}");
+    }
+    let opened = fresh
+        .remove(&subscription)
+        .context("a document that was opened")?;
+    Ok(opened.heads)
 }
 
 async fn installed(client: &mut Client<UnixStream>, done: &Installable) -> Result<()> {

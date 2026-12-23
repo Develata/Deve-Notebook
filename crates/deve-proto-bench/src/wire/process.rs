@@ -80,6 +80,38 @@ impl Layout {
             .to_vec())
     }
 
+    /// The same store and device key in `work`, which must not exist.
+    pub fn copy_to(&self, work: &Path) -> Result<Self> {
+        let copy = Self::at(work);
+        copy.create(work)?;
+        for (from, to) in [
+            (
+                self.store.join("ledger.redb"),
+                copy.store.join("ledger.redb"),
+            ),
+            (
+                self.device.join("device.key"),
+                copy.device.join("device.key"),
+            ),
+        ] {
+            fs::copy(&from, &to).with_context(|| format!("copying {}", from.display()))?;
+        }
+        Ok(copy)
+    }
+
+    /// The private directories of a run.
+    fn create(&self, work: &Path) -> Result<()> {
+        let mut private = fs::DirBuilder::new();
+        private.mode(0o700);
+        private
+            .create(work)
+            .with_context(|| format!("creating {}", work.display()))?;
+        for dir in [&self.store, &self.device, &self.runtime] {
+            private.create(dir)?;
+        }
+        Ok(())
+    }
+
     /// The host's socket, once it is there.
     pub fn socket(&self) -> Option<PathBuf> {
         fs::read_dir(&self.runtime)
@@ -108,14 +140,7 @@ impl Layout {
 pub(super) fn prepare(corpus: &Path, work: &Path) -> Result<()> {
     let setup = setup(corpus)?;
     let layout = Layout::at(work);
-    let mut private = fs::DirBuilder::new();
-    private.mode(0o700);
-    private
-        .create(work)
-        .with_context(|| format!("creating {}", work.display()))?;
-    for dir in [&layout.store, &layout.device, &layout.runtime] {
-        private.create(dir)?;
-    }
+    layout.create(work)?;
     let db = layout.store.join("ledger.redb");
     fs::copy(corpus.join("ledger.redb"), &db).context("copying the pristine store")?;
     ensure!(
