@@ -26,7 +26,9 @@ use std::{
 const OPS: u32 = 1_000_000;
 /// How many such requests a run sends, each on a document of its own.
 const RUNS: u32 = 3;
-const CADENCE: Duration = Duration::from_millis(50);
+/// Milliseconds between two small commands. A command that takes longer leaves
+/// a backlog, and a run ends only once it is sent.
+const CADENCE: u64 = 50;
 const PROBE: Duration = Duration::from_secs(1);
 /// The small commands alone before a request begins, and after its answer.
 const LEAD: Duration = Duration::from_secs(2);
@@ -88,9 +90,12 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     let smoke = args.switch("smoke");
     let ops = args.num("ops", OPS)?;
     let runs = args.num("runs", RUNS)?;
+    let cadence = args.num("cadence-ms", CADENCE)?;
     ensure!(ops > 0 && runs > 0, "a run sends at least one request");
+    ensure!(cadence > 0, "a cadence is at least 1 ms");
     let prepared = Prepared::new(args, corpus, work)?;
-    let as_planned = (ops, runs) == (OPS, RUNS) && artifact::planned_corpus(&prepared.setup);
+    let as_planned =
+        (ops, runs, cadence) == (OPS, RUNS, CADENCE) && artifact::planned_corpus(&prepared.setup);
     let scale = artifact::scale(smoke, as_planned);
     let seed = prepared.seed;
     let docs: Vec<DocId> = prepared.setup.cold.iter().map(|&id| NodeId(id)).collect();
@@ -107,7 +112,7 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     for (number, &doc) in (0..runs).zip(&docs) {
         let sent = host
             .running()
-            .and_then(|()| request(&target, seed, number, ops, doc, small));
+            .and_then(|()| request(&target, seed, number, ops, cadence, doc, small));
         match sent {
             Ok(done) => requests.push(done),
             Err(e) => failed = Some(format!("request {number}: {e:#}")),
@@ -160,7 +165,7 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
                         each on a cold document of its own",
             "commands": "one-character doc.edit on another document, one in flight, \
                          each naming the version the one before made",
-            "cadence_ms": CADENCE.as_millis() as u64,
+            "cadence_ms": cadence,
             "probe_ms": PROBE.as_millis() as u64,
         },
         "latency": {
@@ -189,6 +194,7 @@ fn request(
     seed: u64,
     number: u32,
     ops: u32,
+    cadence: u64,
     doc: DocId,
     small: DocId,
 ) -> Result<Request> {
@@ -227,7 +233,8 @@ fn request(
         // A command's id has the run's number in it, so that no two requests
         // of a run share one.
         let index = SMALL + u16::try_from(number)?;
-        let commands = beside::commands(target.clone(), small, seed, index, CADENCE);
+        let cadence = Duration::from_millis(cadence);
+        let commands = beside::commands(target.clone(), small, seed, index, cadence);
         let probes = beside::probes(target.clone(), PROBE);
         tokio::time::sleep(LEAD).await;
 

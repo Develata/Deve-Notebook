@@ -42,4 +42,8 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
       - run: sudo apt-get update && sudo apt-get install -y ripgrep
       - run: scripts/install-nextest.sh
+      # Two builds that `test_bench_wire` would otherwise do from nothing within
+      # its 600 s.
+      - run: cargo test --locked -p deve-proto-bench --features wire --no-run
+      - run: CARGO_TARGET_DIR=target/product cargo build --locked -p deve
       - run: cargo run --locked -q --manifest-path tools/acceptance/Cargo.toml -- check --lane pr

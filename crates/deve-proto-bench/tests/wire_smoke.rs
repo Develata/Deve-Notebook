@@ -14,8 +14,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// A hang guard for one command.
-const DEADLINE: Duration = Duration::from_secs(600);
+/// A hang guard for one command. Well below the 600 s that the acceptance
+/// runner gives the whole suite, so that a command that hangs is named.
+const DEADLINE: Duration = Duration::from_secs(300);
 
 /// A private directory under `/tmp`: a socket's path must be short.
 struct Scratch(PathBuf);
@@ -432,7 +433,10 @@ fn writer_commits_a_request_in_parts_with_commands_beside_it() {
     let (scratch, deve, data) = stand("writer");
     let dir = &scratch.0;
     let out = dir.join("writer.json");
-    let more = ["--ops", "30000", "--runs", "2"];
+    // Two parts, and not much more: a debug host takes a millisecond or two an
+    // op. Slower commands than run B's: on a slow machine one takes longer than
+    // 50 ms, and the backlog would make up most of the run.
+    let more = ["--ops", "17000", "--runs", "2", "--cadence-ms", "500"];
     wire("writer", &data, &dir.join("work"), &deve, &out, &more);
 
     let v = artifact(&out, "ipc_writer_latency");
@@ -441,7 +445,7 @@ fn writer_commits_a_request_in_parts_with_commands_beside_it() {
     for request in requests {
         assert_eq!(request["refused"], Value::Null);
         assert_eq!(request["gave_up"], serde_json::json!([]));
-        assert_eq!(request["ops"], 30000);
+        assert_eq!(request["ops"], 17000);
         // More than one message's worth.
         assert!(request["parts"].as_u64().unwrap() >= 2);
     }
