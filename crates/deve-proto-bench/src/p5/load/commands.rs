@@ -3,13 +3,14 @@
 use super::{
     Completion, Recorder,
     dispatch::Busy,
-    offer::{self, Feedback, Pending},
+    offer::{self, Pending},
     viewer::Viewers,
 };
 use crate::{
     p2d::ns,
     p5::{fixture::MAIN, run},
     spike2::{
+        base::{self, Feedback, Head, Origin},
         ids::Writer,
         load::{Action, Base},
         production::plan::request_id,
@@ -20,8 +21,8 @@ use anyhow::{Context, Result, bail, ensure};
 use deve_core::{CommandAnswer, Engine, Session};
 use deve_ledger::store::{CommandSettlement, ReceiptState, Settlement};
 use deve_model::{
-    DocId, OpId, Payload, RepoId,
-    request::{Command, CommandBase, EditInput, RequestV1, Splice},
+    DocId, OpId, RepoId,
+    request::{CommandBase, RequestV1},
 };
 use serde::Serialize;
 use std::{
@@ -43,16 +44,6 @@ pub(super) struct Bases {
     rebased: u64,
     corrected: u64,
     multi_head: u64,
-}
-
-/// The client's last command that a successor can name as its base.
-struct Head {
-    seq: u32,
-    hot: usize,
-    /// `None` if it was refused.
-    id: Option<OpId>,
-    returned: Instant,
-    corrected: Option<u32>,
 }
 
 pub(super) struct Client {
@@ -81,64 +72,6 @@ impl Client {
             feedback: Arc::default(),
         })
     }
-
-    fn head(&self, seq: u32, hot: usize) -> Result<&Head> {
-        self.tip
-            .as_ref()
-            .filter(|h| h.seq == seq && h.hot == hot)
-            .context("missing predecessor receipt")
-    }
-    fn command<'a>(
-        &mut self,
-        doc: DocId,
-        h: usize,
-        scheduled: Instant,
-        base: CommandBase,
-        action: &'a Action<u32>,
-        whole: Option<&'a offer::Whole>,
-    ) -> Result<Command<'a>> {
-        Ok(match action {
-            Action::Op(Payload::Insert { pos, text }) => {
-                let input = match whole {
-                    Some(draft) => EditInput::Whole(&draft.text),
-                    None => splice(*pos, 0, text),
-                };
-                Command::DocEdit {
-                    doc,
-                    base,
-                    merge: false,
-                    input,
-                }
-            }
-            Action::Op(Payload::Delete { pos, len }) => Command::DocEdit {
-                doc,
-                base,
-                merge: false,
-                input: splice(*pos, *len, ""),
-            },
-            Action::Op(Payload::Undo { target }) => Command::UndoIntent {
-                base,
-                target_author: target.author,
-                target_intent: target.intent,
-            },
-            Action::Redo(seq) => {
-                let head = self.head(*seq, h)?;
-                let id = head.id.context("the redo's target was refused")?;
-                if head.returned > scheduled {
-                    self.bases.redo_target_pending += 1;
-                }
-                Command::RedoOps {
-                    base,
-                    targets: [id].into(),
-                }
-            }
-            _ => bail!("unexpected action"),
-        })
-    }
-}
-
-fn splice(pos: u32, len: u32, text: &str) -> EditInput<'_> {
-    EditInput::Splices(vec![Splice { pos, len, text }])
 }
 
 pub(super) struct Host<'a> {
@@ -177,43 +110,37 @@ impl Host<'_> {
             c.bases.previous_pending += 1;
         }
         let live = self.sh.hot[h].lock().unwrap().current.clone();
-        // Only a base that names the refused command itself is lost. A
-        // rebased successor commits on the present heads, so the commands
-        // that chain on it have a real base again.
-        let rebased = match draft.base {
-            Base::Own(seq) => c.head(seq, h)?.id.is_none(),
-            _ => false,
+        // A published base is counted by the class that drew it.
+        let published = match draft.base {
+            Base::Published(_) => Some(match m.class {
+                Class::AgentBlock => &mut c.bases.agent_stale_draw,
+                Class::LongBranch => &mut c.bases.agent_warm_end,
+                Class::AgentEdit => &mut c.bases.agent_snapshot,
+                _ => &mut c.bases.person_snapshot,
+            }),
+            _ => None,
         };
-        let mut corrected = None;
-        let mut parents = if rebased {
-            c.bases.rebased += 1;
-            corrected = Some(live.len);
-            live.frontier.iter().copied().collect()
-        } else {
-            match draft.base {
-                Base::Own(seq) => {
-                    let head = c.head(seq, h)?;
-                    corrected = head.corrected;
-                    let id = head.id.context("a refused base")?;
-                    if head.returned > m.scheduled {
-                        c.bases.own_pending += 1
-                    } else {
-                        c.bases.own_ready += 1
-                    }
-                    [id].into()
-                }
-                Base::Block(_) => bail!("unprepared block"),
-                Base::Published(ids) => {
-                    match m.class {
-                        Class::AgentBlock => c.bases.agent_stale_draw += 1,
-                        Class::LongBranch => c.bases.agent_warm_end += 1,
-                        Class::AgentEdit => c.bases.agent_snapshot += 1,
-                        _ => c.bases.person_snapshot += 1,
-                    }
-                    ids.iter().copied().collect::<deve_model::Frontier>()
+        if let Some(count) = published {
+            *count += 1;
+        }
+        let based = base::based(c.tip.as_ref(), h, &draft.base, (&live.frontier, live.len))?;
+        let rebased = based.origin == Origin::Rebased;
+        match based.origin {
+            Origin::Rebased => c.bases.rebased += 1,
+            Origin::Own => {
+                let Base::Own(seq) = draft.base else {
+                    unreachable!("an own base names a command")
+                };
+                if base::head(c.tip.as_ref(), seq, h)?.returned > m.scheduled {
+                    c.bases.own_pending += 1
+                } else {
+                    c.bases.own_ready += 1
                 }
             }
-        };
+            Origin::Published => {}
+        }
+        let mut parents = based.parents;
+        let mut corrected = based.len;
         if m.class == Class::Keystroke && std::mem::take(&mut self.lose) {
             parents = [OpId([7; 32])].into();
         }
@@ -225,18 +152,7 @@ impl Host<'_> {
             if !rebased {
                 c.bases.corrected += 1;
             }
-            corrected = match &mut draft.action {
-                Action::Op(Payload::Insert { pos, text }) => {
-                    *pos = (*pos).min(len);
-                    Some(len + text.chars().count() as u32)
-                }
-                Action::Op(Payload::Delete { pos, len: width }) => {
-                    ensure!(*width <= len, "rebased deletion wider than document");
-                    *pos = (*pos).min(len - *width);
-                    Some(len - *width)
-                }
-                _ => None,
-            };
+            corrected = base::fit(&mut draft.action, len)?;
             if whole.is_some() {
                 let (text, elapsed) = offer::build(&live, &draft.action, false);
                 build_ns += elapsed;
@@ -250,7 +166,16 @@ impl Host<'_> {
             base: parents,
             intent: draft.intent,
         };
-        let command = c.command(doc, h, m.scheduled, base, &draft.action, whole.as_ref())?;
+        let mut target = None;
+        if let Action::Redo(seq) = draft.action {
+            let head = base::head(c.tip.as_ref(), seq, h)?;
+            target = head.id;
+            if head.returned > m.scheduled {
+                c.bases.redo_target_pending += 1;
+            }
+        }
+        let text = whole.as_ref().map(|w| w.text.as_str());
+        let command = base::command(doc, base, &draft.action, target, text)?;
         self.engine
             .test_set_signer(Box::new(c.writer.device.clone()));
         let request = RequestV1::command(self.repo, c.writer.author, command)?;
@@ -324,20 +249,18 @@ impl Host<'_> {
                         && report.phase_ns(deve_core::Point::EventsBegin).is_none(),
                     "invalid receipt of {code}"
                 );
-                // No command chains on a long branch.
-                if m.class != Class::LongBranch {
-                    *c.feedback.lock().unwrap() = Feedback {
-                        refused: m.seq,
-                        corrected: None,
-                    };
-                    c.tip = Some(Head {
+                base::answered(
+                    &mut c.tip,
+                    &c.feedback,
+                    m.class,
+                    Head {
                         seq: m.seq,
                         hot: h,
                         id: None,
                         returned,
                         corrected: None,
-                    });
-                }
+                    },
+                );
                 Some(if finding {
                     code
                 } else {
@@ -361,18 +284,18 @@ impl Host<'_> {
                 let start = Instant::now();
                 self.viewers.publish(self.engine, self.sh, h)?;
                 self.busy.publish += ns(start.elapsed());
-                if m.class != Class::LongBranch {
-                    c.tip = Some(Head {
+                base::answered(
+                    &mut c.tip,
+                    &c.feedback,
+                    m.class,
+                    Head {
                         seq: m.seq,
                         hot: h,
                         id: Some(id),
                         returned,
                         corrected,
-                    });
-                    if let Some(len) = corrected {
-                        c.feedback.lock().unwrap().corrected = Some((m.seq, len));
-                    }
-                }
+                    },
+                );
                 None
             }
         };

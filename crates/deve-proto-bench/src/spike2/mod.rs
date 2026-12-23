@@ -22,6 +22,8 @@
 //! process, outside the measured cgroup.
 
 pub mod authority;
+#[cfg(feature = "engine")]
+pub(crate) mod base;
 pub mod corpus;
 pub mod frames;
 pub mod harness;
