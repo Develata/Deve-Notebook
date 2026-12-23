@@ -5695,7 +5695,7 @@ covers = ["subscription-backpressure"]
 state = "required"
 mode = "automated"
 lane = "linux+macos"
-tests = [{ binary = "deve::ipc_streams", test = "ipc_stream_keeps_up" }, { binary = "deve::ipc_streams", test = "ipc_stream_run_ends_at_a_replay" }, { binary = "deve::ipc_streams", test = "ipc_stream_run_differential" }, { binary = "deve-protocol::protocol", test = "streams::a_run_of_any_length_sends_what_one_at_a_time_sends" }]
+tests = [{ binary = "deve::ipc_streams", test = "ipc_stream_keeps_up" }, { binary = "deve::ipc_streams", test = "ipc_stream_run_ends_at_a_replay" }, { binary = "deve::ipc_streams", test = "ipc_stream_run_differential" }, { binary = "deve-protocol::protocol", test = "streams::a_run_of_any_length_sends_what_one_at_a_time_sends" }, { binary = "deve-protocol::protocol", test = "streams::a_run_is_taken_as_far_as_its_bounds_and_the_credit_go" }, { binary = "deve-protocol::protocol", test = "streams::a_close_or_a_halt_inside_a_run" }, { binary = "deve", test = "host::stream::tests::a_run_stops_at_the_bound_of_its_pull" }]
 control = { spec = "docs/work/2-p6-9.md#A. A run of pushes in one turn", quote = "one push a turn (80 turns for 40 commits)" }
 
 [[flows]]

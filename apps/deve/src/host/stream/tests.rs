@@ -297,6 +297,99 @@ fn a_fresh_part_at_the_smallest_window_takes_every_kind_of_change() {
 }
 
 #[test]
+fn a_run_stops_at_the_bound_of_its_pull() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = dir.path().join("keys");
+    let host = DeviceKey::open_or_create(&keys).unwrap().public_key();
+    let descriptor = Descriptor {
+        root_key: deve_ledger::public_key(&[9; 32]),
+        nonce: [2; 16],
+    };
+    let repo = deve_ledger::repo_id(&descriptor.root_key, &descriptor.nonce);
+    let clock = &|| Some(1);
+    Store::create(dir.path(), &descriptor, repo, Options::default(), clock)
+        .unwrap()
+        .close()
+        .unwrap();
+    let store = || Store::open(dir.path(), repo, Options::default(), clock).unwrap();
+    let engine = |store| {
+        let key = Box::new(DeviceKey::open(&keys).unwrap());
+        Engine::new(store, dir.path(), 0, key, Box::new(|| Some(1))).unwrap()
+    };
+    let first = engine(store());
+    let before = first.delivery_position();
+    first.close().unwrap();
+    // Six commits that change nothing in the tree: a push each, all as long.
+    let mut writing = store();
+    let mut frontier = Frontier::root();
+    for seq in 1..=6_u8 {
+        let op = grant::grant_op(repo, host, seq, frontier);
+        frontier = Frontier::from([deve_ledger::op_id(&deve_ledger::encode(&op))]);
+        let frame = grant::signed(&op);
+        let frames = [frame.as_slice()];
+        let key = codec::RequestKey {
+            creating_key: host,
+            request_id: [seq; 16],
+        };
+        let digest = RequestV1::signed_entry(repo, &frames).unwrap().digest();
+        writing
+            .settle_entry(key, repo, digest, &frames, clock)
+            .unwrap();
+    }
+    writing.close().unwrap();
+    let mut engine = engine(store());
+    let mut reads = Reads::new(ReadLimits::default()).unwrap();
+    let binding = Binding {
+        instance_hash: ID,
+        repo,
+        generation: before.generation,
+    };
+    let mut streams = Streams {
+        engine: &mut engine,
+        reads: &mut reads,
+        binding: &binding,
+        snapshot_bytes: 32 << 20,
+        units: 100,
+        log: None,
+    };
+    // The lengths of a run's pushes, from the push numbered `message`.
+    let mut run = |message, pushes, bytes| {
+        let pull = Pull {
+            subscription: 1,
+            branch: BranchId::MAIN,
+            scope: StreamScope::Tree,
+            cursor: Cursor::Live {
+                at: position(before),
+                change: 0,
+                scalars: 0,
+                part: 0,
+                staged: 0,
+            },
+            message,
+            room: 1 << 20,
+            pushes,
+            bytes,
+        };
+        let pages = streams.run(&pull).unwrap();
+        let lengths = pages.iter().filter_map(|page| match page {
+            Page::Push { text, .. } => Some(text.len()),
+            _ => None,
+        });
+        lengths.collect::<Vec<_>>()
+    };
+    let one = run(1, 1, 1)[0];
+    assert_eq!(run(1, 16, 1 << 20), [one; 6]);
+    assert_eq!(run(1, 4, 1 << 20), [one; 4]);
+    assert_eq!(run(1, 16, 3 * one), [one; 3]);
+    assert_eq!(run(1, 16, 3 * one - 1), [one; 2]);
+    assert_eq!(run(1, 16, 1), [one]);
+    // The push numbered 10 is one byte longer than the one numbered 9. A page
+    // that passes the bound is handed on, for the session to learn its length.
+    let nine = run(9, 1, 1)[0];
+    assert_eq!(run(9, 16, 2 * nine), [nine, nine + 1]);
+}
+
+#[test]
 fn an_offset_core_did_not_give_resets_one_stream_and_logs_it() {
     let dir = tempfile::tempdir().unwrap();
     let keys = dir.path().join("keys");

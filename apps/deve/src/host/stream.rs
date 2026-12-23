@@ -216,16 +216,15 @@ impl Streams<'_> {
                 break;
             };
             let len = text.len();
-            if !pages.is_empty() && bytes + len > pull.bytes {
-                break;
-            }
             text.shrink_to_fit();
             bytes += len;
             pull.cursor = *next;
             pull.message += 1;
             pages.push(page);
-            // Another as long as this one would not fit, so it is not built.
-            // A page that had to replay a view ends the run too: the view may
+            // A page past the bound is handed on too: the session refuses it
+            // and learns its length, so it is not built again before there is
+            // credit for it. Where another as long as this one would not fit,
+            // none is built. A page that had to replay a view ends the run too: the view may
             // not be kept, and the next page would replay it again.
             if bytes + len > pull.bytes || self.engine.view_loads() != loads {
                 break;

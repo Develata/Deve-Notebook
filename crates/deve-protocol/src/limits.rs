@@ -43,8 +43,9 @@ pub struct HostLimits {
     pub window_total_bytes: u64,
     /// Pushes of one stream the host may build in one turn of its engine. Those
     /// of a run take one message at most together. Each commit's end registers
-    /// a version, so the default is a quarter of the host's 64 version slots.
-    /// Provisional until part 9.
+    /// a version, so one run takes at most a quarter of the host's 64 version
+    /// slots; a round of four connections can take them all. Provisional until
+    /// part 9.
     pub run_pushes: u32,
     /// Provisional codec read chunk, at most 16 KiB.
     pub read_buffer_bytes: usize,
