@@ -7,6 +7,9 @@
 //! never stands still. The widest pieces are a tree change with two names of
 //! 255 bytes, escaped six times, and an end that lists 64 heads; both are under
 //! [MIN_WINDOW_BYTES], which `boot` requires of the smallest window.
+//!
+//! A snapshot's first part leaves [BEGIN_ROOM] of that, so that it fits the
+//! window of a client that has not yet acknowledged `snapshot.begin`.
 
 use super::{
     log::{Event, Log},
@@ -30,6 +33,8 @@ use std::{borrow::Cow, num::NonZeroUsize};
 
 /// The smallest window the host may grant: it holds the widest single push.
 pub(super) const MIN_WINDOW_BYTES: u32 = 16 << 10;
+/// More than the widest `snapshot.begin`.
+const BEGIN_ROOM: usize = MIN_WINDOW_BYTES as usize / 2;
 /// The staged charge of a change, the least a change can cost.
 const LEAST_CHANGE: u64 = 104;
 
@@ -344,6 +349,12 @@ impl Streams<'_> {
         version: &Frontier,
         from: SnapshotNext,
     ) -> Result<Option<(Push<'static>, SnapshotNext)>, End> {
+        // A fixed share, not the begin's length: a part is then the same
+        // whether a run built it or a pull of its own.
+        let room = match part {
+            0 => pull.room.saturating_sub(BEGIN_ROOM),
+            _ => pull.room,
+        };
         let mut units = self.units.max(1);
         loop {
             // `version` is the scope's version already, from the cut or from
@@ -383,7 +394,7 @@ impl Streams<'_> {
                 part,
                 content,
             });
-            if Outgoing::Push(&push).encoded_len() <= pull.room {
+            if Outgoing::Push(&push).encoded_len() <= room {
                 return Ok(Some((push, next)));
             }
             if units == 1 {

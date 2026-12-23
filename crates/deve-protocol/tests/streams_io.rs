@@ -88,13 +88,18 @@ struct Made {
     wide_after: u64,
     /// What each part of a commit inserts.
     text: String,
+    /// The snapshot's part is one byte more than the window leaves beside
+    /// `snapshot.begin`.
+    crowded: bool,
+    /// The bytes of the `snapshot.begin` sent.
+    begin: usize,
 }
 
 impl Made {
     fn answer(&self, completion: Completion) {
         self.tx.send(completion).unwrap();
     }
-    fn page(&self, pull: Pull) -> Page {
+    fn page(&mut self, pull: Pull) -> Page {
         let (subscription, message) = (pull.subscription, pull.message);
         let installs = |at: Position| Some(at.number);
         let encoded = |push: &Push<'_>| Outgoing::Push(push).to_json();
@@ -116,6 +121,7 @@ impl Made {
                     prefix: [0; 32],
                 };
                 let staged = push.staged_bytes();
+                self.begin = encoded(&push).len();
                 let next = Cursor::Snapshot {
                     at,
                     next: SnapshotNext::Start,
@@ -130,7 +136,23 @@ impl Made {
                 staged,
                 ..
             } => {
-                let push = snapshot_text(subscription, message, "ab");
+                let mut push = snapshot_text(subscription, message, "ab");
+                if self.crowded {
+                    let short = encoded(&snapshot_text(subscription, message, "a")).len();
+                    // One byte a scalar, and the run's `len` grows by a digit
+                    // a power of ten.
+                    let want = WINDOW as usize - self.begin + 1;
+                    let mut scalars = want - short;
+                    loop {
+                        push = snapshot_text(subscription, message, &"a".repeat(scalars));
+                        let long = encoded(&push).len();
+                        if long <= want {
+                            break;
+                        }
+                        scalars -= long - want;
+                    }
+                    assert_eq!(encoded(&push).len(), want);
+                }
                 let next = Cursor::Snapshot {
                     at,
                     next: SnapshotNext::End,
@@ -243,6 +265,15 @@ async fn connected_with(
     wide_after: u64,
     text: String,
 ) -> (Client<tokio::io::DuplexStream>, watch::Sender<u64>) {
+    connected_to(parts, wide_after, text, false).await
+}
+
+async fn connected_to(
+    parts: u32,
+    wide_after: u64,
+    text: String,
+    crowded: bool,
+) -> (Client<tokio::io::DuplexStream>, watch::Sender<u64>) {
     let limits = HostLimits::default();
     let (near, far) = tokio::io::duplex(64 * 1024);
     let admission = Admission::new(limits.clone()).unwrap();
@@ -254,6 +285,8 @@ async fn connected_with(
         parts,
         wide_after,
         text,
+        crowded,
+        begin: 0,
     };
     let context = Context {
         repo: REPO,
@@ -286,9 +319,11 @@ fn open() -> Call<'static> {
     Call::StreamOpen(StreamOpen {
         branch: BRANCH,
         scope: Scope::Doc(DOC),
-        window_bytes: 2 << 20,
+        window_bytes: WINDOW,
     })
 }
+
+const WINDOW: u32 = 2 << 20;
 
 async fn event(client: &mut Client<tokio::io::DuplexStream>) -> Event {
     time::timeout(Duration::from_secs(5), client.next_event())
@@ -315,6 +350,18 @@ async fn install(client: &mut Client<tokio::io::DuplexStream>, done: &Installabl
 async fn quiet(client: &mut Client<tokio::io::DuplexStream>) {
     let waited = time::timeout(Duration::from_secs(5), client.next_event()).await;
     assert!(waited.is_err(), "{waited:?}");
+}
+
+/// The begin's credit comes back once it is staged, as a part's does: a part
+/// too long to lie beside it follows.
+#[test]
+fn a_first_part_longer_than_the_begin_leaves_follows_the_begin_ack() {
+    run(async {
+        let (mut client, _tip) = connected_to(1, u64::MAX, "c".into(), true).await;
+        client.call(&open()).await.unwrap();
+        let snapshot = installable(&mut client).await;
+        assert_eq!(snapshot.message, 3);
+    });
 }
 
 #[test]

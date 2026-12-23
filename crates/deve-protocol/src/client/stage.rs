@@ -63,7 +63,9 @@ struct Stage {
     opening: bool,
     building: Option<Building>,
     staged: u64,
-    /// The last part staged, whose credit is owed.
+    /// The last `snapshot.begin` or part staged, whose credit is owed: a
+    /// begin is consumed as a part is (S2 §5.4), and the first part may need
+    /// the room it takes.
     part: u64,
     acked: u64,
     /// The ends of the uninstalled versions that came without heads. Credit
@@ -163,6 +165,7 @@ impl Streams {
                     return Err(Failure::Protocol);
                 }
                 s.building = Some(Building::Snapshot(p.version, Vec::new()));
+                s.part = message;
                 None
             }
             Push::SnapshotPart(p) => {

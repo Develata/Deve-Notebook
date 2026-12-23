@@ -103,11 +103,13 @@ fn every_widest_push_fits_the_smallest_window() {
     ];
     for push in &pushes {
         let bytes = len(push);
-        assert!(
-            bytes <= MIN_WINDOW_BYTES as usize,
-            "{} takes {bytes}",
-            push.name()
-        );
+        // A snapshot's first part leaves the begin's share of the window.
+        let most = match push {
+            Push::SnapshotBegin(_) => BEGIN_ROOM,
+            Push::SnapshotPart(_) => MIN_WINDOW_BYTES as usize - BEGIN_ROOM,
+            _ => MIN_WINDOW_BYTES as usize,
+        };
+        assert!(bytes <= most, "{} takes {bytes}", push.name());
     }
     // And the bound is not vacuous: two escaped names alone pass 3,000 bytes.
     assert!(len(&pushes[3]) > 3000);

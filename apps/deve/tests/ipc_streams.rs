@@ -504,6 +504,34 @@ fn ipc_stream_multipart_window() {
     });
 }
 
+/// A client may acknowledge nothing before the first part, `snapshot.begin`
+/// included: the host builds that part no larger than what the begin leaves of
+/// the window.
+#[test]
+fn ipc_snapshot_first_part_fits_beside_begin() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start_with(small_windows);
+        let mut scene = Scene::new(&f, host.client().await.0).await;
+        // A page of the view as it is, six bytes a scalar on the wire.
+        scene.prepend(&"\u{1}".repeat(16 << 10)).await;
+        // How long the begin and the first part are in a wide window.
+        let (mut wide, _) = host.connected().await;
+        raw_open(&mut wide, "open", scene.scope(), WINDOW).await;
+        let first = [push(&mut wide).await, push(&mut wide).await];
+        // One byte too narrow for the two.
+        let window = wire_bytes(&first) - 1;
+        let (mut raw, _) = host.connected().await;
+        raw_open(&mut raw, "open", scene.scope(), window as u32).await;
+        let sent = [push(&mut raw).await, push(&mut raw).await];
+        assert_eq!(
+            sent.each_ref().map(|p| p.name),
+            ["snapshot.begin", "snapshot.part"]
+        );
+        assert!(wire_bytes(&sent) <= window);
+    });
+}
+
 #[test]
 fn ipc_close_snapshot() {
     run(async {
