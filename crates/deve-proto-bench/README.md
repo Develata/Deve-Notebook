@@ -954,11 +954,20 @@ cold document of its own, and then each reads that document's snapshot. The arti
 `stress` holds the host's memory before and during it, apart from the load's peak and its
 line: one sample, since the host's interleaving decides it.
 
+The artifact is written before this step, with `stress_error` "did not finish" and
+`exit_code` 1, and again after it: a host that dies in the step takes, in a container,
+the driver with it, and the load's figures are already there. What goes wrong at the end
+check, the step or the host's stop is in `check_error`, `stress_error` and `stop_error`.
+A run that has failed drops the calls still waiting, so a host that stops answering ends
+it, `--settle-secs` (60) after the window.
+
 ### Runs B, C and D
 
 Each takes `--corpus DIR --work NEW_DIR --host DEVE --out FILE` and works on a copy of the
 pristine store. `--from WORK` takes the store an earlier run left in its work directory
-instead (B and C run on A's store).
+instead (B and C run on A's store). `source_sha` is the driver's build commit and the
+host is recorded by its digest only, so build both from one commit. Outside a smoke a run
+does not write over an artifact.
 
 ```sh
 target/release/wire writer --corpus "$CORPUS" --from "$A_WORK" --work "$B_WORK" \
@@ -972,19 +981,23 @@ target/release/wire idle --corpus "$CORPUS" --work "$D_WORK" \
 - **`writer`** (NV2): `--runs` (3) requests of `--ops` (10^6) four-character inserts each,
   about 16 MB, sent in parts, each on a cold document of its own. Beside each, a one-character
   `doc.edit` every 50 ms on another document and a new connection every second.
-  `latency.settling` holds the commands due or in flight between the last part and the
-  answer, `sending` those while the parts went, `outside` the rest. A refused or late
-  command or connection is recorded and does not fail the run; a request that does not
-  commit does, after the artifact is written. `longest_ns` counts the refused ones too. A connection closed while the engine settles keeps its slot until the
-  engine sees it close, so new ones are refused until then.
+  `latency.before` holds the commands answered before the request began, the baseline,
+  `sending` those while the parts went, `settling` those due or in flight between the last
+  part and the answer, and `after` those due later, which what was held back goes ahead
+  of. A refused or late command or connection is recorded and does not fail the run; a
+  sender that cannot reconnect records that it stopped. A request that does not commit
+  fails the run, after the artifact is written (`requests[].refused`, `failed`).
+  `longest_ns` counts the refused ones too. A connection closed while the engine settles
+  keeps its slot until the engine sees it close, so new ones are refused until then.
 - **`ready`** (H11, D45): `--samples` (5) starts after each kind of cut commit. The
   product never sets redb's `quick_repair`, so `wire hold` makes both: one empty-effect
   commit, then `SIGKILL` with the store open. The redb header says which repair the cut
   store asks for, and once a kind the driver opens a copy and counts redb's full-repair
   steps. The time runs from starting the host to its first answered `hello`; the host
-  makes its socket only once the store is open. The store is in the OS's page cache.
-- **`idle`** (Q7): the host's resident memory with 0 to `--connections` (4) idle
-  connections, `--settle-ms` (2000) after each, and what it says to one more. With
+  makes its socket only once the store is open. The store is read through before each
+  start, so the OS's page cache holds it.
+- **`idle`** (Q7): the host's resident memory with 0 to `--connections` (the host's
+  limit, 4 as shipped) idle connections, `--settle-ms` (2000) after each, and what it says to one more. With
   `--latency-out`, a second connection then sends the parts of a 16 MiB request and
   aborts, again and again for `--transfer-secs` (60), with the small commands beside it.
 
@@ -1007,15 +1020,17 @@ P2D_AC_POWER=yes P2D_NO_POWER_AUTOMATION=yes \
 crates/deve-proto-bench/run-wire-container.sh remove "$DIR"
 ```
 
-A run leaves its store in `DIR/<run>/work`, which `--from` takes. The host's cgroup is
-in the artifact before and after the last step. `full` is D40's 12 clients, and the shipped host takes four: it needs the candidate
+A run leaves its store in `DIR/<run>/work`, which `--from` takes; the volume keeps the
+run until the copies of its artifact and store match. The host's cgroup is in the
+artifact before and after the last step. `full` is D40's 12 clients, and the shipped host takes four: it needs the candidate
 build of [2-p6-9.md](../../docs/work/2-p6-9.md), section 4.
 
 `tests/wire_smoke.rs` builds the product `deve` under `target/product` and runs each
 command on a small corpus, with a synthetic trace to import, so it needs no download. A second
 test sends scripted commands through the driver's client, for what the load reaches only
 by chance: a `BaseConflict`, the rebase of the command that named the refused one, and a
-redo whose undo was refused.
+redo whose undo was refused. A third stops the host (`SIGSTOP`) under a load and wants
+the artifact all the same.
 
 ```sh
 cargo test --locked -p deve-proto-bench --features wire

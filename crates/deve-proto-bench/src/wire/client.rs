@@ -89,10 +89,11 @@ pub(super) async fn hello(target: &Target) -> Result<Connected> {
 pub(super) async fn connect(target: &Target) -> Result<Connected> {
     let end = Instant::now() + CONNECT;
     loop {
-        match hello(target).await {
-            Ok(connected) => return Ok(connected),
-            Err(e) if Instant::now() >= end => return Err(e.context("connecting")),
-            Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+        match tokio::time::timeout_at(end.into(), hello(target)).await {
+            Ok(Ok(connected)) => return Ok(connected),
+            Ok(Err(e)) if Instant::now() >= end => return Err(e.context("connecting")),
+            Ok(Err(_)) => tokio::time::sleep(Duration::from_millis(50)).await,
+            Err(_) => bail!("connecting: no answer"),
         }
     }
 }
@@ -334,12 +335,29 @@ pub(super) struct Run {
 }
 
 impl Connection {
-    /// Does its jobs and installs the pushes until the run is done.
+    /// Does its jobs and installs the pushes until the run is done. A failed
+    /// run drops whatever call is waiting: one that is never answered would
+    /// else keep the thread, and with it the artifact, for ever.
     pub async fn serve(
         &mut self,
         run: &Run,
         jobs: &mut mpsc::UnboundedReceiver<Job>,
     ) -> Result<()> {
+        let shared = run.shared.clone();
+        let mut served = pin!(self.work(run, jobs));
+        let mut failed = pin!(async move {
+            while !shared.is_failed() {
+                tokio::time::sleep(TICK).await;
+            }
+        });
+        std::future::poll_fn(|cx| match served.as_mut().poll(cx) {
+            Poll::Ready(served) => Poll::Ready(served),
+            Poll::Pending => failed.as_mut().poll(cx).map(Ok),
+        })
+        .await
+    }
+
+    async fn work(&mut self, run: &Run, jobs: &mut mpsc::UnboundedReceiver<Job>) -> Result<()> {
         let mut open = true;
         let mut job = None;
         while !run.shared.is_failed() {

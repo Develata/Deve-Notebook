@@ -16,6 +16,7 @@ use anyhow::{Context, Result, bail, ensure};
 use deve_ledger::store::{Options, Store};
 use serde_json::{Value, json};
 use std::{
+    fs::File,
     io::{BufRead, BufReader, Write},
     os::unix::process::ExitStatusExt,
     path::Path,
@@ -116,7 +117,7 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
             "starts_each": samples,
             "last_commit": "one empty-effect commit by `wire hold`, then SIGKILL",
             "until": "the first answered hello",
-            "os_page_cache": "holds the store: it was copied just before",
+            "os_page_cache": "holds the store: it was read through just before",
         },
         "repair_modes": MODES.map(|(mode, _)| mode),
         "store_bytes": store_bytes,
@@ -167,6 +168,11 @@ fn start(prepared: &Prepared, layout: &Layout, dir: &Path) -> Result<u64> {
         .enable_all()
         .build()?;
     let log = dir.join("host.log");
+    // Read through, so that the OS holds it on every system: a copy need not
+    // leave it there.
+    let store = layout.store.join("ledger.redb");
+    let mut bytes = File::open(&store).with_context(|| format!("opening {}", store.display()))?;
+    std::io::copy(&mut bytes, &mut std::io::sink())?;
     let begun = Instant::now();
     let mut host = Host::spawn(&prepared.binary, layout, prepared.repo, &log)?;
     let mut last = None;
@@ -175,9 +181,12 @@ fn start(prepared: &Prepared, layout: &Layout, dir: &Path) -> Result<u64> {
         if let Some(socket) = layout.socket() {
             let mut target = prepared.target(socket)?;
             target.instance = layout.instance()?;
-            match runtime.block_on(client::hello(&target)) {
-                Ok(_) => break u64::try_from(begun.elapsed().as_nanos())?,
-                Err(e) => last = Some(e),
+            let left = START.saturating_sub(begun.elapsed());
+            let hello = async { tokio::time::timeout(left, client::hello(&target)).await };
+            match runtime.block_on(hello) {
+                Ok(Ok(_)) => break u64::try_from(begun.elapsed().as_nanos())?,
+                Ok(Err(e)) => last = Some(e),
+                Err(_) => bail!("the host took the connection and did not answer"),
             }
         }
         ensure!(begun.elapsed() < START, "the host did not answer: {last:?}");

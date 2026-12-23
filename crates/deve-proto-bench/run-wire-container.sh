@@ -185,14 +185,22 @@ run() {
     record_host_after "$host"
     finish
     trap - EXIT INT TERM
-    on_volume "$image" sh -ec 'cat "$1"' sh "/data/$id/$row.json" > "$out/$row.json" || true
-    # The store as the load left it, which runs B and C take with --from.
+    # The artifact, and the store as the load left it, which runs B and C take
+    # with --from. The volume keeps them until both copies match.
+    local file sum kept=yes
     mkdir -p "$out/work/store"
-    if on_volume "$image" sh -ec 'cat "$1"' sh "/data/$id/work/store/ledger.redb" \
-        > "$out/work/store/ledger.redb"; then
+    for file in "$row.json" work/store/ledger.redb; do
+        if sum=$(on_volume "$image" sh -ec 'sha256sum "$1" | cut -d" " -f1' sh "/data/$id/$file") \
+            && on_volume "$image" sh -ec 'cat "$1"' sh "/data/$id/$file" > "$out/$file" \
+            && [[ $(shasum -a 256 "$out/$file" | cut -d' ' -f1) = "$sum" ]]; then
+            continue
+        fi
+        kept=no
+    done
+    if [[ $kept = yes ]]; then
         on_volume "$image" sh -ec 'rm -rf "$1"' sh "/data/$id"
     else
-        echo "$id: the store stays on the volume, under $id" >&2
+        echo "$id: not all of the run could be copied out; it stays on the volume, under $id" >&2
     fi
     if [[ $code != 0 ]]; then
         cat "$out/driver.log" >&2

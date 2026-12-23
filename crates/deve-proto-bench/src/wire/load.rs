@@ -22,7 +22,7 @@ use crate::{
     },
     stats::percentiles,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use deve_model::{DocId, NodeId, OpId, RepoId, wire::*};
 use serde_json::{Value, json};
 use std::{
@@ -65,6 +65,8 @@ struct Plan {
     /// The container's memory and the line the host's peak is judged by.
     memory_limit: Option<u64>,
     peak_line: Option<u64>,
+    /// How long after the window the last answers may take.
+    settle: Duration,
 }
 
 impl Plan {
@@ -102,6 +104,7 @@ impl Plan {
             agents,
             memory_limit: bytes("memory-limit")?,
             peak_line: bytes("peak-line")?,
+            settle: Duration::from_secs(args.num("settle-secs", SETTLE.as_secs())?),
         })
     }
 
@@ -385,7 +388,8 @@ fn drive(
         connections.push(c.thread);
     }
 
-    let deadline = sh.clock.end + SETTLE;
+    eprintln!("load: generators started");
+    let deadline = sh.clock.end + plan.settle;
     let mut reports: Vec<Option<GenReport>> = generators.iter().map(|_| None).collect();
     let mut generators: Vec<_> = generators.into_iter().map(Some).collect();
     loop {
@@ -416,7 +420,8 @@ fn drive(
             } else {
                 "commands not answered and published"
             };
-            sh.fail(format!("{what} within 60 s of the window"));
+            let secs = plan.settle.as_secs();
+            sh.fail(format!("{what} within {secs} s of the window"));
         }
         thread::sleep(SAMPLE);
     }
@@ -594,7 +599,7 @@ fn latency(driven: &Driven) -> (Value, usize) {
                 .map(|o| ("cold_open", o.from_sent_ns)),
         ),
     });
-    (value, answered().count() + viewed().count())
+    (value, answered().count())
 }
 
 fn counts(driven: &Driven) -> Value {
@@ -660,6 +665,7 @@ fn identity(
         "minutes": plan.params.minutes,
         "hot_docs": setup.meta.hot.len(),
         "cold_docs": setup.cold.len(),
+        "settle_secs": plan.settle.as_secs(),
         "undo_p": plan.params.undo_p,
         "redo_p": plan.params.redo_p,
         "burst_keys": [plan.params.burst_keys.0, plan.params.burst_keys.1],
@@ -697,6 +703,10 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         process::prepare(corpus, work)?;
     }
     let setup = process::setup(corpus)?;
+    ensure!(
+        setup.cold.len() >= plan.people + plan.agents,
+        "too few cold documents for the last step"
+    );
     let store_db = setup.audit_db_sha256()?;
     let window = plan.params.minutes * 60.0;
     plan.params.import_at_s = default_import_at(window, setup.meta.imports.len());
@@ -736,7 +746,7 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     let mut peak = Peak::default();
     let (clients, initial) = open_clients(&plan, &target, &hot)?;
     peak.sample(&host);
-    let resident_at_start = peak.value();
+    let at_start = host.memory();
     let sh = worker::start(&plan.params, initial, plan.people + plan.agents);
     let stage = Stage {
         plan: &plan,
@@ -754,44 +764,34 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         .iter()
         .flat_map(|e| e.watched.values())
         .collect();
-    let imports = setup
-        .meta
-        .imports
-        .iter()
-        .map(|section| {
-            let text = setup.oracles.iter().find(|(name, _)| *name == section.name);
-            let (_, text) = text.context("an import without its oracle")?;
-            let doc = NodeId(parse_hex32(&section.doc)?);
-            Ok((section.name.clone(), doc, text.as_str()))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let checked = match &driven.failure {
-        Some(_) => None,
-        None => {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?;
-            let verified = verify(&target, &hot, &watched, &imports);
-            Some(runtime.block_on(bounded(verified))?)
-        }
+    // Nothing from here on loses the run: what goes wrong is a field.
+    let check = || -> Result<(Vec<usize>, Vec<String>)> {
+        let imports = setup
+            .meta
+            .imports
+            .iter()
+            .map(|section| {
+                let text = setup.oracles.iter().find(|(name, _)| *name == section.name);
+                let (_, text) = text.context("an import without its oracle")?;
+                let doc = NodeId(parse_hex32(&section.doc)?);
+                Ok((section.name.clone(), doc, text.as_str()))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(bounded(verify(&target, &hot, &watched, &imports)))
     };
-    let (differ, imports_differ) = checked.unzip();
-    // After the load and its check, on documents neither reads.
+    let (differ, imports_differ, check_error) = match &driven.failure {
+        Some(_) => (None, None, None),
+        None => match check() {
+            Ok((differ, imports)) => (Some(differ), Some(imports), None),
+            Err(e) => (None, None, Some(format!("{e:#}"))),
+        },
+    };
     let connections = plan.people + plan.agents;
     let host_cgroup = || attach.map(|pid| cgroup(&format!("/proc/{pid}/root")));
     let before_stress = host_cgroup();
-    let stressed = match &driven.failure {
-        Some(_) => None,
-        None => {
-            let docs = stage_docs
-                .len()
-                .checked_sub(connections)
-                .context("too few cold documents for the last step")?;
-            Some(stress::run(&target, &mut host, &stage_docs[docs..], seed)?)
-        }
-    };
-    let (stressed, stress_ok) = stressed.unzip();
-    host.stop()?;
 
     let findings: Vec<&String> = driven
         .ended
@@ -808,14 +808,14 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
             })
         })
         .collect();
-    let ok = driven.failure.is_none()
+    let load_ok = driven.failure.is_none()
         && findings.is_empty()
         && incomplete.is_empty()
         && driven.unpublished == 0
         && differ.as_ref().is_some_and(Vec::is_empty)
         && imports_differ.as_ref().is_some_and(Vec::is_empty)
-        && stress_ok == Some(true)
-        && driven.imports.len() == imports.len()
+        && check_error.is_none()
+        && driven.imports.len() == setup.meta.imports.len()
         && driven.imports.iter().all(|i| i.admitted == i.frames)
         && cold_opens(&driven).count() as u64 == driven.cold_opens;
     let (latencies, samples) = latency(&driven);
@@ -827,7 +827,7 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
             plan.peak_line
         );
     }
-    let fields = json!({
+    let mut fields = json!({
         "latency": latencies,
         "samples": samples,
         "counts": counts(&driven),
@@ -839,10 +839,11 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
             // A host the driver started shares the driver's. The first is read
             // before the last step, whose memory the peak would else hold.
             "host_cgroup": before_stress,
-            "host_cgroup_after_stress": host_cgroup(),
+            "host_cgroup_after_stress": null,
         },
         "memory": {
-            "host_resident_before_load": resident_at_start,
+            "host_resident_before_load": at_start.map(|m| m.resident),
+            "host_high_water_before_load": at_start.and_then(|m| m.high_water),
             "host_resident_peak": peak.resident,
             "host_high_water": peak.high_water,
             "readings": peak.samples,
@@ -856,13 +857,43 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         "watched_differing": differ,
         "imports": imported(&driven),
         "imports_differing": imports_differ,
+        "check_error": check_error,
         // The last step, apart from the load's peak and its line.
-        "stress": stressed,
+        "stress": null,
+        "stress_error": "did not finish",
+        "stop_error": null,
         // Apart from the exit code, which says only that the load ran as it
         // should: a run can end well and miss its line.
         "peak_line_verdict": verdict,
-        "exit_code": u8::from(!ok),
+        // Until the last step has ended.
+        "exit_code": 1,
     });
+    // Before the last step, which can take the host with it, and in a
+    // container the driver with the host.
+    artifact::write(out, artifact.clone(), fields.clone())?;
+    let mut stress_ok = false;
+    let stressed = match &driven.failure {
+        Some(_) => Err(anyhow!("not run: the load failed")),
+        None => {
+            let docs = &stage_docs[stage_docs.len() - connections..];
+            stress::run(&target, &mut host, docs, seed)
+        }
+    };
+    match stressed {
+        Ok((record, ok)) => {
+            stress_ok = ok;
+            fields["stress"] = record;
+            fields["stress_error"] = Value::Null;
+        }
+        Err(e) => fields["stress_error"] = json!(format!("{e:#}")),
+    }
+    fields["container_config"]["host_cgroup_after_stress"] = json!(host_cgroup());
+    let stopped = host.stop();
+    if let Err(e) = &stopped {
+        fields["stop_error"] = json!(format!("{e:#}"));
+    }
+    let ok = load_ok && stress_ok && stopped.is_ok();
+    fields["exit_code"] = json!(u8::from(!ok));
     artifact::write(out, artifact, fields)?;
     ensure!(ok, "the load failed: see {}", out.display());
     Ok(())

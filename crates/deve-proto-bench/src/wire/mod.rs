@@ -31,8 +31,8 @@ mod writer;
 pub use script::{Scripted, scripted_refusals};
 
 use crate::args::Args;
-use anyhow::{Context, Result, bail};
-use std::path::PathBuf;
+use anyhow::{Context, Result, bail, ensure};
+use std::path::{Path, PathBuf};
 
 /// One run of the driver, from the command line.
 pub fn run() -> Result<()> {
@@ -47,6 +47,18 @@ pub fn run() -> Result<()> {
             .with_context(|| format!("missing --{key}"))?
             .into())
     };
+    // `load` refuses its own.
+    if matches!(command.as_str(), "writer" | "ready" | "idle") && !args.switch("smoke") {
+        for out in ["out", "latency-out"]
+            .iter()
+            .filter_map(|key| args.get(key))
+        {
+            ensure!(
+                !Path::new(out).exists(),
+                "{out} exists: move it away to measure again"
+            );
+        }
+    }
     match command.as_str() {
         "prepare" => process::prepare(&path("corpus")?, &path("work")?),
         "load" => load::run(&args, &path("corpus")?, &path("work")?, &path("out")?),

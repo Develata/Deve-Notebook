@@ -59,6 +59,17 @@ impl Request {
     fn sending(&self, s: &Sample) -> bool {
         !self.settling(s) && s.scheduled < self.held && s.answered > self.begin
     }
+
+    /// Those answered before the request began: the baseline.
+    fn before(&self, s: &Sample) -> bool {
+        s.answered <= self.begin
+    }
+
+    /// Those due once the request was answered. What it had held back goes out
+    /// ahead of them, so they are no baseline.
+    fn after(&self, s: &Sample) -> bool {
+        s.scheduled >= self.answered
+    }
 }
 
 pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result<()> {
@@ -85,10 +96,16 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     )?;
     let (mut host, target) = prepared.spawn()?;
     let mut requests = Vec::new();
+    let mut failed = None;
     for (number, &doc) in (0..runs).zip(&docs) {
-        host.running()?;
-        requests.push(request(&target, seed, number, ops, doc, small)?);
-        if requests.last().is_some_and(|r| r.refused.is_some()) {
+        let sent = host
+            .running()
+            .and_then(|()| request(&target, seed, number, ops, doc, small));
+        match sent {
+            Ok(done) => requests.push(done),
+            Err(e) => failed = Some(format!("request {number}: {e:#}")),
+        }
+        if failed.is_some() || requests.last().is_some_and(|r| r.refused.is_some()) {
             break;
         }
     }
@@ -141,10 +158,12 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         "latency": {
             "settling": pooled(|r, s| r.settling(s)),
             "sending": pooled(|r, s| r.sending(s)),
-            "outside": pooled(|r, s| !r.settling(s) && !r.sending(s)),
+            "before": pooled(Request::before),
+            "after": pooled(Request::after),
             "new_connection": latencies(&probes, |_| true),
         },
         "requests": each,
+        "failed": failed,
         "samples": all(|r| &r.commands),
         "exit_code": u8::from(!ok),
     });
@@ -201,23 +220,34 @@ fn request(
         tokio::time::sleep(LEAD).await;
 
         let begin = Instant::now();
-        let (_, parts) = bounded(send_parts(&mut host, id, digest, &bytes)).await?;
-        // With every part held, this is `write.begin`'s count and then
+        let sent = send_parts(&mut host, id, digest, &bytes);
+        let sent = tokio::time::timeout(beside::HOLD, sent).await;
+        // With every part held, what follows is `write.begin`'s count and then
         // `write.finish`.
         let held = Instant::now();
-        let upload = tokio::time::timeout(beside::HOLD, host.client.upload(&plan)).await;
-        let answered = Instant::now();
-        let refused = match upload {
-            Ok(Ok(response)) => match committed(response, digest)? {
-                Ok(done) => {
-                    ensure!(done.count == u64::from(ops), "{} of {ops} ops", done.count);
-                    None
+        let parts = match &sent {
+            Ok(Ok((_, parts))) => *parts,
+            _ => 0,
+        };
+        let refused = match sent {
+            Ok(Ok(_)) => {
+                let upload = host.client.upload(&plan);
+                match tokio::time::timeout(beside::HOLD, upload).await {
+                    Ok(Ok(response)) => match committed(response, digest)? {
+                        Ok(done) => {
+                            ensure!(done.count == u64::from(ops), "{} of {ops} ops", done.count);
+                            None
+                        }
+                        Err(why) => Some(why),
+                    },
+                    Ok(Err(e)) => Some(e.to_string()),
+                    Err(_) => Some("no answer".into()),
                 }
-                Err(why) => Some(why),
-            },
-            Ok(Err(e)) => Some(e.to_string()),
+            }
+            Ok(Err(e)) => Some(format!("{e:#}")),
             Err(_) => Some("no answer".into()),
         };
+        let answered = Instant::now();
 
         let until = Instant::now() + TAIL;
         let commands = commands.stop(until)?;

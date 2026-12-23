@@ -4,7 +4,7 @@
 
 use super::client::{self, Connected, Target};
 use crate::{spike2::production::plan::request_id, stats::percentiles};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use deve_model::{
     BranchId, DocId, IntentId, OpId,
     json::Encode,
@@ -68,6 +68,25 @@ async fn next(start: Instant, period: Duration, k: u32, until: &OnceLock<Instant
     until.get().is_none_or(|&end| at < end)
 }
 
+/// The entry of a sender that stopped sending before its end.
+fn gave_up(why: &anyhow::Error) -> Sample {
+    let at = Instant::now();
+    Sample {
+        scheduled: at,
+        sent: at,
+        answered: at,
+        refused: Some(format!("stopped sending: {why:#}")),
+    }
+}
+
+/// A connection, and the version `doc` is at.
+async fn attach(target: &Target, doc: DocId) -> Result<(Connected, Vec<OpId>)> {
+    let mut host = client::connect(target).await?;
+    let heads = tokio::time::timeout(HOLD, client::heads(&mut host, doc));
+    let base = heads.await.context("no answer to stream.open")??;
+    Ok((host, base))
+}
+
 /// One-character inserts at the start of `doc`, one in flight, one a
 /// `period`. Each names the version the one before made, so none is stale.
 pub(super) fn commands(
@@ -81,8 +100,10 @@ pub(super) fn commands(
     let end = Arc::clone(&until);
     let thread = thread::spawn(move || {
         runtime()?.block_on(async move {
-            let mut host = client::connect(&target).await?;
-            let mut base = client::heads(&mut host, doc).await?;
+            let (mut host, mut base) = match attach(&target, doc).await {
+                Ok(attached) => attached,
+                Err(e) => return Ok(vec![gave_up(&e)]),
+            };
             let mut samples = Vec::new();
             let start = Instant::now();
             for k in 0..MOST {
@@ -94,22 +115,20 @@ pub(super) fn commands(
                 let call = insert(&mut host, &target, doc, &base, id);
                 let outcome = tokio::time::timeout(HOLD, call).await;
                 let answered = Instant::now();
+                let mut lost = false;
                 let refused = match outcome {
                     Ok(Ok(Ok(done))) => {
                         base = done.ops;
                         None
                     }
                     Ok(Ok(Err(code))) => Some(code),
-                    failed => {
-                        // The connection is gone: the next command needs a new
-                        // one, and the version the host is at now.
-                        let why = match failed {
-                            Ok(Err(e)) => format!("{e:#}"),
-                            _ => "no answer".into(),
-                        };
-                        host = client::connect(&target).await?;
-                        base = client::heads(&mut host, doc).await?;
-                        Some(why)
+                    Ok(Err(e)) => {
+                        lost = true;
+                        Some(format!("{e:#}"))
+                    }
+                    Err(_) => {
+                        lost = true;
+                        Some("no answer".into())
                     }
                 };
                 samples.push(Sample {
@@ -118,8 +137,20 @@ pub(super) fn commands(
                     answered,
                     refused,
                 });
+                // The connection is gone: the next command needs a new one,
+                // and the version the host is at now.
+                if lost {
+                    match attach(&target, doc).await {
+                        Ok(next) => (host, base) = next,
+                        Err(e) => {
+                            samples.push(gave_up(&e));
+                            return Ok(samples);
+                        }
+                    }
+                }
             }
-            bail!("the small commands ran past their bound")
+            samples.push(gave_up(&anyhow!("past the bound of {MOST}")));
+            Ok(samples)
         })
     });
     Beside { until, thread }
@@ -151,7 +182,8 @@ pub(super) fn probes(target: Target, period: Duration) -> Beside {
                     refused,
                 });
             }
-            bail!("the probes ran past their bound")
+            samples.push(gave_up(&anyhow!("past the bound of {MOST}")));
+            Ok(samples)
         })
     });
     Beside { until, thread }

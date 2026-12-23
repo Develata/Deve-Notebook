@@ -14,15 +14,13 @@ use crate::{args::Args, spike2::production::plan::request_id};
 use anyhow::{Context, Result, bail, ensure};
 use deve_model::wire::*;
 use deve_protocol::{client::Response, limits::HostLimits};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     path::Path,
     thread,
     time::{Duration, Instant},
 };
 
-/// The host's default connection limit.
-const CONNECTIONS: u32 = 4;
 /// How long a connection sits before the host's memory is read.
 const SETTLE: Duration = Duration::from_secs(2);
 /// How long the transfers go on.
@@ -38,12 +36,14 @@ const SMALL: u16 = 301;
 
 pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result<()> {
     let smoke = args.switch("smoke");
-    let connections = args.num("connections", CONNECTIONS)?;
+    // The driver is built from the host's commit, so this is the host's limit.
+    let limit = HostLimits::default().connections;
+    let connections = args.num("connections", limit)?;
     let settle = Duration::from_millis(args.num("settle-ms", SETTLE.as_millis() as u64)?);
     let secs = args.num("transfer-secs", TRANSFER_SECS)?;
     ensure!(connections > 0, "a run holds at least one connection");
     let latency_out = args.get("latency-out").map(Path::new);
-    let as_planned = connections == CONNECTIONS && settle == SETTLE;
+    let as_planned = connections == limit && settle == SETTLE;
     let prepared = Prepared::new(args, corpus, work)?;
     let head = |scenario: &str, as_planned: bool| {
         artifact::header(
@@ -74,7 +74,7 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         .build()?;
     let (readings, one_more) = runtime.block_on(held(&target, &mut host, connections, settle))?;
     let (first, last) = (readings[0], readings[readings.len() - 1]);
-    let fields = json!({
+    let mut idle = json!({
         "workload": {
             "connections": "each has said hello and then sends nothing",
             "settle_ms": settle.as_millis() as u64,
@@ -89,20 +89,20 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
             "one_more": one_more,
         },
         "samples": readings.len(),
-        "exit_code": 0,
     });
-    artifact::write(out, idle_head, fields)?;
 
-    if let Some((out, head)) = latency_out.zip(latency_head) {
+    let measured = latency_out.map(|_| -> Result<(Value, bool)> {
         let commands = beside::commands(target.clone(), small, prepared.seed, SMALL, CADENCE);
         thread::sleep(LEAD);
-        let (size, windows) = runtime.block_on(transfers(&target, prepared.seed, secs))?;
+        let sent = runtime.block_on(transfers(&target, prepared.seed, secs));
         let samples = commands.stop(Instant::now() + TAIL)?;
+        let (size, windows) = sent?;
         let during = |s: &beside::Sample| {
             windows
                 .iter()
-                .any(|&(from, to)| s.sent < to && s.answered > from)
+                .any(|&(from, to)| s.scheduled < to && s.answered > from)
         };
+        let answered = samples.iter().any(|s| s.refused.is_none() && during(s));
         let fields = json!({
             "workload": {
                 "transfers": "write.begin, every part and write.abort, one after another",
@@ -117,11 +117,23 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
             "small_command_p99": latencies(&samples, during),
             "outside_transfers": latencies(&samples, |s| !during(s)),
             "samples": samples.len(),
-            "exit_code": 0,
         });
+        Ok((fields, answered))
+    });
+    // Both artifacts say how the host ended.
+    let stopped = host.stop();
+    idle["exit_code"] = json!(u8::from(stopped.is_err()));
+    artifact::write(out, idle_head, idle)?;
+    let mut answered = true;
+    if let Some(((out, head), measured)) = latency_out.zip(latency_head).zip(measured) {
+        let (mut fields, some) = measured?;
+        answered = some;
+        fields["exit_code"] = json!(u8::from(stopped.is_err() || !some));
         artifact::write(out, head, fields)?;
     }
-    host.stop()
+    stopped?;
+    ensure!(answered, "no small command was answered beside a transfer");
+    Ok(())
 }
 
 /// The host's resident memory with no connection, then after each one more,
@@ -149,9 +161,10 @@ async fn held(
         host.running()?;
         readings.push(resident(host)?);
     }
-    let one_more = match client::hello(target).await {
-        Ok(_) => "taken".into(),
-        Err(e) => format!("refused: {e:#}"),
+    let one_more = match tokio::time::timeout(beside::HOLD, client::hello(target)).await {
+        Ok(Ok(_)) => "taken".into(),
+        Ok(Err(e)) => format!("refused: {e:#}"),
+        Err(_) => "no answer".into(),
     };
     Ok((readings, one_more))
 }
@@ -180,7 +193,9 @@ async fn transfers(
             request_id: id,
             digest,
         });
-        if let Response::Error(e) = host.client.call(&abort).await? {
+        let abort = host.client.call(&abort);
+        let aborted = tokio::time::timeout(beside::HOLD, abort).await;
+        if let Response::Error(e) = aborted.context("no answer to write.abort")?? {
             bail!("write.abort: {e:?}");
         }
         if Instant::now() >= end {

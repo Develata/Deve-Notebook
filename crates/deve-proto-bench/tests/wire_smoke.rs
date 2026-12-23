@@ -8,9 +8,9 @@ use serde_json::Value;
 use std::{
     fs,
     io::{self, BufRead},
-    os::unix::fs::DirBuilderExt,
+    os::unix::{fs::DirBuilderExt, process::CommandExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
 
@@ -126,19 +126,35 @@ fn corpus(to: &Path, dir: &Path) {
 
 /// Runs `command` to its end, within [`DEADLINE`].
 fn finish(mut command: Command, what: &str) {
-    let mut child = command.spawn().unwrap();
-    let end = Instant::now() + DEADLINE;
+    let mut child = command.process_group(0).spawn().unwrap();
+    let status = ended(&mut child, DEADLINE, what);
+    assert!(status.success(), "{what}: {status}");
+}
+
+/// The exit of `child`, which leads a process group: within `bound`, or the
+/// group is killed, with whatever host it started.
+fn ended(child: &mut Child, bound: Duration, what: &str) -> ExitStatus {
+    let end = Instant::now() + bound;
     loop {
         if let Some(status) = child.try_wait().unwrap() {
-            assert!(status.success(), "{what}: {status}");
-            return;
+            return status;
         }
         if Instant::now() > end {
-            let _ = child.kill();
+            signal("KILL", &format!("-{}", child.id()));
+            let _ = child.wait();
             panic!("{what} did not end");
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+fn signal(name: &str, to: &str) -> bool {
+    let kill = Command::new("kill")
+        .args([format!("-{name}").as_str(), to])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    kill.success()
 }
 
 /// The fields an acceptance row wants of its artifact. The lock has no
@@ -219,8 +235,10 @@ fn load_runs_the_workload_through_the_host() {
     assert_eq!(stress["read"], 4);
     assert!(stress["ops_each"].as_u64().unwrap() >= 2);
     assert!(stress["text_bytes"].as_u64().unwrap() > 2_000_000);
-    let held = |key: &str| stress[key].as_u64().unwrap();
-    assert!(held("host_resident_peak") >= held("host_resident_before"));
+    assert!(stress["readings"].as_u64().unwrap() >= 1);
+    assert_eq!(v["stress_error"], Value::Null);
+    assert_eq!(v["stop_error"], Value::Null);
+    assert_eq!(v["check_error"], Value::Null);
 
     let count = |key: &str| v["counts"][key].as_u64().unwrap();
     for key in [
@@ -334,6 +352,64 @@ fn artifact(path: &Path, row: &str) -> Value {
 }
 
 #[test]
+fn load_ends_when_its_host_stops_answering() {
+    let (scratch, deve, data) = stand("stopped");
+    let dir = &scratch.0;
+    let out = dir.join("load.json");
+    let mut load = Command::new(env!("CARGO_BIN_EXE_wire"));
+    load.args(["load", "--smoke", "--people", "2", "--agents", "2"])
+        .args(["--minutes", "0.1", "--settle-secs", "5"])
+        .arg("--corpus")
+        .arg(&data)
+        .arg("--work")
+        .arg(dir.join("work"))
+        .arg("--host")
+        .arg(&deve)
+        .arg("--out")
+        .arg(&out)
+        .stderr(Stdio::piped());
+    let mut load = load.process_group(0).spawn().unwrap();
+    let (line, lines) = std::sync::mpsc::channel();
+    let stderr = load.stderr.take().unwrap();
+    std::thread::spawn(move || {
+        for read in io::BufReader::new(stderr).lines().map_while(Result::ok) {
+            eprintln!("{read}");
+            let _ = line.send(read);
+        }
+    });
+    let started = lines.recv_timeout(Duration::from_secs(120));
+    if started.as_deref() != Ok("load: generators started") {
+        signal("KILL", &format!("-{}", load.id()));
+        panic!("the load did not start: {started:?}");
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    let found = Command::new("pgrep")
+        .args(["-P", &load.id().to_string()])
+        .output()
+        .unwrap();
+    let host = String::from_utf8(found.stdout).unwrap().trim().to_string();
+    assert!(host.parse::<u32>().is_ok(), "one host: {host:?}");
+    assert!(signal("STOP", &host));
+    // The window, the settle deadline, and a minute in which a stopped host
+    // does not end.
+    let status = ended(
+        &mut load,
+        Duration::from_secs(150),
+        "a load on a stopped host",
+    );
+    assert!(!status.success());
+
+    let v: Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
+    assert_eq!(v["exit_code"], 1);
+    let why = v["failure"].as_str().unwrap();
+    assert!(why.contains("within 5 s of the window"), "{why}");
+    assert!(v["stop_error"].as_str().is_some(), "{}", v["stop_error"]);
+    // What was answered before the host stopped is in the artifact.
+    assert!(v["counts"]["committed"].as_u64().unwrap() > 0);
+    assert!(!signal("0", &host), "the host is still there");
+}
+
+#[test]
 fn writer_commits_a_request_in_parts_with_commands_beside_it() {
     let (scratch, deve, data) = stand("writer");
     let dir = &scratch.0;
@@ -350,7 +426,7 @@ fn writer_commits_a_request_in_parts_with_commands_beside_it() {
         // More than one message's worth.
         assert!(request["parts"].as_u64().unwrap() >= 2);
     }
-    for beside in ["outside", "settling"] {
+    for beside in ["before", "settling", "after"] {
         let seen = &v["latency"][beside];
         assert!(seen["sent"].as_u64().unwrap() > 0, "{beside}");
         assert_eq!(seen["refused"], serde_json::json!({}), "{beside}");
@@ -362,9 +438,10 @@ fn writer_commits_a_request_in_parts_with_commands_beside_it() {
     assert!(new["sent"].as_u64().unwrap() > 0);
     let refused = new["refused"].as_object().unwrap();
     assert!(
-        refused.keys().all(|why| why == "connection limit reached"),
+        refused.keys().all(|why| why.contains("connection limit")),
         "{refused:?}"
     );
+    assert_eq!(v["failed"], Value::Null);
 }
 
 #[test]
