@@ -22,7 +22,7 @@ The first candidate is MitosLoop's Whiteboard. What it needs on its side is its 
 6. **Who may write at the moment is the application's own state,** and stays out of Deve.
 7. **A part that is turned off is really off:** no thread, connection, index or table of its own.
 8. **One source, at one commit** (2026-12-24). An application builds Deve from Deve's own source, pinned to a full Git SHA (ADR 0026), and keeps no copy of it. A fix goes into Deve.
-9. **The engine can run inside the application's process** (2026-12-24), with no host process. When it fails, the engine stops and the application goes on. It follows the application when the system suspends it.
+9. **The engine can run inside the application's process** (2026-12-24), with no host process. When it fails, the engine stops and the application goes on. It follows the application when the system suspends it. Deve gets no new crate for this (2026-12-24): what an application needs around the engine is the application's own work.
 
 ## Proposed on top (for the owner, with the phase each belongs to)
 
@@ -41,9 +41,9 @@ The first candidate is MitosLoop's Whiteboard. What it needs on its side is its 
 
 ## The embedded runtime (proposed 2026-12-24)
 
-**What exists.** `host::run` is a library call. The engine and the store live on one thread. A store error already ends the host as an error of that call, not as an exit of the process: only the `deve` binary installs the hook that aborts on a panic. The protocol runs over any byte stream (`deve_protocol::server::serve`). **What is missing:** the runtime shares a crate with the command line, it accepts connections from a Unix socket only, it reads the device key from a file only, and a panic inside an application has no defined outcome.
+**What exists.** `host::run` is a library call. The engine and the store live on one thread. A store error already ends the host as an error of that call, not as an exit of the process: only the `deve` binary installs the hook that aborts on a panic. The protocol runs over any byte stream (`deve_protocol::server::serve`). A caller can hand it a listener that is already bound (`Env.listener`) and stop it through a channel (`Stop::Channel`); `apps/deve/tests/host.rs` runs it inside the test's process that way. On 2026-12-24 `cargo check` accepted the library for `aarch64-apple-ios`; it was not linked or run there. **What is missing:** connections come from a Unix socket only, the device key comes from a file only, and a panic inside an application has no defined outcome.
 
-1. **A crate of its own, `deve-host`,** between `deve-core` with `deve-protocol` below and `apps/deve` above. It holds the start, the engine's thread, sessions, streams and receipts. The command line, signals, the panic hook, the umask and exit codes stay in `apps/deve`. The local socket is a feature that an application leaves off; publishing it needs a private umask, which belongs to the whole process. So the compiler checks that the runtime needs nothing of the command line.
+1. **No crate of its own** (owner, 2026-12-24). The runtime stays in the library of `apps/deve`, and an application links that library. The application starts the runtime on a thread of its own, binds the socket, stops the runtime and starts it again. That part is the application's. A change that the runtime itself needs, such as 2 or 3, can only be made in Deve's source (decision 8), and is made there when one of Deve's own clients needs it.
 2. **The same protocol, over a stream in memory.** The application is a client of the runtime in its own process, with the same checks, limits, receipts and error codes as every other client. There is no second interface to the engine. What the encoding costs in memory is measured before anything faster is considered.
 3. **A failure stops the engine, not the application.**
 
@@ -61,7 +61,7 @@ The first candidate is MitosLoop's Whiteboard. What it needs on its side is its 
    - **Why the store is closed:** Apple says that the system ends an app that "held on to a file lock or SQLite database lock during suspension" ([`0xdead10cc`](https://developer.apple.com/documentation/xcode/sigkill)), and redb holds its lock for as long as the store is open. The text does not say whether that covers a file in the app's own container; developers' reports mostly name shared ones. That is the first question for a real device. If the lock may stay, settling the queue is enough, and resuming is cheaper.
    - **A locked device:** by default a file stays readable once the device has been unlocked since it started ([Apple](https://developer.apple.com/documentation/uikit/encrypting-your-app-s-files)). An application that chooses "complete" protection uses the same stop before its files become unreachable.
    - How long it takes to open the store again has not been measured.
-5. **The command line is not built into an application.** Which interface an agent uses depends on where it runs:
+5. **The command line is not built into an application.** The owner agreed (2026-12-24). It is a module that only `main.rs` calls. In a trial, one Cargo feature around it was enough to build the library without it and without `clap`. The feature is added when an application first needs it, together with the gates that build without it. Which interface an agent uses depends on where it runs:
 
    | Agent | Interface | Needs |
    |---|---|---|
@@ -70,17 +70,17 @@ The first candidate is MitosLoop's Whiteboard. What it needs on its side is its 
    | For an application on an iPad | A server's MCP endpoint | Phase 5. iOS apps [cannot start child processes](https://developer.apple.com/forums/thread/747499) |
 
    A store has one opener. An application that finds a host running connects to it, as Deve's own desktop client does.
-6. **The journal is shared, not written twice.** A asks the application for a journal of signed requests. `apps/deve` has one since P7 part 2. It moves to where both can use it.
+6. **The journal is shared, not written twice.** A asks the application for a journal of signed requests. The library of `apps/deve` has one since P7 part 2, and it knows nothing of the command line.
 7. **What a pinned commit does not pin.** Cargo takes the versions of dependencies from the application's lock file, and build profiles from the application's manifest. So the application starts from Deve's locked versions and sets its own profiles, Deve requires redb's exact version, and Deve's documentation says all three.
 
 **Deve needs this itself.** The roadmap has the desktop client embed the host (Phase 6). Android's full mode probably needs it too; that a separate process works there has not been checked. So the work serves Deve's own clients, and D59's rule that no outside application sets the order stays.
 
 **For the owner:**
 
-- **O1.** The crate `deve-host` (1), a new crate.
-- **O2.** The command line stays out of an application (5).
-- **O3.** When: one work item for 1 to 4, 6 and 7, after P8 and before Phase 3 puts the projection into the host. Later, the split is larger. It delays Phase 3 by that much and changes nothing else in D59.
-- **O4.** A small experiment on a real iPad after it: suspension, a kill, a locked device, memory, the time to open again. It decides whether a full local peer on iPadOS gets a date. Until then D58 stands.
+- **O1, answered 2026-12-24: no.** No crate `deve-host` (1).
+- **O2, answered 2026-12-24: yes.** The command line stays out of an application (5).
+- **O3, open.** When 2 and 3 are built. Without O1 there is no split to do early, so Phase 3 need not wait.
+- **O4, open.** Whether Deve's own client on iOS and iPadOS runs the engine in its process from the start, or begins with remote mode as D58 says. Pinning the source (decision 8) is how the engine reaches an application; it does not change what iPadOS allows. So suspension, a kill, a locked device, memory and the time to open again have to be tried on a real iPad before an engine there is relied on.
 
 ## Where it collides with earlier decisions
 
@@ -90,7 +90,7 @@ The first candidate is MitosLoop's Whiteboard. What it needs on its side is its 
 
 ## Consequences
 
-- Nothing changes in Phase 2, beyond F's separation, which P6 already has. The embedded runtime comes after P8 (O3).
+- Nothing changes in Phase 2, beyond F's separation, which P6 already has. When the rest of the embedded runtime comes is O3.
 - What must be decided, and when:
   - Phase 3: a repository with no projection, and how one is turned on later.
   - Phase 4: A, B and G. Its tests hold back a write from an earlier writer, also across a crash of either side.
