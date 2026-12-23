@@ -13,7 +13,7 @@ source "$here/container-common.sh"
 
 # The container's memory, the driver's included. WIRE_MEMORY replaces it for one
 # run.
-MEMORY=${WIRE_MEMORY:-$default_memory}
+MEMORY=${WIRE_MEMORY:-$wire_memory}
 
 usage() {
     cat >&2 <<'USAGE'

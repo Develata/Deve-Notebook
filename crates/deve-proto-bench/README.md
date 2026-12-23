@@ -912,7 +912,7 @@ DEVE_BUILD_COMMIT=$(git rev-parse HEAD) \
 # The corpus, once: spike2-setup --backend ledger --seed 182 --out-dir "$CORPUS"
 target/release/wire load --corpus "$CORPUS" --work "$NEW_DIR" \
   --host target/release/deve --out load.json \
-  --memory-limit 768000000 --peak-line 700000000
+  --memory-limit 512000000 --peak-line 400000000
 ```
 
 - `--people` and `--agents` (4 and 8), `--warmup-secs` and `--minutes` (120 and 30).
@@ -1020,10 +1020,10 @@ target/release/wire idle --corpus "$CORPUS" --work "$D_WORK" \
 
 ### Run A in containers
 
-`run-wire-container.sh` puts the host in a container of its own (768,000,000 bytes, no
+`run-wire-container.sh` puts the host in a container of its own (512,000,000 bytes, D104, no
 swap, CPUs 0 and 1) and the driver in a second one on the other CPUs, on one named ext4
 volume, with the host's PID namespace. It needs Docker Desktop and `jq`.
-`WIRE_MEMORY` and `WIRE_PEAK_LINE` (600,000,000, R2) replace the two figures for a run,
+`WIRE_MEMORY` and `WIRE_PEAK_LINE` (400,000,000, R2) replace the two figures for a run,
 and the artifact records them, both containers' cgroups among `container_config`. What it
 shares with `run-p5-container.sh` (the records of the host, the power samples, the
 limit's check, publishing) is `container-common.sh`, and both check an evidence run with

@@ -5,9 +5,10 @@
 # not run: the caller defines `fail MESSAGE`, and an image it names holds P2d's
 # bench as `spike2`.
 
-# The D40 container's memory in bytes, with no swap beside it.
+# The host container's memory of runs A to D in bytes (D104), with no swap
+# beside it. P5's runner keeps its own: nv1 is measured at 768,000,000.
 # shellcheck disable=SC2034 # read by the scripts that source this
-default_memory=768000000
+wire_memory=512000000
 docker_cmd=(docker --context desktop-linux)
 platform=(--platform linux/arm64)
 

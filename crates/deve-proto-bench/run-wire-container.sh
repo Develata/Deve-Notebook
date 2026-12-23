@@ -10,8 +10,8 @@ source "$here/container-common.sh"
 
 # The host container's memory, and the line its peak is judged by (R2).
 # WIRE_MEMORY and WIRE_PEAK_LINE replace them for one run.
-MEMORY=${WIRE_MEMORY:-$default_memory}
-PEAK_LINE=${WIRE_PEAK_LINE:-600000000}
+MEMORY=${WIRE_MEMORY:-$wire_memory}
+PEAK_LINE=${WIRE_PEAK_LINE:-400000000}
 
 usage() {
     cat >&2 <<'USAGE'

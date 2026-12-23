@@ -10,7 +10,7 @@ source "$here/container-common.sh"
 # The container's memory in bytes, with no swap beside it. P5_MEMORY replaces it
 # for one run. Each run writes the value it started with to host/memory.txt, and
 # the checks after it compare with that.
-MEMORY=${P5_MEMORY:-$default_memory}
+MEMORY=${P5_MEMORY:-768000000}
 
 usage() {
     cat >&2 <<'USAGE'
