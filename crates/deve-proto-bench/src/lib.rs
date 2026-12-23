@@ -24,3 +24,5 @@ pub mod spike2;
 pub mod stats;
 pub mod trace;
 pub mod triggers;
+#[cfg(feature = "wire")]
+pub mod wire;

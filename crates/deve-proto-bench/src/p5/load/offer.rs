@@ -3,6 +3,7 @@
 use crate::{
     p2d::ns,
     spike2::{
+        base::Feedback,
         ids::Writer,
         load::{self, Action, Base, Ctx, Draft, GenReport},
         production::plan::Planned,
@@ -30,15 +31,6 @@ pub(super) fn split(plan: &[Planned], clients: usize) -> Vec<BTreeSet<u32>> {
         }
     }
     whole
-}
-
-/// What a client learns after its send. Sequence 0 is no command.
-#[derive(Default)]
-pub(super) struct Feedback {
-    /// The last refused command that a successor could name as its base.
-    pub refused: u32,
-    /// The last command whose length the writer corrected, and that length.
-    pub corrected: Option<(u32, u32)>,
 }
 
 pub(super) struct Sender {
@@ -107,18 +99,10 @@ impl load::Sender for Sender {
     type Head = u32;
     const SIGNED: bool = false;
     fn refresh(&self, head: Option<u32>) -> bool {
-        // Only the refused command's own successors lose their view. A
-        // successor that is already queued is the head by now, and the
-        // writer rebases it.
-        head.is_some_and(|seq| seq == self.feedback.lock().unwrap().refused)
+        self.feedback.lock().unwrap().refresh(head)
     }
     fn corrected_len(&self, head: u32) -> Option<u32> {
-        self.feedback
-            .lock()
-            .unwrap()
-            .corrected
-            .filter(|(seq, _)| *seq == head)
-            .map(|(_, n)| n)
+        self.feedback.lock().unwrap().corrected_len(head)
     }
     fn submit(
         &self,
