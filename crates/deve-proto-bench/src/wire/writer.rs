@@ -46,6 +46,8 @@ struct Request {
     refused: Option<String>,
     commands: Vec<Sample>,
     probes: Vec<Sample>,
+    /// Why a sender beside it stopped early.
+    gave_up: Vec<String>,
 }
 
 impl Request {
@@ -69,6 +71,16 @@ impl Request {
     /// ahead of them, so they are no baseline.
     fn after(&self, s: &Sample) -> bool {
         s.scheduled >= self.answered
+    }
+
+    /// Whether the request has what the run is for: both senders to their end,
+    /// and a command committed both before it and while it settled.
+    fn measured(&self) -> bool {
+        let one = |of: fn(&Self, &Sample) -> bool| {
+            let mut commands = self.commands.iter();
+            commands.any(|s| s.refused.is_none() && of(self, s))
+        };
+        self.gave_up.is_empty() && one(Self::before) && one(Self::settling)
     }
 }
 
@@ -128,7 +140,7 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         .collect();
     let ok = stopped.is_ok()
         && requests.len() == runs as usize
-        && requests.iter().all(|r| r.refused.is_none());
+        && requests.iter().all(|r| r.refused.is_none() && r.measured());
     let each: Vec<Value> = requests
         .iter()
         .map(|r| {
@@ -141,6 +153,7 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
                 // The whole of the settlement, as its sender saw it.
                 "finish_ns": ns(r.held, r.answered) as u64,
                 "refused": r.refused,
+                "gave_up": r.gave_up,
             })
         })
         .collect();
@@ -168,7 +181,11 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         "exit_code": u8::from(!ok),
     });
     artifact::write(out, head, fields)?;
-    ensure!(ok, "a large request did not commit: see {}", out.display());
+    ensure!(
+        ok,
+        "the run did not measure what it is for: see {}",
+        out.display()
+    );
     Ok(())
 }
 
@@ -233,12 +250,11 @@ fn request(
             Ok(Ok(_)) => {
                 let upload = host.client.upload(&plan);
                 match tokio::time::timeout(beside::HOLD, upload).await {
-                    Ok(Ok(response)) => match committed(response, digest)? {
-                        Ok(done) => {
-                            ensure!(done.count == u64::from(ops), "{} of {ops} ops", done.count);
-                            None
-                        }
-                        Err(why) => Some(why),
+                    Ok(Ok(response)) => match committed(response, digest) {
+                        Ok(Ok(done)) if done.count == u64::from(ops) => None,
+                        Ok(Ok(done)) => Some(format!("{} of {ops} ops", done.count)),
+                        Ok(Err(why)) => Some(why),
+                        Err(e) => Some(format!("{e:#}")),
                     },
                     Ok(Err(e)) => Some(e.to_string()),
                     Err(_) => Some("no answer".into()),
@@ -252,6 +268,10 @@ fn request(
         let until = Instant::now() + TAIL;
         let commands = commands.stop(until)?;
         let probes = probes.stop(until)?;
+        let gave_up = [commands.gave_up, probes.gave_up]
+            .into_iter()
+            .flatten()
+            .collect();
         Ok(Request {
             bytes: bytes.len(),
             parts,
@@ -259,8 +279,9 @@ fn request(
             held,
             answered,
             refused,
-            commands,
-            probes,
+            commands: commands.samples,
+            probes: probes.samples,
+            gave_up,
         })
     })
 }

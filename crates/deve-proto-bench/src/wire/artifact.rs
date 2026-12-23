@@ -148,6 +148,10 @@ pub(super) fn write(out: &Path, mut head: Value, fields: Value) -> Result<()> {
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(out, serde_json::to_vec_pretty(&head)?)
+    // Through a file beside it: a write that does not end leaves the artifact
+    // there before.
+    let beside = out.with_extension("writing");
+    std::fs::write(&beside, serde_json::to_vec_pretty(&head)?)
+        .and_then(|()| std::fs::rename(&beside, out))
         .with_context(|| format!("writing {}", out.display()))
 }

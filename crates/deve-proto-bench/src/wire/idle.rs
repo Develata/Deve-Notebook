@@ -86,7 +86,7 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
             "per_connection_bytes":
                 (last as i64 - first as i64) / i64::from(connections),
             // What the host does with one more: taken, or why not.
-            "one_more": one_more,
+            "one_more": &one_more,
         },
         "samples": readings.len(),
     });
@@ -94,15 +94,21 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     let measured = latency_out.map(|_| -> Result<(Value, bool)> {
         let commands = beside::commands(target.clone(), small, prepared.seed, SMALL, CADENCE);
         thread::sleep(LEAD);
-        let sent = runtime.block_on(transfers(&target, prepared.seed, secs));
-        let samples = commands.stop(Instant::now() + TAIL)?;
-        let (size, windows) = sent?;
+        let mut windows = Vec::new();
+        let sent = runtime.block_on(transfers(&target, prepared.seed, secs, &mut windows));
+        let beside::Stopped { samples, gave_up } = commands.stop(Instant::now() + TAIL)?;
+        let (size, failed) = match sent {
+            Ok(size) => (Some(size), None),
+            Err(e) => (None, Some(format!("{e:#}"))),
+        };
         let during = |s: &beside::Sample| {
             windows
                 .iter()
                 .any(|&(from, to)| s.scheduled < to && s.answered > from)
         };
-        let answered = samples.iter().any(|s| s.refused.is_none() && during(s));
+        let ok = failed.is_none()
+            && gave_up.is_none()
+            && samples.iter().any(|s| s.refused.is_none() && during(s));
         let fields = json!({
             "workload": {
                 "transfers": "write.begin, every part and write.abort, one after another",
@@ -117,22 +123,35 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
             "small_command_p99": latencies(&samples, during),
             "outside_transfers": latencies(&samples, |s| !during(s)),
             "samples": samples.len(),
+            "failed": failed,
+            "gave_up": gave_up,
         });
-        Ok((fields, answered))
+        Ok((fields, ok))
     });
     // Both artifacts say how the host ended.
     let stopped = host.stop();
-    idle["exit_code"] = json!(u8::from(stopped.is_err()));
+    // At the host's limit one more is refused, and it is always answered.
+    let held_ok = stopped.is_ok()
+        && one_more != "no answer"
+        && (connections != limit || one_more.starts_with("refused"));
+    idle["exit_code"] = json!(u8::from(!held_ok));
     artifact::write(out, idle_head, idle)?;
-    let mut answered = true;
+    let mut latency_ok = true;
     if let Some(((out, head), measured)) = latency_out.zip(latency_head).zip(measured) {
-        let (mut fields, some) = measured?;
-        answered = some;
-        fields["exit_code"] = json!(u8::from(stopped.is_err() || !some));
+        let (mut fields, ok) = measured?;
+        latency_ok = ok && stopped.is_ok();
+        fields["exit_code"] = json!(u8::from(!latency_ok));
         artifact::write(out, head, fields)?;
     }
     stopped?;
-    ensure!(answered, "no small command was answered beside a transfer");
+    ensure!(
+        held_ok,
+        "one connection more than {connections}: {one_more}"
+    );
+    ensure!(
+        latency_ok,
+        "no full measurement beside the transfers: see the artifact"
+    );
     Ok(())
 }
 
@@ -170,17 +189,17 @@ async fn held(
 }
 
 /// Sends the largest request's parts and gives them up, again and again for
-/// `secs`. Gives the size of one and when each was in flight.
+/// `secs`. Gives the size of one, and notes when each was in flight.
 async fn transfers(
     target: &Target,
     seed: u64,
     secs: f64,
-) -> Result<(u32, Vec<(Instant, Instant)>)> {
+    windows: &mut Vec<(Instant, Instant)>,
+) -> Result<u32> {
     let mut host = client::connect(target).await?;
     let size = host.limits.request_bytes;
     let bytes = vec![0; size as usize];
     let digest = [0; 32];
-    let mut windows = Vec::new();
     let end = Instant::now() + Duration::from_secs_f64(secs);
     for number in 0..MOST {
         let id = request_id(seed, BULK, number);
@@ -202,5 +221,5 @@ async fn transfers(
             break;
         }
     }
-    Ok((size, windows))
+    Ok(size)
 }

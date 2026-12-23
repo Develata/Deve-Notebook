@@ -195,17 +195,16 @@ run() {
             && [[ $(shasum -a 256 "$out/$file" | cut -d' ' -f1) = "$sum" ]]; then
             continue
         fi
+        rm -f "$out/$file"
         kept=no
     done
-    if [[ $kept = yes ]]; then
-        on_volume "$image" sh -ec 'rm -rf "$1"' sh "/data/$id"
-    else
-        echo "$id: not all of the run could be copied out; it stays on the volume, under $id" >&2
-    fi
+    [[ $kept != yes ]] || on_volume "$image" sh -ec 'rm -rf "$1"' sh "/data/$id"
     if [[ $code != 0 ]]; then
         cat "$out/driver.log" >&2
         fail "$id: the driver failed with exit $code"
     fi
+    [[ $kept = yes ]] \
+        || fail "$id: not all of the run could be copied out; copy /data/$id from the volume before remove"
 
     check_cgroup "$out/cgroup.txt" "$MEMORY" "$id"
     jq -e --arg commit "$commit" --arg mode "$mode" --arg limit "$MEMORY" '

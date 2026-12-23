@@ -39,15 +39,22 @@ pub(super) struct Sample {
 /// A thread that sends until it is told when to end.
 pub(super) struct Beside {
     until: Arc<OnceLock<Instant>>,
-    thread: JoinHandle<Result<Vec<Sample>>>,
+    thread: JoinHandle<Result<Stopped>>,
+}
+
+/// What a sender saw, and why it stopped before it was told to, if it did: a
+/// run whose sender did has not measured what it was to.
+pub(super) struct Stopped {
+    pub samples: Vec<Sample>,
+    pub gave_up: Option<String>,
 }
 
 impl Beside {
     /// Sends everything scheduled before `until` and gives what it saw.
-    pub fn stop(self, until: Instant) -> Result<Vec<Sample>> {
+    pub fn stop(self, until: Instant) -> Result<Stopped> {
         let _ = self.until.set(until);
         match self.thread.join() {
-            Ok(samples) => samples,
+            Ok(stopped) => stopped,
             Err(_) => bail!("a thread of the run panicked"),
         }
     }
@@ -68,14 +75,19 @@ async fn next(start: Instant, period: Duration, k: u32, until: &OnceLock<Instant
     until.get().is_none_or(|&end| at < end)
 }
 
-/// The entry of a sender that stopped sending before its end.
-fn gave_up(why: &anyhow::Error) -> Sample {
-    let at = Instant::now();
-    Sample {
-        scheduled: at,
-        sent: at,
-        answered: at,
-        refused: Some(format!("stopped sending: {why:#}")),
+impl Stopped {
+    fn told(samples: Vec<Sample>) -> Self {
+        Self {
+            samples,
+            gave_up: None,
+        }
+    }
+
+    fn early(samples: Vec<Sample>, why: &anyhow::Error) -> Self {
+        Self {
+            samples,
+            gave_up: Some(format!("{why:#}")),
+        }
     }
 }
 
@@ -102,13 +114,13 @@ pub(super) fn commands(
         runtime()?.block_on(async move {
             let (mut host, mut base) = match attach(&target, doc).await {
                 Ok(attached) => attached,
-                Err(e) => return Ok(vec![gave_up(&e)]),
+                Err(e) => return Ok(Stopped::early(Vec::new(), &e)),
             };
             let mut samples = Vec::new();
             let start = Instant::now();
             for k in 0..MOST {
                 if !next(start, period, k, &end).await {
-                    return Ok(samples);
+                    return Ok(Stopped::told(samples));
                 }
                 let id = request_id(seed, index, k);
                 let sent = Instant::now();
@@ -142,15 +154,12 @@ pub(super) fn commands(
                 if lost {
                     match attach(&target, doc).await {
                         Ok(next) => (host, base) = next,
-                        Err(e) => {
-                            samples.push(gave_up(&e));
-                            return Ok(samples);
-                        }
+                        Err(e) => return Ok(Stopped::early(samples, &e)),
                     }
                 }
             }
-            samples.push(gave_up(&anyhow!("past the bound of {MOST}")));
-            Ok(samples)
+            let bound = anyhow!("past the bound of {MOST}");
+            Ok(Stopped::early(samples, &bound))
         })
     });
     Beside { until, thread }
@@ -166,7 +175,7 @@ pub(super) fn probes(target: Target, period: Duration) -> Beside {
             let start = Instant::now();
             for k in 0..MOST {
                 if !next(start, period, k, &end).await {
-                    return Ok(samples);
+                    return Ok(Stopped::told(samples));
                 }
                 let sent = Instant::now();
                 let taken = tokio::time::timeout(HOLD, client::hello(&target)).await;
@@ -182,8 +191,8 @@ pub(super) fn probes(target: Target, period: Duration) -> Beside {
                     refused,
                 });
             }
-            samples.push(gave_up(&anyhow!("past the bound of {MOST}")));
-            Ok(samples)
+            let bound = anyhow!("past the bound of {MOST}");
+            Ok(Stopped::early(samples, &bound))
         })
     });
     Beside { until, thread }

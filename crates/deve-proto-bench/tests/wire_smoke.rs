@@ -422,6 +422,7 @@ fn writer_commits_a_request_in_parts_with_commands_beside_it() {
     assert_eq!(requests.len(), 2);
     for request in requests {
         assert_eq!(request["refused"], Value::Null);
+        assert_eq!(request["gave_up"], serde_json::json!([]));
         assert_eq!(request["ops"], 30000);
         // More than one message's worth.
         assert!(request["parts"].as_u64().unwrap() >= 2);
@@ -506,6 +507,8 @@ fn idle_reads_memory_by_connection_and_times_commands_beside_transfers() {
 
     let v = artifact(&latency, "ipc_buffer_latency_measurement");
     assert_eq!(v["transfer_size"], 16 << 20);
+    assert_eq!(v["failed"], Value::Null);
+    assert_eq!(v["gave_up"], Value::Null);
     assert!(v["transfers"].as_u64().unwrap() >= 1);
     for window in ["small_command_p99", "outside_transfers"] {
         assert!(v[window]["sent"].as_u64().unwrap() > 0, "{window}");

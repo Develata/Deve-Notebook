@@ -203,9 +203,9 @@ fn connection(mut seat: Seat, ready: std_mpsc::Sender<(u16, Initial)>) -> Result
         bail!("the run did not start");
     };
     if let Err(e) = runtime.block_on(connection.serve(&run, &mut seat.jobs)) {
+        // The run fails, and what this connection measured stays.
         run.shared
             .fail(format!("client {}: {e:#}", connection.index));
-        return Err(e);
     }
     Ok(Ended {
         tally: connection.tally,
@@ -411,14 +411,22 @@ fn drive(
         });
         let beside = reader.as_ref().is_none_or(|h| h.is_finished())
             && importer.as_ref().is_none_or(|h| h.is_finished());
-        if (settled && beside) || sh.is_failed() {
+        let owed = !(settled && beside);
+        if !owed {
+            // A connection ends now, unless a call of its own is never
+            // answered: an open, or the last acknowledgement.
+            done.store(true, Ordering::SeqCst);
+        }
+        if sh.is_failed() || (!owed && connections.iter().all(|c| c.is_finished())) {
             break;
         }
         if Instant::now() > deadline {
-            let what = if settled {
+            let what = if !settled {
+                "commands not answered and published"
+            } else if !beside {
                 "imports not done"
             } else {
-                "commands not answered and published"
+                "connections not ended"
             };
             let secs = plan.settle.as_secs();
             sh.fail(format!("{what} within {secs} s of the window"));

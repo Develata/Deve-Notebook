@@ -984,9 +984,10 @@ target/release/wire idle --corpus "$CORPUS" --work "$D_WORK" \
   `latency.before` holds the commands answered before the request began, the baseline,
   `sending` those while the parts went, `settling` those due or in flight between the last
   part and the answer, and `after` those due later, which what was held back goes ahead
-  of. A refused or late command or connection is recorded and does not fail the run; a
-  sender that cannot reconnect records that it stopped. A request that does not commit
-  fails the run, after the artifact is written (`requests[].refused`, `failed`).
+  of. A refused or late command or connection is recorded and does not fail the run. The
+  run fails, after the artifact is written, if a request does not commit, if a sender
+  stops because it cannot reconnect, or if a request has no committed command before it
+  or while it settled (`requests[].refused`, `requests[].gave_up`, `failed`).
   `longest_ns` counts the refused ones too. A connection closed while the engine settles
   keeps its slot until the engine sees it close, so new ones are refused until then.
 - **`ready`** (H11, D45): `--samples` (5) starts after each kind of cut commit. The

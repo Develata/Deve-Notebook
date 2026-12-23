@@ -72,9 +72,11 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     let store_bytes = std::fs::metadata(prepared.layout.store.join("ledger.redb"))?.len();
     let mut starts = Vec::new();
     let mut ready: Vec<(&str, Vec<u64>)> = Vec::new();
+    let mut failed = None;
     for (mode, quick) in MODES {
         let mut times = Vec::new();
-        for number in 0..samples {
+        // A start that fails ends the kind, and keeps what was timed.
+        let mut one = |number: u32| -> Result<()> {
             let dir = work.join(format!("{mode}-{number}"));
             let layout = prepared.layout.copy_to(&dir)?;
             cut(&prepared, &layout, quick)?;
@@ -103,9 +105,18 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
                 "two_phase_commit": header.two_phase_commit,
                 "full_repair_callbacks": callbacks,
             }));
-            std::fs::remove_dir_all(&dir).with_context(|| format!("removing {}", dir.display()))?;
+            std::fs::remove_dir_all(&dir).with_context(|| format!("removing {}", dir.display()))
+        };
+        for number in 0..samples {
+            if let Err(e) = one(number) {
+                failed = Some(format!("{mode} start {number}: {e:#}"));
+                break;
+            }
         }
         ready.push((mode, times));
+        if failed.is_some() {
+            break;
+        }
     }
     let ready_time: Value = ready
         .iter()
@@ -123,9 +134,12 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         "store_bytes": store_bytes,
         "ready_time": ready_time,
         "samples": starts,
-        "exit_code": 0,
+        "failed": failed,
+        "exit_code": u8::from(failed.is_some()),
     });
-    artifact::write(out, head, fields)
+    artifact::write(out, head, fields)?;
+    ensure!(failed.is_none(), "a start failed: see {}", out.display());
+    Ok(())
 }
 
 /// Leaves the store of `layout` as a killed process does.
