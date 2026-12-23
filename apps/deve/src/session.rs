@@ -102,7 +102,9 @@ impl From<wire::Error<'_>> for Refusal {
 /// A refusal in one line. A path's says where the lookup stopped, and an ambiguous one
 /// names what it found: the user goes on with one of the IDs (S2 §7).
 fn explained(error: &wire::Error<'_>) -> String {
-    use wire::Error::{AmbiguousPath, PathNotADirectory, PathNotFound};
+    use wire::Error::{
+        AmbiguousPath, PageCursorInvalidAliasesChanged, PathNotADirectory, PathNotFound,
+    };
     match error {
         PathNotFound(at) => format!("component {} of the path names nothing", at.component),
         PathNotADirectory(at) => {
@@ -117,7 +119,10 @@ fn explained(error: &wire::Error<'_>) -> String {
             if at.next.is_some() {
                 text.push_str(" and more");
             }
-            text + ": name one with --id"
+            text + ": go on with the ID of one of them"
+        }
+        PageCursorInvalidAliasesChanged(_) => {
+            "the names changed while they were listed: run the command again".to_owned()
         }
         error => format!("the host refused: {error}"),
     }
@@ -190,7 +195,11 @@ pub async fn at(client: &mut Client, version: &Version) -> Result<At, CallError>
     Ok(match version {
         Version::Tip => At::Tip,
         Version::Heads(heads) if heads.len() <= INLINE_HEADS => At::Frontier(heads.clone()),
-        Version::Heads(heads) => At::FrontierRef(register(client, heads).await?.frontier_ref),
+        Version::Heads(heads) => {
+            let plan = UploadPlan::frontier(heads)
+                .ok_or(CallError::Unexpected("heads over the request limit"))?;
+            At::FrontierRef(register(client, &plan).await?.frontier_ref)
+        }
         Version::Anchor(anchor) => At::Anchor(*anchor),
         Version::Ref(held) => At::FrontierRef(*held),
     })
@@ -205,10 +214,8 @@ pub fn again(version: &wire::Version) -> At {
 }
 
 /// Give the host more heads than a message names (`frontier.begin`).
-async fn register(client: &mut Client, heads: &Frontier) -> Result<wire::Version, CallError> {
-    let plan =
-        UploadPlan::frontier(heads).ok_or(CallError::Unexpected("heads over the request limit"))?;
-    match client.upload(&plan).await? {
+async fn register(client: &mut Client, plan: &UploadPlan) -> Result<wire::Version, CallError> {
+    match client.upload(plan).await? {
         Response::Result(Reply::FrontierFinish(answer)) => Ok(answer.version),
         other => Err(unexpected(other)),
     }
@@ -241,9 +248,9 @@ pub async fn heads(client: &mut Client, version: &wire::Version) -> Result<Front
 }
 
 /// Read a listing to its end. `call` makes the call for one page, and `each` gets its
-/// answer. The first answer fixes the version, and the others are at that one. `heads` are
-/// the version's, where the caller knows them: they are registered again if the host has
-/// dropped a version that is too wide for a message (S2 §5.6).
+/// answer. The first answer fixes the version, and every other has to be at that one.
+/// `heads` are the version's, where the caller knows them: they are registered again if the
+/// host has dropped a version that is too wide for a message (S2 §5.6).
 pub async fn pages<'c, E: From<CallError>>(
     client: &mut Client,
     mut at: At,
@@ -252,7 +259,7 @@ pub async fn pages<'c, E: From<CallError>>(
     mut each: impl FnMut(&Reply<'_>) -> Result<(), E>,
 ) -> Result<(), E> {
     let mut page = None;
-    let mut fingerprint = None;
+    let mut fixed = None;
     let mut registered = false;
     loop {
         let call = call(at.clone(), page.clone());
@@ -263,7 +270,9 @@ pub async fn pages<'c, E: From<CallError>>(
                     place(&reply).ok_or(CallError::Unexpected("the reply of another method"))?;
                 if let Some(version) = version {
                     at = again(version);
-                    fingerprint = Some(version.fingerprint);
+                    if *fixed.get_or_insert(version.fingerprint) != version.fingerprint {
+                        return Err(CallError::Unexpected("a page at another version").into());
+                    }
                 }
                 each(&reply)?;
                 if next.is_some() && next == page.as_ref() {
@@ -278,17 +287,18 @@ pub async fn pages<'c, E: From<CallError>>(
                 continue;
             }
         };
-        match heads {
-            Some(heads) if refusal.code == ErrorCode::FrontierRefExpired && !registered => {
-                let version = register(client, heads).await?;
-                if fingerprint.is_some_and(|known| known != version.fingerprint) {
-                    return Err(CallError::Refused(refusal).into());
-                }
-                at = At::FrontierRef(version.frontier_ref);
-                registered = true;
-            }
-            _ => return Err(CallError::Refused(refusal).into()),
+        let dropped = refusal.code == ErrorCode::FrontierRefExpired && !registered;
+        // More heads than the plan takes have no other name than the host's own.
+        let plan = heads.filter(|_| dropped).and_then(UploadPlan::frontier);
+        let Some(plan) = plan else {
+            return Err(CallError::Refused(refusal).into());
+        };
+        let version = register(client, &plan).await?;
+        if fixed.is_some_and(|fixed| fixed != version.fingerprint) {
+            return Err(CallError::Refused(refusal).into());
         }
+        at = At::FrontierRef(version.frontier_ref);
+        registered = true;
     }
 }
 

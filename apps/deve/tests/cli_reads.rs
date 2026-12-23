@@ -23,7 +23,8 @@ use common::{
     relay::{Fate, Seen, relay},
 };
 use deve_model::{
-    ActorId, BranchId, Frontier, IntentId, NodeId, NodeKind, OpId, Payload,
+    ActorId, BranchId, Frontier, IntentId, NodeId, NodeKind, OpId, Payload, Revocation,
+    RevocationReason,
     json::Encode,
     request::{Command, CommandBase},
     wire::*,
@@ -35,12 +36,9 @@ use std::{
     io::Read,
     os::fd::OwnedFd,
     process::{Command as Process, Stdio},
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex, mpsc},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// `run`, with the CLI built before its clock starts.
@@ -85,9 +83,13 @@ async fn op(f: &Fixture, peer: &mut Peer, n: u16, command_: Command<'static>) ->
 
 const TEXT: &str = "one \u{1b}[31mline\nand\ta second, which is longer than a page";
 
+const PROPOSALS: [BranchId; 2] = [BranchId([0x51; 16]), BranchId([0x52; 16])];
+
 /// What the tests read: a directory, a document with every kind of history, two anchors of
-/// one name, two aliases and two grants.
+/// one name, two aliases, two grants and a revocation.
 struct Notebook {
+    /// One for every proposal, one for two, and the second's revocation.
+    grants: [OpId; 3],
     notes: OpId,
     /// The document's ops: an insertion, a deletion, its undo and the undo's.
     ops: [OpId; 4],
@@ -132,10 +134,19 @@ async fn notebook(f: &Fixture, peer: &mut Peer) -> Notebook {
     if let Payload::Grant(grant) = &mut grant.payload {
         grant.label = "la\u{1b}ptop".into();
         grant.authors[0].label = "Al\nice".into();
+        grant.proposals = deve_model::ProposalScope::List(PROPOSALS.into());
     }
     let grant = Call::EntrySubmit(f.entry(20, &signed(&grant)));
-    committed(peer.call(&grant).await.unwrap());
+    let grant = committed(peer.call(&grant).await.unwrap());
+    let mut revocation = grant_op(f.repo, f.key(), 21, [grant].into());
+    revocation.payload = Payload::Revocation(Revocation {
+        grant,
+        reason: RevocationReason::Revoked,
+    });
+    let revocation = Call::EntrySubmit(f.entry(21, &signed(&revocation)));
+    let revocation = committed(peer.call(&revocation).await.unwrap());
     Notebook {
+        grants: [f.genesis(), grant, revocation],
         notes,
         ops: [inserted, deleted, undone, redone],
         anchors: anchors.try_into().unwrap(),
@@ -394,6 +405,19 @@ fn every_listing_is_what_a_raw_client_reads() {
             text.contains(&format!("  of {}\n", id(book.ops[2]))),
             "{text}"
         );
+        // Each grant once too, with all that came in its fragments.
+        let text = done(ask(&f, &["identity", "grants"], &[]));
+        let [first, second, revocation] = book.grants.map(id);
+        for part in [
+            format!("\n{first} grants {key_text} "),
+            format!("\n{second} grants {key_text} "),
+            format!("\n{revocation} revokes {second} revoked\n"),
+            "  every proposal branch\n".to_owned(),
+            format!("  proposal branch {}\n", id(PROPOSALS[0])),
+            format!("  proposal branch {}\n", id(PROPOSALS[1])),
+        ] {
+            assert_eq!(text.matches(&part).count(), 1, "{part:?}: {text}");
+        }
         // And an anchor is what `--at` takes.
         let text = done(ask(&f, &["anchor", "list"], &[]));
         let at_first = format!("anchor:{}", id(book.anchors[0]));
@@ -654,7 +678,7 @@ fn an_ambiguous_path_names_every_node_it_found() {
         assert_eq!(
             refused_as(ask(&[]), "tree resolve", "AmbiguousPath"),
             format!(
-                "component 0 of the path names {}: name one with --id\n",
+                "component 0 of the path names {}: go on with the ID of one of them\n",
                 list.join(", ")
             )
         );
@@ -739,9 +763,14 @@ fn answered(call: &str, error: &Error<'_>) -> Fate {
     ))
 }
 
-/// The CLI's side of a host that drops a version between two pages, as often as the counter
-/// says. The host of `f` serves elsewhere from now on, and a relay stands at its place.
-fn dropping(f: &mut Fixture, drops: usize) -> (Fixture, Seen, Arc<AtomicUsize>) {
+/// The host's answer to `call`, made up.
+fn replied(call: &Value, result: &Value) -> Fate {
+    Fate::Say(json!({"jsonrpc": "2.0", "id": call["id"], "result": result}).to_string())
+}
+
+/// The CLI's side of a host that serves elsewhere from now on. A relay with this `fate`
+/// stands at its place.
+fn behind(f: &mut Fixture, fate: impl Fn(&str) -> Fate + Send + Sync + 'static) -> (Fixture, Seen) {
     let elsewhere = f.base.path().join("elsewhere");
     private(&elsewhere);
     let front = Fixture {
@@ -751,28 +780,31 @@ fn dropping(f: &mut Fixture, drops: usize) -> (Fixture, Seen, Arc<AtomicUsize>) 
         device: f.device.clone(),
         run: std::mem::replace(&mut f.run, elsewhere.clone()),
     };
-    let drops = Arc::new(AtomicUsize::new(drops));
-    let left = drops.clone();
-    let seen = relay(&front, &elsewhere, move |text| {
-        let take = |left: usize| left.checked_sub(1);
-        let later_page = text.contains("\"view.get\"") && text.contains("\"page\"");
-        if later_page
-            && left
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, take)
-                .is_ok()
-        {
-            return answered(text, &Error::FrontierRefExpired(Empty {}));
+    let seen = relay(&front, &elsewhere, fate);
+    (front, seen)
+}
+
+/// `behind`, and the host drops the version before each later page of a view for which the
+/// plan says so.
+fn dropping(f: &mut Fixture) -> (Fixture, Seen, Arc<Mutex<Vec<bool>>>) {
+    let plan = Arc::new(Mutex::new(Vec::new()));
+    let next = plan.clone();
+    let (front, seen) = behind(f, move |text| {
+        let later_page = text.contains("\"view.") && text.contains("\"page\"");
+        match later_page && next.lock().unwrap().pop() == Some(true) {
+            true => answered(text, &Error::FrontierRefExpired(Empty {})),
+            false => Fate::Pass,
         }
-        Fate::Pass
     });
-    (front, seen, drops)
+    (front, seen, plan)
 }
 
 #[test]
 fn a_dropped_version_is_registered_again_if_its_heads_are_known() {
     with_cli(async {
         let mut f = Fixture::initialized();
-        let (front, seen, drops) = dropping(&mut f, 1);
+        let (front, seen, plan) = dropping(&mut f);
+        let drop = |pages: &[bool]| *plan.lock().unwrap() = pages.to_vec();
         let host = f.start_with(|config, _| config.reads.units.view = 100);
         let (mut peer, _) = host.client().await;
         // Each document has one head. The tree's last op is below one of them.
@@ -794,14 +826,46 @@ fn a_dropped_version_is_registered_again_if_its_heads_are_known() {
             let texts = parts.filter_map(|part| part["doc"]["text"].as_str());
             texts.collect::<String>()
         };
+        let given = || {
+            let methods = seen.methods();
+            methods.iter().filter(|m| *m == "frontier.finish").count()
+        };
 
         let view = ["view", "--repository"];
-        let pages = listed(ask(&front, &view, &["--at", &at]));
-        assert!(pages.len() > 2, "{}", pages.len());
-        assert_eq!(texts(&pages), "text".repeat(70));
-        assert!(pages[0]["version"].get("heads").is_none(), "too wide");
-        let count = |method: &str| seen.methods().iter().filter(|m| *m == method).count();
-        assert_eq!(count("frontier.finish"), 2, "given, dropped, given again");
+        // Each page is asked for again once, and the next may be dropped too.
+        for plan in [&[true][..], &[true, false, true]] {
+            let before = given();
+            drop(plan);
+            let pages = listed(ask(&front, &view, &["--at", &at]));
+            assert!(pages.len() > 3, "{}", pages.len());
+            assert_eq!(texts(&pages), "text".repeat(70));
+            assert!(pages[0]["version"].get("heads").is_none(), "too wide");
+            let drops = plan.iter().filter(|dropped| **dropped).count();
+            assert_eq!(given() - before, 1 + drops, "given, and after each drop");
+        }
+        // A host that drops it each time is asked once more, and no further.
+        let before = given();
+        drop(&[true; 9]);
+        let expired = |command| {
+            let (exit, _, err) = said(command);
+            assert_eq!(exit, 1);
+            assert!(err.starts_with("deve view: FrontierRefExpired\n"), "{err}");
+        };
+        expired(ask(&front, &view, &["--at", &at]));
+        assert_eq!(given() - before, 2);
+        // The version is not the heads as given if one is below another.
+        let wider = format!("{at},{}", id(last.unwrap()));
+        drop(&[true]);
+        expired(ask(&front, &view, &["--at", &wider]));
+
+        // An export has all its heads, whoever named its version (D107).
+        let export = ["checkout", "--repository"];
+        drop(&[]);
+        let bytes = done(ask(&front, &export, &[]));
+        let before = given();
+        drop(&[true]);
+        assert_eq!(done(ask(&front, &export, &[])), bytes);
+        assert_eq!(given() - before, 1);
 
         // People get the reference, which `--at` takes while the host holds it.
         let text = done(ask(&front, &view, &[]));
@@ -809,13 +873,6 @@ fn a_dropped_version_is_registered_again_if_its_heads_are_known() {
         let version = version.unwrap();
         assert!(version.starts_with("ref:"), "{version}");
         assert_eq!(done(ask(&front, &view, &["--at", version])), text);
-
-        // A host that drops it each time is asked once more, and no further.
-        drops.store(usize::MAX, Ordering::SeqCst);
-        let (exit, _, err) = said(ask(&front, &view, &["--at", &at]));
-        assert_eq!(exit, 1);
-        assert!(err.starts_with("deve view: FrontierRefExpired\n"), "{err}");
-        assert_eq!(count("frontier.finish"), 4);
     });
 }
 
@@ -823,12 +880,13 @@ fn a_dropped_version_is_registered_again_if_its_heads_are_known() {
 fn a_dropped_version_whose_heads_are_not_known_ends_the_read() {
     with_cli(async {
         let mut f = Fixture::initialized();
-        let (front, seen, _) = dropping(&mut f, usize::MAX);
+        let (front, seen, plan) = dropping(&mut f);
         let host = f.start_with(|config, _| config.reads.units.view = 1);
         let (mut peer, _) = host.client().await;
         let doc = make(&f, &mut peer, 2, NodeKind::Doc, NodeId::ROOT, "doc", &[]).await;
         splice(&f, &mut peer, 3, node(doc), doc, (0, 0), "text").await;
         // The pages that came are there, and the end says that they are not all.
+        plan.lock().unwrap().push(true);
         let mut json = ask(&front, &["view"], &["--path", "/doc"]);
         json.arg("--json");
         let (exit, out, err) = said(json);
@@ -844,6 +902,176 @@ fn a_dropped_version_whose_heads_are_not_known_ends_the_read() {
         let asked = seen.methods();
         assert!(!asked.contains(&"frontier.begin".to_owned()), "{asked:?}");
     });
+}
+
+/// S2 §7: a path is looked up at one cut, and what it leads to is read there. Meanwhile
+/// somebody else gives the path to another node.
+#[test]
+fn a_path_and_what_is_read_are_of_one_version() {
+    with_cli(async {
+        for (words, method) in [
+            (&["tree", "list"][..], "\"tree.list\""),
+            (&["view"], "\"view.get\""),
+            (&["checkout"], "\"view.checkout\""),
+            (&["history"], "\"history.list\""),
+        ] {
+            let mut f = Fixture::initialized();
+            let (reached, at) = mpsc::channel();
+            let (go, gone) = mpsc::channel::<()>();
+            let once = Mutex::new(Some((reached, gone)));
+            let (front, _) = behind(&mut f, move |text| {
+                if text.contains(method)
+                    && let Some((reached, gone)) = once.lock().unwrap().take()
+                {
+                    reached.send(()).unwrap();
+                    gone.recv().unwrap();
+                }
+                Fate::Pass
+            });
+            let host = f.start();
+            let (mut peer, _) = host.client().await;
+            let kind = match words {
+                ["tree", _] => NodeKind::Dir,
+                _ => NodeKind::Doc,
+            };
+            let root = NodeId::ROOT;
+            let old = make(&f, &mut peer, 2, kind, root, "a", &[]).await;
+            match kind {
+                NodeKind::Dir => {
+                    make(
+                        &f,
+                        &mut peer,
+                        3,
+                        NodeKind::Doc,
+                        node(old),
+                        "the old",
+                        &[old],
+                    )
+                    .await
+                }
+                NodeKind::Doc => splice(&f, &mut peer, 3, node(old), old, (0, 0), "the old").await,
+            };
+            let first = ask(&front, words, &["--path", "/a"]);
+            let reading = tokio::task::spawn_blocking(move || listed(first));
+            while at.try_recv().is_err() {
+                assert!(!reading.is_finished(), "{words:?} does not ask {method}");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let rename = Command::TreeRename {
+                node: node(old),
+                base: base(4, &[old]),
+                name: "b",
+            };
+            let renamed = op(&f, &mut peer, 4, rename).await;
+            make(&f, &mut peer, 5, kind, root, "a", &[renamed]).await;
+            go.send(()).unwrap();
+            let read = reading.await.unwrap();
+            assert!(json!(read).to_string().contains("the old"), "{read:?}");
+            let version = read[0]["version"]["heads"].as_array().unwrap();
+            let version: Vec<_> = version.iter().map(|head| head.as_str().unwrap()).collect();
+            let version = format!("heads:{}", version.join(","));
+            let again = listed(ask(&front, words, &["--path", "/a", "--at", &version]));
+            assert_eq!(
+                again.into_iter().map(without_refs).collect::<Vec<_>>(),
+                read.into_iter().map(without_refs).collect::<Vec<_>>(),
+                "{words:?}"
+            );
+        }
+    });
+}
+
+type Lie = Box<dyn Fn(&Value) -> Fate + Send>;
+
+/// The CLI neither mixes two versions nor reads for ever, whatever a host answers.
+#[test]
+fn a_host_that_pages_wrongly_is_not_followed() {
+    with_cli(async {
+        let mut f = Fixture::initialized();
+        let lie: Arc<Mutex<Option<Lie>>> = Arc::default();
+        let told = lie.clone();
+        let (front, _) = behind(&mut f, move |text| {
+            let call: Value = serde_json::from_str(text).unwrap();
+            match (call["params"].get("page"), &*told.lock().unwrap()) {
+                (Some(_), Some(lie)) => lie(&call),
+                _ => Fate::Pass,
+            }
+        });
+        let host = f.start_with(|config, _| {
+            (config.reads.units.nodes, config.reads.units.aliases) = (1, 1);
+        });
+        let (mut peer, _) = host.client().await;
+        let tree: AnyCall = Box::new(move |at, page| {
+            Call::TreeList(TreeList {
+                branch: BranchId::MAIN,
+                at,
+                parent: NodeId::ROOT,
+                page,
+            })
+        });
+        let a = make(&f, &mut peer, 2, NodeKind::Doc, NodeId::ROOT, "a", &[]).await;
+        let b = make(&f, &mut peer, 3, NodeKind::Doc, NodeId::ROOT, "b", &[a]).await;
+        let earlier = raw(&mut peer, &tree).await.remove(1);
+        make(&f, &mut peer, 4, NodeKind::Doc, NodeId::ROOT, "c", &[b]).await;
+        let now = raw(&mut peer, &tree).await.remove(1);
+        let changed = |call: &Value| {
+            let error = Error::PageCursorInvalidAliasesChanged(Empty {});
+            answered(&call.to_string(), &error)
+        };
+        let cases: [(&[&str], Lie, &str, &str); 3] = [
+            (
+                &["tree", "list"],
+                Box::new(move |call| replied(call, &earlier)),
+                "HostIo",
+                "a page at another version",
+            ),
+            (
+                &["tree", "list"],
+                Box::new(move |call| {
+                    let mut page = now.clone();
+                    page["next"] = call["params"]["page"].clone();
+                    replied(call, &page)
+                }),
+                "HostIo",
+                "a page that is followed by itself",
+            ),
+            (
+                &["branch", "list"],
+                Box::new(changed),
+                "PageCursorInvalid:AliasesChanged",
+                "run the command again",
+            ),
+        ];
+        for (words, made_up, code, part) in cases {
+            *lie.lock().unwrap() = Some(made_up);
+            let (exit, _, err) = said(ask(&front, words, &[]));
+            assert_eq!(exit, 1);
+            let first = format!("deve {}: {code}\n", words.join(" "));
+            assert!(err.starts_with(&first) && err.contains(part), "{err}");
+        }
+    });
+}
+
+/// What a terminal gets.
+fn shown(mut command: Process) -> String {
+    let (mut user, program) = terminal();
+    let program: OwnedFd = program.into();
+    command
+        .stdin(Stdio::null())
+        .stdout(program)
+        .stderr(Stdio::piped());
+    let reading = thread::spawn(move || {
+        let mut all = Vec::new();
+        let mut bytes = [0; 1024];
+        while let Ok(count @ 1..) = user.read(&mut bytes) {
+            all.extend_from_slice(&bytes[..count]);
+        }
+        String::from_utf8(all).unwrap()
+    });
+    let mut child = command.spawn().unwrap();
+    // It holds the terminal's other end.
+    drop(command);
+    assert!(child.wait().unwrap().success());
+    reading.join().unwrap().replace("\r\n", "\n")
 }
 
 /// S2 §7: control characters never reach the terminal raw. A file gets the text as it is.
@@ -874,29 +1102,28 @@ fn a_terminal_gets_no_raw_control_character() {
             let piped = done(ask(&f, words, args));
             let one = args == path;
             assert_eq!(piped.contains(text), one, "{piped:?}");
-            let (mut user, program) = terminal();
-            let mut command = ask(&f, words, args);
-            command.stdin(Stdio::null());
-            let shown = thread::spawn(move || {
-                let mut all = Vec::new();
-                let mut bytes = [0; 1024];
-                while let Ok(count @ 1..) = user.read(&mut bytes) {
-                    all.extend_from_slice(&bytes[..count]);
-                }
-                String::from_utf8(all).unwrap()
-            });
-            let mut child = {
-                let program: OwnedFd = program.into();
-                command.stdout(program).stderr(Stdio::piped());
-                command.spawn().unwrap()
-            };
-            drop(command);
-            assert!(child.wait().unwrap().success());
-            let shown = shown.join().unwrap().replace("\r\n", "\n");
+            let shown = shown(ask(&f, words, args));
             assert!(shown.contains("\\u{202e}c"), "{shown:?}");
             let raw = |c: char| (c.is_control() && c != '\n' && c != '\t') || c == '\u{202e}';
             assert!(!shown.contains(raw), "{shown:?}");
         }
+        // Programs get the same values there, spelled as JSON has it.
+        let json = || {
+            let mut command = ask(&f, &["checkout"], &["--repository"]);
+            command.arg("--json");
+            command
+        };
+        let shown = shown(json());
+        let raw = |c: char| (c.is_control() && c != '\n') || c == '\u{202e}';
+        assert!(!shown.contains(raw), "{shown:?}");
+        let values = |text: &str| -> Vec<Value> {
+            let lines = text.lines();
+            lines
+                .map(|line| serde_json::from_str(line).unwrap())
+                .map(without_refs)
+                .collect()
+        };
+        assert_eq!(values(&shown), values(&said(json()).1));
     });
 }
 

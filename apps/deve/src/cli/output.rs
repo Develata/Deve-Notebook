@@ -232,6 +232,10 @@ impl<'a> Output<'a> {
 
     fn line(&mut self, object: Object) -> io::Result<()> {
         let mut line = object.end();
+        if self.terminal {
+            // Such a character is only ever in a string, and there this is the same value.
+            line = spelled(&line, steers, |c| format!("\\u{:04x}", u32::from(c)));
+        }
         line.push('\n');
         self.out.write_all(line.as_bytes())?;
         self.out.flush()
@@ -295,13 +299,22 @@ fn explanation(failure: &Failure) -> String {
 /// `text` as a terminal may get it: a control character other than a newline and a tab,
 /// and one that changes the direction of text, is spelled out.
 pub fn printable(text: &str) -> String {
-    let direction = |c| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let hidden = |c| steers(c) && c != '\n' && c != '\t';
+    spelled(text, hidden, |c| c.escape_unicode().to_string())
+}
+
+/// Whether a terminal may take it for more than a character to show.
+fn steers(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+fn spelled(text: &str, hidden: impl Fn(char) -> bool, how: impl Fn(char) -> String) -> String {
     let mut shown = String::with_capacity(text.len());
     for c in text.chars() {
-        if (c.is_control() && c != '\n' && c != '\t') || direction(c) {
-            shown.extend(c.escape_unicode());
-        } else {
-            shown.push(c);
+        match hidden(c) {
+            true => shown.push_str(&how(c)),
+            false => shown.push(c),
         }
     }
     shown

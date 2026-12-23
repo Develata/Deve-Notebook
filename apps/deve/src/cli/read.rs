@@ -70,19 +70,41 @@ async fn place(client: &mut Client, cut: &Cut) -> Result<(BranchId, At), CallErr
     Ok((branch, session::at(client, &cut.at).await?))
 }
 
-/// The node's ID, and its kind if a path says it: no method says what an ID is.
+/// A node to read.
+struct Found {
+    id: NodeId,
+    /// Its kind, if a path said it: no method looks up an ID.
+    kind: Option<NodeKind>,
+    /// Where the path led to it, and so where it is read (S2 §7).
+    at: At,
+}
+
 async fn find(
     client: &mut Client,
-    (branch, at): (BranchId, &At),
+    branch: BranchId,
+    at: At,
     node: &Node,
-) -> Result<(NodeId, Option<NodeKind>), CallError> {
-    Ok(match node {
-        Node::Id(id) => (*id, None),
-        Node::Path(root, names) if names.is_empty() => (top(root), Some(NodeKind::Dir)),
-        Node::Path(root, names) => {
-            let found = session::resolve(client, branch, at.clone(), root, names).await?;
-            (found.id, Some(found.kind))
+) -> Result<Found, CallError> {
+    let (root, names) = match node {
+        Node::Id(id) => {
+            let (id, kind) = (*id, None);
+            return Ok(Found { id, kind, at });
         }
+        Node::Path(root, names) => (root, names),
+    };
+    if names.is_empty() {
+        let (id, kind) = (top(root), Some(NodeKind::Dir));
+        return Ok(Found { id, kind, at });
+    }
+    let found = session::resolve(client, branch, at.clone(), root, names).await?;
+    Ok(Found {
+        id: found.id,
+        kind: Some(found.kind),
+        at: match at {
+            // By now something else may be the newest.
+            At::Tip => session::again(&found.version),
+            named => named,
+        },
     })
 }
 
@@ -93,10 +115,25 @@ fn top(root: &TreeRoot) -> NodeId {
     }
 }
 
-async fn document(client: &mut Client, place: (BranchId, &At), node: &Node) -> Result<DocId, End> {
-    match find(client, place, node).await? {
-        (_, Some(NodeKind::Dir)) => Err(Failure::not_a_document().into()),
-        (id, _) => Ok(id),
+/// A document, and where to read it.
+async fn document(
+    client: &mut Client,
+    branch: BranchId,
+    at: At,
+    node: &Node,
+) -> Result<(DocId, At), End> {
+    let at = match (node, at) {
+        // The version that a path is looked up at has no texts in it. So one that has the
+        // tree and every text is fixed first.
+        (Node::Path(..), At::Tip) => {
+            session::again(&whole(client, branch, At::Tip, &wire::Scope::Repository).await?)
+        }
+        (_, at) => at,
+    };
+    let found = find(client, branch, at, node).await?;
+    match found.kind {
+        Some(NodeKind::Dir) => Err(Failure::not_a_document().into()),
+        _ => Ok((found.id, found.at)),
     }
 }
 
@@ -170,10 +207,11 @@ fn named(directory: &Node, name: &str) -> String {
 
 async fn tree_list(client: &mut Client, output: &mut Output<'_>, cut: &Cut, node: &Node) -> Answer {
     let (branch, at) = place(client, cut).await?;
-    let parent = match find(client, (branch, &at), node).await? {
-        (_, Some(NodeKind::Doc)) => return Err(Failure::not_a_directory().into()),
-        (id, _) => id,
-    };
+    let found = find(client, branch, at, node).await?;
+    if found.kind == Some(NodeKind::Doc) {
+        return Err(Failure::not_a_directory().into());
+    }
+    let (parent, at) = (found.id, found.at);
     let call = |at, page| {
         Call::TreeList(wire::TreeList {
             branch,
@@ -223,21 +261,26 @@ fn nodes(out: &mut Paper<'_>, nodes: &[wire::Node<'_>]) -> io::Result<()> {
     Ok(())
 }
 
+/// What is read, and where.
 async fn wire_scope(
     client: &mut Client,
-    place: (BranchId, &At),
+    branch: BranchId,
+    at: At,
     scope: &Scope,
-) -> Result<wire::Scope, End> {
+) -> Result<(wire::Scope, At), End> {
     Ok(match scope {
-        Scope::Node(node) => wire::Scope::Doc(document(client, place, node).await?),
-        Scope::Tree => wire::Scope::Tree,
-        Scope::Repository => wire::Scope::Repository,
+        Scope::Node(node) => {
+            let (doc, at) = document(client, branch, at, node).await?;
+            (wire::Scope::Doc(doc), at)
+        }
+        Scope::Tree => (wire::Scope::Tree, at),
+        Scope::Repository => (wire::Scope::Repository, at),
     })
 }
 
 async fn view(client: &mut Client, output: &mut Output<'_>, cut: &Cut, scope: &Scope) -> Answer {
     let (branch, at) = place(client, cut).await?;
-    let scope = wire_scope(client, (branch, &at), scope).await?;
+    let (scope, at) = wire_scope(client, branch, at, scope).await?;
     let call = |at, page| {
         Call::ViewGet(wire::ViewGet {
             branch,
@@ -293,8 +336,8 @@ async fn checkout(
     scope: &Scope,
     target: Option<&Target>,
 ) -> Answer {
-    let (branch, mut at) = place(client, cut).await?;
-    let scope = wire_scope(client, (branch, &at), scope).await?;
+    let (branch, at) = place(client, cut).await?;
+    let (scope, mut at) = wire_scope(client, branch, at, scope).await?;
     let mut draft = target.map(Target::begin).transpose()?;
     // An export in lines starts with every head of its version, so those come first.
     let lines = match scope {
@@ -324,12 +367,6 @@ async fn checkout(
         let Reply::ViewCheckout(page) = reply else {
             return Err(other());
         };
-        if lines
-            .as_ref()
-            .is_some_and(|version| version.fingerprint != page.version.fingerprint)
-        {
-            return Err(CallError::Unexpected("an export at another version").into());
-        }
         if draft.is_none() {
             // Programs get the pages, and people the bytes that a file would get.
             output.page(page, |_| Ok(()))?;
@@ -409,7 +446,7 @@ async fn history(
     filter: wire::HistoryFilter,
 ) -> Answer {
     let (branch, at) = place(client, cut).await?;
-    let doc = document(client, (branch, &at), node).await?;
+    let (doc, at) = document(client, branch, at, node).await?;
     let call = |at, page| {
         Call::HistoryList(wire::HistoryList {
             branch,

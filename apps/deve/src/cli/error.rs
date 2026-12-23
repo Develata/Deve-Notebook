@@ -348,6 +348,17 @@ mod tests {
         found: None,
     };
 
+    /// O11: a file system without hard links has a way out, and the text names it.
+    #[test]
+    fn a_place_without_hard_links_leads_to_standard_output() {
+        let failure = Failure::from(CheckoutError::Link {
+            path: "/mnt/new".into(),
+            source: io::Error::from_raw_os_error(libc::EOPNOTSUPP),
+        });
+        assert_eq!(failure.code, "CheckoutIo");
+        assert!(failure.text.contains("standard output"), "{}", failure.text);
+    }
+
     #[test]
     fn every_local_failure_has_its_code_and_ends_before_a_request() {
         let io = || io::Error::from(io::ErrorKind::Other);
