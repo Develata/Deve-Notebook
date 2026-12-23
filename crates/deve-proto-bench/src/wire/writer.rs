@@ -201,7 +201,13 @@ fn request(
         let held = Instant::now();
         let response = bounded(async { Ok(host.client.upload(&plan).await?) }).await?;
         let answered = Instant::now();
-        let refused = committed(response, digest, u64::from(ops))?.err();
+        let refused = match committed(response, digest)? {
+            Ok(done) => {
+                ensure!(done.count == u64::from(ops), "{} of {ops} ops", done.count);
+                None
+            }
+            Err(why) => Some(why),
+        };
 
         let until = Instant::now() + TAIL;
         let commands = commands.stop(until)?;

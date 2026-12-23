@@ -211,6 +211,17 @@ fn load_runs_the_workload_through_the_host() {
     assert!(import["entries"].as_u64().unwrap() >= PEER_FRAMES.div_ceil(64));
     assert!(import["completed_ns"].as_u64().is_some());
 
+    // Every connection's edit of the limit committed, as a chain, and was
+    // read back.
+    let stress = &v["stress"];
+    assert_eq!(stress["connections"], 4);
+    assert_eq!(stress["refused"], serde_json::json!([]));
+    assert_eq!(stress["read"], 4);
+    assert!(stress["ops_each"].as_u64().unwrap() >= 2);
+    assert!(stress["text_bytes"].as_u64().unwrap() > 2_000_000);
+    let held = |key: &str| stress[key].as_u64().unwrap();
+    assert!(held("host_resident_peak") >= held("host_resident_before"));
+
     let count = |key: &str| v["counts"][key].as_u64().unwrap();
     for key in [
         "keystrokes",

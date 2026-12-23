@@ -4,7 +4,7 @@
 
 use super::client::{self, Connected, Target};
 use crate::{spike2::production::plan::request_id, stats::percentiles};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use deve_model::{
     BranchId, DocId, IntentId, OpId,
     json::Encode,
@@ -94,8 +94,8 @@ pub(super) fn commands(
                 let outcome = tokio::time::timeout(CALL, call).await;
                 let answered = Instant::now();
                 let refused = match outcome {
-                    Ok(Ok(Ok(op))) => {
-                        base = vec![op];
+                    Ok(Ok(Ok(done))) => {
+                        base = done.ops;
                         None
                     }
                     Ok(Ok(Err(code))) => Some(code),
@@ -162,7 +162,7 @@ async fn insert(
     doc: DocId,
     base: &[OpId],
     id: RequestId,
-) -> Result<Result<OpId, String>> {
+) -> Result<Result<Committed, String>> {
     let edit = Command::DocEdit {
         doc,
         base: CommandBase {
@@ -191,16 +191,25 @@ async fn insert(
         command,
     });
     let response = host.client.call(&call).await?;
-    committed(response, digest, 1)
+    let done = committed(response, digest)?;
+    if let Ok(done) = &done {
+        ensure!(done.count == 1, "a keystroke committed {} ops", done.count);
+    }
+    Ok(done)
 }
 
-/// The first op of a command that committed `ops` new ones, or why it did not
-/// commit.
+/// What a command committed: how many ops, and the first page of them, which
+/// is all of a small command's.
+pub(super) struct Committed {
+    pub count: u64,
+    pub ops: Vec<OpId>,
+}
+
+/// What a command committed, or why it did not.
 pub(super) fn committed(
     response: Response<'_>,
     digest: Digest,
-    ops: u64,
-) -> Result<Result<OpId, String>> {
+) -> Result<Result<Committed, String>> {
     Ok(match response {
         Response::Result(Reply::Command(answer) | Reply::WriteFinish(answer)) => {
             match answer.outcome {
@@ -208,8 +217,11 @@ pub(super) fn committed(
                     ensure!(r.digest == digest, "a receipt of another request");
                     match r.state {
                         ReceiptState::Committed => {
-                            ensure!(r.op_count == ops, "committed {} of {ops} ops", r.op_count);
-                            Ok(r.ops.first().context("a receipt without ops")?.op)
+                            ensure!(r.ops.iter().all(|o| o.new), "an op that was there");
+                            Ok(Committed {
+                                count: r.op_count,
+                                ops: r.ops.iter().map(|o| o.op).collect(),
+                            })
                         }
                         ReceiptState::Rejected(rejection) => Err(rejection.code.name().to_string()),
                     }

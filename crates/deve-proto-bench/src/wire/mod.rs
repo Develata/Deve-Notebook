@@ -25,6 +25,7 @@ mod load;
 mod process;
 mod ready;
 mod script;
+mod stress;
 mod writer;
 
 pub use script::{Scripted, scripted_refusals};

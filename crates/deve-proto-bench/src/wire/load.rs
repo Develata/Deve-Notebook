@@ -7,6 +7,7 @@ use super::{
     board::{Board, Viewed},
     client::{self, Connection, Drafts, Job, Run, Tally, Target, Watched, class_name},
     process::{self, Host, Layout, Setup},
+    stress,
 };
 use crate::{
     args::Args,
@@ -744,6 +745,7 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     };
     let driven = drive(&stage, clients, sh, &mut host, &mut peak)?;
     let hot = stage.hot;
+    let stage_docs = stage.cold;
     let watched: Vec<&Watched> = driven
         .ended
         .iter()
@@ -771,6 +773,19 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         }
     };
     let (differ, imports_differ) = checked.unzip();
+    // After the load and its check, on documents neither reads.
+    let connections = plan.people + plan.agents;
+    let stressed = match &driven.failure {
+        Some(_) => None,
+        None => {
+            let docs = stage_docs
+                .len()
+                .checked_sub(connections)
+                .context("too few cold documents for the last step")?;
+            Some(stress::run(&target, &mut host, &stage_docs[docs..], seed)?)
+        }
+    };
+    let (stressed, stress_ok) = stressed.unzip();
     host.stop()?;
 
     let findings: Vec<&String> = driven
@@ -794,6 +809,7 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         && driven.unpublished == 0
         && differ.as_ref().is_some_and(Vec::is_empty)
         && imports_differ.as_ref().is_some_and(Vec::is_empty)
+        && stress_ok == Some(true)
         && driven.imports.len() == imports.len()
         && driven.imports.iter().all(|i| i.admitted == i.frames)
         && cold_opens(&driven).count() as u64 == driven.cold_opens;
@@ -831,6 +847,8 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         "watched_differing": differ,
         "imports": imported(&driven),
         "imports_differing": imports_differ,
+        // The last step, apart from the load's peak and its line.
+        "stress": stressed,
         // Apart from the exit code, which says only that the load ran as it
         // should: a run can end well and miss its line.
         "peak_line_verdict": verdict,

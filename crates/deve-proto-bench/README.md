@@ -949,6 +949,11 @@ plan's undos is counted), on an entry that does not commit whole, on a reset str
 a cold open or a frame missing at the end, and if a watched or an imported document
 differs from what it should be.
 
+At the end, every connection at once sends a `doc.edit` of nearly a message's limit into a
+cold document of its own, and then each reads that document's snapshot. The artifact's
+`stress` holds the host's memory before and during it, apart from the load's peak and its
+line: one sample, since the host's interleaving decides it.
+
 ### Runs B, C and D
 
 Each takes `--corpus DIR --work NEW_DIR --host DEVE --out FILE` and works on a copy of the
