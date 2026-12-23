@@ -1,0 +1,280 @@
+//! A request of the journal, its receipt, and the notice about it, as a command shows them
+//! (P7, "Output, exit codes and waiting").
+
+use super::{
+    detail,
+    output::{Json, Object, line},
+    path,
+    read::{utc, version},
+};
+use crate::{
+    journal::{Entry, EntryId, Form, Head, Listed, Target, TargetKind},
+    session::spelled,
+};
+use deve_ledger::store::codec::{Detail, decode_detail};
+use deve_model::{IntentId, json::Encode, request::Command, wire};
+use std::path::Path;
+
+impl Encode for EntryId {
+    fn write_json(&self, out: &mut dyn std::io::Write) -> std::io::Result<()> {
+        self.to_string().write_json(out)
+    }
+}
+
+/// The intent of a command.
+pub fn intent(command: &Command<'_>) -> IntentId {
+    match command {
+        Command::DocCreate { base, .. }
+        | Command::DirCreate { base, .. }
+        | Command::TreeRename { base, .. }
+        | Command::TreeMove { base, .. }
+        | Command::TreeDelete { base, .. }
+        | Command::TreeRestore { base, .. }
+        | Command::DocEdit { base, .. }
+        | Command::AnchorCreate { base, .. }
+        | Command::UndoIntent { base, .. }
+        | Command::RedoOps { base, .. } => base.intent,
+        Command::BranchAliasPut { intent, .. } | Command::BranchAliasRemove { intent, .. } => {
+            *intent
+        }
+    }
+}
+
+fn intent_of(entry: &Entry) -> Option<IntentId> {
+    match entry.form() {
+        Form::Command(command) => Some(intent(command.command())),
+        Form::Entry(_) => None,
+    }
+}
+
+/// The identity of a request, and its intent if it has one.
+pub fn request(entry: &Entry) -> Json {
+    let head = &entry.head;
+    Object::new()
+        .put("creating_key", &head.key.creating_key)
+        .put("request_id", &head.key.request_id)
+        .put("digest", &head.digest)
+        .put("intent", &intent_of(entry))
+        .value()
+}
+
+fn target(target: &Target) -> Object {
+    let (kind, id) = (kind(target.kind), &target.id);
+    let id = match target.kind {
+        TargetKind::Alias => String::from_utf8_lossy(id).into_owned(),
+        _ => hex(id),
+    };
+    Object::new().put("kind", kind).put("id", id.as_str())
+}
+
+fn kind(kind: TargetKind) -> &'static str {
+    match kind {
+        TargetKind::Document => "document",
+        TargetKind::Node => "node",
+        TargetKind::Parent => "parent",
+        TargetKind::Grantee => "grantee",
+        TargetKind::Grant => "grant",
+        TargetKind::Device => "device",
+        TargetKind::Alias => "alias",
+    }
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut text = String::with_capacity(2 * bytes.len());
+    for byte in bytes {
+        write!(text, "{byte:02x}").expect("a string takes everything");
+    }
+    text
+}
+
+/// What an entry is about, for programs. One without a readable head is damaged.
+pub fn about(id: EntryId, head: Option<&Head>) -> Object {
+    let object = Object::new().put("id", &id);
+    match head {
+        Some(head) => object
+            .put("method", head.method.as_str())
+            .put("target", &head.target.as_ref().map(|at| target(at).value()))
+            .put("input", &head.input.as_deref())
+            .put("created", &head.created),
+        None => object.put("corrupt", &true),
+    }
+}
+
+/// The command that made an entry, in one line for people.
+pub fn made_by(head: &Head) -> String {
+    let mut said = line(&head.method);
+    let named = match (&head.input, &head.target) {
+        // It is the `--path-encoded` form already, so nothing in it steers a terminal.
+        (Some(input), _)
+            if ["doc.", "dir.", "tree."]
+                .iter()
+                .any(|group| head.method.starts_with(group)) =>
+        {
+            Some(pasted(input))
+        }
+        (Some(input), _) => Some(line(input)),
+        (None, Some(target)) if target.kind == TargetKind::Alias => {
+            Some(line(&String::from_utf8_lossy(&target.id)))
+        }
+        (None, Some(target)) => Some(format!("{} {}", kind(target.kind), hex(&target.id))),
+        (None, None) => None,
+    };
+    if let Some(named) = named {
+        said.push(' ');
+        said.push_str(&named);
+    }
+    if let Some(created) = head.created {
+        said.push_str(&format!(" of {}", utc(created.saturating_mul(1000))));
+    }
+    said
+}
+
+/// An input that is a path, as an argument to paste.
+pub fn pasted(input: &str) -> String {
+    match input.strip_prefix("trash:") {
+        Some(path) => format!("--trash --path-encoded '{}'", line(path)),
+        None => format!("--path-encoded '{}'", line(input)),
+    }
+}
+
+/// The input of a command that names a node: one spelling for both options.
+pub fn spelling(trash: bool, names: &[String]) -> String {
+    let path = path::printed(names.iter().map(String::as_str));
+    match trash {
+        true => format!("trash:{path}"),
+        false => path,
+    }
+}
+
+/// The orphaned entries that a command leaves in the journal.
+pub struct Notices {
+    entries: Vec<Listed>,
+    /// Whether each is named, as after a write, or only counted.
+    named: bool,
+}
+
+impl Notices {
+    /// After a read, which only counts them.
+    pub fn counted(entries: Vec<Listed>) -> Self {
+        Self {
+            entries,
+            named: false,
+        }
+    }
+
+    /// After a write.
+    pub fn named(entries: Vec<Listed>) -> Self {
+        Self {
+            entries,
+            named: true,
+        }
+    }
+
+    pub(super) fn object(&self) -> Object {
+        let object = Object::new().put("orphaned", &(self.entries.len() as u32));
+        if !self.named || self.entries.is_empty() {
+            return object;
+        }
+        let entries = self.entries.iter();
+        let entries: Vec<Json> = entries
+            .map(|entry| about(entry.id, entry.head.as_ref()).value())
+            .collect();
+        object.put("entries", &entries)
+    }
+
+    pub(super) fn lines(&self) -> Vec<String> {
+        if self.entries.is_empty() {
+            return Vec::new();
+        }
+        if !self.named {
+            let count = self.entries.len();
+            return vec![format!(
+                "deve: {count} requests of earlier commands are not settled: `deve request list` names them"
+            )];
+        }
+        let line = |Listed { id, head }: &Listed| match head {
+            Some(head) => format!(
+                "deve: not settled: {}: `deve request resend {id}`",
+                made_by(head)
+            ),
+            None => format!("deve: JournalCorrupt: the head of {id} cannot be read"),
+        };
+        self.entries.iter().map(line).collect()
+    }
+}
+
+/// A terminal receipt, as one command gives it.
+pub struct Settled<'a> {
+    /// The entry.
+    pub entry: &'a Entry,
+    /// Its receipt.
+    pub receipt: &'a wire::Receipt,
+    /// The next base, which only the answer to a send has.
+    pub next_base: Option<&'a wire::NextBase>,
+    /// Where its rejected record is.
+    pub record: Option<&'a Path>,
+    /// Whether an earlier command made it.
+    pub recovered: bool,
+}
+
+impl Settled<'_> {
+    /// The inline part of the detail. A longer one is in the record.
+    fn detail(&self) -> Option<Detail> {
+        let bytes = self.receipt.detail.as_ref()?;
+        decode_detail(self.receipt.detail_tag, &bytes.0).ok()
+    }
+
+    /// The line for programs.
+    pub fn object(&self) -> Object {
+        let record = self.record.map(|path| path.to_string_lossy());
+        Object::new()
+            .put("method", self.entry.head.method.as_str())
+            .put("request", &request(self.entry))
+            .put("receipt", self.receipt)
+            .put("detail", &self.detail().as_ref().and_then(detail::json))
+            .put("next_base", &self.next_base)
+            .put("record", &record)
+            .put("recovered", &self.recovered)
+    }
+
+    /// The lines for people.
+    pub fn lines(&self) -> Vec<String> {
+        let head = &self.entry.head;
+        let result = match &self.receipt.state {
+            wire::ReceiptState::Committed => "committed".to_owned(),
+            wire::ReceiptState::Rejected(rejection) => {
+                format!("rejected as {}", rejection.code.name())
+            }
+        };
+        let committed = matches!(self.receipt.state, wire::ReceiptState::Committed);
+        let who = match self.recovered {
+            true => "earlier request ",
+            false => "",
+        };
+        let mut lines = vec![
+            format!("{who}{result}: {}", made_by(head)),
+            format!("request {}", EntryId(head.key)),
+        ];
+        lines.extend(intent_of(self.entry).map(|intent| format!("intent {}", spelled(&intent))));
+        match self.detail() {
+            Some(detail) => lines.extend(detail::lines(&detail)),
+            None if self.record.is_some() => {
+                lines.push("its detail is too long to show here: the record has it".into());
+            }
+            None => lines.push("its detail is too long to show here".into()),
+        }
+        lines.extend(self.record.map(|path| format!("record {}", path.display())));
+        match self.next_base {
+            Some(wire::NextBase::Version(at)) => lines.push(format!("next base {}", version(at))),
+            Some(wire::NextBase::Unavailable(_)) => {
+                lines.push("next base: too wide to name, so read the version again".into());
+            }
+            None if committed && self.recovered => {
+                lines.push("read the version again for a next base".into());
+            }
+            None => {}
+        }
+        lines
+    }
+}

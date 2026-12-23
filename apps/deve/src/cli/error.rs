@@ -6,15 +6,22 @@ use super::{
 };
 use crate::{
     checkout::CheckoutError,
-    endpoint, launch,
-    session::CallError,
+    device::DeviceKeyError,
+    endpoint,
+    journal::{
+        EntryId,
+        step::{Open, Unsendable},
+    },
+    launch,
+    session::{CallError, Heard, Link, Refusal, Stopped},
     state::{LookupError, StateError},
 };
 use deve_model::{
     RepoId,
     code::Code,
     json::Encode,
-    wire::{EndpointReason, StartDetail},
+    request::FieldError,
+    wire::{self, EndpointReason, StartDetail},
 };
 use std::{
     ffi::OsStr,
@@ -94,7 +101,204 @@ impl Failure {
         )
     }
 
-    /// `--deadline-ms` ran out before a request was published.
+    /// What the host would answer to an argument that breaks a bound of its field.
+    pub fn field(error: FieldError) -> Self {
+        use deve_model::code::InvalidParamsReason::{InvalidName, MessageTooLong, ReservedNode};
+        let (field, text) = match error {
+            FieldError::InvalidParams(ReservedNode) => ("node", "/ and the trash stay as they are"),
+            FieldError::InvalidParams(MessageTooLong) => ("message", "the message is too long"),
+            FieldError::InvalidParams(InvalidName) => ("name", "this is no name"),
+            FieldError::AliasReserved => ("name", "main cannot be given or taken"),
+            FieldError::SplicesOutOfOrder(_) => (
+                "input",
+                "a splice starts before the end of the one before it",
+            ),
+            FieldError::Unsupported => ("input", "the host takes no whole text"),
+        };
+        let error = match error {
+            FieldError::InvalidParams(reason) => {
+                wire::Error::InvalidParams(wire::InvalidParamsDetail {
+                    field: field.into(),
+                    rule: wire::ParamRule::Field(reason),
+                })
+            }
+            FieldError::AliasReserved => wire::Error::AliasReserved(wire::Empty {}),
+            FieldError::SplicesOutOfOrder(index) => {
+                wire::Error::SplicesOutOfOrder(wire::SpliceIndex {
+                    index: index as u32,
+                })
+            }
+            FieldError::Unsupported => wire::Error::InvalidParams(wire::InvalidParamsDetail {
+                field: field.into(),
+                rule: wire::ParamRule::Unsupported,
+            }),
+        };
+        let refusal = Refusal::from(error);
+        Self {
+            outcome: Outcome::Usage,
+            detail: Some(refusal.detail),
+            ..Self::new(refusal.code.name(), text)
+        }
+    }
+
+    /// The input of a `doc edit` cannot be read, or is not what it should be.
+    pub fn input(file: &Path, why: impl AsRef<str>) -> Self {
+        Self::new("InputUnreadable", format!("{file:?}: {}", why.as_ref()))
+    }
+
+    /// The input, or the request made of it, is over the bound of a request.
+    pub fn too_large(limit: u32) -> Self {
+        let refusal = Refusal::from(wire::Error::RequestTooLarge(wire::ByteLimit { limit }));
+        Self {
+            detail: Some(refusal.detail),
+            ..Self::new(
+                refusal.code.name(),
+                format!("a request has at most {limit} bytes"),
+            )
+        }
+    }
+
+    /// The system has no random bytes.
+    pub fn random(error: impl ToString) -> Self {
+        Self::new("RandomUnavailable", error.to_string())
+    }
+
+    /// The repository has no first grant yet.
+    pub fn not_initialized() -> Self {
+        Self::new(
+            Code::NotInitialized.name(),
+            "the repository has no owner yet: run `deve init`",
+        )
+    }
+
+    /// The host's key speaks for nobody, or for several.
+    pub fn no_author() -> Self {
+        Self::new(
+            Code::AuthorNotBound.name(),
+            "this device has no author of its own here: its grant names none, or several",
+        )
+    }
+
+    /// The user has to say yes, and did not.
+    pub fn needs_confirmation(text: &str) -> Self {
+        Self::new("NeedsConfirmation", text)
+    }
+
+    /// A result of an earlier command of this action was given (S2 §1.8).
+    pub fn recovered() -> Self {
+        Self::new(
+            "RecoveredPending",
+            "an earlier request of this action has its result now, and this command did nothing: run it again if it is still wanted",
+        )
+    }
+
+    /// Another process works on the entry.
+    pub fn in_flight(what: &str) -> Self {
+        Self::new(
+            "RequestInFlight",
+            format!("another command works on this request: {what}"),
+        )
+    }
+
+    /// No entry has this ID.
+    pub fn no_entry(id: EntryId) -> Self {
+        Self::new(
+            "EntryNotFound",
+            format!("the journal has no {id}: `deve request list` names what it has"),
+        )
+    }
+
+    /// The entry stays, since its request may still take effect.
+    pub fn not_abandonable(why: &str) -> Self {
+        Self::new("NotAbandonable", format!("the request stays: {why}"))
+    }
+
+    /// The result of a request is a rejection.
+    pub fn rejected(code: Code) -> Self {
+        Self::new(code.name(), "the host rejected the request")
+    }
+
+    /// Why an entry stays without a result.
+    pub fn open(open: Open, link: &Link) -> Self {
+        let heard = link.heard();
+        match (open, heard) {
+            (Open::Host(_), Some(Heard::Refused(refusal))) => Self {
+                detail: Some(refusal.detail.clone()),
+                ..Self::new(refusal.code.name(), refusal.text.clone())
+            },
+            (Open::Host(_), Some(Heard::Waiting(waiting))) => {
+                let mut text =
+                    "the request waits for operations that this store does not have".to_owned();
+                if let Some(waiting) = waiting {
+                    text.push_str(&format!(" ({})", waiting.count));
+                }
+                Self {
+                    detail: waiting.as_ref().map(Encode::to_json),
+                    ..Self::new("RequestWaiting", text)
+                }
+            }
+            (Open::Host(_), Some(Heard::Conflict)) => Self::new(
+                Code::RequestConflict.name(),
+                "another request has the same ID, so this one can never settle: `deve request abandon` keeps its content and clears it",
+            ),
+            (Open::Unsendable(Unsendable::Corrupt), _) => Self::new(
+                "JournalCorrupt",
+                "the entry is damaged, and is never sent: `deve request abandon` clears it",
+            ),
+            (Open::Unsendable(Unsendable::Instance), _) => Self::new(
+                "JournalInstanceMismatch",
+                "the request was made for another store, or for another place of this one",
+            ),
+            (Open::Unsendable(Unsendable::Key), _) => Self::new(
+                "JournalKeyUnavailable",
+                "the request was made under another device key, which is not here",
+            ),
+            _ => Self::new(
+                "RequestUnanswered",
+                format!(
+                    "the host gave no answer after three reconnections: {}",
+                    link.missed().unwrap_or("the connection was lost")
+                ),
+            ),
+        }
+    }
+
+    /// Why the work on an entry stopped.
+    pub fn stopped(stopped: Stopped, store: &Path, repo: RepoId) -> Self {
+        let text = stopped.to_string();
+        match stopped {
+            Stopped::State(error) => error.into(),
+            Stopped::Start(error) => Self::start(error, store, repo),
+            Stopped::Deadline => Self::deadline(),
+            Stopped::Refused(refusal) => CallError::Refused(refusal).into(),
+            Stopped::Damaged(refusal) => {
+                let way = advice(Code::StoreCorrupt, store, repo).expect("it has one");
+                let failed = Self {
+                    detail: Some(refusal.detail),
+                    ..Self::new(Code::StoreCorrupt.name(), text)
+                };
+                failed.after(Start {
+                    hint: Some(format!(
+                        "a new host found the store damaged again: restore a backup, or {way}"
+                    )),
+                    ..Start::default()
+                })
+            }
+            Stopped::Device(error) => {
+                let code = match &error {
+                    DeviceKeyError::InsecureDirectory => "DeviceKeyInsecureDirectory",
+                    DeviceKeyError::InsecureFile => "DeviceKeyInsecureFile",
+                    DeviceKeyError::InvalidKey => "DeviceKeyInvalid",
+                    DeviceKeyError::Encode => "DeviceKeyEncodeFailed",
+                    DeviceKeyError::Random => "RandomUnavailable",
+                    DeviceKeyError::Io(_) => "KeyFileIo",
+                };
+                Self::new(code, text)
+            }
+        }
+    }
+
+    /// `--deadline-ms` ran out.
     pub fn deadline() -> Self {
         Self::new("DeadlineExceeded", "the time of --deadline-ms ran out")
     }

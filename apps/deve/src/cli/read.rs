@@ -53,7 +53,7 @@ pub async fn answer(
 }
 
 /// A version as `--at` takes it.
-fn version(version: &wire::Version) -> String {
+pub(super) fn version(version: &wire::Version) -> String {
     match &version.heads {
         Some(heads) => {
             let heads: Vec<_> = heads.iter().map(|head| spelled(head)).collect();
@@ -70,7 +70,10 @@ async fn place<'c>(client: &mut Client, cut: &'c Cut) -> Result<(BranchId, Start
     Ok((branch, start(client, &cut.at).await?))
 }
 
-async fn start<'c>(client: &mut Client, version: &'c Version) -> Result<Start<'c>, CallError> {
+pub(super) async fn start<'c>(
+    client: &mut Client,
+    version: &'c Version,
+) -> Result<Start<'c>, CallError> {
     Ok(Start {
         at: session::at(client, version).await?,
         heads: version.registered(),
@@ -107,7 +110,7 @@ async fn find<'c>(
     Ok(Found { id, kind, start })
 }
 
-fn top(root: &TreeRoot) -> NodeId {
+pub(super) fn top(root: &TreeRoot) -> NodeId {
     match root {
         TreeRoot::Root => NodeId::ROOT,
         TreeRoot::Trash => NodeId::TRASH,
@@ -115,7 +118,7 @@ fn top(root: &TreeRoot) -> NodeId {
 }
 
 /// A document, and the version at which a path leads to it.
-async fn document<'c>(
+pub(super) async fn document<'c>(
     client: &mut Client,
     branch: BranchId,
     mut start: Start<'c>,
@@ -132,7 +135,7 @@ async fn document<'c>(
         };
         // The newest tree has no texts in it, and the document's own version has both. It is
         // of the same tree if that is still the newest after it, since a ledger only grows.
-        let version = newest(client, branch, found.id).await?;
+        let version = text_version(client, branch, At::Tip, found.id).await?;
         let now = session::resolve(client, branch, At::Tip, &TreeRoot::Root, &[]).await?;
         if now.version.fingerprint == tree.fingerprint {
             start.fixed = Some(version);
@@ -142,16 +145,17 @@ async fn document<'c>(
     }
 }
 
-/// The newest version of a document. The answer's text goes, and the host keeps the view
-/// for the read that follows.
-async fn newest(
+/// The version of a document at `at`, with all its heads. The answer's text goes, and the
+/// host keeps the view for the read that follows.
+pub(super) async fn text_version(
     client: &mut Client,
     branch: BranchId,
+    at: At,
     doc: DocId,
 ) -> Result<wire::Version, CallError> {
     let call = Call::ViewGet(wire::ViewGet {
         branch,
-        at: At::Tip,
+        at,
         scope: wire::Scope::Doc(doc),
         page: None,
     });
@@ -421,7 +425,7 @@ fn put(draft: &mut Option<Draft<'_>>, output: &mut Output<'_>, text: &str) -> Re
 }
 
 /// The version of the tree, or of the tree with every document.
-async fn whole(
+pub(super) async fn whole(
     client: &mut Client,
     branch: BranchId,
     at: At,
@@ -443,7 +447,7 @@ async fn whole(
 }
 
 /// Milliseconds since 1970 as a time that people read, in UTC.
-fn utc(ms: u64) -> String {
+pub(super) fn utc(ms: u64) -> String {
     let (days, ms) = (ms / 86_400_000, ms % 86_400_000);
     // Howard Hinnant's `civil_from_days`, for days from 1970 on: eras of 400 years that
     // start on the first of March, so that a leap day is the last of its year.

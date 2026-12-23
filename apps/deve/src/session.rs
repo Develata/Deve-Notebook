@@ -1,10 +1,14 @@
 //! One client of one host: how it starts, and the lookups that every command shares (P7,
 //! "The pieces"). It touches no file of its own, and prints nothing.
 
+mod link;
+
+pub use link::{Heard, Link, Stopped, within};
+
 use crate::{host, launch};
 use deve_ledger::Descriptor;
 use deve_model::{
-    BranchId, Frontier, NodeId, OpId, RepoId,
+    BranchId, Frontier, NodeId, NodeKind, OpId, RepoId,
     json::Encode,
     wire::{self, At, Bytes, Call, ErrorCode, FrontierRef, Reply, Token, TreeRoot},
 };
@@ -22,6 +26,7 @@ pub type Client = deve_protocol::client::Client<UnixStream>;
 const INLINE_HEADS: usize = 64;
 
 /// How the host of a store is reached, or started when none answers.
+#[derive(Clone, Debug)]
 pub struct Place {
     /// The `deve` executable to start.
     pub exe: PathBuf,
@@ -368,18 +373,21 @@ pub async fn resolve(
     }
 }
 
-/// The node's ID, and the version at which it was looked up. An ID stays as it is given,
-/// known or not: only a path is resolved.
+/// The node's ID, its kind if a path said it, and the version at which it was looked up. An
+/// ID stays as it is given, known or not: only a path is resolved.
 pub async fn node(
     client: &mut Client,
     branch: BranchId,
     at: At,
     node: &Node,
-) -> Result<(NodeId, wire::Version), CallError> {
+) -> Result<(NodeId, Option<NodeKind>, wire::Version), CallError> {
     let (id, root, names) = match node {
         Node::Path(root, names) => (None, root, &names[..]),
         Node::Id(id) => (Some(*id), &TreeRoot::Root, &[][..]),
     };
     let found = resolve(client, branch, at, root, names).await?;
-    Ok((id.unwrap_or(found.id), found.version))
+    Ok(match id {
+        Some(id) => (id, None, found.version),
+        None => (found.id, Some(found.kind), found.version),
+    })
 }

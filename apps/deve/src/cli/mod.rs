@@ -2,33 +2,40 @@
 //! library's that builds it: here are the arguments, the time and the answer.
 
 mod args;
+mod detail;
+mod entry;
 mod error;
 mod host;
 mod output;
 pub mod path;
 pub mod prompt;
 mod read;
+mod request;
+mod write;
 
 pub use output::Outcome;
 
 use self::{
     args::{Ask, Command, Common, Invocation, Stop},
+    entry::Notices,
     error::Failure,
     output::{Answer, Output},
 };
-use crate::{checkout::Target, key_file, session, state};
+use crate::{
+    checkout::Target,
+    journal::Journal,
+    key_file,
+    session::{self, Link, within},
+    state::{self, StateRoot},
+};
 use deve_model::wire::Bytes;
 use std::{
     ffi::OsString,
     io::{self, IsTerminal, Write},
     os::unix::ffi::OsStringExt,
     path::PathBuf,
-    time::Duration,
 };
-use tokio::time::{Instant, timeout_at};
-
-/// How long a command waits for a host without `--deadline-ms`.
-const HOST_WAIT: Duration = Duration::from_secs(30);
+use tokio::time::Instant;
 
 /// What a command takes from its process.
 pub struct Env {
@@ -84,12 +91,19 @@ pub fn run(mut env: Env) -> u8 {
 }
 
 fn execute(env: Env, invocation: Invocation) -> Outcome {
+    let form = (invocation.json, invocation.words);
     match invocation.command {
         Command::Host(config) => own_texts(env, host::serve(*config)),
         Command::Recover { store, repo } => own_texts(env, host::recover(&store, repo)),
-        Command::AtHost(common, ask) => {
-            at_host(env, (invocation.json, invocation.words), *common, ask)
-        }
+        Command::AtHost(common, ask) => at_host(env, form, *common, async |found, output| {
+            read_at(found, output, ask).await
+        }),
+        Command::Write(common, write) => at_host(env, form, *common, async |found, output| {
+            write::write(found, output, *write).await
+        }),
+        Command::Request(common, request) => at_host(env, form, *common, async |found, output| {
+            request::run(found, output, request).await
+        }),
     }
 }
 
@@ -105,91 +119,101 @@ fn own_texts(mut env: Env, result: Result<(), String>) -> Outcome {
     Outcome::Refused
 }
 
-/// Ask the store's host, and give its answer in the form asked for.
-fn at_host(mut env: Env, (json, words): (bool, String), common: Common, ask: Ask) -> Outcome {
+/// Run a command of a store, once its places are known, and say how it ended.
+fn at_host(
+    mut env: Env,
+    (json, words): (bool, String),
+    common: Common,
+    command: impl AsyncFnOnce(&Found, &mut Output<'_>) -> Answer,
+) -> Outcome {
     let mut output = Output::new(json, words, env.terminal, &mut env.out, &mut env.err);
-    let place = Place {
-        state_dir: env.state_dir,
-        exe: env.exe,
-        uid: env.uid,
-        common,
+    let found = match find(common, env.state_dir, env.exe, env.uid) {
+        Ok(found) => found,
+        Err(failure) => return output.failed(&failure),
     };
-    let end = place.reach(&mut output, ask);
-    output.end(end)
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
+    let end = match runtime {
+        Ok(runtime) => runtime.block_on(command(&found, &mut output)),
+        Err(error) => Err(Failure::host_io(error).into()),
+    };
+    output.end(end, |stopped| found.why(stopped))
 }
 
-/// Where a command finds its host.
-struct Place {
-    state_dir: io::Result<PathBuf>,
+/// The places of a command. Nothing was contacted for them, or made.
+struct Found {
+    /// The state root.
+    root: PathBuf,
+    /// The store's host.
+    place: session::Place,
+    /// The end of the command's time, unless no clock reaches that.
+    until: Option<Instant>,
+}
+
+impl Found {
+    /// Why the host gave no answer.
+    fn why(&self, stopped: session::Stopped) -> Failure {
+        Failure::stopped(stopped, &self.place.store, self.place.repo)
+    }
+}
+
+fn find(
+    common: Common,
+    default_root: io::Result<PathBuf>,
     exe: io::Result<PathBuf>,
     uid: u32,
-    common: Common,
+) -> Result<Found, Failure> {
+    let deadline = common.deadline;
+    let until = deadline.and_then(|limit| Instant::now().checked_add(limit));
+    let root = match common.state_dir {
+        Some(root) => root,
+        None => default_root.map_err(state::StateError::io(PathBuf::from("~/.deve")))?,
+    };
+    let root = state::root(&root)?;
+    let instance = state::instance(&common.store)?;
+    let repo = state::repository(&root, &instance, common.repo)?;
+    let device_dir = match common.device_dir {
+        Some(directory) => directory,
+        None => {
+            let own = root.join("device");
+            state::checked(&own)?;
+            own
+        }
+    };
+    let place = session::Place {
+        exe: exe.map_err(Failure::host_io)?,
+        store: common.store,
+        instance: Bytes(instance.into_os_string().into_vec()),
+        repo,
+        device_dir,
+        runtime_dir: common.runtime_dir,
+        uid,
+        descriptor: None,
+    };
+    Ok(Found { root, place, until })
 }
 
-impl Place {
-    fn reach(self, output: &mut Output<'_>, ask: Ask) -> Answer {
-        let Common {
-            store,
-            repo,
-            state_dir,
-            device_dir,
-            runtime_dir,
-            deadline,
-        } = self.common;
-        // A bound that no clock reaches is none.
-        let until = deadline.and_then(|limit| Instant::now().checked_add(limit));
-        let root = match state_dir {
-            Some(root) => root,
-            None => self
-                .state_dir
-                .map_err(state::StateError::io(PathBuf::from("~/.deve")))?,
-        };
-        // Everything local comes before the host is contacted.
-        let root = state::root(&root)?;
-        let instance = state::instance(&store)?;
-        let repo = state::repository(&root, &instance, repo)?;
-        let device_dir = match device_dir {
-            Some(directory) => directory,
-            None => {
-                let own = root.join("device");
-                state::checked(&own)?;
-                own
-            }
-        };
-        let target = match &ask {
-            Ask::Checkout(_, _, Some(file)) => Some(Target::find(file, &[&instance, &root])?),
-            _ => None,
-        };
-        let instance = Bytes(instance.into_os_string().into_vec());
-        let place = session::Place {
-            exe: self.exe.map_err(Failure::host_io)?,
-            store: store.clone(),
-            instance: instance.clone(),
-            repo,
-            device_dir,
-            runtime_dir,
-            uid: self.uid,
-            descriptor: None,
-        };
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(Failure::host_io)?
-            .block_on(async {
-                let wait = until.map_or(HOST_WAIT, |until| until - Instant::now());
-                let mut client = session::start(place, wait)
-                    .await
-                    .map_err(|error| Failure::start(error, &store, repo))?;
-                output.reached(repo, instance);
-                let answer = read::answer(&mut client, output, ask, target);
-                match until {
-                    Some(until) => timeout_at(until, answer)
-                        .await
-                        .map_err(|_| Failure::deadline())?,
-                    None => answer.await,
-                }
-            })
-    }
+/// Ask the store's host, and give its answer in the form asked for.
+async fn read_at(found: &Found, output: &mut Output<'_>, ask: Ask) -> Answer {
+    let target = match &ask {
+        Ask::Checkout(_, _, Some(file)) => {
+            let instance = PathBuf::from(OsString::from_vec(found.place.instance.0.clone()));
+            Some(Target::find(file, &[&instance, &found.root])?)
+        }
+        _ => None,
+    };
+    let mut link = Link::new(found.place.clone(), found.until);
+    let client = link.client().await?;
+    output.reached(found.place.repo, found.place.instance.clone());
+    let root = StateRoot::find(&found.root)?;
+    let journal = root.as_ref().map(Journal::find).transpose()?.flatten();
+    let orphaned = match journal {
+        Some(journal) => write::orphaned(&journal, found, &[])?,
+        None => Vec::new(),
+    };
+    output.notices(Notices::counted(orphaned));
+    within(found.until, read::answer(client, output, ask, target)).await?
 }
 
 #[cfg(test)]

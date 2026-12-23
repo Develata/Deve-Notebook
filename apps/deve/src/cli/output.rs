@@ -1,7 +1,8 @@
 //! What a command says (P7, "Output, exit codes and waiting"). Nothing else in the CLI
 //! writes to standard output or standard error, `deve host` and `deve recover` apart.
 
-use super::error::Failure;
+use super::{entry::Notices, error::Failure};
+use crate::session::Stopped;
 use deve_model::{RepoId, json::Encode, wire::Bytes};
 use std::io::{self, Write};
 
@@ -44,6 +45,8 @@ impl Outcome {
 pub enum End {
     /// It failed.
     Failed(Failure),
+    /// It has no host any more. What to say of that depends on the store's place.
+    Stopped(Stopped),
     /// Nobody gets the answer: standard output is closed or full.
     Unwritten(io::Error),
 }
@@ -52,9 +55,24 @@ pub enum End {
 /// pages.
 pub type Answer = Result<Option<Box<dyn Encode>>, End>;
 
+impl From<Stopped> for End {
+    fn from(stopped: Stopped) -> Self {
+        Self::Stopped(stopped)
+    }
+}
+
 impl<E: Into<Failure>> From<E> for End {
     fn from(error: E) -> Self {
         Self::Failed(error.into())
+    }
+}
+
+/// A JSON value that is already written.
+pub(super) struct Json(pub(super) String);
+
+impl Encode for Json {
+    fn write_json(&self, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(self.0.as_bytes())
     }
 }
 
@@ -66,8 +84,16 @@ impl Object {
         Self("{".to_owned())
     }
 
+    /// A member, but for an option without a value.
     pub(super) fn put(self, key: &str, value: &(impl Encode + ?Sized)) -> Self {
-        self.json(key, &value.to_json())
+        match value.absent() {
+            true => self,
+            false => self.json(key, &value.to_json()),
+        }
+    }
+
+    pub(super) fn value(self) -> Json {
+        Json(self.end())
     }
 
     fn json(mut self, key: &str, value: &str) -> Self {
@@ -118,6 +144,16 @@ pub struct Output<'a> {
     terminal: bool,
     command: String,
     host: Option<(RepoId, Bytes)>,
+    /// The command's own write, if it made one.
+    request: Option<Json>,
+    /// Whether a request that this command answers for is still in the journal.
+    unsettled: bool,
+    /// What a command without a method found, if it failed all the same.
+    table: Option<Json>,
+    /// What the command found in the journal and leaves there.
+    notices: Option<Notices>,
+    /// Why a receipt could not be written.
+    unwritten: Option<io::Error>,
     out: &'a mut dyn Write,
     err: &'a mut dyn Write,
 }
@@ -136,6 +172,11 @@ impl<'a> Output<'a> {
             terminal,
             command,
             host: None,
+            request: None,
+            unsettled: false,
+            table: None,
+            notices: None,
+            unwritten: None,
             out,
             err,
         }
@@ -144,6 +185,64 @@ impl<'a> Output<'a> {
     /// A host of this repository and instance answered.
     pub fn reached(&mut self, repo: RepoId, instance: Bytes) {
         self.host = Some((repo, instance));
+    }
+
+    /// Whether a write goes on in the form for programs, which are asked nothing.
+    pub fn is_json(&self) -> bool {
+        self.json
+    }
+
+    /// The command made this write.
+    pub(super) fn made(&mut self, request: Json) {
+        self.request = Some(request);
+    }
+
+    /// From now on a failure is one with a request in the journal that has no terminal
+    /// receipt, or no longer so.
+    pub fn unsettled(&mut self, unsettled: bool) {
+        self.unsettled = unsettled;
+    }
+
+    /// What a command without a method found, although it fails.
+    pub(super) fn table(&mut self, table: Json) {
+        self.table = Some(table);
+    }
+
+    /// What is said of the journal, however the command ends.
+    pub(super) fn notices(&mut self, notices: Notices) {
+        self.notices = Some(notices);
+    }
+
+    /// A terminal receipt, in the only line that has it. It is written and flushed before
+    /// its entry goes (O5), so whoever calls learns whether it was.
+    pub(super) fn settled(&mut self, settled: Object, people: &[String]) -> bool {
+        let written = match self.json {
+            true => self.line(Object::new().json("settled", &settled.end())),
+            false => {
+                let mut lines = String::new();
+                for (n, line) in people.iter().enumerate() {
+                    lines.push_str(if n == 0 { "" } else { "  " });
+                    lines.push_str(&printable(line));
+                    lines.push('\n');
+                }
+                let written = self.out.write_all(lines.as_bytes());
+                written.and_then(|()| self.out.flush())
+            }
+        };
+        match written {
+            Ok(()) => true,
+            Err(error) => {
+                self.unwritten = Some(error);
+                self.unsettled = true;
+                false
+            }
+        }
+    }
+
+    /// The end of a command that could not give a receipt.
+    pub fn not_given(&mut self) -> End {
+        let error = self.unwritten.take();
+        End::Unwritten(error.unwrap_or_else(|| io::ErrorKind::BrokenPipe.into()))
     }
 
     /// One page of a listing: programs get the wire's own value, and people what `people`
@@ -176,58 +275,90 @@ impl<'a> Output<'a> {
         .map_err(End::Unwritten)
     }
 
-    /// The command is at its end.
-    pub fn end(mut self, end: Answer) -> Outcome {
+    /// The command is at its end. `why` explains one that has no host any more.
+    pub fn end(mut self, end: Answer, why: impl FnOnce(Stopped) -> Failure) -> Outcome {
         let written = end.and_then(|result| {
             if !self.json {
-                return self.out.flush().map_err(End::Unwritten);
+                self.out.flush().map_err(End::Unwritten)?;
+                // Whether that could be said or not, the command is done.
+                let _ = self.noticed();
+                return Ok(());
             }
-            let mut last = self.last(Outcome::Done);
-            if let Some(result) = result {
-                last = last.put("result", &*result);
-            }
+            let result = result.map(|result| Json(result.to_json()));
+            let last = self.last(Outcome::Done, result, None);
             self.line(last).map_err(End::Unwritten)
         });
         match written {
             Ok(()) => Outcome::Done,
             Err(End::Failed(failure)) => self.failed(&failure),
+            Err(End::Stopped(stopped)) => self.failed(&why(stopped)),
             Err(End::Unwritten(error)) => self.unwritten(&error),
         }
     }
 
     /// The command failed.
     pub fn failed(mut self, failure: &Failure) -> Outcome {
+        let outcome = self.outcome(failure.outcome);
+        let hint = failure
+            .start
+            .as_ref()
+            .and_then(|start| start.hint.as_deref());
         let written = if self.json {
             let mut error = Object::new().put("code", failure.code.as_str());
             if let Some(detail) = &failure.detail {
                 error = error.json("detail", detail);
             }
             error = error.put("message", explanation(failure).as_str());
-            let mut last = self.last(failure.outcome).json("error", &error.end());
-            if let Some(hint) = failure
-                .start
-                .as_ref()
-                .and_then(|start| start.hint.as_deref())
-            {
-                last = last.json("notices", &Object::new().put("hint", hint).end());
-            }
+            let table = self.table.take();
+            let last = self.last(outcome, table, Some((error.value(), hint)));
             self.line(last)
         } else {
-            self.told(failure)
+            self.told(failure).and_then(|()| self.noticed())
         };
         // Whether it could be said or not, it failed.
         let _ = written;
-        failure.outcome
+        outcome
     }
 
-    fn last(&self, outcome: Outcome) -> Object {
-        let last = Object::new()
+    /// The class of a failure, which depends on what the command leaves in the journal.
+    fn outcome(&self, outcome: Outcome) -> Outcome {
+        match (outcome, self.unsettled) {
+            (Outcome::Refused, true) => Outcome::Unsettled,
+            (outcome, _) => outcome,
+        }
+    }
+
+    /// The last line. An error comes with what to do about it, if there is something.
+    fn last(
+        &self,
+        outcome: Outcome,
+        result: Option<Json>,
+        error: Option<(Json, Option<&str>)>,
+    ) -> Object {
+        let mut last = Object::new()
             .put("outcome", outcome.name())
             .put("command", self.command.as_str());
-        match &self.host {
-            Some((repo, instance)) => last.put("repo", repo).put("instance", instance),
-            None => last,
+        if let Some((repo, instance)) = &self.host {
+            last = last.put("repo", repo).put("instance", instance);
         }
+        last = last.put("request", &self.request).put("result", &result);
+        let (error, hint) = error.unzip();
+        last = last.put("error", &error);
+        let hint = hint.flatten();
+        let notices = self.notices.as_ref().map(Notices::object);
+        if notices.is_none() && hint.is_none() {
+            return last;
+        }
+        let notices = notices.unwrap_or_else(Object::new);
+        last.put("notices", &notices.put("hint", &hint).value())
+    }
+
+    fn noticed(&mut self) -> io::Result<()> {
+        let lines = self.notices.as_ref().map(Notices::lines);
+        for line in lines.into_iter().flatten() {
+            writeln!(self.err, "{}", printable(&line))?;
+        }
+        self.err.flush()
     }
 
     fn line(&mut self, object: Object) -> io::Result<()> {
@@ -271,8 +402,9 @@ impl<'a> Output<'a> {
                 "deve {}: the answer could not be written: {error}",
                 self.command
             );
+            let _ = self.noticed();
         }
-        Outcome::Refused
+        self.outcome(Outcome::Refused)
     }
 }
 
@@ -337,6 +469,10 @@ mod tests {
         }
     }
 
+    fn never(stopped: Stopped) -> Failure {
+        panic!("{stopped:?}")
+    }
+
     fn failure(outcome: Outcome) -> Failure {
         Failure {
             outcome,
@@ -362,11 +498,58 @@ mod tests {
             Some(failure) => output.failed(failure),
             None => {
                 let end = output.people(|out| out.write_all(b"state: value\n"));
-                output.end(end.map(|()| Some(Box::new("value") as Box<dyn Encode>)))
+                let end = end.map(|()| Some(Box::new("value") as Box<dyn Encode>));
+                output.end(end, never)
             }
         };
         let text = |bytes| String::from_utf8(bytes).unwrap();
         (outcome.code(), text(out), text(err))
+    }
+
+    /// A receipt is given once it is written and flushed. One that cannot be leaves its
+    /// request in the journal, whatever comes next.
+    #[test]
+    fn a_receipt_that_cannot_be_written_is_not_given() {
+        let settled = || {
+            Object::new()
+                .put("method", "doc.create")
+                .put("none", &None::<&str>)
+        };
+        let people = ["one".to_owned(), "a\u{1b}b".to_owned()];
+        for json in [false, true] {
+            let mut err = Vec::new();
+            let mut closed = Closed;
+            let mut output = Output::new(json, "x".to_owned(), false, &mut closed, &mut err);
+            assert!(!output.settled(settled(), &people));
+            let end = output.not_given();
+            assert_eq!(output.end(Err(end), never), Outcome::Unsettled);
+            let err = String::from_utf8(err).unwrap();
+            assert_eq!(err.is_empty(), json, "{err}");
+        }
+        for (json, expected) in [
+            (true, "{\"settled\":{\"method\":\"doc.create\"}}\n"),
+            (false, "one\n  a\\u{1b}b\n"),
+        ] {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let mut output = Output::new(json, "x".to_owned(), false, &mut out, &mut err);
+            assert!(output.settled(settled(), &people));
+            assert_eq!(String::from_utf8(out).unwrap(), expected);
+        }
+    }
+
+    /// The class of a failure follows the journal, but for a usage error.
+    #[test]
+    fn a_failure_with_a_request_in_the_journal_is_unsettled() {
+        for (outcome, unsettled, code) in [
+            (Outcome::Refused, true, 3),
+            (Outcome::Refused, false, 1),
+            (Outcome::Usage, true, 2),
+        ] {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let mut output = Output::new(true, "x".to_owned(), false, &mut out, &mut err);
+            output.unsettled(unsettled);
+            assert_eq!(output.failed(&failure(outcome)).code(), code);
+        }
     }
 
     #[test]
@@ -437,11 +620,14 @@ mod tests {
             let (mut out, mut err) = (Closed, Vec::new());
             let name = || "repo status".to_owned();
             let output = Output::new(json, name(), false, &mut out, &mut err);
-            assert_eq!(output.end(Ok(Some(Box::new("value")))), json_only(json));
+            assert_eq!(
+                output.end(Ok(Some(Box::new("value"))), never),
+                json_only(json)
+            );
             let mut output = Output::new(json, name(), false, &mut out, &mut err);
             let page = output.page(&"value", |out| out.write_all(b"value"));
             assert!(matches!(page, Err(End::Unwritten(_))));
-            assert_eq!(output.end(page.map(|()| None)), Outcome::Refused);
+            assert_eq!(output.end(page.map(|()| None), never), Outcome::Refused);
             assert_eq!(err.is_empty(), json);
         }
     }
@@ -464,7 +650,7 @@ mod tests {
                     .page(&page, |out| writeln!(out, "row {page}"))
                     .unwrap();
             }
-            let outcome = output.end(end());
+            let outcome = output.end(end(), never);
             let text = |bytes| String::from_utf8(bytes).unwrap();
             (outcome, text(out), text(err))
         };
