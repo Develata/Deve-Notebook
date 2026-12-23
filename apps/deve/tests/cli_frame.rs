@@ -458,6 +458,35 @@ impl Write for Stream {
     }
 }
 
+/// The answer to a client of another version.
+fn incompatible(hello: &str) -> Fate {
+    let call: Value = serde_json::from_str(hello).unwrap();
+    let error = Error::IncompatibleClient(IncompatibleDetail {
+        reason: IncompatibleReason::Version(SupportedVersions { supported: vec![2] }),
+    });
+    let answer = format!(
+        r#"{{"jsonrpc":"2.0","id":{},"error":{}}}"#,
+        call["id"],
+        error.to_json()
+    );
+    Fate::Say(answer)
+}
+
+#[test]
+fn a_host_of_another_version() {
+    let mut f = Fixture::new();
+    let elsewhere = f.base.path().join("elsewhere");
+    private(&elsewhere);
+    let run = std::mem::replace(&mut f.run, elsewhere.clone());
+    let _host = ready(&f, deve());
+    f.run = run;
+    let seen = relay(&f, &elsewhere, incompatible);
+    let args = ["--store", f.store.to_str().unwrap(), "--repo", &f.pin()];
+    let said = refused(status(&f, &args), "IncompatibleClient");
+    assert!(said.contains("another version"), "{said}");
+    assert_eq!(seen.methods(), ["hello"], "no request is sent");
+}
+
 #[test]
 fn a_host_that_cannot_be_used() {
     let mut f = Fixture::new();
