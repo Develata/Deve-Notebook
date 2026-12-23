@@ -86,10 +86,11 @@ const TEXT: &str = "one \u{1b}[31mline\nand\ta second, which is longer than a pa
 const PROPOSALS: [BranchId; 2] = [BranchId([0x51; 16]), BranchId([0x52; 16])];
 
 /// What the tests read: a directory, a document with every kind of history, two anchors of
-/// one name, two aliases, two grants and a revocation.
+/// one name, two aliases, three grants and a revocation.
 struct Notebook {
-    /// One for every proposal, one for two, and the second's revocation.
-    grants: [OpId; 3],
+    /// One for every proposal, one for two, that one's revocation, and one for every
+    /// proposal with two authors.
+    grants: [OpId; 4],
     notes: OpId,
     /// The document's ops: an insertion, a deletion, its undo and the undo's.
     ops: [OpId; 4],
@@ -145,8 +146,16 @@ async fn notebook(f: &Fixture, peer: &mut Peer) -> Notebook {
     });
     let revocation = Call::EntrySubmit(f.entry(21, &signed(&revocation)));
     let revocation = committed(peer.call(&revocation).await.unwrap());
+    let mut wide = grant_op(f.repo, f.key(), 22, [revocation].into());
+    if let Payload::Grant(grant) = &mut wide.payload {
+        let mut second = grant.authors[0].clone();
+        second.actor = ActorId([4; 32]);
+        grant.authors.push(second);
+    }
+    let wide = Call::EntrySubmit(f.entry(22, &signed(&wide)));
+    let wide = committed(peer.call(&wide).await.unwrap());
     Notebook {
-        grants: [f.genesis(), grant, revocation],
+        grants: [f.genesis(), grant, revocation, wide],
         notes,
         ops: [inserted, deleted, undone, redone],
         anchors: anchors.try_into().unwrap(),
@@ -407,17 +416,23 @@ fn every_listing_is_what_a_raw_client_reads() {
         );
         // Each grant once too, with all that came in its fragments.
         let text = done(ask(&f, &["identity", "grants"], &[]));
-        let [first, second, revocation] = book.grants.map(id);
+        let [first, second, revocation, third] = book.grants.map(id);
         for part in [
             format!("\n{first} grants {key_text} "),
             format!("\n{second} grants {key_text} "),
             format!("\n{revocation} revokes {second} revoked\n"),
-            "  every proposal branch\n".to_owned(),
+            format!("\n{third} grants {key_text} "),
+            format!("  author {} person ", id(ActorId([4; 32]))),
             format!("  proposal branch {}\n", id(PROPOSALS[0])),
             format!("  proposal branch {}\n", id(PROPOSALS[1])),
         ] {
             assert_eq!(text.matches(&part).count(), 1, "{part:?}: {text}");
         }
+        assert_eq!(
+            text.matches("  every proposal branch\n").count(),
+            2,
+            "{text}"
+        );
         // And an anchor is what `--at` takes.
         let text = done(ask(&f, &["anchor", "list"], &[]));
         let at_first = format!("anchor:{}", id(book.anchors[0]));
