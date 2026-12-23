@@ -358,12 +358,17 @@ impl Writer {
     /// After a commit: wake the streams, and read the host key's session
     /// again, since only a commit changes its grants. It happens before the
     /// job's answer, so a client that has the answer finds the new session.
+    /// After a failure neither happens: core may hold a position that no view
+    /// was built for (P6, "Failures").
     fn publish(&mut self) {
+        if self.failure.is_some() {
+            return;
+        }
         let tip = self.engine.delivery_position().number;
         let committed = self
             .tip
             .send_if_modified(|seen| std::mem::replace(seen, tip) != tip);
-        if committed && self.failure.is_none() {
+        if committed {
             match self.engine.open_session(self.host) {
                 Ok(session) => {
                     let _ = self.opening.send_replace(Ok(session));

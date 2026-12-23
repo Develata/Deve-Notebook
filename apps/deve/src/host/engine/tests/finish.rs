@@ -154,3 +154,54 @@ fn finish_checks_decode_then_digest_then_repository() {
     refuse(&foreign, wrong, mismatch(request.digest()));
     engine.close().unwrap();
 }
+
+/// The tip is what wakes the streams: a commit whose views failed to update
+/// does not move it, though core has taken its position by then.
+#[cfg(feature = "testkit")]
+#[test]
+fn a_failed_view_update_publishes_no_tip() {
+    use deve_ledger::store::{ViewUpdateFault, with_view_update_fault};
+    run(async {
+        let db = Db::new();
+        // With room for views, making a node updates a resident one.
+        let key = Box::new(DeviceKey::open(&db.config.device_dir).unwrap());
+        let engine = Engine::new(
+            db.store(),
+            db.dir.path(),
+            8 << 20,
+            key,
+            Box::new(|| Some(1)),
+        )
+        .unwrap();
+        let host = db.context.host_key;
+        let session = engine.open_session(host).unwrap();
+        let services = Services {
+            clock: Arc::new(|| Some(1)),
+            hooks: Arc::new(()),
+            log: None,
+            // The first update of a resident document.
+            scope: Some(Box::new(|run| {
+                with_view_update_fault(1, ViewUpdateFault::Io, run)
+            })),
+        };
+        let instance = &db.context.instance.0;
+        let mut worker =
+            Worker::start(engine, session, host, &db.config, instance, services).unwrap();
+        let mut a = db.connect(&worker, 1).await;
+        let grant = db.entry(1, &db.grant(1, Frontier::root()));
+        committed(&a.write(&Call::EntrySubmit(grant)).await);
+        a.disconnect().await;
+        // A new hello takes the author the grant names.
+        let mut a = db.connect(&worker, 2).await;
+        let before = *worker.tip.borrow();
+        assert!(matches!(
+            a.call(&db.command(2, create())).await,
+            Response::Error(Error::StoreIo(_))
+        ));
+        (&mut worker.stopped).await.unwrap();
+        a.disconnect().await;
+        worker.queue.wait_idle().await;
+        assert_eq!(*worker.tip.borrow(), before);
+        assert!(worker.shutdown().is_err());
+    });
+}
