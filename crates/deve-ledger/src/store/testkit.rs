@@ -703,7 +703,7 @@ impl Store {
             let rows = super::disk::ReadRows::read(&txn)?;
             assert!(self.hot.within_budget());
             for (doc, charge, text) in self.hot.entries() {
-                assert_eq!(text.charge(), Some(*charge));
+                assert_eq!(text.charge(), *charge);
                 assert!(
                     text.same_state(&super::engine::load_text(&rows, &self.versions, *doc)?),
                     "hot replica disagrees for {doc:?}"

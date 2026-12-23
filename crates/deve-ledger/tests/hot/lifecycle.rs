@@ -3,7 +3,7 @@ use crate::fixture::{
 };
 use crate::harness::{descriptor, frame, insert, node, text_op};
 use crate::persistent::{Directory, NO_TIME};
-use crate::support::{World, repo};
+use crate::support::{Signed, World, repo};
 use deve_ledger::store::{
     CrashEvent, Limits, Options, ReceiptState, Settlement, Store, StoreError, with_crash_observer,
 };
@@ -13,45 +13,66 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 #[cfg(feature = "store-metrics")]
-use crate::{fixture::make_doc, support::Signed};
+use crate::fixture::make_doc;
 #[cfg(feature = "store-metrics")]
 use deve_model::{NodeId, OpId};
 
-fn resident(store: &Store, expected: &[(DocId, u64)]) {
-    assert_eq!(store.test_hot(), expected);
+/// The resident documents, most recent first, each charged what it holds.
+fn resident(store: &Store, expected: &[DocId]) {
+    let docs: Vec<_> = store.test_hot().into_iter().map(|(doc, _)| doc).collect();
+    assert_eq!(docs, expected);
     store.test_check_hot().unwrap();
+}
+
+/// The charge of each op's document after the op, with every replica kept,
+/// after the ops of `names`. A charge follows the containers' layout, so
+/// budgets are taken from here and not written down.
+fn charges(world: &World, names: &[&str], ops: &[&Signed]) -> Vec<u64> {
+    let dir = Directory::new();
+    let mut store = start(&dir, hot_options(u64::MAX));
+    seed(&mut store, world, names);
+    let charge = |op: &&Signed| {
+        admit(&mut store, op);
+        store.test_hot()[0].1
+    };
+    ops.iter().map(charge).collect()
 }
 
 #[test]
 fn hot_lru_a_b_a_and_read_does_not_promote() {
     let dir = Directory::new();
     let world = World::build();
-    let options = hot_options(5_100);
+    let too_large = text_op(&world, "c0", insert(0, "z"), &[world.id("tX")], &[], 1000);
+    let next = text_op(&world, "c0", insert(0, "y"), &[too_large.id], &[], 1001);
+    let [t0, x, y] = ["t0", "tX", "tm"].map(|name| world.get(name));
+    let of = charges(&world, &["g1", "c0", "m1"], &[t0, x, &too_large, &next, y]);
+    // Room for A with three ops, and neither for both nor for A with four.
+    let budget = of[2];
+    assert!(budget < of[3] && budget >= of[4] && budget < of[0] + of[4]);
+    let options = hot_options(budget);
     let mut store = start(&dir, options);
     seed(&mut store, &world, &["g1", "c0", "m1"]);
     let a = first_doc(&world);
     let b = node(&world, "m1");
     resident(&store, &[]);
     admit(&mut store, world.get("t0"));
-    resident(&store, &[(a, 4_762)]);
+    resident(&store, &[a]);
     admit(&mut store, world.get("tm"));
-    resident(&store, &[(b, 4_757)]);
+    resident(&store, &[b]);
     store.set_a3_counting(true);
     assert_eq!(store.text(&a).unwrap().as_deref(), Some("ab"));
-    resident(&store, &[(b, 4_757)]);
+    resident(&store, &[b]);
     assert_eq!(store.take_a3_counters().trusted_replay, 1);
     admit(&mut store, world.get("tX"));
     let c = store.take_a3_counters();
     assert_eq!(c.hot_hits, 0);
     assert_eq!(c.trusted_replay, 1);
-    resident(&store, &[(a, 4_915)]);
-    let too_large = text_op(&world, "c0", insert(0, "z"), &[world.id("tX")], &[], 1000);
+    resident(&store, &[a]);
     admit(&mut store, &too_large);
     let c = store.take_a3_counters();
     assert_eq!(c.hot_hits, 1);
     assert_eq!(c.trusted_replay, 0);
-    resident(&store, &[(a, 5_068)]);
-    let next = text_op(&world, "c0", insert(0, "y"), &[too_large.id], &[], 1001);
+    resident(&store, &[a]);
     admit(&mut store, &next);
     resident(&store, &[]);
     store.close().unwrap();
@@ -74,7 +95,7 @@ fn hot_rejected_trial_drops_applied_and_woken_then_held_replicas() {
     seed(&mut store, &world, &["g1", "c0", "m1", "t0", "tm"]);
     let a = first_doc(&world);
     let b = node(&world, "m1");
-    resident(&store, &[(b, 4_757), (a, 4_762)]);
+    resident(&store, &[b, a]);
     let trigger = world.get("tX");
     let waiter = doc_edit(
         &world,
@@ -88,7 +109,7 @@ fn hot_rejected_trial_drops_applied_and_woken_then_held_replicas() {
         store.deliver(&frame(&waiter), NO_TIME).unwrap(),
         Response::New(State::Parked)
     );
-    resident(&store, &[(b, 4_757), (a, 4_762)]);
+    resident(&store, &[b, a]);
 
     let held = Rc::new(Cell::new(0));
     let trace = held.clone();
@@ -135,10 +156,10 @@ fn hot_rejected_trial_drops_applied_and_woken_then_held_replicas() {
     let bb = doc_edit(&world, b, insert(0, "b"), &[world.id("tm")], &[], 1002);
     admit(&mut store, &aa);
     assert_eq!(store.take_a3_counters().trusted_replay, 1);
-    resident(&store, &[(a, 4_915)]);
+    resident(&store, &[a]);
     admit(&mut store, &bb);
     assert_eq!(store.take_a3_counters().trusted_replay, 1);
-    resident(&store, &[(b, 4_910), (a, 4_915)]);
+    resident(&store, &[b, a]);
     let snapshot = store.snapshot().unwrap();
     store.close().unwrap();
     assert_eq!(open(&dir, options).snapshot().unwrap(), snapshot);
@@ -162,31 +183,31 @@ fn hot_waiting_trial_claim_replacement_terminal_and_rebuild() {
             .settle_signed_entry(request(2), repo("R1"), [2; 32], &frames, NO_TIME)
             .unwrap()
     };
-    resident(&store, &[(b, 4_757), (a, 4_762)]);
+    resident(&store, &[b, a]);
     assert_eq!(
         settle(&mut store),
         Settlement::Waiting {
             missing: vec![unblock.id]
         }
     );
-    resident(&store, &[(b, 4_757)]);
+    resident(&store, &[b]);
     admit(&mut store, &unblock);
-    resident(&store, &[(b, 4_910)]);
+    resident(&store, &[b]);
     let receipt = settle(&mut store);
     assert!(matches!(&receipt, Settlement::Receipt(r) if r.state == ReceiptState::Committed));
-    resident(&store, &[(b, 5_063), (a, 4_915)]);
+    resident(&store, &[b, a]);
     assert_eq!(settle(&mut store), receipt);
     assert_eq!(
         store.deliver(&frame(append), NO_TIME).unwrap(),
         Response::Duplicate(State::Admitted)
     );
-    resident(&store, &[(b, 5_063), (a, 4_915)]);
+    resident(&store, &[b, a]);
     store.fail_rebuild_before_commit();
     assert!(matches!(
         store.rebuild_derived(),
         Err(StoreError::InjectedRebuildFault)
     ));
-    resident(&store, &[(b, 5_063), (a, 4_915)]);
+    resident(&store, &[b, a]);
     store.rebuild_derived().unwrap();
     resident(&store, &[]);
     let snapshot = store.snapshot().unwrap();
@@ -201,7 +222,13 @@ fn hot_waiting_trial_claim_replacement_terminal_and_rebuild() {
 fn hot_differential_three_budgets_and_raise_after_hold() {
     let world = World::build();
     let a = first_doc(&world);
-    for budget in [0, 5_100, u64::MAX] {
+    // Room for one of the two documents at a time.
+    let one = charges(
+        &world,
+        &["g1", "c0", "m1"],
+        &[world.get("t0"), world.get("tm")],
+    );
+    for budget in [0, one[0] + one[1] - 1, u64::MAX] {
         let dir = Directory::new();
         let options = Options {
             limits: Limits::uniform(5),
@@ -273,10 +300,13 @@ fn hot_differential_three_budgets_and_raise_after_hold() {
 #[cfg(feature = "store-metrics")]
 #[test]
 fn hot_budget_four_replicas_differential_evicts_least_recently_used_replica() {
-    const FOUR_REPLICA_BUDGET: u64 = 20_000;
     let dir = Directory::new();
     let world = World::build();
-    let mut store = start(&dir, hot_options(FOUR_REPLICA_BUDGET));
+    // Three documents of one op, and one of two.
+    let append = text_op(&world, "c0", insert(1, "y"), &[world.id("t0")], &[], 2_005);
+    let of = charges(&world, &["g1", "c0"], &[world.get("t0"), &append]);
+    let budget = 3 * of[0] + of[1];
+    let mut store = start(&dir, hot_options(budget));
     let mut ledger = Ledger::new(repo("R1"), &descriptor(), &[1]).unwrap();
     let mut deliver = |store: &mut Store, op: &Signed| {
         let wire = frame(op);
@@ -326,21 +356,21 @@ fn hot_budget_four_replicas_differential_evicts_least_recently_used_replica() {
     assert_eq!(resident_docs(&store), [e, a, d, c]);
     let after = store.test_hot();
     let incoming = after[0].1;
-    assert!(before + incoming > FOUR_REPLICA_BUDGET);
+    assert!(before <= budget && before + incoming > budget);
     println!(
         "budget={} B, MRU to LRU [A,D,C,B] ({before} B) + E ({incoming} B) -> [E,A,D,C] ({} B); evicted B",
-        FOUR_REPLICA_BUDGET,
+        budget,
         after.iter().map(|(_, charge)| charge).sum::<u64>(),
     );
 }
 
 #[cfg(feature = "store-metrics")]
 #[test]
-fn hot_budget_below_fixed_term_drops_each_judging_replica_between_transactions() {
-    const SUB_FIXED_TERM_BUDGET: u64 = deve_ledger::store::JudgingReplica::COEFFICIENTS[3] - 1;
+fn hot_budget_below_the_smallest_replica_drops_each_between_transactions() {
     let dir = Directory::new();
     let world = World::build();
-    let mut store = start(&dir, hot_options(SUB_FIXED_TERM_BUDGET));
+    let smallest = charges(&world, &["g1", "c0"], &[world.get("t0")])[0];
+    let mut store = start(&dir, hot_options(smallest - 1));
     seed(&mut store, &world, &["g1", "c0"]);
     store.set_a3_counting(true);
     admit(&mut store, world.get("t0"));
@@ -357,4 +387,14 @@ fn hot_budget_below_fixed_term_drops_each_judging_replica_between_transactions()
         assert_eq!(work.trusted_replay, intent - 999);
         tip = append.id;
     }
+}
+
+/// The shared suites at `SMALL_BUDGET` keep two small replicas and evict
+/// for a third.
+#[cfg(feature = "store-metrics")]
+#[test]
+fn hot_budget_small_is_between_two_and_three_replicas() {
+    let world = World::build();
+    let one = charges(&world, &["g1", "c0"], &[world.get("t0")])[0];
+    assert!((2 * one..3 * one).contains(&super::SMALL_BUDGET), "{one} B");
 }
