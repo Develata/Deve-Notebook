@@ -159,6 +159,8 @@ impl<'d> Publication<'d> {
         synced(self.file(), None);
         #[cfg(test)]
         checkpoint("temp-synced");
+        #[cfg(feature = "testkit")]
+        crate::steps::reached("temp-synced");
         Ok(())
     }
 

@@ -6,7 +6,7 @@ use super::step::Unsendable;
 use deve_ledger::store::codec::RequestKey;
 use deve_model::{
     RepoId, SignerKey,
-    request::{RequestV1, request_digest},
+    request::{CommandV1, RequestForm, RequestV1, request_digest},
     wire::decode_assembled,
 };
 use sha2::{Digest, Sha256};
@@ -329,18 +329,16 @@ impl Entry {
 
     /// Whether `request` is canonical and the one that `repo` and `digest` name.
     pub(super) fn holds_its_request(&self) -> bool {
-        // A command is decoded without the field bounds: a request that the host refuses
-        // for them is still the one that was made. The form follows `version` and `repo`.
-        let mut frames = Vec::new();
-        let repo = match self.request.get(34) {
-            Some(1) => RequestV1::decode_command(&self.request)
-                .map(|request| request.repo)
-                .ok(),
-            _ => decode_assembled(&self.request, true, &mut frames)
-                .map(|request| request.repo)
-                .ok(),
-        };
-        repo == Some(self.head.repo) && request_digest(&self.request) == self.head.digest
+        decode(&self.request).is_some_and(|(repo, _)| repo == self.head.repo)
+            && request_digest(&self.request) == self.head.digest
+    }
+
+    /// The request, as a call carries it.
+    ///
+    /// # Panics
+    /// If the entry was neither checked nor published.
+    pub fn form(&self) -> Form<'_> {
+        decode(&self.request).expect("a canonical request").1
     }
 
     /// Whether it was made for this repository at this store path.
@@ -351,6 +349,31 @@ impl Entry {
             Err(Unsendable::Instance)
         }
     }
+}
+
+/// A request without its repository.
+#[derive(Debug)]
+pub enum Form<'a> {
+    /// A command, which the host signs.
+    Command(CommandV1<'a>),
+    /// The frames of a signed entry, at least one.
+    Entry(Vec<&'a [u8]>),
+}
+
+/// The repository and the form of a canonical request.
+fn decode(request: &[u8]) -> Option<(RepoId, Form<'_>)> {
+    // A command is decoded without the field bounds: a request that the host refuses for
+    // them is still the one that was made. The form follows `version` and `repo`.
+    if request.get(34) == Some(&1) {
+        let request = RequestV1::decode_command(request).ok()?;
+        let RequestForm::Command(command) = request.form else {
+            unreachable!("decoded as a command")
+        };
+        return Some((request.repo, Form::Command(command)));
+    }
+    let mut frames = Vec::new();
+    let repo = decode_assembled(request, true, &mut frames).ok()?.repo;
+    Some((repo, Form::Entry(frames)))
 }
 
 /// The receipt of a rejection, as the host gives it.

@@ -17,7 +17,7 @@ mod fixtures;
 mod tests;
 
 use files::{Opened, Publication};
-pub use format::{Entry, EntryId, Head, Rejection, Target, TargetKind};
+pub use format::{Entry, EntryId, Form, Head, Rejection, Target, TargetKind};
 
 #[cfg(test)]
 use crate::test_support::checkpoint;
@@ -33,7 +33,7 @@ use std::{
     ffi::{CStr, CString},
     fs::File,
     io::{self, BufReader, BufWriter, Seek, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::Instant,
 };
 use step::{Answer, End, Event, Role, State, Step, Unsendable};
@@ -199,6 +199,20 @@ impl<'r> Journal<'r> {
             (seq.is_none(), seq, id.0.creating_key, id.0.request_id)
         });
         Ok(look)
+    }
+
+    /// The names in `rejected/` that are none of a record's.
+    pub fn unknown_records(&self) -> Result<Vec<CString>, StateError> {
+        let Some(rejected) = self.root.find_directory(REJECTED)? else {
+            return Ok(Vec::new());
+        };
+        let failed = StateError::io(self.root.path(REJECTED));
+        let mut names = rejected.names().map_err(failed)?;
+        names.retain(|name| {
+            !matches!(Name::parse(name), Some(Name::Record(..)))
+                && !crate::key_file::is_temp_name(name.to_bytes(), b".")
+        });
+        Ok(names)
     }
 
     /// Whether another process works on this entry, or `None` if there is none.
@@ -371,6 +385,8 @@ pub struct Work<'j> {
     entry: Option<Entry>,
     rejection: Option<Rejection>,
     record: Option<Record<'j>>,
+    /// The rejected record, once it has its name.
+    recorded: Option<PathBuf>,
 }
 
 /// A rejected record that is being written.
@@ -394,7 +410,18 @@ impl<'j> Work<'j> {
             entry: None,
             rejection: None,
             record: None,
+            recorded: None,
         }
+    }
+
+    /// The entry, once it was checked, or as it was made.
+    pub fn entry(&self) -> Option<&Entry> {
+        self.entry.as_ref()
+    }
+
+    /// Where the rejected record is that this work published.
+    pub fn record(&self) -> Option<&Path> {
+        self.recorded.as_deref()
     }
 
     /// Do the steps on files up to the next one that needs the caller.
@@ -461,6 +488,8 @@ impl<'j> Work<'j> {
     fn advance(&mut self, event: Event) {
         #[cfg(test)]
         checkpoint(&format!("{:?}", self.state.step()));
+        #[cfg(feature = "testkit")]
+        crate::steps::reached(&format!("{:?}", self.state.step()));
         self.state = self.state.next(event);
     }
 
@@ -508,7 +537,7 @@ impl<'j> Work<'j> {
                 }
                 match self.record.take_if(|record| record.left == 0) {
                     Some(record) => {
-                        self.publish_record(record)?;
+                        self.recorded = Some(self.publish_record(record)?);
                         Event::Done
                     }
                     None => return Ok(None),
@@ -578,12 +607,14 @@ impl<'j> Work<'j> {
         Ok(true)
     }
 
-    fn publish_record(&self, record: Record<'_>) -> Result<(), StateError> {
+    fn publish_record(&self, record: Record<'_>) -> Result<PathBuf, StateError> {
         let publish = || -> io::Result<_> {
             let (out, checksum) = record.out.finish()?;
             let mut publication = out.into_inner()?;
             publication.sync()?;
-            publication.rename(&Name::Record(self.id, checksum).file())
+            let name = Name::Record(self.id, checksum);
+            publication.rename(&name.file())?;
+            Ok(self.journal.path(&name))
         };
         publish().map_err(StateError::io(self.journal.root.path(REJECTED)))
     }
