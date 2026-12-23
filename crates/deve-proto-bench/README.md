@@ -919,8 +919,9 @@ target/release/wire load --corpus "$CORPUS" --work "$NEW_DIR" \
   `--smoke` is seconds of a small load. A run that is not a smoke needs a release build
   with `DEVE_BUILD_COMMIT`, and never writes over an artifact. The shipped host takes
   four connections, so more clients need a host built for them.
-- `--memory-limit` and `--peak-line` are recorded, and the host's peak is compared with
-  the line. They set no limit: the container does.
+- `--memory-limit` and `--peak-line` are recorded. They set no limit: the container
+  does. `peak_line_verdict` in the artifact says `passed`, `missed` or `not judged`.
+  The exit code does not: it says only that the load ran as it should.
 - `--work` must not exist. It gets a copy of the store, checked against the setup
   record, the device key of the corpus's first person and the host's runtime directory.
   The host's log is `host.log` there.

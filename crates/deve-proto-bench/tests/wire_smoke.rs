@@ -153,7 +153,8 @@ fn load_runs_the_workload_through_the_host() {
     let out = dir.join("load.json");
     let mut load = Command::new(env!("CARGO_BIN_EXE_wire"));
     load.args(["load", "--smoke", "--people", "2", "--agents", "2"])
-        .args(["--memory-limit", "768000000", "--peak-line", "700000000"])
+        // A line no host can meet: the run still ends well, and says so.
+        .args(["--memory-limit", "768000000", "--peak-line", "1"])
         .arg("--corpus")
         .arg(&data)
         .arg("--work")
@@ -166,6 +167,7 @@ fn load_runs_the_workload_through_the_host() {
 
     let v: Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
     assert_eq!(v["exit_code"], 0);
+    assert_eq!(v["peak_line_verdict"], "missed");
     assert_eq!(v["scale"], "smoke");
     for empty in ["findings", "incomplete"] {
         assert_eq!(v[empty], serde_json::json!([]), "{empty}");

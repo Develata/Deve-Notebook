@@ -114,6 +114,15 @@ impl Plan {
     }
 }
 
+/// Whether the host's peak stayed within the line the run was given.
+fn peak_line_verdict(line: Option<u64>, peak: Option<u64>) -> &'static str {
+    match line.zip(peak) {
+        Some((line, peak)) if peak <= line => "passed",
+        Some(_) => "missed",
+        None => "not judged",
+    }
+}
+
 /// What a connection reports once it watches its documents.
 type Initial = Result<Vec<(usize, Vec<OpId>, u32)>>;
 
@@ -658,7 +667,14 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         && driven.unpublished == 0
         && differ.as_ref().is_some_and(Vec::is_empty);
     let (latencies, samples) = latency(&driven);
-    let measured = peak.value();
+    let verdict = peak_line_verdict(plan.peak_line, peak.value());
+    if verdict == "missed" {
+        eprintln!(
+            "PEAK LINE MISSED: the host held {:?} bytes, the line is {:?}",
+            peak.value(),
+            plan.peak_line
+        );
+    }
     let fields = json!({
         "latency": latencies,
         "samples": samples,
@@ -675,7 +691,6 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
             "host_high_water": peak.high_water,
             "readings": peak.samples,
             "period_ms": SAMPLE.as_millis() as u64,
-            "under_peak_line": plan.peak_line.zip(measured).map(|(line, peak)| peak <= line),
         },
         "findings": findings,
         "incomplete": incomplete,
@@ -683,6 +698,9 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         "unpublished": driven.unpublished,
         "watched": watched.len(),
         "watched_differing": differ,
+        // Apart from the exit code, which says only that the load ran as it
+        // should: a run can end well and miss its line.
+        "peak_line_verdict": verdict,
         "exit_code": u8::from(!ok),
     });
     let Value::Object(fields) = fields else {
@@ -696,4 +714,17 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         .with_context(|| format!("writing {}", out.display()))?;
     ensure!(ok, "the load failed: see {}", out.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::peak_line_verdict;
+
+    #[test]
+    fn the_peak_line_is_passed_missed_or_not_judged() {
+        assert_eq!(peak_line_verdict(Some(10), Some(10)), "passed");
+        assert_eq!(peak_line_verdict(Some(10), Some(11)), "missed");
+        assert_eq!(peak_line_verdict(Some(10), None), "not judged");
+        assert_eq!(peak_line_verdict(None, Some(11)), "not judged");
+    }
 }
