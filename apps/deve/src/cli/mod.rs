@@ -152,7 +152,7 @@ impl Place {
             Some(directory) => directory,
             None => {
                 let own = root.join("device");
-                state::StateRoot::find(&own)?;
+                state::checked(&own)?;
                 own
             }
         };
