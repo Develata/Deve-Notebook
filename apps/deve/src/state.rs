@@ -1,8 +1,10 @@
 //! The user's private state root (P7, "The state root and the places").
 //!
-//! Every directory is checked before use, and is durable in its parent: whoever
-//! creates one, or finds one, fsyncs the parent first, since its creator may have
-//! died before that (S2 §1.8). Which repository's files lie where is not decided here.
+//! Every directory is checked before use. One that is written below, or whose journal is
+//! read, is durable in its parent first: whoever creates it, or finds it, fsyncs the
+//! parent, since its creator may have died before that (S2 §1.8). A lookup only passes
+//! through its directories, and fsyncs nothing (D107). Which repository's files lie where
+//! is not decided here.
 
 mod repository;
 
@@ -78,6 +80,15 @@ fn planned(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
+/// Open a directory after its check, if it is there. It may not be durable yet.
+pub(crate) fn checked(path: &Path) -> Result<Option<Directory>, StateError> {
+    match Directory::open_private(path) {
+        Ok(directory) => Ok(Some(directory)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(StateError::opening(path, source)),
+    }
+}
+
 /// The open state root.
 #[derive(Debug)]
 pub struct StateRoot {
@@ -93,13 +104,12 @@ impl StateRoot {
         Self::durable(path, directory)
     }
 
-    /// Open the root for a command that only reads, which creates nothing.
+    /// Open the root for a command that only reads the journal, which creates nothing.
     pub fn find(path: &Path) -> Result<Option<Self>, StateError> {
-        match Directory::open_private(path) {
-            Ok(directory) => Self::durable(path, directory).map(Some),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(source) => Err(StateError::opening(path, source)),
-        }
+        let directory = checked(path)?;
+        directory
+            .map(|directory| Self::durable(path, directory))
+            .transpose()
     }
 
     fn durable(path: &Path, directory: Directory) -> Result<Self, StateError> {
@@ -126,15 +136,11 @@ impl StateRoot {
 
     /// Open a directory of the root for a command that only reads.
     pub(crate) fn find_directory(&self, name: &str) -> Result<Option<Directory>, StateError> {
-        let path = self.path(name);
-        match Directory::open_private(&path) {
-            Ok(directory) => {
-                self.sync()?;
-                Ok(Some(directory))
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(source) => Err(StateError::opening(&path, source)),
+        let directory = checked(&self.path(name))?;
+        if directory.is_some() {
+            self.sync()?;
         }
+        Ok(directory)
     }
 
     fn sync(&self) -> Result<(), StateError> {

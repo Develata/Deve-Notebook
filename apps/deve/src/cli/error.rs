@@ -5,6 +5,7 @@ use super::{
     path::PathError,
 };
 use crate::{
+    checkout::CheckoutError,
     endpoint, launch,
     session::CallError,
     state::{LookupError, StateError},
@@ -78,6 +79,19 @@ impl Failure {
     /// An error on the way to a host.
     pub fn host_io(error: impl ToString) -> Self {
         Self::new("HostIo", error.to_string())
+    }
+
+    /// The path leads to a directory, and the command reads a document.
+    pub fn not_a_document() -> Self {
+        Self::new("PathNotADocument", "the path leads to a directory")
+    }
+
+    /// The path leads to a document, and the command reads a directory.
+    pub fn not_a_directory() -> Self {
+        Self::new(
+            Code::PathNotADirectory.name(),
+            "the path leads to a document",
+        )
     }
 
     /// `--deadline-ms` ran out before a request was published.
@@ -182,6 +196,29 @@ impl From<LookupError> for Failure {
             LookupError::PinMismatch => Self::new(
                 "PinMismatch",
                 "--repo is another repository than the one configured for this store",
+            ),
+        }
+    }
+}
+
+impl From<CheckoutError> for Failure {
+    fn from(error: CheckoutError) -> Self {
+        match error {
+            CheckoutError::Exists(path) => Self::new(
+                "CheckoutRefused:Exists",
+                format!("{path:?} is there already: a checkout makes a new file"),
+            ),
+            CheckoutError::InsideData(path) => Self::new(
+                "CheckoutRefused:InsideData",
+                format!("{path:?} is inside the store or the state root"),
+            ),
+            CheckoutError::Io { path, source } => Self::new("CheckoutIo", at(&path, &source)),
+            CheckoutError::Link { path, source } => Self::new(
+                "CheckoutIo",
+                format!(
+                    "{}. The place may have no hard links: leave --output out, and the checkout goes to standard output",
+                    at(&path, &source)
+                ),
             ),
         }
     }
@@ -310,6 +347,17 @@ mod tests {
         errno: None,
         found: None,
     };
+
+    /// O11: a file system without hard links has a way out, and the text names it.
+    #[test]
+    fn a_place_without_hard_links_leads_to_standard_output() {
+        let failure = Failure::from(CheckoutError::Link {
+            path: "/mnt/new".into(),
+            source: io::Error::from_raw_os_error(libc::EOPNOTSUPP),
+        });
+        assert_eq!(failure.code, "CheckoutIo");
+        assert!(failure.text.contains("standard output"), "{}", failure.text);
+    }
 
     #[test]
     fn every_local_failure_has_its_code_and_ends_before_a_request() {

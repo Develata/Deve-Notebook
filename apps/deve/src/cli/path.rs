@@ -1,6 +1,8 @@
 //! The two spellings of a ledger path, and a name's printed form (S2 §7). A path is found
 //! wrong here, before a host is contacted.
 
+use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
 /// Why a text is no path.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum PathError {
@@ -16,9 +18,18 @@ pub enum PathError {
     /// A `%` without two hexadecimal digits.
     #[error("component {0} has a % without two hexadecimal digits")]
     Escape(usize),
-    /// The decoded bytes are no UTF-8.
-    #[error("component {0} is not UTF-8 once decoded")]
+    /// Its bytes, decoded or as they were given, are no UTF-8.
+    #[error("component {0} is not UTF-8")]
     Utf8(usize),
+}
+
+/// An argument as text. A name is UTF-8, so other bytes are in no path.
+pub fn text(argument: &OsStr) -> Result<&str, PathError> {
+    argument.to_str().ok_or_else(|| {
+        let mut components = argument.as_bytes().split(|&byte| byte == b'/').skip(1);
+        let wrong = components.position(|component| std::str::from_utf8(component).is_err());
+        wrong.map_or(PathError::Relative, PathError::Utf8)
+    })
 }
 
 /// `--path`: each component is the name itself.

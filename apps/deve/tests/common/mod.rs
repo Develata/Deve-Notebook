@@ -1,4 +1,7 @@
 //! Shared store, product process and pipe fixtures.
+/// What the CLI's suites share.
+#[allow(dead_code)]
+pub mod cli;
 /// Hosts that a fault stops.
 #[allow(dead_code)]
 pub mod faults;
