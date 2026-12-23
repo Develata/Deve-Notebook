@@ -933,13 +933,24 @@ target/release/wire load --corpus "$CORPUS" --work "$NEW_DIR" \
 A command counts as resolved once a viewer has published its op, so a generator never
 takes a version that lacks its own edit. `latency.answer` is from an op's scheduled
 time to its receipt, `latency.viewer` to the push that shows it. Every client writes as
-the host's one author (D103). The load has no imports and opens no cold documents. It
-fails on a refusal other than `BaseConflict` (an `EmptyUndo` to one of the plan's undos
-is counted), on a reset stream, and if a watched document differs at the end from what
-the host then sends.
+the host's one author (D103).
+
+Beside the typing, as in spike 2, both on the agents' connections, which watch nothing:
+
+- **Cold opens:** a second apart, over the agents in turn, each `stream.open`, its
+  snapshot installed, `stream.close`. The documents are drawn as spike 2's reader draws
+  them. The driver keeps no cache.
+- **Imports:** the corpus's import frames, each trace at its sixth of the window, as
+  `entry.submit` on the last agent's connection, one entry in flight. An entry has at
+  most 64 frames and 64 KiB: it is one transaction on the host's engine thread.
+
+The load fails on a refusal other than `BaseConflict` (an `EmptyUndo` to one of the
+plan's undos is counted), on an entry that does not commit whole, on a reset stream, on
+a cold open or a frame missing at the end, and if a watched or an imported document
+differs from what it should be.
 
 `tests/wire_smoke.rs` builds the product `deve` under `target/product` and runs `load`
-on a small corpus:
+on a small corpus, with a synthetic trace to import, so it needs no download:
 
 ```sh
 cargo test --locked -p deve-proto-bench --features wire

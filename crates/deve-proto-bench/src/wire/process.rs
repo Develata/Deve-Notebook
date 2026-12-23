@@ -20,6 +20,10 @@ use std::{
 #[derive(Deserialize)]
 pub(super) struct Setup {
     pub meta: SetupMeta,
+    /// The cold documents.
+    pub cold: Vec<[u8; 32]>,
+    /// Each import's final text, by its trace's name.
+    pub oracles: Vec<(String, String)>,
     audit: serde_json::Value,
 }
 

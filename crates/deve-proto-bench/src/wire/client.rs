@@ -1,7 +1,11 @@
 //! One client of a run: a connection that sends its generator's drafts as
-//! commands, one in flight, and for a person also watches hot documents.
+//! commands, one in flight, and for a person also watches hot documents. An
+//! agent's connection also carries what runs beside the typing.
 
-use super::board::{Board, Open};
+use super::{
+    background::{ColdOpen, Entry, Opened},
+    board::{Board, Open},
+};
 use crate::spike2::{
     base::{self, Feedback, Head},
     load::{self, Action, Base, Ctx, Draft, GenReport},
@@ -198,10 +202,12 @@ async fn installed(client: &mut Client<UnixStream>, done: &Installable) -> Resul
     }
 }
 
-/// A draft on its way from its generator to its connection.
-pub(super) struct Job {
-    meta: OpMeta,
-    draft: Draft<u32>,
+/// What a connection is handed to do, in the order it was handed over.
+pub(super) enum Job {
+    /// A draft of its generator's.
+    Command(OpMeta, Box<Draft<u32>>),
+    Cold(ColdOpen),
+    Entry(Entry),
 }
 
 /// The generator's side of a connection.
@@ -230,7 +236,7 @@ impl load::Sender for Drafts {
             draft.base = Base::Published(snapshot.frontier.clone());
         }
         let meta = load::stamp(draft.scheduled, draft.woke, draft.seq, draft.class, r);
-        if self.tx.send(Job { meta, draft }).is_err() {
+        if self.tx.send(Job::Command(meta, Box::new(draft))).is_err() {
             let why = format!("{}: its connection ended", r.label);
             ctx.shared.fail(why.clone());
             r.incomplete = Some(why);
@@ -280,6 +286,8 @@ pub(super) struct Tally {
     pub multi_head: u64,
     /// Answers that fail the run.
     pub findings: Vec<String>,
+    /// The cold documents this connection opened.
+    pub cold: Vec<Opened>,
 }
 
 enum Outcome {
@@ -310,7 +318,7 @@ pub(super) struct Run {
 }
 
 impl Connection {
-    /// Sends the drafts and installs the pushes until the run is done.
+    /// Does its jobs and installs the pushes until the run is done.
     pub async fn serve(
         &mut self,
         run: &Run,
@@ -328,7 +336,11 @@ impl Connection {
                 }
             }
             if let Some(next) = job.take() {
-                self.send(run, next).await?;
+                match next {
+                    Job::Command(meta, draft) => self.send(run, meta, *draft).await?,
+                    Job::Cold(open) => self.cold_open(open).await?,
+                    Job::Entry(entry) => self.submit(run, entry).await?,
+                }
                 self.drain(run).await?;
                 continue;
             }
@@ -393,8 +405,7 @@ impl Connection {
         installed(&mut self.host.client, &done).await
     }
 
-    async fn send(&mut self, run: &Run, job: Job) -> Result<()> {
-        let Job { meta, mut draft } = job;
+    async fn send(&mut self, run: &Run, meta: OpMeta, mut draft: Draft<u32>) -> Result<()> {
         let h = draft.hot;
         let live = run.shared.hot[h].lock().expect("hot view").current.clone();
         let based = base::based(
@@ -539,6 +550,6 @@ impl Connection {
     }
 }
 
-fn ns(at: Instant, since: Instant) -> u64 {
+pub(super) fn ns(at: Instant, since: Instant) -> u64 {
     at.saturating_duration_since(since).as_nanos() as u64
 }

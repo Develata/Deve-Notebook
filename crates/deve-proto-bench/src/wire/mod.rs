@@ -15,6 +15,7 @@
 //! and 30), `--smoke` (seconds of a small load), and `--memory-limit` and
 //! `--peak-line` in bytes, which it records and judges by.
 
+mod background;
 mod board;
 mod client;
 mod load;

@@ -2,6 +2,7 @@
 //! watching the hot documents, and one artifact says what it took.
 
 use super::{
+    background::{self, ENTRY_BYTES, ENTRY_FRAMES, Imported},
     board::{Board, Viewed},
     client::{self, Connection, Drafts, Job, Run, Tally, Target, Watched, class_name},
     process::{self, Host, Layout, Setup},
@@ -11,8 +12,8 @@ use crate::{
     host::host_info,
     spike2::{
         base::Feedback,
-        corpus::{SetupMeta, parse_hex32, sha256_file},
-        harness::RunParams,
+        corpus::{ImportSection, SetupMeta, parse_hex32, sha256_file},
+        harness::{RunParams, default_import_at},
         ids::Repo,
         load::{self, Ctx, GenReport},
         shared::Shared,
@@ -89,6 +90,10 @@ impl Plan {
         };
         let (people, agents) = (params.people, params.agents);
         ensure!(people > 0, "a person has to watch the documents");
+        ensure!(
+            agents > 0,
+            "an agent's connection carries the cold opens and the imports"
+        );
         Ok(Self {
             params,
             smoke,
@@ -279,6 +284,9 @@ struct Driven {
     ended: Vec<Ended>,
     viewed: Vec<Viewed>,
     unpublished: usize,
+    /// The cold opens handed to the connections.
+    cold_opens: u64,
+    imports: Vec<Imported>,
     failure: Option<String>,
 }
 
@@ -288,6 +296,9 @@ struct Stage<'a> {
     meta: &'a SetupMeta,
     repo: RepoId,
     hot: Vec<DocId>,
+    cold: Vec<DocId>,
+    /// The frames of the imports.
+    frames: PathBuf,
 }
 
 /// Starts the generators, and waits until every command is answered and every
@@ -304,6 +315,8 @@ fn drive(
         meta,
         repo,
         ref hot,
+        ref cold,
+        ref frames,
     } = *stage;
     let seed = meta.params.seed;
     let board = Arc::new(Board::default());
@@ -329,6 +342,28 @@ fn drive(
         burst_keys: plan.params.burst_keys,
         long_branch_every: Duration::from_secs_f64(plan.params.long_branch_every_s),
     };
+    // Clones for what runs beside the typing, on the agents' connections.
+    let agents: Vec<_> = clients[plan.people..]
+        .iter()
+        .map(|c| c.drafts.clone())
+        .collect();
+    let carrier = agents.last().context("no agent")?.clone();
+    let reader = (!cold.is_empty()).then(|| {
+        let (sh, cold) = (sh.clone(), cold.clone());
+        let interval = Duration::from_millis(plan.params.cold_open_ms);
+        thread::spawn(move || background::cold_reader(&sh, &agents, &cold, interval, seed))
+    });
+    let importer = (!meta.imports.is_empty()).then(|| {
+        let (sh, frames) = (sh.clone(), frames.clone());
+        let sections: Vec<ImportSection> = meta.imports.clone();
+        let at: Vec<Duration> = plan
+            .params
+            .import_at_s
+            .iter()
+            .map(|&s| Duration::from_secs_f64(s))
+            .collect();
+        thread::spawn(move || background::importer(sh, carrier, &frames, &sections, &at))
+    });
     let mut generators = Vec::new();
     let mut connections = Vec::new();
     for (index, c) in clients.into_iter().enumerate() {
@@ -369,14 +404,42 @@ fn drive(
             r.as_ref()
                 .is_some_and(|r| r.sent == sh.resolved[i].load(Ordering::SeqCst))
         });
-        if settled || sh.is_failed() {
+        let beside = reader.as_ref().is_none_or(|h| h.is_finished())
+            && importer.as_ref().is_none_or(|h| h.is_finished());
+        if (settled && beside) || sh.is_failed() {
             break;
         }
         if Instant::now() > deadline {
-            sh.fail("commands not answered and published within 60 s of the window".into());
+            let what = if settled {
+                "imports not done"
+            } else {
+                "commands not answered and published"
+            };
+            sh.fail(format!("{what} within 60 s of the window"));
         }
         thread::sleep(SAMPLE);
     }
+    // Before `done`: they hold senders the connections wait on.
+    let cold_opens = match reader.map(thread::JoinHandle::join) {
+        Some(Ok(handed)) => handed,
+        Some(Err(_)) => {
+            sh.fail("the cold reader panicked".into());
+            0
+        }
+        None => 0,
+    };
+    let imports = match importer.map(thread::JoinHandle::join) {
+        Some(Ok(Ok(imports))) => imports,
+        Some(Ok(Err(e))) => {
+            sh.fail(format!("the importer: {e:#}"));
+            Vec::new()
+        }
+        Some(Err(_)) => {
+            sh.fail("the importer panicked".into());
+            Vec::new()
+        }
+        None => Vec::new(),
+    };
     done.store(true, Ordering::SeqCst);
     for handle in generators.into_iter().flatten() {
         // A failed run: its generators stop at their next look.
@@ -402,13 +465,20 @@ fn drive(
         ended,
         viewed,
         unpublished,
+        cold_opens,
+        imports,
         failure,
     })
 }
 
 /// Reads every watched document again, on a connection of its own, and gives
 /// those the watcher does not hold as the host does.
-async fn verify(target: &Target, hot: &[DocId], watched: &[&Watched]) -> Result<Vec<usize>> {
+async fn verify(
+    target: &Target,
+    hot: &[DocId],
+    watched: &[&Watched],
+    imports: &[(String, DocId, &str)],
+) -> Result<(Vec<usize>, Vec<String>)> {
     let mut host = client::connect(target).await?;
     let window = host.limits.window_min_bytes;
     let mut differ = Vec::new();
@@ -432,7 +502,18 @@ async fn verify(target: &Target, hot: &[DocId], watched: &[&Watched]) -> Result<
         let close = Call::StreamClose(StreamClose { subscription });
         host.client.call(&close).await?;
     }
-    Ok(differ)
+    let mut imports_differ = Vec::new();
+    for (name, doc, text) in imports {
+        let mut fresh = HashMap::new();
+        let subscription =
+            client::open(&mut host.client, &mut fresh, usize::MAX, *doc, window).await?;
+        if fresh[&subscription].text != *text {
+            imports_differ.push(name.clone());
+        }
+        let close = Call::StreamClose(StreamClose { subscription });
+        host.client.call(&close).await?;
+    }
+    Ok((differ, imports_differ))
 }
 
 fn summary(samples: impl Iterator<Item = (&'static str, u64)>) -> Value {
@@ -445,6 +526,37 @@ fn summary(samples: impl Iterator<Item = (&'static str, u64)>) -> Value {
         .map(|(class, ns)| (class.to_string(), json!(percentiles(&ns))))
         .collect::<serde_json::Map<_, _>>();
     Value::Object(classes)
+}
+
+fn cold_opens(driven: &Driven) -> impl Iterator<Item = &background::Opened> {
+    driven.ended.iter().flat_map(|e| &e.tally.cold)
+}
+
+fn during_an_import(imports: &[Imported], at: Instant) -> bool {
+    imports
+        .iter()
+        .any(|i| i.start <= at && i.completed.is_none_or(|end| at <= end))
+}
+
+fn imported(driven: &Driven) -> Value {
+    let at = |t: Instant| driven.clock.rel_ns(t);
+    driven
+        .imports
+        .iter()
+        .map(|i| {
+            json!({
+                "name": i.name,
+                "frames": i.frames,
+                "admitted": i.admitted,
+                "entries": i.entries,
+                "bytes": i.bytes,
+                "scheduled_ns": at(i.scheduled),
+                "start_ns": at(i.start),
+                "completed_ns": i.completed.map(at),
+                "longest_entry_ns": i.longest_entry_ns,
+            })
+        })
+        .collect()
 }
 
 /// Latencies of the commands scheduled inside the measured window.
@@ -465,6 +577,21 @@ fn latency(driven: &Driven) -> (Value, usize) {
         "viewer": summary(viewed().map(|v| (class_name(v.class), v.from_scheduled_ns))),
         "viewer_from_send": summary(viewed().map(|v| (class_name(v.class), v.from_sent_ns))),
         "viewer_samples_behind_a_call": viewed().filter(|v| v.behind_call).count(),
+        "viewer_during_import": summary(
+            viewed()
+                .filter(|v| during_an_import(&driven.imports, v.scheduled))
+                .map(|v| (class_name(v.class), v.from_scheduled_ns)),
+        ),
+        "cold_open": summary(
+            cold_opens(driven)
+                .filter(|o| inside(o.scheduled))
+                .map(|o| ("cold_open", o.from_scheduled_ns)),
+        ),
+        "cold_open_from_send": summary(
+            cold_opens(driven)
+                .filter(|o| inside(o.scheduled))
+                .map(|o| ("cold_open", o.from_sent_ns)),
+        ),
     });
     (value, answered().count() + viewed().count())
 }
@@ -495,6 +622,7 @@ fn counts(driven: &Driven) -> Value {
         "agent_blocks": generated(|g| g.blocks),
         "agent_edits": generated(|g| g.edits),
         "long_branches": generated(|g| g.long_branch),
+        "cold_opens": cold_opens(driven).count(),
     })
 }
 
@@ -556,20 +684,31 @@ fn identity(
             "warmup_secs": plan.params.warmup_secs,
             "minutes": plan.params.minutes,
             "hot_docs": setup.meta.hot.len(),
-            "cold_docs": setup.meta.cold_docs,
+            "cold_docs": setup.cold.len(),
             "undo_p": plan.params.undo_p,
             "redo_p": plan.params.redo_p,
             "burst_keys": [plan.params.burst_keys.0, plan.params.burst_keys.1],
             "long_branch_every_s": plan.params.long_branch_every_s,
             "edits": "doc.edit, undo.intent and redo.ops, one in flight a connection, one author",
-            "imports": "none",
-            "cold_opens": "none",
+            "imports": {
+                "traces": setup.meta.imports.iter().map(|s| &s.name).collect::<Vec<_>>(),
+                "at_s": plan.params.import_at_s,
+                "as": "entry.submit, one in flight, on the last agent's connection",
+                "entry_frames": ENTRY_FRAMES,
+                "entry_bytes": ENTRY_BYTES,
+            },
+            "cold_opens": {
+                "every_ms": plan.params.cold_open_ms,
+                "as": "stream.open, its snapshot installed, stream.close",
+                "on": "the agents' connections in turn",
+                "client_cache": "none",
+            },
         },
     }))
 }
 
 pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result<()> {
-    let plan = Plan::from(args)?;
+    let mut plan = Plan::from(args)?;
     ensure!(
         plan.smoke || !out.exists(),
         "{} exists: move it away to measure again",
@@ -584,11 +723,21 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     }
     let setup = process::setup(corpus)?;
     let store_db = setup.audit_db_sha256()?;
+    let window = plan.params.minutes * 60.0;
+    plan.params.import_at_s = default_import_at(window, setup.meta.imports.len());
+    let frames = corpus.join("imports.frames");
+    let frames_sha256 = sha256_file(&frames)?;
+    ensure!(
+        frames_sha256 == setup.meta.frames_sha256,
+        "{} is not the file setup wrote",
+        frames.display()
+    );
     let binary = match attach {
         Some(pid) => PathBuf::from(format!("/proc/{pid}/exe")),
         None => args.get("host").context("missing --host")?.into(),
     };
     let mut artifact = identity(corpus, &plan, &setup, &store_db, &binary)?;
+    artifact["inputs_sha256"]["import_frames"] = json!(frames_sha256);
     let layout = Layout::at(work);
     let seed = setup.meta.params.seed;
     let repo = Repo::from_seed(seed).id;
@@ -627,6 +776,8 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         meta: &setup.meta,
         repo,
         hot,
+        cold: setup.cold.iter().map(|&id| NodeId(id)).collect(),
+        frames,
     };
     let driven = drive(&stage, clients, sh, &mut host, &mut peak)?;
     let hot = stage.hot;
@@ -635,15 +786,28 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         .iter()
         .flat_map(|e| e.watched.values())
         .collect();
-    let differ = match &driven.failure {
+    let imports = setup
+        .meta
+        .imports
+        .iter()
+        .map(|section| {
+            let text = setup.oracles.iter().find(|(name, _)| *name == section.name);
+            let (_, text) = text.context("an import without its oracle")?;
+            let doc = NodeId(parse_hex32(&section.doc)?);
+            Ok((section.name.clone(), doc, text.as_str()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let checked = match &driven.failure {
         Some(_) => None,
         None => {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
-            Some(runtime.block_on(bounded(verify(&target, &hot, &watched)))?)
+            let verified = verify(&target, &hot, &watched, &imports);
+            Some(runtime.block_on(bounded(verified))?)
         }
     };
+    let (differ, imports_differ) = checked.unzip();
     host.stop()?;
 
     let findings: Vec<&String> = driven
@@ -665,7 +829,11 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         && findings.is_empty()
         && incomplete.is_empty()
         && driven.unpublished == 0
-        && differ.as_ref().is_some_and(Vec::is_empty);
+        && differ.as_ref().is_some_and(Vec::is_empty)
+        && imports_differ.as_ref().is_some_and(Vec::is_empty)
+        && driven.imports.len() == imports.len()
+        && driven.imports.iter().all(|i| i.admitted == i.frames)
+        && cold_opens(&driven).count() as u64 == driven.cold_opens;
     let (latencies, samples) = latency(&driven);
     let verdict = peak_line_verdict(plan.peak_line, peak.value());
     if verdict == "missed" {
@@ -698,6 +866,8 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         "unpublished": driven.unpublished,
         "watched": watched.len(),
         "watched_differing": differ,
+        "imports": imported(&driven),
+        "imports_differing": imports_differ,
         // Apart from the exit code, which says only that the load ran as it
         // should: a run can end well and miss its line.
         "peak_line_verdict": verdict,

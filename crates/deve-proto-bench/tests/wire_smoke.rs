@@ -3,6 +3,7 @@
 //! is judged.
 #![cfg(feature = "wire")]
 
+use deve_proto_bench::spike2::corpus::sha256_file;
 use serde_json::Value;
 use std::{
     fs,
@@ -81,20 +82,42 @@ fn product(to: &Path) -> PathBuf {
     binary
 }
 
-fn corpus(to: &Path) {
-    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+/// The frames of the synthetic import: its creating move and its events.
+const PEER_FRAMES: u64 = 321;
+
+/// Writes P5's small `peer` trace and its pin into `dir`, so that the small
+/// corpus needs no download.
+fn traces(dir: &Path) -> (PathBuf, PathBuf) {
+    let traces = dir.join("traces");
+    fs::create_dir(&traces).unwrap();
+    let text = "abcdefgh";
+    let txns: Vec<Value> = (0..PEER_FRAMES - 1)
+        .map(|i| serde_json::json!({"patches": [[i * 8, 0, text]]}))
+        .collect();
+    let end = text.repeat(txns.len());
+    let data = serde_json::to_vec(&serde_json::json!({"endContent": end, "txns": txns})).unwrap();
+    let trace = traces.join("peer.json");
+    fs::write(&trace, data).unwrap();
+    let pins = dir.join("traces.sha256");
+    let digest = sha256_file(&trace).unwrap();
+    fs::write(&pins, format!("{digest}  traces/peer.json\n")).unwrap();
+    (traces, pins)
+}
+
+fn corpus(to: &Path, dir: &Path) {
+    let (trace_dir, pins) = traces(dir);
     let mut setup = Command::new(env!("CARGO_BIN_EXE_deve-proto-bench"));
     setup
         .args(["spike2-setup", "--backend", "ledger", "--seed", "182"])
         .args(["--cold-docs", "24", "--cold-min-bytes", "512"])
         .args(["--cold-max-bytes", "2048", "--max-person-edits", "4"])
         .args(["--max-blocks", "2", "--people", "2", "--agents", "2"])
-        .args(["--hot-traces", "", "--imports", "", "--hot-short", "2"])
+        .args(["--hot-traces", "", "--imports", "peer", "--hot-short", "2"])
         .args(["--hot-min-bytes", "2048", "--hot-max-bytes", "4096"])
         .arg("--trace-dir")
-        .arg(package.join("traces"))
+        .arg(trace_dir)
         .arg("--sha-file")
-        .arg(package.join("traces.sha256"))
+        .arg(pins)
         .arg("--out-dir")
         .arg(to)
         .stdout(Stdio::null());
@@ -149,7 +172,7 @@ fn load_runs_the_workload_through_the_host() {
     let dir = &scratch.0;
     let deve = product(dir);
     let data = dir.join("corpus");
-    corpus(&data);
+    corpus(&data, dir);
     let out = dir.join("load.json");
     let mut load = Command::new(env!("CARGO_BIN_EXE_wire"));
     load.args(["load", "--smoke", "--people", "2", "--agents", "2"])
@@ -178,6 +201,15 @@ fn load_runs_the_workload_through_the_host() {
     assert_eq!(v["watched"], 2);
     assert_eq!(v["watched_differing"], serde_json::json!([]));
 
+    // The import came whole, over several entries, and reads as its trace.
+    assert_eq!(v["imports_differing"], serde_json::json!([]));
+    assert_eq!(v["imports"].as_array().unwrap().len(), 1);
+    let import = &v["imports"][0];
+    assert_eq!(import["frames"], PEER_FRAMES);
+    assert_eq!(import["admitted"], PEER_FRAMES);
+    assert!(import["entries"].as_u64().unwrap() >= PEER_FRAMES.div_ceil(64));
+    assert!(import["completed_ns"].as_u64().is_some());
+
     let count = |key: &str| v["counts"][key].as_u64().unwrap();
     for key in [
         "keystrokes",
@@ -189,6 +221,7 @@ fn load_runs_the_workload_through_the_host() {
         "committed",
         // Some command names a version that is not the newest.
         "stale",
+        "cold_opens",
     ] {
         assert!(count(key) > 0, "no {key}");
     }
@@ -210,6 +243,7 @@ fn load_runs_the_workload_through_the_host() {
         ("viewer", "keystroke"),
         ("viewer", "undo"),
         ("viewer", "redo"),
+        ("cold_open", "cold_open"),
     ] {
         assert!(
             v["latency"][latency][class]["count"]
