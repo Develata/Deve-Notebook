@@ -536,19 +536,27 @@ impl Engine {
     }
 
     /// Keeps the step a commit recorded for a followed view as the stream's
-    /// entry at the position before it. A step whose bytes or version cannot
-    /// be had is not kept: the stream builds it, and meets the error there if
-    /// it is real.
+    /// entry at the position before it. A step whose view is not there is not
+    /// kept, and the cache may have no room for one: the stream builds it. A
+    /// run the view does not hold is corruption, and stops the handle.
     pub(crate) fn keep_step(&mut self, record: Recorded) {
         let key = (record.scope.target(), record.branch);
         let changes = match record.delta {
             RecordedDelta::Text(runs) => {
                 let runs = join(runs);
+                #[cfg(feature = "testkit")]
+                let runs = self.test_spoiled(runs);
                 let Some(view) = self.views.live_text(key, record.next) else {
                     return;
                 };
-                let Ok(bytes) = text_bytes(view, &runs) else {
-                    return;
+                // The view lacks characters the commit reported for it. No read
+                // found that, so nothing else has stopped the handle.
+                let bytes = match text_bytes(view, &runs) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        self.reader.stop_after_commit_error(&error);
+                        return;
+                    }
                 };
                 Changes::Text { runs, bytes }
             }
@@ -561,6 +569,7 @@ impl Engine {
             Scope::Tree if record.version.len() <= 1 => record.version,
             Scope::Tree => {
                 let tip = &record.version;
+                // A read that finds corruption has stopped the handle.
                 match self.reader.at_cut(|cut| version::maximal(&cut, tip)) {
                     Ok(version) => version,
                     Err(_) => return,
@@ -603,6 +612,25 @@ impl Engine {
     #[cfg(feature = "testkit")]
     pub fn test_set_mark_commits(&mut self, commits: u16) {
         self.views.set_mark_commits(commits);
+    }
+
+    /// Testkit: the next recorded document step names a run no view holds.
+    #[cfg(feature = "testkit")]
+    pub fn test_spoil_next_record(&mut self) {
+        self.spoil_record = true;
+    }
+
+    #[cfg(feature = "testkit")]
+    fn test_spoiled(&mut self, mut runs: Vec<RunEdit>) -> Vec<RunEdit> {
+        if std::mem::take(&mut self.spoil_record) {
+            runs.push(RunEdit::Insert {
+                pos: 0,
+                op: OpId([0xff; 32]),
+                offset: 0,
+                len: 1,
+            });
+        }
+        runs
     }
 
     /// Testkit: the marks held.

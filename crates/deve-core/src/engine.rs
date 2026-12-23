@@ -50,6 +50,8 @@ pub struct Engine {
     /// Stream pages that offered a step a commit recorded.
     #[cfg(feature = "testkit")]
     pub(crate) recorded_served: u64,
+    #[cfg(feature = "testkit")]
+    pub(crate) spoil_record: bool,
 }
 
 impl Engine {
@@ -79,6 +81,8 @@ impl Engine {
             fail_next_diff_check: false,
             #[cfg(feature = "testkit")]
             recorded_served: 0,
+            #[cfg(feature = "testkit")]
+            spoil_record: false,
         })
     }
 

@@ -4,6 +4,7 @@
 
 use super::*;
 use deve_core::{CommandAnswer, Session};
+use deve_ledger::store::StoreError;
 use deve_model::Target;
 use deve_model::request::{Command, CommandBase, EditInput, Splice};
 
@@ -1202,6 +1203,29 @@ fn a_recorded_step_drops_the_replica_held_at_its_position() {
     assert_eq!(stream.drain(&mut e), 1);
     assert_eq!(e.test_recorded_served(), 1);
     assert_eq!(e.take_view_work().loads, 0);
+}
+
+/// A recorded run the live view does not hold is corruption, found outside a
+/// read: the handle stops.
+#[test]
+fn a_recorded_run_the_view_does_not_hold_stops_the_store() {
+    let w = World::build();
+    let (_dir, mut e, scope) = long_document(&w, u64::MAX);
+    let mut stream = Follower::open(&mut e, MAIN, scope);
+    assert_eq!(stream.drain(&mut e), 0);
+    read_tip(&mut e, scope);
+    let op = prepends(&w, &mut e, 1, 0).remove(0);
+    e.test_spoil_next_record();
+    admit(&mut e, &[&op]);
+    let step = e.stream_page(
+        MAIN,
+        scope,
+        stream.client.position,
+        stream.offset,
+        NO_LIMIT,
+        &mut |_| Taken::All,
+    );
+    assert!(matches!(step, Err(StoreError::StoreStopped)), "{step:?}");
 }
 
 /// The commits of a mark are those that admit to the document, the ones to
