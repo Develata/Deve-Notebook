@@ -8,7 +8,7 @@
 
 | # | Finding | Answer |
 |---|---|---|
-| 1 | **Blocker.** The advice after a refused start (D98) printed the store's path as raw bytes, so an ESC in it reached the terminal. | Such a path, and one that is no UTF-8, stands there in the shell's `$'…'` form. Every other path keeps D98's bytes. `error::tests::a_path_in_the_advice_is_one_word_of_a_shell` runs each form through a shell. |
+| 1 | **Blocker.** The advice after a refused start (D98) printed the store's path as raw bytes, so an ESC in it reached the terminal. | Such a path, one with a newline or a tab, and one that is no UTF-8, stands there in the shell's `$'…'` form. Every other path keeps D98's bytes. `error::tests::a_path_in_the_advice_is_one_word_of_a_shell` runs each form through a shell. |
 | 2 | `--state-dir DIR/` and one with `..` ended as `StateIo`. | The root's parent is resolved first, and the name in it is kept. `the_repository_of_a_store` |
 | 3 | The tests of usage errors and of `--help` looked for traces at places that the command had not been given. The record said otherwise. | Each line gets its places wherever the command takes them. |
 | 4 | On Linux the ACL case passed without the ACL check, since the entry also changed the mode. | The entry has an empty mask, and the test asserts that the mode is still 0700. Not run on Linux yet. |
@@ -19,3 +19,15 @@
 | 9 | Under `--json` every local failure loses its cause, not only a usage error. | **Open:** the question to the owner now says so. |
 | 10 | A `yes` typed before the question was shown counted as the answer. | The terminal's input is dropped before the question. The test types one too early. |
 | 11 | One test compared a refusal's code with itself. | It compares it with the message's. |
+
+## The fixes
+
+A second fresh Opus agent, read-only, read the fixes alone at `746b39229`, since the first round had a blocker. **No blocker;** one should-fix and two smaller points, all real and all taken:
+
+| # | Finding | Answer |
+|---|---|---|
+| 1 | `--state-dir missing/../state` and `--state-dir /` still ended as `StateIo` with a wrong reason. | The first now gives the system's error, and `/` is `StateInsecure`. `state::tests::a_root_is_one_place_in_every_spelling` |
+| 2 | The ACL case on Linux named UID 0, so it would fail for a test run as root. | It names a group. |
+| 3 | "Every other path keeps D98's bytes" was not true of a newline or a tab. | The sentence names them. The code was right. |
+
+These last changes have had no review of their own.

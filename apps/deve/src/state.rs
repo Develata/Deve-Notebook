@@ -13,7 +13,7 @@ use crate::key_file::{Directory, parent_directory, placed, sync_parent};
 use crate::test_support::checkpoint;
 use std::{
     io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 /// A directory of the state root that cannot be used.
@@ -57,11 +57,18 @@ pub fn default_root() -> io::Result<PathBuf> {
 }
 
 /// The root's path as its directories are checked: without `..`, and without a slash at
-/// its end.
+/// its end. Nothing need be there yet.
 pub fn root(path: &Path) -> Result<PathBuf, StateError> {
     match placed(path) {
-        // There is no root either, and whoever opens it says so.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(path.components().collect()),
+        // The root of the file system is nobody's own.
+        Ok(root) if root.parent().is_none() => Err(StateError::Insecure { path: root }),
+        // Without its parent there is no root either. Where `..` leads is then not known.
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                && !path.components().any(|part| part == Component::ParentDir) =>
+        {
+            Ok(path.components().collect())
+        }
         result => result.map_err(StateError::io(path.to_owned())),
     }
 }
@@ -146,6 +153,29 @@ mod tests {
 
     fn mode(path: &Path) -> u32 {
         path.metadata().unwrap().permissions().mode() & 0o7777
+    }
+
+    #[test]
+    fn a_root_is_one_place_in_every_spelling() {
+        let scratch = tempfile::tempdir().unwrap();
+        let base = scratch.path().canonicalize().unwrap();
+        fs::create_dir(base.join("other")).unwrap();
+        for spelling in ["new", "new/", "./new/.", "other/../new"] {
+            assert_eq!(root(&base.join(spelling)).unwrap(), base.join("new"));
+        }
+        // A parent that is not there: no root, unless nobody can say where it would be.
+        let missing = base.join("missing/new");
+        assert_eq!(root(&base.join("missing/new/")).unwrap(), missing);
+        assert!(StateRoot::find(&missing).unwrap().is_none());
+        let error = root(&base.join("missing/../new")).unwrap_err();
+        assert!(
+            matches!(&error, StateError::Io { source, .. } if source.kind() == io::ErrorKind::NotFound),
+            "{error}"
+        );
+        for nobodys in ["/", "/..", "/usr/.."] {
+            let error = root(Path::new(nobodys)).unwrap_err();
+            assert!(matches!(error, StateError::Insecure { .. }), "{error}");
+        }
     }
 
     #[test]

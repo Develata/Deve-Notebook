@@ -239,8 +239,8 @@ pub(super) fn advice(code: Code, store: &Path, repo: RepoId) -> Option<String> {
     ))
 }
 
-/// A path as one word of a shell. One that would steer the terminal, or that is no text,
-/// takes the form that spells its bytes out. Their digits are octal: every shell ends such
+/// A path as one word of a shell. One that would steer the terminal or break the line, or
+/// that is no text, takes the form that spells its bytes out. Their digits are octal: every shell ends such
 /// a byte after three of them.
 fn quoted(path: &Path) -> String {
     use std::fmt::Write;

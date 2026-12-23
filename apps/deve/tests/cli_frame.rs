@@ -303,7 +303,7 @@ fn an_insecure_state_root() {
     #[cfg(target_os = "macos")]
     acl(&root(&f), "allow list");
     #[cfg(target_os = "linux")]
-    acl(&root(&f), "u:0:r-x,m::---");
+    acl(&root(&f), "g:0:r-x,m::---");
     // The mode shows nothing of it.
     assert_eq!(root(&f).metadata().unwrap().mode() & 0o777, 0o700);
     insecure(&root(&f));
