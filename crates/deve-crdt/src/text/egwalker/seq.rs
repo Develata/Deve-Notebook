@@ -31,12 +31,17 @@
 //! - **(S4) links:** `parent` is the true parent (`NONE` at the root); the
 //!   leaf chain `first → … → last` visits every leaf once, in order, with
 //!   `prev` the inverse of `next`.
+//! - **(S5) bytes:** `node_bytes` is the capacity of every node's vectors,
+//!   free nodes included, so that [`Seq::heap`] walks no node. A leaf's
+//!   capacity can be twice `cap`: it overflows before it splits, and the
+//!   lower half keeps the room.
 //!
 //! A [`Cursor`] names a position by leaf and index. Any insertion or removal
 //! may move items between leaves, so cursors are only valid until the next
 //! structural change; [`Seq::insert`] reports the leaf it created, if any, so
 //! that callers that index items by leaf can follow.
 
+use super::heap;
 use std::fmt;
 
 /// Sentinel for "no node".
@@ -59,8 +64,8 @@ impl Summary for usize {
     }
 }
 
-/// An item of a [`Seq`].
-pub(super) trait Item: Clone + fmt::Debug {
+/// An item of a [`Seq`]. `Copy`: an item owns no heap, which (S5) would miss.
+pub(super) trait Item: Copy + fmt::Debug {
     /// Its metrics.
     type Sum: Summary;
     /// The metrics of this item.
@@ -90,8 +95,30 @@ struct Inner<S> {
     parent: u32,
 }
 
+impl<T: Item> Leaf<T> {
+    fn heap(&self) -> usize {
+        let Self {
+            items,
+            parent: _,
+            prev: _,
+            next: _,
+        } = self;
+        heap::vec(items)
+    }
+}
+
+impl<S: Copy> Inner<S> {
+    fn heap(&self) -> usize {
+        let Self {
+            children,
+            sums,
+            parent: _,
+        } = self;
+        heap::vec(children) + heap::vec(sums)
+    }
+}
+
 /// The tree. See the module docs for its invariants.
-#[derive(Clone)]
 pub(super) struct Seq<T: Item> {
     leaves: Vec<Leaf<T>>,
     inners: Vec<Inner<T::Sum>>,
@@ -105,6 +132,24 @@ pub(super) struct Seq<T: Item> {
     total: T::Sum,
     len: usize,
     cap: usize,
+    /// (S5).
+    node_bytes: usize,
+}
+
+/// As derived, but for `node_bytes`: a cloned vector has no spare capacity.
+impl<T: Item> Clone for Seq<T> {
+    fn clone(&self) -> Self {
+        let mut clone = Self {
+            leaves: self.leaves.clone(),
+            inners: self.inners.clone(),
+            free_leaves: self.free_leaves.clone(),
+            free_inners: self.free_inners.clone(),
+            node_bytes: 0,
+            ..*self
+        };
+        clone.node_bytes = clone.count_node_bytes();
+        clone
+    }
 }
 
 use crate::replay::Step;
@@ -134,7 +179,43 @@ impl<T: Item> Seq<T> {
             total: T::Sum::default(),
             len: 0,
             cap,
+            node_bytes: 0,
         }
+    }
+
+    /// The bytes of its containers, in constant time.
+    pub(super) fn heap(&self) -> usize {
+        let Self {
+            leaves,
+            inners,
+            free_leaves,
+            free_inners,
+            root: _,
+            height: _,
+            first: _,
+            last: _,
+            total: _,
+            len: _,
+            cap: _,
+            node_bytes,
+        } = self;
+        leaves.capacity() * size_of::<Leaf<T>>()
+            + inners.capacity() * size_of::<Inner<T::Sum>>()
+            + heap::vec(free_leaves)
+            + heap::vec(free_inners)
+            + node_bytes
+    }
+
+    /// Whether a removal left a leaf behind for reuse. Test support.
+    #[cfg(test)]
+    pub(super) fn has_free_nodes(&self) -> bool {
+        !self.free_leaves.is_empty()
+    }
+
+    /// `node_bytes` by its definition (S5).
+    fn count_node_bytes(&self) -> usize {
+        self.leaves.iter().map(Leaf::heap).sum::<usize>()
+            + self.inners.iter().map(Inner::heap).sum::<usize>()
     }
 
     /// Number of items.
@@ -335,9 +416,10 @@ impl<T: Item> Seq<T> {
     pub(super) fn insert(&mut self, c: Cursor, item: T) -> (Cursor, Option<u32>) {
         let s = item.summary();
         let leaf_id = c.leaf;
-        self.leaves[leaf_id as usize]
-            .items
-            .insert(c.idx as usize, item);
+        let leaf = &mut self.leaves[leaf_id as usize];
+        let before = leaf.heap();
+        leaf.items.insert(c.idx as usize, item);
+        self.node_bytes += leaf.heap() - before;
         self.len += 1;
         self.adjust(leaf_id, &T::Sum::default(), &s);
         if self.leaves[leaf_id as usize].items.len() <= self.cap {
@@ -402,8 +484,10 @@ impl<T: Item> Seq<T> {
         let inner = &mut self.inners[parent as usize];
         let k = position(&inner.children, left);
         inner.sums[k] = left_sum;
+        let before = inner.heap();
         inner.children.insert(k + 1, right);
         inner.sums.insert(k + 1, right_sum);
+        self.node_bytes += inner.heap() - before;
         self.set_parent(right, level, parent);
         if self.inners[parent as usize].children.len() <= self.cap {
             return;
@@ -498,8 +582,10 @@ impl<T: Item> Seq<T> {
     }
 
     fn alloc_leaf(&mut self, leaf: Leaf<T>) -> u32 {
+        self.node_bytes += leaf.heap();
         match self.free_leaves.pop() {
             Some(id) => {
+                self.node_bytes -= self.leaves[id as usize].heap();
                 self.leaves[id as usize] = leaf;
                 id
             }
@@ -511,8 +597,10 @@ impl<T: Item> Seq<T> {
     }
 
     fn alloc_inner(&mut self, inner: Inner<T::Sum>) -> u32 {
+        self.node_bytes += inner.heap();
         match self.free_inners.pop() {
             Some(id) => {
+                self.node_bytes -= self.inners[id as usize].heap();
                 self.inners[id as usize] = inner;
                 id
             }
@@ -543,7 +631,7 @@ impl<T: Item> Seq<T> {
         })
     }
 
-    /// Checks (S1)–(S4). Test support; `O(n)`.
+    /// Checks (S1)–(S5). Test support; `O(n)`.
     pub(super) fn check(&self) -> Result<(), String> {
         let mut leaves_seen = Vec::new();
         let total = self.check_node(self.root, self.height, NONE, &mut leaves_seen)?;
@@ -574,6 +662,10 @@ impl<T: Item> Seq<T> {
             .sum();
         if count != self.len {
             return Err(format!("len {}, items {count}", self.len));
+        }
+        let bytes = self.count_node_bytes();
+        if bytes != self.node_bytes {
+            return Err(format!("node bytes {}, counted {bytes}", self.node_bytes));
         }
         Ok(())
     }

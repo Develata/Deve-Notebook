@@ -318,7 +318,8 @@
 //!
 //! # Memory
 //!
-//! About 78 bytes per event plus 4 per inserted character in the store
+//! [`EgWalkerText::heap_bytes`] gives the bytes a replica holds now; what
+//! follows is where they go. About 78 bytes per event plus 4 per inserted character in the store
 //! (store module docs), one intent-map entry per distinct intent key, 4
 //! bytes per event of effect counts, 12 bytes per critical prefix plus 4
 //! per frontier element, and 8 bytes per document span. A control op adds
@@ -340,6 +341,7 @@
 //! `Vec` per critical prefix.
 mod control;
 mod doc;
+mod heap;
 mod reporting;
 mod seq;
 mod since;
@@ -515,6 +517,44 @@ impl EgWalkerText {
             #[cfg(feature = "testkit")]
             replay_metrics: ReplayMetrics::default(),
         }
+    }
+
+    /// The heap this replica holds, in bytes: the capacities of its own
+    /// containers, spare room and a kept internal state included.
+    ///
+    /// It is never below what dropping the replica frees, in the bytes asked
+    /// of the allocator, and above it only by what std does not tell about
+    /// its maps: at most 23 bytes for the intents, and up to 1.4 times their
+    /// own bytes and two nodes for each B-tree map, of the authors and of a
+    /// kept internal state (`heap` module docs). Two replicas of one history
+    /// can differ: a clone has no spare room, and a refused event can leave
+    /// some behind. Not counted: the value itself (`size_of`), and what the
+    /// allocator adds to each block.
+    ///
+    /// Constant time: no event, character, chunk or tree node is visited.
+    pub fn heap_bytes(&self) -> u64 {
+        let Self {
+            optimized: _,
+            walker_cap: _,
+            store,
+            frontier,
+            doc,
+            e_count,
+            critical,
+            walker,
+            retained,
+            stats: _,
+            #[cfg(feature = "testkit")]
+                replay_metrics: _,
+        } = self;
+        let kept = walker.iter().chain(retained).map(Walker::heap);
+        let bytes = store.heap()
+            + heap::vec(frontier)
+            + doc.heap()
+            + e_count.heap()
+            + critical.heap()
+            + kept.sum::<usize>();
+        bytes as u64
     }
 
     /// What the replica has done so far.

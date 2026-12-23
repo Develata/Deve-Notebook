@@ -35,6 +35,7 @@
 //! as it was when the log started gives the sequence now. With the log off
 //! (always, outside `apply_reporting`) recording is one branch.
 
+use super::heap;
 use super::seq::{Cursor, Item, Seq};
 
 /// Leaf and fan-out capacity. Spans are 8 bytes, so a leaf is 512 bytes.
@@ -93,6 +94,18 @@ impl Default for Doc {
 use crate::replay::Step;
 
 impl Doc {
+    /// `Seq::has_free_nodes`. Test support.
+    #[cfg(test)]
+    pub(super) fn has_free_nodes(&self) -> bool {
+        self.seq.has_free_nodes()
+    }
+
+    /// The bytes of its containers (`heap` module docs).
+    pub(super) fn heap(&self) -> usize {
+        let Self { seq, log } = self;
+        seq.heap() + log.as_ref().map_or(0, heap::vec)
+    }
+
     /// An empty document whose tree nodes hold at most `cap` entries (tests
     /// use small values to exercise splits).
     pub(super) fn with_capacity(cap: usize) -> Self {
