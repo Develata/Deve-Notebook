@@ -124,7 +124,7 @@ impl StateRoot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{Process, forget_synced_names, is_durable, traced, worker};
+    use crate::test_support::{Process, forget_synced, is_durable, traced, worker};
     use std::{
         fs::{self, Permissions},
         os::unix::fs::PermissionsExt,
@@ -158,7 +158,7 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let path = scratch.path().join("root");
         for _ in 0..2 {
-            forget_synced_names();
+            forget_synced();
             let stages = traced(|| {
                 let root = StateRoot::open(&path).unwrap();
                 assert!(is_durable(scratch.path(), &path, false));
@@ -171,7 +171,7 @@ mod tests {
                 "the root in its parent, then journal/ in the root"
             );
         }
-        forget_synced_names();
+        forget_synced();
         let stages = traced(|| {
             let root = StateRoot::find(&path).unwrap().unwrap();
             root.find_directory("journal").unwrap().unwrap();
