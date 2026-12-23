@@ -60,13 +60,15 @@ pub fn instance(store: &Path) -> Result<PathBuf, LookupError> {
         },
     };
     match store.canonicalize() {
-        // A link that leads nowhere is there itself.
-        Err(error)
-            if error.kind() == io::ErrorKind::NotFound && store.symlink_metadata().is_err() =>
-        {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
             let name = store.file_name().ok_or_else(missing)?;
             let parent = parent_directory(store).canonicalize().map_err(failed)?;
-            Ok(parent.join(name))
+            let path = parent.join(name);
+            match path.symlink_metadata() {
+                // A link that leads nowhere is there itself.
+                Ok(_) => Err(missing()),
+                Err(_) => Ok(path),
+            }
         }
         result => result.map_err(failed),
     }
@@ -164,7 +166,7 @@ mod tests {
         assert_eq!(instance(&base.join("store/")).unwrap(), base.join("store"));
 
         symlink(base.join("nowhere"), base.join("dangling")).unwrap();
-        for missing in ["dangling", "absent/store", "absent/.."] {
+        for missing in ["dangling", "dangling/", "absent/store", "absent/.."] {
             let error = instance(&base.join(missing)).unwrap_err();
             assert!(
                 matches!(error, LookupError::StoreMissing { .. }),
