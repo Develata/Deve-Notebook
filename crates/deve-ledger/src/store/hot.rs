@@ -23,6 +23,11 @@ impl Hot {
         }
     }
 
+    #[cfg(feature = "testkit")]
+    pub(super) fn budget(&self) -> u64 {
+        self.budget
+    }
+
     pub(super) fn clear(&mut self) {
         *self = Self::new(self.budget);
     }

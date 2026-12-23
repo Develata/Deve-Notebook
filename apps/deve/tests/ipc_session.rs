@@ -6,8 +6,12 @@ mod common;
 use common::{
     Fixture, WAIT, descriptor,
     host::{Raw, command, create, entry, grant::AUTHOR, hello, result, run, status, untouched},
+    streams::Watch,
 };
-use deve_app::device::{DeviceKey, Domain, KeyStore};
+use deve_app::{
+    device::{DeviceKey, Domain, KeyStore},
+    host::Point,
+};
 use deve_ledger::Descriptor;
 use deve_model::{
     BranchId, Frontier, IntentId, NodeId,
@@ -21,6 +25,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::oneshot,
+    time::timeout,
 };
 
 async fn next(raw: &mut Raw, id: &str) {
@@ -44,8 +49,17 @@ fn bind(f: &Fixture, h: &HelloResult) -> Call<'static> {
 fn ipc_hello() {
     run(async {
         let f = Fixture::new();
-        let host = f.start();
-        let (mut client, h) = host.client().await;
+        let watch = Watch::default();
+        let host = f.start_with(|_, env| env.hooks = Arc::new(watch.clone()));
+        // The engine is held at the first connection's session. `hello` does
+        // not wait for it, so a second connection is welcomed meanwhile.
+        let release = watch.hold(Point::SessionOpened);
+        let (_held, _) = host.client().await;
+        watch.until(Point::SessionOpened, 1).await;
+        // The hold lets go by itself after `WAIT`, so the deadline is shorter.
+        let (mut client, h) = timeout(WAIT / 3, host.client())
+            .await
+            .expect("hello waited for the engine");
         assert_eq!(h.version, 1);
         assert!(h.capabilities.is_empty());
         assert_eq!(
@@ -54,6 +68,7 @@ fn ipc_hello() {
         );
         assert_eq!(h.limits, host.limits.wire);
         assert_ne!(h.challenge, host.client().await.1.challenge);
+        drop(release);
         let Response::Result(Reply::RepoStatus(s)) =
             client.call(&Call::RepoStatus(Empty {})).await.unwrap()
         else {

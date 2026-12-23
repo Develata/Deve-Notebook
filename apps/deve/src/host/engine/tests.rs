@@ -114,7 +114,8 @@ impl Db {
             #[cfg(feature = "testkit")]
             scope: None,
         };
-        Worker::start(engine, host, &self.config, instance, services).unwrap()
+        let session = engine.open_session(host).unwrap();
+        Worker::start(engine, session, host, &self.config, instance, services).unwrap()
     }
 
     fn worker(&self) -> Worker {
@@ -158,7 +159,18 @@ impl Db {
         })
     }
 
+    /// A connection that has said `hello` and been welcomed.
     async fn connect(&self, worker: &Worker, conn: u64) -> Peer {
+        let mut peer = self.dial(worker, conn).await;
+        assert!(matches!(
+            peer.call(&hello()).await,
+            Response::Result(Reply::Hello(_))
+        ));
+        peer
+    }
+
+    /// A connection that has not said `hello` yet.
+    async fn dial(&self, worker: &Worker, conn: u64) -> Peer {
         let (server_io, io) = tokio::io::duplex(128 << 10);
         let (tx, inbox) = server::channel();
         let reservation = Admission::new(self.config.limits.clone())
@@ -166,6 +178,7 @@ impl Db {
             .reserve()
             .unwrap();
         let queue = worker.queue.clone();
+        let opening = Some(tx.clone());
         queue.send(Job::Register {
             conn,
             tx,
@@ -176,6 +189,8 @@ impl Db {
             queue,
             closed: false,
             binding: worker.binding,
+            hello: worker.hello.clone(),
+            opening,
         };
         let driver = tokio::task::spawn_local(server::serve(
             server_io,
@@ -184,7 +199,7 @@ impl Db {
             host,
             inbox,
         ));
-        let mut peer = Peer {
+        Peer {
             client: client::Client::connect(
                 io,
                 &self.config.limits,
@@ -194,12 +209,7 @@ impl Db {
             .await
             .unwrap(),
             driver,
-        };
-        assert!(matches!(
-            peer.call(&hello()).await,
-            Response::Result(Reply::Hello(_))
-        ));
-        peer
+        }
     }
 }
 
@@ -407,6 +417,9 @@ fn arrival_order_before_lookup() {
         draining: Rc::default(),
         hooks: Arc::new(()),
     };
+    let (tx, mut inbox) = server::channel();
+    let opened = db.engine(db.store()).open_session(db.context.host_key);
+    let (_publish, published) = watch::channel(Ok(opened.unwrap()));
     let host = Connection {
         conn: 1,
         queue,
@@ -416,6 +429,8 @@ fn arrival_order_before_lookup() {
             repo: db.config.repo,
             generation: [0; 16],
         },
+        hello: published,
+        opening: Some(tx),
     };
     let reservation = Admission::new(Default::default())
         .unwrap()
@@ -427,10 +442,11 @@ fn arrival_order_before_lookup() {
         session.receive(0, server::Input::Text(&text)).unwrap();
         rx.try_recv().unwrap()
     };
-    let Job::Open(_, ticket) = send(&mut session, hello()) else {
-        panic!()
+    assert!(matches!(send(&mut session, hello()), Job::Open(..)));
+    let Some(Completion::Opened(ticket, author)) = inbox.try_recv() else {
+        panic!("hello is answered without the engine")
     };
-    session.opened(ticket, None).unwrap();
+    session.opened(ticket, author).unwrap();
     session.take_reply().unwrap();
     let mut entry = db.entry(1, b"frame");
     entry.repo = RepoId([0; 32]);
@@ -589,11 +605,77 @@ fn missing_pages_and_oldest_eviction() {
     });
 }
 
+#[test]
+fn hello_does_not_wait_for_the_engine() {
+    run(async {
+        let db = Db::new();
+        let (started, running) = oneshot::channel();
+        let (release, gate) = mpsc::channel();
+        let block = Mutex::new(Some((started, gate)));
+        let clock = Arc::new(move || {
+            if let Some((started, gate)) = block.lock().unwrap().take() {
+                started.send(()).unwrap();
+                gate.recv_timeout(Duration::from_secs(20)).unwrap();
+            }
+            Some(2)
+        });
+        let worker = db.start(db.engine(db.store()), clock, Arc::new(()));
+        let mut first = db.connect(&worker, 1).await;
+        let entry = db.entry(1, &db.grant(1, Frontier::root()));
+        let status = Call::RequestStatus(RequestStatus {
+            request_id: entry.request_id,
+            digest: entry.digest,
+        });
+        let init = Call::EntrySubmit(entry);
+        let first = tokio::task::spawn_local(async move {
+            committed(&first.write(&init).await);
+            first.disconnect().await;
+        });
+        running.await.unwrap();
+        // The engine's thread is inside the write. A new client is greeted all
+        // the same, and what it asks next finds its session.
+        let second = tokio::time::timeout(Duration::from_secs(5), db.connect(&worker, 2)).await;
+        let mut second = second.expect("hello waited for the engine");
+        release.send(()).unwrap();
+        first.await.unwrap();
+        assert!(matches!(
+            second.call(&status).await,
+            Response::Result(Reply::RequestStatus(_))
+        ));
+        second.disconnect().await;
+        worker.queue.wait_idle().await;
+        worker.shutdown().unwrap();
+    });
+}
+
 struct Events(tokio::sync::mpsc::UnboundedSender<Point>);
 impl Hooks for Events {
     fn reached(&self, point: Point) {
         let _ = self.0.send(point);
     }
+}
+
+#[test]
+fn a_draining_host_does_not_answer_hello() {
+    run(async {
+        let db = Db::new();
+        let (events, mut reached) = tokio::sync::mpsc::unbounded_channel();
+        let worker = db.start(
+            db.engine(db.store()),
+            Arc::new(|| Some(1)),
+            Arc::new(Events(events)),
+        );
+        let mut late = db.dial(&worker, 1).await;
+        worker.queue.draining.set(true);
+        let ask = hello();
+        let answer = tokio::time::timeout(Duration::from_secs(1), late.call(&ask)).await;
+        assert!(answer.is_err(), "a draining host answered hello");
+        // The host has read the `hello` and dropped it.
+        assert!(std::iter::from_fn(|| reached.try_recv().ok()).any(|p| p == Point::Dropped));
+        late.disconnect().await;
+        worker.queue.wait_idle().await;
+        worker.shutdown().unwrap();
+    });
 }
 
 #[test]
@@ -677,6 +759,15 @@ fn fatal_write_has_unknown_outcome_and_stops_the_queue() {
                 cause: ErrorCode::StoreIo
             }))
         ));
+        // A connection that comes after the stop is told so at `hello`.
+        let mut late = db.dial(&worker, 3).await;
+        assert!(matches!(
+            late.call(&hello()).await,
+            Response::Error(Error::StoreStopped(StopCause {
+                cause: ErrorCode::StoreIo
+            }))
+        ));
+        late.disconnect().await;
         a.disconnect().await;
         b.disconnect().await;
         worker.queue.wait_idle().await;

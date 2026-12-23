@@ -28,7 +28,8 @@ pub struct HostLimits {
     pub whole_text: bool,
     /// Simultaneous reservations, including disconnected jobs.
     pub connections: u32,
-    /// Total bytes for the host decode peak and all connection reservations.
+    /// Total bytes for [host_bytes](Self::host_bytes) and all connection
+    /// reservations.
     pub connection_bytes: u64,
     /// Maximum outstanding tickets on one connection.
     pub calls: u32,
@@ -85,26 +86,44 @@ impl Default for HostLimits {
 }
 
 impl HostLimits {
-    /// Peak inbound codec allocation, including growth.
+    /// What the codec keeps for one connection's input, also while it waits for
+    /// the rest of a message. With the pinned codec and bytes 1.12, and with
+    /// M the message limit and R = 16 KiB + 14 header bytes: unread lookahead
+    /// is at most R, and above M+2R the BytesMut allocation can slide back or
+    /// already fits, so the read buffer is at most 2(M+2R). The fragment
+    /// collector is at most 2M. Split messages are dropped and automatic pongs
+    /// flushed before the next read. Round up for handles and small
+    /// allocations.
     pub fn inbound_bytes(&self) -> u64 {
-        // With the pinned codec and bytes 1.12. Drop split messages and flush
-        // automatic pongs before the next read. With R = 16 KiB + 14
-        // header bytes, unread lookahead <= R. Above M+2R the
-        // BytesMut allocation can slide back or already fits. Doubling
-        // therefore costs <= 3(M+2R) old + new. The fragment collector
-        // costs <= 2M, or 3M during its own growth when the read allocation
-        // is stable. Round up for handles and small allocations.
-        5 * u64::from(self.wire.message_bytes) + MIB
+        4 * u64::from(self.wire.message_bytes) + MIB
     }
     /// Maximum buffered frame bytes, excluding spare capacity.
     pub fn write_buffer_bytes(&self) -> u64 {
         u64::from(self.wire.message_bytes) + 64 * KIB
     }
-    /// Vec growth may temporarily retain W beside a new 2W allocation.
-    pub fn write_growth_bytes(&self) -> u64 {
+    /// What the codec keeps for one connection's output: a Vec that grew from W
+    /// keeps 2W.
+    pub fn write_kept_bytes(&self) -> u64 {
         2 * self.write_buffer_bytes()
     }
-    /// Storage per connection, excluding shared decode and assembly payload budgets.
+    /// The old block a codec buffer holds beside its new one while it grows: at
+    /// most W for the write buffer, M+2R for the read buffer and M for the
+    /// collector. A buffer grows inside one poll, and every connection is polled
+    /// on the one I/O thread, so a host holds one such block at a time. An
+    /// answer's text, at most M, may still be alive beside the old write block
+    /// while the next is encoded: at the shipped M, M + W is within
+    /// [`DECODE_PEAK_BYTES`], which [`Self::host_bytes`] reserves at least.
+    pub fn growth_bytes(&self) -> u64 {
+        let read = u64::from(self.wire.message_bytes) + 2 * (16 * KIB + 14);
+        self.write_buffer_bytes().max(read)
+    }
+    /// What a host reserves once, whatever its connections: the I/O thread
+    /// either decodes a message or grows a buffer, never both (D76).
+    pub fn host_bytes(&self) -> u64 {
+        DECODE_PEAK_BYTES.max(self.growth_bytes())
+    }
+    /// Storage per connection, excluding what a host reserves once and the
+    /// assembly payload budget.
     pub fn reservation_bytes(&self) -> u64 {
         let message = u64::from(self.wire.message_bytes);
         let handshake = 64 * KIB;
@@ -131,8 +150,7 @@ impl HostLimits {
         calls.saturating_add(
             handshake
                 + self.inbound_bytes()
-                + self.write_buffer_bytes()
-                + self.write_growth_bytes()
+                + self.write_kept_bytes()
                 + encoded_reply
                 + streams
                 + assembly_overhead

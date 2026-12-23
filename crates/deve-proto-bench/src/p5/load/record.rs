@@ -8,6 +8,7 @@ use crate::{
         harness::RunParams,
         production::plan,
         shared::{Class, Clock},
+        writer::group,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -63,6 +64,7 @@ pub(super) struct Records {
     answers: Vec<(usize, usize)>,
     rows: Vec<Vec<Row>>,
     imports: Vec<u64>,
+    findings: Vec<Value>,
 }
 
 impl Records {
@@ -119,6 +121,7 @@ impl Records {
             nv1,
             extra,
             imports: Vec::with_capacity(frames),
+            findings: Vec::new(),
         })
     }
 }
@@ -142,6 +145,12 @@ impl Recorder for Records {
             "viewer and answer disagree"
         );
         r.latency = c.finish.map_or(0, |end| ns(end - m.scheduled));
+        if c.finding {
+            self.findings.push(
+                json!({"code":c.refusal, "class":group(m.class), "client":m.client,
+                "seq":m.seq, "hot":c.hot, "scheduled_ns":c.scheduled_ns}),
+            );
+        }
         r.refusal = c.refusal.map(String::into_boxed_str);
         r.whole = c.whole;
         r.guessed = c.guessed;
@@ -246,6 +255,7 @@ impl Recorder for Records {
             "note":"From the run's start. Past window is the drain after the schedule's end."});
         value["requests"] = json!(rows().count());
         value["clients"] = clients;
+        value["findings"] = json!(self.findings);
         value["recorder"] = json!({"row_bytes":size_of::<Row>(),"sample_bytes":bytes,"scratch_bytes":scratch.capacity()*8,
             "reason_bytes":rows().filter_map(|r|r.refusal.as_ref()).map(|s|s.len()).sum::<usize>()});
         Ok(value)

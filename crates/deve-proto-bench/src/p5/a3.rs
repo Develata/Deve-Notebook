@@ -8,8 +8,72 @@ use deve_core::{At, Scope};
 use deve_model::request::EditInput;
 use serde_json::{Value, json};
 
-// (case, judge scan/feed, command scan/feed, read scan/feed). Populate on S1.
-const PINS: &[(&str, [u64; 6])] = &[];
+// Log rows over the measured appends: the judging replica's scan and feed, the
+// command's, the read's. Derived before any run, as follows, and never adjusted
+// to one. A change needs its reason in docs/work/2-p5.md.
+//
+// Append i, from 0 with the warm-up included, starts on a text log of r = n + i
+// rows, one for each op, and leaves r + 1. The tree log is one row.
+//
+// - cold (budget 0): nothing is kept but the MAIN tree, which the budget exempts.
+//   The judging replica and the command's view each replay the r rows, and the
+//   read after the commit replays r + 1.
+// - stale (no budget limit, the publication after each commit skipped): the
+//   judging replica stays and replays nothing. The command trusts no view of
+//   the cache, whose commit is not the last, so it loads the text and the tree,
+//   r + 1. The read after the commit finds the text's entry one version behind
+//   and replays the text alone, r + 1.
+//
+// The measured appends are i = w, …, w + c - 1, so with S = Σ (n + i)
+// = c·n + c·w + c(c - 1)/2 the sums are S or S + c. At c = 1,000 and w = 100,
+// S = 1,000·n + 599,500. Warm replays nothing.
+const PINS: [(&str, [u64; 6]); 6] = [
+    (
+        "cold-1000",
+        [
+            1_599_500, 1_599_500, 1_599_500, 1_599_500, 1_600_500, 1_600_500,
+        ],
+    ),
+    (
+        "cold-10000",
+        [
+            10_599_500, 10_599_500, 10_599_500, 10_599_500, 10_600_500, 10_600_500,
+        ],
+    ),
+    (
+        "cold-100000",
+        [
+            100_599_500,
+            100_599_500,
+            100_599_500,
+            100_599_500,
+            100_600_500,
+            100_600_500,
+        ],
+    ),
+    (
+        "stale-1000",
+        [0, 0, 1_600_500, 1_600_500, 1_600_500, 1_600_500],
+    ),
+    (
+        "stale-10000",
+        [0, 0, 10_600_500, 10_600_500, 10_600_500, 10_600_500],
+    ),
+    (
+        "stale-100000",
+        [0, 0, 100_600_500, 100_600_500, 100_600_500, 100_600_500],
+    ),
+];
+
+fn derived(mode: &str, n: u64, warmup: u64, count: u64) -> [u64; 6] {
+    let rows = count * n + count * warmup + count * (count - 1) / 2;
+    let more = rows + count;
+    match mode {
+        "cold" => [rows, rows, rows, rows, more, more],
+        "stale" => [0, 0, more, more, more, more],
+        _ => [0; 6],
+    }
+}
 
 pub(super) fn cases(smoke: bool) -> Vec<String> {
     let sizes = if smoke {
@@ -154,9 +218,16 @@ pub(super) fn run(case: Case) -> Result<Value> {
         timings.merge(&report);
         reads.merge(&read);
     }
-    if let Some((_, expected)) = PINS.iter().find(|(name, _)| *name == case.name) {
-        ensure!(*expected == totals, "A3 pin mismatch");
+    // A smoke has other sizes, so it checks the derivation itself.
+    let mut pin = derived(mode, n as u64, warmup as u64, count as u64);
+    if !case.smoke && mode != "warm" {
+        let row = PINS.iter().find(|(name, _)| *name == case.name);
+        pin = row.context("no pin")?.1;
     }
+    if case.mutant == Some("wrong-pin") && mode == "stale" {
+        pin[5] += 1;
+    }
+    ensure!(pin == totals, "A3 counts {totals:?}, pinned {pin:?}");
     let [
         stage_reruns,
         walk_visits,
@@ -174,7 +245,24 @@ pub(super) fn run(case: Case) -> Result<Value> {
             "judgment_kernel_walk_steps":judgment_kernel_walk_steps,"judgment_kernel_oracle_steps":judgment_kernel_oracle_steps},
             "mode":mode,"history":n,"warmup":warmup,"appends":count,"hot_hits":hot,"view_hits":hits,
         "stale_loads":stale,"judge_rows":totals[0],"trusted_replay":totals[1],"command_scanned":totals[2],"command_fed":totals[3],
-        "view_scanned":totals[4],"view_fed":totals[5],"pin":(case.pin&&mode!="warm").then_some(totals),
+        "view_scanned":totals[4],"view_fed":totals[5],"pin":pin,
         "commands":timings.value(),"reads":reads.value()}),
     )
+}
+
+#[test]
+fn pins_are_the_derived_counts() {
+    let full: Vec<_> = cases(false)
+        .into_iter()
+        .filter(|name| !name.starts_with("warm"))
+        .collect();
+    assert_eq!(full, PINS.map(|(name, _)| name));
+    for (name, pin) in PINS {
+        let (mode, n) = name.split_once('-').unwrap();
+        let n: u64 = n.parse().unwrap();
+        assert_eq!(pin, derived(mode, n, 100, 1000), "{name}");
+        // The closed form against the sum it stands for.
+        let rows: u64 = (100..1100).map(|i| n + i).sum();
+        assert_eq!(pin[4], rows + 1000, "{name}");
+    }
 }

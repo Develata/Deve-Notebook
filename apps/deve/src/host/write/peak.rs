@@ -52,11 +52,11 @@ pub(super) const KEY: SignerKey = SignerKey([2; 32]);
 // Let Session parse, decode and issue a real Ticket. Keep the job on this
 // thread so its canonical bytes remain charged when we read the counters.
 #[derive(Default)]
-struct Capture(Option<Job>);
+struct Capture(Option<Job>, Option<Ticket>);
 
 impl Host for Capture {
     fn open(&mut self, ticket: Ticket) {
-        self.0 = Some(Job::Open(1, ticket));
+        self.1 = Some(ticket);
     }
     fn call(&mut self, ticket: Ticket, _: &str, call: Call<'_>) {
         self.0 = Some(match call {
@@ -104,9 +104,7 @@ fn ready() -> Session<Capture> {
     let mut session = Session::new(permit, context, Capture::default()).unwrap();
     let hello = r#"{"jsonrpc":"2.0","id":"h","method":"hello","params":{"version":1,"client":{"name":"","version":""},"required_capabilities":[]}}"#;
     session.receive(0, Input::Text(hello)).unwrap();
-    let Some(Job::Open(_, ticket)) = session.host_mut().0.take() else {
-        panic!()
-    };
+    let ticket = session.host_mut().1.take().unwrap();
     session.opened(ticket, None).unwrap();
     session.take_reply().unwrap();
     session

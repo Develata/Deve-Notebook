@@ -38,7 +38,8 @@ impl Stop {
     }
 }
 
-/// A single producer sends completions in order and Close last.
+/// Completions are sent in order and Close last. A host may answer `hello`
+/// from another task; one producer sends everything after that answer.
 pub enum Completion {
     /// Session created at hello.
     Opened(Ticket, Option<ActorId>),
@@ -56,7 +57,9 @@ pub enum Completion {
     Close(Stop),
 }
 
-/// Engine end of the bounded completion channel.
+/// Engine end of the bounded completion channel. A host that answers `hello`
+/// without its engine holds a second one until it has.
+#[derive(Clone)]
 pub struct Sender(mpsc::Sender<Completion>);
 /// I/O end, consumed by [serve].
 pub struct Inbox {
@@ -69,6 +72,10 @@ impl Inbox {
     pub fn with_tip(mut self, tip: watch::Receiver<u64>) -> Self {
         self.tip = Some(tip);
         self
+    }
+    /// The next completion, for a host that drives a [Session] without [serve].
+    pub fn try_recv(&mut self) -> Option<Completion> {
+        self.completions.try_recv().ok()
     }
 }
 

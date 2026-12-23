@@ -2,7 +2,10 @@ use super::{
     fixture::*,
     run::{Case, measure},
 };
-use crate::{convert::convert, p2d::distribution, trace::TraceFile};
+use crate::{
+    args::Args, b3::sha256, convert::convert, p2d::distribution, spike2::harness::TRACE_PINS,
+    trace::TraceFile,
+};
 use anyhow::{Context, Result, ensure};
 use deve_core::{
     At,
@@ -12,26 +15,44 @@ use deve_crdt::text::{EgWalkerText, TextReplica};
 use deve_ledger::store::ReceiptState;
 use deve_model::request::EditInput;
 use serde_json::{Value, json};
+use std::path::Path;
 
 const SHAPES: [&str; 10] = [
     "precheck", "sparse", "blocks", "snake", "one", "forced_d", "forced_w", "joint", "largest",
     "control",
 ];
 const EXHAUST: [&str; 2] = ["shifted", "probes"];
-fn pairs(grid: bool, smoke: bool) -> Vec<(u32, u64)> {
-    if !grid {
-        return vec![(3000, 10_000_000)];
+const GRID: ([u32; 3], [u64; 3]) = ([1000, 3000, 10000], [1_000_000, 10_000_000, 100_000_000]);
+
+/// One pair, or the grid.
+fn pairs(limits: Option<(u32, u64)>, smoke: bool) -> Vec<(u32, u64)> {
+    if let Some(pair) = limits {
+        return vec![pair];
     }
     let (ds, ws) = if smoke {
         ([16, 48, 160], [100, 1_000, 10_000])
     } else {
-        ([1000, 3000, 10000], [1_000_000, 10_000_000, 100_000_000])
+        GRID
     };
     ds.into_iter().flat_map(|d| ws.map(|w| (d, w))).collect()
 }
-pub(super) fn cases(grid: bool, smoke: bool) -> Vec<String> {
+
+/// The shapes' checks are derived for the grid's pairs (README), and the owner
+/// signs one of them. Another pair needs its own derivation first.
+pub(super) fn check_pair((d, w): (u32, u64)) -> Result<()> {
+    ensure!(
+        GRID.0.contains(&d) && GRID.1.contains(&w),
+        "({d}, {w}) is not a pair of the grid"
+    );
+    Ok(())
+}
+
+pub(super) fn cases(limits: Option<(u32, u64)>, smoke: bool) -> Vec<String> {
+    let grid = limits.is_none();
+    let pairs = pairs(limits, smoke);
+    let first = pairs[0];
     let mut names = Vec::new();
-    for (d, w) in pairs(grid, smoke) {
+    for (d, w) in pairs {
         if grid {
             names.extend(EXHAUST.map(|shape| format!("{shape}-{d}-{w}")));
         }
@@ -40,7 +61,8 @@ pub(super) fn cases(grid: bool, smoke: bool) -> Vec<String> {
             if smoke && grid && shape != "joint" {
                 continue;
             }
-            if shape.starts_with("forced") && (d, w) != (3000, 10_000_000) {
+            // These set their own limit, so once is enough.
+            if shape.starts_with("forced") && (d, w) != first {
                 continue;
             }
             names.push(format!("{shape}-{d}-{w}"));
@@ -257,7 +279,7 @@ pub(super) fn run(case: Case) -> Result<Value> {
         working = working.map(|bytes| bytes + bound + 1);
     }
     let exceeded = working.map(|bytes| bytes > bound);
-    if case.grid && trace.reason != StopReason::Precheck {
+    if trace.reason != StopReason::Precheck {
         ensure!(
             exceeded == Some(false),
             "{shape} working peak {working:?} missing or exceeds {bound} bytes"
@@ -276,33 +298,68 @@ pub(super) fn run(case: Case) -> Result<Value> {
     )
 }
 
+pub(super) fn trace_dir(args: &Args) -> &Path {
+    let ours = concat!(env!("CARGO_MANIFEST_DIR"), "/traces");
+    Path::new(args.get("traces").unwrap_or(ours))
+}
+
+/// The pinned files and their digests, by name. Git ignores the files, so a
+/// fresh worktree has none.
+fn pinned() -> Vec<(&'static str, &'static str)> {
+    let mut pins: Vec<_> = TRACE_PINS
+        .lines()
+        .filter_map(|line| line.split_once("  traces/"))
+        .map(|(hash, name)| (name, hash))
+        .collect();
+    pins.sort_unstable();
+    pins
+}
+
+fn read_trace(dir: &Path, name: &str, hash: &str) -> Result<Vec<u8>> {
+    let path = dir.join(name);
+    let bytes = std::fs::read(&path)
+        .with_context(|| format!("no trace {}: see --traces in the README", path.display()))?;
+    ensure!(
+        sha256::hex(&bytes) == hash,
+        "{} is not the pinned trace",
+        path.display()
+    );
+    Ok(bytes)
+}
+
+/// Fails unless every pinned trace is there. The fallback share the owner reads
+/// is over all of them, so a full run never replays fewer.
+pub(super) fn check_traces(dir: &Path) -> Result<()> {
+    let pins = pinned();
+    ensure!(pins.len() == 8, "{} trace pins", pins.len());
+    for (name, hash) in pins {
+        read_trace(dir, name, hash)?;
+    }
+    Ok(())
+}
+
 fn traces(case: Case) -> Result<Value> {
-    let mut dir = std::path::PathBuf::from("traces");
-    if !dir.try_exists()? {
-        dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir);
-    }
-    let mut files = Vec::new();
-    if dir.try_exists()? {
-        for item in std::fs::read_dir(dir)? {
-            let path = item?.path();
-            if path.extension().is_some_and(|ext| ext == "json") {
-                files.push(path);
-            }
-        }
-    }
-    files.sort();
+    const FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/sequential.json");
+    let files = if case.smoke {
+        vec![("sequential.json", "")]
+    } else {
+        pinned()
+    };
     let mut inputs = json!({});
-    let grid = pairs(case.grid, case.smoke);
+    let grid = pairs(case.limits, case.smoke);
     let mut stats: Vec<_> = grid
         .iter()
         .map(|_| (0usize, Vec::new(), super::run::Report::default()))
         .collect();
     let mut samples = 0usize;
 
-    for path in &files {
-        let bytes = std::fs::read(path)?;
-        inputs[path.file_name().unwrap().to_str().context("trace name")?] =
-            json!(crate::b3::sha256::hex(&bytes));
+    for (name, hash) in files {
+        let bytes = if case.smoke {
+            FIXTURE.to_vec()
+        } else {
+            read_trace(case.traces, name, hash)?
+        };
+        inputs[name] = json!(sha256::hex(&bytes));
         let mut trace = TraceFile::parse(std::str::from_utf8(&bytes)?)?;
         if case.smoke {
             trace.txns.truncate(3);
@@ -341,22 +398,20 @@ fn traces(case: Case) -> Result<Value> {
             prev = next;
         }
         if !case.smoke {
-            ensure!(prev == trace.end_content, "trace replay mismatch: {path:?}");
+            ensure!(prev == trace.end_content, "trace replay mismatch: {name}");
         }
     }
+    ensure!(samples > 0, "no trace edit was replayed");
     let rows: Vec<_> = grid
         .iter()
         .zip(stats)
         .map(|(&(d, w), (fails, ds, timing))| {
-            let share = (samples > 0).then(|| fails as f64 / samples as f64);
+            let share = fails as f64 / samples as f64;
             json!({"D_max":d,"W_max":w,"edits":samples,"timing":timing.value(),
             "fallbacks":fails,"fallback_share":share,"D":distribution(&ds)})
         })
         .collect();
-    Ok(
-        json!({"inputs_sha256":inputs,"status":if files.is_empty(){"no traces"}else{"replayed"},
-        "pairs":rows}),
-    )
+    Ok(json!({"inputs_sha256":inputs,"pairs":rows}))
 }
 fn search_stats(case: &Value) -> Result<Value> {
     let search = &case["command"]["phases"]["DiffSearch"];
@@ -450,12 +505,35 @@ mod tests {
     #[test]
     fn probe_parameters_fit_both_grids_without_building_inputs() {
         for smoke in [true, false] {
-            for (d, w) in pairs(true, smoke) {
+            for (d, w) in pairs(None, smoke) {
                 let (k, n) = probe_plan(d.into(), w).unwrap();
                 assert!(0 < k && k < d as usize && d < n as u32);
                 assert!(n + 187 <= 1 << 24);
             }
         }
+    }
+
+    #[test]
+    fn a_missing_or_changed_trace_is_refused() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("p5-traces-{}", std::process::id()));
+        let _remove = Directory(dir.clone());
+        std::fs::create_dir(&dir)?;
+        let error = check_traces(&dir).unwrap_err().to_string();
+        assert!(
+            error.contains("no trace") && error.contains("A1.json"),
+            "{error}"
+        );
+        std::fs::write(dir.join("A1.json"), "{}")?;
+        let error = check_traces(&dir).unwrap_err().to_string();
+        assert!(error.contains("not the pinned trace"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn only_grid_pairs() {
+        assert!(check_pair((10_000, 10_000_000)).is_ok());
+        assert!(check_pair((10_000, 20_000_000)).is_err());
+        assert!(check_pair((4096, 10_000_000)).is_err());
     }
 
     #[test]

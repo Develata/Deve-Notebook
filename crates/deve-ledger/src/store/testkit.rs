@@ -683,6 +683,11 @@ impl Store {
         })
     }
 
+    /// The configured [`Options::replica_budget`](super::Options).
+    pub fn test_replica_budget(&self) -> u64 {
+        self.hot.budget()
+    }
+
     /// Lists resident judging replicas in most-recent-first order.
     pub fn test_hot(&self) -> Vec<(DocId, u64)> {
         self.hot
