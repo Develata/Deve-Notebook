@@ -118,7 +118,7 @@ run() {
     evidence=$repo/target/acceptance/$commit/p5
     [[ $mode != full ]] || refuse_published "$evidence" "$scenario"
     # Two loads would share the two CPUs.
-    if [[ -n $("${docker_cmd[@]}" ps -q --filter "name=^p5-") ]]; then
+    if [[ -n $("${docker_cmd[@]}" ps -q --filter "name=^(p5|wire)-") ]]; then
         echo "Another p5 container is running" >&2
         exit 1
     fi

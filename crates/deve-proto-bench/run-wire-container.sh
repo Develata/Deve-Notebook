@@ -145,18 +145,13 @@ run() {
     record_host "$host"
     [[ $mode != full ]] || preflight "$image" "$host"
 
-    # A smoke's corpus is small and has no import to set up.
     corpus=/data/corpus
     if [[ $mode = smoke ]]; then
         corpus=/data/$id/corpus
-        on_volume "$image" sh -ec '
-            mkdir -p "$1"
-            spike2 spike2-setup --backend ledger --seed 182 --cold-docs 24 \
-                --cold-min-bytes 512 --cold-max-bytes 2048 --max-person-edits 4 \
-                --max-blocks 2 --people 2 --agents 2 --hot-traces "" --imports "" \
-                --hot-short 2 --hot-min-bytes 2048 --hot-max-bytes 4096 --out-dir "$1" \
-                --trace-dir /traces --sha-file /src/crates/deve-proto-bench/traces.sha256
-        ' sh "$corpus" > "$out/setup.json" 2> "$out/setup.log"
+        on_volume "$image" sh -ec 'mkdir -p "$1"; corpus=$1; shift
+            exec spike2 "$@" --out-dir "$corpus" --trace-dir /traces \
+                --sha-file /src/crates/deve-proto-bench/traces.sha256
+        ' sh "$corpus" "${smoke_corpus[@]}" > "$out/setup.json" 2> "$out/setup.log"
     fi
     pin=$(on_volume "$image" sh -ec 'mkdir -p "/data/$1"; wire prepare --corpus "$2" --work "/data/$1/work"' \
         sh "$id" "$corpus")

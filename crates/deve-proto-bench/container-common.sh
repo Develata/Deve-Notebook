@@ -1,8 +1,9 @@
 # shellcheck shell=bash
-# What run-p5-container.sh and run-wire-container.sh share: P2d's records of the
-# host around a measured container, its power samples, the check that the
-# container's limit held, and the publishing of evidence. Sourced, not run: the
-# caller defines `fail MESSAGE`, and its image holds P2d's bench as `spike2`.
+# What run-p5-container.sh, run-wire-container.sh and run-wire-runs.sh share:
+# P2d's records of the host around a measured process, its power samples, the
+# check that a container's limit held, and the publishing of evidence. Sourced,
+# not run: the caller defines `fail MESSAGE`, and an image it names holds P2d's
+# bench as `spike2`.
 
 # The D40 container's memory in bytes, with no swap beside it.
 # shellcheck disable=SC2034 # read by the scripts that source this
@@ -23,28 +24,46 @@ take() {
 }
 
 # The host's side of P2d's evidence, under the same file names, into $1.
-record_host() {
+record_machine() {
     uptime > "$1/uptime-before.txt"
     uname -a > "$1/uname.txt"
     sysctl machdep.cpu.brand_string hw.memsize > "$1/hardware.txt"
     pmset -g custom > "$1/pmset-custom-before.txt"
     pmset -g batt > "$1/pmset-batt-before.txt"
+}
+
+# The same, and Docker's, for a run in a container.
+record_host() {
+    record_machine "$1"
     docker context inspect desktop-linux > "$1/docker-context.json"
     "${docker_cmd[@]}" version > "$1/docker-version.txt"
     "${docker_cmd[@]}" info --format '{{json .}}' > "$1/docker-info.json"
 }
 
+# Low Power Mode has to be off, and the caller's operator has confirmed AC power
+# and no power automation, into $1.
+confirm_power() {
+    [[ $(take) = *' 0' ]] || fail "Low Power Mode is on or unknown"
+    printf '%s\n' 'on-ac-power-throughout: yes' 'no-power-mode-automation: yes' \
+        > "$1/operator-confirmation.txt"
+}
+
 # Before an evidence run: P2d's host preflight through image $1, on the records
-# in $2. Low Power Mode has to be off, and the caller's operator has confirmed
-# AC power and no power automation.
+# in $2.
 preflight() {
     "${docker_cmd[@]}" run "${platform[@]}" --rm --entrypoint spike2 \
         --mount "type=bind,src=$2,dst=/host,readonly" "$1" \
         spike2-run --mode host-preflight --host-evidence /host
-    [[ $(take) = *' 0' ]] || fail "Low Power Mode is on or unknown"
-    printf '%s\n' 'on-ac-power-throughout: yes' 'no-power-mode-automation: yes' \
-        > "$2/operator-confirmation.txt"
+    confirm_power "$2"
 }
+
+# The corpus of a smoke of the wire driver: small, and with no import to set up.
+# The caller adds where it goes and where the traces are.
+# shellcheck disable=SC2034 # read by the scripts that source this
+smoke_corpus=(spike2-setup --backend ledger --seed 182 --cold-docs 24
+    --cold-min-bytes 512 --cold-max-bytes 2048 --max-person-edits 4
+    --max-blocks 2 --people 2 --agents 2 --hot-traces "" --imports ""
+    --hot-short 2 --hot-min-bytes 2048 --hot-max-bytes 4096)
 
 # Samples the power mode every 10 s into $1/pmset-window.txt until
 # stop_sampling.
