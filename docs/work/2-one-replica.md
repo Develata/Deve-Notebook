@@ -1,11 +1,11 @@
 # Phase 2: one shared text replica
 
-- **Status: draft r3, 2026-12-24.** r1 and r2 were reviewed (Codex, `gpt-6.3-astra`, static reading) and not passed. r3 is not reviewed and not signed. Nothing is built before the owner signs (D109, step 2).
+- **Status: draft r3, 2026-12-24. Reviewed three times** (Codex, `gpt-6.3-astra`, static reading), **one open blocker (R3-B1, "On a damaged store"), not signed.** The corrections made after the third review are not reviewed. Nothing is built before the owner signs (D109, step 2), and there is no further review before the owner decides whether step 2 goes on.
 - **Phase:** 2, work item P5. It follows P6's step 1, which removes the stream's replica.
 - **Read at** `cb827c11d`; every line number is of that commit.
 - **Marks.** **[O]** observed: read in the signed text or the code, or run. **[I]** inferred: follows from marked statements by the argument given. **[U]** unverified.
 
-**Result.** The judging replica and the live view of a text can be one object. The `Store` owns it. An op is judged in a text that is in memory and shows its branch. If a proposal's op finds none, a replica of all branches is loaded for it. Whatever a transaction does not commit is dropped. No stored byte and no op format changes. Two signed rules do change: the trusted entry may take rows of its own write transaction (S1 §9), and P2d's A3 counts are split accordingly.
+**Result.** The judging replica and the live view of a text can be one object. The `Store` owns it. An op is judged in a text that is in memory and shows its branch. If there is none, one is loaded, as table J says: `MAIN` for an op on `MAIN`; for a proposal's op the proposal's own text if it must report, else a replica of all branches. Whatever a transaction does not commit is dropped. No stored byte and no op format changes. Two signed rules do change: the trusted entry may take rows of its own write transaction (S1 §9), and P2d's A3 counts are split accordingly.
 
 ## The object
 
@@ -114,7 +114,7 @@ A cold load is `advance` from the empty state. Judging `e` is one checked apply;
 | Any other builder defect: a missing dependency, a parked op without an explanation | an error, as in the next row | none | `2-p5.md`, l. 181–187 |
 | `StoreCorrupt`, a storage error, a failed commit | all dropped, the handle stops (D6) | none; if the commit stands, see "After the commit" | `mod.rs:588` |
 | A reader stops the handle, during a write or between two | nothing is lent from then on; the cache is emptied at the next write's exit or at close | none, unless the hand-over had already succeeded (step 5) | `stop.rs`, `mod.rs:581` |
-| A rebuild that commits | all dropped, always: they were judged with the old R rows | none; `Ok` is the notice, and the new generation makes the next commit's event a reset | `rebuild.rs:57` |
+| A rebuild that commits | all dropped, always: they were judged with the old R rows | none; `Ok` is the notice. Cursors of the old generation are invalid. `deve-core` takes the new position at once (`cache.rs:468`), so later commits follow the ordinary rules, and the next one need not be a reset | `rebuild.rs:57` |
 | A rebuild that fails: ordinary error before its commit | all kept, the old state stays | none | `rebuild.rs:51` |
 | A rebuild that meets `StoreCorrupt`, fails in its commit, or cannot load the tree after it | all dropped, the handle stops | none | `rebuild.rs:51–70` |
 | A rebuild commits, then `deve-core` cannot read the new tip | all dropped, the handle stops | none | `deve-core/engine.rs:279`, `cache.rs:468` |
@@ -184,7 +184,7 @@ r1 cited 166,392 comparisons as judge against update. That was wrong: they were 
 
 - If several texts qualify for an op on `MAIN`, in row 1 or 2, the order is `MAIN`'s, `All`, then the branches by ID. It is fixed because a judgment renews the text's age.
 - Every text of a document shows `MAIN`'s ops, so the left column needs no test. By C1 and C2 each choice gives the same verdict.
-- **The key follows from the request.** `All` is loaded only for an op of a proposal, and no text is ever renamed. A document with only `MAIN` ops therefore has one text, without a special rule.
+- **The key follows from the request.** `All` is loaded only for an op of a proposal, and no text is ever renamed. A document that is only edited and read on `MAIN` therefore has one text, without a special rule. A read of `P` loads `P`'s text even if `P` has no op of its own, and a proposal's first op loads `All` even if it is then refused.
 - **At most two loads for judging,** `MAIN` and `All`, for a document whose ops come from `MAIN` and any number of branches that nobody uses. A branch that must report adds its own, as today.
 - **The first op of a proposal** (second review, B1): `MAIN` inserts `a`, then `P` inserts `x` after it, in one delivery or in two. The text `MAIN` cannot judge `x`, as it does not show `P`. `All` is loaded, from the transaction's own rows, and judges it. `MAIN` stays at `a` and only counts `x`.
 
@@ -196,19 +196,19 @@ J touches neither D4 nor W: D4 asks the same of every text, and a branch's text 
 - **B** (r1): always the view of the op's branch. The union only as a fallback for a second load in one transaction.
 - **C:** the table J.
 
-**Loads** (each a replay of the document's `N` rows) **and resident copies after it** [I]. Assumed: the budget is unbounded unless stated, what a row names as resident is all that is resident, every transaction admits an op unless stated, and nobody must report unless stated.
+**Loads** (each a replay of the document's `N` rows) **and resident copies after it** [I]. Assumed: the budget is unbounded unless stated, what a row names as resident is all that is resident, every transaction admits an op unless stated, and nobody must report unless stated. `k` is the number of proposal branches with ops, the first one included.
 
 | Load | Today, after step 1 | A | B | C |
 |---|---|---|---|---|
 | Only `MAIN` ops, edited and read | 2 copies | 1 | 1 | 1 |
 | An agent edits `b` by commands, people edit `MAIN`; `MAIN` and `b` resident | 3 copies | 3 | 2 | 2; 3 while an `All` from an earlier delivery is still resident |
-| The first proposal op, delivered to an unread branch; `MAIN` resident | no load; 2 copies | no load; the shared object goes on as the union, and `MAIN` loads again when it is used | 1 load; 2 copies | 1 load; 2 copies |
-| Then ops for `k` more unread branches, one transaction each | no load, 2 copies | no load, 1 copy, and `MAIN`'s again when used | **`k` loads, `k` more copies** | no load, 2 copies |
+| The first proposal op, delivered to an unread branch; `MAIN` was edited and read | no load, 2 copies; 1 load if only the view was resident, not the union | no load; the shared object goes on as the union, and `MAIN` loads again when it is used | 1 load; 2 copies | 1 load; 2 copies |
+| Then ops for the other `k − 1` unread branches, one transaction each | no load, 2 copies | no load, 1 copy, and `MAIN`'s again when used | **`k − 1` loads, `k + 1` copies in all** | no load, 2 copies |
 | Nothing resident, no reader; ops on `MAIN` first, then on `k` branches, in one transaction | 1 load, 1 copy | 1 load, 1 copy | 2 loads, 1 copy after it | **2 loads, 2 copies** |
 | Budget 0, one op on `MAIN` admitted, `f` branches that must report | `1 + f` loads | `1 + f` | `1 + f`, or `f` with `MAIN` among them | as B |
 | Then a hold on `MAIN` in the same transaction | no more | no more | 1 more if `MAIN` must report | as B |
 
-- **Copies.** B has at most `k + 1`. C has the branches somebody used, plus `All`, plus `MAIN` if one of its ops was judged when no text was there. An `All` that no longer judges is still advanced by D5, but its age is not renewed, so the LRU evicts it before texts in use.
+- **Copies.** B has at most `k + 1`, if no other branch is read. C has the branches somebody used or read, plus `All`, plus `MAIN` if one of its ops was judged when no text was there. An `All` that no longer judges is still advanced by D5, but its age is not renewed, so the LRU evicts it before texts in use.
 - **C's cost above today's: sync of a document that nobody reads,** with ops on `MAIN` first and then on proposals. It takes one more load, and it keeps `MAIN` and `All`, both renewed as long as both kinds of op arrive. If the proposal's op comes first, `All` judges everything and it is one load and one copy, as today. The budget bounds the copies; the second load happens once while both stay resident, and at budget 0 once in each such transaction.
 - **Applies.** Each admitted op is applied once in every resident text that shows it, `All` included while it is resident. Today that is the union and the views; in B there is no union between transactions.
 - **Code.** B already needs the key `All` inside a transaction, with rules when to load and drop it. C makes it an ordinary entry and removes those rules.
@@ -250,18 +250,28 @@ One order, on the writer thread. A **hand-over** takes place if the commit has a
 
 Without a `CommitInfo` there is no hand-over: steps 3 and 4 and the events fall away, and `deve-core` keeps the loaded trees when the call returns. Steps 2, 5 and the return of the texts remain.
 
-**Step 5 orders the commit against a concurrent reader's stop** (second review, B3). A reader may find a damaged row while step 4 finishes, and no call here returns an error. A stop before the check: both caches are emptied and no event is published. A stop after it: it comes later in the order, the commit's events were due, and the next call answers `StoreStopped`. There is no check for each subscriber, so a commit's events are published all or not at all. It replaces today's checks after `commit()` (`command.rs:259`, and the one in the delivery slice), which stand before `deve-core`'s update and do not cover it. [O]
+**Step 5 orders the commit against a concurrent reader's stop** (second review, B3). A reader may find a damaged row while step 4 finishes, and no call here returns an error. A stop before the check: both caches are emptied and no event is published. A stop after it: it comes later in the order, the commit's events were due, and the next call answers `StoreStopped`. There is no check for each subscriber, so a commit's events are published all or not at all. Today's checks after `commit()` stand before `deve-core`'s update and do not cover it. **Step 5 replaces every one of them** [O]:
+
+| Exit | Today |
+|---|---|
+| command | `command.rs:259` |
+| signed entry | `settlement.rs:292`, before the texts go back; `settlement.rs:121`, once more before `settle_entry_with_commit` returns |
+| every delivery, a raise at open included | `mod.rs:688`, before the texts go back |
+| delivery slice | `mod.rs:551`, once more before it returns |
+| all of them | `finish_write` and `write_exit` (`mod.rs:581–593`) |
+
+After step 5 none of them may turn the answer into `StoreStopped`. `write_exit` may still empty the cache: that is absence, and the next call finds the stop.
 
 **The outcomes are P5's four,** with the first one taken apart. It changes for texts:
 
 | Outcome | What happens |
 |---|---|
-| **Gap** in the commit numbers, or a new generation | `deve-core`'s derived state is cleared and the event is a reset, as today. Live texts stay after a gap: D5 has moved them on every write entry, whether or not `deve-core` heard of it. After a rebuild there are none, by its own rule |
+| **Gap** in the commit numbers, or a generation other than the one `deve-core` holds | `deve-core`'s derived state is cleared and the event is a reset, as today. Live texts stay after a gap: D5 has moved them on every write entry, whether or not `deve-core` heard of it. After a rebuild there are none, by its own rule |
 | **The old delivery position is gone** (evicted, or an abbreviated row), and an entry is absent | a tree that must be loaded at the old position cannot be: clear and reset, as today. A text needs no old position, only `n₀`, so it no longer causes a reset; if all is resident, today there is none either |
 | **LRU eviction** | absence. The text loads when it is needed; a viewer keeps its own state |
 | **Corruption** found in steps 2 to 4 | the shared stop is set, the store's cache and `deve-core`'s are emptied, this call answers `StoreCorrupt`, later ones `StoreStopped`. The commit and its receipt stand; no event of the commit is published, not even of entries already updated |
 | **Storage error** in steps 2 to 4 | the same, with the error's own class |
-| **A stop** found at step 5 | the same; this call answers as today when it finds one after a commit: `StoreStopped` from a command and from the delivery slice |
+| **A stop** found at step 5 | the same; this call answers as today when it finds one after a commit: `StoreStopped` from a command, from the delivery slice and from a signed entry through `settle_entry_with_commit` |
 | **Success** | all events are published |
 
 **A step may be left out only if the cache has no room for it.** Its bytes are counted by looking up each run in the text, and the one error there is `StoreCorrupt("stream run")` (`stream.rs:266`). That is corruption, and has its outcome above. P6's design note lets the commit go on instead, which P2d's stop rule forbids; it needs that one change. Where an event turns runs into characters, `expect` (`events.rs:228`) becomes the same error.
@@ -270,12 +280,12 @@ Without a `CommitInfo` there is no hand-over: steps 3 and 4 and the events fall 
 
 **A text is lent only with its heads** (second review, B4). The store reads the exact R heads of the branch from `heads`, in the snapshot of the lend, a proposal's merged with `MAIN`'s as today. If they are not the frontier of the events the text has applied, the answer is `StoreCorrupt`. Otherwise the text and its heads are lent together, and `deve-core` uses these heads.
 
-- **On a sound store they are equal.** `heads` drops the direct parents of each admitted op and adds the op (`engine.rs:599`), and so does the kernel's frontier (`egwalker.rs:1578`). An op of `MAIN` is maximal in the view of `b` if no head of `b` covers it, and that is the merge. [O, I]
+- **On a sound store they are equal.** `heads` drops the direct parents of each admitted op and adds the op (`engine.rs:599`), and so does the kernel's frontier (`egwalker.rs:1578`). In the view of `b`, the maximal ops are the heads of `b` and those **heads of `MAIN`** that no head of `b` covers; that is the merge (`command_cut.rs:624`). If `b` has no op, they are `MAIN`'s heads. [O, I]
 - **Then the text belongs to the version.** `deve-core` calls a version current if it contains these heads (`cache.rs:570`). Then it contains all ops the text holds, and the text holds all ops of the branch. [I]
-- **Cost:** none in reads, as each read and update reads these heads today. The kernel has the frontier in memory.
+- **Cost:** no more reads where the current heads are read in the same snapshot anyway, as in each document read and each update today. A stream that serves a kept step reads no heads today (`live_cut(at, &[])`, `stream.rs:434`); if it borrows the live text for the characters, the check adds that read. It has to be counted on its own. [I] The kernel has the frontier in memory.
 - `All` is never lent and needs no check. This applies to every lend, in `prepare`, in a read and in step 3.
 
-A commit that touches only the tree changes a document's version but no text, and still gives an empty delta. [I]
+A commit that touches only the tree changes no text. If its ops are visible on `b`, it can change the version of a document on `b`, and the delta is empty. A tree op of another proposal changes nothing on `b`. [I]
 
 **A read that finds no live text** asks the store, which loads it from the last committed state and lends it under the same check. It then goes into the LRU, if it fits; otherwise the caller gets it as its own and drops it, as at budget 0. A read at an older version stays `deve-core`'s: a fixed view under `view_budget`.
 
@@ -287,7 +297,32 @@ C1 to C3 hold on a sound store only. A view has fewer candidates than the union,
 
 A missing row in `heads` is another case, and there `next_seq` would not help. `MAIN` creates the document with `t`, then `i` inserts `a`, and the row of `i` is lost. Today's read answers version `{t}` with an empty text. A text loaded by `seq` alone would answer `{t}` with `a`, which nobody could rebuild. With the check above the answer is `StoreCorrupt`.
 
-The rule is D78's (`2-p5.md`): **every answer is the sound store's, today's on the same damaged store, or a storage error, never a third.** Any missing or undecodable row that is read stops the handle, and no such error is swallowed. Damage that stays in range cannot be seen without re-validation (S1 §9), and nothing is promised for it.
+The rule meant here is D78's (`2-p5.md`, l. 988): every answer is the sound store's, today's on the same damaged store, or a storage error, never a third. **For the whole answer of a read or an event it does not hold. This is open.**
+
+### Open: R3-B1, the version beside the text
+
+The check proves that the text fits its branch's heads. It proves nothing about the version of the whole scope, which `version.rs` makes from the tree's heads and the document's. All ops below are on `MAIN`: `t` creates document `d`; `u` creates a folder, after `t`; `i` inserts `a` and needs `t`; `j` inserts `b` after `i`. `u` and `j` are concurrent, so the sound tip of `d` is `{u, j}`.
+
+**First history, a read.** The rows `heads(Tree, MAIN, u)` and `reach_L_op(i)` are lost. `d`'s text is not in memory, and the tip is read.
+
+| | Version | Text |
+|---|---|---|
+| sound store | `{u, j}` | `ab` |
+| today, same damage | `StoreCorrupt("reach_L_op")` | |
+| this design, same damage | `{j}` | `ab` |
+
+Today's load asks the L index about every row and meets the lost one by chance. A load by `seq` does not ask. [O for the code, I for the outcome]
+
+**Second history, an event** (`Engine::subscribe`, `testkit` only). `j` is not there yet. Only `heads(Tree, MAIN, u)` is lost. `MAIN`'s tree is in memory, `d`'s text is not, and `d` is subscribed. `j` is committed with an abbreviated delivery row, so the old position is gone. Today the absent text needs it, and the event is a reset. Here the text needs only `n₀`: the event is an ordinary delta with version `{j}`. On the sound store its version is `{u, j}`. [I]
+
+**What is not new.** With only the tree's row lost, today's read already answers `{j}` with `ab`. With the text in memory, today answers so in the first history too, and publishes the delta with `{j}` in the second: a hit asks for neither the L row nor the old position (`cache.rs:605`, `cache.rs:720`). [I] So this design does not make the wrong version. It loses a second detection that today depends on what is in memory.
+
+**Two ways out,** for the owner (point 7):
+
+- **(a) Narrow the promise to what D78 says, each changed call site:** given the heads and the version it gets as input, the text or the runs are the sound store's, today's or an error. The version of the scope stays as right or wrong as today. T6 then compares per call site, and the two histories stand in it as known cases.
+- **(b) Keep it for the whole answer,** with a proof of its own for the version, and an error where it cannot be given. Asking the L index about every row, as today, would answer the first history on a cold load, but neither a hit nor the second one. A proof for the tree's heads, like the text's, looks sufficient for both histories. That is a new rule, so it is only noted here, not designed. [U]
+
+**In both cases** any missing or undecodable row that is read stops the handle, and no such error is swallowed. Damage that stays in range cannot be seen without re-validation (S1 §9), and nothing is promised for it.
 
 ## Ownership and budgets
 
@@ -317,8 +352,8 @@ The argument holds for the tree's verdicts, and it has no capacity. The gain is 
 | `2-p2d.md`, "Hot judging replicas" (l. 179, 180, 203, 484) | a held document's replica is always dropped; an unchanged one returns after an abort | the text that judged the held op is dropped, the document's others stay, and D9 may load its branch again; D3 and D4 for the rest |
 | `2-p5.md`, step 7 of the settlement (l. 189) | after `commit()`: retained bytes, publish to `hot`, return the info | the order of "After the commit": the texts are lent first and put back after the check |
 | `2-p5.md`, view wrappers (l. 245) and `architecture.md` §5 | a view is the closure of its Frontier, then the branch filter; an entry is used only with its exact heads; any gap makes entries load cold | for a live text, the log in `seq` order with the branch filter, and the frontier check at each lend; a gap does not concern it. Older versions stay closure first |
-| `2-p5.md`, l. 584–592, the cache-wide position and its tests | a gap, a new generation or an evicted position clears every entry | derived entries only. `views_delivery_eviction_drops_entries` has an absent text and would change its answer: a delta, not a reset [I] |
-| `2-p5.md`, D78's "Rows always read" (l. 989) | a view load reads each member's state and reach row | a live text's load does not read them for membership; the kernel's questions still do. The rule of three answers stays |
+| `2-p5.md`, l. 584–592, the cache-wide position and its tests | a gap, a new generation or an evicted position clears every entry | derived entries only. `views_delivery_eviction_drops_entries` is the case with only the text absent, since `Views::new` loads `MAIN`'s tree (`cache.rs:222`) [O]; its answer would change from a reset to a delta [I]. With that tree absent too, the reset stays |
+| `2-p5.md`, D78's "Rows always read" (l. 989) | a view load reads each member's state and reach row | a live text's load does not read them for membership; the kernel's questions still do. Whether the rule of three answers stays for the whole answer is open (R3-B1) |
 | `2-p2d.md`, post-commit observation | `store-metrics` only, refuses other branches | the product's reports; `ObservationBranch` and the observed entries go |
 | `2-p2d.md`, "Store reads stay cold and never fill or touch `hot`" | every read | `ReadView`, `text` and `Reader` still; the new lend fills and renews |
 | `2-p2d.md`, contract of `apply_reporting_checked` | fills a vector, empty on refusal and error | writes a sink, and nothing to it on refusal or error; its equivalence tests stay |
@@ -357,11 +392,12 @@ After P6's step 1 is merged, since both change `cache.rs` and `stream.rs`.
 No new matrix row (D86); no observable flow changes.
 
 - **T1, `deve-crdt`:** the run above as a property test, with its oracle and its cuts. `OpId`s against the application order, and the review's example. After each refusal, and after an outer `LogCorrupt`: no run; after a refusal also the state unchanged, and more ops.
-- **T2, `deve-ledger`, O:** P2d's full check of Invariant H (`test_check_hot`) after every step, by key; which texts are resident, their order, charges, hits and both counts, so that dropping everything cannot pass. Histories with several branches, wake-ups across branches and documents, and every row of C4's table. **Every write entry** (`deliver`, `deliver_batch`, `deliver_queued`, the slice, a command, a signed entry, a raise at open) with texts of `MAIN`, `P` and `All` resident, each followed by an op that depends on the new row. The first op of a proposal after `MAIN` ops, in one delivery and in two. Budgets 0, tiny and unbounded. After a rebuild the cache must be empty, not just equal.
+- **T2, `deve-ledger`, O:** P2d's full check of Invariant H (`test_check_hot`) after every step, by key; which texts are resident, their order, charges, hits and both counts, so that dropping everything cannot pass. Histories with several branches, wake-ups across branches and documents, and every row of C4's table. **Every write entry on an open handle** with texts of `MAIN`, `P` and `All` resident before it, each followed by an op that depends on the new row: `deliver`, `deliver_batch`, `deliver_queued`, the slice, a command, `settle_entry` and `settle_entry_with_commit` (both build a `CommitInfo`; the first drops it), `settle_signed_entry` (none), and the `store-metrics` entries. **A raise at open** starts with an empty cache, so it is a case of its own: `open` and `open_with_commit`, a raise that admits held ops of `MAIN` and of `P`, then the state of the texts it made and an op that depends on them. **At budget 0** nothing can be resident before or after a call: there the answers and the empty cache are checked, not reuse. The first op of a proposal after `MAIN` ops, in one delivery and in two. Budgets 0, tiny and unbounded. After a rebuild the cache must be empty, not just equal.
 - **T3, `deve-ledger`, J:** under `testkit` each judgment is repeated in every text that shows the op and in a fresh union. Among them ops whose parents are on their own proposal. Holds at small limits for each of the three totals, with hidden characters and other branches counted, and one case with `V + Δ < M ≤ U + Δ < L`, made with the kernel's test bound for `M` (`has_room`), since a limit above `u32::MAX` alone would not catch a missing `min`.
-- **T4, `deve-core`, W:** each report against a cold replay from `n₀`. Both histories of B1 with a viewer on `MAIN`; a text loaded in the middle of a transaction, after some of its rows; `MAIN` fan-out to several followed branches, one of them already hiding the change; an evicted delivery position with a text absent, and with a tree absent; commits of only the tree or of another document; a stream that falls behind, stops inside an insert and loses its steps, compared by offset, bytes, version and runs; the history of "The trial cannot answer the preview" with its receipt, events and resend.
-- **T5, faults after the commit on a living handle:** an I/O error, `LogCorrupt`, a run that is not in its text, and a reader's stop in each of the steps 2 to 4, also at the second of two viewers; a reader's stop between step 4 and the check, at a barrier; and `deve-core` failing to read the tip after a rebuild. No event is published, both caches are empty, the error's class is kept, later calls answer `StoreStopped`, and the receipt is there after a reopen. A stop right after the check: all events are published, and the next call answers `StoreStopped`. Beside them the crash barriers.
-- **T6, a damaged store:** both cases above, each derived row that a lend or a judgment reads removed one at a time, and D78's injections, against the rule of three answers.
+- **T4, `deve-core`, W:** each report against a cold replay from `n₀`. Both histories of B1 with a viewer on `MAIN`; a text loaded in the middle of a transaction, after some of its rows; `MAIN` fan-out to several followed branches, one of them already hiding the change; an evicted delivery position, once with only the text absent (a delta) and once with a tree absent that must be loaded (a reset); commits of only the tree or of another document; a stream that falls behind, stops inside an insert and loses its steps, compared by offset, bytes, version and runs; the history of "The trial cannot answer the preview" with its receipt, events and resend.
+- **T5, faults after the commit on a living handle:** an I/O error, `LogCorrupt`, a run that is not in its text, and a reader's stop in each of the steps 2 to 4, also at the second of two viewers; a reader's stop between step 4 and the check, at a barrier; and `deve-core` failing to read the tip after a rebuild. No event is published, both caches are empty, the error's class is kept, later calls answer `StoreStopped`, and the receipt is there after a reopen. A stop right after the check: this call answers its success, all events are published, and the next call answers `StoreStopped`. Both orders for every exit in the table of step 5, the signed entry included. Beside them the crash barriers.
+- **T6, a damaged store:** the lost reach row and the lost text head above, each derived row that a lend or a judgment reads removed one at a time, D78's injections, and both histories of R3-B1, which need two rows and a certain cache. What it compares, the call site's answer or the whole one, follows from owner point 7. The cached and the uncached case are run apart.
+- **The stream's kept step** (after P6): the reads of its lend, counted apart.
 
 **Negative controls,** each must fail a named test:
 
@@ -391,18 +427,18 @@ No new matrix row (D86); no observable flow changes.
 
 - The optimized kernel equals the definitions: a tested contract, under C1 and C5.
 - C4's table and C5's steps 2 and 3 come from reading the code. T1 to T5 have to exercise them.
-- That no other lost row gives a third answer. The argument covers the heads of the lent text; T6 has to go through the rest.
+- **The whole answer on a damaged store: refuted by R3-B1,** open. The argument covers the heads of the lent text only, and other lost rows are not gone through.
 - That the borrows compile as described, and every size and time. Nothing here is measured.
 
 ## Open points for the owner
 
-1. **Variant C:** a text in memory that shows the op's branch judges; if there is none, `MAIN` is loaded for `MAIN`'s ops and a replica of all branches for a proposal's. Alternatives: A or B. *Recommended: C.*
+1. **Variant C:** a text in memory that shows the op's branch judges; if there is none, one is loaded by table J: `MAIN`, the proposal's own text if it must report, or a replica of all branches. Alternatives: A or B. *Recommended: C.*
 2. **The store owns the live texts,** `deve-core` borrows them. *Recommended: yes.*
 3. **D79's wording.** D86 (4) and D109 say that sharing amends it. I find it satisfied: one module owns the current state, and the other asks. The one text `deve-core` keeps and moves itself is a lagging stream's, at an older position. *Recommended:* leave its text and record this reading in the decision.
 4. **The trusted entry may take rows of its own write transaction** (S1 §9), and **P2d's A3 and P5's `a3` get two counts.** The alternative is to judge such rows a second time, which A3 forbids as well. *Recommended: yes, limited as in the table.*
 5. **Two budgets with new meanings,** and other candidates: 80 MiB for `replica_budget` in place of D103's 96, and a smaller `view_budget` than D109's 80. Alternatives: one joint LRU, or a remainder. *Recommended: two; the values are put to you with P6's count.*
 6. **Drop after a refused trial,** the view included, at the cost of one replay. *Recommended: yes.*
-7. **On a damaged store,** D78's rule of three answers instead of "every error unchanged". *Recommended: yes.*
+7. **On a damaged store, open (R3-B1):** (a) D78's rule for each changed call site, or (b) for the whole answer, with a proof of its own for the version. *Recommended: (a).* D78's sentence speaks of call sites. The wrong version comes from code that this change does not touch, and today gives it too, with one row lost or with the text in memory. What is lost is a detection by chance. (b) needs a new rule for the tree's heads; if you want that protection, it is worth having for every read, with or without this change, and so as an item of its own. The price of (a): in the first history a cold read that stops today answers with a version that lacks `u`.
 8. **New public surface** in `deve-ledger`; in `deve-crdt` one changed signature, and `applied_frontier` outside `testkit`. *Recommended: yes, with a D-number when part 1 starts.*
 9. **The tree later,** as its own item. *Recommended: yes.*
-10. **Fewer resets.** A gap, or an evicted delivery position, no longer drops a text, and an absent text no longer turns a commit's event into a reset. Only `Engine::subscribe` (`testkit`) can see it. *Recommended: yes; keeping the reset would need an old position that texts have no use for.*
+10. **Fewer resets.** A gap, or an evicted delivery position, no longer drops a text, and an absent text no longer turns a commit's event into a reset. Only `Engine::subscribe` (`testkit`) can see it. On a damaged store it is R3-B1's second history, so it depends on point 7. *Recommended: yes; keeping the reset would need an old position that texts have no use for.*
