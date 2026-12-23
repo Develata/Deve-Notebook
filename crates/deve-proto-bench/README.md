@@ -798,12 +798,15 @@ crates/deve-proto-bench/run-p5-container.sh remove "$DIR"
 - `prepare` times nothing, so it can be done before the quiet window. The image's
   build checks the commit and the traces. The corpus comes from the `metrics`
   build, as P2d's did, and `p5` from the `engine` build.
-- `full` runs P2d's host preflight first. Each run's results, a failed run's too, are
-  copied to a new directory under `DIR`, and Ctrl-C stops the container first. After
-  a full run come P2d's checks of the host: no gap in the Low Power Mode samples,
-  both power profiles off, the container's limits. Only then is the output copied to
-  `target/acceptance/<commit>/p5/`, never over an existing one, with the host's and
-  the cgroup's files in `<scenario>-container/`.
+- `full` runs P2d's host preflight first. Before the load, `full` and `rehearsal` run
+  P2d's saturating single writer for 20 s (`saturation.json`; P2d's official figure is
+  1,058 commits a second). The imports are mostly commits, so a slower disk shows
+  there, and no time compares with P2d's without it.
+- Each run's results, a failed run's too, are copied to a new directory under `DIR`, and
+  Ctrl-C stops the container first. After a full run come P2d's checks of the host: no
+  gap in the Low Power Mode samples, both power profiles off, the container's limits.
+  Only then is the output copied to `target/acceptance/<commit>/p5/`, never over an
+  existing one, with the host's and the cgroup's files in `<scenario>-container/`.
 - `rehearsal` is `--rehearse`: the real corpus, all its digest checks, and P2d's
   diagnostic load of 60 s and 3 minutes. It tries the path and is no evidence.
 - **What still differs from P2d's run:** the measured process works on a copy of the
@@ -811,8 +814,7 @@ crates/deve-proto-bench/run-p5-container.sh remove "$DIR"
   run's cgroup, and the launcher stays in it. The kernel can reclaim the cache.
   `cgroup` in the case has the cgroup's counters at the load's start and end, which
   tells the copy's share from the load's, and `cgroup.txt` those at the end. `VmHWM`
-  is the measured process alone. There is no saturation run before it, and the views
-  have 184 MiB that P2d did not have.
+  is the measured process alone. The views have 184 MiB that P2d did not have.
 
 #### Stale commands and comparisons
 

@@ -147,6 +147,16 @@ run() {
         printf '%s\n' 'on-ac-power-throughout: yes' 'no-power-mode-automation: yes' \
             > "$host/operator-confirmation.txt"
     fi
+    # P2d's single writer without other load: what a commit costs on this disk
+    # today. The imports are mostly commits, so no time compares without it.
+    if [[ $mode != smoke ]]; then
+        "${docker_cmd[@]}" run "${platform[@]}" --rm --name "$name-$id-saturation" \
+            --memory=768000000 --memory-swap=768000000 --cpuset-cpus=0,1 \
+            --mount "type=volume,src=$name-data,dst=/data" --entrypoint sh "$image" -ec '
+                spike2 spike2-saturate --setup-dir /data/corpus --work-dir "/data/$1"
+                rm -rf "/data/$1"
+            ' sh "$id-saturation" > "$out/saturation.json" 2> "$out/saturation.log"
+    fi
     take > "$host/pmset-window.txt"
     trap finish EXIT
     trap 'exit 130' INT
@@ -203,7 +213,7 @@ run() {
             host-check --host-evidence /host || fail "$id is no evidence"
         mkdir -p "$evidence"
         mkdir "$evidence/$scenario-container"
-        cp "$host"/* "$out/cgroup.txt" "$evidence/$scenario-container/"
+        cp "$host"/* "$out/cgroup.txt" "$out/saturation.json" "$evidence/$scenario-container/"
         cp "$out/$scenario.json" "$evidence/$scenario.json"
         echo "Evidence: $evidence/$scenario.json, its container in $scenario-container"
     fi
