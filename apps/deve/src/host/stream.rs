@@ -224,8 +224,9 @@ impl Streams<'_> {
             // A page past the bound is handed on too: the session refuses it
             // and learns its length, so it is not built again before there is
             // credit for it. Where another as long as this one would not fit,
-            // none is built. A page that had to replay a view ends the run too: the view may
-            // not be kept, and the next page would replay it again.
+            // none is built. A page that had to replay a view ends the run
+            // too: the view may not be kept, and the next page would replay it
+            // again.
             if bytes + len > pull.bytes || self.engine.view_loads() != loads {
                 break;
             }

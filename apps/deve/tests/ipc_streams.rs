@@ -287,7 +287,7 @@ fn ipc_stream_run_ends_at_a_replay() {
             scene.prepend("x").await;
         }
         let before = watch.settled(Point::Page(0)).await;
-        let got = resumed(&mut raw, &[left], SMALL).await;
+        let got = resumed(&mut raw, &[left], SMALL, BEHIND).await;
         let ends = |p: &&String| p.contains("\"commit.end\"");
         assert_eq!(got[0].iter().filter(ends).count(), BEHIND);
         // Every commit's page replayed the document: each had a turn of its
@@ -678,8 +678,8 @@ fn without_handle(text: String) -> String {
 }
 
 /// Every push of the streams resumed from `left`, each stream's apart, until
-/// nothing more comes.
-async fn resumed(raw: &mut Raw, left: &[Left], window: u32) -> Vec<Vec<String>> {
+/// each has `commits` commits.
+async fn resumed(raw: &mut Raw, left: &[Left], window: u32, commits: usize) -> Vec<Vec<String>> {
     let mut ids = Vec::new();
     let mut pushes = Vec::new();
     for l in left {
@@ -698,21 +698,38 @@ async fn resumed(raw: &mut Raw, left: &[Left], window: u32) -> Vec<Vec<String>> 
             other => panic!("{other:?}"),
         }
     }
-    to_the_end(raw, &ids, pushes).await
+    let ends = vec![("commit.end", commits); ids.len()];
+    to_the_end(raw, &ids, &ends, pushes).await
 }
 
+/// What a snapshot's stream ends with.
+const SNAPSHOT: (&str, usize) = ("snapshot.end", 1);
+
 /// Every push of the streams `ids`, `pushes` among them, each stream's apart,
-/// acknowledged until nothing more comes.
-async fn to_the_end(raw: &mut Raw, ids: &[u32], mut pushes: Vec<Pushed>) -> Vec<Vec<String>> {
+/// acknowledged as they come. A stream is done when it has as many of the push
+/// `ends` names as it says: by content, since a page may take long on a slow
+/// machine. No push may follow.
+async fn to_the_end(
+    raw: &mut Raw,
+    ids: &[u32],
+    ends: &[(&str, usize)],
+    mut pushes: Vec<Pushed>,
+) -> Vec<Vec<String>> {
+    assert_eq!(ids.len(), ends.len());
     let mut got = vec![Vec::new(); ids.len()];
-    for _ in 0..256 {
-        pushes.extend(drain(raw).await);
+    let mut owed: Vec<usize> = ends.iter().map(|&(_, count)| count).collect();
+    while owed.iter().any(|&n| n > 0) {
+        // The long wait is for one push; what follows at once goes with it.
         if pushes.is_empty() {
-            return got;
+            pushes.push(push(raw).await);
         }
+        pushes.extend(drain(raw).await);
         let mut last = vec![0; ids.len()];
         for push in pushes.drain(..) {
             let i = ids.iter().position(|&id| id == push.subscription).unwrap();
+            if push.name == ends[i].0 {
+                owed[i] = owed[i].checked_sub(1).expect("an end too many");
+            }
             last[i] = push.message;
             got[i].push(without_handle(push.text));
         }
@@ -723,11 +740,12 @@ async fn to_the_end(raw: &mut Raw, ids: &[u32], mut pushes: Vec<Pushed>) -> Vec<
                 pushes.extend(before);
             }
         }
+        // Each turn takes a push or fails, so this ends the loop.
+        assert!(got.iter().map(Vec::len).sum::<usize>() < 4096, "a runaway");
     }
-    panic!(
-        "a runaway: {} pushes",
-        got.iter().map(Vec::len).sum::<usize>()
-    )
+    pushes.extend(drain(raw).await);
+    assert!(pushes.is_empty(), "a push too many: {pushes:?}");
+    got
 }
 
 #[test]
@@ -756,13 +774,13 @@ fn ipc_stream_run_differential() {
                     }
                 });
                 let (mut raw, _) = host.connected().await;
-                let mut got = resumed(&mut raw, &left, window).await;
+                let mut got = resumed(&mut raw, &left, window, 12).await;
                 // And what is there now, as snapshots.
                 let (mut raw, _) = host.connected().await;
                 let text = raw_open(&mut raw, "text", left[0].scope.clone(), window).await;
                 let (tree, before) =
                     raw_open_after(&mut raw, "tree", left[1].scope.clone(), window).await;
-                got.extend(to_the_end(&mut raw, &[text, tree], before).await);
+                got.extend(to_the_end(&mut raw, &[text, tree], &[SNAPSHOT; 2], before).await);
                 got
             };
             // A window cuts the parts of a large commit, so each has its own.
@@ -814,7 +832,7 @@ fn ipc_stream_no_history_walk() {
             let (mut raw, _) = host.connected().await;
             let text = raw_open(&mut raw, "doc", Scope::Doc(doc), SMALL).await;
             let (tree, before) = raw_open_after(&mut raw, "tree", Scope::Tree, SMALL).await;
-            let got = to_the_end(&mut raw, &[text, tree], before).await;
+            let got = to_the_end(&mut raw, &[text, tree], &[SNAPSHOT; 2], before).await;
             let parts = |p: &&String| p.contains("\"snapshot.part\"");
             assert!(got[0].iter().filter(parts).count() > 2, "{}", got[0].len());
             assert!(got[1].iter().any(|p| p.contains("\"snapshot.end\"")));

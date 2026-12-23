@@ -148,11 +148,11 @@ impl HostLimits {
         // The pushes of one run waiting for the transport, one message
         // together, and 512 bytes of bookkeeping for each: its page as the run
         // arrives (under 192) and its place in the queue (32), both with spare
-        // capacity. Then
-        // what is remembered of pushes not yet acknowledged: none is under 128
-        // bytes and each takes 8, under 24 with spare capacity and while a
-        // queue grows. A subscription's record, with the growth of their list
-        // and the smallest buffer of its queue, is under 1 KiB.
+        // capacity. Then what is remembered of pushes not yet acknowledged:
+        // none is under 128 bytes and each takes 8, under 24 with spare
+        // capacity and while a queue grows. A subscription's record, with the
+        // growth of their list and the smallest buffer of its queue, is under
+        // 1 KiB.
         let streams = message
             .saturating_add(512 * u64::from(self.run_pushes))
             .saturating_add(self.window_total_bytes / 4)
