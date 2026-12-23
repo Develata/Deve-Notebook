@@ -11,6 +11,7 @@ pub(crate) enum Held {
     Limited,
     /// A container with the limit `memory.txt` names and no swap, whose
     /// processes the run places on CPUs itself.
+    #[cfg_attr(not(feature = "wire"), allow(dead_code))]
     Memory,
     /// No container: macOS.
     Native,
