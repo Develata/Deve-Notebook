@@ -95,3 +95,4 @@ Dated research behind the re-architecture (ADR 0016–0020). Evidence, not live 
 The native UI spike (Dioxus Native vs. the StickyMD stack, Android IME notes) lives under `experiments/ui-spike/`.
 
 Paths inside these files that point at `.handoff/` or `research_notes/` refer to the working copies these were taken from.
+| `2026-12-24-damaged-store/` | Damaged store files read in three ways: today, redb's full check at open, and a prototype that checks each page against its parent. Evidence for the proposal `docs/work/2-damaged-store.md` |
