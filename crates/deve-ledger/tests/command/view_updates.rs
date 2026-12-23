@@ -145,7 +145,10 @@ proptest! {
                 assert_eq!(warm_tree.charge(), tree.charge());
                 for (hot_doc, charge) in store.test_hot() {
                     assert_eq!(hot_doc, doc);
-                    assert_eq!(text.charge(), Some(charge));
+                    // One history in one order: the same heap. A view names
+                    // its document and branch (48 B), a judging replica
+                    // keeps its totals (24 B).
+                    assert_eq!(text.charge(), Some(charge + 24));
                 }
                 Ok(())
             }).unwrap();

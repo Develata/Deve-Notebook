@@ -238,20 +238,37 @@ fn views_abbreviated_commit_updates_resident_views() {
 #[test]
 fn views_oversized_and_unknown_never_evict_other_entries() {
     let w = World::build();
-    let (_dir, mut e) = engine(5_200);
-    admit_names(&mut e, &w, &["g1", "c0", "m1", "t0"]);
     let small = id(&w, "m1");
     let large = id(&w, "c0");
-    document(&mut e, MAIN, &At::Tip, small);
-    let unknown = NodeId([0x5a; 32]);
-    assert!(document(&mut e, MAIN, &At::Tip, unknown).1.text.is_empty());
-    assert!(e.test_cache_state(MAIN, Scope::Document(unknown)).is_none());
     let mut op = w.get("tX").op.clone();
     op.payload = Payload::Insert {
         pos: 0,
         text: "x".repeat(200),
     };
     let op = signed(op, "D1");
+    let start = |budget| {
+        let (dir, mut e) = engine(budget);
+        admit_names(&mut e, &w, &["g1", "c0", "m1", "t0"]);
+        document(&mut e, MAIN, &At::Tip, small);
+        (dir, e)
+    };
+    // One byte under what the large document charges.
+    let budget = {
+        let (_dir, mut e) = start(u64::MAX);
+        admit(&mut e, &[&op]);
+        document(&mut e, MAIN, &At::Tip, large);
+        let charge = |doc| {
+            let held = e.test_cache_charges().entries;
+            let entry = held.iter().find(|c| c.scope == Scope::Document(doc));
+            entry.unwrap().bytes.unwrap()
+        };
+        assert!(charge(small) < charge(large));
+        charge(large) - 1
+    };
+    let (_dir, mut e) = start(budget);
+    let unknown = NodeId([0x5a; 32]);
+    assert!(document(&mut e, MAIN, &At::Tip, unknown).1.text.is_empty());
+    assert!(e.test_cache_state(MAIN, Scope::Document(unknown)).is_none());
     admit(&mut e, &[&op]);
     let scope = Scope::Document(large);
     for _ in 0..2 {

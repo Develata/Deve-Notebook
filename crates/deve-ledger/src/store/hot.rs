@@ -9,7 +9,8 @@ pub(super) struct Hot {
     bytes: u64,
     next_use: u128,
     by_doc: HashMap<DocId, u128>,
-    by_use: BTreeMap<u128, (DocId, u64, Text)>,
+    /// Boxed: the map's nodes are half empty, and that room is not charged.
+    by_use: BTreeMap<u128, (DocId, u64, Box<Text>)>,
 }
 
 impl Hot {
@@ -36,7 +37,7 @@ impl Hot {
         let use_id = self.by_doc.remove(&doc)?;
         let (_, charge, text) = self.by_use.remove(&use_id).expect("resident replica");
         self.bytes -= charge;
-        Some(text)
+        Some(*text)
     }
 
     pub(super) fn publish(&mut self, returned: ReturnedText) {
@@ -44,9 +45,10 @@ impl Hot {
             return;
         }
         for (doc, text) in returned.0 {
-            let Some(charge) = text.charge().filter(|charge| *charge <= self.budget) else {
+            let charge = text.charge();
+            if charge > self.budget {
                 continue;
-            };
+            }
             while self.bytes > self.budget - charge {
                 let (_, (evicted, charge, _)) = self.by_use.pop_first().expect("charged replica");
                 self.by_doc.remove(&evicted);
@@ -55,12 +57,13 @@ impl Hot {
             self.next_use += 1;
             self.bytes += charge;
             self.by_doc.insert(doc, self.next_use);
-            self.by_use.insert(self.next_use, (doc, charge, text));
+            self.by_use
+                .insert(self.next_use, (doc, charge, Box::new(text)));
         }
     }
 
     #[cfg(feature = "testkit")]
-    pub(super) fn entries(&self) -> impl Iterator<Item = &(DocId, u64, Text)> {
+    pub(super) fn entries(&self) -> impl Iterator<Item = &(DocId, u64, Box<Text>)> {
         self.by_use.values().rev()
     }
 
