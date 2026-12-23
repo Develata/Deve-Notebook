@@ -375,7 +375,7 @@ impl Connection {
         Ok(())
     }
 
-    async fn apply(&mut self, run: &Run, event: Event, behind_call: bool) -> Result<()> {
+    pub(super) async fn apply(&mut self, run: &Run, event: Event, behind_call: bool) -> Result<()> {
         let at = Instant::now();
         let done = match event {
             Event::Installable(done) => done,
@@ -405,7 +405,12 @@ impl Connection {
         installed(&mut self.host.client, &done).await
     }
 
-    async fn send(&mut self, run: &Run, meta: OpMeta, mut draft: Draft<u32>) -> Result<()> {
+    pub(super) async fn send(
+        &mut self,
+        run: &Run,
+        meta: OpMeta,
+        mut draft: Draft<u32>,
+    ) -> Result<()> {
         let h = draft.hot;
         let live = run.shared.hot[h].lock().expect("hot view").current.clone();
         let based = base::based(

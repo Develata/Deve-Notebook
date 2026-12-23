@@ -49,7 +49,7 @@ const STEP: Duration = Duration::from_secs(300);
 
 /// `step`, or an error after [`STEP`]: a push that never comes would
 /// otherwise hold the run for ever.
-async fn bounded<T>(step: impl Future<Output = Result<T>>) -> Result<T> {
+pub(super) async fn bounded<T>(step: impl Future<Output = Result<T>>) -> Result<T> {
     tokio::time::timeout(STEP, step)
         .await
         .context("no end within the step's bound")?
@@ -751,15 +751,7 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         Some(pid) => Host::Attached(pid),
         None => Host::spawn(&binary, &layout, repo, &work.join("host.log"))?,
     };
-    let ready_by = Instant::now() + Duration::from_secs(600);
-    let socket = loop {
-        host.running()?;
-        if let Some(socket) = layout.socket() {
-            break socket;
-        }
-        ensure!(Instant::now() < ready_by, "the host made no socket");
-        thread::sleep(Duration::from_millis(20));
-    };
+    let socket = layout.await_socket(&mut host)?;
     let target = Target {
         socket,
         repo,

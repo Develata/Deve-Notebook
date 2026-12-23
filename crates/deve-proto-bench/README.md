@@ -950,7 +950,10 @@ a cold open or a frame missing at the end, and if a watched or an imported docum
 differs from what it should be.
 
 `tests/wire_smoke.rs` builds the product `deve` under `target/product` and runs `load`
-on a small corpus, with a synthetic trace to import, so it needs no download:
+on a small corpus, with a synthetic trace to import, so it needs no download. A second
+test sends scripted commands through the driver's client, for what the load reaches only
+by chance: a `BaseConflict`, the rebase of the command that named the refused one, and a
+redo whose undo was refused.
 
 ```sh
 cargo test --locked -p deve-proto-bench --features wire

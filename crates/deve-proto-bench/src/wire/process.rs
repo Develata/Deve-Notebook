@@ -13,6 +13,7 @@ use std::{
     os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -86,6 +87,19 @@ impl Layout {
             .flatten()
             .find(|e| e.file_type().is_ok_and(|t| t.is_socket()))
             .map(|e| e.path())
+    }
+
+    /// The host's socket, once it has made it.
+    pub fn await_socket(&self, host: &mut Host) -> Result<PathBuf> {
+        let ready_by = Instant::now() + Duration::from_secs(600);
+        loop {
+            host.running()?;
+            if let Some(socket) = self.socket() {
+                return Ok(socket);
+            }
+            ensure!(Instant::now() < ready_by, "the host made no socket");
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 

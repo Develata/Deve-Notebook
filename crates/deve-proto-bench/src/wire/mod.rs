@@ -20,6 +20,9 @@ mod board;
 mod client;
 mod load;
 mod process;
+mod script;
+
+pub use script::{Scripted, scripted_refusals};
 
 use crate::args::Args;
 use anyhow::{Context, Result, bail};

@@ -3,7 +3,7 @@
 //! is judged.
 #![cfg(feature = "wire")]
 
-use deve_proto_bench::spike2::corpus::sha256_file;
+use deve_proto_bench::{spike2::corpus::sha256_file, wire::scripted_refusals};
 use serde_json::Value;
 use std::{
     fs,
@@ -257,4 +257,29 @@ fn load_runs_the_workload_through_the_host() {
     }
     assert!(v["memory"]["readings"].as_u64().unwrap() > 0);
     assert!(v["memory"]["host_resident_peak"].as_u64().unwrap() > 0);
+}
+
+/// What the load reaches only by chance, sent through the driver's own client.
+#[test]
+fn a_refused_command_rebases_the_one_that_names_it() {
+    let scratch = Scratch::new("script");
+    let dir = &scratch.0;
+    let deve = product(dir);
+    let data = dir.join("corpus");
+    corpus(&data, dir);
+    let seen = scripted_refusals(&data, &dir.join("work"), &deve).unwrap();
+
+    assert_eq!(seen.findings, Vec::<String>::new());
+    assert_eq!(
+        seen.conflicts.into_iter().collect::<Vec<_>>(),
+        [("RunBroken".to_string(), 1)]
+    );
+    // The splitting insert, the rebased one and the one that names it.
+    assert_eq!(seen.committed, 3);
+    // The command that named the refused one, and the redo of the empty undo.
+    assert_eq!(seen.rebased, 2);
+    assert_eq!(seen.corrected, 1);
+    assert_eq!(seen.empty_undo, 1);
+    assert_eq!(seen.redo_without_target, 1);
+    assert_eq!(seen.text, seen.expected);
 }
