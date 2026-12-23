@@ -212,6 +212,8 @@ pub fn scripted_refusals(corpus: &Path, work: &Path, host: &Path) -> Result<Scri
         repo,
         seed,
         done: Arc::new(AtomicBool::new(false)),
+        tip: Default::default(),
+        tip_reader: u16::MAX,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

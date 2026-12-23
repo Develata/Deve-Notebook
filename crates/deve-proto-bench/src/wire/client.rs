@@ -29,7 +29,7 @@ use std::{
     path::PathBuf,
     pin::pin,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     task::Poll,
@@ -307,7 +307,25 @@ pub(super) struct Tally {
     pub findings: Vec<String>,
     /// The cold documents this connection opened.
     pub cold: Vec<Opened>,
+    /// How a watching connection reached the streams' tip after `done`.
+    pub catch_up: Option<CatchUp>,
 }
+
+/// A watching connection's backlog at `done`, as far as it was cleared.
+#[derive(Clone, Copy, Default)]
+pub(super) struct CatchUp {
+    pub watched: usize,
+    /// Watched documents not at the tip at `done`; none until the tip was read.
+    pub behind_at_done: Option<usize>,
+    /// Pushes received after `done`, until all were at the tip.
+    pub pushes: u64,
+    /// From `done` to all at the tip; none if the run failed first.
+    pub ns: Option<u64>,
+}
+
+/// Each hot document's version after `done`, its heads sorted: what the
+/// watchers have to reach.
+pub(super) type Tip = Arc<OnceLock<Vec<Vec<OpId>>>>;
 
 enum Outcome {
     Committed(OpId),
@@ -332,8 +350,12 @@ pub(super) struct Run {
     pub hot: Arc<Vec<DocId>>,
     pub repo: RepoId,
     pub seed: u64,
-    /// Set once every draft is sent and every commit published.
+    /// Set once every draft is sent and every commit published. A commit is
+    /// published by its first viewer push: the streams may be behind still.
     pub done: Arc<AtomicBool>,
+    pub tip: Tip,
+    /// The connection that reads the tip. It watches nothing.
+    pub tip_reader: u16,
 }
 
 impl Connection {
@@ -399,7 +421,74 @@ impl Connection {
                 self.drain(run).await?;
             }
         }
+        if run.shared.is_failed() {
+            Ok(())
+        } else if self.index == run.tip_reader {
+            self.read_tip(run).await
+        } else if self.watched.is_empty() {
+            Ok(())
+        } else {
+            self.catch_up(run).await
+        }
+    }
+
+    /// Reads where each hot document ended, for the watchers.
+    async fn read_tip(&mut self, run: &Run) -> Result<()> {
+        ensure!(
+            self.watched.is_empty(),
+            "the tip's reader watches documents"
+        );
+        let mut tip = Vec::with_capacity(run.hot.len());
+        for &doc in run.hot.iter() {
+            let mut version = heads(&mut self.host, doc).await?;
+            version.sort();
+            tip.push(version);
+        }
+        ensure!(run.tip.set(tip).is_ok(), "the tip was read twice");
         Ok(())
+    }
+
+    /// Reads pushes until every watched document is at the tip. Not until the
+    /// stream is quiet, which a long write also makes it. The run's settle
+    /// deadline bounds the wait.
+    async fn catch_up(&mut self, run: &Run) -> Result<()> {
+        let done = Instant::now();
+        let sorted = |heads: &[OpId]| {
+            let mut heads = heads.to_vec();
+            heads.sort();
+            heads
+        };
+        let at_done: Vec<(usize, Vec<OpId>)> = self
+            .watched
+            .values()
+            .map(|w| (w.hot, sorted(&w.heads)))
+            .collect();
+        let mut catch = CatchUp {
+            watched: at_done.len(),
+            ..CatchUp::default()
+        };
+        loop {
+            if let Some(tip) = run.tip.get() {
+                let behind = at_done.iter().filter(|(h, v)| *v != tip[*h]).count();
+                catch.behind_at_done = Some(behind);
+                if self
+                    .watched
+                    .values()
+                    .all(|w| sorted(&w.heads) == tip[w.hot])
+                {
+                    catch.ns = Some(done.elapsed().as_nanos() as u64);
+                    self.tally.catch_up = Some(catch);
+                    return Ok(());
+                }
+            }
+            // Kept as it goes: a run that fails here says how far it got.
+            self.tally.catch_up = Some(catch);
+            let tick = pin!(tokio::time::sleep(TICK));
+            if let Some(event) = self.host.client.event_or(tick).await? {
+                self.apply(run, event, false).await?;
+                catch.pushes += 1;
+            }
+        }
     }
 
     /// Installs what arrived during a call, an install being one, and pays what

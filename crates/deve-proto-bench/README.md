@@ -936,6 +936,16 @@ time to its receipt, `latency.viewer` to the push that shows it, and `samples` t
 number. Both, which the rows are judged by, are of commands that committed: a refusal is
 quick and commits nothing, so it is apart, in `answer_refused` (and
 `answer_refused_from_send`). Every client writes as the host's one author (D103).
+`latency_judged` says the row judges `answer` and puts the viewers' p99 beside it:
+answers can be quick while the viewers are far behind.
+
+A command is published by its first viewer push, so at `done` the streams can still be
+behind. The first agent's connection, which watches nothing, then reads each hot
+document's version, and each watching connection reads on until its documents are at
+those versions: until they are equal, not until the stream is quiet, which a long write
+also makes it. The settle deadline bounds the wait. `catch_up` records, for each watching
+connection, the documents behind at `done`, the pushes received after it and the time to
+the tip.
 
 Beside the typing, as in spike 2, both on the agents' connections, which watch nothing:
 

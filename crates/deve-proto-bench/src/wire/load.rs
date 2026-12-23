@@ -138,6 +138,7 @@ type Initial = Result<Vec<(usize, Vec<OpId>, u32)>>;
 
 /// What a connection ends with.
 struct Ended {
+    index: u16,
     tally: Tally,
     watched: HashMap<u32, Watched>,
 }
@@ -209,6 +210,7 @@ fn connection(mut seat: Seat, ready: std_mpsc::Sender<(u16, Initial)>) -> Result
             .fail(format!("client {}: {e:#}", connection.index));
     }
     Ok(Ended {
+        index: connection.index,
         tally: connection.tally,
         watched: connection.watched,
     })
@@ -333,6 +335,9 @@ fn drive(
         repo,
         seed,
         done: done.clone(),
+        tip: client::Tip::default(),
+        // The first agent: only people watch.
+        tip_reader: plan.people as u16,
     };
     for c in &clients {
         c.start.send(run.clone()).context("a connection ended")?;
@@ -427,7 +432,7 @@ fn drive(
             } else if !beside {
                 "imports not done"
             } else {
-                "connections not ended"
+                "connections not ended, or watchers not at the streams' tip,"
             };
             let secs = plan.settle.as_secs();
             sh.fail(format!("{what} within {secs} s of the window"));
@@ -627,6 +632,37 @@ fn answers(answered: &[&Answered]) -> Value {
         "answer_refused": of(false, |a| a.from_scheduled_ns),
         "answer_refused_from_send": of(false, |a| a.from_sent_ns),
     })
+}
+
+/// The latency the row judges, `answer`, with the viewer's beside it: answers
+/// can be quick while the viewers are far behind.
+fn judged(latencies: &Value) -> Value {
+    let p99 = |of: &str| {
+        let classes = latencies[of].as_object().into_iter().flatten();
+        let each = classes.map(|(class, it)| (class.clone(), it["p99_ns"].clone()));
+        Value::Object(each.collect())
+    };
+    json!({
+        "row": "ipc_host_tail_latency",
+        "latency": "answer",
+        "p99_ns": p99("answer"),
+        "viewer_beside_it_p99_ns": p99("viewer"),
+    })
+}
+
+/// Each watching connection's backlog at `done`, and how long clearing it took.
+fn catch_up(driven: &Driven) -> Value {
+    let each = driven.ended.iter().filter_map(|e| {
+        let c = e.tally.catch_up?;
+        Some(json!({
+            "client": e.index,
+            "watched": c.watched,
+            "behind_at_done": c.behind_at_done,
+            "pushes": c.pushes,
+            "ns": c.ns,
+        }))
+    });
+    each.collect()
 }
 
 fn counts(driven: &Driven) -> Value {
@@ -846,7 +882,9 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     let mut unfinished = void.clone();
     unfinished.push("the last step did not finish".into());
     let mut fields = json!({
+        "latency_judged": judged(&latencies),
         "latency": latencies,
+        "catch_up": catch_up(&driven),
         "samples": samples,
         "counts": counts(&driven),
         "container_config": {

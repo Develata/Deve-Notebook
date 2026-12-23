@@ -217,6 +217,18 @@ fn load_runs_the_workload_through_the_host() {
     // Both hot documents, as the host has them after the last commit.
     assert_eq!(v["watched"], 2);
     assert_eq!(v["watched_differing"], serde_json::json!([]));
+    // Both people's connections reached the streams' tip after `done`.
+    let caught = v["catch_up"].as_array().unwrap();
+    assert_eq!(caught.len(), 2, "{caught:?}");
+    for c in caught {
+        assert_eq!(c["watched"], 1, "{c}");
+        assert!(c["behind_at_done"].as_u64().is_some(), "{c}");
+        assert!(c["ns"].as_u64().is_some(), "{c}");
+    }
+    assert_eq!(v["latency_judged"]["latency"], "answer");
+    for of in ["p99_ns", "viewer_beside_it_p99_ns"] {
+        assert!(v["latency_judged"][of]["keystroke"].is_u64(), "{of}");
+    }
 
     // The import came whole, over several entries, and reads as its trace.
     assert_eq!(v["imports_differing"], serde_json::json!([]));
