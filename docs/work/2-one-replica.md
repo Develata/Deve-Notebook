@@ -110,7 +110,7 @@ A cold load is `advance` from the empty state. Judging `e` is one checked apply;
 | Commit without an admission (alias, already achieved, a refusal before the trial) | what `prepare` loaded is kept | none; no `CommitInfo`, no position consumed | `commits.rs:381` |
 | Ended without a commit and without an error: duplicates, a known receipt, not initialized, `Unrecorded` | kept if any was loaded | none | `command.rs:177–202`, `mod.rs:683` |
 | The signer fails | D4 | none | `command.rs:227` |
-| A builder's defect | nothing it loaded is kept, as signed in P5 | none | `deve-core/engine.rs:241` |
+| A builder's defect | as `Unrecorded`, which is how the store sees it: a loaded text is unchanged and is kept. `deve-core` keeps no tree, as today | none | `command/edit/mod.rs:248`, `deve-core/engine.rs:241` |
 | `StoreCorrupt`, a storage error, a failed commit | all dropped, the handle stops (D6) | none; if the commit stands, see "After the commit" | `mod.rs:588` |
 | A reader stops the handle, during a write or between two | nothing is lent from then on; the cache is emptied at the next write's exit or at close | none | `stop.rs`, `mod.rs:581` |
 | A rebuild that commits | all dropped: they were judged with the old R rows | reset | `rebuild.rs:57` |
@@ -147,7 +147,7 @@ A scratch property test on this commit [O], not committed; part 1 brings it in a
 |---|---|
 | Ops judged, each in its own past alone, in the union, and in every view that shows it | 67,421: 47,478 admitted, 10,125 `OutOfRange`, 7,822 `EmptyUndo`, 1,996 `InvalidRevert` |
 | Verdicts that differed; refusals that reported a run or changed a view's state | 0; 0 |
-| Lists compared for an admitted op and a view: judge, update, cold replay and oracle | 92,424, of which 44,946 in a view of another branch than the op's; 0 differed |
+| Lists compared for an admitted op and a view: judge, update, cold replay, a text that judges its own branch's ops and is fed the others, and oracle | 92,424, of which 44,946 in a view of another branch than the op's; 0 differed |
 | The union's list differed from the view's | 49,252 |
 
 - **Cuts were forced:** every edit of the judge was cut into single characters before the merge, in all 92,424 lists. On their own the walkers cut 211 update lists.
@@ -222,11 +222,11 @@ One order, on the writer thread. Steps 2 to 4 can fail, 5 and 6 cannot.
 
 Without a `CommitInfo` there are no steps 2 to 4 and no 6; `deve-core` keeps the loaded trees when the call returns.
 
-**The outcomes are P5's four, unchanged:**
+**The outcomes are P5's four.** Three are unchanged; the gap changes for texts:
 
 | Outcome | What happens |
 |---|---|
-| **Gap** in `deve-core`'s position, or a new generation | its derived state is cleared and the event is a reset. Live texts are not concerned: they follow the log, not the position |
+| **Gap** in `deve-core`'s position, or a new generation | its derived state is cleared and the event is a reset, as today. Live texts stay: D5 moves them by the log, without `deve-core`, so a missed `CommitInfo` cannot make one stale. Today a gap drops them too |
 | **Eviction** | absence. The text loads when it is needed; a viewer keeps its own state |
 | **Corruption** found in steps 2 to 4 | the shared stop is set, the store's cache and `deve-core`'s are emptied, this call answers `StoreCorrupt`, later ones `StoreStopped`. The commit and its receipt stand; no event of the commit is published, not even of entries already updated |
 | **Storage error** in steps 2 to 4 | the same, with the error's own class |
@@ -236,7 +236,9 @@ A step whose bytes cannot be counted is not kept, and the commit goes on, as in 
 
 **Three positions stay apart:** a document's `seq`, a branch's exact R heads, and the delivery position with its generation. A live text proves its version by being resident at `next_seq` of the last commit, on the only writing thread; the heads that a read returns come from `heads` in the same snapshot. A commit that touches only the tree changes a document's version but no text, and still gives an empty delta. [I]
 
-**Streams that fell behind** rebuild an older position and replay one commit (`stream.rs:518–568`). For them `Reader::update_text` stays, with its checks of position and admission. Only its use in `Views::update` (`cache.rs:783`) goes. The independent `Reader` never touches the live texts, as signed.
+**A read that finds no live text** asks the store, which loads it from the last committed state and lends it. It then goes into the LRU, if it fits; otherwise the caller gets it as its own and drops it, as at budget 0. A read at an older version stays `deve-core`'s: a fixed view under `view_budget`.
+
+**Streams that fell behind** rebuild an older position and replay one commit (`stream.rs:518–568`). For them `Reader::update_text` stays, with its checks of position and admission. Only its use in `Views::update` (`cache.rs:783`) goes. The independent `Reader` and `ReadView` never touch the live texts, as signed.
 
 ## On a damaged store
 
@@ -246,7 +248,7 @@ The rule is D78's (`2-p5.md`): **every answer is the sound store's, today's on t
 
 ## Ownership and budgets
 
-- **The `Store` owns the live texts,** their LRU and `replica_budget`. They change inside its transactions, and only it knows how each one ends. `deve-core` borrows them. The private texts of a preview or of a stream's replay are no second authority: they end with the call.
+- **The `Store` owns the live texts,** their LRU and `replica_budget`. They change inside its transactions, and only it knows how each one ends. `deve-core` borrows them. Two kinds of private text remain in `deve-core`, and neither is a second authority. A preview's ends with the call. A stream that fell behind keeps one across pages, at its own older position, until it reaches kept steps; it is never read as the current text, and never judges.
 - **`deve-core` owns what it derives,** under `view_budget`: viewers, fixed views, streams' cuts and steps, trees of other branches. Outside every budget are P6's marks, as in its design, and `MAIN`'s tree, as signed.
 - **Charge:** a live text once, by D106's heap charge, which contains its totals. It is charged again whenever it goes back, also after a refused apply. The runs of a commit are transient, as today.
 - **Age:** a lend and a judgment renew it, D5 does not.
@@ -266,13 +268,14 @@ The argument holds for the tree's verdicts, and it has no capacity. The gain is 
 |---|---|---|
 | `2-s1.md` §9 and C30 (l. 606) | the trusted entry takes "committed, admitted logs only" | also rows of the **same write transaction** that have passed every stage and are written to `dag_log` and all indexes. A text that holds such a row is dropped if they do not commit. Network frames, imports and pending ops keep the normal path |
 | `2-p2d.md`, A3 "warm"; `2-p5.md`, P5-7 `a3` | on a hot hit "trusted replay is also 0 and no `dag_log` row of the document is read" | two counts. **History:** rows below `n₀` read or fed; 0 on a hot hit. **Commit:** rows of `[n₀, n₁)` fed to a text that did not judge them; at most one for each row and each text that shows it, and one more where D9 makes a dropped text again. Judged rows are in neither |
-| `2-p5.md`, `a3`'s pinned counts and hit counters | cold: judge, command and read each replay | judge and command share one replay; derived again, with the reason there. Two hit counts stay: a judgment on a resident text, and a lend of one |
+| `2-p5.md`, `a3`'s pinned counts and hit counters | cold: judge, command and read each replay | judge and command share one replay; derived again, with the reason there. Two hit counts stay: a judgment on a resident text, and a lend of one. **The stale case** (a skipped publication) no longer makes a text stale: it must show 0 text loads, and its stale-load count and test move to the tree and to fixed views |
 | `2-p2d.md`, Ownership | every branch in one replica, "never serves a view" | live texts by key, lent as views; `All` never is |
 | `2-p2d.md`, Invariant H | a hot replica equals a cold load; `hot`'s order is by committed transactions | O in place of the first clause, W beside it; the order is by last use, lends included. The clauses on the tree, holds, retained bytes and the budget stay |
 | `2-p2d.md`, post-commit observation | `store-metrics` only, refuses other branches | the product's reports; `ObservationBranch` and the observed entries go |
+| `2-p2d.md`, "Store reads stay cold and never fill or touch `hot`" | every read | `ReadView`, `text` and `Reader` still; the new lend fills and renews |
 | `2-p2d.md`, contract of `apply_reporting_checked` | fills a vector, empty on refusal and error | writes a sink, and nothing to it on refusal or error; its equivalence tests stay |
-| `2-p5.md`, l. 14, "The view cache", owner item 9 | `deve-core`'s LRU holds texts | the texts are the store's; the cache holds derived state and trees. The four outcomes and condition V stay |
-| `2-p5.md`, "A command keeps the current view it had to load" | two slots, a joint fit before the trial | for texts, the slot above; for trees unchanged |
+| `2-p5.md`, l. 14, "The view cache", owner item 9 | `deve-core`'s LRU holds texts | the texts are the store's; the cache holds derived state and trees. Condition V stays, and the four outcomes but for the gap: it no longer drops a text |
+| `2-p5.md`, "A command keeps the current view it had to load" | two slots, a joint fit before the trial | for texts, the slot above, also after a builder's defect; for trees unchanged |
 | `2-p2a.md` §8 | a document's replica holds every branch | only the key `All` |
 | `2-s1.md` §8, with `2-p5.md` owner item 5 (c) | who keeps replicas per branch: P2's, then `deve-core`'s | the store's. Its rule "a replica that serves a view holds only that view" stays |
 | D86 (4) | two copies until a proof | superseded for texts, stands for the tree |
@@ -338,7 +341,7 @@ No new matrix row (D86); no observable flow changes.
 
 1. **Variant C:** the view of the op's branch judges if somebody uses it, else a replica of all branches. Alternatives: A or B. *Recommended: C.*
 2. **The store owns the live texts,** `deve-core` borrows them. *Recommended: yes.*
-3. **D79's wording.** D86 (4) and D109 say that sharing amends it. I find it satisfied: one module owns the state, the other asks. *Recommended:* leave its text and record this reading in the decision.
+3. **D79's wording.** D86 (4) and D109 say that sharing amends it. I find it satisfied: one module owns the current state, and the other asks. The one text `deve-core` keeps and moves itself is a lagging stream's, at an older position. *Recommended:* leave its text and record this reading in the decision.
 4. **The trusted entry may take rows of its own write transaction** (S1 §9), and **P2d's A3 and P5's `a3` get two counts.** The alternative is to judge such rows a second time, which A3 forbids as well. *Recommended: yes, limited as in the table.*
 5. **Two budgets with new meanings,** and D109's 80 MiB moves from `view_budget` to `replica_budget`. Alternatives: one joint LRU, or a remainder. *Recommended: two; the values are put to you with P6's count.*
 6. **Drop after a refused trial,** the view included, at the cost of one replay. *Recommended: yes.*
