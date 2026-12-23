@@ -11,7 +11,7 @@
 | 1 | **Blocker.** The advice after a refused start (D98) printed the store's path as raw bytes, so an ESC in it reached the terminal. | Such a path, one with a newline or a tab, and one that is no UTF-8, stands there in the shell's `$'…'` form. Every other path keeps D98's bytes. `error::tests::a_path_in_the_advice_is_one_word_of_a_shell` runs each form through a shell. |
 | 2 | `--state-dir DIR/` and one with `..` ended as `StateIo`. | The root's parent is resolved first, and the name in it is kept. `the_repository_of_a_store` |
 | 3 | The tests of usage errors and of `--help` looked for traces at places that the command had not been given. The record said otherwise. | Each line gets its places wherever the command takes them. |
-| 4 | On Linux the ACL case passed without the ACL check, since the entry also changed the mode. | The entry has an empty mask, and the test asserts that the mode is still 0700. Not run on Linux yet. |
+| 4 | On Linux the ACL case passed without the ACL check, since the entry also changed the mode. | The entry has an empty mask, and the test asserts that the mode is still 0700. It passes on Debian (`2-p7.md`, "On Linux"). |
 | 5 | A Linux file system without POSIX ACLs stops every command with `StateIo`. P6 decided otherwise for the runtime directory. | Put to the owner, since the check also guards the device key, and it is P4's. D105: it is no entry, as P6 has it. |
 | 6 | `deve recover --json` is a usage error, and the signed text says two things about it. | Put to the owner. D105: `deve recover` has no `--json`. |
 | 7 | `StateInsecure` covered less than "every directory in it". | `device/` is checked where it is the root's own. The rest is a named reading. |
