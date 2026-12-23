@@ -1158,6 +1158,66 @@ fn a_rerun_waits_half_a_minute_in_all() {
     });
 }
 
+/// Where the journal cannot be read, nobody knows what is in it: every command that looks
+/// stops. Where a record cannot be written, its entry stays.
+#[test]
+fn a_journal_out_of_reach_stops_a_command() {
+    with_cli(async {
+        let mut f = Fixture::initialized();
+        let (front, seen) = behind(&mut f, |_| Fate::Pass);
+        let host = f.start();
+        let mut peer = host.client().await.0;
+        make(&f, &mut peer, 300, NodeKind::Dir, NodeId::ROOT, "dir", &[]).await;
+        let entry = create_left(&front, 0x31, "a", None);
+        let journal = root(&front).join("journal");
+        let file = journal.join(format!("{entry}.req"));
+        for (place, mode, code) in [
+            (&journal, 0o755, "StateInsecure"),
+            (&file, 0o000, "StateIo"),
+        ] {
+            let before = fs::metadata(place).unwrap().permissions();
+            common::mode(place, mode);
+            for (words, args) in [
+                (&["doc", "create"][..], &["--path", "/dir/b"][..]),
+                (&["repo", "status"], &[]),
+                (&["request", "list"], &[]),
+                (&["request", "resend"], &["--all"]),
+                (&["request", "abandon"], &[&entry]),
+            ] {
+                let told = tell(&front, words, args);
+                assert_eq!((told.exit, told.code()), (1, code), "{words:?}: {told:?}");
+            }
+            fs::set_permissions(place, before).unwrap();
+        }
+        assert!(sent(&seen).is_empty());
+        tell(&front, &["request", "abandon"], &[&entry]);
+        tell(&front, &["request", "resend"], &[&entry]);
+
+        let rejected = root(&front).join("rejected");
+        common::private(&rejected);
+        common::mode(&rejected, 0o755);
+        let create = || tell(&front, &["doc", "create"], &["--path", "/dir"]);
+        let told = create();
+        assert_eq!(
+            (told.exit, told.code()),
+            (1, "RecoveredPending"),
+            "{told:?}"
+        );
+        let told = create();
+        assert_eq!((told.exit, told.code()), (3, "StateInsecure"), "{told:?}");
+        assert!(told.settled.is_empty() && entries(&front).len() == 1);
+        common::mode(&rejected, 0o700);
+        let told = create();
+        assert_eq!((told.exit, told.code()), (1, "RecoveredPending"));
+        assert_eq!(
+            told.earlier()["receipt"]["state"]["rejected"]["code"],
+            "NameExists"
+        );
+        assert_eq!(files(&front, "rejected").len(), 1);
+        assert!(entries(&front).is_empty());
+    });
+}
+
 /// `request resend` over several entries: each is told apart, and the worst decides.
 #[test]
 fn a_resend_of_several_tells_each_apart() {
@@ -1186,18 +1246,21 @@ fn a_resend_of_several_tells_each_apart() {
         };
         let action = action(&front, "tree.delete", Some(target), Some("/dir"));
         let open = leave(&front, &action, 0x33, None, request(&f, delete));
+        let last = create_left(&front, 0x34, "b", None);
         let told = tell(&front, &["request", "resend"], &["--all"]);
         assert_eq!((told.exit, told.code()), (3, "ClockUnavailable"));
         let expected = [
             row(&good, "orphaned", "committed", ""),
             row(&taken, "orphaned", "rejected", "NameExists"),
             row(&open, "orphaned", "refused", "ClockUnavailable"),
+            // One that stays does not keep the next from its turn.
+            row(&last, "orphaned", "committed", ""),
         ];
         assert_eq!(rows(&told.last["result"]), expected);
         // A rejected one that is given up leaves its record.
         let told = tell(&front, &["request", "abandon"], &[&taken]);
         assert_eq!(told.exit, 0, "whatever its receipt said: {told:?}");
         assert_eq!(files(&front, "rejected").len(), 1);
-        assert_eq!(entries(&front).len(), 2);
+        assert_eq!(entries(&front).len(), 3);
     });
 }

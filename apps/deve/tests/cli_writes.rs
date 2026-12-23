@@ -36,7 +36,10 @@ use std::{
     os::unix::{fs::MetadataExt, process::CommandExt},
     path::Path,
     process::Stdio,
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -126,7 +129,8 @@ fn cli_write_commands() {
         let by_id = ["--parent-id", &docs_id, "--name", "not a%20path"];
         let second = created(&commits(&f, &["doc", "create"], &by_id));
 
-        // The whole text against a base, then splices against the version that came of it.
+        // The whole text against a base, then splices against the version that came of it,
+        // and a whole text in place of one that is there.
         let whole = input(&f, "whole", "one\ntwo\n");
         let args = ["--path", "/docs/a b", "--base", "tip", "--file", &whole];
         let edited = commits(&f, &["doc", "edit"], &args);
@@ -138,6 +142,9 @@ fn cli_write_commands() {
         );
         let first_id = id(first);
         let args = ["--id", &first_id, "--base", &at, "--splices", &splices];
+        let spliced = next(&commits(&f, &["doc", "edit"], &args));
+        let whole = input(&f, "whole", "1\nand 2\n");
+        let args = ["--id", &first_id, "--base", &spliced, "--file", &whole];
         commits(&f, &["doc", "edit"], &args);
 
         // The tree: a new name, another directory, the trash, and back from there.
@@ -189,7 +196,7 @@ fn cli_write_commands() {
             [("a b".to_owned(), NodeKind::Doc, first)]
         );
         assert!(listing(&mut peer, NodeId::TRASH).await.is_empty());
-        assert_eq!(text(&mut peer, first).await, "1\nand two\n");
+        assert_eq!(text(&mut peer, first).await, "1\nand 2\n");
         assert_eq!(
             aliases(&mut peer).await,
             [
@@ -397,6 +404,34 @@ fn cli_stale_tree_delete() {
     });
 }
 
+/// The source and the destination are looked up at one cut (A2), whatever comes between
+/// the two questions.
+#[test]
+fn a_destination_is_what_its_path_meant_at_the_source() {
+    with_cli(async {
+        let mut f = Fixture::initialized();
+        let gate = Gate::nth(&mut f, "tree.resolve", 2);
+        let host = started(&f);
+        let mut peer = host.client().await.0;
+        let doc = created(&commits(&f, &["doc", "create"], &["--path", "/doc"]));
+        let old = created(&commits(&f, &["dir", "create"], &["--path", "/to"]));
+
+        let args = ["--path", "/doc", "--to-path", "/to"];
+        let mut command = ask(&gate.front, &["tree", "move"], &args);
+        command.arg("--json");
+        let moves = Running::spawn(command);
+        gate.arrived();
+        commits(&f, &["tree", "rename"], &["--path", "/to", "--name", "old"]);
+        let new = created(&commits(&f, &["dir", "create"], &["--path", "/to"]));
+        gate.open();
+        let out = moves.output(Instant::now() + WAIT);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        assert_eq!(listing(&mut peer, new).await, []);
+        let moved = [("doc".to_owned(), NodeKind::Doc, doc)];
+        assert_eq!(listing(&mut peer, old).await, moved);
+    });
+}
+
 /// A document whose first word somebody else changed since the version that is given.
 async fn overlapping(f: &Fixture, peer: &mut Peer) -> (NodeId, String) {
     let doc = make(f, peer, 300, NodeKind::Doc, NodeId::ROOT, "doc", &[]).await;
@@ -503,12 +538,17 @@ fn cli_exit_codes() {
 fn cli_deadline() {
     with_cli(async {
         let mut f = Fixture::initialized();
-        let (front, seen) = behind(&mut f, |text| {
-            let held = ["tree.resolve", "branch.alias.put"];
-            let method = |word: &&str| text.contains(&format!("\"method\":\"{word}\""));
-            match held.iter().any(method) {
-                true => Fate::Hold,
-                false => Fate::Pass,
+        let gone = AtomicBool::new(false);
+        let (front, seen) = behind(&mut f, move |text| {
+            let call: Value = serde_json::from_str(text).unwrap();
+            match call["method"].as_str().unwrap() {
+                "tree.resolve" | "branch.alias.put" => Fate::Hold,
+                "branch.alias.remove" => {
+                    gone.store(true, Ordering::SeqCst);
+                    Fate::Cut
+                }
+                "hello" if gone.load(Ordering::SeqCst) => Fate::Hold,
+                _ => Fate::Pass,
             }
         });
         let _host = started(&f);
@@ -531,6 +571,14 @@ fn cli_deadline() {
         assert_eq!(seen.methods()[2..], ["hello", "branch.alias.put"]);
         assert_eq!(entries(&front).len(), 1);
         assert!(late.last["request"].is_object());
+
+        // A host that is lost after that, and gives no answer to a new connection.
+        let args = ["late", "--expected", &"0b".repeat(16)];
+        let lost = within(&["branch", "remove"], &args);
+        assert_eq!(lost.exit, 3);
+        let methods = ["hello", "branch.alias.remove", "hello"];
+        assert_eq!(seen.methods()[4..], methods);
+        assert_eq!(entries(&front).len(), 2);
 
         // Before any host is there: an input that nobody writes.
         let pipe = f.base.path().join("pipe");
@@ -794,6 +842,13 @@ fn a_receipt_for_people() {
         let file = input(&f, "input", "text");
         let args = ["--path-encoded", path, "--base", base, "--file", &file];
         commits(&f, &["doc", "edit"], &args);
+
+        // A path in the trash is named as one.
+        commits(&f, &["tree", "delete"], &["--path-encoded", path]);
+        let args = ["--trash", "--path-encoded", path, "--to-path", "/"];
+        let (_, out, _) = said(ask(&f, &["tree", "restore"], &args));
+        let first = format!("committed: tree.restore --trash --path-encoded '{path}' of ");
+        assert!(out.starts_with(&first), "{out}");
 
         // A conflict names its ranges.
         let (_, base) = overlapping(&f, &mut peer).await;

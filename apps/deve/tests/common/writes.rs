@@ -201,16 +201,22 @@ pub struct Gate {
 }
 
 impl Gate {
+    /// At the first message of a method.
     pub fn new(f: &mut Fixture, word: &'static str) -> Self {
+        Self::nth(f, word, 1)
+    }
+
+    pub fn nth(f: &mut Fixture, word: &'static str, n: usize) -> Self {
         let (here, arrived) = mpsc::channel();
         let (open, opened) = mpsc::channel::<()>();
-        let kept = Mutex::new(Some((here, opened)));
+        let kept = Mutex::new((n, opened));
         let (front, seen) = behind(f, move |text| {
             if !text.contains(&format!("\"method\":\"{word}\"")) {
                 return Fate::Pass;
             }
-            let first = kept.lock().unwrap().take();
-            if let Some((here, opened)) = first {
+            let (left, opened) = &mut *kept.lock().unwrap();
+            *left = left.wrapping_sub(1);
+            if *left == 0 {
                 here.send(()).unwrap();
                 // An error is the end of the test.
                 let _ = opened.recv();
