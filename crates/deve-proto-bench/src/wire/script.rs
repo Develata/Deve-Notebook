@@ -32,6 +32,8 @@ use std::{
 pub struct Scripted {
     /// Commands that committed.
     pub committed: u64,
+    /// Answers the judged latencies take, and those they leave apart.
+    pub answered: (usize, usize),
     /// Refused with `BaseConflict`, by its reason.
     pub conflicts: BTreeMap<String, u64>,
     /// Undos the host refused for having nothing to undo.
@@ -170,7 +172,9 @@ async fn script(
     let cut = start.char_indices().nth(10).context("a short document")?.0;
     let expected = format!("{}ZZ{}xy", &start[..cut], &start[cut..]);
     let tally = s.connection.tally;
+    let judged = tally.answered.iter().filter(|a| a.committed).count();
     Ok(Scripted {
+        answered: (judged, tally.answered.len() - judged),
         committed: tally.committed,
         conflicts: tally.conflicts,
         empty_undo: tally.empty_undo,

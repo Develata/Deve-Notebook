@@ -30,7 +30,10 @@ mod writer;
 
 pub use script::{Scripted, scripted_refusals};
 
-use crate::args::Args;
+use crate::{
+    args::Args,
+    spike2::host_check::{self, Held},
+};
 use anyhow::{Context, Result, bail, ensure};
 use std::path::{Path, PathBuf};
 
@@ -66,7 +69,15 @@ pub fn run() -> Result<()> {
         "ready" => ready::run(&args, &path("corpus")?, &path("work")?, &path("out")?),
         "idle" => idle::run(&args, &path("corpus")?, &path("work")?, &path("out")?),
         "hold" => ready::hold(&args),
-        "host-check" => crate::spike2::host_check::check(&path("host-evidence")?),
+        "host-check" => {
+            let held = match args.get("held") {
+                None => Held::Limited,
+                Some("unlimited") => Held::Unlimited,
+                Some("native") => Held::Native,
+                Some(other) => bail!("--held is unlimited or native, not {other}"),
+            };
+            host_check::check(&path("host-evidence")?, held)
+        }
         other => bail!("unknown command {other}"),
     }
 }

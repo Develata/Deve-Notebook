@@ -5,7 +5,7 @@ use super::{
     artifact,
     background::{self, ENTRY_BYTES, ENTRY_FRAMES, Imported},
     board::{Board, Viewed},
-    client::{self, Connection, Drafts, Job, Run, Tally, Target, Watched, class_name},
+    client::{self, Answered, Connection, Drafts, Job, Run, Tally, Target, Watched, class_name},
     process::{self, Host, Layout, Setup},
     stress,
 };
@@ -108,11 +108,12 @@ impl Plan {
         })
     }
 
-    fn scale(&self) -> &'static str {
+    fn scale(&self, planned_corpus: bool) -> &'static str {
         let full = RunParams::plan(0);
         if self.smoke {
             "smoke"
-        } else if (self.people, self.agents) == (full.people, full.agents)
+        } else if planned_corpus
+            && (self.people, self.agents) == (full.people, full.agents)
             && self.params.warmup_secs == full.warmup_secs
             && self.params.minutes == full.minutes
         {
@@ -584,9 +585,8 @@ fn latency(driven: &Driven) -> (Value, usize) {
             .filter(|a| inside(a.scheduled))
     };
     let viewed = || driven.viewed.iter().filter(|v| inside(v.scheduled));
-    let value = json!({
-        "answer": summary(answered().map(|a| (class_name(a.class), a.from_scheduled_ns))),
-        "answer_from_send": summary(answered().map(|a| (class_name(a.class), a.from_sent_ns))),
+    let mut value = answers(&answered().collect::<Vec<_>>());
+    let rest = json!({
         "wait_before_send": summary(answered().map(|a| (class_name(a.class), a.wait_ns))),
         "viewer": summary(viewed().map(|v| (class_name(v.class), v.from_scheduled_ns))),
         "viewer_from_send": summary(viewed().map(|v| (class_name(v.class), v.from_sent_ns))),
@@ -607,7 +607,26 @@ fn latency(driven: &Driven) -> (Value, usize) {
                 .map(|o| ("cold_open", o.from_sent_ns)),
         ),
     });
-    (value, answered().count())
+    if let (Value::Object(value), Value::Object(rest)) = (&mut value, rest) {
+        value.extend(rest);
+    }
+    (value, answered().filter(|a| a.committed).count())
+}
+
+/// The answers' latencies. `answer` and `answer_from_send`, which the rows
+/// judge, are of the commands that committed. A refusal commits nothing and is
+/// quick, so it would improve them: it is recorded apart.
+fn answers(answered: &[&Answered]) -> Value {
+    let of = |committed: bool, ns: fn(&Answered) -> u64| {
+        let them = answered.iter().filter(|a| a.committed == committed);
+        summary(them.map(|a| (class_name(a.class), ns(a))))
+    };
+    json!({
+        "answer": of(true, |a| a.from_scheduled_ns),
+        "answer_from_send": of(true, |a| a.from_sent_ns),
+        "answer_refused": of(false, |a| a.from_scheduled_ns),
+        "answer_refused_from_send": of(false, |a| a.from_sent_ns),
+    })
 }
 
 fn counts(driven: &Driven) -> Value {
@@ -665,7 +684,8 @@ fn identity(
     host_binary: &Path,
 ) -> Result<Value> {
     let seed = setup.meta.params.seed;
-    let mut head = artifact::header("load", plan.scale(), corpus, seed, store_db, host_binary)?;
+    let scale = plan.scale(artifact::planned_corpus(setup));
+    let mut head = artifact::header("load", scale, corpus, seed, store_db, host_binary)?;
     head["workload"] = json!({
         "people": plan.people,
         "agents": plan.agents,
@@ -835,6 +855,13 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
             plan.peak_line
         );
     }
+    // Why the run does not count, though its figures stand in the artifact.
+    let mut void: Vec<String> = driven.failure.iter().cloned().collect();
+    if !load_ok && void.is_empty() {
+        void.push("the load: see findings, incomplete, imports and the end check".into());
+    }
+    let mut unfinished = void.clone();
+    unfinished.push("the last step did not finish".into());
     let mut fields = json!({
         "latency": latencies,
         "samples": samples,
@@ -875,6 +902,7 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         "peak_line_verdict": verdict,
         // Until the last step has ended.
         "exit_code": 1,
+        "void_because": unfinished,
     });
     // Before the last step, which can take the host with it, and in a
     // container the driver with the host.
@@ -901,6 +929,13 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         fields["stop_error"] = json!(format!("{e:#}"));
     }
     let ok = load_ok && stress_ok && stopped.is_ok();
+    if !stress_ok {
+        void.push("the last step failed or was refused: see stress, stress_error".into());
+    }
+    if stopped.is_err() {
+        void.push("the host did not stop: see stop_error".into());
+    }
+    fields["void_because"] = json!(void);
     fields["exit_code"] = json!(u8::from(!ok));
     artifact::write(out, artifact, fields)?;
     ensure!(ok, "the load failed: see {}", out.display());
@@ -909,7 +944,28 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
 
 #[cfg(test)]
 mod tests {
-    use super::peak_line_verdict;
+    use super::{Answered, answers, peak_line_verdict};
+    use crate::spike2::shared::Class;
+
+    #[test]
+    fn a_fast_refusal_does_not_improve_the_judged_answers() {
+        let answered = |ms: u64, committed: bool| Answered {
+            class: Class::Keystroke,
+            scheduled: std::time::Instant::now(),
+            from_scheduled_ns: ms * 1_000_000,
+            from_sent_ns: ms * 1_000_000,
+            wait_ns: 0,
+            committed,
+        };
+        let all = [answered(100, true), answered(1, false), answered(1, false)];
+        let value = answers(&all.iter().collect::<Vec<_>>());
+        for key in ["answer", "answer_from_send"] {
+            assert_eq!(value[key]["keystroke"]["count"], 1, "{key}");
+            assert_eq!(value[key]["keystroke"]["p50_ns"], 100_000_000, "{key}");
+        }
+        assert_eq!(value["answer_refused"]["keystroke"]["count"], 2);
+        assert_eq!(value["answer_refused"]["keystroke"]["p99_ns"], 1_000_000);
+    }
 
     #[test]
     fn the_peak_line_is_passed_missed_or_not_judged() {

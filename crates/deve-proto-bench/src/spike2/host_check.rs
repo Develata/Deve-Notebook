@@ -4,15 +4,33 @@ use crate::spike2::receipt::{ContainerState, HostEvidence};
 use anyhow::{Result, ensure};
 use std::path::Path;
 
-/// `dir` holds what the script recorded, under P2d's file names, and in
-/// `memory.txt` the limit it started the container with, in bytes.
-pub(crate) fn check(dir: &Path) -> Result<()> {
+/// What held the measured processes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Held {
+    /// A container with the limit `memory.txt` names, no swap and CPUs 0 and 1.
+    Limited,
+    /// A container with no limit of its own.
+    Unlimited,
+    /// No container: macOS.
+    Native,
+}
+
+/// `dir` holds what the script recorded, under P2d's file names, and for a
+/// limited container, in `memory.txt`, the limit it was started with, in bytes.
+pub(crate) fn check(dir: &Path, held: Held) -> Result<()> {
     let host = HostEvidence::read(dir)?;
     let mut bad = host.power_failures();
     bad.extend(host.window_reasons());
     bad.extend(host.confirmation_failures());
     let state = host.files.get("container-state.json");
     match state.map(|text| ContainerState::parse(text)) {
+        _ if held == Held::Native => {}
+        Some(Ok(c)) if held == Held::Unlimited => {
+            bad.extend(c.evidence_errors(None));
+            if (c.exit_code, c.oom_killed) != (Some(0), Some(false)) {
+                bad.push(format!("exit {:?}, OOM {:?}", c.exit_code, c.oom_killed));
+            }
+        }
         Some(Ok(c)) => {
             bad.extend(c.evidence_errors(None));
             let memory = host.files.get("memory.txt");
@@ -63,10 +81,27 @@ fn a_gap_a_mode_or_a_limit_is_refused() -> Result<()> {
         Ok(write("container-state.json", &state(768_000_000, false))?)
     };
     good()?;
+    let check = |dir: &Path| super::host_check::check(dir, Held::Limited);
     check(&dir)?;
     write("memory.txt", "512000000\n")?;
     write("container-state.json", &state(512_000_000, false))?;
     check(&dir)?;
+    // A run no container limits, and one in none.
+    write("container-state.json", &state(0, false))?;
+    super::host_check::check(&dir, Held::Unlimited)?;
+    ensure!(
+        check(&dir).is_err(),
+        "an unlimited container passed as limited"
+    );
+    write("container-state.json", &state(0, true))?;
+    let oom = super::host_check::check(&dir, Held::Unlimited);
+    ensure!(oom.is_err(), "an OOM kill passed");
+    // A run in no container has only the machine's records.
+    std::fs::remove_file(dir.join("container-state.json"))?;
+    std::fs::remove_file(dir.join("memory.txt"))?;
+    super::host_check::check(&dir, Held::Native)?;
+    let none = super::host_check::check(&dir, Held::Unlimited);
+    ensure!(none.is_err(), "no container state passed");
     for (name, text, why) in [
         // The host slept: every line that is there says off.
         ("pmset-window.txt", "100 0\n1300 0\n".into(), "a gap"),

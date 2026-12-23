@@ -58,9 +58,10 @@ pub(super) fn hold(args: &Args) -> Result<()> {
 pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result<()> {
     let smoke = args.switch("smoke");
     let samples = args.num("samples", SAMPLES)?;
-    let scale = artifact::scale(smoke, samples == SAMPLES);
     ensure!(samples > 0, "a run takes at least one start of each kind");
     let prepared = Prepared::new(args, corpus, work)?;
+    let as_planned = samples == SAMPLES && artifact::planned_corpus(&prepared.setup);
+    let scale = artifact::scale(smoke, as_planned);
     let head = artifact::header(
         "ready",
         scale,

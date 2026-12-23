@@ -88,9 +88,10 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     let smoke = args.switch("smoke");
     let ops = args.num("ops", OPS)?;
     let runs = args.num("runs", RUNS)?;
-    let scale = artifact::scale(smoke, (ops, runs) == (OPS, RUNS));
     ensure!(ops > 0 && runs > 0, "a run sends at least one request");
     let prepared = Prepared::new(args, corpus, work)?;
+    let as_planned = (ops, runs) == (OPS, RUNS) && artifact::planned_corpus(&prepared.setup);
+    let scale = artifact::scale(smoke, as_planned);
     let seed = prepared.seed;
     let docs: Vec<DocId> = prepared.setup.cold.iter().map(|&id| NodeId(id)).collect();
     ensure!(

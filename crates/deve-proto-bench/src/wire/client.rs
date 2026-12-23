@@ -284,6 +284,8 @@ pub(super) struct Answered {
     pub from_sent_ns: u64,
     /// From the generator's hand to the socket: behind the call in flight.
     pub wait_ns: u64,
+    /// Whether the command committed: a refusal is quick and commits nothing.
+    pub committed: bool,
 }
 
 /// What one connection saw.
@@ -528,6 +530,7 @@ impl Connection {
             from_scheduled_ns: ns(returned, meta.scheduled),
             from_sent_ns: ns(returned, sent),
             wait_ns: ns(sent, meta.sent),
+            committed: matches!(outcome, Outcome::Committed(_)),
         });
         match outcome {
             Outcome::Committed(op) => {

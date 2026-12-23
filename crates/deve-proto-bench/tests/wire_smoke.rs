@@ -239,6 +239,7 @@ fn load_runs_the_workload_through_the_host() {
     assert_eq!(v["stress_error"], Value::Null);
     assert_eq!(v["stop_error"], Value::Null);
     assert_eq!(v["check_error"], Value::Null);
+    assert_eq!(v["void_because"], serde_json::json!([]));
 
     let count = |key: &str| v["counts"][key].as_u64().unwrap();
     for key in [
@@ -306,6 +307,8 @@ fn a_refused_command_rebases_the_one_that_names_it() {
     );
     // The splitting insert, the rebased one and the one that names it.
     assert_eq!(seen.committed, 3);
+    // A refused command and an empty undo are answers too, and apart.
+    assert_eq!(seen.answered, (3, 2));
     // The command that named the refused one, and the redo of the empty undo.
     assert_eq!(seen.rebased, 2);
     assert_eq!(seen.corrected, 1);
@@ -404,6 +407,9 @@ fn load_ends_when_its_host_stops_answering() {
     let why = v["failure"].as_str().unwrap();
     assert!(why.contains("within 5 s of the window"), "{why}");
     assert!(v["stop_error"].as_str().is_some(), "{}", v["stop_error"]);
+    let void = v["void_because"].to_string();
+    assert!(void.contains("within 5 s of the window"), "{void}");
+    assert!(void.contains("the host did not stop"), "{void}");
     // What was answered before the host stopped is in the artifact.
     assert!(v["counts"]["committed"].as_u64().unwrap() > 0);
     assert!(!signal("0", &host), "the host is still there");
@@ -480,6 +486,32 @@ fn ready_times_a_start_after_each_kind_of_cut_commit() {
 }
 
 #[test]
+fn ready_keeps_its_artifact_when_a_start_fails() {
+    let scratch = Scratch::new("unready");
+    let dir = &scratch.0;
+    let data = dir.join("corpus");
+    corpus(&data, dir);
+    let out = dir.join("ready.json");
+    let mut ready = Command::new(env!("CARGO_BIN_EXE_wire"));
+    ready
+        .args(["ready", "--smoke", "--samples", "1", "--corpus"])
+        .arg(&data)
+        .arg("--work")
+        .arg(dir.join("work"))
+        // A host that ends at once.
+        .args(["--host", "/usr/bin/false", "--out"])
+        .arg(&out);
+    let mut ready = ready.process_group(0).spawn().unwrap();
+    assert!(!ended(&mut ready, DEADLINE, "wire ready").success());
+
+    let v: Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
+    assert_eq!(v["exit_code"], 1);
+    let why = v["failed"].as_str().unwrap();
+    assert!(why.starts_with("full start 0"), "{why}");
+    assert_eq!(v["samples"], serde_json::json!([]));
+}
+
+#[test]
 fn idle_reads_memory_by_connection_and_times_commands_beside_transfers() {
     let (scratch, deve, data) = stand("idle");
     let dir = &scratch.0;
@@ -504,6 +536,7 @@ fn idle_reads_memory_by_connection_and_times_commands_beside_transfers() {
     // The host's default is four connections.
     let one_more = v["idle_memory"]["one_more"].as_str().unwrap();
     assert!(one_more.starts_with("refused"), "{one_more}");
+    assert!(one_more.contains("connection limit"), "{one_more}");
 
     let v = artifact(&latency, "ipc_buffer_latency_measurement");
     assert_eq!(v["transfer_size"], 16 << 20);

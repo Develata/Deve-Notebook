@@ -5,7 +5,7 @@
 //! interleaves them decides what it holds, so it is one sample.
 
 use super::{
-    beside::{Committed, committed},
+    beside::committed,
     client::{self, Connected, Target},
     load::bounded,
     process::Host,
@@ -115,16 +115,25 @@ fn one(
         let base = bounded(client::heads(&mut host, doc)).await?;
         anyhow::Ok((host, base))
     });
-    barriers.0.wait();
-    let written = ready.and_then(|(mut host, base)| {
+    // Built before the barrier, so that the messages go at the same instant.
+    let text = ready.as_ref().ok().map_or_else(String::new, |(host, _)| {
+        "s".repeat(host.limits.message_bytes.saturating_sub(ENVELOPE) as usize)
+    });
+    let built = ready.and_then(|(host, base)| {
         let id = request_id(seed, STRESS + number, 0);
-        let written = runtime.block_on(bounded(edit(&mut host, target, doc, &base, id)))?;
-        Ok((host, written))
+        let (call, digest) = edit(&host, target, doc, &base, id, &text)?;
+        Ok((host, call, digest))
+    });
+    barriers.0.wait();
+    let written = built.and_then(|(mut host, call, digest)| {
+        let sent = async { committed(host.client.call(&call).await?, digest) };
+        let done = runtime.block_on(bounded(sent))?;
+        Ok((host, done))
     });
     barriers.1.wait();
-    let (mut host, (text_bytes, done)) = written?;
+    let (mut host, done) = written?;
     let mut sent = Sent {
-        text_bytes,
+        text_bytes: text.len(),
         ops: 0,
         refused: None,
     };
@@ -141,18 +150,16 @@ fn one(
     Ok(sent)
 }
 
-/// The edit of the limit: how long its text was, and its ops or why it did not
-/// commit.
-async fn edit(
-    host: &mut Connected,
+/// The edit of the limit, `text` at the start of `doc`, and its digest.
+fn edit<'a>(
+    host: &Connected,
     target: &Target,
     doc: DocId,
     base: &[OpId],
     id: RequestId,
-) -> Result<(usize, Result<Committed, String>)> {
-    let message = host.limits.message_bytes;
-    ensure!(message > ENVELOPE, "no room for a text");
-    let text = "s".repeat((message - ENVELOPE) as usize);
+    text: &'a str,
+) -> Result<(Call<'a>, Digest)> {
+    ensure!(!text.is_empty(), "no room for a text");
     let edit = Command::DocEdit {
         doc,
         base: CommandBase {
@@ -164,7 +171,7 @@ async fn edit(
         input: EditInput::Splices(vec![Splice {
             pos: 0,
             len: 0,
-            text: &text,
+            text,
         }]),
     };
     let request = RequestV1::command(target.repo, host.author, edit)?;
@@ -180,6 +187,5 @@ async fn edit(
         method_version: 1,
         command,
     });
-    let response = host.client.call(&call).await?;
-    Ok((text.len(), committed(response, digest)?))
+    Ok((call, digest))
 }

@@ -608,9 +608,10 @@ pub fn run() -> Result<()> {
     let raw = cli.collect::<Vec<_>>();
     if scenario == "host-check" {
         let args = Args::parse(&raw, &[])?;
-        return crate::spike2::host_check::check(Path::new(
-            args.get("host-evidence").context("--host-evidence DIR")?,
-        ));
+        return crate::spike2::host_check::check(
+            Path::new(args.get("host-evidence").context("--host-evidence DIR")?),
+            crate::spike2::host_check::Held::Limited,
+        );
     }
     for arg in raw.iter().filter(|arg| arg.starts_with("--")) {
         ensure!(

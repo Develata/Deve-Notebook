@@ -8,7 +8,10 @@ use super::{
 use crate::{
     args::Args,
     host::{build_info, host_info},
-    spike2::{corpus::sha256_file, ids::Repo},
+    spike2::{
+        corpus::{SetupParams, sha256_file},
+        ids::Repo,
+    },
 };
 use anyhow::{Context, Result, ensure};
 use deve_model::{ActorId, NodeId, RepoId};
@@ -82,6 +85,15 @@ impl Prepared {
             author: self.author,
         })
     }
+}
+
+/// Whether the corpus is the plan's: a run on another is not `full`.
+pub(super) fn planned_corpus(setup: &Setup) -> bool {
+    let planned = SetupParams {
+        seed: setup.meta.params.seed,
+        ..SetupParams::default()
+    };
+    setup.meta.params == planned
 }
 
 /// What a run is called in its artifact.

@@ -48,7 +48,10 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     let head = |scenario: &str, as_planned: bool| {
         artifact::header(
             scenario,
-            artifact::scale(smoke, as_planned),
+            artifact::scale(
+                smoke,
+                as_planned && artifact::planned_corpus(&prepared.setup),
+            ),
             corpus,
             prepared.seed,
             &prepared.store_db,
