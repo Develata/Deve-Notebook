@@ -485,9 +485,11 @@ pub async fn install(peer: &mut Peer, done: &Installable) {
 
 /// Nothing arrives for a while.
 pub async fn quiet(peer: &mut Peer) {
-    if let Ok(event) = timeout(QUIET, peer.next_event()).await {
-        panic!("expected no push, got {event:?}");
-    }
+    let waited = peer.event_or(tokio::time::sleep(QUIET)).await;
+    assert!(
+        matches!(waited, Ok(None)),
+        "expected no push, got {waited:?}"
+    );
 }
 
 /// A document's text as a stream's client holds it.

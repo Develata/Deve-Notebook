@@ -68,9 +68,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     /// on the way, and with it that of the ends before them; the last end's
     /// comes back with [Client::installed].
     ///
-    /// Cancelling may leave an acknowledgement in flight, and then the socket
-    /// is abandoned; while only waiting for a push nothing is lost. A caller
-    /// that also sends calls gives up the wait with [Client::event_or].
+    /// Dropping this future, as a timeout around it does, drops the
+    /// connection, as any error does: every later use is [Failure::State].
+    /// A caller that gives up a wait and goes on uses [Client::event_or].
     pub async fn next_event(&mut self) -> Result<Event, Failure> {
         match self.event_or(std::future::pending()).await? {
             Some(event) => Ok(event),
@@ -85,7 +85,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     /// socket is read, so one that is complete from the start reads nothing.
     /// A message that is half received can wait as long as the caller stays
     /// away: its read deadline does not run meanwhile. The host's write
-    /// deadline does, and can close the connection.
+    /// deadline does, and can close the connection. `stop` is the only way to
+    /// give the wait up: dropping this future drops the connection, as at
+    /// [Client::next_event].
     pub async fn event_or(
         &mut self,
         stop: impl Future<Output = ()>,
@@ -107,8 +109,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                 }
                 continue;
             }
-            let socket = self.socket.as_mut().ok_or(Failure::State)?;
-            let Some(text) = socket.message_or(stop.as_mut()).await? else {
+            // Held here while it is read, so that only a wait that returns
+            // gives it back: one that fails or is dropped can leave a read
+            // deadline running or a pong unsent.
+            let mut socket = self.socket.take().ok_or(Failure::State)?;
+            let text = socket.message_or(stop.as_mut()).await?;
+            self.socket = Some(socket);
+            let Some(text) = text else {
                 return Ok(None);
             };
             // With no call outstanding only a push is in order.

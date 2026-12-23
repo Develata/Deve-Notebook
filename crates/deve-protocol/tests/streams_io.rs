@@ -10,8 +10,22 @@ use deve_protocol::{
     limits::HostLimits,
     server::*,
 };
-use std::{borrow::Cow, future::Future, time::Duration};
-use tokio::{sync::watch, time};
+use std::{
+    borrow::Cow,
+    future::Future,
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    task::{Context as TaskContext, Poll},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    sync::watch,
+    time,
+};
 
 fn run(test: impl Future<Output = ()>) {
     tokio::runtime::Builder::new_current_thread()
@@ -274,6 +288,17 @@ async fn connected_to(
     text: String,
     crowded: bool,
 ) -> (Client<tokio::io::DuplexStream>, watch::Sender<u64>) {
+    connected_over(parts, wide_after, text, crowded, |io| io).await
+}
+
+/// `wrap` sets the client's end of the transport.
+async fn connected_over<S: AsyncRead + AsyncWrite + Unpin>(
+    parts: u32,
+    wide_after: u64,
+    text: String,
+    crowded: bool,
+    wrap: impl FnOnce(tokio::io::DuplexStream) -> S,
+) -> (Client<S>, watch::Sender<u64>) {
     let limits = HostLimits::default();
     let (near, far) = tokio::io::duplex(64 * 1024);
     let admission = Admission::new(limits.clone()).unwrap();
@@ -297,7 +322,7 @@ async fn connected_to(
     };
     let reservation = admission.reserve().unwrap();
     tokio::spawn(serve(far, reservation, context, host, rx.with_tip(seen)));
-    let mut client = Client::connect(near, &limits, REPO, instance())
+    let mut client = Client::connect(wrap(near), &limits, REPO, instance())
         .await
         .unwrap();
     let hello = Call::Hello(Hello {
@@ -348,8 +373,8 @@ async fn install(client: &mut Client<tokio::io::DuplexStream>, done: &Installabl
 }
 
 async fn quiet(client: &mut Client<tokio::io::DuplexStream>) {
-    let waited = time::timeout(Duration::from_secs(5), client.next_event()).await;
-    assert!(waited.is_err(), "{waited:?}");
+    let waited = client.event_or(time::sleep(Duration::from_secs(5))).await;
+    assert!(matches!(waited, Ok(None)), "{waited:?}");
 }
 
 /// The begin's credit comes back once it is staged, as a part's does: a part
@@ -480,8 +505,8 @@ fn a_wait_that_is_given_up_loses_nothing() {
 
 /// Nothing more for a while.
 async fn still(client: &mut Client<tokio::io::DuplexStream>) {
-    let waited = time::timeout(Duration::from_secs(1), client.next_event()).await;
-    assert!(waited.is_err(), "another event");
+    let waited = client.event_or(time::sleep(Duration::from_secs(1))).await;
+    assert!(matches!(waited, Ok(None)), "another event: {waited:?}");
 }
 
 #[test]
@@ -723,4 +748,101 @@ fn a_reset_drops_what_was_staged() {
         })
     );
     assert!(feed(&mut s, &snapshot_text(1, 3, "ab")).is_err());
+}
+
+/// The client's end of a transport that can stop giving bytes, and counts
+/// those it took.
+#[derive(Clone, Default)]
+struct Flow {
+    left: Arc<Mutex<Option<usize>>>,
+    sent: Arc<AtomicUsize>,
+}
+
+struct Stalls {
+    io: tokio::io::DuplexStream,
+    flow: Flow,
+}
+
+impl AsyncRead for Stalls {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let Some(left) = *self.flow.left.lock().unwrap() else {
+            return Pin::new(&mut self.io).poll_read(cx, buf);
+        };
+        if left == 0 {
+            return Poll::Pending;
+        }
+        let mut few = vec![0; left.min(buf.remaining())];
+        let mut read = ReadBuf::new(&mut few);
+        std::task::ready!(Pin::new(&mut self.io).poll_read(cx, &mut read))?;
+        let got = read.filled().len();
+        buf.put_slice(read.filled());
+        *self.flow.left.lock().unwrap() = Some(left - got);
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for Stalls {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        data: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let taken = std::task::ready!(Pin::new(&mut self.io).poll_write(cx, data))?;
+        self.flow.sent.fetch_add(taken, Ordering::Relaxed);
+        Poll::Ready(Ok(taken))
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
+/// A wait for a push that runs into its read deadline, or that is dropped
+/// with a message half read, takes the connection with it: nothing more is
+/// sent on it (`2-p6-wire.md`, "Deadlines").
+#[test]
+fn a_wait_that_fails_or_is_dropped_takes_the_connection() {
+    run(async {
+        for dropped in [false, true] {
+            let flow = Flow::default();
+            let held = flow.clone();
+            let (mut client, tip) = connected_over(1, u64::MAX, "c".into(), false, |io| Stalls {
+                io,
+                flow: held,
+            })
+            .await;
+            client.call(&open()).await.unwrap();
+            let Event::Installable(snapshot) = client.next_event().await.unwrap() else {
+                panic!("a snapshot first")
+            };
+            assert!(client.installed(&snapshot).await.is_ok());
+            // Nothing is owed any more.
+            let wait = time::sleep(Duration::from_secs(1));
+            assert!(client.event_or(wait).await.unwrap().is_none());
+            *flow.left.lock().unwrap() = Some(5);
+            tip.send(2).unwrap();
+            if dropped {
+                let waited = time::timeout(Duration::from_secs(1), client.next_event()).await;
+                assert!(waited.is_err(), "{waited:?}");
+            } else {
+                let waited = client.next_event().await;
+                assert!(waited.is_err(), "{waited:?}");
+            }
+            assert_eq!(*flow.left.lock().unwrap(), Some(0));
+            let sent = flow.sent.load(Ordering::Relaxed);
+            let close = Call::StreamClose(StreamClose { subscription: 1 });
+            let after = client.call(&close).await;
+            assert!(matches!(after, Err(Failure::State)), "{dropped}: {after:?}");
+            assert_eq!(flow.sent.load(Ordering::Relaxed), sent);
+        }
+    });
 }

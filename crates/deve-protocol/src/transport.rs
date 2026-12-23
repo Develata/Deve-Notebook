@@ -252,15 +252,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
         self.drained().await?;
         self.message().await
     }
-    /// The next text message. Cancelling loses nothing.
+    /// The next text message. A wait that is dropped leaves the read
+    /// deadline running and may leave a pong unsent, so the socket is not for
+    /// use after it: a caller drops both.
     pub async fn message(&mut self) -> Result<Text, Error> {
         match self.message_or(pin!(std::future::pending())).await? {
             Some(text) => Ok(text),
             None => unreachable!("a pending future never completes"),
         }
     }
-    /// [Socket::message], given up when `stop` completes: `None`. `stop` is
-    /// polled only while a message is awaited, never while a pong or a close
+    /// [Socket::message], given up when `stop` completes: `None`, and the
+    /// socket stays in use, which dropping the future would not allow. `stop`
+    /// is polled only while a message is awaited, never while a pong or a close
     /// is on its way out. A message that is half here when this returns, with
     /// or without a whole one before it, keeps what is left of its read
     /// deadline, which does not run until the next call.
