@@ -36,5 +36,7 @@ pub use read::{
     check_components,
 };
 pub use stream::{StreamChange, StreamLimit, StreamOffset, StreamStep, Taken};
+#[cfg(feature = "testkit")]
+pub use version::test_history_rows;
 pub use version::{At, Projection};
 pub use wide::{ViewScope, WidePage, WidePart, WidePosition, WideScope};

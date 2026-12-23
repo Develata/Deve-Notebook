@@ -21,7 +21,13 @@ use deve_protocol::{
     client::{Content, Response},
     parts::UploadPlan,
 };
-use std::{cell::Cell, sync::Arc};
+use std::{
+    cell::Cell,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 fn watched(watch: &Watch) -> impl FnOnce(&mut Config, &mut Env) {
     let hooks = Arc::new(watch.clone());
@@ -639,7 +645,6 @@ fn without_handle(text: String) -> String {
 /// Every push of the streams resumed from `left`, each stream's apart, until
 /// nothing more comes.
 async fn resumed(raw: &mut Raw, left: &[Left], window: u32) -> Vec<Vec<String>> {
-    let mut got = vec![Vec::new(); left.len()];
     let mut ids = Vec::new();
     let mut pushes = Vec::new();
     for l in left {
@@ -658,12 +663,19 @@ async fn resumed(raw: &mut Raw, left: &[Left], window: u32) -> Vec<Vec<String>> 
             other => panic!("{other:?}"),
         }
     }
+    to_the_end(raw, &ids, pushes).await
+}
+
+/// Every push of the streams `ids`, `pushes` among them, each stream's apart,
+/// acknowledged until nothing more comes.
+async fn to_the_end(raw: &mut Raw, ids: &[u32], mut pushes: Vec<Pushed>) -> Vec<Vec<String>> {
+    let mut got = vec![Vec::new(); ids.len()];
     for _ in 0..256 {
         pushes.extend(drain(raw).await);
         if pushes.is_empty() {
             return got;
         }
-        let mut last = vec![0; left.len()];
+        let mut last = vec![0; ids.len()];
         for push in pushes.drain(..) {
             let i = ids.iter().position(|&id| id == push.subscription).unwrap();
             last[i] = push.message;
@@ -724,6 +736,53 @@ fn ipc_stream_run_differential() {
                 }
             }
         }
+    });
+}
+
+/// Small windows, and `rows` told at the host's end how many history rows its
+/// engine thread walked to find versions.
+fn counting(rows: &Arc<AtomicU64>) -> impl FnOnce(&mut Config, &mut Env) {
+    let rows = rows.clone();
+    move |config, env| {
+        small_windows(config, env);
+        env.engine_scope = Some(Box::new(move |run| {
+            run();
+            rows.store(deve_core::test_history_rows(), Ordering::SeqCst);
+        }));
+    }
+}
+
+#[test]
+fn ipc_stream_no_history_walk() {
+    run(async {
+        let f = Fixture::initialized();
+        let doc = {
+            let host = f.start();
+            let mut scene = Scene::new(&f, host.client().await.0).await;
+            history(&mut scene, 0x9e37_79b9).await;
+            scene.doc
+        };
+        // A host that only streams: two snapshots of several pages.
+        let rows = Arc::new(AtomicU64::new(0));
+        {
+            let host = f.start_with(counting(&rows));
+            let (mut raw, _) = host.connected().await;
+            let text = raw_open(&mut raw, "doc", Scope::Doc(doc), SMALL).await;
+            let (tree, before) = raw_open_after(&mut raw, "tree", Scope::Tree, SMALL).await;
+            let got = to_the_end(&mut raw, &[text, tree], before).await;
+            let parts = |p: &&String| p.contains("\"snapshot.part\"");
+            assert!(got[0].iter().filter(parts).count() > 2, "{}", got[0].len());
+            assert!(got[1].iter().any(|p| p.contains("\"snapshot.end\"")));
+        }
+        assert_eq!(rows.load(Ordering::SeqCst), 0);
+        // The counter counts: a read that names its version does walk.
+        let host = f.start_with(counting(&rows));
+        let (mut peer, _) = host.client().await;
+        let (_, version) = read_text(&mut peer, doc, At::Tip).await;
+        let heads = version.heads.expect("a narrow version");
+        read_text(&mut peer, doc, At::Frontier(heads.into_iter().collect())).await;
+        drop(host);
+        assert!(rows.load(Ordering::SeqCst) > 0);
     });
 }
 

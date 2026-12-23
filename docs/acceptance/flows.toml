@@ -5699,6 +5699,22 @@ tests = [{ binary = "deve::ipc_streams", test = "ipc_stream_keeps_up" }, { binar
 control = { spec = "docs/work/2-p6-9.md#A. A run of pushes in one turn", quote = "one push a turn (81 turns for 40 commits)" }
 
 [[flows]]
+id = "ipc_stream_no_history_walk"
+outcome = "A snapshot is read at the version the host already has for its cut, without a walk of the history to derive it again."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-9.md#B. No history walk for a version the host has"
+quote = "A snapshot's pages read at the version the host already has"
+covers = ["snapshot-subscription"]
+state = "required"
+mode = "automated"
+lane = "linux+macos"
+tests = [{ binary = "deve::ipc_streams", test = "ipc_stream_no_history_walk" }, { binary = "deve-core::views", test = "streams::streams_follow_every_fixture_commit" }, { binary = "deve-core::views", test = "streams::streams_follow_a_long_run_of_concurrent_edits" }]
+control = { spec = "docs/work/2-p6-9.md#B. No history walk for a version the host has", quote = "a page that derives its version again" }
+
+[[flows]]
 id = "ipc_version_refusal"
 outcome = "A client with an unsupported version is refused before any write, as verified after reconnect with the supported version."
 surface = "ipc"

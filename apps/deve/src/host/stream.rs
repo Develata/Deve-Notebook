@@ -16,8 +16,8 @@ use super::{
     versions::fingerprint,
 };
 use deve_core::{
-    At, Engine, ReadError, Scope, Start, StreamChange, StreamLimit, StreamOffset, StreamStep,
-    Taken, TreeChange as CoreTreeChange, ViewScope, WidePart, WidePosition,
+    Engine, ReadError, Scope, StreamChange, StreamLimit, StreamOffset, StreamStep, Taken,
+    TreeChange as CoreTreeChange, WidePart, WidePosition,
 };
 use deve_ledger::store::{DeliveryPosition, LiveCutInvalid, StoreError};
 use deve_model::{
@@ -341,35 +341,37 @@ impl Streams<'_> {
         version: &Frontier,
         from: SnapshotNext,
     ) -> Result<Option<(Push<'static>, SnapshotNext)>, End> {
-        let first = At::Frontier(version.clone());
         let mut units = self.units.max(1);
         loop {
-            let start = match from {
-                SnapshotNext::Start => Start::At(&first),
-                SnapshotNext::Tree(next) => Start::Continue(version, WidePosition::Tree { next }),
-                SnapshotNext::Doc(doc, offset) => Start::Continue(
-                    version,
-                    WidePosition::Doc {
-                        doc,
-                        offset: usize::try_from(offset)
-                            .map_err(|_| StoreError::StoreCorrupt("an offset past usize"))?,
-                    },
-                ),
+            // `version` is the scope's version already, from the cut or from
+            // the delivery rows, so it is read as it is.
+            let position = match from {
+                SnapshotNext::Start => None,
+                SnapshotNext::Tree(next) => Some(WidePosition::Tree { next }),
+                SnapshotNext::Doc(doc, offset) => Some(WidePosition::Doc {
+                    doc,
+                    offset: usize::try_from(offset)
+                        .map_err(|_| StoreError::StoreCorrupt("an offset past usize"))?,
+                }),
                 SnapshotNext::End => return Ok(None),
             };
             let limit = NonZeroUsize::new(units).expect("at least one unit");
-            let scope = ViewScope::Single(core_scope(pull.scope));
-            let page = match self.engine.view_get_page(pull.branch, start, scope, limit) {
-                Ok(page) => page,
-                Err(ReadError::Store(e)) => return Err(e.into()),
-                Err(_) => return Err(self.defect("a snapshot's version cannot be read")),
-            };
+            let scope = core_scope(pull.scope);
+            let page =
+                match self
+                    .engine
+                    .view_wide_page(pull.branch, version, scope, position, limit)
+                {
+                    Ok(page) => page,
+                    Err(ReadError::Store(e)) => return Err(e.into()),
+                    Err(_) => return Err(self.defect("a snapshot's version cannot be read")),
+                };
             let next = match page.next {
                 None => SnapshotNext::End,
                 Some(WidePosition::Tree { next }) => SnapshotNext::Tree(next),
                 Some(WidePosition::Doc { doc, offset }) => SnapshotNext::Doc(doc, offset as u64),
             };
-            let Some(content) = page.items.into_iter().next().and_then(snapshot_content) else {
+            let Some(content) = page.parts.into_iter().next().and_then(snapshot_content) else {
                 return Ok(None);
             };
             let push = Push::SnapshotPart(SnapshotPart {
