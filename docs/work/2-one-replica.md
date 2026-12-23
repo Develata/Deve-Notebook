@@ -54,7 +54,7 @@ A cold load is `advance` from the empty state. Bringing a replica up to date is 
 
 **Proof.**
 
-1. Let `p ∈ V(d, b, n)` and `q ∈ parents(p)`. Stage 7 required `q` to be admitted before `p`, so `seq(q) < seq(p) < n`. A log is a causal order (`2-s1.md` §4, "a range scan of one DAG"). [O]
+1. Let `p ∈ V(d, b, n)` and `q ∈ parents(p)`. Stage 7 required `q` to be admitted before `p`, so `seq(q) < seq(p) < n`. A log is a causal order (`2-s1.md` §3, "a range scan of one DAG is a causal order"). [O]
 2. Stage 9 required `branch(q) ∈ {MAIN, branch(p)} ⊆ {MAIN, b}`. So `q ∈ V(d, b, n)`. This is the theorem "views are replayable", (i), of `1b-b5.md` §B.3, for a log prefix. [O]
 3. The third part is steps 1 and 2 with `p = e`. [I]
 
@@ -70,7 +70,7 @@ A cold load is `advance` from the empty state. Bringing a replica up to date is 
 
 1. Stage 12 counts the document's events, characters and parent links on every branch, strictly below the limits. `advance` and the judging apply count every row, visible or not, so the totals at `seq = n` are those of the union at `n`. A cold load already reads and decodes every row of the log (`engine.rs:843`, `view_replica.rs:438`), so this costs no read. [O, I]
 2. The store checks after the kernel (`apply_checked`, `engine.rs:663`): an invalid op is `rejected` first, as stage 11 precedes 12. This stays. [O]
-3. The kernel's `has_room` counts its own content, which is at most the union's. If every limit is at most `u32::MAX`, then the kernel has room whenever the store has, so the store's check decides alone. `Limits::default()` is `u32::MAX`. [O, I]
+3. The kernel's `has_room` counts the same three units over its own content (`egwalker/store.rs:557`), which is at most the union's. If every limit is at most `u32::MAX`, then the kernel has room whenever the store has, so the store's check decides alone. `Limits::default()` is `u32::MAX`. [O, I]
 4. `Limits` are `u64` and I found no check of them against `u32::MAX`. With a larger limit, today the kernel holds at `u32::MAX` of the union; in a view it would hold later. **The store's check therefore takes `min(limit, u32::MAX)`.** This keeps today's answer. [I]
 
 No stored format changes. `events == seq == docs.next_seq` stays the check of a load, now with the rows of other branches counted. `held` stays a flag in `docs`.
@@ -101,10 +101,11 @@ No stored format changes. `events == seq == docs.next_seq` stays the check of a 
 | `waiting` | the same | dropped (D4) | the same |
 | A hold by the kernel's or the store's limit | the store's check comes after the apply, so the kernel may hold an op that has no row | dropped at once, not at the end | `engine.rs:346–347` |
 | Refused before the kernel, or answered without a record | only loaded or unchanged replicas | yes (D4) | `command.rs:215–260` |
+| A delivery that changes nothing (duplicates, a refused frame) | only loaded or unchanged replicas; the transaction is dropped | yes (D4) | `engine.rs:517`, `mod.rs:683` |
 | The signer fails in the middle | aborted | dropped (D4) | `command.rs:227` |
 | A failed commit, any storage error, `StoreCorrupt` | unknown | all dropped (D6) | `mod.rs:588`, `mod.rs:584` |
 | A stop by a reader during the transaction | a read sets the shared stop | all dropped at the write's exit; none is lent while stopped | `mod.rs:581–586` |
-| A rebuild of the derived tables | may give the log another `seq` order | all dropped after its commit; an error before the commit changes nothing | `rebuild.rs:57` |
+| A rebuild of the derived tables | `dag_log` and its `seq` stay; the replicas were judged with the old R rows, which the rebuild may have replaced because they were damaged | all dropped after its commit; an error before the commit leaves the old state and the replicas | `rebuild.rs:57` |
 | Open, recovery, close | no resident replica | none | `lifecycle.rs:185`, `mod.rs:567` |
 | A limit raise at open | judged like any delivery; the cache starts empty | as "committed" | `lifecycle.rs` |
 
@@ -124,13 +125,15 @@ No stored format changes. `events == seq == docs.next_seq` stays the check of a 
 
 Step 3 is not proved for the walker's whole internal state. **Evidence** [O]: 166,392 pairs of lists in the scratch run: judge against update, and against a cold replay. All were equal after `join`. Before `join` 213 differed.
 
-**For a whole commit,** the rows come in `seq` order, which is the order of `commit.admissions` that `update_text` walks today. `join` merges neighbours only, so joining the whole list depends only on the joined list of each row. [I] The change lists must therefore be joined wherever they are kept or compared. P6's step 1 does that; `Views::update` hands on the raw list today (`cache.rs:685`), and after this change it is the joined one.
+**For a whole commit,** the rows come in `seq` order, which is the order of `commit.admissions` that `update_text` walks today. `join` merges neighbours only, so joining the whole list depends only on the joined list of each row. [I] The change lists must therefore be joined wherever they are kept or compared. P6's step 1 does that. `Views::update` hands on the raw list today (`cache.rs:685`); after this change it is the joined one. **So a text delta may be split differently, with the same content.** Two readers see it: the viewer, which joins by itself, and `Engine::subscribe`, which exists only under `testkit`. [O] Neither changes its interface.
 
 **The union's report could not serve** [O]: in 43,113 of the cases it differed from the view's.
 
 **What replaces the path.** Today `judge` can report only under `store-metrics`, per character, and refuses a document with an op outside `MAIN` (`ObservationBranch`). Instead, `judge` gives the kernel the run-form `ChangeSink` that the trusted entry already takes. The runs live beside the working replica: they are collected only for rows of this transaction, dropped with the replica, made again if it is loaded again, and handed on only after `commit()` returned `Ok`.
 
 ## Variants
+
+The comparison follows from the claims and from the code as read. [I]
 
 | | **A.** Share while the document has no op outside `MAIN` | **B.** Judge each op in the view of its branch |
 |---|---|---|
@@ -156,7 +159,7 @@ Step 3 is not proved for the walker's whole internal state. **Evidence** [O]: 16
 
 ## After a refused trial: drop
 
-**Recommended: drop, as today.** The kernel has no way back from an apply. The alternatives are a clone before the first apply of a trial, which is the second copy again at the peak, or an inverse of the walker, which is a new part of the kernel with its own proof.
+**Recommended: drop, as today.** [I] The kernel has no way back from an apply. The alternatives are a clone before the first apply of a trial, which is the second copy again at the peak, or an inverse of the walker, which is a new part of the kernel with its own proof.
 
 The cost is new in one respect: the view goes with the judging replica, so the next read or write of the document replays its log once. Today the view survives.
 
@@ -171,18 +174,20 @@ The cost is new in one respect: the view goes with the judging replica, so the n
 ## `prepare` and `preview`
 
 - **An edit clones nothing today** [O]: the planner borrows the view (`command/edit/mod.rs:69`), and the plan it returns holds ops, not the borrow. The `for<'cut>` bound of `prepare` (`command.rs:134`) keeps any borrow of the cut from outliving it. So the replica can be lent through the cut during `prepare` and moved into the trial afterwards; the compiler checks it.
-- **A command that finds no view** loads it once, for `prepare` and the judge. Today it is loaded twice, once by `deve-core` and once by the store. The slot that keeps it moves from `cache::Loads` into the cut. By D4 it stays resident even if the command is refused before the trial.
+- **A command that finds no view** loads it once, for `prepare` and the judge. Today it is loaded twice, once by `deve-core` and once by the store (`cache.rs:321`, `engine.rs:843`). [O] The slot that keeps it moves from `cache::Loads` into the cut. By D4 it stays resident even if the command is refused before the trial.
 - **A stale base** needs the text at the base, a third version. It stays a private load of the command.
 - **Undo and redo previews clone the whole live view** [O] (`command/control.rs:233–245`; the tree at 183), apply the op to the clone, and compare the visible runs before and after. **The clone stays in this change.** It is a peak of one replica for one command, as today.
 - **Later, optional (part 5):** the preview asks whether the op would change anything. The trial's report answers that: for a control op, no reported run means the same visible characters. By C5, step 2, each character changes once, by its net effect. In 15,629 admitted control ops no case broke either direction. [O] The clone could go, but the receipt's detail would be decided after the trial, not in `prepare`. That changes the shape of `Prepared`.
 
 ## Ownership and budgets
 
-- **The `Store` owns the live texts,** their LRU and `replica_budget`. They change inside its transactions, and only it knows how each one ends. `deve-core` gets `&LiveText`, never a copy it could write. This is D79's rule, not an exception to it: today there are two writable copies of one state, afterwards one.
+This section is design; statements about today are read in the code. [O]
+
+- **The `Store` owns the live texts,** their LRU and `replica_budget`. They change inside its transactions, and only it knows how each one ends. `deve-core` gets `&LiveText`, never a copy it could write. I read this as D79's rule, not an exception to it: today two modules hold writable replicas made from one log, afterwards one does. D86 (4) and D109 call it an amendment (owner point 3).
 - **`deve-core` keeps what it derives:** viewers (the rope and its runs), views at fixed versions, streams' steps and cuts, trees of other branches, and P6's marks. They stay under `view_budget`.
 - **The hand-over after a commit.** The store lends the commit's joined runs and each touched live text to one callback of `deve-core`, after `commit()` returned `Ok` and before it puts the replicas back and evicts. The callback resolves authors and characters, updates viewers and records steps. So no eviction can come between a commit and its events, also at budget 0.
 - **Followed views.** A viewer no longer sits on its text: it stays valid when the text is evicted or dropped, and is moved by the next commit's runs. Today a watched branch whose view is absent is loaded during `Views::update`. `deve-core` passes the store the set of `(d, b)` that must report. For those the store loads the view at the start `seq` and advances it with a sink. This replaces the merge of heads with `covers_r` for texts, since a position in the log is simpler than a frontier there. D109's marks do not load, as in P6's step 1.
-- **Eviction in the middle of a command:** none. A replica in use is out of the LRU (D1) or borrowed from it, and one thread does both.
+- **Eviction in the middle of a command:** none. A replica in use is out of the LRU (D1) or borrowed from it, and one thread does both (`2-p5.md`, P5-5: `Engine` on one writer thread). [O]
 - **Reads renew the age** of a live text. So Invariant H's "order of last use by a committed transaction" becomes "order of last use".
 - **What is charged where:** a live text once, to `replica_budget`, by D106's charge plus the constant of the totals. Fixed views, viewers and steps to `view_budget`, as now.
 - **Figures** (D109, counted by the charge, not measured here): D40's hot set needs 54 to 61 MiB in one budget, against 108 to 122 after step 1. Candidates for run A: `replica_budget` 80 MiB, by D109's margin. For `view_budget` I have no count: it holds viewers and steps only, and P6 can count them. The product's `replica_budget` is 0 today, so without a value every command replays its document.
@@ -213,14 +218,14 @@ Recommended: a later item, after the texts have run. Variant A fits the tree bet
 | `2-p5.md`, "A command keeps the current view it had to load" | two slots in `cache::Loads` | the text's slot is the store's |
 | `2-p2a.md` §8 | a document's replica holds every branch | only as the fallback in a transaction |
 | `2-s1.md` §8 (D56) | per-branch view replicas are `deve-core`'s | texts are the store's. Its rule "a replica that serves a view holds only that view" stays |
-| D79 | "another module copies it or asks for it" | not amended for texts; the second copy goes |
+| D79 | "another module copies it or asks for it, and never keeps a second writable copy" | its wording can stay, I think: `deve-core` asks. D86 (4) and D109 say it is amended; owner point 3 |
 | D86 (4) | two copies until a proof | superseded for texts, stands for the tree |
 | `architecture.md` §5 | `deve-core` owns the view cache | it owns derived views; live texts are the ledger's |
 | D103, D109 | two candidates | one for live texts, one for derived state |
 
 **Public surface.** `deve-ledger`: lend a live text (from the store and from `CommandCut`), the callback after a commit, the followed set. `TextView` stays the borrowed type. `Reader::update_text` leaves. `deve-crdt`: `apply_reporting_checked` takes a `ChangeSink` instead of a vector. No new type there. Both need a D-number, as D93 did.
 
-**Unchanged:** the op format, stored bytes, the crate direction, `deve-core`'s dependencies, `Engine::subscribe`, every answer and error.
+**Unchanged:** the op format, stored bytes, the crate direction, `deve-core`'s dependencies, the interface of `Engine::subscribe`, every answer and error of the product. Under `testkit` a subscriber's text delta may be split differently (C5).
 
 ## What stays outside
 
@@ -264,7 +269,7 @@ No new matrix row (D86); no observable flow changes.
 | the `min` with `u32::MAX` left out | a unit test of the check |
 | runs handed on from a refused trial | T4 |
 | runs compared or stored without `join` | T1 (seen: the scratch run without `join` fails at once) |
-| the cache not emptied by a rebuild that reorders the log | T2 |
+| the cache not emptied by a rebuild | T2: a replica taken before the rebuild is still resident after it |
 
 ## What is not proved
 
@@ -276,8 +281,9 @@ No new matrix row (D86); no observable flow changes.
 
 1. **Variant B,** each op judged in the view of its branch. Alternative: A. *Recommended: B.*
 2. **The store owns the live texts,** `deve-core` borrows them. This amends the signed texts in the table above. *Recommended: yes.*
-3. **Two budgets with new meanings:** `replica_budget` for live texts, `view_budget` for derived state. Alternatives: one joint LRU, or a remainder. *Recommended: two; candidate 80 MiB for the texts, and P6 counts the other.*
-4. **Drop after a refused trial,** the view included, at the cost of one replay. Alternative: a clone for each trial of several ops. *Recommended: drop.*
-5. **New public surface** in `deve-ledger` and one changed signature in `deve-crdt`. *Recommended: yes, with a D-number when part 1 starts.*
-6. **The tree later,** as its own item. *Recommended: yes.*
-7. **The preview's clone stays** for now; part 5 is optional. *Recommended: decide after part 3.*
+3. **D79's wording.** D86 (4) and D109 say that sharing amends it. I find it is satisfied: one module owns the state, the other asks for it. *Recommended:* leave D79's text and record this reading in the decision; amending it is the alternative.
+4. **Two budgets with new meanings:** `replica_budget` for live texts, `view_budget` for derived state. Alternatives: one joint LRU, or a remainder. *Recommended: two; candidate 80 MiB for the texts, and P6 counts the other.*
+5. **Drop after a refused trial,** the view included, at the cost of one replay. Alternative: a clone for each trial of several ops. *Recommended: drop.*
+6. **New public surface** in `deve-ledger` and one changed signature in `deve-crdt`. *Recommended: yes, with a D-number when part 1 starts.*
+7. **The tree later,** as its own item. *Recommended: yes.*
+8. **The preview's clone stays** for now; part 5 is optional. *Recommended: decide after part 3.*
