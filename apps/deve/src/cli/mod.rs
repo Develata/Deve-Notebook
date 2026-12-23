@@ -191,3 +191,42 @@ impl Place {
             })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs::DirBuilder, os::unix::fs::DirBuilderExt};
+
+    /// D107: a command that only reads looks up the repository and the directory of the
+    /// key, and makes neither durable.
+    #[test]
+    fn a_read_fsyncs_nothing_on_its_way_to_the_host() {
+        let scratch = tempfile::tempdir().unwrap();
+        let base = scratch.path().canonicalize().unwrap();
+        for private in ["store", "root", "root/device", "run"] {
+            let mut directory = DirBuilder::new();
+            directory.mode(0o700).create(base.join(private)).unwrap();
+        }
+        let mut args: Vec<OsString> = ["repo", "status", "--repo"].map(Into::into).into();
+        args.push("ab".repeat(32).into());
+        for (option, place) in [
+            ("--store", "store"),
+            ("--state-dir", "root"),
+            ("--runtime-dir", "run"),
+        ] {
+            args.extend([option.into(), base.join(place).into()]);
+        }
+        let stages = crate::test_support::traced(|| {
+            // The host that it starts ends at once.
+            let exit = run(Env {
+                args,
+                exe: Ok("/usr/bin/false".into()),
+                out: Box::new(io::sink()),
+                err: Box::new(io::sink()),
+                ..Env::product()
+            });
+            assert_eq!(exit, 1);
+        });
+        assert!(stages.is_empty(), "{stages:?}");
+    }
+}

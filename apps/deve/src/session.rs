@@ -247,19 +247,32 @@ pub async fn heads(client: &mut Client, version: &wire::Version) -> Result<Front
     Ok(heads.into_iter().collect())
 }
 
+/// Where a listing is read.
+pub struct Start<'a> {
+    /// What the first call names.
+    pub at: At,
+    /// The version's heads, where they are known and a message cannot name them all. They
+    /// are registered again if the host has dropped the version (S2 §5.6).
+    pub heads: Option<&'a Frontier>,
+    /// The version, where an earlier answer fixed it. `at` may be the tip all the same: that
+    /// is the cheapest to read, and most often still this version.
+    pub fixed: Option<wire::Version>,
+}
+
 /// Read a listing to its end. `call` makes the call for one page, and `each` gets its
-/// answer. The first answer fixes the version, and every other has to be at that one.
-/// `heads` are the version's, where the caller knows them: they are registered again if the
-/// host has dropped a version that is too wide for a message (S2 §5.6).
+/// answer. Every page is at the version of `start`, or else at the first answer's.
 pub async fn pages<'c, E: From<CallError>>(
     client: &mut Client,
-    mut at: At,
-    heads: Option<&Frontier>,
+    start: Start<'_>,
     call: impl Fn(At, Option<Token>) -> Call<'c>,
     mut each: impl FnMut(&Reply<'_>) -> Result<(), E>,
 ) -> Result<(), E> {
+    let Start {
+        mut at,
+        heads,
+        mut fixed,
+    } = start;
     let mut page = None;
-    let mut fixed = None;
     let mut registered = false;
     loop {
         let call = call(at.clone(), page.clone());
@@ -269,9 +282,15 @@ pub async fn pages<'c, E: From<CallError>>(
                 let (version, next) =
                     place(&reply).ok_or(CallError::Unexpected("the reply of another method"))?;
                 if let Some(version) = version {
-                    at = again(version);
-                    if *fixed.get_or_insert(version.fingerprint) != version.fingerprint {
+                    let fixed = fixed.get_or_insert_with(|| version.clone());
+                    let same = fixed.fingerprint == version.fingerprint;
+                    if !same && !matches!(at, At::Tip) {
                         return Err(CallError::Unexpected("a page at another version").into());
+                    }
+                    at = again(fixed);
+                    if !same {
+                        // Something is newer by now, so the version is named.
+                        continue;
                     }
                 }
                 each(&reply)?;
@@ -294,7 +313,8 @@ pub async fn pages<'c, E: From<CallError>>(
             return Err(CallError::Refused(refusal).into());
         };
         let version = register(client, &plan).await?;
-        if fixed.is_some_and(|fixed| fixed != version.fingerprint) {
+        let other = |fixed: &wire::Version| fixed.fingerprint != version.fingerprint;
+        if fixed.as_ref().is_some_and(other) {
             return Err(CallError::Refused(refusal).into());
         }
         at = At::FrontierRef(version.frontier_ref);

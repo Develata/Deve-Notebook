@@ -8,7 +8,7 @@
 
 | # | Finding | Answer |
 |---|---|---|
-| 1 | **Blocker,** though rare. A path was looked up at `tip`, and what it led to was read at `tip` again. When somebody gave the path to another node in between, `tree list` printed paths that lead nowhere at the version it printed, and `checkout` printed a version at which the path is another document. | Both are now of one version (`2-p7.md`, "Naming things"). `a_path_and_what_is_read_are_of_one_version` makes that change in the middle of each of the four commands. |
+| 1 | **Blocker,** though rare. A path was looked up at `tip`, and what it led to was read at `tip` again. When somebody gave the path to another node in between, `tree list` printed paths that lead nowhere at the version it printed, and `checkout` printed a version at which the path is another document. | Both are now of one version (`2-p7.md`, "Naming things"). `a_path_and_what_is_read_are_of_one_version` makes that change before each call of the four commands. |
 | 2 | `--deadline-ms` does not end a write to a standard output that nobody reads. | O4 did not name the case. Put to the owner. D107: the bound does not hold for a write to standard output, and O4 says so. |
 | 3 | Eight mutations passed: a grant's header for each fragment; no revocations or proposal scopes; no way out where hard links are missing; a version that is dropped twice; three checks against a host that pages wrongly; either fsync of a checkout. | Each has a test now, and a control. |
 | 4 | `pages` never compared the versions of two pages. | It does, for every listing. The export's own check of the same thing is gone. |
@@ -21,3 +21,23 @@
 | 11 | "No method does" was not exact: a view of the tree has every node's kind. | "no method looks one up" |
 | 12 | The record had no controls, and did not say that the rows wait for part 0b. | It has both. |
 | 13 | `session::node` has no caller in the product, and `read::find` is close to it. | Left. Part 4 takes it for a write's base, which needs the version for an ID too. |
+
+## The fixes
+
+A second fresh Opus agent, read-only, read what came after the first round, D107's points included, at `11321e7e9`, since that round had a blocker. It ran probes and five mutations on copies of its own. **No blocker;** five should-fixes and six smaller points, all real:
+
+| # | Finding | Answer |
+|---|---|---|
+| 1 | The fix of the blocker first read the repository's version. With more than 64 heads the CLI could name it only by the host's reference, so a read of one narrow document could end with `FrontierRefExpired`. | That version is no longer read. See the next one. |
+| 2 | It also made each read of a document by its path linear in the repository: 0.1 ms before, about 90 ms with 4,000 documents, on the thread that serves writes. | The CLI asks at `tip` only: the path, the document's version, the tree again. It is this reviewer's idea. A version is asked for by its name only if something is newer by then. |
+| 3 | An export's first page was no longer compared with its first line. | `pages` takes the version that an earlier answer fixed, and holds every page to it. |
+| 4, 5 | Two mutations passed: a wide version read at the tip, and a path on a proposal branch read on `main`. | Both cases are in the tests. |
+| 6 | The terminal's JSON case had no character that JSON lets through. | It has three. |
+| 7 | No test for the key's directory in "fsyncs nothing". | `cli::tests::a_read_fsyncs_nothing_on_its_way_to_the_host` |
+| 8 | A comment said that the CLI never reads for ever. Two tokens in turn would do it, from a host that is wrong. | The comment says what is checked. |
+| 9 | "Or the user named them" does not hold for heads of which one is below another. | "Named exactly them" |
+| 10, 11 | The sentence on bind mounts, and the listing of aliases that stops, depart from signed text. | Named in `2-p7.md` for the ordering session. |
+
+Left as it is: if the host drops a version of more than 64 heads, which the user named, between its registration and the first call that uses it, the lookup of a path ends with the host's code. O11 speaks of the pages.
+
+**What came after this round had no review:** the reads at `tip`, `Start` in `session.rs`, and the tests above.
