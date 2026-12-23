@@ -200,7 +200,9 @@ fn ipc_subscriber_queue_bound() {
         // Forty more commits ask the engine for nothing more.
         assert_eq!(watch.settled(Point::Page(0)).await, first);
         // At most: two pushes and the empty page at the tip for the snapshot and for each
-        // of the first twenty commits, and the push that finds no credit.
+        // of the first twenty commits, and the push that finds no credit. A run only joins
+        // pushes into one turn, so this holds with runs: a turn pushes, finds the tip or
+        // finds no credit.
         assert!((2..=3 * 21 + 1).contains(&first), "{first}");
         // Nothing was lost: reading on gets every commit once.
         let (mut commits, mut rounds) = (0, 0);
