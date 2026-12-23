@@ -197,7 +197,7 @@ pub fn scripted_refusals(corpus: &Path, work: &Path, host: &Path) -> Result<Scri
     let hot = setup.meta.hot.first().context("no hot document")?;
     let doc = NodeId(parse_hex32(&hot.doc)?);
     let layout = Layout::at(work);
-    let mut host = Host::spawn(host, &layout, repo, &work.join("host.log"))?;
+    let mut host = Host::spawn(host, None, &layout, repo, &work.join("host.log"))?;
     let target = Target {
         socket: layout.await_socket(&mut host)?,
         repo,

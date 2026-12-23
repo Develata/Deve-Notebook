@@ -9,8 +9,9 @@ use std::path::Path;
 pub(crate) enum Held {
     /// A container with the limit `memory.txt` names, no swap and CPUs 0 and 1.
     Limited,
-    /// A container with no limit of its own.
-    Unlimited,
+    /// A container with the limit `memory.txt` names and no swap, whose
+    /// processes the run places on CPUs itself.
+    Memory,
     /// No container: macOS.
     Native,
 }
@@ -25,12 +26,6 @@ pub(crate) fn check(dir: &Path, held: Held) -> Result<()> {
     let state = host.files.get("container-state.json");
     match state.map(|text| ContainerState::parse(text)) {
         _ if held == Held::Native => {}
-        Some(Ok(c)) if held == Held::Unlimited => {
-            bad.extend(c.evidence_errors(None));
-            if (c.exit_code, c.oom_killed) != (Some(0), Some(false)) {
-                bad.push(format!("exit {:?}, OOM {:?}", c.exit_code, c.oom_killed));
-            }
-        }
         Some(Ok(c)) => {
             bad.extend(c.evidence_errors(None));
             let memory = host.files.get("memory.txt");
@@ -42,7 +37,7 @@ pub(crate) fn check(dir: &Path, held: Held) -> Result<()> {
                 bad.push(format!("exit {:?}, OOM {:?}", c.exit_code, c.oom_killed));
             }
             if (c.memory, c.memory_swap) != (limit, limit)
-                || c.cpuset_cpus.as_deref() != Some("0,1")
+                || (held == Held::Limited && c.cpuset_cpus.as_deref() != Some("0,1"))
             {
                 bad.push(format!(
                     "not the limits the run was started with ({limit:?}): {c:?}"
@@ -86,21 +81,22 @@ fn a_gap_a_mode_or_a_limit_is_refused() -> Result<()> {
     write("memory.txt", "512000000\n")?;
     write("container-state.json", &state(512_000_000, false))?;
     check(&dir)?;
-    // A run no container limits, and one in none.
-    write("container-state.json", &state(0, false))?;
-    super::host_check::check(&dir, Held::Unlimited)?;
+    // A run that places its processes on CPUs itself keeps the memory limit.
+    let placed = state(512_000_000, false).replace(r#""CpusetCpus":"0,1""#, r#""CpusetCpus":"""#);
+    write("container-state.json", &placed)?;
+    super::host_check::check(&dir, Held::Memory)?;
     ensure!(
         check(&dir).is_err(),
-        "an unlimited container passed as limited"
+        "a container on any CPU passed as limited"
     );
-    write("container-state.json", &state(0, true))?;
-    let oom = super::host_check::check(&dir, Held::Unlimited);
-    ensure!(oom.is_err(), "an OOM kill passed");
+    write("container-state.json", &state(0, false))?;
+    let unlimited = super::host_check::check(&dir, Held::Memory);
+    ensure!(unlimited.is_err(), "an unlimited container passed");
     // A run in no container has only the machine's records.
     std::fs::remove_file(dir.join("container-state.json"))?;
     std::fs::remove_file(dir.join("memory.txt"))?;
     super::host_check::check(&dir, Held::Native)?;
-    let none = super::host_check::check(&dir, Held::Unlimited);
+    let none = super::host_check::check(&dir, Held::Memory);
     ensure!(none.is_err(), "no container state passed");
     for (name, text, why) in [
         // The host slept: every line that is there says off.

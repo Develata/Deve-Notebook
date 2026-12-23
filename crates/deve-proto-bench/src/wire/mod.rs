@@ -72,9 +72,9 @@ pub fn run() -> Result<()> {
         "host-check" => {
             let held = match args.get("held") {
                 None => Held::Limited,
-                Some("unlimited") => Held::Unlimited,
+                Some("memory") => Held::Memory,
                 Some("native") => Held::Native,
-                Some(other) => bail!("--held is unlimited or native, not {other}"),
+                Some(other) => bail!("--held is memory or native, not {other}"),
             };
             host_check::check(&path("host-evidence")?, held)
         }

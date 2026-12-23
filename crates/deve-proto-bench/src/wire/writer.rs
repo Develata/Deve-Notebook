@@ -99,15 +99,9 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         "each request and the commands need a cold document of their own"
     );
     let small = prepared.quiet_doc()?;
-    let head = artifact::header(
-        "writer",
-        scale,
-        corpus,
-        seed,
-        &prepared.store_db,
-        &prepared.binary,
-    )?;
+    let mut head = prepared.header("writer", scale, corpus)?;
     let (mut host, target) = prepared.spawn()?;
+    head["placement"]["host_cpus"] = json!(artifact::allowed_cpus(&host.pid().to_string()));
     let mut requests = Vec::new();
     let mut failed = None;
     for (number, &doc) in (0..runs).zip(&docs) {

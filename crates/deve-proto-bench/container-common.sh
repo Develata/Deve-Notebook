@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# What run-p5-container.sh, run-wire-container.sh and run-wire-runs.sh share:
+# What run-p5-container.sh, run-wire-container.sh and run-wire-rows.sh share:
 # P2d's records of the host around a measured process, its power samples, the
 # check that a container's limit held, and the publishing of evidence. Sourced,
 # not run: the caller defines `fail MESSAGE`, and an image it names holds P2d's
@@ -122,4 +122,30 @@ refuse_published() {
         echo "$1 already has $2: move it away to measure again" >&2
         exit 1
     fi
+}
+
+# A container of image $image on the run's volume $name-data, to its end.
+on_volume() {
+    "${docker_cmd[@]}" run "${platform[@]}" --rm --network none \
+        --mount "type=volume,src=$name-data,dst=/data" "$@"
+}
+
+# Copies the files after $3 from /data/$2 on the volume into the directory $3,
+# through image $1, each compared by its SHA-256. Sets kept=no when one does not
+# match, and leaves no partial file.
+# shellcheck disable=SC2034 # kept is read by the caller
+copy_out() {
+    local image=$1 from=$2 to=$3 file sum
+    shift 3
+    kept=yes
+    for file in "$@"; do
+        mkdir -p "$to/$(dirname "$file")"
+        if sum=$(on_volume "$image" sh -ec 'sha256sum "$1" | cut -d" " -f1' sh "/data/$from/$file") \
+            && on_volume "$image" sh -ec 'cat "$1"' sh "/data/$from/$file" > "$to/$file" \
+            && [[ $(shasum -a 256 "$to/$file" | cut -d' ' -f1) = "$sum" ]]; then
+            continue
+        fi
+        rm -f "$to/$file"
+        kept=no
+    done
 }

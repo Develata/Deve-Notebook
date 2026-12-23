@@ -39,12 +39,6 @@ shift
 command -v jq >/dev/null
 "${docker_cmd[@]}" info --format '{{.ServerVersion}}' >/dev/null
 
-# A container of image $image on the volume, to its end.
-on_volume() {
-    "${docker_cmd[@]}" run "${platform[@]}" --rm --network none \
-        --mount "type=volume,src=$name-data,dst=/data" "$@"
-}
-
 prepare() {
     [[ $# = 4 ]] || usage
     local repo commit traces dir
@@ -182,17 +176,8 @@ run() {
     trap - EXIT INT TERM
     # The artifact, and the store as the load left it, which runs B and C take
     # with --from. The volume keeps them until both copies match.
-    local file sum kept=yes
-    mkdir -p "$out/work/store"
-    for file in "$row.json" work/store/ledger.redb; do
-        if sum=$(on_volume "$image" sh -ec 'sha256sum "$1" | cut -d" " -f1' sh "/data/$id/$file") \
-            && on_volume "$image" sh -ec 'cat "$1"' sh "/data/$id/$file" > "$out/$file" \
-            && [[ $(shasum -a 256 "$out/$file" | cut -d' ' -f1) = "$sum" ]]; then
-            continue
-        fi
-        rm -f "$out/$file"
-        kept=no
-    done
+    local kept
+    copy_out "$image" "$id" "$out" "$row.json" work/store/ledger.redb
     [[ $kept != yes ]] || on_volume "$image" sh -ec 'rm -rf "$1"' sh "/data/$id"
     if [[ $code != 0 ]]; then
         cat "$out/driver.log" >&2

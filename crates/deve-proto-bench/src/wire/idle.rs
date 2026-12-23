@@ -46,25 +46,20 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     let as_planned = connections == limit && settle == SETTLE;
     let prepared = Prepared::new(args, corpus, work)?;
     let head = |scenario: &str, as_planned: bool| {
-        artifact::header(
-            scenario,
-            artifact::scale(
-                smoke,
-                as_planned && artifact::planned_corpus(&prepared.setup),
-            ),
-            corpus,
-            prepared.seed,
-            &prepared.store_db,
-            &prepared.binary,
-        )
+        let as_planned = as_planned && artifact::planned_corpus(&prepared.setup);
+        prepared.header(scenario, artifact::scale(smoke, as_planned), corpus)
     };
-    let idle_head = head("idle", as_planned)?;
-    let latency_head = latency_out
+    let mut idle_head = head("idle", as_planned)?;
+    let mut latency_head = latency_out
         .map(|_| head("transfer", as_planned && secs == TRANSFER_SECS))
         .transpose()?;
     let small = prepared.quiet_doc()?;
 
     let (mut host, target) = prepared.spawn()?;
+    let cpus = artifact::allowed_cpus(&host.pid().to_string());
+    for head in std::iter::once(&mut idle_head).chain(latency_head.as_mut()) {
+        head["placement"]["host_cpus"] = json!(cpus);
+    }
     let limits = HostLimits::default();
     let profiles = json!([{
         "name": "shipped",

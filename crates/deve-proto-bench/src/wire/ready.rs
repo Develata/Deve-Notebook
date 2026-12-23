@@ -62,14 +62,8 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     let prepared = Prepared::new(args, corpus, work)?;
     let as_planned = samples == SAMPLES && artifact::planned_corpus(&prepared.setup);
     let scale = artifact::scale(smoke, as_planned);
-    let head = artifact::header(
-        "ready",
-        scale,
-        corpus,
-        prepared.seed,
-        &prepared.store_db,
-        &prepared.binary,
-    )?;
+    let mut head = prepared.header("ready", scale, corpus)?;
+    let mut host_cpus = None;
     let store_bytes = std::fs::metadata(prepared.layout.store.join("ledger.redb"))?.len();
     let mut starts = Vec::new();
     let mut ready: Vec<(&str, Vec<u64>)> = Vec::new();
@@ -97,7 +91,8 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
                     "the {mode} repair ran {callbacks} full-repair steps"
                 );
             }
-            let ns = start(&prepared, &layout, &dir)?;
+            let (ns, cpus) = start(&prepared, &layout, &dir)?;
+            host_cpus = cpus;
             times.push(ns);
             starts.push(json!({
                 "mode": mode,
@@ -124,6 +119,7 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         .map(|(mode, times)| (mode.to_string(), json!(percentiles(times))))
         .collect::<serde_json::Map<_, _>>()
         .into();
+    head["placement"]["host_cpus"] = json!(host_cpus);
     let fields = json!({
         "workload": {
             "starts_each": samples,
@@ -178,7 +174,7 @@ fn repairs(prepared: &Prepared, layout: &Layout, dir: &Path) -> Result<u64> {
 }
 
 /// The time from starting the host to its first answered `hello`.
-fn start(prepared: &Prepared, layout: &Layout, dir: &Path) -> Result<u64> {
+fn start(prepared: &Prepared, layout: &Layout, dir: &Path) -> Result<(u64, Option<String>)> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -189,7 +185,8 @@ fn start(prepared: &Prepared, layout: &Layout, dir: &Path) -> Result<u64> {
     let mut bytes = File::open(&store).with_context(|| format!("opening {}", store.display()))?;
     std::io::copy(&mut bytes, &mut std::io::sink())?;
     let begun = Instant::now();
-    let mut host = Host::spawn(&prepared.binary, layout, prepared.repo, &log)?;
+    let cpus = prepared.host_cpus.as_deref();
+    let mut host = Host::spawn(&prepared.binary, cpus, layout, prepared.repo, &log)?;
     let mut last = None;
     let ns = loop {
         host.running()?;
@@ -207,6 +204,7 @@ fn start(prepared: &Prepared, layout: &Layout, dir: &Path) -> Result<u64> {
         ensure!(begun.elapsed() < START, "the host did not answer: {last:?}");
         thread::sleep(POLL);
     };
+    let cpus = artifact::allowed_cpus(&host.pid().to_string());
     host.stop()?;
-    Ok(ns)
+    Ok((ns, cpus))
 }

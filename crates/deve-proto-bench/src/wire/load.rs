@@ -2,7 +2,7 @@
 //! watching the hot documents, and one artifact says what it took.
 
 use super::{
-    artifact,
+    artifact::{self, cgroup},
     background::{self, ENTRY_BYTES, ENTRY_FRAMES, Imported},
     board::{Board, Viewed},
     client::{self, Answered, Connection, Drafts, Job, Run, Tally, Target, Watched, class_name},
@@ -659,23 +659,6 @@ fn counts(driven: &Driven) -> Value {
     })
 }
 
-/// The limits and counters of the memory cgroup under `root`, as far as they
-/// can be read: the driver's own, or through `/proc/PID/root` the host's.
-fn cgroup(root: &str) -> Value {
-    let read = |file: &str| {
-        std::fs::read_to_string(format!("{root}/sys/fs/cgroup/{file}"))
-            .ok()
-            .map(|s| s.trim().to_string())
-    };
-    json!({
-        "memory_max": read("memory.max"),
-        "memory_swap_max": read("memory.swap.max"),
-        "memory_peak": read("memory.peak"),
-        "memory_events": read("memory.events"),
-        "cpuset": read("cpuset.cpus.effective"),
-    })
-}
-
 fn identity(
     corpus: &Path,
     plan: &Plan,
@@ -762,7 +745,7 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         .collect::<Result<Vec<_>>>()?;
     let mut host = match attach {
         Some(pid) => Host::Attached(pid),
-        None => Host::spawn(&binary, &layout, repo, &work.join("host.log"))?,
+        None => Host::spawn(&binary, None, &layout, repo, &work.join("host.log"))?,
     };
     let socket = layout.await_socket(&mut host)?;
     let target = Target {

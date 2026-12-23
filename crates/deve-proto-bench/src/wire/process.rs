@@ -194,9 +194,25 @@ pub(super) enum Host {
 }
 
 impl Host {
-    pub fn spawn(binary: &Path, layout: &Layout, repo: RepoId, log: &Path) -> Result<Self> {
+    /// `cpus`, a list `taskset -c` takes, holds the host to those CPUs: Linux
+    /// only. `taskset` becomes the host, so the process stays the same one.
+    pub fn spawn(
+        binary: &Path,
+        cpus: Option<&str>,
+        layout: &Layout,
+        repo: RepoId,
+        log: &Path,
+    ) -> Result<Self> {
         let log = fs::File::create(log)?;
-        let child = Command::new(binary)
+        let mut command = match cpus {
+            Some(cpus) => {
+                let mut taskset = Command::new("taskset");
+                taskset.args(["-c", cpus]).arg(binary);
+                taskset
+            }
+            None => Command::new(binary),
+        };
+        let child = command
             .arg("host")
             .arg("--store")
             .arg(&layout.store)
