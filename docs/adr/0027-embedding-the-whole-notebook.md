@@ -79,12 +79,12 @@ The first candidate is MitosLoop's Whiteboard. What it needs on its side is its 
 
 - **O1, answered 2026-12-24: no.** No crate `deve-host` (1).
 - **O2, answered 2026-12-24: yes.** The command line stays out of an application (5).
-- **O3, open.** When 2 and 3 are built. Without O1 there is no split to do early, so Phase 3 need not wait.
-- **O4, open.** Whether Deve's own client on iOS and iPadOS runs the engine in its process from the start, or begins with remote mode as D58 says. Pinning the source (decision 8) is how the engine reaches an application; it does not change what iPadOS allows. So suspension, a kill, a locked device, memory and the time to open again have to be tried on a real iPad before an engine there is relied on.
+- **O3, open.** When 2 and 3 are built. Without O1 there is no split to do early, so Phase 3 need not wait. D111 sets the latest moment: Deve's own iOS client needs them (Phase 8).
+- **O4, answered 2026-12-24 (D111).** Deve's own client on iOS and iPadOS runs the whole engine in its process from the first version. Pinning the source (decision 8) is how the same engine reaches an application on an iPad; there is no project of its own for that. It does not change what iPadOS allows: suspension, a kill, a locked device, memory and the time to open again are tried on a real iPad, with the input probe, before an engine there is relied on.
 
 ## Where it collides with earlier decisions
 
-- **iPad (D58).** iPadOS gets remote mode first, and a full local peer is a project of its own with no date. Until that exists, an application on an iPad can embed the editor and renderer, or use a server. It cannot embed the whole notebook. Only the owner can move that.
+- **iPad (D58).** iPadOS was to get remote mode first. D111 replaces that: the whole engine runs there from the first version. An application on an iPad can embed the whole notebook once the trial of O4 has passed.
 - **Self-drawn clients (ADR 0020).** A formula editor built as a web component is, in a native client, only a model for a panel that Deve draws itself.
 - **Extensible syntax (ADR 0022 §7).** The owner also expects plugins to extend Markdown's syntax. E leaves out custom containers, nested callouts and new inline marks. Whether that is enough is the owner's call in Phase 6a.
 
@@ -95,7 +95,7 @@ The first candidate is MitosLoop's Whiteboard. What it needs on its side is its 
   - Phase 3: a repository with no projection, and how one is turned on later.
   - Phase 4: A, B and G. Its tests hold back a write from an earlier writer, also across a crash of either side.
   - Phase 6a: the toolbar's commands, a read-only state, E's interface, and **annotations that move with the text.** Character IDs are needed for them and are not enough: two ends with their affinity, and rules for deletion, undo and reattachment. Deve has none of this today; its anchors name versions.
-  - Phase 8: remote mode first, or a local peer on iPadOS as its own project: suspension, locks, file protection, memory and key storage.
+  - Phase 8, or earlier with the iPad input probe: suspension, locks, file protection, memory and key storage on iPadOS.
 - When it is accepted, `docs/architecture.md` §1 and §5 and ADR 0026 are amended.
 - Before an outside product relies on the ledger, it shows what ADR 0026 asked for: one publish point on the device; idempotence; a frozen version that can be read back; correct permissions; restore from backup.
 
