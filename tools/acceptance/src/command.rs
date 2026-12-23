@@ -235,7 +235,10 @@ pub fn run(root: &Path, external: &External, timeout: Duration) -> io::Result<Ru
     };
     let out = child.stdout.take().unwrap();
     let err = child.stderr.take().unwrap();
-    let stdout = thread::spawn(move || capture(out, LIMIT, selections));
+    // Both keep their end: `cargo test` names the tests that failed, and why,
+    // on stdout, after everything else.
+    let head = if selections { LIMIT } else { LIMIT / 8 };
+    let stdout = thread::spawn(move || capture(out, head, selections));
     let stderr = thread::spawn(move || capture(err, LIMIT / 8, false));
     let status = loop {
         // try_wait reaps an exited leader. Keep its PID reserved while
@@ -285,15 +288,20 @@ pub fn run(root: &Path, external: &External, timeout: Duration) -> io::Result<Ru
         None => (
             "NOT TESTED",
             format!(
-                "timeout after {timeout:?} (no exit code): {}",
-                stderr.excerpt
+                "timeout after {timeout:?} (no exit code): {}{}",
+                stderr.excerpt, stdout.excerpt
             ),
         ),
         Some(s) => {
             let missing = code == Some(127);
             (
                 if missing { "BLOCKED" } else { "NOT TESTED" },
-                format!("{s}: {}", stderr.excerpt),
+                format!(
+                    "{s} after {:.3}s: {}{}",
+                    start.elapsed().as_secs_f64(),
+                    stderr.excerpt,
+                    stdout.excerpt
+                ),
             )
         }
     };
@@ -471,6 +479,25 @@ mod tests {
             assert_eq!(result.verdict, "NOT TESTED");
             assert!(result.reason.contains("timeout after"));
         }
+    }
+
+    #[test]
+    fn a_failed_command_shows_the_end_of_its_output() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/workspace");
+        let external = serde_json::from_value(serde_json::json!({
+            "command": "echo first; printf '\u{e9}%.0s' {1..3000}; echo; echo the test failed; echo why >&2; exit 3",
+            "fields": [], "artifact": "unused"
+        }))
+        .unwrap();
+        let result = run(&root, &external, Duration::from_secs(30)).unwrap();
+        assert_eq!(result.data["exit_code"], 3);
+        assert!(result.reason.contains("why"), "{}", result.reason);
+        assert!(
+            result.reason.ends_with("the test failed\n"),
+            "{}",
+            result.reason
+        );
+        assert!(result.reason.contains("omitted"), "{}", result.reason);
     }
 
     #[test]
