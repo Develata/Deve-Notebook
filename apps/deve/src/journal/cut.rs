@@ -382,7 +382,7 @@ mod tests {
     };
     use super::*;
     use crate::test_support::{
-        self, forget_synced_names, is_durably_gone, killed_at_every_checkpoint, observed, worker,
+        self, forget_synced, is_durably_gone, killed_at_every_checkpoint, observed, worker,
     };
     use std::{fs, path::Path};
 
@@ -520,7 +520,7 @@ mod tests {
         assert!(record.ends_with(".cut-1") && is_durable(&setup, &record, true));
         drop(run);
 
-        forget_synced_names();
+        forget_synced();
         let root = crate::state::StateRoot::open(&setup.path.join("root")).unwrap();
         let journal = Journal::open(&root).unwrap();
         let run = resume(&journal).unwrap().unwrap();

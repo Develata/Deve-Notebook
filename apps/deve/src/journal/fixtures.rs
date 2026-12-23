@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     state::StateRoot,
-    test_support::{forget_synced_names, is_durable, is_durably_gone},
+    test_support::{forget_synced, is_durable, is_durably_gone},
 };
 use deve_ledger::store::codec::{DETAIL_PAGE_BYTES, RequestKey};
 use deve_model::{
@@ -272,6 +272,7 @@ pub(super) struct Setup {
 impl Setup {
     pub(super) fn new() -> Self {
         let scratch = tempfile::tempdir().unwrap();
+        forget_synced();
         let path = scratch.path().to_owned();
         Self {
             _scratch: Some(scratch),
@@ -381,7 +382,7 @@ impl Setup {
 
     pub(super) fn work_until(&self, id: EntryId, role: Role, wait: Duration) -> End {
         // Another process than the maker's. It knows of no fsync but its own.
-        forget_synced_names();
+        forget_synced();
         let root = StateRoot::open(&self.path.join("root")).unwrap();
         let mut journal = Journal::open(&root).unwrap();
         let mut work = journal.work(id, role, Instant::now() + wait);

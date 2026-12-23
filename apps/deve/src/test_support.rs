@@ -86,7 +86,9 @@ enum Durable {
 }
 
 thread_local! {
-    /// By device and inode, what this thread's last fsync covered.
+    /// By device and inode, what this thread's last fsync covered. Linux gives the inode of
+    /// a removed file to a new one, so no record may outlive its scratch directory, or its
+    /// process ([`forget_synced`]).
     static DURABLE: RefCell<HashMap<(u64, u64), Durable>> = RefCell::default();
 }
 
@@ -108,9 +110,9 @@ pub(crate) fn synced(file: &File, names: Option<Vec<CString>>) {
     DURABLE.with_borrow_mut(|all| all.insert(inode(&metadata), durable));
 }
 
-/// Forget what was fsynced in directories, as a new process knows nothing of it.
-pub(crate) fn forget_synced_names() {
-    DURABLE.with_borrow_mut(|all| all.retain(|_, durable| matches!(durable, Durable::Bytes(_))));
+/// Forget what was fsynced, as a new process knows nothing of it.
+pub(crate) fn forget_synced() {
+    DURABLE.take();
 }
 
 /// Whether this thread's fsyncs cover this name in its directory.
@@ -198,6 +200,7 @@ pub(crate) fn killed_at_every_checkpoint(
     assert!(!stages.is_empty());
     for (n, stage) in stages.iter().enumerate() {
         let scratch = tempfile::tempdir().unwrap();
+        forget_synced();
         before(scratch.path());
         let stop = format!("#{}", n + 1);
         let mut child = Process::spawn(test, scratch.path(), "child", &stop, "");
