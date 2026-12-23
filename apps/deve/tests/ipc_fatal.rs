@@ -18,6 +18,7 @@ use deve_ledger::store::{
     with_view_update_fault,
 };
 use deve_model::{BranchId, wire::*};
+use deve_protocol::client::Response;
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -81,6 +82,51 @@ fn ipc_fatal_idle_subscriber() {
         idle.close(1011, "StoreCorrupt").await;
         let error = stopped_by(host);
         assert!(matches!(error, StoreError::StoreCorrupt(_)), "{error:?}");
+    });
+}
+
+/// A step a commit records that names characters its view does not hold is
+/// corruption found after the commit: the write is answered `StoreCorrupt`,
+/// `StoreCorrupt` is what the host stops with, and the commit stands.
+#[test]
+fn ipc_recorded_step_corruption_stop() {
+    run(async {
+        let f = Fixture::initialized();
+        let prepared = prepare(&f).await;
+        let host = f.start_with(|_, env| {
+            env.tune_engine = Some(Box::new(|engine| engine.test_spoil_next_record()));
+        });
+        let (mut idle, _) = host.connected().await;
+        let mut follower = Follower::open(peer(&host).await, prepared.scope()).await;
+        let mut writer = peer(&host).await;
+        let mut head = prepared.head;
+        // The first commit after a page of the stream records a step: the
+        // second write at the latest.
+        let mut refused = None;
+        for n in 0..2 {
+            let call = splice_call(&f, 200 + n, prepared.doc, head, &[(0, 0, "new ")]);
+            let response = writer.call(&call).await.unwrap();
+            if let Response::Error(error) = &response {
+                let outcome = Some(FatalOutcome::Unknown);
+                let corrupt = Error::StoreCorrupt(FatalDetail { outcome });
+                assert_eq!(*error, corrupt);
+                refused = Some(request(&call));
+                break;
+            }
+            head = committed(response);
+            follower.commit().await;
+        }
+        let (id, digest) = refused.expect("no write recorded a step");
+        idle.close(1011, "StoreCorrupt").await;
+        let error = stopped_by(host);
+        assert!(
+            matches!(error, StoreError::StoreCorrupt("stream run")),
+            "{error:?}"
+        );
+
+        let host = f.start();
+        let found = lookup(&mut peer(&host).await, id, digest).await;
+        assert!(matches!(found, StatusOutcome::Receipt(_)), "{found:?}");
     });
 }
 

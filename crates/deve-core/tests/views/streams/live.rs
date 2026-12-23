@@ -4,7 +4,7 @@
 
 use super::*;
 use deve_core::{CommandAnswer, Session};
-use deve_ledger::store::StoreError;
+use deve_ledger::store::{RequestStatus, StoreError};
 use deve_model::Target;
 use deve_model::request::{Command, CommandBase, EditInput, Splice};
 
@@ -1205,18 +1205,34 @@ fn a_recorded_step_drops_the_replica_held_at_its_position() {
     assert_eq!(e.take_view_work().loads, 0);
 }
 
-/// A recorded run the live view does not hold is corruption, found outside a
-/// read: the handle stops.
+/// A recorded run the live view does not hold is corruption found after the
+/// commit: the call answers `StoreCorrupt`, no event of the commit is
+/// published, the handle stops, and the commit stands.
 #[test]
-fn a_recorded_run_the_view_does_not_hold_stops_the_store() {
+fn a_recorded_run_the_view_does_not_hold_fails_the_commit() {
     let w = World::build();
-    let (_dir, mut e, scope) = long_document(&w, u64::MAX);
+    let (directory, mut e, scope) = long_document(&w, u64::MAX);
     let mut stream = Follower::open(&mut e, MAIN, scope);
     assert_eq!(stream.drain(&mut e), 0);
     read_tip(&mut e, scope);
+    let events = e.subscribe(MAIN, scope).unwrap();
+    let reader = e.test_reader();
     let op = prepends(&w, &mut e, 1, 0).remove(0);
+    let ops = [&op];
     e.test_spoil_next_record();
-    admit(&mut e, &[&op]);
+    let settled = e.settle_command(request(1), repo("R1"), [1; 32], CLOCK, |_| {
+        Ok(plan(&ops, None))
+    });
+    assert!(
+        matches!(settled, Err(StoreError::StoreCorrupt("stream run"))),
+        "{:?}",
+        settled.map(|_| ())
+    );
+    assert!(events.try_recv().is_err(), "an event of the commit");
+    assert!(matches!(
+        reader.initialized(),
+        Err(StoreError::StoreStopped)
+    ));
     let step = e.stream_page(
         MAIN,
         scope,
@@ -1226,6 +1242,24 @@ fn a_recorded_run_the_view_does_not_hold_stops_the_store() {
         &mut |_| Taken::All,
     );
     assert!(matches!(step, Err(StoreError::StoreStopped)), "{step:?}");
+    e.close().unwrap();
+
+    let store = Store::open(directory.path(), repo("R1"), Options::default(), CLOCK).unwrap();
+    let mut reopened = view_engine(store, directory.path(), 0).unwrap();
+    let RequestStatus::Receipt(stored) = reopened.request_status(request(1), [1; 32]).unwrap()
+    else {
+        panic!("no receipt of the committed command")
+    };
+    let resent = reopened
+        .settle_command::<Plan<'_>>(request(1), repo("R1"), [1; 32], CLOCK, |_| {
+            panic!("a committed command was prepared again")
+        })
+        .unwrap();
+    assert_eq!(command_receipt(resent), stored);
+    assert_eq!(
+        stored.inline_ops.iter().map(|o| o.id).collect::<Vec<_>>(),
+        [op.id]
+    );
 }
 
 /// The commits of a mark are those that admit to the document, the ones to
