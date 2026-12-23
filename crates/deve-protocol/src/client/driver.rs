@@ -5,6 +5,7 @@ use crate::{
     parts::UploadPlan,
     transport::{self, Socket},
 };
+use std::pin::pin;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 /// Client over an already connected byte stream. Cancelling a call
@@ -68,11 +69,31 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     /// comes back with [Client::installed].
     ///
     /// Cancelling may leave an acknowledgement in flight, and then the socket
-    /// is abandoned; while only waiting for a push nothing is lost.
+    /// is abandoned; while only waiting for a push nothing is lost. A caller
+    /// that also sends calls gives up the wait with [Client::event_or].
     pub async fn next_event(&mut self) -> Result<Event, Failure> {
+        match self.event_or(std::future::pending()).await? {
+            Some(event) => Ok(event),
+            None => unreachable!("a pending future never completes"),
+        }
+    }
+
+    /// [Client::next_event], given up when `stop` completes: `None`, and the
+    /// connection stays usable. The acknowledgements owed are finished first,
+    /// and `stop` ends only the wait for a push. An event already staged is
+    /// returned even when `stop` has completed; `stop` is polled before the
+    /// socket is read, so one that is complete from the start reads nothing.
+    /// A message that is half received can wait as long as the caller stays
+    /// away: its read deadline does not run meanwhile. The host's write
+    /// deadline does, and can close the connection.
+    pub async fn event_or(
+        &mut self,
+        stop: impl Future<Output = ()>,
+    ) -> Result<Option<Event>, Failure> {
+        let mut stop = pin!(stop);
         loop {
             if let Some(event) = self.session.event() {
-                return Ok(event);
+                return Ok(Some(event));
             }
             if let Some((subscription, consumed_message)) = self.session.streams.owed() {
                 let ack = Call::StreamAck(StreamAck {
@@ -87,7 +108,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                 continue;
             }
             let socket = self.socket.as_mut().ok_or(Failure::State)?;
-            let text = socket.message().await?;
+            let Some(text) = socket.message_or(stop.as_mut()).await? else {
+                return Ok(None);
+            };
             // With no call outstanding only a push is in order.
             if !matches!(self.session.staged(&text), Ok(true)) {
                 self.session.closed = true;

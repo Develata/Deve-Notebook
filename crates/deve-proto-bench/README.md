@@ -898,3 +898,181 @@ sharing with current versions (70% leaf occupancy plus internal nodes).
 This estimates about 2.7 MB extra. The eight live ropes come on top: P2d
 measured 31.6 MB of live heap for building them. Bursts, splits, multi-run controls,
 frontiers, queued flat drafts and allocator overhead can change the peak.
+
+## P6 part 9: the wire driver
+
+`wire` drives a product `deve host` over `deve.v1` with spike 2's people and agents
+([2-p6-9.md](../../docs/work/2-p6-9.md), "The wire driver"). It links nothing of the
+host. `load` is run A, `writer` run B, `ready` run C and `idle` run D.
+
+```sh
+cargo build --locked --release -p deve
+DEVE_BUILD_COMMIT=$(git rev-parse HEAD) \
+  cargo build --locked --release -p deve-proto-bench --features wire
+# The corpus, once: spike2-setup --backend ledger --seed 182 --out-dir "$CORPUS"
+target/release/wire load --corpus "$CORPUS" --work "$NEW_DIR" \
+  --host target/release/deve --out load.json \
+  --memory-limit 512000000 --peak-line 400000000
+```
+
+- `--people` and `--agents` (4 and 8), `--warmup-secs` and `--minutes` (120 and 30).
+  `--smoke` is seconds of a small load. A run that is not a smoke needs a release build
+  with `DEVE_BUILD_COMMIT`, and never writes over an artifact. The shipped host takes
+  four connections, so more clients need a host built for them.
+- `--memory-limit` and `--peak-line` are recorded. They set no limit: the container
+  does. `peak_line_verdict` in the artifact says `passed`, `missed` or `not judged`.
+  The exit code does not: it says only that the load ran as it should.
+- `--work` must not exist. It gets a copy of the store, checked against the setup
+  record, the device key of the corpus's first person and the host's runtime directory.
+  The host's log is `host.log` there.
+- With the host in a container of its own, `wire prepare --corpus DIR --work NEW_DIR`
+  makes the directory on the shared volume and prints the repository to pin. `load`
+  then takes `--attach PID` instead of `--host`, and needs the host's PID namespace to
+  read its binary and its memory.
+
+A command counts as resolved once a viewer has published its op, so a generator never
+takes a version that lacks its own edit. `latency.answer` is from an op's scheduled
+time to its receipt, `latency.viewer` to the push that shows it, and `samples` their
+number. Both, which the rows are judged by, are of commands that committed: a refusal is
+quick and commits nothing, so it is apart, in `answer_refused` (and
+`answer_refused_from_send`). Every client writes as the host's one author (D103).
+`latency_judged` says the row judges `answer` and puts the viewers' p99 beside it:
+answers can be quick while the viewers are far behind.
+
+A command is published by its first viewer push, so at `done` the streams can still be
+behind. The first agent's connection, which watches nothing, then reads each hot
+document's version, and each watching connection reads on until its documents are at
+those versions: until they are equal, not until the stream is quiet, which a long write
+also makes it. The settle deadline bounds the wait. `catch_up` records, for each watching
+connection, the documents behind at `done`, the pushes received after it and the time to
+the tip.
+
+Beside the typing, as in spike 2, both on the agents' connections, which watch nothing:
+
+- **Cold opens:** a second apart, over the agents in turn, each `stream.open`, its
+  snapshot installed, `stream.close`. The documents are drawn as spike 2's reader draws
+  them. The driver keeps no cache.
+- **Imports:** the corpus's import frames, each trace at its sixth of the window, as
+  `entry.submit` on the last agent's connection, one entry in flight. An entry has at
+  most 64 frames and 64 KiB: it is one transaction on the host's engine thread.
+
+The load fails on a refusal other than `BaseConflict` (an `EmptyUndo` to one of the
+plan's undos is counted), on an entry that does not commit whole, on a reset stream, on
+a cold open or a frame missing at the end, and if a watched or an imported document
+differs from what it should be.
+
+At the end, every connection at once sends a `doc.edit` of nearly a message's limit into a
+cold document of its own, and then each reads that document's snapshot. The artifact's
+`stress` holds the host's memory before and during it, apart from the load's peak and its
+line: one sample, since the host's interleaving decides it.
+
+The artifact is written before this step, with `stress_error` "did not finish" and
+`exit_code` 1, and again after it: a host that dies in the step takes, in a container,
+the driver with it, and the load's figures are already there. What goes wrong at the end
+check, the step or the host's stop is in `check_error`, `stress_error` and `stop_error`.
+`void_because` says why a run does not count although its figures stand there: a failed
+load, a last step that failed, was refused or did not finish, a host that did not stop.
+A run that has failed drops the calls still waiting, so a host that stops answering ends
+it, `--settle-secs` (60) after the window.
+
+### Runs B, C and D
+
+Each takes `--corpus DIR --work NEW_DIR --host DEVE --out FILE` and works on a copy of the
+pristine store. `--from WORK` takes the store an earlier run left in its work directory
+instead (B and C run on A's store). `source_sha` is the driver's build commit and the
+host is recorded by its digest only, so build both from one commit: `run-wire-rows.sh`
+does. Outside a smoke a run does not write over an artifact, and `full` is a run with the
+plan's sizes on its corpus. `--host-cpus LIST` (Linux) starts the host under `taskset`.
+`placement` records that list, the CPUs the host and the driver ran on, and the cgroup.
+
+```sh
+target/release/wire writer --corpus "$CORPUS" --from "$A_WORK" --work "$B_WORK" \
+  --host target/release/deve --out writer.json
+target/release/wire ready --corpus "$CORPUS" --from "$A_WORK" --work "$C_WORK" \
+  --host target/release/deve --out ready.json
+target/release/wire idle --corpus "$CORPUS" --work "$D_WORK" \
+  --host target/release/deve --out idle.json --latency-out transfer.json
+```
+
+- **`writer`** (NV2): `--runs` (3) requests of `--ops` (10^6) four-character inserts each,
+  about 16 MB, sent in parts, each on a cold document of its own. Beside each, a one-character
+  `doc.edit` every 50 ms on another document and a new connection every second.
+  `latency.before` holds the commands answered before the request began, the baseline,
+  `sending` those while the parts went, `settling` those due or in flight between the last
+  part and the answer, and `after` those due later, which what was held back goes ahead
+  of. A refused or late command or connection is recorded and does not fail the run. The
+  run fails, after the artifact is written, if a request does not commit, if a sender
+  stops because it cannot reconnect, or if a request has no committed command before it
+  or while it settled (`requests[].refused`, `requests[].gave_up`, `failed`).
+  `longest_ns` counts the refused ones too. A connection closed while the engine settles
+  keeps its slot until the engine sees it close, so new ones are refused until then.
+- **`ready`** (H11, D45): `--samples` (5) starts after each kind of cut commit. The
+  product never sets redb's `quick_repair`, so `wire hold` makes both: one empty-effect
+  commit, then `SIGKILL` with the store open. The redb header says which repair the cut
+  store asks for, and once a kind the driver opens a copy and counts redb's full-repair
+  steps. The time runs from starting the host to its first answered `hello`; the host
+  makes its socket only once the store is open. The store is read through before each
+  start, so the OS's page cache holds it.
+- **`idle`** (Q7): the host's resident memory with 0 to `--connections` (the host's
+  limit, 4 as shipped) idle connections, `--settle-ms` (2000) after each, and what it says to one more. With
+  `--latency-out`, a second connection then sends the parts of a 16 MiB request and
+  aborts, again and again for `--transfer-secs` (60), with the small commands beside it.
+
+### Run A in containers
+
+`run-wire-container.sh` puts the host in a container of its own (512,000,000 bytes, D104, no
+swap, CPUs 0 and 1) and the driver in a second one on the other CPUs, on one named ext4
+volume, with the host's PID namespace. It needs Docker Desktop and `jq`.
+`WIRE_MEMORY` and `WIRE_PEAK_LINE` (400,000,000, R2) replace the two figures for a run,
+and the artifact records them, both containers' cgroups among `container_config`. What it
+shares with `run-p5-container.sh` (the records of the host, the power samples, the
+limit's check, publishing) is `container-common.sh`, and both check an evidence run with
+P2d's rules.
+
+```sh
+crates/deve-proto-bench/run-wire-container.sh prepare . "$COMMIT" crates/deve-proto-bench/traces "$DIR"
+crates/deve-proto-bench/run-wire-container.sh run "$DIR" smoke
+P2D_AC_POWER=yes P2D_NO_POWER_AUTOMATION=yes \
+  crates/deve-proto-bench/run-wire-container.sh run "$DIR" full
+crates/deve-proto-bench/run-wire-container.sh remove "$DIR"
+```
+
+A run leaves its store in `DIR/<run>/work`, which `--from` takes; the volume keeps the
+run until the copies of its artifact and store match. The host's cgroup is in the
+artifact before and after the last step. `full` is D40's 12 clients, and the shipped host takes four: it needs the candidate
+build of [2-p6-9.md](../../docs/work/2-p6-9.md), section 4.
+
+### Runs B, C and D through their runner
+
+`run-wire-rows.sh` ties each artifact to the commit and to the host binary's SHA-256, and
+publishes it under `target/acceptance/<commit>/p6/linux` or `macos`.
+
+- **linux** takes the `DIR` that `run-wire-container.sh prepare` made, so run A's image and
+  volume. One container with the memory limit of A's host (`WIRE_MEMORY` replaces it), no
+  swap; it holds the driver too. The host is on CPUs 0 and 1, the driver on the others.
+- **macos** builds `wire` and `deve` from a fresh clone at the commit and records their
+  digests; nothing limits or places the processes.
+
+`FROM` is a run directory of run A, whose store the run starts from: `full` needs it for
+`writer` and `ready`, on macOS too.
+
+```sh
+crates/deve-proto-bench/run-wire-rows.sh linux "$DIR" writer smoke
+P2D_AC_POWER=yes P2D_NO_POWER_AUTOMATION=yes \
+  crates/deve-proto-bench/run-wire-rows.sh linux "$DIR" writer full "$DIR/full-…"
+crates/deve-proto-bench/run-wire-rows.sh prepare-macos . "$COMMIT" crates/deve-proto-bench/traces "$MAC"
+P2D_AC_POWER=yes P2D_NO_POWER_AUTOMATION=yes \
+  crates/deve-proto-bench/run-wire-rows.sh macos "$MAC" writer full "$DIR/full-…"
+```
+
+`tests/wire_smoke.rs` builds the product `deve` under `target/product` and runs each
+command on a small corpus, with a synthetic trace to import, so it needs no download. A second
+test sends scripted commands through the driver's client, for what the load reaches only
+by chance: a `BaseConflict`, the rebase of the command that named the refused one, and a
+redo whose undo was refused. A third stops the host (`SIGSTOP`) under a load and wants
+the artifact all the same.
+
+```sh
+cargo test --locked -p deve-proto-bench --features wire
+cargo clippy --locked -p deve-proto-bench --all-targets --features wire -- -D warnings
+```

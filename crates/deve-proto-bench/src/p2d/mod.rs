@@ -5,7 +5,7 @@ pub(crate) mod a3;
 mod anchor;
 mod fixture;
 mod records;
-mod redb_header;
+pub(crate) mod redb_header;
 mod redb_pages;
 #[cfg(feature = "measurement-fixtures")]
 mod replicas;

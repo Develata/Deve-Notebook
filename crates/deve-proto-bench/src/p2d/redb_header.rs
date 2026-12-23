@@ -6,13 +6,13 @@ use std::path::Path;
 
 pub(super) const MAGIC: &[u8] = b"redb\x1a\x0a\xa9\x0d\x0a";
 
-pub(super) struct Header {
+pub(crate) struct Header {
     pub page_size: u64,
     pub recovery_required: bool,
     pub two_phase_commit: bool,
 }
 
-pub(super) fn read(path: &Path) -> Result<Header> {
+pub(crate) fn read(path: &Path) -> Result<Header> {
     // redb 5.0.0 tree_store/page_store/header.rs: magic, GOD_BYTE_OFFSET
     // and PAGE_SIZE_OFFSET. Only inspect a locked-out disposable copy.
     let mut bytes = [0; 16];
