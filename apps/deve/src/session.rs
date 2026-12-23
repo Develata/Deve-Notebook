@@ -283,14 +283,16 @@ pub async fn pages<'c, E: From<CallError>>(
                     place(&reply).ok_or(CallError::Unexpected("the reply of another method"))?;
                 if let Some(version) = version {
                     let fixed = fixed.get_or_insert_with(|| version.clone());
-                    let same = fixed.fingerprint == version.fingerprint;
-                    if !same && !matches!(at, At::Tip) {
-                        return Err(CallError::Unexpected("a page at another version").into());
-                    }
-                    at = again(fixed);
-                    if !same {
+                    if fixed.fingerprint == version.fingerprint {
+                        // By the reference of this answer: the host may have dropped the
+                        // first one's.
+                        at = again(version);
+                    } else if matches!(at, At::Tip) {
                         // Something is newer by now, so the version is named.
+                        at = again(fixed);
                         continue;
+                    } else {
+                        return Err(CallError::Unexpected("a page at another version").into());
                     }
                 }
                 each(&reply)?;

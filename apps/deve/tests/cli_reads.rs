@@ -827,6 +827,78 @@ fn dropping(f: &mut Fixture) -> (Fixture, Seen, Arc<Mutex<Vec<bool>>>) {
     (front, seen, plan)
 }
 
+/// Seventy documents, each with a text of its own that is a head, and those heads. The
+/// tree's one head, which comes too, is below one of them.
+async fn seventy(f: &Fixture, peer: &mut Peer) -> (Vec<OpId>, OpId) {
+    let mut all = Vec::new();
+    let mut last = Vec::new();
+    for n in 2..72 {
+        let name: &'static str = format!("{n}").leak();
+        let doc = make(f, peer, n, NodeKind::Doc, NodeId::ROOT, name, &last).await;
+        all.push(splice(f, peer, n + 100, node(doc), doc, (0, 0), "text").await);
+        last = vec![doc];
+    }
+    (all, last[0])
+}
+
+fn texts(pages: &[Value]) -> String {
+    let parts = pages
+        .iter()
+        .flat_map(|page| page["parts"].as_array().unwrap());
+    let texts = parts.filter_map(|part| part["doc"]["text"].as_str());
+    texts.collect()
+}
+
+/// The host has really dropped it here, and what it was called before is gone for good.
+#[test]
+fn a_version_that_the_host_forgot_is_given_to_it_once() {
+    with_cli(async {
+        let mut f = Fixture::initialized();
+        let (reached, at) = mpsc::channel();
+        let (go, gone) = mpsc::channel::<()>();
+        let once = Mutex::new(Some((reached, gone)));
+        let (front, seen) = behind(&mut f, move |text| {
+            let later_page = text.contains("\"view.get\"") && text.contains("\"page\"");
+            if later_page && let Some((reached, gone)) = once.lock().unwrap().take() {
+                reached.send(()).unwrap();
+                gone.recv().unwrap();
+            }
+            Fate::Pass
+        });
+        let host = f.start_with(|config, _| {
+            config.reads.units.view = 30;
+            config.reads.versions.entries = 3;
+        });
+        let (mut peer, _) = host.client().await;
+        let (all, _) = seventy(&f, &mut peer).await;
+        let version = heads(&all.iter().copied().collect());
+        let line = ask(&front, &["view", "--repository"], &["--at", &version]);
+        let reading = tokio::task::spawn_blocking(move || listed(line));
+        while at.try_recv().is_err() {
+            assert!(!reading.is_finished(), "it has a second page");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        // As many other versions as the host holds.
+        for &head in &all[..3] {
+            let list = Call::TreeList(TreeList {
+                branch: BranchId::MAIN,
+                at: At::Frontier([head].into()),
+                parent: NodeId::ROOT,
+                page: None,
+            });
+            let answer = peer.call(&list).await.unwrap();
+            assert!(matches!(answer, Response::Result(_)), "{answer:?}");
+        }
+        go.send(()).unwrap();
+        let pages = reading.await.unwrap();
+        assert!(pages.len() > 5, "{}", pages.len());
+        assert_eq!(texts(&pages), "text".repeat(70));
+        let methods = seen.methods();
+        let given = methods.iter().filter(|m| *m == "frontier.finish").count();
+        assert_eq!(given, 2, "at the start, and once after that");
+    });
+}
+
 #[test]
 fn a_dropped_version_is_registered_again_if_its_heads_are_known() {
     with_cli(async {
@@ -835,25 +907,8 @@ fn a_dropped_version_is_registered_again_if_its_heads_are_known() {
         let drop = |pages: &[bool]| *plan.lock().unwrap() = pages.to_vec();
         let host = f.start_with(|config, _| config.reads.units.view = 100);
         let (mut peer, _) = host.client().await;
-        // Each document has one head. The tree's last op is below one of them.
-        let mut all = Vec::new();
-        let mut last = None;
-        for n in 2..72 {
-            let name: &'static str = format!("{n}").leak();
-            let base: Vec<OpId> = last.into_iter().collect();
-            let doc = make(&f, &mut peer, n, NodeKind::Doc, NodeId::ROOT, name, &base).await;
-            let text = splice(&f, &mut peer, n + 100, node(doc), doc, (0, 0), "text").await;
-            all.push(text);
-            last = Some(doc);
-        }
+        let (all, last) = seventy(&f, &mut peer).await;
         let at = heads(&all.iter().copied().collect());
-        let texts = |pages: &[Value]| {
-            let parts = pages
-                .iter()
-                .flat_map(|page| page["parts"].as_array().unwrap());
-            let texts = parts.filter_map(|part| part["doc"]["text"].as_str());
-            texts.collect::<String>()
-        };
         let given = || {
             let methods = seen.methods();
             methods.iter().filter(|m| *m == "frontier.finish").count()
@@ -877,6 +932,9 @@ fn a_dropped_version_is_registered_again_if_its_heads_are_known() {
             text.starts_with("version: heads:") && text.ends_with("\n\ntext"),
             "{text}"
         );
+        assert_eq!(done(ask(&front, &["checkout"], &["--path", "/5"])), "text");
+        let text = done(ask(&front, &["history"], &["--path", "/5"]));
+        assert!(text.ends_with("\n  text\n"), "{text}");
 
         // A host that drops it each time is asked once more, and no further.
         let before = given();
@@ -889,7 +947,7 @@ fn a_dropped_version_is_registered_again_if_its_heads_are_known() {
         expired(ask(&front, &view, &["--at", &at]));
         assert_eq!(given() - before, 2);
         // The version is not the heads as given if one is below another.
-        let wider = format!("{at},{}", id(last.unwrap()));
+        let wider = format!("{at},{}", id(last));
         drop(&[true]);
         expired(ask(&front, &view, &["--at", &wider]));
 
@@ -973,6 +1031,9 @@ fn a_path_and_what_is_read_are_of_one_version() {
                     _ => NodeKind::Doc,
                 };
                 let old = holding(&f, &mut peer, 2, (kind, "the old"), &[]).await;
+                // So the version of a document has a head of the tree beside its own.
+                let root = NodeId::ROOT;
+                let last = make(&f, &mut peer, 9, NodeKind::Doc, root, "c", &[old]).await;
                 let first = ask(&front, words, &["--path", "/a"]);
                 let reading = tokio::task::spawn_blocking(move || listed(first));
                 let stopped = loop {
@@ -987,7 +1048,7 @@ fn a_path_and_what_is_read_are_of_one_version() {
                 if stopped {
                     let rename = Command::TreeRename {
                         node: node(old),
-                        base: base(4, &[old]),
+                        base: base(4, &[last]),
                         name: "b",
                     };
                     let renamed = op(&f, &mut peer, 4, rename).await;
