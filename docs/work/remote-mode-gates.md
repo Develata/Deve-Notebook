@@ -131,9 +131,9 @@ Platforms with both modes only.
 - **Key.** On the owner's device and on the minimum supported configuration: record the system version, the keystore feature version, the provider and the security level. Generate the key, restart, retrieve the same public key, and sign a canonical op that the host verifies. A device without the capability falls back read-only, or to the verified seed path.
 - **Backup.** Before the backup, create an identifiable pending entry and a durable rejected record, and confirm that both and their control metadata exist (owner, 2026-12-17: otherwise the check passes with nothing to exclude). Back up, confirm or abandon the entry, restore cleanly, and check by their identifiers that no old queue entry, rejected record, control metadata, temporary file or database side file comes back. Desktop backup exclusion is verified per platform.
 
-## iOS/iPadOS (D58)
+## iOS/iPadOS (D58, D111)
 
-iOS/iPadOS has remote mode only at first (ADR 0024 decision 1). It runs the shared remote-mode gates that apply to it and the iOS/iPadOS gates below; the Android section is Android's. The rows for platforms with both modes (after a switch from full mode, mode switch, footprint against full mode) wait for a full local peer on iOS.
+iOS/iPadOS has both modes from its first version (ADR 0024 decision 1, D111). It runs the shared remote-mode gates, those for platforms with both modes included, and the iOS/iPadOS gates below; the Android section is Android's. The gates of full mode on iOS are in the roadmap, Phase 8.
 
 - **Key.** On a real device and on the minimum supported configuration: record the system version, the device model and where the key is kept (ADR 0024 decision 4 leaves this to the spike). Generate the key, restart, retrieve the same public key, and sign a canonical op that the host verifies.
 - **Backup.** Before the backup, create an identifiable pending entry and a durable rejected record, and confirm that both and their control metadata exist. Back up, confirm or abandon the entry, restore, and check by their identifiers that no old queue entry, rejected record, control metadata, temporary file or database side file comes back. What a restore does to the device key is recorded and decided by the spike, not assumed here.
