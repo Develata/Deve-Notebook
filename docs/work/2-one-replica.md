@@ -88,7 +88,7 @@ A cold load is `advance` from the empty state. Judging `e` is one checked apply;
 - **D6.** An error after judgment started, and every stop, empties the cache.
 - **D7.** After a capacity hold the judging text is dropped at once, with its runs.
 - **D8.** A live text of a branch collects the runs of its rows in `[n₀, seq)`. A load inside or after the transaction runs to `n₀` without a sink, then on with one.
-- **D9.** After a commit that is handed over, a branch that must report `d`, shows a row of `[n₀, n₁)` and has no live text gets one by a load from the committed rows, under D8.
+- **D9.** After a commit with a hand-over, a branch that must report `d`, shows a row of `[n₀, n₁)` and has no live text gets one by a load from the committed rows, under D8.
 
 **Lemma (one step).** Let `X` be in state `R(d, κ, n)` with `n = next_seq(d)`, and let `κ` show `e`. If the checked apply succeeds and `e` is admitted, `X` is then in state `R(d, κ, n+1)`.
 *Proof.* `admit` writes `e` at `seq = n` and increments `next_seq` (`engine.rs:395`). `settle` judges and admits one op before it judges the next (`engine.rs:450`), so no row comes between. The checked and the trusted entry run the same `apply_event`; the checked one adds the judgment and, on a refusal, moves a kept walker back (`egwalker.rs:1434`). So both give the same state. This does not use C5. [O, I] ∎
@@ -103,7 +103,7 @@ A cold load is `advance` from the empty state. Judging `e` is one checked apply;
 
 | End | Live texts | Reports | Code today |
 |---|---|---|---|
-| Commit with admitted ops, no hold | kept, D5 | W if handed over, else none | `command.rs:260`, `settlement.rs:293`, `mod.rs:689` |
+| Commit with admitted ops, no hold | kept, D5 | W if a hand-over succeeds, else none | `command.rs:260`, `settlement.rs:293`, `mod.rs:689` |
 | The same, with a hold | the judge is dropped (D7), the others kept, D5, D9 | the same | `engine.rs:346–355` |
 | Commit of a delivery that admits no op of the document (parked, refused, held) | kept, unchanged; at a hold the judge is dropped | none | `mod.rs:688` |
 | The trial is refused or `waiting`; its ops are restored and a record of the request is committed | D4 for each text, over the whole trial: a first op refused and a second one applied drops it | none | `command.rs:223–260`, `settlement.rs:258–295` |
@@ -179,9 +179,10 @@ r1 cited 166,392 comparisons as judge against update. That was wrong: they were 
 | | An op on `MAIN` | An op on a proposal `b` |
 |---|---|---|
 | 1 | a text of the document that the transaction already works on | the working text of `b`, else of `All` |
-| 2 | a resident text of the document, `MAIN`'s own first | the resident text of `b`; if `b` must report, it is loaded |
+| 2 | a resident text of the document | the resident text of `b`; if `b` must report, it is loaded |
 | 3 | `MAIN` is loaded | the resident `All`, else `All` is loaded |
 
+- If several texts qualify for an op on `MAIN`, in row 1 or 2, the order is `MAIN`'s, `All`, then the branches by ID. It is fixed because a judgment renews the text's age.
 - Every text of a document shows `MAIN`'s ops, so the left column needs no test. By C1 and C2 each choice gives the same verdict.
 - **The key follows from the request.** `All` is loaded only for an op of a proposal, and no text is ever renamed. A document with only `MAIN` ops therefore has one text, without a special rule.
 - **At most two loads for judging,** `MAIN` and `All`, for a document whose ops come from `MAIN` and any number of branches that nobody uses. A branch that must report adds its own, as today.
@@ -203,18 +204,18 @@ J touches neither D4 nor W: D4 asks the same of every text, and a branch's text 
 | An agent edits `b` by commands, people edit `MAIN`; `MAIN` and `b` resident | 3 copies | 3 | 2 | 2; 3 while an `All` from an earlier delivery is still resident |
 | The first proposal op, delivered to an unread branch; `MAIN` resident | no load; 2 copies | no load; the shared object goes on as the union, and `MAIN` loads again when it is used | 1 load; 2 copies | 1 load; 2 copies |
 | Then ops for `k` more unread branches, one transaction each | no load, 2 copies | no load, 1 copy, and `MAIN`'s again when used | **`k` loads, `k` more copies** | no load, 2 copies |
-| Nothing resident; one transaction with ops on `MAIN` first, then on `k` unread branches | 1 load | 1 | 2, one of them of a union for this transaction | 2 |
+| Nothing resident, no reader; ops on `MAIN` first, then on `k` branches, in one transaction | 1 load, 1 copy | 1 load, 1 copy | 2 loads, 1 copy after it | **2 loads, 2 copies** |
 | Budget 0, one op on `MAIN` admitted, `f` branches that must report | `1 + f` loads | `1 + f` | `1 + f`, or `f` with `MAIN` among them | as B |
 | Then a hold on `MAIN` in the same transaction | no more | no more | 1 more if `MAIN` must report | as B |
 
-- **Copies.** B has at most `k + 1`. C has the branches somebody used, plus `All`. An `All` that no longer judges is still advanced by D5, but its age is not renewed, so the LRU evicts it before texts in use.
-- **Peak.** The working texts of one transaction are at most the same set; for unread branches `MAIN` and `All`, where today it is the union alone. That is C's one cost above today's, and only when a transaction has both.
+- **Copies.** B has at most `k + 1`. C has the branches somebody used, plus `All`, plus `MAIN` if one of its ops was judged when no text was there. An `All` that no longer judges is still advanced by D5, but its age is not renewed, so the LRU evicts it before texts in use.
+- **C's cost above today's: sync of a document that nobody reads,** with ops on `MAIN` first and then on proposals. It takes one more load, and it keeps `MAIN` and `All`, both renewed as long as both kinds of op arrive. If the proposal's op comes first, `All` judges everything and it is one load and one copy, as today. The budget bounds the copies; the second load happens once while both stay resident, and at budget 0 once in each such transaction.
 - **Applies.** Each admitted op is applied once in every resident text that shows it, `All` included while it is resident. Today that is the union and the views; in B there is no union between transactions.
 - **Code.** B already needs the key `All` inside a transaction, with rules when to load and drop it. C makes it an ordinary entry and removes those rules.
 - **Proof.** C1, C2, O and W are stated for a key, so C costs one word in each. A needs no C1 for branches, but needs W all the same, because the union cannot report for a branch.
 - **Risk.** In C the kind of text that judges an op depends on what is resident. T3 judges each op in every text that shows it.
 
-**Recommended: C.** It has B's gain where people and agents work, and today's cost where sync delivers branches that nobody reads. A is the fallback if the contract behind C1 turns out not to hold for views.
+**Recommended: C.** It has B's gain where people and agents work, and where sync delivers branches that nobody reads it costs at most one load and one copy more than today, not `k`. A is the fallback if the contract behind C1 turns out not to hold for views.
 
 **An unread `All`** keeps today's drawback: proposal ops are concurrent to `MAIN`'s and end the critical versions that let the kernel drop its walker. A text of `MAIN` alone has more of them. I expect cheaper judgments there. [U]
 
@@ -238,7 +239,7 @@ J touches neither D4 nor W: D4 asks the same of every text, and a branch's text 
 
 ## After the commit
 
-One order, on the writer thread. Steps 2 to 4 can fail, 5 and 6 cannot.
+One order, on the writer thread. A **hand-over** takes place if the commit has a `CommitInfo`; it **succeeds** if it passes step 5. Steps 2 to 4 can meet an error, step 5 can find a stop, and step 6 cannot fail.
 
 1. `commit()` returns `Ok`. From here the commit stands, whatever happens.
 2. The store brings the texts up: D5, on every write entry; and D9, if there is a hand-over. It reads one snapshot of the committed state.
@@ -296,7 +297,7 @@ The rule is D78's (`2-p5.md`): **every answer is the sound store's, today's on t
 - **Age:** a lend and a judgment renew it, D5 does not.
 - **Peaks** beside the residents: the working texts of one transaction, one private text of a preview, and the texts D9 loads. No text is evicted while it is taken or lent (D1, one thread).
 - **At budget 0** nothing is resident between calls.
-- **Figures** (D109, by the charge, not measured here): D40's hot set needs 54 to 61 MiB once, against 108 to 122 after step 1. D109 gave 80 MiB to `view_budget`. Here the texts leave that budget, so I propose 80 MiB for `replica_budget`, and P6 counts what `view_budget` needs once its step 1 is built. D104's gate is unchanged: 512,000,000 bytes without swap, `VmHWM` at most 400,000,000 in run A.
+- **Figures** (D109, by the charge, not measured here): D40's hot set needs 54 to 61 MiB once, against 108 to 122 after step 1. The candidates now are 96 MiB for `replica_budget` (D103) and 80 MiB for `view_budget` (D109). Here the texts leave the second, so I propose 80 MiB for `replica_budget`, and P6 counts what `view_budget` needs once its step 1 is built. D104's gate is unchanged: 512,000,000 bytes without swap, `VmHWM` at most 400,000,000 in run A.
 
 **Not recommended:** one LRU across both crates (two owners of one number), or a view budget that is what the texts leave over (steps would vanish when documents grow).
 
@@ -316,7 +317,7 @@ The argument holds for the tree's verdicts, and it has no capacity. The gain is 
 | `2-p2d.md`, "Hot judging replicas" (l. 179, 180, 203, 484) | a held document's replica is always dropped; an unchanged one returns after an abort | the text that judged the held op is dropped, the document's others stay, and D9 may load its branch again; D3 and D4 for the rest |
 | `2-p5.md`, step 7 of the settlement (l. 189) | after `commit()`: retained bytes, publish to `hot`, return the info | the order of "After the commit": the texts are lent first and put back after the check |
 | `2-p5.md`, view wrappers (l. 245) and `architecture.md` §5 | a view is the closure of its Frontier, then the branch filter; an entry is used only with its exact heads; any gap makes entries load cold | for a live text, the log in `seq` order with the branch filter, and the frontier check at each lend; a gap does not concern it. Older versions stay closure first |
-| `2-p5.md`, l. 584–592, the cache-wide position and its tests | a gap, a new generation or an evicted position clears every entry | derived entries only. `views_delivery_eviction_drops_entries` has an absent text and changes its answer: a delta, not a reset |
+| `2-p5.md`, l. 584–592, the cache-wide position and its tests | a gap, a new generation or an evicted position clears every entry | derived entries only. `views_delivery_eviction_drops_entries` has an absent text and would change its answer: a delta, not a reset [I] |
 | `2-p5.md`, D78's "Rows always read" (l. 989) | a view load reads each member's state and reach row | a live text's load does not read them for membership; the kernel's questions still do. The rule of three answers stays |
 | `2-p2d.md`, post-commit observation | `store-metrics` only, refuses other branches | the product's reports; `ObservationBranch` and the observed entries go |
 | `2-p2d.md`, "Store reads stay cold and never fill or touch `hot`" | every read | `ReadView`, `text` and `Reader` still; the new lend fills and renews |
@@ -326,7 +327,7 @@ The argument holds for the tree's verdicts, and it has no capacity. The gain is 
 | `2-p2a.md` §8 | a document's replica holds every branch | only the key `All` |
 | `2-s1.md` §8, with `2-p5.md` owner item 5 (c) | who keeps replicas per branch: P2's, then `deve-core`'s | the store's. Its rule "a replica that serves a view holds only that view" stays |
 | `2-s1.md` §8 (l. 426) | an LRU of documents | of `(document, key)`; texts of one document are evicted apart |
-| D103, D109 | 80 MiB for `view_budget` | owner point 5 |
+| D103 (1), D109 (3) | candidates: 96 MiB for `replica_budget` (D103), 80 MiB for `view_budget` (D109, in place of D103's 96) | 80 MiB for `replica_budget`; `view_budget` from P6's count; owner point 5 |
 | D86 (4) | two copies until a proof | superseded for texts, stands for the tree |
 | D79 | a module "copies it or asks for it, and never keeps a second writable copy" | the text can stay: `deve-core` asks. D86 (4) and D109 call it amended; owner point 3 |
 | `architecture.md` §5 | `deve-core` owns the view cache | it owns derived views; live texts are the ledger's |
@@ -399,7 +400,7 @@ No new matrix row (D86); no observable flow changes.
 2. **The store owns the live texts,** `deve-core` borrows them. *Recommended: yes.*
 3. **D79's wording.** D86 (4) and D109 say that sharing amends it. I find it satisfied: one module owns the current state, and the other asks. The one text `deve-core` keeps and moves itself is a lagging stream's, at an older position. *Recommended:* leave its text and record this reading in the decision.
 4. **The trusted entry may take rows of its own write transaction** (S1 §9), and **P2d's A3 and P5's `a3` get two counts.** The alternative is to judge such rows a second time, which A3 forbids as well. *Recommended: yes, limited as in the table.*
-5. **Two budgets with new meanings,** and D109's 80 MiB moves from `view_budget` to `replica_budget`. This changes D103's and D109's candidates. Alternatives: one joint LRU, or a remainder. *Recommended: two; the values are put to you with P6's count.*
+5. **Two budgets with new meanings,** and other candidates: 80 MiB for `replica_budget` in place of D103's 96, and a smaller `view_budget` than D109's 80. Alternatives: one joint LRU, or a remainder. *Recommended: two; the values are put to you with P6's count.*
 6. **Drop after a refused trial,** the view included, at the cost of one replay. *Recommended: yes.*
 7. **On a damaged store,** D78's rule of three answers instead of "every error unchanged". *Recommended: yes.*
 8. **New public surface** in `deve-ledger`; in `deve-crdt` one changed signature, and `applied_frontier` outside `testkit`. *Recommended: yes, with a D-number when part 1 starts.*
