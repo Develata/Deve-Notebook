@@ -143,6 +143,8 @@ async fn hello(
             *connected = Some(client);
             Ok(Poll::HelloByDeadline)
         }
+        // It is about to end, and another one can then be started.
+        Response::Error(Error::StoreStopped(_)) => Ok(Poll::Disconnected),
         Response::Error(Error::IncompatibleClient(detail)) => {
             Ok(Poll::Final(match detail.reason {
                 IncompatibleReason::Version(_) => FinalError::Version,
