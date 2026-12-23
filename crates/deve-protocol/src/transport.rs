@@ -3,7 +3,7 @@ mod tracker;
 use crate::limits::HostLimits;
 use futures_util::{Sink, Stream};
 use std::{
-    pin::Pin,
+    pin::{Pin, pin},
     task::{Context, Poll},
     time::Duration,
 };
@@ -254,16 +254,37 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
     }
     /// The next text message. Cancelling loses nothing.
     pub async fn message(&mut self) -> Result<Text, Error> {
+        match self.message_or(pin!(std::future::pending())).await? {
+            Some(text) => Ok(text),
+            None => unreachable!("a pending future never completes"),
+        }
+    }
+    /// [Socket::message], given up when `stop` completes: `None`. `stop` is
+    /// polled only while a message is awaited, never while a pong or a close
+    /// is on its way out. A message that is half here keeps what is left of
+    /// its read deadline, which does not run until the next call.
+    pub async fn message_or(
+        &mut self,
+        mut stop: Pin<&mut impl Future<Output = ()>>,
+    ) -> Result<Option<Text>, Error> {
+        self.reading(true);
         loop {
             let event = std::future::poll_fn(|cx| {
+                if stop.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(Ok(None));
+                }
                 self.check()?;
                 let r = self.read(cx);
                 self.arm(cx, None);
-                r
+                r.map_ok(Some)
             })
             .await?;
+            let Some(event) = event else {
+                self.reading(false);
+                return Ok(None);
+            };
             match event {
-                Event::Text(s) => return Ok(s),
+                Event::Text(s) => return Ok(Some(s)),
                 Event::Control => self.drained().await?,
                 other => {
                     let code = match other {
@@ -283,3 +304,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

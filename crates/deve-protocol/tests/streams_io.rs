@@ -393,6 +393,44 @@ fn a_version_without_heads_holds_credit_until_it_is_installed() {
     });
 }
 
+/// The next installable end, waited for in waits that are over at once.
+async fn given_up(client: &mut Client<tokio::io::DuplexStream>) -> Installable {
+    for _ in 0..10_000 {
+        let waited = client.event_or(tokio::task::yield_now()).await;
+        match waited.expect("the connection stays usable") {
+            Some(Event::Installable(i)) => return i,
+            Some(other) => panic!("{other:?}"),
+            None => {}
+        }
+    }
+    panic!("no end in 10,000 waits");
+}
+
+#[test]
+fn a_wait_that_is_given_up_loses_nothing() {
+    run(async {
+        // Commits of 900 KiB in a window of 2 MiB: the server goes on only as
+        // the client's acknowledgements arrive, so waits are given up while
+        // one is owed.
+        let (mut client, tip) = connected_with(3, u64::MAX, "x".repeat(300 << 10)).await;
+        client.call(&open()).await.unwrap();
+        let snapshot = given_up(&mut client).await;
+        install(&mut client, &snapshot).await;
+        tip.send(5).unwrap();
+        for number in 2u8..=5 {
+            let commit = given_up(&mut client).await;
+            assert_eq!(commit.cursor.0[0], number);
+            install(&mut client, &commit).await;
+        }
+        // Nothing is left: the wait ends with `stop`, and calls still go out.
+        let stop = time::sleep(Duration::from_secs(5));
+        assert!(client.event_or(stop).await.unwrap().is_none());
+        let close = Call::StreamClose(StreamClose { subscription: 1 });
+        let reply = client.call(&close).await.unwrap();
+        assert!(matches!(reply, Response::Result(Reply::StreamClose(_))));
+    });
+}
+
 /// Nothing more for a while.
 async fn still(client: &mut Client<tokio::io::DuplexStream>) {
     let waited = time::timeout(Duration::from_secs(1), client.next_event()).await;
