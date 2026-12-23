@@ -34,3 +34,15 @@ RUN export DEVE_BUILD_COMMIT="$(git rev-parse HEAD)" \
  && cp target/release/p5 /usr/local/bin/p5 \
  && test -z "$(git status --porcelain --untracked-files=all)"
 ENTRYPOINT ["p5"]
+
+# run-wire-container.sh: the product host, the wire driver and the corpus's
+# setup. Built one package at a time, so no feature of the bench reaches deve.
+FROM source AS wire
+RUN export DEVE_BUILD_COMMIT="$(git rev-parse HEAD)" \
+ && cargo build --locked --release -p deve-proto-bench --features metrics \
+ && cp target/release/deve-proto-bench /usr/local/bin/spike2 \
+ && cargo build --locked --release -p deve-proto-bench --features wire --bin wire \
+ && cp target/release/wire /usr/local/bin/wire \
+ && cargo build --locked --release -p deve \
+ && cp target/release/deve /usr/local/bin/deve \
+ && test -z "$(git status --porcelain --untracked-files=all)"

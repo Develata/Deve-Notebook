@@ -5683,6 +5683,38 @@ lane = "linux+macos"
 tests = [{ binary = "deve::ipc_streams", test = "ipc_slow_subscriber_transactions" }]
 
 [[flows]]
+id = "ipc_stream_keeps_up"
+outcome = "A stream behind the tip is sent many commits in one turn of the engine, with the pushes of one at a time, so it has what it missed in a bounded number of turns while another connection writes without pause."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-9.md#A. A run of pushes in one turn"
+quote = "A turn of the engine builds a run of pushes of one stream"
+covers = ["subscription-backpressure"]
+state = "required"
+mode = "automated"
+lane = "linux+macos"
+tests = [{ binary = "deve::ipc_streams", test = "ipc_stream_keeps_up" }, { binary = "deve::ipc_streams", test = "ipc_stream_run_ends_at_a_replay" }, { binary = "deve::ipc_streams", test = "ipc_stream_run_differential" }, { binary = "deve-protocol::protocol", test = "streams::a_run_of_any_length_sends_what_one_at_a_time_sends" }, { binary = "deve-protocol::protocol", test = "streams::a_run_is_taken_as_far_as_its_bounds_and_the_credit_go" }, { binary = "deve-protocol::protocol", test = "streams::a_close_or_a_halt_inside_a_run" }, { binary = "deve", test = "host::stream::tests::a_run_stops_at_the_bound_of_its_pull" }]
+control = { spec = "docs/work/2-p6-9.md#A. A run of pushes in one turn", quote = "one push a turn (80 turns for 40 commits)" }
+
+[[flows]]
+id = "ipc_stream_no_history_walk"
+outcome = "A snapshot is read at the version the host already has for its cut, without a walk of the history to derive it again."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-9.md#B. No history walk for a version the host has"
+quote = "A snapshot's pages read at the version the host already has"
+covers = ["snapshot-subscription"]
+state = "required"
+mode = "automated"
+lane = "linux+macos"
+tests = [{ binary = "deve::ipc_streams", test = "ipc_stream_no_history_walk" }, { binary = "deve-core::views", test = "streams::streams_follow_every_fixture_commit" }, { binary = "deve-core::views", test = "streams::streams_follow_a_long_run_of_concurrent_edits" }]
+control = { spec = "docs/work/2-p6-9.md#B. No history walk for a version the host has", quote = "a page that derives its version again" }
+
+[[flows]]
 id = "ipc_version_refusal"
 outcome = "A client with an unsupported version is refused before any write, as verified after reconnect with the supported version."
 surface = "ipc"
@@ -5924,6 +5956,38 @@ state = "planned"
 mode = "automated"
 lane = "linux+macos"
 external = { artifact = "target/acceptance/{source_sha}/p6/{os}/ipc_buffer_idle_measurement.json", fields = ["source_sha", "toolchain", "inputs_sha256", "seed", "workload", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "profiles", "connections", "idle_memory"] }
+
+[[flows]]
+id = "clippy_bench_wire"
+outcome = "Clippy checks all deve-proto-bench targets with wire enabled and exits successfully with warnings denied."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-9.md#7. The wire driver (spec; D102 allows the crate edge)"
+quote = "cargo clippy --locked -p deve-proto-bench --all-targets --features wire -- -D warnings"
+covers = ["deve-proto-bench"]
+state = "required"
+mode = "automated"
+lane = "pr"
+packages = ["deve-proto-bench"]
+external = { artifact = "target/acceptance/{source_sha}/p6/clippy_bench_wire.json", command = "cargo clippy --locked -p deve-proto-bench --all-targets --features wire -- -D warnings", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+
+[[flows]]
+id = "test_bench_wire"
+outcome = "The wire driver's tests pass: its smoke runs the load through the product host and ends with every watched document as the host has it."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-9.md#7. The wire driver (spec; D102 allows the crate edge)"
+quote = "cargo test --locked -p deve-proto-bench --features wire"
+covers = ["deve-proto-bench"]
+state = "required"
+mode = "automated"
+lane = "pr"
+packages = ["deve-proto-bench", "deve"]
+external = { artifact = "target/acceptance/{source_sha}/p6/test_bench_wire.json", command = "cargo test --locked -p deve-proto-bench --features wire", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
 
 [[flows]]
 id = "ipc_buffer_latency_measurement"

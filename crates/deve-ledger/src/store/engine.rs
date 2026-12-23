@@ -626,30 +626,12 @@ pub(super) struct Text {
     totals: Limits,
 }
 
-// P2d-3 M5, in events, inserted scalars, parent links and fixed bytes.
-pub(super) const REPLICA_CHARGE: [u64; 4] = [108, 5, 40, 4644];
-
-pub(super) fn replica_charge(totals: Limits) -> Option<u64> {
-    let [events, chars, links] = totals.fields().map(u128::from);
-    let [a, b, c, d] = REPLICA_CHARGE.map(u128::from);
-    u64::try_from(a * events + b * chars + c * links + d).ok()
-}
-
-pub(super) fn add_event(totals: Limits, chars: u64, parents: usize) -> Result<Limits> {
-    let add = |a: u64, b: u64| a.checked_add(b).ok_or(StoreError::CounterOverflow);
-    Ok(Limits {
-        events: add(totals.events, 1)?,
-        chars: add(totals.chars, chars)?,
-        parent_links: add(totals.parent_links, parents as u64)?,
-    })
-}
-
-pub(super) fn add_text_event(totals: Limits, event: &TextEvent) -> Result<Limits> {
-    let chars = match &event.op {
-        TextOp::Insert { text, .. } => text.chars().count() as u64,
-        _ => 0,
-    };
-    add_event(totals, chars, event.text_parents.len())
+/// The bytes a cached text replica holds, for the judging replicas and the
+/// views alike: the value `T` it is kept in and the replica's own heap
+/// (D106). It is read when a cache takes the entry, since every applied or
+/// refused op can change it.
+pub(super) fn text_charge<T>(replica: &EgWalkerText) -> u64 {
+    size_of::<T>() as u64 + replica.heap_bytes()
 }
 
 impl Text {
@@ -740,8 +722,8 @@ impl Text {
         self.replica.apply_checked(event, past)
     }
 
-    pub(super) fn charge(&self) -> Option<u64> {
-        replica_charge(self.totals)
+    pub(super) fn charge(&self) -> u64 {
+        text_charge::<Self>(&self.replica)
     }
 
     #[cfg(feature = "testkit")]
@@ -753,8 +735,18 @@ impl Text {
             && self.replica.applied_frontier() == other.replica.applied_frontier()
     }
 
+    /// The document's totals after `event`, for the store's limits.
     fn next_totals(&self, event: &TextEvent) -> Result<Limits> {
-        add_text_event(self.totals, event)
+        let add = |a: u64, b: u64| a.checked_add(b).ok_or(StoreError::CounterOverflow);
+        let chars = match &event.op {
+            TextOp::Insert { text, .. } => text.chars().count() as u64,
+            _ => 0,
+        };
+        Ok(Limits {
+            events: add(self.totals.events, 1)?,
+            chars: add(self.totals.chars, chars)?,
+            parent_links: add(self.totals.parent_links, event.text_parents.len() as u64)?,
+        })
     }
 }
 

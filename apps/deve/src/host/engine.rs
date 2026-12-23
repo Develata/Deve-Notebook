@@ -267,7 +267,7 @@ impl Client {
                 self.busy = true;
                 Point::Answer(self.conn)
             }
-            Completion::Page(..) => {
+            Completion::Pages(..) => {
                 self.busy = true;
                 Point::Page(self.conn)
             }
@@ -479,8 +479,8 @@ impl Writer {
             if self.failure.is_some() {
                 return None;
             }
-            return match self.streams().page(&pull) {
-                Ok(page) => Some(Completion::Page(pull.subscription, page)),
+            return match self.streams().run(&pull) {
+                Ok(pages) => Some(Completion::Pages(pull.subscription, pages)),
                 Err(error) => {
                     self.fail(error);
                     None

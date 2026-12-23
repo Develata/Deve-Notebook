@@ -248,6 +248,17 @@ pub fn splice_call(
     head: OpId,
     splices: &[(u32, u32, &str)],
 ) -> Call<'static> {
+    splice_on(f, n, doc, &[head], splices)
+}
+
+/// `splice_call` based on every one of `heads`.
+pub fn splice_on(
+    f: &Fixture,
+    n: u16,
+    doc: NodeId,
+    heads: &[OpId],
+    splices: &[(u32, u32, &str)],
+) -> Call<'static> {
     let mut id = [0; 16];
     id[..2].copy_from_slice(&n.to_be_bytes());
     let splices = splices
@@ -262,7 +273,7 @@ pub fn splice_call(
         doc,
         base: CommandBase {
             branch: BranchId::MAIN,
-            base: [head].into(),
+            base: heads.iter().copied().collect(),
             intent: IntentId(id),
         },
         merge: false,

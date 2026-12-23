@@ -6,7 +6,7 @@ use super::*;
 use deve_core::Subscription;
 use deve_core::{
     CommitEvent, Node, StreamChange, StreamLimit, StreamOffset, StreamStep, Taken, TextChange,
-    TextRun, TreeChange, ViewDelta,
+    TextRun, TreeChange, ViewDelta, WideScope,
 };
 use deve_ledger::store::{
     DeliveryBudget, DeliveryPosition, LiveCutInvalid, StoreError, ViewUpdateFault, ViewUpdatePoint,
@@ -15,7 +15,7 @@ use deve_ledger::store::{
 use deve_model::ActorId;
 use deve_model::IntentKey;
 use proptest::prelude::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 const NO_LIMIT: StreamLimit = StreamLimit {
@@ -46,6 +46,17 @@ fn joined(edits: &[TextChange]) -> Vec<TextChange> {
         out.push(edit.clone());
     }
     out
+}
+
+/// The version of `scope` as a walk of the history derives it from `version`.
+fn walked(e: &Engine, branch: BranchId, scope: Scope, version: &Frontier) -> Frontier {
+    let docs = match scope {
+        Scope::Tree => BTreeSet::new(),
+        Scope::Document(doc) => BTreeSet::from([doc]),
+    };
+    let at = At::Frontier(version.clone());
+    e.scope_version(branch, &at, WideScope::Docs(&docs))
+        .unwrap()
 }
 
 /// The changes of one commit, as a stream read them.
@@ -345,6 +356,11 @@ impl Follow {
                 ));
             }
             assert_eq!(client.position, engine.delivery_position());
+            // The version a stream has is the one its history gives.
+            assert_eq!(
+                walked(engine, client.branch, client.scope, &client.version),
+                client.version
+            );
             // A stream opened now stands where this one has got to.
             let opened = engine.stream_open(client.branch, client.scope).unwrap();
             assert_eq!(
@@ -363,6 +379,8 @@ impl Follow {
         for (b, scope, position, version) in &self.cuts {
             let resumed = self.engine.stream_resume(*b, *scope, *position).unwrap();
             assert_eq!(resumed.as_ref(), Ok(version));
+            // So a page may read at it as it is, whatever was committed since.
+            assert_eq!(&walked(&self.engine, *b, *scope, version), version);
         }
     }
 }

@@ -249,6 +249,7 @@
 
 use super::control::{self, Flip};
 use super::doc::Doc;
+use super::heap;
 use super::seq::{Cursor, Item, Seq, Summary};
 use super::since::DiffRun;
 use super::store::{Kind, Store};
@@ -574,6 +575,27 @@ impl control::Counts for PrepCounts<'_> {
 }
 
 impl Walker {
+    /// The bytes of its containers (`heap` module docs).
+    pub(super) fn heap(&self) -> usize {
+        let Self {
+            base: _,
+            seq,
+            keymap,
+            left_stops,
+            prepare,
+            targets,
+            pool,
+            pc,
+        } = self;
+        seq.heap()
+            + heap::btree_map(keymap)
+            + heap::btree_map(left_stops)
+            + heap::vec(prepare)
+            + heap::vec(targets)
+            + heap::vec(pool)
+            + heap::vec(pc)
+    }
+
     /// A state at the critical version `prefix(base)`, whose visible text
     /// has `base_len` characters, represented as one base run. Tree nodes
     /// hold at most `cap` entries.
@@ -614,6 +636,15 @@ impl Walker {
     /// Number of records.
     pub(super) fn record_count(&self) -> usize {
         self.seq.len()
+    }
+
+    /// As `Store::take_maps`.
+    #[cfg(test)]
+    pub(super) fn take_maps(&mut self) -> (BTreeMap<Key, u32>, BTreeMap<Key, Key>) {
+        (
+            std::mem::take(&mut self.keymap),
+            std::mem::take(&mut self.left_stops),
+        )
     }
 
     /// Number of visible characters in the prepare version.

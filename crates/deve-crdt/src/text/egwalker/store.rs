@@ -67,6 +67,7 @@
 //! index is the exception: it rehashes into a table of twice the size, a
 //! pause of about 1.4 ms at 100,000 events on the development Mac.
 
+use super::heap;
 use deve_model::{ActorId, IntentId, OpId};
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -75,14 +76,17 @@ use std::fmt;
 use std::hash::BuildHasher;
 
 /// Elements per chunk of a [`Chunked`] vector.
-const CHUNK: usize = 4096;
+pub(super) const CHUNK: usize = 4096;
 
 /// An append-only vector stored in fixed-size chunks.
 ///
 /// Invariant: every chunk but the last holds exactly `CHUNK` elements; the
 /// last holds `1..=CHUNK` (no chunk is empty). The first chunk grows like a
 /// `Vec`, so small replicas (the exhaustive tests clone millions) stay small;
-/// later chunks are allocated with capacity `CHUNK` once.
+/// later chunks are allocated with capacity `CHUNK` once. No chunk's capacity
+/// passes `CHUNK`: the last chunk of a clone starts at its length, and would
+/// double past it. So a full chunk has exactly that capacity, and
+/// [`Chunked::heap`] needs only the last one's.
 #[derive(Clone)]
 pub(super) struct Chunked<T> {
     chunks: Vec<Vec<T>>,
@@ -107,7 +111,12 @@ impl<T> Chunked<T> {
 
     pub(super) fn push(&mut self, value: T) {
         match self.chunks.last_mut() {
-            Some(c) if c.len() < CHUNK => c.push(value),
+            Some(c) if c.len() < CHUNK => {
+                if c.len() == c.capacity() {
+                    c.reserve_exact(c.len().max(4).min(CHUNK - c.len()));
+                }
+                c.push(value);
+            }
             _ => {
                 let mut c = if self.chunks.is_empty() {
                     Vec::new()
@@ -179,6 +188,18 @@ impl<T> Chunked<T> {
                 let hi = (end - base).min(c.len());
                 &c[lo..hi]
             })
+    }
+}
+
+impl<T: Copy> Chunked<T> {
+    /// The bytes of the chunks and of their list, in constant time.
+    pub(super) fn heap(&self) -> usize {
+        let Self { chunks, len: _ } = self;
+        let full = chunks.len().saturating_sub(1);
+        debug_assert!(chunks[..full].iter().all(|c| c.capacity() == CHUNK));
+        chunks.capacity() * size_of::<Vec<T>>()
+            + full * CHUNK * size_of::<T>()
+            + chunks.last().map_or(0, heap::vec)
     }
 }
 
@@ -321,6 +342,42 @@ impl LookupCount {
 }
 
 impl Store {
+    /// The bytes of its containers (`heap` module docs).
+    pub(super) fn heap(&self) -> usize {
+        let Self {
+            ids,
+            recs,
+            starts,
+            parents,
+            text,
+            authors,
+            author_index,
+            index,
+            intent_prev,
+            intent_last,
+            ctl_pool,
+            controls,
+            ctl_ends,
+            #[cfg(any(test, feature = "testkit"))]
+                limit: _,
+            #[cfg(any(test, feature = "testkit"))]
+                lookups: _,
+        } = self;
+        ids.heap()
+            + recs.heap()
+            + starts.heap()
+            + parents.heap()
+            + text.heap()
+            + heap::vec(authors)
+            + heap::btree_map(author_index)
+            + index.heap()
+            + intent_prev.heap()
+            + heap::hash_map(intent_last)
+            + ctl_pool.heap()
+            + controls.heap()
+            + ctl_ends.heap()
+    }
+
     /// Number of events.
     pub(super) fn len(&self) -> usize {
         self.recs.len()
@@ -508,6 +565,16 @@ impl Store {
             && below(self.parents.len().checked_add(parents))
     }
 
+    /// Moves the two maps out: std does not tell their bytes, so `heap`'s
+    /// tests drop them apart.
+    #[cfg(test)]
+    pub(super) fn take_maps(&mut self) -> (BTreeMap<ActorId, u32>, HashMap<(u32, IntentId), u32>) {
+        (
+            std::mem::take(&mut self.author_index),
+            std::mem::take(&mut self.intent_last),
+        )
+    }
+
     /// Total entries of the control lists. Test support.
     #[cfg(test)]
     pub(super) fn ctl_pool_len(&self) -> usize {
@@ -688,6 +755,16 @@ struct IdIndex {
 }
 
 impl IdIndex {
+    /// The bytes of the slots.
+    fn heap(&self) -> usize {
+        let Self {
+            slots,
+            len: _,
+            hasher: _,
+        } = self;
+        heap::vec(slots)
+    }
+
     fn slot_of(&self, id: &OpId) -> usize {
         // Truncation is the point: the low bits pick the slot.
         (self.hasher.hash_one(id) as usize) & (self.slots.len() - 1)
@@ -768,6 +845,12 @@ pub(super) struct Critical {
 }
 
 impl Critical {
+    /// The bytes of the stack and of the frontier pool.
+    pub(super) fn heap(&self) -> usize {
+        let Self { stack, pool } = self;
+        stack.heap() + pool.heap()
+    }
+
     /// The stack holding only the empty prefix.
     pub(super) fn new() -> Self {
         let mut c = Self::default();

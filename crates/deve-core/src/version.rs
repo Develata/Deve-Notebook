@@ -148,6 +148,17 @@ pub(crate) fn replay_heads(
     replay(cut, &mut cut.frontier_l(frontier), branch, target)
 }
 
+#[cfg(feature = "testkit")]
+thread_local! {
+    static WALKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Testkit: the history rows this thread has visited to find versions.
+#[cfg(feature = "testkit")]
+pub fn test_history_rows() -> u64 {
+    WALKED.get()
+}
+
 fn replay(
     cut: &ReadCut<'_>,
     query: &mut deve_ledger::store::ReadFrontier<'_>,
@@ -156,6 +167,8 @@ fn replay(
 ) -> deve_ledger::store::Result<Frontier> {
     let mut heads = std::collections::BTreeSet::new();
     cut.visit_history(target, None, |_, id| {
+        #[cfg(feature = "testkit")]
+        WALKED.set(WALKED.get() + 1);
         if visible_header(&header(cut, id)?, branch) && query.contains(id)? == Some(true) {
             for &parent in op(cut, id)?.parents.iter() {
                 // Another child may already have removed this parent. Check

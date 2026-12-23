@@ -9,7 +9,7 @@ use super::lifecycle::Versions;
 use super::probes::kept_body;
 use super::reach::{FrontierQuery, Index};
 use super::replay::IndexedReplayPast;
-use super::{Admission, CommitInfo, Limits, Reader, Result, StoreError};
+use super::{Admission, CommitInfo, Reader, Result, StoreError};
 use crate::{State, key_is_valid};
 use deve_crdt::ReplayError;
 use deve_crdt::text::{ChangeSink, DiffRun, EgWalkerText};
@@ -35,13 +35,14 @@ pub struct TextView {
     doc: DocId,
     branch: BranchId,
     replica: EgWalkerText,
-    totals: Option<Limits>,
 }
 
 impl TextView {
-    /// Estimated byte charge, using the judging cache's formula.
+    /// The bytes this view holds, itself included, counted as the judging
+    /// cache counts its replicas. Always `Some`; only a tree's sum can
+    /// overflow.
     pub fn charge(&self) -> Option<u64> {
-        self.totals.and_then(engine::replica_charge)
+        Some(engine::text_charge::<Self>(&self.replica))
     }
 
     /// Streams run-form character identities in current visible order.
@@ -116,13 +117,7 @@ impl TextView {
         let mut past = IndexedReplayPast::new(rows, op);
         let event = text_event(id, op)?;
         let result = self.replica.apply_checked(&event, &mut past);
-        let judgment = past.judgment(result, "text preview")?;
-        if judgment.is_ok() {
-            self.totals = self
-                .totals
-                .and_then(|totals| engine::add_text_event(totals, &event).ok());
-        }
-        Ok(judgment)
+        past.judgment(result, "text preview")
     }
 }
 
@@ -304,11 +299,7 @@ impl Reader {
                 let applied = view
                     .replica
                     .apply_admitted_reporting(&event, &mut past, sink);
-                past.finish(applied, "text view update")?;
-                view.totals = view
-                    .totals
-                    .and_then(|totals| engine::add_text_event(totals, &event).ok());
-                Ok(())
+                past.finish(applied, "text view update")
             },
         )
     }
@@ -382,7 +373,6 @@ pub(super) fn load_text<T: ReadableTable<Key, Value>>(
     #[cfg(feature = "testkit")]
     let _load = super::Point::ViewLoadBegin.enter();
     let mut replica = EgWalkerText::new();
-    let mut totals = Some(Limits::uniform(0));
     let work = load(
         rows,
         versions,
@@ -391,7 +381,6 @@ pub(super) fn load_text<T: ReadableTable<Key, Value>>(
         branch,
         |id, op, past| {
             let event = text_event(id, op)?;
-            totals = totals.and_then(|totals| engine::add_text_event(totals, &event).ok());
             Ok(replica.apply_admitted(&event, past))
         },
     )?;
@@ -401,7 +390,6 @@ pub(super) fn load_text<T: ReadableTable<Key, Value>>(
                 doc,
                 branch,
                 replica,
-                totals,
             },
             work,
         )

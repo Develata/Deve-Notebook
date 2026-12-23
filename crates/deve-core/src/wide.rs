@@ -205,13 +205,14 @@ impl Engine {
         })
     }
 
-    /// Reads at an explicit version. A position names the next node or scalar.
+    /// Reads at an explicit version, which is taken as it is: no history is
+    /// walked to derive it again. A position names the next node or scalar.
     /// Use view_get_page for token continuations with FrontierUnknown semantics.
-    pub fn view_wide_page<'v>(
+    pub fn view_wide_page<'v, 's>(
         &mut self,
         branch: BranchId,
         version: &'v Frontier,
-        scope: WideScope<'_>,
+        scope: impl Into<ViewScope<'s>>,
         position: Option<WidePosition>,
         limit: NonZeroUsize,
     ) -> Result<WidePage<'v>, ReadError> {

@@ -546,10 +546,12 @@ dependencies = [
  "deve-crdt",
  "deve-ledger",
  "deve-model",
+ "deve-protocol",
  "redb",
  "ropey",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
