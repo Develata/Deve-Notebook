@@ -1,0 +1,241 @@
+//! The user's private state root (P7, "The state root and the places").
+//!
+//! Every directory is checked before use, and is durable in its parent: whoever
+//! creates one, or finds one, fsyncs the parent first, since its creator may have
+//! died before that (S2 §1.8). Which repository's files lie where is not decided here.
+
+use crate::key_file::{Directory, parent_directory, sync_parent};
+#[cfg(test)]
+use crate::test_support::checkpoint;
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
+
+/// A directory of the state root that cannot be used.
+#[derive(Debug, thiserror::Error)]
+pub enum StateError {
+    /// It is not a directory of this user alone. Nothing is repaired.
+    #[error("StateInsecure: {}", path.display())]
+    Insecure {
+        /// The directory.
+        path: PathBuf,
+    },
+    /// Another failure under the state root.
+    #[error("StateIo: {}: {source}", path.display())]
+    Io {
+        /// The file or directory.
+        path: PathBuf,
+        /// The system's error.
+        source: io::Error,
+    },
+}
+
+impl StateError {
+    pub(crate) fn io(path: PathBuf) -> impl FnOnce(io::Error) -> Self {
+        |source| Self::Io { path, source }
+    }
+
+    fn opening(path: &Path, source: io::Error) -> Self {
+        let path = path.to_owned();
+        match source.raw_os_error() {
+            // The private check's own refusal, or something other than a directory.
+            None if source.kind() == io::ErrorKind::PermissionDenied => Self::Insecure { path },
+            Some(libc::ENOTDIR | libc::ELOOP) => Self::Insecure { path },
+            _ => Self::Io { path, source },
+        }
+    }
+}
+
+/// `~/.deve` from the account record, never from `HOME`.
+pub fn default_root() -> io::Result<PathBuf> {
+    Ok(crate::unlock::account_home()?.join(".deve"))
+}
+
+/// The open state root.
+#[derive(Debug)]
+pub struct StateRoot {
+    path: PathBuf,
+    directory: Directory,
+}
+
+impl StateRoot {
+    /// Open the root, creating it if it is missing. Its parent must exist.
+    pub fn open(path: &Path) -> Result<Self, StateError> {
+        let directory = Directory::open_or_create_private(path)
+            .map_err(|source| StateError::opening(path, source))?;
+        Self::durable(path, directory)
+    }
+
+    /// Open the root for a command that only reads, which creates nothing.
+    pub fn find(path: &Path) -> Result<Option<Self>, StateError> {
+        match Directory::open_private(path) {
+            Ok(directory) => Self::durable(path, directory).map(Some),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(source) => Err(StateError::opening(path, source)),
+        }
+    }
+
+    fn durable(path: &Path, directory: Directory) -> Result<Self, StateError> {
+        sync_parent(path).map_err(StateError::io(parent_directory(path).to_owned()))?;
+        Ok(Self {
+            path: path.to_owned(),
+            directory,
+        })
+    }
+
+    /// Where a name under the root lies.
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.path.join(name)
+    }
+
+    /// Open a directory of the root, creating it if it is missing.
+    pub(crate) fn directory(&self, name: &str) -> Result<Directory, StateError> {
+        let path = self.path(name);
+        let directory = Directory::open_or_create_private(&path)
+            .map_err(|source| StateError::opening(&path, source))?;
+        self.sync()?;
+        Ok(directory)
+    }
+
+    /// Open a directory of the root for a command that only reads.
+    pub(crate) fn find_directory(&self, name: &str) -> Result<Option<Directory>, StateError> {
+        let path = self.path(name);
+        match Directory::open_private(&path) {
+            Ok(directory) => {
+                self.sync()?;
+                Ok(Some(directory))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(source) => Err(StateError::opening(&path, source)),
+        }
+    }
+
+    fn sync(&self) -> Result<(), StateError> {
+        self.directory
+            .sync()
+            .map_err(StateError::io(self.path.clone()))?;
+        #[cfg(test)]
+        checkpoint("root-synced");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{Process, forget_synced_names, is_durable, traced, worker};
+    use std::{
+        fs::{self, Permissions},
+        os::unix::fs::PermissionsExt,
+    };
+
+    fn mode(path: &Path) -> u32 {
+        path.metadata().unwrap().permissions().mode() & 0o7777
+    }
+
+    #[test]
+    fn a_new_root_and_its_directories_are_private_under_any_umask() {
+        if let Some((scratch, _)) = worker() {
+            // SAFETY: this child process runs no other test, and sets only its own mask.
+            #[allow(unsafe_code)]
+            unsafe {
+                libc::umask(0o200)
+            };
+            let root = StateRoot::open(&scratch.join("root")).unwrap();
+            root.directory("journal").unwrap();
+            return;
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let test = "state::tests::a_new_root_and_its_directories_are_private_under_any_umask";
+        Process::spawn(test, scratch.path(), "child", "", "").wait_success();
+        assert_eq!(mode(&scratch.path().join("root")), 0o700);
+        assert_eq!(mode(&scratch.path().join("root/journal")), 0o700);
+    }
+
+    #[test]
+    fn a_directory_is_durable_before_it_is_used_also_when_it_was_found() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("root");
+        for _ in 0..2 {
+            forget_synced_names();
+            let stages = traced(|| {
+                let root = StateRoot::open(&path).unwrap();
+                assert!(is_durable(scratch.path(), &path, false));
+                root.directory("journal").unwrap();
+                assert!(is_durable(scratch.path(), &path.join("journal"), false));
+            });
+            assert_eq!(
+                stages,
+                ["parent-synced", "directory-synced", "root-synced"],
+                "the root in its parent, then journal/ in the root"
+            );
+        }
+        forget_synced_names();
+        let stages = traced(|| {
+            let root = StateRoot::find(&path).unwrap().unwrap();
+            root.find_directory("journal").unwrap().unwrap();
+            assert!(is_durable(scratch.path(), &path.join("journal"), false));
+        });
+        assert_eq!(stages, ["parent-synced", "directory-synced", "root-synced"]);
+    }
+
+    #[test]
+    fn a_read_creates_nothing() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("root");
+        assert!(StateRoot::find(&path).unwrap().is_none());
+        assert!(!path.exists());
+        let root = StateRoot::open(&path).unwrap();
+        assert!(root.find_directory("journal").unwrap().is_none());
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_directory_that_is_not_the_users_alone_is_refused_and_not_repaired() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("root");
+        let root = StateRoot::open(&path).unwrap();
+        let insecure = |result: Result<(), StateError>, at: &Path| {
+            assert!(
+                matches!(&result, Err(StateError::Insecure { path }) if path == at),
+                "{result:?}"
+            );
+        };
+
+        let journal = path.join("journal");
+        fs::create_dir(&journal).unwrap();
+        for bad in [0o710, 0o701, 0o770, 0o755] {
+            fs::set_permissions(&journal, Permissions::from_mode(bad)).unwrap();
+            insecure(root.directory("journal").map(drop), &journal);
+            insecure(root.find_directory("journal").map(drop), &journal);
+            assert_eq!(mode(&journal), bad);
+        }
+
+        let elsewhere = scratch.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::set_permissions(&elsewhere, Permissions::from_mode(0o700)).unwrap();
+        let link = path.join("rejected");
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        insecure(root.directory("rejected").map(drop), &link);
+        let file = path.join("drafts");
+        fs::write(&file, []).unwrap();
+        insecure(root.directory("drafts").map(drop), &file);
+
+        fs::set_permissions(&path, Permissions::from_mode(0o750)).unwrap();
+        insecure(StateRoot::open(&path).map(drop), &path);
+        insecure(StateRoot::find(&path).map(drop), &path);
+        assert_eq!(mode(&path), 0o750);
+    }
+
+    #[test]
+    fn a_missing_parent_is_an_io_error_that_names_the_root() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("missing/root");
+        assert!(matches!(
+            StateRoot::open(&path),
+            Err(StateError::Io { path: at, source })
+                if at == path && source.kind() == io::ErrorKind::NotFound
+        ));
+    }
+}

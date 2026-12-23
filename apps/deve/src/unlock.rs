@@ -9,9 +9,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::ptr;
 
-#[cfg(feature = "owner")]
-use crate::key_file::Directory;
 use crate::key_file::uid;
+#[cfg(feature = "owner")]
+use crate::key_file::{Directory, sync_parent};
 
 /// The exclusive lock for a root-key derivation. Dropping it releases the lock.
 #[cfg(feature = "owner")]
@@ -28,13 +28,15 @@ impl UnlockLock {
         let root = crate::test_support::state_root();
 
         let directory = Directory::open_or_create_private(&root)?;
+        // The root may be new, or its creator may have died before this (S2 §1.8, r5).
+        sync_parent(&root)?;
         let file = directory.lock(c"unlock.lock")?;
         Ok(Self { _file: file })
     }
 }
 
-// P7 will specify the state root. Use the OS account record for now, so
-// repository paths and changes to HOME or XDG_STATE_HOME cannot split the lock.
+// The OS account record, so that repository paths and changes to HOME or
+// XDG_STATE_HOME cannot split the lock (P7, "The state root and the places").
 pub(crate) fn account_home() -> io::Result<PathBuf> {
     let mut buffer = vec![0_u8; 1024];
     loop {
@@ -93,5 +95,16 @@ mod tests {
     #[test]
     fn os_account_home_is_absolute() {
         assert!(super::account_home().unwrap().is_absolute());
+    }
+
+    #[cfg(feature = "owner")]
+    #[test]
+    fn the_state_root_is_durable_before_its_lock_is_used() {
+        for _ in 0..2 {
+            let stages = crate::test_support::traced(|| {
+                super::UnlockLock::acquire().unwrap();
+            });
+            assert_eq!(stages, ["parent-synced"]);
+        }
     }
 }

@@ -31,6 +31,8 @@ mod identity_tests;
 #[cfg(all(feature = "owner", unix))]
 pub mod init;
 #[cfg(unix)]
+pub mod journal;
+#[cfg(unix)]
 mod key_file;
 pub mod launch;
 #[cfg(feature = "owner")]
@@ -41,6 +43,8 @@ pub mod root_file;
 pub mod root_payload;
 #[cfg(all(feature = "owner", unix))]
 pub mod root_signer;
+#[cfg(unix)]
+pub mod state;
 #[cfg(all(test, unix))]
 mod test_support;
 #[cfg(unix)]

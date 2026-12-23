@@ -23,6 +23,17 @@ pub(crate) fn parent_directory(path: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
+/// Make a directory's own name durable.
+pub(crate) fn sync_parent(path: &Path) -> io::Result<()> {
+    let parent = File::open(parent_directory(path))?;
+    parent.sync_all()?;
+    #[cfg(test)]
+    crate::test_support::synced(&parent, Some(Directory(parent.try_clone()?).names()?));
+    #[cfg(test)]
+    crate::test_support::checkpoint("parent-synced");
+    Ok(())
+}
+
 #[cfg(feature = "owner")]
 pub(crate) fn filename(path: &Path) -> io::Result<CString> {
     let name = path
@@ -72,7 +83,7 @@ fn publication_stem(name: &CStr) -> Vec<u8> {
     [b".".as_slice(), name.to_bytes(), b"."].concat()
 }
 
-fn is_temp_name(name: &[u8], stem: &[u8]) -> bool {
+pub(crate) fn is_temp_name(name: &[u8], stem: &[u8]) -> bool {
     name.strip_prefix(stem)
         .and_then(|tail| tail.strip_suffix(b".tmp"))
         .is_some_and(|hex| {
@@ -147,6 +158,8 @@ impl Directory {
 
     pub(crate) fn sync(&self) -> io::Result<()> {
         self.0.sync_all()?;
+        #[cfg(test)]
+        crate::test_support::synced(&self.0, Some(self.names()?));
         #[cfg(test)]
         crate::test_support::checkpoint("directory-synced");
         Ok(())
@@ -317,21 +330,16 @@ impl Directory {
     }
 
     fn clean_temps(&self, stem: &[u8]) -> io::Result<()> {
-        let mut names = Vec::new();
-        let mut stream = DirStream::open(self)?;
-        while let Some(name) = stream.next()? {
-            if is_temp_name(name.to_bytes(), stem) {
-                names.push(name.to_owned());
-            }
-        }
         // Leave the directory unchanged during iteration.
-        for name in names {
-            self.unlink(&name)?;
+        for name in self.names()? {
+            if is_temp_name(name.to_bytes(), stem) {
+                self.unlink(&name)?;
+            }
         }
         Ok(())
     }
 
-    fn link(&self, source: &CStr, target: &CStr) -> io::Result<()> {
+    pub(crate) fn link(&self, source: &CStr, target: &CStr) -> io::Result<()> {
         let fd = self.0.as_raw_fd();
         // SAFETY: both names are valid C strings and fd is the live directory.
         #[allow(unsafe_code)]
@@ -339,7 +347,28 @@ impl Directory {
         status_ok(status)
     }
 
-    fn unlink(&self, name: &CStr) -> io::Result<()> {
+    /// Replace `target` if it exists.
+    pub(crate) fn rename(&self, source: &CStr, target: &CStr) -> io::Result<()> {
+        let fd = self.0.as_raw_fd();
+        // SAFETY: both names are valid C strings and fd is the live directory.
+        #[allow(unsafe_code)]
+        let status = unsafe { libc::renameat(fd, source.as_ptr(), fd, target.as_ptr()) };
+        status_ok(status)
+    }
+
+    /// Every name in the directory but `.` and `..`, in no order.
+    pub(crate) fn names(&self) -> io::Result<Vec<CString>> {
+        let mut names = Vec::new();
+        let mut stream = DirStream::open(self)?;
+        while let Some(name) = stream.next()? {
+            if name != c"." && name != c".." {
+                names.push(name.to_owned());
+            }
+        }
+        Ok(names)
+    }
+
+    pub(crate) fn unlink(&self, name: &CStr) -> io::Result<()> {
         // SAFETY: name is a valid C string and fd is the live directory.
         #[allow(unsafe_code)]
         let status = unsafe { libc::unlinkat(self.0.as_raw_fd(), name.as_ptr(), 0) };
