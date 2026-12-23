@@ -181,6 +181,8 @@ fn ipc_subscriber_queue_bound() {
         let mut scene = Scene::new(&f, host.client().await.0).await;
         let (mut raw, _) = host.connected().await;
         let id = raw_open(&mut raw, "open", scene.scope(), SMALL).await;
+        // The answer comes before the snapshot's cut, which must not hold a commit.
+        watch.until(Point::Page(0), 1).await;
         // Nothing is read and nothing is acknowledged from here on.
         for _ in 0..20 {
             scene.prepend("x").await;
@@ -191,7 +193,9 @@ fn ipc_subscriber_queue_bound() {
         }
         // Forty more commits ask the engine for nothing more.
         assert_eq!(watch.settled(Point::Page(0)).await, first);
-        assert!((2..40).contains(&first), "{first}");
+        // At most: two pushes and the empty page at the tip for the snapshot and for each
+        // of the first twenty commits, and the push that finds no credit.
+        assert!((2..=3 * 21 + 1).contains(&first), "{first}");
         // Nothing was lost: reading on gets every commit once.
         let (mut commits, mut rounds) = (0, 0);
         while commits < 60 {
