@@ -13,7 +13,7 @@ use crate::key_file::{Directory, parent_directory, placed, sync_parent};
 use crate::test_support::checkpoint;
 use std::{
     io,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 /// A directory of the state root that cannot be used.
@@ -59,17 +59,22 @@ pub fn default_root() -> io::Result<PathBuf> {
 /// The root's path as its directories are checked: without `..`, and without a slash at
 /// its end. Nothing need be there yet.
 pub fn root(path: &Path) -> Result<PathBuf, StateError> {
-    match placed(path) {
-        // The root of the file system is nobody's own.
-        Ok(root) if root.parent().is_none() => Err(StateError::Insecure { path: root }),
-        // Without its parent there is no root either. Where `..` leads is then not known.
-        Err(error)
-            if error.kind() == io::ErrorKind::NotFound
-                && !path.components().any(|part| part == Component::ParentDir) =>
-        {
-            Ok(path.components().collect())
+    let root = planned(path).map_err(StateError::io(path.to_owned()))?;
+    // The root of the file system is nobody's own.
+    if root.parent().is_none() {
+        return Err(StateError::Insecure { path: root });
+    }
+    Ok(root)
+}
+
+/// The real path of what is there, and the names of the rest. `..` behind a directory that
+/// is not there leads nowhere.
+fn planned(path: &Path) -> io::Result<PathBuf> {
+    match (placed(path), path.file_name()) {
+        (Err(error), Some(name)) if error.kind() == io::ErrorKind::NotFound => {
+            Ok(planned(parent_directory(path))?.join(name))
         }
-        result => result.map_err(StateError::io(path.to_owned())),
+        (placed, _) => placed,
     }
 }
 
@@ -164,13 +169,22 @@ mod tests {
             assert_eq!(root(&base.join(spelling)).unwrap(), base.join("new"));
         }
         // A parent that is not there: no root, unless nobody can say where it would be.
-        let missing = base.join("missing/new");
-        assert_eq!(root(&base.join("missing/new/")).unwrap(), missing);
+        let missing = base.join("missing/by far/new");
+        for spelling in ["missing/by far/new/", "other/../missing/./by far/new"] {
+            assert_eq!(root(&base.join(spelling)).unwrap(), missing);
+        }
         assert!(StateRoot::find(&missing).unwrap().is_none());
-        let error = root(&base.join("missing/../new")).unwrap_err();
-        assert!(
-            matches!(&error, StateError::Io { source, .. } if source.kind() == io::ErrorKind::NotFound),
-            "{error}"
+        for nowhere in ["missing/../new", "missing/../missing/new", "missing/.."] {
+            let error = root(&base.join(nowhere)).unwrap_err();
+            assert!(
+                matches!(&error, StateError::Io { source, .. } if source.kind() == io::ErrorKind::NotFound),
+                "{error}"
+            );
+        }
+        let here = Path::new(".").canonicalize().unwrap();
+        assert_eq!(
+            root(Path::new("missing/new")).unwrap(),
+            here.join("missing/new")
         );
         for nobodys in ["/", "/..", "/usr/.."] {
             let error = root(Path::new(nobodys)).unwrap_err();

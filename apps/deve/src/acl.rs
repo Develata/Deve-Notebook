@@ -225,8 +225,8 @@ fn posix_acl(file: &File, name: &std::ffi::CStr, buffer: &mut [u8]) -> io::Resul
 }
 
 /// Whether an ACL that could not be read is one without an entry (D105): there is none, or
-/// the file system has no POSIX ACLs. NFSv4 answers like the latter, and has ACLs of its
-/// own, which are not seen here.
+/// the file system has no POSIX ACLs. One with ACLs of another kind, such as NFSv4, answers
+/// in the same way, and those are not seen here.
 #[cfg(any(target_os = "linux", test))]
 fn no_entry(error: io::Error) -> io::Result<Option<usize>> {
     match error.raw_os_error() {

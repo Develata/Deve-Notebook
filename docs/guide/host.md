@@ -22,9 +22,15 @@ Both take `--runtime-dir <dir>`, a private directory for the socket and the log.
 
 ## Your private directories
 
-The state root holds what belongs to you and not to the store: this device's key, and which repository each store holds. It is `.deve` under your account's home directory, or what `--state-dir` names. Each directory in it that a command uses, the root itself and the runtime directory must be yours, with mode 0700 and no ACL that lets another user in. Otherwise the command stops with `StateInsecure`, or with `EndpointRefused` for the runtime directory, and names the directory. It repairs nothing.
+The state root holds what belongs to you and not to the store: this device's key, and which repository each store holds. It is `.deve` under your account's home directory, or what `--state-dir` names.
 
-**On Linux, the check does not see the ACLs of NFSv4.** It reads the owner, the mode and POSIX ACLs. NFSv4 has ACLs of another kind, so an entry there can let another user read the device key without a warning. Keep these directories on a local file system, or check them yourself with `nfs4_getfacl`.
+- **The state root and the directories in it** must be yours, with mode 0700 and no ACL that lets another user in. A command that takes `--state-dir` checks those it uses before it contacts a host. If one is open to others, it stops with `StateInsecure` and names it.
+- **A directory that you give with `--device-dir`** is checked by the host in the same way. It does not start otherwise.
+- **The runtime directory** must have mode 0700 and no ACL entry at all. Otherwise the host does not start, with `EndpointRefused`.
+
+Nothing is repaired for you.
+
+**On Linux, the check sees POSIX ACLs only.** A file system with ACLs of another kind, such as NFSv4, looks like one without any, so an entry there can let another user read the device key without a warning. Keep these directories elsewhere, or look at such ACLs yourself, for NFSv4 with `nfs4_getfacl`.
 
 ## Stopping
 

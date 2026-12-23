@@ -128,10 +128,13 @@ fn name_is_durable(path: &Path) -> bool {
 pub(crate) fn is_durable(scratch: &Path, path: &Path, wrote: bool) -> bool {
     let mut names = path.ancestors().take_while(|path| *path != scratch);
     let file = inode(&path.metadata().unwrap());
-    let bytes = DURABLE.with_borrow(|all| match all.get(&file) {
-        Some(Durable::Bytes(bytes)) => *bytes == fs::read(path).unwrap(),
-        _ => !wrote,
-    });
+    // A file of another process can have the inode of one that this thread wrote, and that
+    // is gone: Linux uses the numbers again.
+    let bytes = !wrote
+        || DURABLE.with_borrow(|all| match all.get(&file) {
+            Some(Durable::Bytes(bytes)) => *bytes == fs::read(path).unwrap(),
+            _ => false,
+        });
     bytes && names.all(name_is_durable)
 }
 
@@ -198,6 +201,8 @@ pub(crate) fn killed_at_every_checkpoint(
     assert!(!stages.is_empty());
     for (n, stage) in stages.iter().enumerate() {
         let scratch = tempfile::tempdir().unwrap();
+        // The last scratch directory is gone, and its inodes can come back in this one.
+        DURABLE.take();
         before(scratch.path());
         let stop = format!("#{}", n + 1);
         let mut child = Process::spawn(test, scratch.path(), "child", &stop, "");
