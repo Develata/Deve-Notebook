@@ -1,0 +1,214 @@
+//! The command line of `deve` (P7). What a command means is the host's to say, or the
+//! library's that builds it: here are the arguments, the time and the answer.
+
+mod args;
+mod error;
+mod host;
+mod output;
+pub mod path;
+pub mod prompt;
+
+pub use output::Outcome;
+
+use self::{
+    args::{Command, Common, Invocation, Stop},
+    error::Failure,
+    output::Output,
+};
+use crate::{
+    key_file, launch,
+    session::{self, CallError, Client},
+    state,
+};
+use deve_model::wire::{Bytes, Call, Empty, Reply, RepoState, RepoStatusResult};
+use deve_protocol::client::Response;
+use std::{
+    ffi::OsString,
+    io::{self, Write},
+    os::unix::ffi::OsStringExt,
+    path::PathBuf,
+    time::Duration,
+};
+use tokio::time::{Instant, timeout_at};
+
+/// How long a command waits for a host without `--deadline-ms`.
+const HOST_WAIT: Duration = Duration::from_secs(30);
+
+/// What a command takes from its process.
+pub struct Env {
+    /// The arguments, without the program's name.
+    pub args: Vec<OsString>,
+    /// `DEVE_STORE`.
+    pub store: Option<OsString>,
+    /// The state root where none is named.
+    pub state_dir: io::Result<PathBuf>,
+    /// The executable that a host is started with.
+    pub exe: io::Result<PathBuf>,
+    /// The user that a host must belong to.
+    pub uid: u32,
+    /// Standard output.
+    pub out: Box<dyn Write>,
+    /// Standard error.
+    pub err: Box<dyn Write>,
+}
+
+impl Env {
+    /// The process's own.
+    pub fn product() -> Self {
+        Self {
+            args: std::env::args_os().skip(1).collect(),
+            store: std::env::var_os("DEVE_STORE"),
+            state_dir: state::default_root(),
+            exe: std::env::current_exe(),
+            uid: key_file::uid(),
+            out: Box::new(io::stdout()),
+            err: Box::new(io::stderr()),
+        }
+    }
+}
+
+/// Run one command, and give its exit code.
+pub fn run(mut env: Env) -> u8 {
+    let outcome = match args::parse(&env.args, env.store.take()) {
+        Ok(invocation) => execute(env, invocation),
+        Err(Stop::Help(text)) => match env.out.write_all(text.as_bytes()) {
+            Ok(()) => Outcome::Done,
+            Err(_) => Outcome::Refused,
+        },
+        Err(Stop::Wrong {
+            words,
+            json,
+            failure,
+        }) => Output::new(json, words, &mut env.out, &mut env.err).failed(&failure),
+    };
+    outcome.code()
+}
+
+fn execute(env: Env, invocation: Invocation) -> Outcome {
+    match invocation.command {
+        Command::Host(config) => own_texts(env, host::serve(*config)),
+        Command::Recover { store, repo } => own_texts(env, host::recover(&store, repo)),
+        Command::RepoStatus(common) => {
+            let form = (invocation.json, invocation.words);
+            at_host(env, form, common, repo_status, |status, out| {
+                let state = match status.state {
+                    RepoState::Initialized => "initialized",
+                    RepoState::Uninitialized => "uninitialized",
+                };
+                let instance = String::from_utf8_lossy(&status.instance.0);
+                writeln!(
+                    out,
+                    "repo: {}\ninstance: {}\nstate: {state}\nreadable_versions: {:?}",
+                    launch::repo_to_hex(status.repo),
+                    output::printable(&instance).replace('\n', "\\n"),
+                    status.readable_versions
+                )
+            })
+        }
+    }
+}
+
+/// The end of a command whose texts are P6's.
+fn own_texts(mut env: Env, result: Result<(), Vec<u8>>) -> Outcome {
+    let Err(mut said) = result else {
+        return Outcome::Done;
+    };
+    if !said.is_empty() {
+        said.push(b'\n');
+        let _ = env.err.write_all(&said);
+    }
+    Outcome::Refused
+}
+
+async fn repo_status(client: &mut Client) -> Result<RepoStatusResult, CallError> {
+    match client.call(&Call::RepoStatus(Empty {})).await? {
+        Response::Result(Reply::RepoStatus(status)) => Ok(status),
+        other => Err(session::unexpected(other)),
+    }
+}
+
+/// Run `job` with the store's host, and give its result in the form asked for.
+fn at_host<T: deve_model::json::Encode>(
+    mut env: Env,
+    (json, words): (bool, String),
+    common: Common,
+    job: impl AsyncFnOnce(&mut Client) -> Result<T, CallError>,
+    people: impl FnOnce(&T, &mut dyn Write) -> io::Result<()>,
+) -> Outcome {
+    let mut output = Output::new(json, words, &mut env.out, &mut env.err);
+    let place = Place {
+        state_dir: env.state_dir,
+        exe: env.exe,
+        uid: env.uid,
+        common,
+    };
+    match place.reach(&mut output, job) {
+        Ok(result) => output.done(&result, |out| people(&result, out)),
+        Err(failure) => output.failed(&failure),
+    }
+}
+
+/// Where a command finds its host.
+struct Place {
+    state_dir: io::Result<PathBuf>,
+    exe: io::Result<PathBuf>,
+    uid: u32,
+    common: Common,
+}
+
+impl Place {
+    fn reach<T>(
+        self,
+        output: &mut Output<'_>,
+        job: impl AsyncFnOnce(&mut Client) -> Result<T, CallError>,
+    ) -> Result<T, Failure> {
+        let Common {
+            store,
+            repo,
+            state_dir,
+            device_dir,
+            runtime_dir,
+            deadline,
+        } = self.common;
+        // A bound that no clock reaches is none.
+        let until = deadline.and_then(|limit| Instant::now().checked_add(limit));
+        let root = match state_dir {
+            Some(root) => root,
+            None => self
+                .state_dir
+                .map_err(state::StateError::io(PathBuf::from("~/.deve")))?,
+        };
+        // Everything local comes before the host is contacted.
+        let instance = state::instance(&store)?;
+        let repo = state::repository(&root, &instance, repo)?;
+        let instance = Bytes(instance.into_os_string().into_vec());
+        let place = session::Place {
+            exe: self.exe.map_err(Failure::host_io)?,
+            store: store.clone(),
+            instance: instance.clone(),
+            repo,
+            device_dir: device_dir.unwrap_or_else(|| root.join("device")),
+            runtime_dir,
+            uid: self.uid,
+            descriptor: None,
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(Failure::host_io)?
+            .block_on(async {
+                let wait = until.map_or(HOST_WAIT, |until| until - Instant::now());
+                let mut client = session::start(place, wait)
+                    .await
+                    .map_err(|error| Failure::start(error, &store, repo))?;
+                output.reached(repo, instance);
+                let result = match until {
+                    Some(until) => timeout_at(until, job(&mut client))
+                        .await
+                        .map_err(|_| Failure::deadline())?,
+                    None => job(&mut client).await,
+                };
+                Ok(result?)
+            })
+    }
+}

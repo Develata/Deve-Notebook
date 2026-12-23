@@ -12,6 +12,9 @@ pub mod reads;
 /// A client's recovery after a lost reply.
 #[allow(dead_code)]
 pub mod recovery;
+/// What the CLI's suites put between it and a host.
+#[allow(dead_code)]
+pub mod relay;
 /// Hosts that a test can end.
 #[allow(dead_code)]
 pub mod spawned;
@@ -160,6 +163,24 @@ pub fn mode(path: &Path, bits: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(bits)).unwrap();
 }
 
+/// Add an ACL entry with the system's own tool.
+#[allow(dead_code)]
+pub fn acl(path: &Path, rule: &str) {
+    #[cfg(target_os = "linux")]
+    let mut cmd = Command::new("setfacl");
+    #[cfg(target_os = "linux")]
+    cmd.args(["-m", rule]);
+    #[cfg(target_os = "macos")]
+    let mut cmd = Command::new("chmod");
+    #[cfg(target_os = "macos")]
+    cmd.args(["+a", &format!("everyone {rule}")]);
+    let output = cmd
+        .arg(path)
+        .output()
+        .expect("ACL tool required (chmod +a on macOS or setfacl on Linux)");
+    assert!(output.status.success(), "{cmd:?} {output:?}");
+}
+
 pub fn private(path: &Path) {
     fs::create_dir(path).unwrap();
     mode(path, 0o700);
@@ -226,7 +247,12 @@ impl Fixture {
             .join(SocketName::new(self.repo, &self.store).unwrap().as_str())
     }
 
+    /// The places. Only a command that has a state root gets one, which is not there: a
+    /// test never reads the account's own.
     pub fn args(&self, cmd: &mut Command) {
+        if !cmd.get_args().any(|arg| arg == "host") {
+            cmd.arg("--state-dir").arg(self.base.path().join("state"));
+        }
         cmd.arg("--store")
             .arg(&self.store)
             .arg("--repo")

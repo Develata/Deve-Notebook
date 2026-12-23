@@ -42,7 +42,7 @@ A store that fails under a running host stops it with `StoreCorrupt`, `StoreIo` 
 The command prints the code and exits 1. After `StoreCorrupt` or `DerivedMissing` it adds what to do, for example:
 
 ```text
-DerivedMissing
+deve repo status: DerivedMissing
 copy the store directory, then run `deve recover --store '/path/to/store' --repo <hex>`
 ```
 

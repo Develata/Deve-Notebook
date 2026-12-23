@@ -4,6 +4,10 @@
 //! creates one, or finds one, fsyncs the parent first, since its creator may have
 //! died before that (S2 §1.8). Which repository's files lie where is not decided here.
 
+mod repository;
+
+pub use repository::{LookupError, configuration, instance, repository};
+
 use crate::key_file::{Directory, parent_directory, sync_parent};
 #[cfg(test)]
 use crate::test_support::checkpoint;

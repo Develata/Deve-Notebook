@@ -1,0 +1,556 @@
+//! P7 part 1: the frame that every command of the CLI shares, with the product binary.
+//! No test reads or writes the account's own state root.
+#![cfg(unix)]
+
+#[allow(dead_code)]
+mod common;
+
+use common::{
+    Fixture, Running, WAIT, acl, deve, mode, private, ready,
+    relay::{Fate, relay},
+    spawned::Spawner,
+};
+use deve_app::{cli, state};
+use deve_model::{code::Code, json::Encode, wire::*};
+use serde_json::{Value, json};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    fs,
+    io::{self, Write},
+    os::unix::{
+        fs::{MetadataExt, symlink},
+        net::UnixListener,
+    },
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+/// `deve` with a clean environment, in the test's own directory.
+fn bare(f: &Fixture, args: &[&str]) -> Command {
+    let mut command = Command::new(deve());
+    command.env_clear().current_dir(f.base.path()).args(args);
+    command
+}
+
+/// `repo status` in the places of `f`, which are its state root, its key and its sockets.
+fn status(f: &Fixture, args: &[&str]) -> Command {
+    let mut command = bare(f, &["repo", "status"]);
+    command
+        .arg("--state-dir")
+        .arg(root(f))
+        .arg("--device-dir")
+        .arg(&f.device)
+        .arg("--runtime-dir")
+        .arg(&f.run)
+        .args(args);
+    command
+}
+
+fn root(f: &Fixture) -> PathBuf {
+    f.base.path().join("state")
+}
+
+/// Give the store at `store` a configuration with this pin.
+fn configure(f: &Fixture, store: &Path, pin: &[u8]) -> PathBuf {
+    let configuration = state::configuration(&root(f), &state::instance(store).unwrap());
+    for directory in [&root(f), &root(f).join("repos"), &configuration] {
+        if !directory.exists() {
+            private(directory);
+        }
+    }
+    fs::write(configuration.join("repo.pin"), pin).unwrap();
+    configuration
+}
+
+fn output(command: Command) -> Output {
+    Running::spawn(command).output(Instant::now() + WAIT)
+}
+
+/// The exit code and both streams.
+fn said(command: Command) -> (i32, String, String) {
+    let out = output(command);
+    let text = |bytes| String::from_utf8(bytes).unwrap();
+    (
+        out.status.code().unwrap(),
+        text(out.stdout),
+        text(out.stderr),
+    )
+}
+
+/// What a refused command says to people, after its first line. That line names the code,
+/// and nothing goes to standard output.
+fn refused(command: Command, code: &str) -> String {
+    let (exit, out, err) = said(command);
+    assert_eq!((exit, &out[..]), (1, ""), "{err}");
+    let first = format!("deve repo status: {code}\n");
+    err.strip_prefix(&first)
+        .unwrap_or_else(|| panic!("{code}: {err}"))
+        .to_owned()
+}
+
+/// The one line of a `--json` command that reads nothing in pages.
+fn last_line(command: Command) -> (i32, Value) {
+    let (exit, out, err) = said(command);
+    assert_eq!(err, "", "nothing goes to standard error");
+    assert_eq!(
+        (out.lines().count(), out.ends_with('\n')),
+        (1, true),
+        "{out}"
+    );
+    (exit, serde_json::from_str(&out).unwrap())
+}
+
+/// Everything under `path`: mode, time of the last change, and bytes.
+fn everything(path: &Path) -> BTreeMap<PathBuf, (u32, i64, i64, Vec<u8>)> {
+    let mut found = BTreeMap::new();
+    let mut left = vec![path.to_owned()];
+    while let Some(path) = left.pop() {
+        let meta = path.symlink_metadata().unwrap();
+        let mut bytes = Vec::new();
+        if meta.is_dir() {
+            left.extend(
+                fs::read_dir(&path)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path()),
+            );
+        } else if meta.is_file() {
+            bytes = fs::read(&path).unwrap();
+        }
+        found.insert(path, (meta.mode(), meta.mtime(), meta.mtime_nsec(), bytes));
+    }
+    found
+}
+
+/// A listener at the endpoint of `f`, to show that a command did not contact its host.
+struct Untouched(UnixListener);
+
+impl Untouched {
+    fn new(f: &Fixture) -> Self {
+        let listener = UnixListener::bind(f.socket()).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        Self(listener)
+    }
+
+    fn check(&self) {
+        let error = self.0.accept().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    }
+}
+
+#[test]
+fn help_has_no_side_effects() {
+    let f = Fixture::new();
+    configure(&f, &f.store, &f.repo.0);
+    let endpoint = Untouched::new(&f);
+    // The copy of the binary is built before the look.
+    deve();
+    let before = everything(f.base.path());
+    for command in [
+        &[][..],
+        &["host"],
+        &["recover"],
+        &["repo"],
+        &["repo", "status"],
+    ] {
+        for more in [&["--help"][..], &["-h"], &["--help", "--what"]] {
+            let args: Vec<_> = command.iter().chain(more).copied().collect();
+            let mut command = bare(&f, &args);
+            command
+                .env("HOME", f.base.path())
+                .env("DEVE_STORE", &f.store);
+            let (exit, out, err) = said(command);
+            assert_eq!((exit, &err[..]), (0, ""), "{args:?}");
+            assert!(out.contains("Usage: deve"), "{args:?}: {out}");
+        }
+    }
+    assert_eq!(everything(f.base.path()), before);
+    endpoint.check();
+}
+
+#[test]
+fn a_bare_command_gives_a_hint() {
+    let f = Fixture::empty();
+    for (args, names) in [
+        (&[][..], &["host", "repo", "recover"][..]),
+        (&["repo"], &["status"]),
+    ] {
+        let (exit, out, err) = said(bare(&f, args));
+        assert_eq!((exit, &out[..]), (2, ""));
+        assert!(err.contains("Usage: deve"), "{err}");
+        for name in names {
+            assert!(
+                err.lines().any(|line| line.trim_start().starts_with(name)),
+                "{name}: {err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn argument_errors() {
+    let f = Fixture::new();
+    let endpoint = Untouched::new(&f);
+    let deadline = u64::MAX.to_string() + "0";
+    let store = f.store.to_str().unwrap();
+    let before = everything(f.base.path());
+    // (the command's words, the rest, a part of what people read)
+    for (words, args, part) in [
+        ("", &["nothing"][..], "nothing"),
+        ("", &["--store", store], "--store"),
+        ("repo", &["repo", "state"], "state"),
+        ("repo status", &["repo", "status"], "DEVE_STORE"),
+        ("repo status", &["repo", "status", "--store"], "--store"),
+        (
+            "repo status",
+            &["repo", "status", "--store", store, "--what"],
+            "--what",
+        ),
+        (
+            "repo status",
+            &["repo", "status", "--store", store, "extra"],
+            "extra",
+        ),
+        (
+            "repo status",
+            &["repo", "status", "--store", store, "--repo", "12"],
+            "64 hex",
+        ),
+        (
+            "repo status",
+            &["repo", "status", "--store", store, "--store", store],
+            "--store",
+        ),
+        (
+            "repo status",
+            &[
+                "repo",
+                "status",
+                "--store",
+                store,
+                "--deadline-ms",
+                &deadline,
+            ],
+            "--deadline-ms",
+        ),
+        ("recover", &["recover", "--store", store], "--repo"),
+        ("host", &["host", "--store", store], "--device-dir"),
+    ] {
+        let (exit, out, err) = said(bare(&f, args));
+        assert_eq!((exit, &out[..]), (2, ""), "{args:?}");
+        let first = format!("{}: Usage", format!("deve {words}").trim_end());
+        assert_eq!(err.lines().next(), Some(&first[..]));
+        assert!(err.contains(part), "{part}: {err}");
+
+        let mut json = bare(&f, args);
+        json.arg("--json");
+        let last = json!({"outcome": "usage", "command": words, "error": {"code": "Usage"}});
+        assert_eq!(last_line(json), (2, last), "{args:?}");
+    }
+    assert_eq!(everything(f.base.path()), before, "nothing is created");
+    endpoint.check();
+}
+
+#[test]
+fn an_insecure_state_root() {
+    let f = Fixture::new();
+    let configuration = configure(&f, &f.store, &f.repo.0);
+    let endpoint = Untouched::new(&f);
+    let store = ["--store", f.store.to_str().unwrap()];
+    let insecure = |directory: &Path| {
+        let said = refused(status(&f, &store), "StateInsecure");
+        assert!(said.starts_with(&format!("{directory:?} ")), "{said}");
+    };
+    for directory in [&root(&f), &root(&f).join("repos"), &configuration] {
+        for open in [0o701, 0o710, 0o770] {
+            mode(directory, open);
+            insecure(directory);
+        }
+        mode(directory, 0o700);
+    }
+    // A link is another place than the one that was checked.
+    let aside = f.base.path().join("aside");
+    fs::rename(root(&f), &aside).unwrap();
+    symlink(&aside, root(&f)).unwrap();
+    insecure(&root(&f));
+    fs::remove_file(root(&f)).unwrap();
+    fs::rename(&aside, root(&f)).unwrap();
+
+    #[cfg(target_os = "macos")]
+    acl(&root(&f), "allow list");
+    #[cfg(target_os = "linux")]
+    acl(&root(&f), "u:0:r-x");
+    insecure(&root(&f));
+    endpoint.check();
+}
+
+#[test]
+fn the_repository_of_a_store() {
+    let f = Fixture::new();
+    let host = ready(&f, deve());
+    let store = f.store.to_str().unwrap();
+    let pin = f.pin();
+    let other = "ab".repeat(32);
+
+    // Without a configuration the user names the repository, or nobody does.
+    let said = refused(status(&f, &["--store", store]), "RepositoryUnknown");
+    for way in ["`deve init`", "`deve init --adopt`", "--repo"] {
+        assert!(said.contains(way), "{said}");
+    }
+    let done = |command| {
+        let (exit, line) = last_line(command);
+        assert_eq!((exit, &line["repo"]), (0, &json!(pin)), "{line}");
+    };
+    done(status(&f, &["--json", "--store", store, "--repo", &pin]));
+    assert!(!root(&f).exists(), "a read creates nothing");
+
+    configure(&f, &f.store, &f.repo.0);
+    let before = everything(&root(&f));
+    symlink(f.base.path(), f.base.path().join("link")).unwrap();
+    for spelling in [store, "store", "./link/store/"] {
+        done(status(&f, &["--json", "--store", spelling]));
+    }
+    let mut from_the_environment = status(&f, &["--json"]);
+    from_the_environment.env("DEVE_STORE", store);
+    done(from_the_environment);
+    let mut the_flag_wins = status(&f, &["--json", "--store", store]);
+    the_flag_wins.env("DEVE_STORE", "/nowhere");
+    done(the_flag_wins);
+    done(status(&f, &["--json", "--store", store, "--repo", &pin]));
+    refused(
+        status(&f, &["--store", store, "--repo", &other]),
+        "PinMismatch",
+    );
+    assert_eq!(everything(&root(&f)), before);
+    drop(host);
+
+    // Another place is another instance, and a store that is not there is none.
+    let moved = f.base.path().join("moved");
+    fs::rename(&f.store, &moved).unwrap();
+    refused(
+        status(&f, &["--store", moved.to_str().unwrap()]),
+        "RepositoryUnknown",
+    );
+    symlink("nowhere", f.base.path().join("dangling")).unwrap();
+    for missing in ["dangling", "absent/store"] {
+        refused(
+            status(&f, &["--store", missing, "--repo", &pin]),
+            "StoreMissing",
+        );
+    }
+
+    fs::rename(&moved, &f.store).unwrap();
+    for damaged in [&f.repo.0[..31], b""] {
+        let configuration = configure(&f, &f.store, damaged);
+        let said = refused(status(&f, &["--store", store]), "RepoConfigCorrupt");
+        assert!(said.contains(configuration.to_str().unwrap()), "{said}");
+    }
+}
+
+/// Without `--device-dir` the key is the state root's, and the host is started with it.
+#[test]
+fn the_device_key_of_the_state_root() {
+    let f = Fixture::new();
+    configure(&f, &f.store, &f.repo.0);
+    fs::rename(&f.device, root(&f).join("device")).unwrap();
+    let spawner = Spawner::new(f.base.path());
+    let mut command = Command::new(&spawner.exe);
+    command
+        .args(["repo", "status", "--json", "--store"])
+        .arg(&f.store)
+        .arg("--state-dir")
+        .arg(root(&f))
+        .arg("--runtime-dir")
+        .arg(&f.run);
+    let (exit, line) = last_line(command);
+    assert_eq!((exit, &line["outcome"]), (0, &json!("done")), "{line}");
+    common::async_test(async {
+        let (mut client, _) = common::status(&f).await;
+        drop(client.call(&Call::RepoStatus(Empty {})).await.unwrap());
+        let stream = tokio::net::UnixStream::connect(f.socket()).await.unwrap();
+        let pid = stream.peer_cred().unwrap().pid().unwrap();
+        common::host::signal(pid, libc::SIGTERM);
+    });
+    common::until(Instant::now() + WAIT, || !f.socket().exists());
+}
+
+#[test]
+fn the_last_line() {
+    let f = Fixture::new();
+    let host = ready(&f, deve());
+    let store = f.store.to_str().unwrap();
+    let instance = f.instance().to_json();
+    let instance: Value = serde_json::from_str(&instance).unwrap();
+    let pin = f.pin();
+
+    let (exit, line) = last_line(status(&f, &["--store", store, "--repo", &pin, "--json"]));
+    assert_eq!(exit, 0);
+    let result = json!({
+        "repo": pin,
+        "instance": instance,
+        "state": "uninitialized",
+        "readable_versions": [1],
+    });
+    let done = json!({
+        "outcome": "done",
+        "command": "repo status",
+        "repo": pin,
+        "instance": instance,
+        "result": result,
+    });
+    assert_eq!(line, done);
+    let (exit, out, err) = said(status(&f, &["--store", store, "--repo", &pin]));
+    assert_eq!((exit, &err[..]), (0, ""));
+    let real = f.store.canonicalize().unwrap();
+    let expected = format!(
+        "repo: {pin}\ninstance: {}\nstate: uninitialized\nreadable_versions: [1]\n",
+        real.display()
+    );
+    assert_eq!(out, expected);
+    drop(host);
+
+    let (exit, line) = last_line(status(&f, &["--store", store, "--json"]));
+    let refused = json!({
+        "outcome": "refused",
+        "command": "repo status",
+        "error": {"code": "RepositoryUnknown"},
+    });
+    assert_eq!((exit, line), (1, refused));
+
+    // The detail is the wire's, and D98's advice is the hint.
+    fs::remove_file(f.socket()).unwrap();
+    fs::write(f.store.join("ledger.redb"), b"no database").unwrap();
+    let (exit, line) = last_line(status(&f, &["--store", store, "--repo", &pin, "--json"]));
+    let command = format!(
+        "copy the store directory, then run `deve recover --store '{}' --repo {pin}`",
+        real.display()
+    );
+    let refused = json!({
+        "outcome": "refused",
+        "command": "repo status",
+        "error": {"code": "StoreCorrupt", "detail": {}},
+        "notices": {"hint": command},
+    });
+    assert_eq!((exit, line), (1, refused));
+}
+
+/// The streams of a CLI that runs in the test's process.
+#[derive(Clone, Default)]
+struct Stream(Rc<RefCell<Vec<u8>>>);
+
+impl Write for Stream {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_host_that_cannot_be_used() {
+    let mut f = Fixture::new();
+    let elsewhere = f.base.path().join("elsewhere");
+    private(&elsewhere);
+    let run = std::mem::replace(&mut f.run, elsewhere.clone());
+    let host = ready(&f, deve());
+    f.run = run;
+    let (store, pin) = (f.store.to_str().unwrap(), f.pin());
+    let args = ["--store", store, "--repo", &pin];
+
+    let seen = relay(&f, &elsewhere, |_| Fate::Pass);
+
+    // Another user: this process expects a user that nobody here is.
+    let (out, err) = (Stream::default(), Stream::default());
+    let command = status(&f, &args);
+    let exit = cli::run(cli::Env {
+        args: command.get_args().map(Into::into).collect(),
+        uid: f.store.metadata().unwrap().uid() ^ 1,
+        out: Box::new(out.clone()),
+        err: Box::new(err.clone()),
+        ..cli::Env::product()
+    });
+    let err = String::from_utf8(err.0.take()).unwrap();
+    assert_eq!((exit, out.0.take().len()), (1, 0));
+    assert!(err.starts_with("deve repo status: PeerMismatch\n"), "{err}");
+    assert!(seen.methods().is_empty(), "not even a hello is sent");
+
+    // Another repository: the name of `f` leads to a host of another store.
+    let mut other = Fixture::new();
+    std::mem::swap(&mut other.run, &mut f.run);
+    fs::remove_file(other.run.join(f.socket().file_name().unwrap())).unwrap();
+    let second = ready(&other, deve());
+    symlink(other.socket(), f.socket()).unwrap();
+    refused(status(&f, &args), "RepositoryMismatch");
+    fs::remove_file(f.socket()).unwrap();
+    drop(second);
+
+    // A socket that cannot be opened.
+    symlink(f.socket(), f.socket()).unwrap();
+    let said = refused(status(&f, &args), "HostIo");
+    let reason = io::Error::from_raw_os_error(libc::ELOOP).to_string();
+    assert!(said.contains(&reason), "{said}");
+    assert!(seen.methods().is_empty());
+    drop(host);
+}
+
+#[test]
+fn the_deadline() {
+    let mut f = Fixture::new();
+    let elsewhere = f.base.path().join("elsewhere");
+    private(&elsewhere);
+    let run = std::mem::replace(&mut f.run, elsewhere.clone());
+    let _host = ready(&f, deve());
+    f.run = run;
+    let (store, pin) = (f.store.to_str().unwrap(), f.pin());
+    let bound = ["--store", store, "--repo", &pin, "--deadline-ms", "700"];
+    let within = |started: Instant| {
+        let took = started.elapsed();
+        assert!(
+            (Duration::from_millis(700)..WAIT).contains(&took),
+            "{took:?}"
+        );
+    };
+
+    // The host is there, and does not answer the request.
+    let seen = relay(&f, &elsewhere, |text| match text.contains("repo.status") {
+        true => Fate::Hold,
+        false => Fate::Pass,
+    });
+    let started = Instant::now();
+    refused(status(&f, &bound), "DeadlineExceeded");
+    within(started);
+    assert_eq!(seen.methods(), ["hello", "repo.status"]);
+    let mut json = status(&f, &bound);
+    json.arg("--json");
+    let (exit, line) = last_line(json);
+    assert_eq!(
+        (exit, &line["error"]),
+        (1, &json!({"code": "DeadlineExceeded"}))
+    );
+    assert_eq!(line["repo"], json!(pin), "a host was reached");
+
+    // Nobody answers the hello: the host has not started.
+    fs::remove_file(f.socket()).unwrap();
+    let seen = relay(&f, &elsewhere, |_| Fate::Hold);
+    let started = Instant::now();
+    refused(status(&f, &bound), "HostStartTimeout");
+    within(started);
+    assert_eq!(seen.methods()[0], "hello");
+    assert!(!seen.methods().contains(&"repo.status".to_owned()));
+}
+
+/// Every code of a start is a code of the CLI, by the wire's name.
+#[test]
+fn a_refused_start_has_the_hosts_code() {
+    let f = Fixture::empty();
+    let (store, pin) = (f.store.to_str().unwrap(), f.pin());
+    let args = ["--store", store, "--repo", &pin, "--json"];
+    let (exit, line) = last_line(status(&f, &args));
+    let error = json!({"code": Code::StoreMissing.name(), "detail": {}});
+    assert_eq!((exit, &line["error"]), (1, &error));
+    assert!(line.get("repo").is_none(), "no host was reached: {line}");
+}

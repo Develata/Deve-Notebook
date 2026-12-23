@@ -15,7 +15,6 @@ use std::{
         fs::{MetadataExt, symlink},
         process::CommandExt,
     },
-    path::Path,
     process::Command,
     time::Instant,
 };
@@ -107,22 +106,6 @@ fn cli_runtime_dir() {
     );
 }
 
-fn acl(path: &Path, rule: &str) {
-    #[cfg(target_os = "linux")]
-    let mut cmd = Command::new("setfacl");
-    #[cfg(target_os = "linux")]
-    cmd.args(["-m", rule]);
-    #[cfg(target_os = "macos")]
-    let mut cmd = Command::new("chmod");
-    #[cfg(target_os = "macos")]
-    cmd.args(["+a", &format!("everyone {rule}")]);
-    let output = cmd
-        .arg(path)
-        .output()
-        .expect("ACL tool required (chmod +a on macOS or setfacl on Linux)");
-    assert!(output.status.success(), "{cmd:?} {output:?}");
-}
-
 #[test]
 fn cli_runtime_acl() {
     #[cfg(target_os = "macos")]
@@ -182,7 +165,8 @@ fn cli_start_refused() {
             assert!(!line.contains(part), "device key in diagnostics");
         }
         let mut lines = line.lines();
-        assert_eq!(lines.next(), Some(Code::DeviceKeyUnavailable.name()));
+        assert_eq!(lines.next(), Some("deve repo status: DeviceKeyUnavailable"));
+        assert_eq!(lines.next(), Some("this device's key cannot be read"));
         assert!(
             lines
                 .next()
@@ -222,8 +206,9 @@ fn cli_start_refused() {
             _ => (),
         }
         let line = check_start_refusal(&f);
-        assert_eq!(line.lines().count(), 1, "{line}");
-        assert!(line.starts_with(code.name()), "{code:?} {line}");
+        assert_eq!(line.lines().count(), 2, "{line}");
+        let first = format!("deve repo status: {}\n", code.name());
+        assert!(line.starts_with(&first), "{code:?} {line}");
         if code == Code::SchemaUnsupported {
             assert!(line.contains("found=42"));
         }
@@ -251,6 +236,7 @@ fn cli_child_cause() {
     f.store.push("denied");
     private(&f.store);
     mode(&parent, 0o600);
+    // The command finds the same without a host.
     let (line, events) = failed(f.command(&["repo", "status"]));
     let (manual, _) = failed(f.command(&["host"]));
     let (child, reports) = failed(f.command(&["host", "--spawned"]));
@@ -261,7 +247,11 @@ fn cli_child_cause() {
     );
     assert_eq!(child, cause);
     assert_eq!(manual, cause);
-    assert_eq!(line, format!("StoreIo\n  {cause}"));
+    let denied = io::Error::from_raw_os_error(libc::EACCES);
+    assert_eq!(
+        line,
+        format!("deve repo status: StoreIo\n{:?}: {denied}\n", f.store)
+    );
     assert!(events.is_empty());
     let [PipeEvent::Failed(failure)] = &reports[..] else {
         panic!("{reports:?}")
@@ -557,7 +547,10 @@ fn entry_arguments() {
     assert_eq!(out.status.code(), Some(2));
     let mut cmd = f.command(&["repo", "status"]);
     cmd.args(["--deadline-ms", "0"]);
-    assert_eq!(failed(cmd).0, "HostStartTimeout: NoProgress\n");
+    assert_eq!(
+        failed(cmd).0,
+        "deve repo status: HostStartTimeout\nno host answered in time: NoProgress\n"
+    );
 }
 
 #[test]
@@ -578,7 +571,11 @@ fn manual_host_and_locked_start() {
     let mut cmd = f.command(&["repo", "status"]);
     cmd.args(["--deadline-ms", "1500"]);
     let (line, events) = failed(cmd);
-    assert_eq!(line, "StoreLocked\n");
+    assert_eq!(
+        line,
+        "deve repo status: StoreLocked\n\
+         another process holds the store, and answers at no endpoint here\n"
+    );
     assert!(events.is_empty());
     assert_eq!(fs::read_dir(&f.run).unwrap().count(), 0);
     f.run = original;

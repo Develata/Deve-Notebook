@@ -13,6 +13,8 @@ use test_support::fixture_random as getrandom;
 #[cfg(unix)]
 mod acl;
 #[cfg(unix)]
+pub mod cli;
+#[cfg(unix)]
 pub mod device;
 #[cfg(feature = "owner")]
 pub mod drill;
@@ -43,6 +45,8 @@ pub mod root_file;
 pub mod root_payload;
 #[cfg(all(feature = "owner", unix))]
 pub mod root_signer;
+#[cfg(unix)]
+pub mod session;
 #[cfg(unix)]
 pub mod state;
 #[cfg(all(test, unix))]

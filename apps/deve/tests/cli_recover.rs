@@ -84,7 +84,7 @@ fn refused_start(f: &Fixture, code: &str) -> String {
     let command = format!("deve recover --store '{store}' --repo {}", f.pin());
     let advice = format!("copy the store directory, then run `{command}`");
     let (line, _) = failed(f.command(&["repo", "status"]));
-    assert_eq!(line, format!("{code}\n{advice}\n"));
+    assert_eq!(line, format!("deve repo status: {code}\n{advice}\n"));
     let (line, _) = failed(f.command(&["host"]));
     assert_eq!(line, format!("deve host: {code}\n{advice}\n"));
     command
@@ -253,5 +253,8 @@ fn cli_recover_derived() {
     refused_recovery(recover(&f), "StoreMissing");
     // Another code of a refused start names no command.
     let (line, _) = failed(f.command(&["repo", "status"]));
-    assert_eq!(line, "StoreMissing\n");
+    assert_eq!(
+        line,
+        "deve repo status: StoreMissing\nthere is no ledger at this path\n"
+    );
 }
