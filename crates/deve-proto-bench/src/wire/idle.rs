@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{args::Args, spike2::production::plan::request_id};
 use anyhow::{Context, Result, bail, ensure};
-use deve_model::{NodeId, wire::*};
+use deve_model::wire::*;
 use deve_protocol::{client::Response, limits::HostLimits};
 use serde_json::json;
 use std::{
@@ -59,7 +59,7 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     let latency_head = latency_out
         .map(|_| head("transfer", as_planned && secs == TRANSFER_SECS))
         .transpose()?;
-    let small = NodeId(*prepared.setup.cold.last().context("no cold document")?);
+    let small = prepared.quiet_doc()?;
 
     let (mut host, target) = prepared.spawn()?;
     let limits = HostLimits::default();

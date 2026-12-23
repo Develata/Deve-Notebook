@@ -11,7 +11,7 @@ use crate::{
     spike2::{corpus::sha256_file, ids::Repo},
 };
 use anyhow::{Context, Result, ensure};
-use deve_model::{ActorId, RepoId};
+use deve_model::{ActorId, NodeId, RepoId};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -55,6 +55,15 @@ impl Prepared {
             binary,
             work: work.to_path_buf(),
         })
+    }
+
+    /// A cold document for a run's small commands, one that no other part
+    /// writes: A's last step takes the last ones and B's requests the first, so
+    /// on A's store it has the corpus's size.
+    pub fn quiet_doc(&self) -> Result<NodeId> {
+        let cold = &self.setup.cold;
+        let doc = cold.get(cold.len() / 2).context("no cold document")?;
+        Ok(NodeId(*doc))
     }
 
     /// The host on the run's store, and where its clients reach it.

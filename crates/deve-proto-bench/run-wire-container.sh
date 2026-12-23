@@ -24,6 +24,7 @@ Usage: run-wire-container.sh prepare REPO COMMIT TRACES NEW_DIR
   P2D_AC_POWER=yes, P2D_NO_POWER_AUTOMATION=yes and a host built for 12
   connections. smoke sets up its own small corpus, 2 people and 2 agents, and
   is no evidence.
+  A run leaves its store in DIR/<run>/work: --from takes that directory.
   WIRE_MEMORY and WIRE_PEAK_LINE replace the container's memory and the peak
   line, in bytes, for that run.
   remove drops the image, the volume and any container left. The results in DIR
@@ -185,7 +186,14 @@ run() {
     finish
     trap - EXIT INT TERM
     on_volume "$image" sh -ec 'cat "$1"' sh "/data/$id/$row.json" > "$out/$row.json" || true
-    on_volume "$image" sh -ec 'rm -rf "$1"' sh "/data/$id"
+    # The store as the load left it, which runs B and C take with --from.
+    mkdir -p "$out/work/store"
+    if on_volume "$image" sh -ec 'cat "$1"' sh "/data/$id/work/store/ledger.redb" \
+        > "$out/work/store/ledger.redb"; then
+        on_volume "$image" sh -ec 'rm -rf "$1"' sh "/data/$id"
+    else
+        echo "$id: the store stays on the volume, under $id" >&2
+    fi
     if [[ $code != 0 ]]; then
         cat "$out/driver.log" >&2
         fail "$id: the driver failed with exit $code"

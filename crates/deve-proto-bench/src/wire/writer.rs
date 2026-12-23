@@ -21,7 +21,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The ops of a request: P5's largest edit that commits, about 13 MB.
+/// The ops of a request: P5's largest edit that commits, its inserts four
+/// characters long so that the request is about 16 MB, just under the limit.
 const OPS: u32 = 1_000_000;
 /// How many such requests a run sends, each on a document of its own.
 const RUNS: u32 = 3;
@@ -70,10 +71,10 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     let seed = prepared.seed;
     let docs: Vec<DocId> = prepared.setup.cold.iter().map(|&id| NodeId(id)).collect();
     ensure!(
-        docs.len() > runs as usize,
+        runs as usize <= docs.len() / 2,
         "each request and the commands need a cold document of their own"
     );
-    let small = *docs.last().context("no cold document")?;
+    let small = prepared.quiet_doc()?;
     let head = artifact::header(
         "writer",
         scale,
@@ -87,8 +88,11 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     for (number, &doc) in (0..runs).zip(&docs) {
         host.running()?;
         requests.push(request(&target, seed, number, ops, doc, small)?);
+        if requests.last().is_some_and(|r| r.refused.is_some()) {
+            break;
+        }
     }
-    host.stop()?;
+    let stopped = host.stop();
 
     let all = |of: fn(&Request) -> &Vec<Sample>| requests.iter().flat_map(of).count();
     // One command's samples are pooled over the requests, each sorted by the
@@ -105,7 +109,9 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         .iter()
         .flat_map(|r| r.probes.iter().cloned())
         .collect();
-    let ok = requests.iter().all(|r| r.refused.is_none());
+    let ok = stopped.is_ok()
+        && requests.len() == runs as usize
+        && requests.iter().all(|r| r.refused.is_none());
     let each: Vec<Value> = requests
         .iter()
         .map(|r| {
@@ -125,7 +131,7 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         "workload": {
             "requests": runs,
             "ops_each": ops,
-            "request": "doc.edit of one-character inserts at one position, in parts, \
+            "request": "doc.edit of four-character inserts at one position, in parts, \
                         each on a cold document of its own",
             "commands": "one-character doc.edit on another document, one in flight, \
                          each naming the version the one before made",
@@ -166,7 +172,7 @@ fn request(
             Splice {
                 pos: 0,
                 len: 0,
-                text: "a",
+                text: "aaaa",
             };
             ops as usize
         ];
@@ -199,14 +205,18 @@ fn request(
         // With every part held, this is `write.begin`'s count and then
         // `write.finish`.
         let held = Instant::now();
-        let response = bounded(async { Ok(host.client.upload(&plan).await?) }).await?;
+        let upload = tokio::time::timeout(beside::HOLD, host.client.upload(&plan)).await;
         let answered = Instant::now();
-        let refused = match committed(response, digest)? {
-            Ok(done) => {
-                ensure!(done.count == u64::from(ops), "{} of {ops} ops", done.count);
-                None
-            }
-            Err(why) => Some(why),
+        let refused = match upload {
+            Ok(Ok(response)) => match committed(response, digest)? {
+                Ok(done) => {
+                    ensure!(done.count == u64::from(ops), "{} of {ops} ops", done.count);
+                    None
+                }
+                Err(why) => Some(why),
+            },
+            Ok(Err(e)) => Some(e.to_string()),
+            Err(_) => Some("no answer".into()),
         };
 
         let until = Instant::now() + TAIL;

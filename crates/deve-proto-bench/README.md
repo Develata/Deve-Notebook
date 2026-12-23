@@ -969,13 +969,13 @@ target/release/wire idle --corpus "$CORPUS" --work "$D_WORK" \
   --host target/release/deve --out idle.json --latency-out transfer.json
 ```
 
-- **`writer`** (NV2): `--runs` (3) requests of `--ops` (10^6) one-character inserts each,
-  sent in parts, each on a cold document of its own. Beside each, a one-character
+- **`writer`** (NV2): `--runs` (3) requests of `--ops` (10^6) four-character inserts each,
+  about 16 MB, sent in parts, each on a cold document of its own. Beside each, a one-character
   `doc.edit` every 50 ms on another document and a new connection every second.
   `latency.settling` holds the commands due or in flight between the last part and the
   answer, `sending` those while the parts went, `outside` the rest. A refused or late
   command or connection is recorded and does not fail the run; a request that does not
-  commit does. A connection closed while the engine settles keeps its slot until the
+  commit does, after the artifact is written. `longest_ns` counts the refused ones too. A connection closed while the engine settles keeps its slot until the
   engine sees it close, so new ones are refused until then.
 - **`ready`** (H11, D45): `--samples` (5) starts after each kind of cut commit. The
   product never sets redb's `quick_repair`, so `wire hold` makes both: one empty-effect
@@ -1007,7 +1007,8 @@ P2D_AC_POWER=yes P2D_NO_POWER_AUTOMATION=yes \
 crates/deve-proto-bench/run-wire-container.sh remove "$DIR"
 ```
 
-`full` is D40's 12 clients, and the shipped host takes four: it needs the candidate
+A run leaves its store in `DIR/<run>/work`, which `--from` takes. The host's cgroup is
+in the artifact before and after the last step. `full` is D40's 12 clients, and the shipped host takes four: it needs the candidate
 build of [2-p6-9.md](../../docs/work/2-p6-9.md), section 4.
 
 `tests/wire_smoke.rs` builds the product `deve` under `target/product` and runs each

@@ -20,8 +20,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// A hang guard on one small call.
-const CALL: Duration = Duration::from_secs(120);
+/// A hang guard on a call that may wait for a settlement: a small command
+/// does, for all of it, and that wait is what is measured.
+pub(super) const HOLD: Duration = Duration::from_secs(1800);
 /// No thread here sends more than this, however its run ends.
 const MOST: u32 = 200_000;
 
@@ -91,7 +92,7 @@ pub(super) fn commands(
                 let id = request_id(seed, index, k);
                 let sent = Instant::now();
                 let call = insert(&mut host, &target, doc, &base, id);
-                let outcome = tokio::time::timeout(CALL, call).await;
+                let outcome = tokio::time::timeout(HOLD, call).await;
                 let answered = Instant::now();
                 let refused = match outcome {
                     Ok(Ok(Ok(done))) => {
@@ -137,7 +138,7 @@ pub(super) fn probes(target: Target, period: Duration) -> Beside {
                     return Ok(samples);
                 }
                 let sent = Instant::now();
-                let taken = tokio::time::timeout(CALL, client::hello(&target)).await;
+                let taken = tokio::time::timeout(HOLD, client::hello(&target)).await;
                 let refused = match taken {
                     Ok(Ok(_)) => None,
                     Ok(Err(e)) => Some(format!("{e:#}")),
@@ -280,8 +281,11 @@ pub(super) fn latencies(samples: &[Sample], keep: impl Fn(&Sample) -> bool) -> V
     let mut from_scheduled = Vec::new();
     let mut from_sent = Vec::new();
     let mut count = 0u64;
+    let mut longest = 0;
     for sample in samples.iter().filter(|s| keep(s)) {
         count += 1;
+        let waited = sample.answered.saturating_duration_since(sample.scheduled);
+        longest = longest.max(waited.as_nanos() as u64);
         match &sample.refused {
             Some(why) => *refused.entry(why).or_default() += 1,
             None => {
@@ -294,6 +298,8 @@ pub(super) fn latencies(samples: &[Sample], keep: impl Fn(&Sample) -> bool) -> V
     json!({
         "sent": count,
         "refused": refused,
+        // Of every one, the refused and the unanswered too.
+        "longest_ns": longest,
         "from_scheduled_ns": percentiles(&from_scheduled),
         "from_sent_ns": percentiles(&from_sent),
     })

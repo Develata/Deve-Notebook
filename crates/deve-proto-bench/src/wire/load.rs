@@ -778,6 +778,8 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     let (differ, imports_differ) = checked.unzip();
     // After the load and its check, on documents neither reads.
     let connections = plan.people + plan.agents;
+    let host_cgroup = || attach.map(|pid| cgroup(&format!("/proc/{pid}/root")));
+    let before_stress = host_cgroup();
     let stressed = match &driven.failure {
         Some(_) => None,
         None => {
@@ -834,8 +836,10 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
             "peak_line": plan.peak_line,
             "attached": attach.is_some(),
             "driver_cgroup": cgroup(""),
-            // A host the driver started shares the driver's.
-            "host_cgroup": attach.map(|pid| cgroup(&format!("/proc/{pid}/root"))),
+            // A host the driver started shares the driver's. The first is read
+            // before the last step, whose memory the peak would else hold.
+            "host_cgroup": before_stress,
+            "host_cgroup_after_stress": host_cgroup(),
         },
         "memory": {
             "host_resident_before_load": resident_at_start,

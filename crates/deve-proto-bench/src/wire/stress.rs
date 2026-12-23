@@ -47,12 +47,23 @@ pub(super) fn run(
     let mut peak = before;
     let mut readings = 0u64;
     let barriers = (Barrier::new(docs.len()), Barrier::new(docs.len()));
+    // Made before any thread starts: one that failed before a barrier would
+    // leave the others at it.
+    let runtimes = docs
+        .iter()
+        .map(|_| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+        })
+        .collect::<std::io::Result<Vec<_>>>()?;
     let sent: Vec<Result<Sent>> = thread::scope(|scope| {
         let threads: Vec<_> = (0..)
             .zip(docs)
-            .map(|(number, &doc)| {
+            .zip(runtimes)
+            .map(|((number, &doc), runtime)| {
                 let barriers = &barriers;
-                scope.spawn(move || one(target, doc, seed, number, barriers))
+                scope.spawn(move || one(&runtime, target, doc, seed, number, barriers))
             })
             .collect();
         while threads.iter().any(|t| !t.is_finished()) {
@@ -92,15 +103,13 @@ pub(super) fn run(
 /// One connection's part. Every one passes both barriers, whatever happens to
 /// it, so that none waits for one that gave up.
 fn one(
+    runtime: &tokio::runtime::Runtime,
     target: &Target,
     doc: DocId,
     seed: u64,
     number: u16,
     barriers: &(Barrier, Barrier),
 ) -> Result<Sent> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
     let ready = runtime.block_on(async {
         let mut host = client::connect(target).await?;
         let base = bounded(client::heads(&mut host, doc)).await?;
