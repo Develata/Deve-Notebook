@@ -80,10 +80,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
 
     /// [Client::next_event], given up when `stop` completes: `None`, and the
     /// connection stays usable. The acknowledgements owed are finished first,
-    /// and `stop` ends only the wait for a push. An event that is already
-    /// whole is returned even when `stop` has completed. A message that is half
-    /// received can then wait as long as the caller stays away: its read
-    /// deadline does not run meanwhile.
+    /// and `stop` ends only the wait for a push. An event already staged is
+    /// returned even when `stop` has completed; `stop` is polled before the
+    /// socket is read, so one that is complete from the start reads nothing.
+    /// A message that is half received can wait as long as the caller stays
+    /// away: its read deadline does not run meanwhile. The host's write
+    /// deadline does, and can close the connection.
     pub async fn event_or(
         &mut self,
         stop: impl Future<Output = ()>,

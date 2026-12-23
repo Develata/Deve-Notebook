@@ -261,8 +261,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
     }
     /// [Socket::message], given up when `stop` completes: `None`. `stop` is
     /// polled only while a message is awaited, never while a pong or a close
-    /// is on its way out. A message that is half here keeps what is left of
-    /// its read deadline, which does not run until the next call.
+    /// is on its way out. A message that is half here when this returns, with
+    /// or without a whole one before it, keeps what is left of its read
+    /// deadline, which does not run until the next call.
     pub async fn message_or(
         &mut self,
         mut stop: Pin<&mut impl Future<Output = ()>>,
@@ -284,7 +285,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
                 return Ok(None);
             };
             match event {
-                Event::Text(s) => return Ok(Some(s)),
+                Event::Text(s) => {
+                    self.reading(false);
+                    return Ok(Some(s));
+                }
                 Event::Control => self.drained().await?,
                 other => {
                     let code = match other {
