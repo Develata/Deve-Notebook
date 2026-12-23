@@ -23,3 +23,14 @@ RUN test -z "$(git status --porcelain --untracked-files=all)" \
  && DEVE_BUILD_COMMIT="$(git rev-parse HEAD)" cargo build --locked --release -p deve-proto-bench --features metrics \
  && target/release/deve-proto-bench spike2-build-receipt --backend ledger --repo /src --out /build-receipt.json
 ENTRYPOINT ["/src/target/release/deve-proto-bench"]
+
+# run-p5-container.sh. The corpus is set up by the same `metrics` build as
+# P2d's, kept apart: the `engine` build of that binary has the test kit in it.
+FROM source AS p5
+RUN export DEVE_BUILD_COMMIT="$(git rev-parse HEAD)" \
+ && cargo build --locked --release -p deve-proto-bench --features metrics \
+ && cp target/release/deve-proto-bench /usr/local/bin/spike2 \
+ && cargo build --locked --release -p deve-proto-bench --features engine --bin p5 \
+ && cp target/release/p5 /usr/local/bin/p5 \
+ && test -z "$(git status --porcelain --untracked-files=all)"
+ENTRYPOINT ["p5"]

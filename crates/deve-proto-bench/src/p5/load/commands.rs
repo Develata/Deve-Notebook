@@ -149,6 +149,8 @@ pub(super) struct Host<'a> {
     pub repo: RepoId,
     pub hot: &'a [DocId],
     pub skip: bool,
+    /// The next keystroke names a version the store does not have, once.
+    pub lose: bool,
     /// A pause before each command, for the test of a slow writer.
     pub slow: Option<Duration>,
     pub busy: Busy,
@@ -183,7 +185,7 @@ impl Host<'_> {
             _ => false,
         };
         let mut corrected = None;
-        let parents = if rebased {
+        let mut parents = if rebased {
             c.bases.rebased += 1;
             corrected = Some(live.len);
             live.frontier.iter().copied().collect()
@@ -212,6 +214,9 @@ impl Host<'_> {
                 }
             }
         };
+        if m.class == Class::Keystroke && std::mem::take(&mut self.lose) {
+            parents = [OpId([7; 32])].into();
+        }
         // These bases are document heads or one own op. Each is contained.
         // No send-time estimate for an invalidated predecessor.
         let guessed = !rebased && !parents.iter().eq(current.iter());
@@ -287,29 +292,37 @@ impl Host<'_> {
             report.counts().observations_without_counts == 0,
             "the shadow oracle ran inside the command"
         );
+        // D90: a `BaseConflict` is an answer, and any other refusal fails the
+        // run. It fails at the end, as a finding: the load goes on as after a
+        // conflict, so its times are kept. Such a refusal can come before the
+        // list and the diff.
+        let conflict = |code: &str| code.strip_prefix("BaseConflict:").map(str::to_owned);
+        let finding = matches!(&r.state, ReceiptState::Rejected { code, .. }
+            if conflict(code).is_none_or(|reason| reason.is_empty()));
         let is_edit = !matches!(m.class, Class::Undo | Class::Redo);
         let stale = if is_edit {
             let listed = report.phase_ns(deve_core::Point::SinceBegin).is_some();
-            ensure!(!behind || listed, "stale base without the older version");
+            ensure!(
+                !behind || listed || finding,
+                "stale base without the older version"
+            );
             listed && behind
         } else {
             behind
         };
         c.bases.stale += u64::from(stale);
-        check_diff(&report, whole.as_ref())?;
+        if !finding || report.counts().diff_calls > 0 {
+            check_diff(&report, whole.as_ref())?;
+        }
         let refusal = match r.state {
             ReceiptState::Rejected { code, .. } => {
-                let Some(reason) = code.strip_prefix("BaseConflict:").filter(|s| !s.is_empty())
-                else {
-                    bail!("client {i} request {} {:?}: {code}", m.seq, m.class)
-                };
                 ensure!(
                     commit.is_none()
                         && r.op_count == 0
                         && r.inline_ops.is_empty()
-                        && r.detail_tag == 0x10
+                        && (finding || r.detail_tag == 0x10)
                         && report.phase_ns(deve_core::Point::EventsBegin).is_none(),
-                    "invalid BaseConflict receipt"
+                    "invalid receipt of {code}"
                 );
                 // No command chains on a long branch.
                 if m.class != Class::LongBranch {
@@ -325,7 +338,11 @@ impl Host<'_> {
                         corrected: None,
                     });
                 }
-                Some(reason.to_owned())
+                Some(if finding {
+                    code
+                } else {
+                    conflict(&code).context("a conflict")?
+                })
             }
             ReceiptState::Committed => {
                 ensure!(
@@ -369,6 +386,7 @@ impl Host<'_> {
             returned,
             finish,
             refusal,
+            finding,
             whole: whole.is_some(),
             build_ns,
             rebased,

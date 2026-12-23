@@ -39,6 +39,8 @@ pub(super) struct Completion {
     pub returned: Instant,
     pub finish: Option<Instant>,
     pub refusal: Option<String>,
+    /// A refusal that fails the run (D90).
+    pub finding: bool,
     pub whole: bool,
     pub build_ns: u64,
     pub rebased: bool,
@@ -81,6 +83,25 @@ pub(super) fn run(case: Case<'_>, dir: &Path, nv1: bool) -> Result<Value> {
     Ok(v)
 }
 
+/// The memory cgroup of this process, launcher included, if it has one.
+fn cgroup() -> Value {
+    let read = |file: &str| std::fs::read_to_string(format!("/sys/fs/cgroup/{file}")).ok();
+    let table = |file: &str| {
+        let mut fields = json!({});
+        for line in read(file)?.lines() {
+            let (key, value) = line.split_once(' ')?;
+            fields[key] = json!(value.parse::<u64>().ok()?);
+        }
+        Some(fields)
+    };
+    let one = |file: &str| read(file)?.trim().parse::<u64>().ok();
+    let Some(events) = table("memory.events") else {
+        return Value::Null;
+    };
+    json!({"memory_current":one("memory.current"), "memory_events":events,
+        "memory_stat":table("memory.stat"), "cpu_stat":table("cpu.stat"), "io_stat":read("io.stat")})
+}
+
 fn cold_cache(loads: &[worker::ColdRec], documents: usize) -> u64 {
     let mut charges: Vec<u64> = loads
         .iter()
@@ -97,7 +118,7 @@ fn drive<R: Recorder>(
     init: impl FnOnce(&SetupMeta, &crate::spike2::harness::RunParams) -> Result<R>,
 ) -> Result<Value> {
     let (meta, cold) = production::read_worker_setup(&dir.join("ledger.redb"))?;
-    let p = corpus::params(case.smoke, case.judge);
+    let p = corpus::params(case.smoke, case.rehearse, case.judge);
     let repo = Repo::from_seed(182);
     let mut store = Store::open(dir, repo.id, production::options(case.judge), &clock)?;
     // The test kit's old walk would run inside every trial. The first
@@ -171,6 +192,7 @@ fn drive<R: Recorder>(
         repo: repo.id,
         hot: &hot,
         skip: case.mutant == Some("drop-viewer"),
+        lose: case.mutant == Some("unknown-base"),
         slow: slow.then_some(Duration::from_millis(60)),
         busy: Default::default(),
     };
@@ -186,7 +208,9 @@ fn drive<R: Recorder>(
         small: slow,
         panic: case.mutant == Some("panic-generator"),
     };
+    let before = cgroup();
     let out = dispatch::drive(&mut host, sources, &mut rec)?;
+    let after = cgroup();
     let busy = host.busy;
     viewers.check(&mut e)?;
     e.close()?;
@@ -210,6 +234,8 @@ fn drive<R: Recorder>(
     }
     let mut value = rec.finish(&meta, sh.clock, &out)?;
     value["generators"] = bases;
+    value["cgroup"] = json!({"load_start":before, "load_end":after,
+        "note":"The container's own counters. The copy of the corpus came before the start, so what grows between the two is the load's. Null outside a container."});
     value["parameters"] = json!(p);
     value["merge"] = json!(false);
     value["snapshots"] = json!({"snapshot_bytes":size_of::<crate::spike2::shared::Snapshot>(),

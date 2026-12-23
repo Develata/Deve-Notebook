@@ -1,7 +1,8 @@
 use super::{
-    a3, charge, diff, evidence, hidden_order,
+    a3, charge, diff, evidence, hidden_order, host,
+    journal::Journal,
     load::{self, corpus},
-    peaks, tables,
+    peaks, tables, v1_rerun,
 };
 use crate::{
     alloc_count as heap,
@@ -375,22 +376,51 @@ pub(super) struct Case<'a> {
     pub judge: u64,
     pub view: u64,
     pub mutant: Option<&'a str>,
-    pub pin: bool,
-    pub grid: bool,
+    /// `D_max` and `W_max` of a plain `diff`. None is the grid.
+    pub limits: Option<(u32, u64)>,
+    pub traces: &'a Path,
+    /// The real corpus under a short load, to try a runner. No evidence.
+    pub rehearse: bool,
 }
 impl Case<'_> {
     pub fn size(self, full: usize, small: usize) -> usize {
         if self.smoke { small } else { full }
     }
 }
-fn cases(name: &str, smoke: bool, grid: bool) -> Result<Vec<String>> {
+/// The pair of a plain `diff` has no default: which one is meant is the owner's
+/// decision, and the evidence names it.
+fn limits(scenario: &str, grid: bool, args: &Args) -> Result<Option<(u32, u64)>> {
+    let pair = (args.get("d-max"), args.get("w-max"));
+    if scenario == "v1-rerun" && !args.switch("smoke") {
+        ensure!(pair == (None, None), "a rerun takes the signed pair");
+        let signed = v1_rerun::SIGNED.context("DiffLimits::V1 is not set yet")?;
+        return Ok(Some(signed));
+    }
+    if !matches!(scenario, "diff" | "v1-rerun") || grid {
+        ensure!(pair == (None, None), "--d-max and --w-max are for diff");
+        return Ok(None);
+    }
+    let (Some(d), Some(w)) = pair else {
+        bail!("{scenario} needs --d-max and --w-max, or --grid");
+    };
+    let pair = (
+        d.parse().context("bad --d-max")?,
+        w.parse().context("bad --w-max")?,
+    );
+    diff::check_pair(pair)?;
+    Ok(Some(pair))
+}
+
+fn cases(name: &str, smoke: bool, limits: Option<(u32, u64)>) -> Result<Vec<String>> {
     Ok(match name {
         "a3" => a3::cases(smoke),
         "charge" => charge::cases(smoke),
         "peaks" => peaks::CASES.iter().map(|s| s.to_string()).collect(),
-        "diff" => diff::cases(grid, smoke),
+        "diff" => diff::cases(limits, smoke),
         "hidden_order" => hidden_order::cases(smoke),
         "tables" => vec!["rebuild".into()],
+        // Its steps are no child cases.
+        "v1-rerun" => vec![],
         "keystroke" | "nv1" => vec!["spike2".into()],
         _ => bail!("unknown scenario {name}"),
     })
@@ -419,8 +449,9 @@ fn child(scenario: &str, name: &str, args: &Args) -> Result<Value> {
         },
         view: if scenario == "tables" { 0 } else { budget },
         mutant,
-        pin: args.switch("pin"),
-        grid: args.switch("grid"),
+        limits: limits(scenario, args.switch("grid"), args)?,
+        traces: diff::trace_dir(args),
+        rehearse: args.switch("rehearse"),
     };
     if matches!(scenario, "keystroke" | "nv1") {
         (case.judge, case.view) = corpus::budgets(args)?;
@@ -504,9 +535,10 @@ pub fn artifact_path(sha: &str, scenario: &str) -> PathBuf {
         .join(format!("{scenario}.json"))
 }
 
-fn default_path(sha: &str, scenario: &str, smoke: bool, grid: bool) -> PathBuf {
+/// `trial`: a smoke or a rehearsal, no evidence.
+fn default_path(sha: &str, scenario: &str, trial: bool, grid: bool) -> PathBuf {
     let stem = if grid { "diff-grid" } else { scenario };
-    if smoke {
+    if trial {
         workspace()
             .join("target/p5-smoke")
             .join(sha)
@@ -527,7 +559,7 @@ fn check_smoke_path(path: &Path, acceptance: &Path) -> Result<()> {
     if acceptance.try_exists()? {
         ensure!(
             !dir.canonicalize()?.starts_with(acceptance.canonicalize()?),
-            "smoke cannot write acceptance evidence"
+            "a smoke or rehearsal cannot write acceptance evidence"
         );
     }
     let meta = match path.symlink_metadata() {
@@ -544,6 +576,29 @@ fn check_smoke_path(path: &Path, acceptance: &Path) -> Result<()> {
     Ok(())
 }
 
+fn git(args: &[&str]) -> Result<String> {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(workspace())
+        .output()?;
+    ensure!(out.status.success(), "git {args:?}: {}", out.status);
+    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+}
+
+/// Evidence names a commit, but the build only repeats what it was told. So the
+/// checkout must be at that commit and unchanged when a run starts. It cannot
+/// show that a binary was built from changes since undone.
+pub(super) fn check_checkout(sha: &str) -> Result<()> {
+    let head = git(&["rev-parse", "HEAD"])?;
+    ensure!(
+        sha == head,
+        "the checkout is at {head}, this binary says {sha}"
+    );
+    let dirty = git(&["status", "--porcelain"])?;
+    ensure!(dirty.is_empty(), "the checkout has changes:\n{dirty}");
+    Ok(())
+}
+
 /// Run one launcher or private child invocation.
 pub fn run() -> Result<()> {
     let mut cli = std::env::args().skip(1);
@@ -551,6 +606,12 @@ pub fn run() -> Result<()> {
         .next()
         .context("p5 <scenario> --seed 182 [--out FILE] [--smoke]")?;
     let raw = cli.collect::<Vec<_>>();
+    if scenario == "host-check" {
+        let args = Args::parse(&raw, &[])?;
+        return host::check(Path::new(
+            args.get("host-evidence").context("--host-evidence DIR")?,
+        ));
+    }
     for arg in raw.iter().filter(|arg| arg.starts_with("--")) {
         ensure!(
             matches!(
@@ -558,7 +619,10 @@ pub fn run() -> Result<()> {
                 "--smoke"
                     | "--grid"
                     | "--child"
-                    | "--pin"
+                    | "--rehearse"
+                    | "--d-max"
+                    | "--w-max"
+                    | "--traces"
                     | "--case"
                     | "--seed"
                     | "--mutant"
@@ -570,13 +634,23 @@ pub fn run() -> Result<()> {
             "unknown flag {arg}"
         );
     }
-    let args = Args::parse(&raw, &["smoke", "grid", "child", "pin"])?;
+    let args = Args::parse(&raw, &["smoke", "grid", "child", "rehearse"])?;
     let smoke = args.switch("smoke");
     let grid = args.switch("grid");
-    let names = cases(&scenario, smoke, grid)?;
+    let rehearse = args.switch("rehearse");
+    let pair = limits(&scenario, grid, &args)?;
+    let names = cases(&scenario, smoke, pair)?;
     ensure!(args.get("seed") == Some("182"), "expected --seed 182");
     ensure!(!grid || scenario == "diff", "--grid is for diff");
-    ensure!(!args.switch("pin") || scenario == "a3", "--pin is for a3");
+    let replays = matches!(scenario.as_str(), "diff" | "v1-rerun");
+    ensure!(
+        args.get("traces").is_none() || replays && !smoke,
+        "--traces is for a full diff; a smoke replays its own fixture"
+    );
+    ensure!(
+        !rehearse || matches!(scenario.as_str(), "keystroke" | "nv1") && !smoke,
+        "--rehearse is for spike 2 with its --corpus"
+    );
     ensure!(
         matches!(
             (scenario.as_str(), grid, args.get("mutant")),
@@ -584,7 +658,7 @@ pub fn run() -> Result<()> {
                 | (
                     "a3",
                     false,
-                    Some("forced-cold" | "warmup-read" | "drop-stale")
+                    Some("forced-cold" | "warmup-read" | "drop-stale" | "wrong-pin")
                 )
                 | (
                     "keystroke" | "nv1",
@@ -596,6 +670,7 @@ pub fn run() -> Result<()> {
                             | "shadow-oracle"
                             | "lose-history"
                             | "panic-generator"
+                            | "unknown-base"
                     )
                 )
                 | ("diff", true, Some("cap-w" | "inflate-peak"))
@@ -623,6 +698,10 @@ pub fn run() -> Result<()> {
         return Ok(());
     }
     ensure!(args.get("case").is_none(), "--case needs --child");
+    // Before the first case: hours later is too late to miss an input.
+    if replays && !smoke {
+        diff::check_traces(diff::trace_dir(&args))?;
+    }
     let path = match args.get("out") {
         Some(path) => {
             ensure!(
@@ -632,13 +711,28 @@ pub fn run() -> Result<()> {
             PathBuf::from(path)
         }
         None => {
-            let path = default_path(sha, &scenario, smoke, grid);
+            let path = default_path(sha, &scenario, smoke || rehearse, grid);
             std::fs::create_dir_all(path.parent().unwrap())?;
             path
         }
     };
-    if smoke {
+    // The rerun's steps run elsewhere.
+    let path = std::path::absolute(path)?;
+    if smoke || rehearse {
         check_smoke_path(&path, &workspace().join("target/acceptance"))?;
+    } else {
+        // One measurement for a commit. A second would hide the first, and a
+        // failed one would leave the first in place.
+        ensure!(
+            !path.exists(),
+            "{} exists: move it away to measure again",
+            path.display()
+        );
+        ensure!(
+            env!("DEVE_P2D_PROFILE") == "release",
+            "a full run needs a release build"
+        );
+        check_checkout(sha)?;
     }
     let machine = crate::p2d::machine()?;
     let os = machine["os"].as_str().context("missing operating system")?;
@@ -647,16 +741,48 @@ pub fn run() -> Result<()> {
     let binary_identity = crate::spike2::store::hex(&crate::b3::sha256::digest_reader(
         std::fs::File::open(&exe)?,
     )?);
+    let mut features = vec![
+        "engine",
+        "metrics",
+        "deve-core/testkit",
+        "deve-ledger/store-metrics",
+        "deve-ledger/testkit",
+    ];
+    if cfg!(feature = "measurement-fixtures") {
+        features.push("measurement-fixtures");
+    }
+    let scale = match (smoke, rehearse) {
+        (true, _) => "smoke",
+        (_, true) => "rehearsal",
+        _ => "full",
+    };
+    let build = json!({"rustc":env!("DEVE_P2D_RUSTC"),"profile":env!("DEVE_P2D_PROFILE"),"features":features});
+    let mut output = json!({
+        "scenario":scenario, "source":source, "machine":machine, "seed":182, "scale":scale,
+        "build":build, "source_sha":sha, "binary_identity":binary_identity,
+        "os":os, "hardware":hardware, "toolchain":build["rustc"], "profile":build["profile"],
+        "command":std::env::args().collect::<Vec<_>>(),
+    });
+    if scenario == "v1-rerun" {
+        let pair = pair.context("missing pair")?;
+        let traces = std::path::absolute(diff::trace_dir(&args))?;
+        return v1_rerun::run(output, &path, &exe, pair, &traces, smoke);
+    }
+    let mut journal = Journal::create(&path, &output)?;
     let mut results = Vec::new();
     let mut inputs = BTreeMap::new();
     let mut statuses = BTreeMap::new();
     for name in names {
-        let (case, status) = if matches!(scenario.as_str(), "keystroke" | "nv1") {
+        let answer = if matches!(scenario.as_str(), "keystroke" | "nv1") {
             corpus::with_copy(&exe, &args, &raw, |worker| {
                 launch(&exe, &scenario, &name, worker)
-            })?
+            })
         } else {
-            launch(&exe, &scenario, &name, &raw)?
+            launch(&exe, &scenario, &name, &raw)
+        };
+        // The cases are independent: the rest still runs after a failure.
+        let Some((case, status)) = journal.record(&name, answer)? else {
+            continue;
         };
         statuses.insert(name, status);
         if let Some(files) = case["inputs_sha256"].as_object() {
@@ -668,32 +794,17 @@ pub fn run() -> Result<()> {
         }
         results.push(case);
     }
-    let mut features = vec![
-        "engine",
-        "metrics",
-        "deve-core/testkit",
-        "deve-ledger/store-metrics",
-        "deve-ledger/testkit",
-    ];
-    if cfg!(feature = "measurement-fixtures") {
-        features.push("measurement-fixtures");
-    }
-    let scale = if smoke { "smoke" } else { "full" };
-    let build = json!({"rustc":env!("DEVE_P2D_RUSTC"),"profile":env!("DEVE_P2D_PROFILE"),"features":features});
+    journal.check()?;
     // Successful publication is the launcher's last fallible step. Ok(()) exits 0.
-    let mut output = json!({
-        "scenario":scenario, "source":source, "machine":machine, "seed":182, "scale":scale,
-        "build":build, "inputs_sha256":inputs, "source_sha":sha, "binary_identity":binary_identity,
-        "os":os, "hardware":hardware, "toolchain":build["rustc"], "profile":build["profile"],
-        "command":std::env::args().collect::<Vec<_>>(), "exit_code":0, "child_exit_codes":statuses,
-    });
+    output["exit_code"] = json!(0);
+    output["inputs_sha256"] = json!(inputs);
+    output["child_exit_codes"] = json!(statuses);
     if scenario == "diff" {
         output["grid"] = json!(grid);
     }
     evidence::summarize(&mut output, &scenario, &results)?;
     output["cases"] = Value::Array(results);
-    std::fs::write(path, serde_json::to_vec_pretty(&output)?)?;
-    Ok(())
+    journal.publish(&output)
 }
 
 #[cfg(test)]
@@ -705,6 +816,12 @@ mod tests {
         // Use existing directories as stand-ins, without creating an artifact.
         let output = workspace().join("crates/../docs/acceptance/a3.json");
         assert!(check_smoke_path(&output, &workspace().join("docs")).is_err());
+    }
+
+    #[test]
+    fn another_commit_is_refused() {
+        let error = check_checkout(&"0".repeat(40)).unwrap_err().to_string();
+        assert!(error.contains("this binary says 000"), "{error}");
     }
 
     #[test]

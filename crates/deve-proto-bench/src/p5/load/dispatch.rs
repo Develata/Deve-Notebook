@@ -117,6 +117,10 @@ pub(super) struct Busy {
     pub command: u64,
     /// `Engine::deliver_product_slice`.
     pub peer: u64,
+    /// Its commits alone, inside `peer`.
+    pub peer_commit: u64,
+    pub slices: u64,
+    pub frames: u64,
     /// Draining the subscriptions and applying their deltas.
     pub apply: u64,
     /// Reading the heads and publishing a snapshot.
@@ -154,7 +158,8 @@ impl Lag {
                 "bulk_channel":bce,"bulk_queue":bqe,"sampled_past_end_ns":self.at_end_past,
                 "note":"Read at the writer's first turn after the schedule's end, or at its exit if it was done before."},
             "writer":{"span_ns":self.span,"waiting_ns":b.waiting,"engine_command_ns":b.command,
-                "peer_slice_ns":b.peer,"prepare_ns":b.prepare,"redraft_ns_in_prepare":b.redraft,
+                "peer_slice_ns":b.peer,"peer_commit_ns_in_slices":b.peer_commit,"peer_slices":b.slices,
+                "peer_frames":b.frames,"prepare_ns":b.prepare,"redraft_ns_in_prepare":b.redraft,
                 "apply_deltas_ns":b.apply,"publish_ns":b.publish,"other_ns":other,
                 "busy_share":1.0-share(b.waiting),"engine_command_share":share(b.command),
                 "peer_slice_share":share(b.peer),"harness_share":share(harness+other),
@@ -428,17 +433,23 @@ fn write(
                 let frames: Vec<_> = pending.iter().map(|(f, _)| f.as_slice()).collect();
                 let end = Rc::new(Cell::new(None));
                 let sink = end.clone();
+                let begin = Rc::new(Cell::new(None));
+                let from = begin.clone();
                 let start = Instant::now();
                 let slice = with_point_observer(
-                    move |p, _| {
-                        if p == Point::CommitEnd {
-                            sink.set(Some(Instant::now()))
-                        }
+                    move |p, _| match p {
+                        Point::CommitBegin => from.set(Some(Instant::now())),
+                        Point::CommitEnd => sink.set(Some(Instant::now())),
+                        _ => (),
                     },
                     || host.engine.deliver_product_slice(&frames, limits, &clock),
                 )?;
                 host.busy.peer += ns(start.elapsed());
                 let committed = end.get().context("missing peer commit")?;
+                let begun = begin.get().context("missing peer commit")?;
+                host.busy.peer_commit += ns(committed - begun);
+                host.busy.slices += 1;
+                host.busy.frames += slice.consumed as u64;
                 let commit = slice.commit.context("missing peer commit info")?;
                 ensure!(
                     slice.consumed > 0
