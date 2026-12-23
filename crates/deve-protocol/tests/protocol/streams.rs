@@ -259,6 +259,27 @@ fn one_snapshot_runs_at_a_time_and_live_streams_take_turns() {
 }
 
 #[test]
+fn a_subscription_that_ends_does_not_move_the_turns_of_the_others() {
+    // The one that ends lies before the one just asked for, or is that one.
+    for gone in [2, 3] {
+        let mut s = streams(4, 8192);
+        for _ in 0..3 {
+            open(&mut s, 2048);
+        }
+        for id in [1, 2] {
+            assert_eq!(pulled(&mut s).subscription, id);
+            give(&mut s, id, 10, live(4), Some(4));
+            sent(&mut s);
+        }
+        assert_eq!(pulled(&mut s).subscription, 3);
+        ok(close(&mut s, gone));
+        give(&mut s, 3, 10, live(4), Some(4));
+        let _ = s.take_push();
+        assert_eq!(pulled(&mut s).subscription, 1, "{gone} ended");
+    }
+}
+
+#[test]
 fn a_reset_needs_no_credit_and_ends_the_subscription() {
     let mut s = streams(4, 8192);
     open(&mut s, 1024);
