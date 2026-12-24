@@ -11,8 +11,8 @@ use deve_ledger::{
     Descriptor,
     store::{Options, Store, codec},
 };
-use deve_model::request::RequestV1;
-use deve_model::{ActorId, NodeId, NodeKind};
+use deve_model::request::{Command, CommandBase, CommandV1, RequestForm, RequestV1};
+use deve_model::{ActorId, IntentId, NodeId, NodeKind};
 use std::io::{Read, Seek};
 
 const WIDEST: u32 = u32::MAX;
@@ -490,4 +490,108 @@ fn an_offset_core_did_not_give_resets_one_stream_and_logs_it() {
         written.contains("stream_defect an offset core did not give"),
         "{written}"
     );
+}
+
+/// Two streams of the tree at one position. The first goes two commits ahead
+/// before the second asks for its first `commit.end`, whose version the kept
+/// step holds: no delivery row is read for it.
+#[test]
+fn an_overtaken_stream_reads_no_delivery_rows_for_its_commit_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = dir.path().join("keys");
+    let host = DeviceKey::open_or_create(&keys).unwrap().public_key();
+    let descriptor = Descriptor {
+        root_key: deve_ledger::public_key(&[9; 32]),
+        nonce: [2; 16],
+    };
+    let repo = deve_ledger::repo_id(&descriptor.root_key, &descriptor.nonce);
+    let clock = &|| Some(1);
+    Store::create(dir.path(), &descriptor, repo, Options::default(), clock)
+        .unwrap()
+        .close()
+        .unwrap();
+    let mut writing = Store::open(dir.path(), repo, Options::default(), clock).unwrap();
+    let frame = grant::grant(repo, host, 1, Frontier::root());
+    let frames = [frame.as_slice()];
+    let key = codec::RequestKey {
+        creating_key: host,
+        request_id: [1; 16],
+    };
+    let digest = RequestV1::signed_entry(repo, &frames).unwrap().digest();
+    writing
+        .settle_entry(key, repo, digest, &frames, clock)
+        .unwrap();
+    writing.close().unwrap();
+    let store = Store::open(dir.path(), repo, Options::default(), clock).unwrap();
+    let device = Box::new(DeviceKey::open(&keys).unwrap());
+    // A cache that keeps the followers' entries.
+    let cache = 8 << 20;
+    let mut engine = Engine::new(store, dir.path(), cache, device, Box::new(|| Some(1))).unwrap();
+    let before = engine.delivery_position();
+    let session = engine.open_session(host).unwrap();
+    for (n, name) in [(2_u8, "one"), (3, "two")] {
+        let create = Command::DocCreate {
+            parent: NodeId::ROOT,
+            name,
+            base: CommandBase {
+                branch: BranchId::MAIN,
+                intent: IntentId([n; 16]),
+                base: Frontier::root(),
+            },
+        };
+        let command = CommandV1::new(grant::AUTHOR, create).unwrap();
+        let form = RequestForm::Command(command);
+        let request = RequestV1 { repo, form };
+        engine.command(&session, [n; 16], &request).unwrap();
+    }
+    assert_eq!(engine.delivery_position().number, before.number + 2);
+    let mut reads = Reads::new(ReadLimits::default()).unwrap();
+    let binding = Binding {
+        instance_hash: ID,
+        repo,
+        generation: before.generation,
+    };
+    let start = Cursor::Live {
+        at: position(before),
+        change: 0,
+        scalars: 0,
+        part: 0,
+        staged: 0,
+    };
+    // One page of a follower at `cursor`: its push and where it goes on.
+    let page = |engine: &mut Engine, reads: &mut Reads, cursor| {
+        let mut streams = Streams {
+            engine,
+            reads,
+            binding: &binding,
+            snapshot_bytes: 32 << 20,
+            units: 100,
+            log: None,
+        };
+        let pull = Pull {
+            subscription: 1,
+            branch: BranchId::MAIN,
+            scope: StreamScope::Tree,
+            cursor,
+            message: 1,
+            room: 1 << 20,
+            pushes: 1,
+            bytes: 1 << 20,
+        };
+        match streams.page(&pull).unwrap() {
+            Page::Push { text, next, .. } => (text, next),
+            other => panic!("{other:?}"),
+        }
+    };
+    let (part, end) = page(&mut engine, &mut reads, start);
+    assert!(matches!(end, Cursor::CommitEnd { .. }), "{end:?}");
+    engine.take_view_work();
+    let (first_end, second) = page(&mut engine, &mut reads, end);
+    let (_, ahead) = page(&mut engine, &mut reads, second);
+    page(&mut engine, &mut reads, ahead);
+    // The second follower, from the same start.
+    let (same, end) = page(&mut engine, &mut reads, start);
+    assert_eq!(same, part);
+    assert_eq!(page(&mut engine, &mut reads, end).0, first_end);
+    assert_eq!(engine.take_view_work().scans, 0);
 }

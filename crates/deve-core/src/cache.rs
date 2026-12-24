@@ -518,6 +518,18 @@ impl Views {
         }
     }
 
+    /// The version of the step kept before `next`, if one is.
+    pub(crate) fn step_version(&self, key: Key, next: DeliveryPosition) -> Option<&Frontier> {
+        match &self
+            .entries
+            .get(&At(key, next.number.checked_sub(1)?))?
+            .replica
+        {
+            Replica::Cut(cut) => cut.version_at(next),
+            _ => None,
+        }
+    }
+
     /// Takes the replica of the entry at `position`, which stays with what
     /// else it has, and is charged for that alone. It does not trim.
     fn take_replica(&mut self, key: Key, position: DeliveryPosition) -> Option<CutView> {

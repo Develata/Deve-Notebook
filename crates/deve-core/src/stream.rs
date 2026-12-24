@@ -234,6 +234,12 @@ impl Cut {
         }
     }
 
+    /// The scope's version at `next`, if the step kept here ends there.
+    pub(crate) fn version_at(&self, next: DeliveryPosition) -> Option<&Frontier> {
+        let step = self.step.as_ref().filter(|step| step.next == next)?;
+        Some(&step.version)
+    }
+
     /// Keeps what `other`, of the same position, has and this does not.
     pub(crate) fn fill(&mut self, other: Self) {
         self.heads = self.heads.take().or(other.heads);
@@ -424,6 +430,26 @@ impl Engine {
         cut.heads = Some(heads);
         self.views.put_cut(key, cut);
         Ok(Ok(version))
+    }
+
+    /// The scope's version at `next`, for the `commit.end` of a commit whose
+    /// changes a stream has had. It is the kept step's, so a stream that
+    /// another has overtaken reads no delivery row for it; with no step it is
+    /// what [Self::stream_resume] reads.
+    pub fn stream_version(
+        &mut self,
+        branch: BranchId,
+        scope: Scope,
+        next: DeliveryPosition,
+    ) -> Result<std::result::Result<Frontier, LiveCutInvalid>> {
+        // The log first: what the cache holds never outlives its position.
+        if let Err(reason) = self.reader.live_cut(next, &[])? {
+            return Ok(Err(reason));
+        }
+        match self.views.step_version((scope.target(), branch), next) {
+            Some(version) => Ok(Ok(version.clone())),
+            None => self.stream_resume(branch, scope, next),
+        }
     }
 
     /// N5: offers `sink` the changes of the commit after `at`, from `offset`,

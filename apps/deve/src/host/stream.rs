@@ -480,7 +480,10 @@ impl Streams<'_> {
         parts: u32,
         staged: u64,
     ) -> Result<Page, End> {
-        let version = self.version_at(pull, next)?;
+        let version = self
+            .engine
+            .stream_version(pull.branch, core_scope(pull.scope), next)?
+            .map_err(|_| EVICTED)?;
         let push = self.end(pull, pull.message, next, &version, parts, staged)?;
         Ok(made(&push, live(next), Some(next.number)))
     }
