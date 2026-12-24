@@ -13,13 +13,14 @@ use common::{
     },
     deve,
     host::{
-        command,
+        Host, command,
         grant::{AUTHOR, grant_op, signed},
         run,
     },
     pages::{MOST_PAGES, Pages},
     reads::{Peer, committed, make, namesakes, node, splice},
     relay::{Fate, Seen, answered, behind},
+    writes::Gate,
 };
 use deve_model::{
     ActorId, BranchId, Frontier, IntentId, NodeId, NodeKind, OpId, Payload, Revocation,
@@ -532,6 +533,25 @@ fn a_node_has_two_spellings_and_an_id() {
         assert!(listing(&["--id", &unknown]).is_empty());
         assert_eq!(listing(&[]), [&unknown, "lit%2F"]);
         assert!(listing(&["--trash"]).is_empty());
+        // Nor for a document: here is one with a text, whose name is the same ID.
+        let named = make(
+            &f,
+            &mut peer,
+            6,
+            NodeKind::Doc,
+            node(named),
+            unknown.clone().leak(),
+            &[named],
+        )
+        .await;
+        splice(&f, &mut peer, 7, node(named), named, (0, 0), "its text").await;
+        let path = format!("/{unknown}/{unknown}");
+        for words in [["view"], ["checkout"], ["history"]] {
+            let text = done(ask(&f, &words, &["--path", &path]));
+            assert!(text.contains("its text"), "{text}");
+            let text = done(ask(&f, &words, &["--id", &unknown]));
+            assert!(!text.contains("its text"), "{text}");
+        }
 
         // Where a path ends too early, and where it goes on below a document.
         for (path, code, component) in [
@@ -672,7 +692,8 @@ fn an_ambiguous_path_names_every_node_it_found() {
         };
         let kinds = [NodeKind::Dir, NodeKind::Doc];
         let entries = namesakes(&f, first, &kinds, 20);
-        let host = f.start();
+        // The host's answer has room for one of them.
+        let host = f.start_with(|config, _| config.reads.units.nodes = 1);
         let (mut peer, _) = host.client().await;
         let mut found = vec![(id(first), "doc")];
         for (entry, kind) in entries.into_iter().zip(["dir", "doc"]) {
@@ -680,7 +701,7 @@ fn an_ambiguous_path_names_every_node_it_found() {
             found.push((id(op), kind));
         }
         found.sort();
-        let ask = |json: &[&str]| {
+        let resolve = |json: &[&str]| {
             let mut command = ask(&f, &["tree", "resolve"], &["--path", "/same"]);
             command.args(json);
             command
@@ -690,19 +711,51 @@ fn an_ambiguous_path_names_every_node_it_found() {
             .map(|(id, kind)| format!("{kind} {id}"))
             .collect();
         assert_eq!(
-            refused_as(ask(&[]), "tree resolve", "AmbiguousPath"),
+            refused_as(resolve(&[]), "tree resolve", "AmbiguousPath"),
             format!(
                 "component 0 of the path names {}: go on with the ID of one of them\n",
                 list.join(", ")
             )
         );
-        let (exit, line, _) = failed_line(ask(&["--json"]));
+        let (exit, line, message) = failed_line(resolve(&["--json"]));
         let list: Vec<_> = found
             .iter()
             .map(|(id, kind)| json!({"id": id, "kind": kind}))
             .collect();
         assert_eq!(exit, 1);
-        assert_eq!(line["error"]["detail"]["candidates"], json!(list));
+        // Programs get the host's answer as it is, and in it where the next ones are.
+        assert_eq!(line["error"]["detail"]["candidates"], json!(list[..1]));
+        assert!(line["error"]["detail"]["next"].is_string(), "{line}");
+        for (id, _) in &found {
+            assert!(message.contains(id), "{message}");
+        }
+
+        // A name that leads to none of them is shown with the way to each, also where they
+        // come on different pages.
+        let other = make(
+            &f,
+            &mut peer,
+            9,
+            NodeKind::Doc,
+            NodeId::ROOT,
+            "single",
+            &[first],
+        )
+        .await;
+        let mut expected: Vec<_> = found
+            .iter()
+            .map(|(id, kind)| format!("{kind} {id} same --id {id}"))
+            .collect();
+        expected.push(format!("doc {} --path-encoded '/single'", id(other)));
+        let text = done(ask(&f, &["tree", "list"], &[]));
+        assert_eq!(text.lines().skip(1).collect::<Vec<_>>(), expected);
+        for (id, kind) in &found {
+            let words = match *kind {
+                "dir" => &["tree", "list"][..],
+                _ => &["view"],
+            };
+            done(ask(&f, words, &["--id", id]));
+        }
     });
 }
 
@@ -800,59 +853,45 @@ fn dropping(f: &mut Fixture) -> (Fixture, Seen, Arc<Mutex<Vec<bool>>>) {
     (front, seen, plan)
 }
 
-/// Seventy documents, each with a text of its own that is a head, and those heads. The
-/// tree's one head, which comes too, is below one of them.
-async fn seventy(f: &Fixture, peer: &mut Peer) -> (Vec<OpId>, OpId) {
-    let mut all = Vec::new();
-    let mut last = Vec::new();
-    for n in 2..72 {
-        let name: &'static str = format!("{n}").leak();
-        let doc = make(f, peer, n, NodeKind::Doc, NodeId::ROOT, name, &last).await;
-        all.push(splice(f, peer, n + 100, node(doc), doc, (0, 0), "text").await);
-        last = vec![doc];
-    }
-    (all, last[0])
+/// A document's ID and its text.
+type Doc = (String, String);
+
+/// Seventy documents, each with a text of its own that is a head.
+struct Seventy {
+    heads: Vec<OpId>,
+    /// The tree's one head, which is below one of the others.
+    tree: OpId,
+    /// In the order of their IDs, as a host sends them.
+    docs: Vec<Doc>,
 }
 
-fn texts(pages: &[Value]) -> String {
-    let parts = pages
-        .iter()
-        .flat_map(|page| page["parts"].as_array().unwrap());
-    let texts = parts.filter_map(|part| part["doc"]["text"].as_str());
-    texts.collect()
-}
-
-/// The host has really dropped it here, and what it was called before is gone for good.
-#[test]
-fn a_version_that_the_host_forgot_is_given_to_it_once() {
-    with_cli(async {
-        let mut f = Fixture::initialized();
-        let (reached, at) = mpsc::channel();
-        let (go, gone) = mpsc::channel::<()>();
-        let once = Mutex::new(Some((reached, gone)));
-        let (front, seen) = behind(&mut f, move |text| {
-            let later_page = text.contains("\"view.get\"") && text.contains("\"page\"");
-            if later_page && let Some((reached, gone)) = once.lock().unwrap().take() {
-                reached.send(()).unwrap();
-                gone.recv().unwrap();
-            }
-            Fate::Pass
-        });
-        let host = f.start_with(|config, _| {
-            config.reads.units.view = 30;
-            config.reads.versions.entries = 3;
-        });
-        let (mut peer, _) = host.client().await;
-        let (all, _) = seventy(&f, &mut peer).await;
-        let version = heads(&all.iter().copied().collect());
-        let line = ask(&front, &["view", "--repository"], &["--at", &version]);
-        let reading = tokio::task::spawn_blocking(move || listed(line));
-        while at.try_recv().is_err() {
-            assert!(!reading.is_finished(), "it has a second page");
-            tokio::time::sleep(Duration::from_millis(2)).await;
+impl Seventy {
+    async fn new(f: &Fixture, peer: &mut Peer) -> Self {
+        let (mut heads, mut docs) = (Vec::new(), Vec::new());
+        let mut last = Vec::new();
+        for n in 2..72 {
+            let [name, text] = [format!("{n}"), format!("text {n}")].map(|text| &*text.leak());
+            let doc = make(f, peer, n, NodeKind::Doc, NodeId::ROOT, name, &last).await;
+            heads.push(splice(f, peer, n + 100, node(doc), doc, (0, 0), text).await);
+            docs.push((id(doc), text.to_owned()));
+            last = vec![doc];
         }
-        // As many other versions as the host holds.
-        for &head in &all[..3] {
+        docs.sort();
+        Self {
+            heads,
+            tree: last[0],
+            docs,
+        }
+    }
+
+    /// Its version, as `--at` takes it.
+    fn version(&self) -> String {
+        heads(&self.heads.iter().copied().collect())
+    }
+
+    /// Have a host that holds three versions hold three others.
+    async fn evict(&self, peer: &mut Peer) {
+        for &head in &self.heads[..3] {
             let list = Call::TreeList(TreeList {
                 branch: BranchId::MAIN,
                 at: At::Frontier([head].into()),
@@ -862,13 +901,168 @@ fn a_version_that_the_host_forgot_is_given_to_it_once() {
             let answer = peer.call(&list).await.unwrap();
             assert!(matches!(answer, Response::Result(_)), "{answer:?}");
         }
-        go.send(()).unwrap();
-        let pages = reading.await.unwrap();
+    }
+}
+
+/// A host that holds three versions, and has a page end soon.
+fn forgetful(f: &Fixture) -> Host<'_> {
+    f.start_with(|config, _| {
+        config.reads.units.view = 30;
+        config.reads.versions.entries = 3;
+    })
+}
+
+/// The documents of a read, each put together from its slices.
+fn docs(pages: &[Value]) -> Vec<Doc> {
+    let mut docs: Vec<Doc> = Vec::new();
+    let pages = pages.iter();
+    for part in pages.flat_map(|page| page["parts"].as_array().unwrap()) {
+        let doc = &part["doc"];
+        let (Some(id), Some(text)) = (doc["doc"].as_str(), doc["text"].as_str()) else {
+            continue;
+        };
+        match docs.last_mut() {
+            Some((last, so_far)) if last == id => so_far.push_str(text),
+            _ => docs.push((id.to_owned(), text.to_owned())),
+        }
+    }
+    docs
+}
+
+/// The host has really dropped it here, and what it was called before is gone for good.
+#[test]
+fn a_version_that_the_host_forgot_is_given_to_it_once() {
+    with_cli(async {
+        let mut f = Fixture::initialized();
+        let gate = Gate::nth(&mut f, "view.get", 2);
+        let host = forgetful(&f);
+        let (mut peer, _) = host.client().await;
+        let all = Seventy::new(&f, &mut peer).await;
+        let version = all.version();
+        let line = ask(&gate.front, &["view", "--repository"], &["--at", &version]);
+        let reading = thread::spawn(move || listed(line));
+        gate.arrived();
+        all.evict(&mut peer).await;
+        gate.open();
+        let pages = reading.join().unwrap();
         assert!(pages.len() > 5, "{}", pages.len());
-        assert_eq!(texts(&pages), "text".repeat(70));
-        let methods = seen.methods();
+        assert_eq!(docs(&pages), all.docs);
+        let methods = gate.seen.methods();
         let given = methods.iter().filter(|m| *m == "frontier.finish").count();
         assert_eq!(given, 2, "at the start, and once after that");
+    });
+}
+
+/// What a checkout says it wrote is what `--at` reads again. By the end the host may have
+/// dropped the reference of the first page.
+#[test]
+fn a_file_is_named_by_the_last_reference_to_its_version() {
+    with_cli(async {
+        let mut f = Fixture::initialized();
+        let gate = Gate::nth(&mut f, "view.checkout", 2);
+        let host = forgetful(&f);
+        let (mut peer, _) = host.client().await;
+        let all = Seventy::new(&f, &mut peer).await;
+        let file = f.base.path().join("file");
+        let mut line = ask(&gate.front, &["checkout"], &["--repository"]);
+        line.arg("--output").arg(&file);
+        let writing = thread::spawn(move || done(line));
+        gate.arrived();
+        all.evict(&mut peer).await;
+        gate.open();
+        let said = writing.join().unwrap();
+        let version = said.strip_prefix("version: ").unwrap().trim_end();
+        assert!(version.starts_with("ref:"), "{version}");
+        let again = done(ask(&f, &["checkout"], &["--repository", "--at", version]));
+        assert_eq!(again, std::fs::read_to_string(&file).unwrap());
+    });
+}
+
+/// The calls before the first page name the version too, and the host can have dropped it
+/// before each of them.
+#[test]
+fn a_version_is_named_again_before_the_first_page() {
+    with_cli(async {
+        for (dropped_before, words, options) in [
+            ("view.inclusion", &["checkout"][..], &["--repository"][..]),
+            ("view.checkout", &["checkout"], &["--repository"]),
+            ("tree.resolve", &["checkout"], &["--tree"]),
+            ("tree.resolve", &["tree", "resolve"], &["--path", "/5"]),
+            ("view.get", &["view"], &["--path", "/5"]),
+            ("history.list", &["history"], &["--path", "/5"]),
+        ] {
+            let mut f = Fixture::initialized();
+            let gate = Gate::new(&mut f, dropped_before);
+            let host = forgetful(&f);
+            let (mut peer, _) = host.client().await;
+            let all = Seventy::new(&f, &mut peer).await;
+            let version = all.version();
+            let line = |front: &Fixture| {
+                let mut line = ask(front, words, options);
+                line.args(["--at", &version]);
+                line
+            };
+            let through = line(&gate.front);
+            let reading = thread::spawn(move || done(through));
+            gate.arrived();
+            all.evict(&mut peer).await;
+            gate.open();
+            // The references differ.
+            let named = |text: &str| text.starts_with("version: ref:");
+            let rest = |text: String| match named(&text) {
+                true => text.split_once('\n').unwrap().1.to_owned(),
+                false => text,
+            };
+            let through = rest(reading.join().unwrap());
+            assert_eq!(through, rest(done(line(&f))), "{dropped_before} {words:?}");
+            let methods = gate.seen.methods();
+            assert!(
+                !methods.contains(&"frontier.heads".to_owned()),
+                "they are known"
+            );
+        }
+    });
+}
+
+/// The version of a tree is most often narrow, also where the one that the user named is
+/// not. Then nothing is lost with the user's reference.
+#[test]
+fn a_listing_goes_on_without_the_reference_that_led_to_it() {
+    with_cli(async {
+        let mut f = Fixture::initialized();
+        let gate = Gate::new(&mut f, "tree.list");
+        let host = forgetful(&f);
+        let (mut peer, _) = host.client().await;
+        let all = Seventy::new(&f, &mut peer).await;
+        let dir = make(
+            &f,
+            &mut peer,
+            80,
+            NodeKind::Dir,
+            NodeId::ROOT,
+            "d",
+            &[all.tree],
+        )
+        .await;
+        make(&f, &mut peer, 81, NodeKind::Doc, node(dir), "in it", &[dir]).await;
+        let line = ask(&f, &["view"], &["--repository"]);
+        let said = done(line);
+        let version = said.lines().next().unwrap().strip_prefix("version: ");
+        let version = version.unwrap();
+        assert!(version.starts_with("ref:"), "{version}");
+        let list = ask(
+            &gate.front,
+            &["tree", "list"],
+            &["--path", "/d", "--at", version],
+        );
+        let listing = thread::spawn(move || listed(list));
+        gate.arrived();
+        all.evict(&mut peer).await;
+        gate.open();
+        let pages = listing.join().unwrap();
+        assert_eq!(pages[0]["nodes"][0]["name"], json!("in it"));
+        let gone = ask(&f, &["tree", "list"], &["--path", "/d", "--at", version]);
+        refused_as(gone, "tree list", "FrontierRefExpired");
     });
 }
 
@@ -880,11 +1074,11 @@ fn a_dropped_version_is_registered_again_if_its_heads_are_known() {
         let drop = |pages: &[bool]| *plan.lock().unwrap() = pages.to_vec();
         let host = f.start_with(|config, _| config.reads.units.view = 100);
         let (mut peer, _) = host.client().await;
-        let (all, last) = seventy(&f, &mut peer).await;
-        let at = heads(&all.iter().copied().collect());
+        let all = Seventy::new(&f, &mut peer).await;
+        let at = all.version();
         let given = || {
             let methods = seen.methods();
-            methods.iter().filter(|m| *m == "frontier.finish").count()
+            methods.iter().filter(|m| *m == "frontier.begin").count()
         };
 
         let view = ["view", "--repository"];
@@ -894,7 +1088,7 @@ fn a_dropped_version_is_registered_again_if_its_heads_are_known() {
             drop(plan);
             let pages = listed(ask(&front, &view, &["--at", &at]));
             assert!(pages.len() > 3, "{}", pages.len());
-            assert_eq!(texts(&pages), "text".repeat(70));
+            assert_eq!(docs(&pages), all.docs);
             assert!(pages[0]["version"].get("heads").is_none(), "too wide");
             let drops = plan.iter().filter(|dropped| **dropped).count();
             assert_eq!(given() - before, 1 + drops, "given, and after each drop");
@@ -902,12 +1096,13 @@ fn a_dropped_version_is_registered_again_if_its_heads_are_known() {
         // One document of them by its path, whose own version is narrow.
         let text = done(ask(&front, &["view"], &["--path", "/5"]));
         assert!(
-            text.starts_with("version: heads:") && text.ends_with("\n\ntext"),
+            text.starts_with("version: heads:") && text.ends_with("\n\ntext 5"),
             "{text}"
         );
-        assert_eq!(done(ask(&front, &["checkout"], &["--path", "/5"])), "text");
+        let text = done(ask(&front, &["checkout"], &["--path", "/5"]));
+        assert_eq!(text, "text 5");
         let text = done(ask(&front, &["history"], &["--path", "/5"]));
-        assert!(text.ends_with("\n  text\n"), "{text}");
+        assert!(text.ends_with("\n  text 5\n"), "{text}");
 
         // A host that drops it each time is asked once more, and no further.
         let before = given();
@@ -919,10 +1114,13 @@ fn a_dropped_version_is_registered_again_if_its_heads_are_known() {
         };
         expired(ask(&front, &view, &["--at", &at]));
         assert_eq!(given() - before, 2);
-        // The version is not the heads as given if one is below another.
-        let wider = format!("{at},{}", id(last));
+        // The version is not the heads as given if one is below another. They are not given
+        // to the host again then: its answer to that would not help, whatever it is.
+        let wider = format!("{at},{}", id(all.tree));
+        let before = given();
         drop(&[true]);
         expired(ask(&front, &view, &["--at", &wider]));
+        assert_eq!(given() - before, 1);
 
         // An export has all its heads, whoever named its version (D107).
         let export = ["checkout", "--repository"];
@@ -946,26 +1144,34 @@ fn a_dropped_version_is_registered_again_if_its_heads_are_known() {
 fn a_dropped_version_whose_heads_are_not_known_ends_the_read() {
     with_cli(async {
         let mut f = Fixture::initialized();
-        let (front, seen, plan) = dropping(&mut f);
-        let host = f.start_with(|config, _| config.reads.units.view = 1);
+        let gate = Gate::nth(&mut f, "view.get", 2);
+        let host = forgetful(&f);
         let (mut peer, _) = host.client().await;
-        let doc = make(&f, &mut peer, 2, NodeKind::Doc, NodeId::ROOT, "doc", &[]).await;
-        splice(&f, &mut peer, 3, node(doc), doc, (0, 0), "text").await;
-        // The pages that came are there, and the end says that they are not all.
-        plan.lock().unwrap().push(true);
-        let mut json = ask(&front, &["view"], &["--path", "/doc"]);
+        let all = Seventy::new(&f, &mut peer).await;
+        let mut json = ask(&gate.front, &["view"], &["--repository"]);
         json.arg("--json");
-        let (exit, out, err) = said(json);
+        let reading = thread::spawn(move || said(json));
+        gate.arrived();
+        // It has more heads than a message names, so the reference is all there is.
+        let second = gate.seen.calls().pop().unwrap();
+        assert!(
+            second["params"]["at"]["frontier_ref"].is_string(),
+            "{second}"
+        );
+        all.evict(&mut peer).await;
+        gate.open();
+        // The page that came is there, and the end says that it is not all.
+        let (exit, out, err) = reading.join().unwrap();
         assert_eq!((exit, &err[..]), (1, ""));
         let lines: Vec<Value> = out
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
         assert_eq!(lines.len(), 2, "{out}");
-        assert_eq!(lines[0]["page"]["parts"][0]["doc"]["text"], json!("t"));
+        assert!(lines[0]["page"]["parts"][0]["tree"].is_array(), "{out}");
         assert_eq!(lines[1]["error"]["code"], json!("FrontierRefExpired"));
         assert_eq!(lines[1]["outcome"], json!("refused"));
-        let asked = seen.methods();
+        let asked = gate.seen.methods();
         assert!(!asked.contains(&"frontier.begin".to_owned()), "{asked:?}");
     });
 }
@@ -1074,6 +1280,10 @@ async fn holding(
 
 type Lie = Box<dyn Fn(&Value) -> Fate + Send>;
 
+/// A command's words and options, what the host makes up, how many lines of the answer come
+/// before the page that is wrong, the code, and a part of what is said.
+type Wrong<'a> = (&'a [&'a str], &'a [&'a str], Lie, usize, &'a str, &'a str);
+
 /// The CLI takes no page of another version, and none that names itself as the next.
 #[test]
 fn a_host_that_pages_wrongly_is_not_followed() {
@@ -1102,7 +1312,17 @@ fn a_host_that_pages_wrongly_is_not_followed() {
         });
         let a = make(&f, &mut peer, 2, NodeKind::Doc, NodeId::ROOT, "a", &[]).await;
         let b = make(&f, &mut peer, 3, NodeKind::Doc, NodeId::ROOT, "b", &[a]).await;
-        let earlier = raw(&mut peer, &tree).await.remove(1);
+        splice(&f, &mut peer, 5, node(b), b, (0, 0), "of b").await;
+        let [first, earlier] = raw(&mut peer, &tree).await.try_into().unwrap();
+        let text_of_b: AnyCall = Box::new(move |at, page| {
+            Call::ViewCheckout(ViewCheckout {
+                branch: BranchId::MAIN,
+                at,
+                scope: Scope::Doc(node(b)),
+                page,
+            })
+        });
+        let text_of_b = raw(&mut peer, &text_of_b).await.remove(0);
         let export: AnyCall = Box::new(move |at, page| {
             Call::ViewCheckout(ViewCheckout {
                 branch: BranchId::MAIN,
@@ -1113,7 +1333,23 @@ fn a_host_that_pages_wrongly_is_not_followed() {
         });
         let exported = raw(&mut peer, &export).await.remove(0);
         make(&f, &mut peer, 4, NodeKind::Doc, NodeId::ROOT, "c", &[b]).await;
-        let now = raw(&mut peer, &tree).await.remove(1);
+        let now = raw(&mut peer, &tree).await;
+        // The first row once more, and then the end.
+        let mut twice = now[0].clone();
+        twice.as_object_mut().unwrap().remove("next");
+        let now = now[1].clone();
+        // An export of a document that says nothing of it, or has the tree in it.
+        let mut nothing = text_of_b.clone();
+        nothing["parts"] = json!([]);
+        let mut of_the_tree = text_of_b.clone();
+        of_the_tree["parts"] = json!([{"tree": first["nodes"]}]);
+        let instead = |page: Value| -> Lie {
+            Box::new(move |call| match call["method"] == "view.checkout" {
+                true => replied(call, &page),
+                false => Fate::Pass,
+            })
+        };
+        let a_text = ["--id", &id(a)];
         let changed = |_: &Value, call: &Value| {
             let error = Error::PageCursorInvalidAliasesChanged(Empty {});
             answered(&call.to_string(), &error)
@@ -1125,24 +1361,58 @@ fn a_host_that_pages_wrongly_is_not_followed() {
                 None => Fate::Pass,
             })
         };
-        let cases: [(&[&str], Lie, &str, &str); 4] = [
+        let cases: [Wrong<'_>; 8] = [
             (
-                &["checkout", "--tree"],
-                Box::new(move |call| match call["method"] == "view.checkout" {
-                    true => replied(call, &exported),
-                    false => Fate::Pass,
-                }),
+                &["checkout"],
+                &["--tree"],
+                instead(exported),
+                1,
                 "HostIo",
                 "a page at another version",
             ),
             (
+                &["checkout"],
+                &a_text,
+                instead(text_of_b),
+                0,
+                "HostIo",
+                "pages that do not fit together",
+            ),
+            (
+                &["checkout"],
+                &a_text,
+                instead(nothing),
+                0,
+                "HostIo",
+                "pages that do not fit together",
+            ),
+            (
+                &["checkout"],
+                &a_text,
+                instead(of_the_tree),
+                0,
+                "HostIo",
+                "pages that do not fit together",
+            ),
+            (
                 &["tree", "list"],
+                &[],
                 later(|page, call| replied(call, page), earlier),
+                1,
                 "HostIo",
                 "a page at another version",
             ),
             (
                 &["tree", "list"],
+                &[],
+                later(|page, call| replied(call, page), twice),
+                1,
+                "HostIo",
+                "pages that do not fit together",
+            ),
+            (
+                &["tree", "list"],
+                &[],
                 later(
                     |page, call| {
                         let mut page = page.clone();
@@ -1151,27 +1421,105 @@ fn a_host_that_pages_wrongly_is_not_followed() {
                     },
                     now,
                 ),
+                1,
                 "HostIo",
-                "a page that is followed by itself",
+                "pages that do not fit together",
             ),
             (
                 &["branch", "list"],
+                &[],
                 later(changed, Value::Null),
+                1,
                 "PageCursorInvalid:AliasesChanged",
                 "run the command again",
             ),
         ];
-        for (words, made_up, code, part) in cases {
+        for (words, args, made_up, before, code, part) in cases {
+            let honest = done(ask(&f, words, args));
             *lie.lock().unwrap() = Some(made_up);
-            let (exit, _, err) = said(ask(&front, words, &[]));
-            assert_eq!(exit, 1);
-            let words: Vec<_> = words
-                .iter()
-                .filter(|word| !word.starts_with("--"))
-                .collect();
-            let words: Vec<_> = words.into_iter().copied().collect();
+            let (exit, out, err) = said(ask(&front, words, args));
+            assert_eq!(exit, 1, "{words:?}: {out}");
+            // Nothing of that page is shown, and all of those before it. In a tree the last
+            // row waits for the one after it.
+            let shown: String = honest.split_inclusive('\n').take(before).collect();
+            let shown = if words == ["branch", "list"] {
+                &honest[..out.len()]
+            } else {
+                &shown
+            };
+            assert_eq!(out, shown, "{words:?} {part}");
             let first = format!("deve {}: {code}\n", words.join(" "));
             assert!(err.starts_with(&first) && err.contains(part), "{err}");
+        }
+    });
+}
+
+/// The heads of a wide version come apart from it. They are those of its fingerprint, or
+/// the file would name another version than its own.
+#[test]
+fn a_host_that_names_other_heads_is_not_believed() {
+    with_cli(async {
+        let mut f = Fixture::initialized();
+        let lie: Arc<Mutex<Option<Lie>>> = Arc::default();
+        let told = lie.clone();
+        let (front, _) = behind(&mut f, move |text| {
+            let call: Value = serde_json::from_str(text).unwrap();
+            match &*told.lock().unwrap() {
+                Some(lie) => lie(&call),
+                None => Fate::Pass,
+            }
+        });
+        let host = f.start();
+        let (mut peer, _) = host.client().await;
+        let all = Seventy::new(&f, &mut peer).await;
+        let mut heads: Vec<_> = all.heads.iter().map(id).collect();
+        heads.sort();
+        let other = "00".repeat(32);
+        let mut replaced = heads.clone();
+        replaced[0] = other.clone();
+        let mut one_more = heads.clone();
+        one_more.insert(0, other);
+        let mut twice = heads.clone();
+        twice[1] = twice[0].clone();
+        let answer = |method: &'static str, result: Value| -> Lie {
+            Box::new(move |call| match call["method"] == method {
+                true => replied(call, &result),
+                false => Fate::Pass,
+            })
+        };
+        let count = |count: u32| {
+            let version = json!({
+                "count": count,
+                "fingerprint": "00".repeat(32),
+                "frontier_ref": "00".repeat(16),
+            });
+            json!({"version": version})
+        };
+        let file = f.base.path().join("file");
+        let mut honest = ask(&front, &["checkout"], &["--repository"]);
+        honest.arg("--output").arg(f.base.path().join("honest"));
+        done(honest);
+        for (made_up, args) in [
+            (
+                answer("frontier.heads", json!({"heads": replaced})),
+                &[][..],
+            ),
+            (answer("frontier.heads", json!({"heads": one_more})), &[]),
+            (answer("frontier.heads", json!({"heads": twice})), &[]),
+            (
+                answer("frontier.finish", count(70)),
+                &["--at", &all.version()],
+            ),
+            (
+                answer("frontier.finish", count(71)),
+                &["--at", &all.version()],
+            ),
+        ] {
+            *lie.lock().unwrap() = Some(made_up);
+            let mut line = ask(&front, &["checkout"], &["--repository"]);
+            line.args(args).arg("--output").arg(&file);
+            refused_as(line, "checkout", "HostIo");
+            assert!(!file.exists());
         }
     });
 }
@@ -1212,28 +1560,38 @@ fn a_terminal_gets_no_raw_control_character() {
             2,
             NodeKind::Doc,
             NodeId::ROOT,
-            "n\u{1b}m",
+            "n\u{1b}m\u{202e}",
             &[],
         )
         .await;
         // The last three are characters that JSON lets through.
         let text = "a\u{1b}[2J\n\tb\u{202e}c\u{7f}\u{9b}31m\u{61c}";
         splice(&f, &mut peer, 3, node(doc), doc, (0, 0), text).await;
-        let path = ["--path", "/n\u{1b}m"];
-        for (words, args) in [
-            (&["checkout"][..], &path[..]),
-            (&["view"], &path),
-            (&["checkout"], &["--repository"]),
-        ] {
+        let path = ["--path", "/n\u{1b}m\u{202e}"];
+        for (words, args) in [(&["checkout"][..], &path[..]), (&["view"], &path)] {
             let piped = done(ask(&f, words, args));
-            let one = args == path;
-            assert_eq!(piped.contains(text), one, "{piped:?}");
+            assert!(piped.contains(text), "{piped:?}");
             let shown = shown(ask(&f, words, args));
             assert!(shown.contains("\\u{202e}c"), "{shown:?}");
             let raw = |c: char| {
                 (c.is_control() && c != '\n' && c != '\t') || "\u{202e}\u{61c}".contains(c)
             };
             assert!(!shown.contains(raw), "{shown:?}");
+        }
+        // The lines of an export are JSON there too, with the same values.
+        let lines = |text: &str| -> Vec<Value> {
+            let lines = text.lines();
+            lines
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        };
+        for scope in ["--tree", "--repository"] {
+            let piped = done(ask(&f, &["checkout"], &[scope]));
+            let shown = shown(ask(&f, &["checkout"], &[scope]));
+            let raw = |c: char| (c.is_control() && c != '\n') || "\u{202e}\u{61c}".contains(c);
+            assert!(!shown.contains(raw), "{shown:?}");
+            assert_eq!(lines(&shown), lines(&piped));
+            assert_ne!(shown, piped, "it has something to spell out");
         }
         // Programs get the same values there, spelled as JSON has it.
         let json = || {

@@ -2,8 +2,10 @@
 //! "The pieces"). It touches no file of its own, and prints nothing.
 
 mod link;
+mod pages;
 
 pub use link::{Heard, Link, Stopped, Worked, within};
+pub use pages::{Start, ask, pages};
 
 use crate::{host, launch};
 use deve_ledger::Descriptor;
@@ -13,10 +15,10 @@ use deve_model::{
     wire::{self, At, Bytes, Call, ErrorCode, FrontierRef, Reply, Token, TreeRoot},
 };
 use deve_protocol::{
-    client::{Failure, Response},
+    client::{Failure, Response, fingerprint},
     parts::UploadPlan,
 };
-use std::{collections::BTreeSet, path::PathBuf, time::Duration};
+use std::{path::PathBuf, time::Duration};
 use tokio::net::UnixStream;
 
 /// The connection of a command to its host.
@@ -128,21 +130,24 @@ fn explained(error: &wire::Error<'_>) -> String {
             format!("component {} of the path is below a document", at.component)
         }
         AmbiguousPath(at) => {
-            let mut text = format!("component {} of the path names", at.component);
-            for (n, node) in at.candidates.iter().enumerate() {
-                text.push_str(if n == 0 { " " } else { ", " });
-                text.push_str(&format!("{} {}", spelled(&node.kind), spelled(&node.id)));
-            }
-            if at.next.is_some() {
-                text.push_str(" and more");
-            }
-            text + ": go on with the ID of one of them"
+            let more = if at.next.is_some() { " and more" } else { "" };
+            ambiguous(at.component, &(candidates(at) + more))
         }
         PageCursorInvalidAliasesChanged(_) => {
             "the names changed while they were listed: run the command again".to_owned()
         }
         error => format!("the host refused: {error}"),
     }
+}
+
+fn ambiguous(component: u32, nodes: &str) -> String {
+    format!("component {component} of the path names {nodes}: go on with the ID of one of them")
+}
+
+fn candidates(at: &wire::AmbiguousDetail<'_>) -> String {
+    let nodes = at.candidates.iter();
+    let nodes = nodes.map(|node| format!("{} {}", spelled(&node.kind), spelled(&node.id)));
+    nodes.collect::<Vec<_>>().join(", ")
 }
 
 /// An ID, a key or a choice in the wire's own spelling.
@@ -215,7 +220,7 @@ pub async fn at(client: &mut Client, version: &Version) -> Result<At, CallError>
         Version::Heads(heads) => {
             let plan = UploadPlan::frontier(heads)
                 .ok_or(CallError::Unexpected("heads over the request limit"))?;
-            At::FrontierRef(register(client, &plan).await?.frontier_ref)
+            At::FrontierRef(register(client, &plan, heads).await?.frontier_ref)
         }
         Version::Anchor(anchor) => At::Anchor(*anchor),
         Version::Ref(held) => At::FrontierRef(*held),
@@ -230,20 +235,35 @@ pub fn again(version: &wire::Version) -> At {
     }
 }
 
-/// Give the host more heads than a message names (`frontier.begin`).
-async fn register(client: &mut Client, plan: &UploadPlan) -> Result<wire::Version, CallError> {
+/// Give the host more heads than a message names (`frontier.begin`). The plan is of these
+/// heads.
+async fn register(
+    client: &mut Client,
+    plan: &UploadPlan,
+    heads: &Frontier,
+) -> Result<wire::Version, CallError> {
     match client.upload(plan).await? {
-        Response::Result(Reply::FrontierFinish(answer)) => Ok(answer.version),
+        Response::Result(Reply::FrontierFinish(answer)) => match is(&answer.version, heads) {
+            true => Ok(answer.version),
+            false => Err(CallError::Unexpected("a reference to other heads")),
+        },
         other => Err(unexpected(other)),
     }
 }
 
-/// All heads of a version, also of one with too many to come with it.
+/// Whether the version is the one with these heads.
+fn is(version: &wire::Version, heads: &Frontier) -> bool {
+    heads.len() == version.count as usize
+        && fingerprint(version.count, heads.iter()) == version.fingerprint
+}
+
+/// All heads of a version, also of one with too many to come with it: those that its
+/// fingerprint was made of.
 pub async fn heads(client: &mut Client, version: &wire::Version) -> Result<Frontier, CallError> {
     if let Some(heads) = &version.heads {
         return Ok(heads.iter().copied().collect());
     }
-    let mut heads = BTreeSet::new();
+    let mut heads: Vec<OpId> = Vec::new();
     let mut page = 0;
     while heads.len() < version.count as usize {
         let call = Call::FrontierHeads(wire::FrontierHeads {
@@ -252,7 +272,7 @@ pub async fn heads(client: &mut Client, version: &wire::Version) -> Result<Front
         });
         let before = heads.len();
         match client.call(&call).await? {
-            Response::Result(Reply::FrontierHeads(answer)) => heads.extend(answer.heads),
+            Response::Result(Reply::FrontierHeads(answer)) => heads.extend(answer.heads.iter()),
             other => return Err(unexpected(other)),
         }
         // So the loop ends, whatever the host answers.
@@ -261,98 +281,12 @@ pub async fn heads(client: &mut Client, version: &wire::Version) -> Result<Front
         }
         page += 1;
     }
-    Ok(heads.into_iter().collect())
-}
-
-/// Where a listing is read.
-pub struct Start<'a> {
-    /// What the first call names.
-    pub at: At,
-    /// The version's heads, where they are known and a message cannot name them all. They
-    /// are registered again if the host has dropped the version (S2 §5.6).
-    pub heads: Option<&'a Frontier>,
-    /// The version, where an earlier answer fixed it. `at` may be the tip all the same: that
-    /// is the cheapest to read, and most often still this version.
-    pub fixed: Option<wire::Version>,
-}
-
-/// Read a listing to its end. `call` makes the call for one page, and `each` gets its
-/// answer. Every page is at the version of `start`, or else at the first answer's.
-pub async fn pages<'c, E: From<CallError>>(
-    client: &mut Client,
-    start: Start<'_>,
-    call: impl Fn(At, Option<Token>) -> Call<'c>,
-    mut each: impl FnMut(&Reply<'_>) -> Result<(), E>,
-) -> Result<(), E> {
-    let Start {
-        mut at,
-        heads,
-        mut fixed,
-    } = start;
-    let mut page = None;
-    let mut registered = false;
-    loop {
-        let call = call(at.clone(), page.clone());
-        let refusal = match client.call(&call).await.map_err(CallError::from)? {
-            Response::Error(error) => Refusal::from(error),
-            Response::Result(reply) => {
-                let (version, next) =
-                    place(&reply).ok_or(CallError::Unexpected("the reply of another method"))?;
-                if let Some(version) = version {
-                    let fixed = fixed.get_or_insert_with(|| version.clone());
-                    if fixed.fingerprint == version.fingerprint {
-                        // By the reference of this answer: the host may have dropped the
-                        // first one's.
-                        at = again(version);
-                    } else if matches!(at, At::Tip) {
-                        // Something is newer by now, so the version is named.
-                        at = again(fixed);
-                        continue;
-                    } else {
-                        return Err(CallError::Unexpected("a page at another version").into());
-                    }
-                }
-                each(&reply)?;
-                if next.is_some() && next == page.as_ref() {
-                    // It would be read for ever.
-                    return Err(CallError::Unexpected("a page that is followed by itself").into());
-                }
-                page = next.cloned();
-                registered = false;
-                if page.is_none() {
-                    return Ok(());
-                }
-                continue;
-            }
-        };
-        let dropped = refusal.code == ErrorCode::FrontierRefExpired && !registered;
-        // More heads than the plan takes have no other name than the host's own.
-        let plan = heads.filter(|_| dropped).and_then(UploadPlan::frontier);
-        let Some(plan) = plan else {
-            return Err(CallError::Refused(refusal).into());
-        };
-        let version = register(client, &plan).await?;
-        let other = |fixed: &wire::Version| fixed.fingerprint != version.fingerprint;
-        if fixed.as_ref().is_some_and(other) {
-            return Err(CallError::Refused(refusal).into());
-        }
-        at = At::FrontierRef(version.frontier_ref);
-        registered = true;
+    let in_order = heads.is_sorted_by(|a, b| a < b);
+    let heads: Frontier = heads.into_iter().collect();
+    match in_order && is(version, &heads) {
+        true => Ok(heads),
+        false => Err(CallError::Unexpected("heads of another version")),
     }
-}
-
-/// The version of a page, for a method that has one, and where the next page starts.
-fn place<'r>(reply: &'r Reply<'_>) -> Option<(Option<&'r wire::Version>, Option<&'r Token>)> {
-    Some(match reply {
-        Reply::TreeList(page) => (Some(&page.version), page.next.as_ref()),
-        Reply::ViewGet(page) => (Some(&page.version), page.next.as_ref()),
-        Reply::ViewCheckout(page) => (Some(&page.version), page.next.as_ref()),
-        Reply::HistoryList(page) => (Some(&page.version), page.next.as_ref()),
-        Reply::AnchorList(page) => (Some(&page.version), page.next.as_ref()),
-        Reply::IdentityGrants(page) => (Some(&page.version), page.next.as_ref()),
-        Reply::BranchAliasList(page) => (None, page.next.as_ref()),
-        _ => return None,
-    })
 }
 
 /// A node, as the user names it.
@@ -368,21 +302,73 @@ pub enum Node {
 pub async fn resolve(
     client: &mut Client,
     branch: BranchId,
-    at: At,
+    start: &mut Start<'_>,
     root: &TreeRoot,
     names: &[String],
 ) -> Result<wire::TreeResolveResult, CallError> {
-    let call = Call::TreeResolve(wire::TreeResolve {
-        branch,
-        at,
-        root: root.clone(),
-        components: names.iter().collect(),
-        page: None,
-    });
-    match client.call(&call).await? {
-        Response::Result(Reply::TreeResolve(found)) => Ok(found),
-        other => Err(unexpected(other)),
+    let call = |at, page| {
+        Call::TreeResolve(wire::TreeResolve {
+            branch,
+            at,
+            root: root.clone(),
+            components: names.iter().collect(),
+            page,
+        })
+    };
+    let found = ask(
+        client,
+        start,
+        |at| call(at, None),
+        |response| match response {
+            Response::Result(Reply::TreeResolve(found)) => Ok(Ok(found)),
+            Response::Error(wire::Error::AmbiguousPath(found)) => Ok(Err(Several {
+                component: found.component,
+                nodes: candidates(&found),
+                last: found.candidates.last().map(|node| node.id),
+                next: found.next.clone(),
+                at: again(&found.version),
+                refusal: wire::Error::AmbiguousPath(found).into(),
+            })),
+            other => Err(unexpected(other)),
+        },
+    );
+    let mut several = match found.await? {
+        Ok(found) => return Ok(found),
+        Err(several) => several,
+    };
+    // Each of them may be the one that the user means (S2 §7), so people get them all. The
+    // refusal's detail stays the first one's, as the host gave it to a program.
+    while let Some(page) = several.next.take() {
+        match client.call(&call(several.at.clone(), Some(page))).await? {
+            Response::Error(wire::Error::AmbiguousPath(more)) => {
+                if more.candidates.first().map(|node| node.id) <= several.last {
+                    return Err(CallError::Unexpected("pages that do not fit together"));
+                }
+                several.nodes.push_str(", ");
+                several.nodes.push_str(&candidates(&more));
+                several.last = more.candidates.last().map(|node| node.id);
+                several.at = again(&more.version);
+                several.next = more.next;
+            }
+            // The host has dropped the version. What is known by now is of use all the same.
+            Response::Error(_) => several.nodes.push_str(" and more"),
+            Response::Result(_) => {
+                return Err(CallError::Unexpected("one node for an ambiguous path"));
+            }
+        }
     }
+    several.refusal.text = ambiguous(several.component, &several.nodes);
+    Err(CallError::Refused(several.refusal))
+}
+
+/// The nodes that an ambiguous path can mean, as far as they are known.
+struct Several {
+    component: u32,
+    nodes: String,
+    last: Option<NodeId>,
+    next: Option<Token>,
+    at: At,
+    refusal: Refusal,
 }
 
 /// The node's ID, its kind if a path said it, and the version at which it was looked up. An
@@ -390,14 +376,14 @@ pub async fn resolve(
 pub async fn node(
     client: &mut Client,
     branch: BranchId,
-    at: At,
+    start: &mut Start<'_>,
     node: &Node,
 ) -> Result<(NodeId, Option<NodeKind>, wire::Version), CallError> {
     let (id, root, names) = match node {
         Node::Path(root, names) => (None, root, &names[..]),
         Node::Id(id) => (Some(*id), &TreeRoot::Root, &[][..]),
     };
-    let found = resolve(client, branch, at, root, names).await?;
+    let found = resolve(client, branch, start, root, names).await?;
     Ok(match id {
         Some(id) => (id, None, found.version),
         None => (found.id, Some(found.kind), found.version),

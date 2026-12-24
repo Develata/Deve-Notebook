@@ -97,7 +97,7 @@ fn a_node_and_a_version_as_the_user_names_them() {
         let encoded = path::encoded("/lit%252F/100%2525").unwrap();
         assert_eq!(literal, encoded);
         let wanted = Node::Path(TreeRoot::Root, literal);
-        let (id, kind, tip) = session::node(&mut client, main, At::Tip, &wanted)
+        let (id, kind, tip) = session::node(&mut client, main, &mut At::Tip.into(), &wanted)
             .await
             .unwrap();
         assert_eq!((id, kind), (node(doc), Some(NodeKind::Doc)));
@@ -113,7 +113,7 @@ fn a_node_and_a_version_as_the_user_names_them() {
             (Version::Anchor(anchor), false),
         ] {
             let at = session::at(&mut client, &version).await.unwrap();
-            match session::node(&mut client, main, at, &wanted).await {
+            match session::node(&mut client, main, &mut at.into(), &wanted).await {
                 Ok((id, ..)) => assert!(there && id == node(doc), "{version:?}"),
                 Err(CallError::Refused(refusal)) => {
                     assert!(!there, "{version:?}: {refusal:?}");
@@ -137,19 +137,20 @@ fn a_node_and_a_version_as_the_user_names_them() {
         )
         .await;
         let named = Node::Path(TreeRoot::Root, vec![name.to_owned()]);
-        let (id, kind, version) = session::node(&mut client, main, At::Tip, &Node::Id(unknown))
-            .await
-            .unwrap();
+        let (id, kind, version) =
+            session::node(&mut client, main, &mut At::Tip.into(), &Node::Id(unknown))
+                .await
+                .unwrap();
         assert_eq!((id, kind), (unknown, None), "nobody says what an ID is");
         assert_eq!(version.heads.unwrap().len(), version.count as usize);
-        let (by_name, ..) = session::node(&mut client, main, At::Tip, &named)
+        let (by_name, ..) = session::node(&mut client, main, &mut At::Tip.into(), &named)
             .await
             .unwrap();
         assert_ne!(by_name, unknown);
 
         // `--trash` starts elsewhere, and what is under the root is not there.
         let trashed = Node::Path(TreeRoot::Trash, vec![name.to_owned()]);
-        let error = session::node(&mut client, main, At::Tip, &trashed)
+        let error = session::node(&mut client, main, &mut At::Tip.into(), &trashed)
             .await
             .unwrap_err();
         assert!(matches!(error, CallError::Refused(_)), "{error}");

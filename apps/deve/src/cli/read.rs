@@ -8,7 +8,7 @@ use super::{
     path,
 };
 use crate::{
-    checkout::{Draft, Export, Target},
+    checkout::{Export, Target},
     session::{self, CallError, Client, Node, Start, Version, pages, spelled, unexpected},
 };
 use deve_model::{
@@ -19,12 +19,14 @@ use deve_model::{
 use deve_protocol::client::Response;
 use std::io::{self, Write};
 
-/// Ask the host, and write the answer. `target` is where a checkout's file goes.
+/// Ask the host, and write the answer. `target` is where a checkout's file goes, while the
+/// `command` has time for it.
 pub async fn answer(
     client: &mut Client,
     output: &mut Output<'_>,
     ask: Ask,
     target: Option<Target>,
+    command: &super::Found,
 ) -> Answer {
     match ask {
         Ask::RepoStatus => repo_status(client, output).await,
@@ -34,7 +36,8 @@ pub async fn answer(
         }
         Ask::View(cut, scope) => view(client, output, &cut, &scope).await,
         Ask::Checkout(cut, scope, _) => {
-            checkout(client, output, &cut, &scope, target.as_ref()).await
+            let target = target.as_ref().map(|target| (target, command));
+            checkout(client, output, &cut, &scope, target).await
         }
         Ask::History {
             cut,
@@ -67,18 +70,7 @@ pub(super) fn version(version: &wire::Version) -> String {
 /// The branch and the version of a command.
 async fn place<'c>(client: &mut Client, cut: &'c Cut) -> Result<(BranchId, Start<'c>), CallError> {
     let branch = session::branch(client, &cut.branch).await?;
-    Ok((branch, start(client, &cut.at).await?))
-}
-
-pub(super) async fn start<'c>(
-    client: &mut Client,
-    version: &'c Version,
-) -> Result<Start<'c>, CallError> {
-    Ok(Start {
-        at: session::at(client, version).await?,
-        heads: version.registered(),
-        fixed: None,
-    })
+    Ok((branch, Start::of(client, &cut.at).await?))
 }
 
 /// A node to read.
@@ -87,6 +79,8 @@ struct Found<'c> {
     /// Its kind, if a path said it: no method looks up an ID.
     kind: Option<NodeKind>,
     start: Start<'c>,
+    /// The tree's version, if a path was looked up in it.
+    tree: Option<wire::Version>,
 }
 
 /// The node, and the version at which a path leads to it (S2 §7).
@@ -96,18 +90,20 @@ async fn find<'c>(
     mut start: Start<'c>,
     node: &Node,
 ) -> Result<Found<'c>, CallError> {
-    let (id, kind) = match node {
-        Node::Id(id) => (*id, None),
-        Node::Path(root, names) if names.is_empty() => (top(root), Some(NodeKind::Dir)),
+    let (id, kind, tree) = match node {
+        Node::Id(id) => (*id, None, None),
+        Node::Path(root, names) if names.is_empty() => (top(root), Some(NodeKind::Dir), None),
         Node::Path(root, names) => {
-            let found = session::resolve(client, branch, start.at.clone(), root, names).await?;
-            if matches!(start.at, At::Tip) {
-                start.fixed = Some(found.version);
-            }
-            (found.id, Some(found.kind))
+            let found = session::resolve(client, branch, &mut start, root, names).await?;
+            (found.id, Some(found.kind), Some(found.version))
         }
     };
-    Ok(Found { id, kind, start })
+    Ok(Found {
+        id,
+        kind,
+        start,
+        tree,
+    })
 }
 
 pub(super) fn top(root: &TreeRoot) -> NodeId {
@@ -130,13 +126,14 @@ pub(super) async fn document<'c>(
             return Err(Failure::not_a_document().into());
         }
         start = found.start;
-        let Some(tree) = start.fixed.take() else {
+        // A version that the user named holds the document too.
+        let Some(tree) = found.tree.filter(|_| matches!(start.at, At::Tip)) else {
             return Ok((found.id, start));
         };
         // The newest tree has no texts in it, and the document's own version has both. It is
         // of the same tree if that is still the newest after it, since a ledger only grows.
-        let version = text_version(client, branch, At::Tip, found.id).await?;
-        let now = session::resolve(client, branch, At::Tip, &TreeRoot::Root, &[]).await?;
+        let version = text_version(client, branch, &mut start, found.id).await?;
+        let now = session::resolve(client, branch, &mut start, &TreeRoot::Root, &[]).await?;
         if now.version.fingerprint == tree.fingerprint {
             start.fixed = Some(version);
             return Ok((found.id, start));
@@ -145,24 +142,27 @@ pub(super) async fn document<'c>(
     }
 }
 
-/// The version of a document at `at`, with all its heads. The answer's text goes, and the
+/// The version of a document at `start`, with all its heads. The answer's text goes, and the
 /// host keeps the view for the read that follows.
 pub(super) async fn text_version(
     client: &mut Client,
     branch: BranchId,
-    at: At,
+    start: &mut Start<'_>,
     doc: DocId,
 ) -> Result<wire::Version, CallError> {
-    let call = Call::ViewGet(wire::ViewGet {
-        branch,
-        at,
-        scope: wire::Scope::Doc(doc),
-        page: None,
-    });
-    match client.call(&call).await? {
+    let call = |at| {
+        Call::ViewGet(wire::ViewGet {
+            branch,
+            at,
+            scope: wire::Scope::Doc(doc),
+            page: None,
+        })
+    };
+    let version = session::ask(client, start, call, |response| match response {
         Response::Result(Reply::ViewGet(page)) => Ok(page.version),
         other => Err(unexpected(other)),
-    }
+    });
+    version.await
 }
 
 /// A page that the session gives for another call.
@@ -202,8 +202,8 @@ async fn tree_resolve(
     root: &TreeRoot,
     names: &[String],
 ) -> Answer {
-    let (branch, start) = place(client, cut).await?;
-    let found = session::resolve(client, branch, start.at, root, names).await?;
+    let (branch, mut start) = place(client, cut).await?;
+    let found = session::resolve(client, branch, &mut start, root, names).await?;
     output.people(|out| {
         writeln!(
             out,
@@ -233,11 +233,43 @@ fn named(directory: &Node, name: &str) -> String {
     format!("{trash}--path-encoded '{}'", path::printed(names))
 }
 
+/// A child of a directory, for people. It waits for the one after it: only then is it known
+/// whether another one has its name, since those come together.
+struct Child {
+    kind: String,
+    id: String,
+    name: String,
+    shared: bool,
+}
+
+impl Child {
+    /// A name that several have leads to none of them, so the ID is the way to it.
+    fn show(&self, out: &mut Paper<'_>, directory: &Node) -> io::Result<()> {
+        let Self { kind, id, name, .. } = self;
+        match self.shared {
+            true => writeln!(
+                out,
+                "{kind} {id} {} --id {id}",
+                &path::printed([name.as_str()])[1..]
+            ),
+            false => writeln!(out, "{kind} {id} {}", named(directory, name)),
+        }
+    }
+}
+
 async fn tree_list(client: &mut Client, output: &mut Output<'_>, cut: &Cut, node: &Node) -> Answer {
     let (branch, start) = place(client, cut).await?;
-    let found = find(client, branch, start, node).await?;
+    let mut found = find(client, branch, start, node).await?;
     if found.kind == Some(NodeKind::Doc) {
         return Err(Failure::not_a_directory().into());
+    }
+    if let Some(tree) = found.tree.take() {
+        // The tree's own version is most often narrow enough for a message to name, also
+        // where the user's is not.
+        if !matches!(found.start.at, At::Tip) {
+            found.start.at = session::again(&tree);
+        }
+        found.start.fixed = Some(tree);
     }
     let parent = found.id;
     let call = |at, page| {
@@ -249,6 +281,7 @@ async fn tree_list(client: &mut Client, output: &mut Output<'_>, cut: &Cut, node
         })
     };
     let mut first = true;
+    let mut held: Option<Child> = None;
     pages(client, found.start, call, |reply| {
         let Reply::TreeList(page) = reply else {
             return Err(other());
@@ -256,13 +289,23 @@ async fn tree_list(client: &mut Client, output: &mut Output<'_>, cut: &Cut, node
         output.page(page, |out| {
             head(out, &mut first, &page.version)?;
             for row in &page.nodes {
-                let (kind, id) = (spelled(&row.kind), spelled(&row.id));
-                writeln!(out, "{kind} {id} {}", named(node, &row.name))?;
+                let shared = held.as_ref().is_some_and(|last| last.name == *row.name);
+                let child = Child {
+                    kind: spelled(&row.kind),
+                    id: spelled(&row.id),
+                    name: row.name.to_string(),
+                    shared,
+                };
+                if let Some(mut last) = held.replace(child) {
+                    last.shared |= shared;
+                    last.show(out, node)?;
+                }
             }
             Ok(())
         })
     })
     .await?;
+    output.people(|out| held.map_or(Ok(()), |last| last.show(out, node)))?;
     Ok(None)
 }
 
@@ -362,20 +405,34 @@ async fn checkout(
     output: &mut Output<'_>,
     cut: &Cut,
     scope: &Scope,
-    target: Option<&Target>,
+    target: Option<(&Target, &super::Found)>,
 ) -> Answer {
     let (branch, start) = place(client, cut).await?;
     let (scope, mut start) = wire_scope(client, branch, start, scope).await?;
-    let mut draft = target.map(Target::begin).transpose()?;
+    let lines = !matches!(scope, wire::Scope::Doc(_));
+    let mut draft = target.map(|(target, _)| target.begin()).transpose()?;
+    // Programs get the pages, and people the bytes that a file would get.
+    let paged = draft.is_none() && output.is_json();
+    let mut put = |output: &mut Output<'_>, text: &str| match &mut draft {
+        Some(draft) => Ok(draft.write(text)?),
+        None => output.people(|out| match lines {
+            true => out.json(text),
+            false => out.content(text),
+        }),
+    };
     let mut export = Export::Text;
     let all;
-    if !matches!(scope, wire::Scope::Doc(_)) {
+    if lines {
         // An export in lines starts with every head of its version, so those come first.
-        let version = whole(client, branch, start.at, &scope).await?;
-        all = session::heads(client, &version).await?;
-        export = Export::lines(&all, &version.fingerprint, &mut |text: &str| {
-            put(&mut draft, output, text)
-        })?;
+        let version = whole(client, branch, &mut start, &scope).await?;
+        all = match start.known(&version) {
+            Some(known) => known.clone(),
+            None => session::heads(client, &version).await?,
+        };
+        if !paged {
+            let put = &mut |text: &str| put(output, text);
+            export = Export::lines(&all, &version.fingerprint, put)?;
+        }
         start = Start {
             at: session::again(&version),
             heads: Some(&all),
@@ -395,55 +452,52 @@ async fn checkout(
         let Reply::ViewCheckout(page) = reply else {
             return Err(other());
         };
-        if draft.is_none() {
-            // Programs get the pages, and people the bytes that a file would get.
-            output.page(page, |_| Ok(()))?;
+        // The last page's: the host may have dropped the reference of an earlier one.
+        exported = Some(page.version.clone());
+        if paged {
+            return output.page(page, |_| Ok(()));
         }
-        for part in &page.parts {
-            export.part(part, &mut |text: &str| put(&mut draft, output, text))?;
-        }
-        exported.get_or_insert_with(|| page.version.clone());
-        Ok(())
+        let put = &mut |text: &str| put(output, text);
+        page.parts
+            .iter()
+            .try_for_each(|part| export.part(part, put))
     })
     .await?;
-    export.end(&mut |text: &str| put(&mut draft, output, text))?;
-    let Some(draft) = draft else {
+    if !paged {
+        export.end(&mut |text: &str| put(output, text))?;
+    }
+    let Some((draft, (_, command))) = draft.zip(target) else {
         return Ok(None);
     };
     let exported = exported.expect("a read has a page");
-    draft.publish()?;
+    draft.publish(|| command.in_time().map_err(End::from))?;
     output.people(|out| writeln!(out, "version: {}", version(&exported)))?;
     Ok(Some(Box::new(Exported(exported))))
-}
-
-/// The bytes of an export go to its file, or to people.
-fn put(draft: &mut Option<Draft<'_>>, output: &mut Output<'_>, text: &str) -> Result<(), End> {
-    match draft {
-        Some(draft) => Ok(draft.write(text)?),
-        None => output.people(|out| out.content(text)),
-    }
 }
 
 /// The version of the tree, or of the tree with every document.
 pub(super) async fn whole(
     client: &mut Client,
     branch: BranchId,
-    at: At,
+    start: &mut Start<'_>,
     scope: &wire::Scope,
 ) -> Result<wire::Version, CallError> {
     if matches!(scope, wire::Scope::Tree) {
-        let found = session::resolve(client, branch, at, &TreeRoot::Root, &[]).await?;
+        let found = session::resolve(client, branch, start, &TreeRoot::Root, &[]).await?;
         return Ok(found.version);
     }
-    let call = Call::ViewInclusion(wire::ViewInclusion {
-        branch,
-        at,
-        ops: Vec::new(),
-    });
-    match client.call(&call).await? {
+    let call = |at| {
+        Call::ViewInclusion(wire::ViewInclusion {
+            branch,
+            at,
+            ops: Vec::new(),
+        })
+    };
+    let version = session::ask(client, start, call, |response| match response {
         Response::Result(Reply::ViewInclusion(answer)) => Ok(answer.version),
         other => Err(unexpected(other)),
-    }
+    });
+    version.await
 }
 
 /// Milliseconds since 1970 as a time that people read, in UTC.
@@ -593,8 +647,7 @@ async fn branch_list(client: &mut Client, output: &mut Output<'_>) -> Answer {
     let call = |_, page| Call::BranchAliasList(wire::BranchAliasList { page });
     let mut open = false;
     // The names have no versions.
-    let start = start(client, &Version::Tip).await?;
-    pages(client, start, call, |reply| {
+    pages(client, At::Tip.into(), call, |reply| {
         let Reply::BranchAliasList(page) = reply else {
             return Err(other());
         };
@@ -630,7 +683,7 @@ async fn identity_grants(
     named: &Version,
     grantee: Option<SignerKey>,
 ) -> Answer {
-    let start = start(client, named).await?;
+    let start = Start::of(client, named).await?;
     let call = |at, page| Call::IdentityGrants(wire::IdentityGrants { at, grantee, page });
     let mut first = true;
     let mut open = false;

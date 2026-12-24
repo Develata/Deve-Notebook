@@ -126,6 +126,14 @@ impl Paper<'_> {
             false => self.out.write_all(text.as_bytes()),
         }
     }
+
+    /// A piece of a file of JSON lines. It goes out as it is, except to a terminal.
+    pub fn json(&mut self, text: &str) -> io::Result<()> {
+        match self.terminal {
+            true => self.out.write_all(escaped(text).as_bytes()),
+            false => self.out.write_all(text.as_bytes()),
+        }
+    }
 }
 
 impl Write for Paper<'_> {
@@ -387,8 +395,7 @@ impl<'a> Output<'a> {
     fn line(&mut self, object: Object) -> io::Result<()> {
         let mut line = object.end();
         if self.terminal {
-            // Such a character is only ever in a string, and there this is the same value.
-            line = spelled(&line, steers, |c| format!("\\u{:04x}", u32::from(c)));
+            line = escaped(&line);
         }
         line.push('\n');
         self.out.write_all(line.as_bytes())?;
@@ -456,6 +463,13 @@ fn explanation(failure: &Failure) -> String {
 pub fn printable(text: &str) -> String {
     let hidden = |c| steers(c) && c != '\n' && c != '\t';
     spelled(text, hidden, |c| c.escape_unicode().to_string())
+}
+
+/// JSON lines as a terminal may get them. Such a character is only ever in a string, and
+/// there this is the same value. A newline is only ever the end of a line.
+fn escaped(json: &str) -> String {
+    let hidden = |c| steers(c) && c != '\n';
+    spelled(json, hidden, |c| format!("\\u{:04x}", u32::from(c)))
 }
 
 /// Whether a terminal may take it for more than a character to show.

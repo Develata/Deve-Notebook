@@ -6,13 +6,16 @@ mod common;
 
 use common::{
     Fixture,
-    cli::{Stream, Untouched, ask, configure, done, listed, refused_as, result, root, said},
+    cli::{
+        Stream, Untouched, ask, configure, done, everything, listed, refused_as, result, root, said,
+    },
     deve,
     host::{command, run},
     killed::killed,
     mode, private,
     reads::{Peer, committed, make, node, splice},
     ready,
+    relay::{Fate, behind},
 };
 use deve_app::{cli, steps};
 use deve_model::{
@@ -23,12 +26,15 @@ use deve_model::{
 };
 use deve_protocol::client::Response;
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use std::{
     cell::Cell,
     fs,
     os::unix::fs::{MetadataExt, symlink},
     path::Path,
     rc::Rc,
+    thread,
+    time::Duration,
 };
 
 fn with_cli(test: impl Future<Output = ()>) {
@@ -38,6 +44,11 @@ fn with_cli(test: impl Future<Output = ()>) {
 
 fn id(value: impl Encode) -> String {
     value.to_json().trim_matches('"').to_owned()
+}
+
+fn op_id(hex: &str) -> OpId {
+    let byte = |n: usize| u8::from_str_radix(&hex[2 * n..2 * n + 2], 16).unwrap();
+    OpId(std::array::from_fn(byte))
 }
 
 /// Everything that a raw client can see: the version of the whole repository.
@@ -89,7 +100,8 @@ fn names(directory: &Path) -> Vec<String> {
 #[test]
 fn a_version_goes_to_one_new_file() {
     with_cli(async {
-        let f = Fixture::initialized();
+        let mut f = Fixture::initialized();
+        let (front, seen) = behind(&mut f, |_| Fate::Pass);
         let host = f.start();
         let (mut peer, _) = host.client().await;
         let (anchor, old) = versions(&f, &mut peer).await;
@@ -98,7 +110,7 @@ fn a_version_goes_to_one_new_file() {
         private(&out);
         let at = format!("anchor:{}", id(anchor));
         let checkout = |args: &[&str]| {
-            let mut command = ask(&f, &["checkout"], &["--path", "/doc"]);
+            let mut command = ask(&front, &["checkout"], &["--path", "/doc"]);
             command.args(args);
             command
         };
@@ -126,7 +138,14 @@ fn a_version_goes_to_one_new_file() {
 
         assert_eq!(names(&out), ["old.md", "second.md"]);
         assert_eq!(ledger(&mut peer).await, before);
-        assert!(!root(&f).exists(), "no journal entry");
+        // Nothing but a call can change the store, and it makes only those that read.
+        let reads = ["hello", "tree.resolve", "view.get", "view.checkout"];
+        let methods = seen.methods();
+        assert!(
+            methods.iter().all(|method| reads.contains(&&**method)),
+            "{methods:?}"
+        );
+        assert!(!root(&front).exists(), "no journal entry");
     });
 }
 
@@ -148,7 +167,7 @@ fn a_target_that_is_there_or_inside_the_data_is_refused() {
     symlink(&store, out.join("store")).unwrap();
     let below = store.join("below");
     fs::create_dir(&below).unwrap();
-    let (in_store, in_out) = (names(&store), names(&out));
+    let before = everything(&base);
 
     let mut inside = vec![
         store.join("new"),
@@ -180,14 +199,11 @@ fn a_target_that_is_there_or_inside_the_data_is_refused() {
     for nowhere in ["missing/new", "file/new", "new/"] {
         refused(&out.join(nowhere), "CheckoutIo");
     }
-    assert_eq!(names(&store), in_store);
-    assert_eq!(names(&out), in_out);
-    assert_eq!(names(&root(&f)), ["repos"]);
-    assert_eq!(fs::read_to_string(out.join("file")).unwrap(), "mine");
-    assert_eq!(
-        fs::read_link(out.join("dangling")).unwrap(),
-        Path::new("nowhere")
-    );
+    assert_eq!(everything(&base), before, "not one of the places changed");
+    for (link, to) in [("dangling", "nowhere"), ("link", "file")] {
+        assert_eq!(fs::read_link(out.join(link)).unwrap(), Path::new(to));
+    }
+    assert_eq!(fs::read_link(out.join("store")).unwrap(), store);
     endpoint.check();
 }
 
@@ -295,7 +311,22 @@ fn an_export_is_a_line_for_each_node_and_document_however_the_host_pages() {
             let members: Vec<_> = version.keys().collect();
             assert_eq!(members, ["count", "fingerprint", "heads"]);
             assert_eq!(version["count"], json!(heads), "{version:?}");
-            assert_eq!(version["heads"].as_array().unwrap().len(), heads);
+            let named: Vec<OpId> = version["heads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|head| op_id(head.as_str().unwrap()))
+                .collect();
+            assert_eq!(named.len(), heads);
+            // By S2 §5.6, made here: the count, and the heads in their order.
+            assert!(named.is_sorted());
+            let mut bytes = u32::try_from(heads).unwrap().to_be_bytes().to_vec();
+            named
+                .iter()
+                .for_each(|head| bytes.extend_from_slice(&head.0));
+            // In hexadecimal, as the wire writes it.
+            let fingerprint = id(OpId(Sha256::digest(bytes).into()));
+            assert_eq!(version["fingerprint"], json!(fingerprint));
         }
         let heads: Vec<_> = repository[0]["version"]["heads"]
             .as_array()
@@ -410,10 +441,46 @@ fn a_target_that_appears_meanwhile_is_left_alone() {
     assert_eq!(fs::read_to_string(&target).unwrap(), "theirs");
 }
 
+/// The disk is slow, and the time is up before the file has its name. The clock is read once
+/// more at that point (O4).
+#[test]
+fn a_checkout_that_is_late_at_the_disk_leaves_nothing() {
+    let f = Fixture::initialized();
+    let _host = ready(&f, deve());
+    let out = f.base.path().join("out");
+    private(&out);
+    let mut line = ask(&f, &["checkout"], &["--tree", "--json"]);
+    line.arg("--output").arg(out.join("new"));
+    line.args(["--deadline-ms", "3000"]);
+    let synced = Rc::new(Cell::new(false));
+    let seen = synced.clone();
+    steps::observe(move |step| {
+        if step == "synced" {
+            seen.set(true);
+            // It began before this moment, so its time is over after as much again.
+            thread::sleep(Duration::from_secs(3));
+        }
+    });
+    let out_stream = Stream::default();
+    let exit = cli::run(cli::Env {
+        args: line.get_args().map(Into::into).collect(),
+        exe: Ok(deve().to_owned()),
+        out: Box::new(out_stream.clone()),
+        err: Box::new(Stream::default()),
+        ..cli::Env::product()
+    });
+    assert!(synced.get());
+    let said = String::from_utf8(out_stream.0.take()).unwrap();
+    let last: Value = serde_json::from_str(&said).unwrap();
+    let code = &last["error"]["code"];
+    assert_eq!((exit, code), (1, &json!("DeadlineExceeded")));
+    assert!(names(&out).is_empty());
+}
+
 /// A bound that runs out in the middle leaves nothing either.
 #[test]
 fn a_checkout_out_of_time_leaves_nothing() {
-    use common::relay::{Fate, relay};
+    use common::relay::relay;
     let mut f = Fixture::initialized();
     let elsewhere = f.base.path().join("elsewhere");
     private(&elsewhere);

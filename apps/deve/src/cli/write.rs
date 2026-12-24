@@ -16,7 +16,9 @@ use crate::{
         Action, EntryId, Head, Journal, Listed, Patience, Target, TargetKind, Work,
         step::{self, After, Open, Role, Stand},
     },
-    session::{self, CallError, Client, Heard, Link, Node, Stopped, Version, Worked, within},
+    session::{
+        self, CallError, Client, Heard, Link, Node, Start, Stopped, Version, Worked, within,
+    },
     state::{StateError, StateRoot},
 };
 use deve_ledger::store::codec::RequestKey;
@@ -648,7 +650,8 @@ async fn resolve(
                 New::Path(names) => Node::Path(TreeRoot::Root, names[..names.len() - 1].to_vec()),
                 New::In(parent, _) => Node::Id(*parent),
             };
-            let (id, version) = directory_at(client, base.branch, At::Tip, &directory).await?;
+            let mut tip = At::Tip.into();
+            let (id, version) = directory_at(client, base.branch, &mut tip, &directory).await?;
             *parent = id;
             base.base = session::heads(client, &version).await?;
         }
@@ -662,14 +665,14 @@ async fn resolve(
             Command::DocEdit { doc, base, .. },
         ) => {
             base.branch = session::branch(client, branch).await?;
-            let start = read::start(client, at).await?;
-            let (id, start) = read::document(client, base.branch, start, node).await?;
+            let start = Start::of(client, at).await?;
+            let (id, mut start) = read::document(client, base.branch, start, node).await?;
             *doc = id;
-            base.base = match (at, start.fixed) {
+            base.base = match (at, start.fixed.take()) {
                 (Version::Heads(heads), _) => heads.clone(),
                 (_, Some(version)) => session::heads(client, &version).await?,
                 (_, None) => {
-                    let version = read::text_version(client, base.branch, start.at, id).await?;
+                    let version = read::text_version(client, base.branch, &mut start, id).await?;
                     session::heads(client, &version).await?
                 }
             };
@@ -684,15 +687,15 @@ async fn resolve(
             command,
         ) => {
             let branch = session::branch(client, branch).await?;
-            let start = session::at(client, at.as_ref().unwrap_or(&Version::Tip)).await?;
-            let (id, _, version) = session::node(client, branch, start, node).await?;
+            let mut start = Start::of(client, at.as_ref().unwrap_or(&Version::Tip)).await?;
+            let (id, _, version) = session::node(client, branch, &mut start, node).await?;
             let to = match act {
                 Act::Move(to) | Act::Restore(to) => Some(match known(to) {
                     Some(id) => id,
                     // At the source's cut (S2 §7), also where something is newer by now.
                     None => {
-                        let same = session::again(&version);
-                        directory_at(client, branch, same, to).await?.0
+                        let mut same = session::again(&version).into();
+                        directory_at(client, branch, &mut same, to).await?.0
                     }
                 }),
                 Act::Rename(_) | Act::Delete => None,
@@ -734,9 +737,9 @@ async fn resolve(
             base.base = match at {
                 Some(Version::Heads(heads)) => heads.clone(),
                 at => {
-                    let at = session::at(client, at.as_ref().unwrap_or(&Version::Tip)).await?;
-                    let version =
-                        read::whole(client, base.branch, at, &wire::Scope::Repository).await?;
+                    let mut start = Start::of(client, at.as_ref().unwrap_or(&Version::Tip)).await?;
+                    let all = &wire::Scope::Repository;
+                    let version = read::whole(client, base.branch, &mut start, all).await?;
                     session::heads(client, &version).await?
                 }
             };
@@ -752,10 +755,10 @@ async fn resolve(
 async fn directory_at(
     client: &mut Client,
     branch: BranchId,
-    at: At,
+    start: &mut Start<'_>,
     node: &Node,
 ) -> Result<(NodeId, wire::Version), End> {
-    let (id, kind, version) = session::node(client, branch, at, node).await?;
+    let (id, kind, version) = session::node(client, branch, start, node).await?;
     match kind {
         Some(NodeKind::Doc) => Err(Failure::not_a_directory().into()),
         _ => Ok((id, version)),
