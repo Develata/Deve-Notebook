@@ -25,7 +25,7 @@ ADR 0022 §3: a regular file whose name ends in `.md`, in any case of the letter
 |---|---|
 | An ignore rule starts to cover it, or its name in the ledger begins with a dot | The record is **frozen**: nothing is read and nothing is published. The document lives on in the ledger. `status` lists it as `Ignored`. When the rule goes, the file is looked at as after a restart, with the record's version as the base |
 | Outside, `a.md` is renamed to `a.txt` | For the notebook the file is gone: after 10 seconds the document goes to the [trash](#a-file-is-gone). `a.txt` is an untracked file and stays |
-| Then a new `a.md` is made | A new document. If it is made within the 10 seconds, it is an edit of the old one: Vim's saves look the same, with `a.md~` in the place of `a.txt` |
+| Then a new `a.md` is made | A new document. If it is made within the 10 seconds, it is an edit of the old one, and `a.txt` stays untracked: Vim's saves look the same, with `a.md~` in the place of `a.txt`. ADR 0022 leaves the binding to this phase, and nothing is lost either way (Q7) |
 | `a.txt` is renamed back to `a.md`, or to `b.md` | The same file is back: the document leaves the trash, and changes in the file are an edit |
 | In the ledger, `a.md` is renamed to `a.txt` | It stays a document (B5 §A.8). Its file is `a.txt.md`, by the rule for names below |
 

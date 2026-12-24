@@ -26,7 +26,7 @@ The tables lie in the store's file, so that an op taken from a file and the chan
 | `folder` | one row | Folder ID (16 random bytes), path, how it replaces a file (`exchange`, `two_renames` or, on Windows, `replace_file`), whether "is it open elsewhere?" can be asked there, the external editor's `ActorId`, whether the folder is attached, and the number of the last run ([below](#a-file-that-nobody-knows)) |
 | `folder_files` | `NodeId` | The **record**: the name and parent that the ledger gave the node, and the file's name as the file system gives it back; the version, hash and length of the last text seen or written, and whether that text is the version's (it is not after a [candidate](3-intake.md#asked-a-candidate)); size, mtime, ctime, inode and time of creation; the list of versions (see [3-intake.md](3-intake.md#which-version-it-is-an-edit-of)); why it is paused, if it is. A directory has a record too, with its names and inode only |
 | `folder_publish` | `NodeId` | The **open publish**: the version and hash of `S`, its name and inode; the name that the old file will get, and the version and hash expected in it. For a [move](3-names.md#what-the-ledger-does-to-the-folder): the names before, between and after |
-| `folder_old` | the old file's name | The document, the version and hash expected in it, the list of versions of that time and the version that displaced it, and when |
+| `folder_old` | the old file's name | The document (none for [a file that nobody knows](#a-file-that-nobody-knows)), the version and hash expected in it, the list of versions of that time and the version that displaced it, and when |
 | `folder_marks` | document, number | The [marks](3-intake.md#marks), the newest 1,000 of each document |
 | `folder_kept` | document, hash | Bytes that are no text ([below](#bytes-that-are-not-a-text)) |
 
@@ -72,7 +72,7 @@ None of these tools was tried. A folder in iCloud Drive, whose files the system 
 
 ## A publish
 
-It starts when `MAIN` differs from the record, at the [pace](3-host.md#pace) below, and only when nothing about the document waits to be read.
+It starts when the text of `MAIN` is not what the record says is in the file, at the [pace](3-host.md#pace) below, and only when nothing about the document waits to be read.
 
 | Step | With the exchange | With two renames |
 |---|---|---|
@@ -115,7 +115,7 @@ The host may be killed, the power may fail, or iOS may stop the app between any 
 After a store is restored from a backup, `old/` may hold files that the restored rows do not know. Such a file may be the only copy of an outside edit, and it looks like a staged one.
 
 - **The host has to notice the restore.** At each start it draws a random number and writes it into its `folder` row and then into `.deve/run`. A backup is taken while no host runs, so a store restored after a later start has another number than the folder.
-- **If the numbers differ, or `.deve/run` is missing,** each file in `old/` without a row gets one in the transaction that writes the new number: a row without a document. So it is known as unknown at every later start too, and is not deleted. `deve folder kept` lists it, and `deve folder kept discard` removes it when the user says so. A crash between the two writes looks the same and costs no more than such a list.
+- **If the numbers differ, or `.deve/run` is missing,** each file in `old/` without a row gets one in `folder_old`, in the transaction that writes the new number: a row without a document. So it is known as unknown at every later start too. The rules for old files below do not apply to it: it is not read, makes no edit, goes by no clock, and does not count for the 256 MB. `deve folder kept` lists it, and `deve folder kept discard` removes it when the user says so. A crash between the two writes looks the same and costs no more than such a list.
 
 ## The old file
 
@@ -148,7 +148,7 @@ ADR 0022 §3 fixes the properties. A tracked file, or an old file, that is not v
 | In an old file, after a swap or by a late write | The same transaction for the old file, whose row then expects these bytes. The record stays as step 6 left it | Only by `deve folder resume DOC`. That ends the pause and does nothing else. What `P` holds is taken in after it |
 
 - **The pause is durable with the bytes,** in one transaction. Before it the record does not move and nothing is published. A crash before it finds the file as it was.
-- **Two more ways out for bytes at `P`,** since they are kept. If the user deletes the file, the pause ends and the rule for a [missing file](3-names.md#a-file-is-gone) applies. `deve folder restore DOC` moves the file away as an old file and writes the document's text.
+- **Two more ways out for bytes at `P`,** since they are kept. If the user deletes the file, the pause ends and the rule for a [missing file](3-names.md#a-file-is-gone) applies. `deve folder restore DOC` writes the document's text. The file becomes an old file, and its row expects the bytes that were kept, so they do not pause the document again.
 - **While a document is paused** no op comes from its file and nothing is written to it. Edits in the app go on. Other documents are not affected.
 - **Every version of the bytes that the host has read stays** in `folder_kept`, also a later one through an old descriptor, until `deve folder kept discard`. `deve folder kept export` writes one out byte for byte. They lie in the store, so a backup has them.
 - **What is not read is not copied, and is not written over either.** That goes for a file over 16 MiB, and for every further version once 64 of them or 256 MB are kept (`KeptFull`). The file stays where it is, and an old one is not deleted, until the user discards something.

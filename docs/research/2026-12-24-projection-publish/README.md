@@ -104,7 +104,7 @@ Each of these was a run that failed first:
 - **An old file's row goes only after the directory is durable.** Otherwise the file comes back without its row.
 - **The list of versions must not be cleared by a save from outside.** Another program may still hold an older version.
 - **Old files are read before `P`,** and their rows name the version that displaced them.
-- **A file that comes back** takes its document out of the trash, and a missing file is no deletion while an edit is unpublished.
+- **The document's file, when it comes back,** takes the document out of the trash, and a missing file is no deletion while an edit is unpublished.
 - **A list with a bound needs a question** where it was cut.
 - **"The last version is the base if all of the host's news shows"** and not "if some of it shows".
 

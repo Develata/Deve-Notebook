@@ -138,6 +138,7 @@ An intake is no request: nobody waits for an answer, and the record makes sure t
 3. The record keeps its version and notes that the file has another text, the saved one. So `P` is due, also after a restart, and is published again with `MAIN`. The version on the branch joins the list.
 
 - **Seeing it:** `deve folder candidates` lists document, branch, time and reason, and shows the diff against the version that it is an edit of, and against `MAIN`. All of this is in the ledger and the alias table, so it survives a restart. The branch goes to other devices with the ledger.
+- **The reasons:** `NoSingleBase` (case 3), `Conflict` (case 7), `StandsTwice` (case 8), `OldVersionUnknown` (case 9), `CutShort`, `TooMuchWork` (the budget is used up).
 - **The same text saved once more** is on the list, so it makes no second candidate. A program that goes on from it adds to the same branch.
 - **Taking it:** Phase 4 brings review and adoption. Until then the user copies what is wanted, or says "this is the text" with `deve doc edit` at the current version, which asks nothing.
 
