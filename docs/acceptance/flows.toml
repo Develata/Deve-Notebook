@@ -6655,6 +6655,21 @@ lane = "linux+macos"
 tests = [{ binary = "deve::ipc_streams", test = "ipc_stream_multipart_window" }]
 
 [[flows]]
+id = "ipc_snapshot_first_part"
+outcome = "A subscriber whose client does not acknowledge snapshot.begin still receives the first part, which the host builds within what the begin leaves of the window."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#7c, as built"
+quote = "No end releases `snapshot.begin`'s credit, so the client acknowledges it as it does a part"
+covers = ["subscription-backpressure"]
+state = "required"
+mode = "automated"
+lane = "linux+macos"
+tests = [{ binary = "deve::ipc_streams", test = "ipc_snapshot_first_part_fits_beside_begin" }, { binary = "deve-protocol::streams_io", test = "a_first_part_longer_than_the_begin_leaves_follows_the_begin_ack" }]
+
+[[flows]]
 id = "ipc_next_base_registration_bound"
 outcome = "For a next_base exceeding 524,287 heads, client registration without a host reference gets FrontierTooWide at frontier.begin, while a live host-issued reference resolves the entire version."
 surface = "ipc"
@@ -6758,6 +6773,21 @@ state = "required"
 mode = "automated"
 lane = "linux+macos"
 tests = [{ binary = "deve::entry", test = "ipc_signal_shutdown" }, { binary = "deve::entry", test = "ipc_signal_shutdown_inherited_ignore" }, { binary = "deve::entry", test = "failed_publication_inherited_ignore" }]
+
+[[flows]]
+id = "ipc_drain_takes_no_call"
+outcome = "While the host drains, a connection that already exists has no further call taken: a stream.open gets no answer and starts no stream."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#7c, as built"
+quote = "Once a drain has begun it takes no message"
+covers = ["shutdown"]
+state = "required"
+mode = "automated"
+lane = "linux+macos"
+tests = [{ binary = "deve::host", test = "drain_orders_answers_and_unlock" }]
 
 [[flows]]
 id = "cli_runtime_acl"
@@ -7372,6 +7402,21 @@ state = "required"
 mode = "automated"
 lane = "linux+macos"
 tests = [{ binary = "deve::ipc_fatal", test = "ipc_fatal_blocked_subscriber" }]
+
+[[flows]]
+id = "ipc_fatal_queued_pushes"
+outcome = "When the host stops on a store failure, no push still queued for a connection starts after the cause, and the connection gets a Close with that code."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Failures (part 8)"
+quote = "Publish no event after the cause."
+covers = ["C30", "fatal"]
+state = "required"
+mode = "automated"
+lane = "linux+macos"
+tests = [{ binary = "deve::ipc_fatal", test = "ipc_fatal_drops_queued_pushes" }, { binary = "deve-protocol::protocol", test = "streams::a_failure_drops_the_queued_pushes_and_keeps_the_subscriptions" }]
 
 [[flows]]
 id = "ipc_rebind_recovery"
