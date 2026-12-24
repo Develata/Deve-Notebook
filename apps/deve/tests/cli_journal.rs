@@ -1466,14 +1466,23 @@ fn a_rerun_waits_half_a_minute_in_all() {
         let f = Fixture::initialized();
         let _host = f.start();
         let state = StateRoot::open(&state::root(&root(&f)).unwrap()).unwrap();
-        let held: Vec<String> = [0x31, 0x32]
+        let mut held: Vec<String> = [0x31, 0x32]
             .map(|n| create_left(&f, n, &format!("{n}"), None))
             .into();
-        // Two locks that nobody gives back, as two processes would have them.
-        let mut journals = [
-            Journal::open(&state).unwrap(),
-            Journal::open(&state).unwrap(),
-        ];
+        // One of another action, which has no other entry.
+        let nobody = NodeId([0xfe; 32]);
+        let delete = Command::TreeDelete {
+            node: nobody,
+            base: base(0x33),
+        };
+        let target = Target {
+            kind: TargetKind::Node,
+            id: nobody.0.to_vec(),
+        };
+        let one = action(&f, "tree.delete", Some(target), None);
+        held.push(leave(&f, &one, 0x33, None, request(&f, delete)));
+        // Locks that nobody gives back, as other processes would have them.
+        let mut journals = [0; 3].map(|_| Journal::open(&state).unwrap());
         let works: Vec<_> = journals
             .iter_mut()
             .zip(&held)
@@ -1484,14 +1493,18 @@ fn a_rerun_waits_half_a_minute_in_all() {
                 work
             })
             .collect();
-        // A deadline of the user's own takes its place, also where it is a longer one.
+        // A deadline of the user's own takes its place, also where it is a longer one, for
+        // one entry and for several.
         let started = Instant::now();
         let create = |more: &[&str]| {
             let args = [&["--path", "/a", "--json"], more].concat();
             Running::spawn(ask(&f, &["doc", "create"], &args))
         };
         let (short, long) = (create(&[]), create(&["--deadline-ms", "36000"]));
-        for (waits, seconds) in [(short, 30), (long, 36)] {
+        let nobody = id(nobody);
+        let args = ["--id", &nobody, "--json", "--deadline-ms", "36000"];
+        let one = Running::spawn(ask(&f, &["tree", "delete"], &args));
+        for (waits, seconds) in [(short, 30), (long, 36), (one, 36)] {
             let out = waits.output(started + Duration::from_secs(55));
             let took = started.elapsed();
             assert_eq!(out.status.code(), Some(1), "{out:?}");
