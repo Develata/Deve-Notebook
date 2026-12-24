@@ -1,7 +1,9 @@
 # Phase 6a: `deve-render`
 
 - **Phase:** 6a, the library half that D112 starts beside the main line. The other half is `deve-editor` (`6a-editor.md`).
-- **Status:** R1 and R2 are built. The interface below is a **proposal** in its second version: a cross-model review of the first (2026-12-25, on `ecb8b36c9`) found eight blockers in it. It gets one more review and is accepted before the editor or R3 to R6 build on it (D112, 5).
+- **Status:** R1 and R2 are built. The interface below is a **proposal,** and the editor and R3 to R6 wait until it is accepted (D112, 5). Two reviews so far, both on 2026-12-25:
+  - Codex on `ecb8b36c9`: 18 blockers, eight of them in the interface.
+  - Two fresh Opus agents on `03e086ce5`, one for the interface and one for the code. The one for the interface found two blockers, and they and its other findings are taken in below. **This was no cross-model review:** the agents are of the same model family as the author. Codex's safety filter had stopped its run after nine minutes, without a report.
 - **Decided before this spec,** and cited here, not restated: ADR 0020 (the stack), ADR 0021 with D82 to D84 (live rendering, tables, previews, partial math), ADR 0022 §4 to §6 (dialect, activation, edits), ADR 0023 (platform conventions), ADR 0026 (the boundary, one layout, batched calls), D21 (math delimiters), D60 (pages), D66 (clicks and Backspace on a formula, late results), D68 (no measurement before 6a's acceptance), D87 (LaTeX is the reference).
 - **Evidence it starts from:** [the live-render spike](../../experiments/live-render-spike/results/RESULTS.md) and [the math coverage check](../research/2026-12-21-math-coverage/README.md).
 
@@ -58,7 +60,7 @@ The set compiles for `wasm32-unknown-unknown` and `aarch64-apple-ios` with the p
 
 ## Interface
 
-This section is what `deve-editor` and other hosts build on. Signatures are Rust in outline. No type of comrak, cosmic-text, tiny-skia or RaTeX appears in one. `Document` with its positions and `TargetClass` exist; the rest is a proposal, in its second version. "Sequences" shows for each finding of the first review (B1 to B8, 2026-12-25) which calls went wrong and what they give now.
+This section is what `deve-editor` and other hosts build on. Signatures are Rust in outline. No type of comrak, cosmic-text, tiny-skia or RaTeX appears in one. `Document` with its positions and `TargetClass` exist; the rest is a proposal. "Sequences" shows for each blocker of the reviews which calls went wrong and what they give now.
 
 ### Four objects, one authority each
 
@@ -108,7 +110,7 @@ impl Document {
 **The document owns the way between revisions,** and nobody else keeps it. `map` says where a position of an earlier revision is now. It follows the *edits*, which say more than the two texts: a character typed into a row of equal ones is one place and not another.
 
 - **It lives with the document and not with a view.** Each view remembers the revision it was last updated for and asks from there, so two panes can follow at different times and neither takes anything from the other.
-- **Its length has a bound:** the last 8,192 changes, or fewer if they have more than 8,192 replacements together, at most about 200 KB. The last change is always kept whole, also if it replaced more places than that.
+- **Its length has a bound:** the last 8,192 changes, or fewer if they have more than 8,192 replacements together. The last change is always kept whole, also if it replaced more places than that. The memory is stated under "Incremental, and equal to fresh".
 - **Beyond it the answer is `None`,** never a guess. `reset` counts as one replacement, from the first difference to the last one, so positions outside of it survive.
 
 ### Stamps
@@ -118,18 +120,22 @@ pub struct Stamp { /* document, revision, view, generation */ }          // Clon
 pub enum Stale {
     Document,
     View,
+    NoLayout,
     Revision { have: TextRevision },
     Generation { have: u64 },
 }
 ```
 
-**An answer is good for the stamp it was given under, and every use of one names it.** `update` returns the stamp of what is on screen, and `View::layout` hands out a layout only for that one. The names go from the coarse to the fine:
+**An answer is good for the stamp it was given under.** `update` returns the stamp of what is on screen, and `View::layout` hands out a layout only for that one. A `Need` carries it, and a `Plan` its document and revision. `Input` and `Document::map` take offsets and name only a revision: `update` checks that the document is at it, and `map` that the document had it. Whether an offset is of this document nobody can check, since it has no name on it. A host keeps the two together.
+
+They are checked in this order:
 
 | What differs | What is still good | What the host does |
 |---|---|---|
 | `Document` | Nothing | It has mixed up two tabs |
-| `Revision` | Offsets, after `Document::map` | Maps them, asks again |
 | `View` | Offsets | Asks the right pane for points and rectangles |
+| `NoLayout`: the view had no `update` yet, or none since `follow` | Offsets, after `Document::map` | Calls `update` |
+| `Revision` | Offsets, after `Document::map` | Maps them, asks again |
 | `Generation` | Offsets | Takes the current stamp, asks again for points and rectangles |
 
 **Under one stamp an answer never changes.** The only step that can happen is from `NotLaidOut` to an answer; `NotBroken` ends with an `update`, which gives a new stamp. The generation counts the updates of a view after which any query could answer otherwise. A host in another language, which cannot borrow, passes the stamp back with each call and gets the same answers.
@@ -159,7 +165,7 @@ pub struct Input<'a> {
     pub composition: Option<Composition<'a>>,   // OPEN, see below
 }
 
-pub struct Progress { pub remaining: usize, pub wanted: Vec<ExternalId> } // wanted: in the blocks just laid out
+pub struct Progress { pub remaining: usize, pub wanted: Vec<ExternalId> } // both as in Report
 
 pub enum Scroll {
     Keep,
@@ -182,7 +188,7 @@ pub struct Report {
     pub scroll: ScrollState,
     pub next_update: Option<Millis>,      // wake the view then
     pub remaining: usize,                 // blocks that advance has not laid out yet
-    pub wanted: Vec<ExternalId>,          // images and diagrams on screen that are to be loaded
+    pub wanted: Vec<ExternalId>,          // images and diagrams to load, those on screen first
 }
 ```
 
@@ -225,11 +231,13 @@ The view decides this, from the selections and the block structure. The editor n
 | The caret or a selection touches | Shown as source, in `Live` |
 |---|---|
 | A paragraph, a heading, a line of a list item or a quote | Its source line, extended over every inline construct that crosses the end of that line, so nothing is shown in half |
-| Display math, a `math` fence, a Mermaid fence | The whole block; with its companion preview below while the whole selection is inside of it |
+| Display math, a `math` fence, a Mermaid fence | The whole block |
+| A thematic break, the marker of an alert | Its line |
 | A fenced or indented code block, front matter, an HTML block, a reference definition | The whole block |
-| A table, with the whole selection inside of one cell | That cell; or the whole table with its companion preview, by the setting |
-| A table, with any other selection | The whole table, without a preview |
+| A table, with the whole selection inside of one cell | That cell; or the whole table, by the setting |
+| A table otherwise | The whole table |
 
+- **This is decided from the offsets as they were given.** Stops ("Queries") are those of the display that results. So a search that puts the caret into a hidden comment opens it.
 - **The last two rows look at the whole selection,** not at how many cells it touches. A selection from the last cell into the next paragraph touches one cell and has left it (D84).
 - A heading keeps its line height, revealed or not.
 - `Source` reveals everything, `Preview` nothing. Only `Live` has previews.
@@ -242,17 +250,19 @@ The view decides this, from the selections and the block structure. The editor n
 |---|---|---|
 | Of | The block with the caret: display math, a diagram, or a table shown as whole source | The inline formula with the caret, in a line or in a table |
 | Place | Below its source, and takes space | Below the last visual line of the formula's source, or above the first; takes no space |
-| Pointer | Its links and task boxes can be hit. Another place in it is the place in the source that it shows | None. `hit` looks through it |
+| Pointer | Its links and images can be hit. Another place in it is the place in the source that it shows | None. `hit` looks through it |
 | Composition | Stays | Hidden |
 
-**A preview is there while the whole main selection lies inside of its object,** and for a table inside of one cell. That is how this item reads "while the caret is inside" (ADR 0021): a selection has its head in the object too, and selecting a letter of a formula with the keyboard must not take the preview away and move the text below. A selection that leaves the object, or a cell, has no preview (D84).
+**A preview is there while the main selection lies inside of its object.** That is how this item reads "while the caret is inside" (ADR 0021, question 10): a selection has its head there too, and selecting a letter of a formula with the keyboard must not take the preview away and move the text below. **One exception:** a selection that is not empty and leaves a cell has no table preview (D84). A caret keeps it anywhere in the table, also where there is no cell, as in the line `|---|` or before the first `|`.
 
-Both return `Option<Preview>` with the source range, the rectangle, and whether it is current, waiting for its next interval, dimmed (the last good result), or a short error. They are queries about the viewport: `None` means that no such preview is on screen.
+Both return `Option<Preview>` with the source range, the rectangle, and whether it is current, waiting, dimmed, or a short error. They are queries about the viewport: `None` means that no such preview is on screen.
+
+**One that is not current shows an earlier text, and is a picture of it.** It waits for its interval or, as a diagram, until the picture of the new source is `Ready` or `Failed`; or it is dimmed, the last good result. Until the next result is there it keeps its content and its size, so the text below moves once and not twice. A place in it goes through `Document::map`, or to the start of the block if the way is too long. It has no links and no objects, since their source may have changed.
 
 **While the pointer is down, nothing on screen moves but by scrolling.** That is one rule for all of it. From the first `update` with `pointer_down` to the first one without:
 
-- **Held** as it was at the last `update` before: what is revealed, whether there is a companion and a float, their contents, the sizes of images and diagrams, and with these every answer of `hit`. The pointer was pressed on that layout.
-- **Still done:** scrolling, also by itself at an edge. Blocks that come into view are laid out under the held rules and are then held too. A height that turns out other than estimated moves what is off the screen.
+- **Held** as it was at the last `update` before: what is revealed, whether there is a companion and a float, their contents, the sizes of images and diagrams, the page breaks, a jump that is pending, and with these every answer of `hit`. The pointer was pressed on that layout.
+- **Still done:** scrolling, also by itself at an edge. Blocks that come into view are laid out under the held rules and are then held too. A height that turns out other than estimated moves what is off the screen. A page keeps its breaks, even if it turns out too full or too short.
 - **On release** everything that waited applies in one update, around the line of the selection's head.
 - **An edit by somebody else** cannot wait, since a held layout of another text would give wrong offsets. The blocks that it changes are laid out again, still by the held rules, whose ranges follow by `map`. The line of the selection's head stays. If the way is too long to follow, the hold ends with the `Reset`.
 - **Settings and the viewport** are the host's own and apply at once.
@@ -275,7 +285,7 @@ impl Resources {
 ```
 
 - **Identity** is the document, the kind and the target or the diagram's source *as written*, not a place in the text. An image that moves keeps its id. Another image at the same place has another one, so a late answer for the first cannot be taken for the second. If the first comes back by undo, its answer is there.
-- **Asked once for all panes.** An image on screen that is `Wanted` is in the report of every view until the host sets it to `Loading`. The state is the memory, so no report can be lost and no second pane asks again.
+- **Asked once for all panes.** `wanted` is every entry of the document that is in the state `Wanted` and whose image is still in the text, in every report of every view and of `advance`, until the host sets another state. The state is the memory, so no report can be lost and no second pane asks again.
 - **What may not be loaded is never wanted.** An entry begins by the class of its target (ADR 0022 §5):
 
   | Class | Begins as | After that |
@@ -287,7 +297,7 @@ impl Resources {
 - **Only the host changes a state:** a retry after `Failed` is `Loading` again, and a file that changed is `Ready` with its new size. A new size moves the layout by the rules above.
 - **The host learns an id** from `wanted`, from `hit` and `beside` (an `Object` that is an image or a diagram names it), from the display list, and from `externals` for all of a document that a view has met. The gesture on a blocked image is a `hit` on it.
 - **A size that is not known is not exact.** `Wanted` and `Loading` stand in the layout with a size from the metrics, and `exact` is false for all that depends on it. `Ready`, `Failed` and `Blocked` are settled. A block with a size that came after its layout counts in `remaining` again.
-- **`forget`** drops a document's entries when it is closed. The table has a limit too, beyond which the entry that no view showed for the longest time goes. An answer for one that is gone is an error without effect.
+- **`forget`** drops a document's entries when it is closed. Until then an entry stays while its image is in the text or on screen. Of the others the oldest go beyond a limit. An answer for one that is gone is an error without effect.
 
 ### Queries
 
@@ -297,7 +307,7 @@ All of them read the same layout, in coordinates of the viewport and logical uni
 impl Layout<'_> {
     // About a place in the text, wherever it is:
     pub fn snap(&self, at: Pos) -> Result<Pos, QueryError>;                    // to a stop
-    pub fn caret(&self, at: Place) -> Result<Caret, QueryError>;               // Caret { rect, exact }
+    pub fn caret(&self, at: Place) -> Result<Caret, QueryError>;
     pub fn step(&self, from: Pos, step: Step) -> Result<Pos, QueryError>;
     pub fn line(&self, at: Pos) -> Result<Line<'_>, QueryError>;               // range, rectangle, displayed text
     pub fn beside(&self, at: Pos, side: Side) -> Result<Option<Object>, QueryError>;
@@ -320,6 +330,11 @@ pub enum QueryError {
     NotBroken,                            // page and paint_page: the breaks up to it are not known; advance, then update
     NoSuchPlace,                          // outside the text, inside a character, or beyond the last page
 }
+pub struct Caret {
+    pub rect: Rect,                       // in the viewport, as everywhere
+    pub x: f32,                           // from the left edge of the text area, without zoom; for Up and Down
+    pub exact: bool,                      // whether rect is
+}
 pub struct Object { pub range: Range<usize>, pub kind: ObjectKind }
 pub enum ObjectKind { Formula, Image(ExternalId), Diagram(ExternalId), TaskBox { checked: bool }, Footnote }
 pub struct Hit<'a> { pub at: Pos, pub object: Option<Object>, pub link: Option<Link<'a>> }
@@ -329,14 +344,15 @@ pub struct Link<'a> { pub range: Range<usize>, pub class: TargetClass, pub targe
 - **"Not laid out", "not broken yet" and "nothing there" are different answers** in every query. The first group can meet a place without a layout and says so; the second is about the viewport and has an answer for every input. No query lays out, and none guesses.
 - **A `Need` is the question itself,** with its stamp. `prepare` lays out until the question has an answer, also if it leads over several blocks that show nothing. So the same query under the same stamp then succeeds, and one round is enough. What is prepared stays at least until the next `update`. It costs the block of the place, for `step` and `snap` also the ones after it up to the next stop, and for `paint_page` those of one page. It never looks for page breaks: that can take the whole document, so it is `advance`'s, in portions, and the answer until then is `NotBroken`.
 - **`hit` takes every point.** One outside the text goes to the nearest line and there to the nearest stop.
-- **`caret` outside the screen** gives the rectangle where it would be. Its x and its height are right. `exact` is false while a height between it and the screen is an estimate. To bring it on screen, the host sends `Scroll::To`.
+- **`caret` outside the screen** gives the rectangle where it would be. `exact` is false while a height between it and the screen is an estimate or, in `Pages`, a break. To bring it on screen, the host sends `Scroll::To`.
+- **`Caret::x` is about the text and not about the screen.** It counts from the left edge of the text area in which the place stands: that of its page in `Pages`, that of the flow in `Scroll`. All pages have the same one. So it is right also where `rect` is not exact, and no pan, zoom or change of the column changes it. The editor keeps the one from before the first key and gives it to each `Up { x }` and `Down { x }`.
 - **`rects`** gives the visible part of a range, so an empty result means that nothing of it is on screen.
 
 **Stops.** A stop is a boundary between two graphemes of the displayed text at which an offset of the source lies. `hit`, `step` and `snap` return nothing else.
 
 - **A replacement is one piece.** `&fjlig;` shows `fj`, and there are stops before and after it but none between. The same goes for a formula, an image and every other object. `rects` for a part of a replacement is the rectangle of the whole.
 - **Hidden syntax makes one stop out of several offsets.** In `a**b**` between `a` and `b` it has two names: `{1, Before}`, the end of what precedes, and `{3, After}`, the start of what follows. `step` never goes from one name to the other; `hit` gives the one on the side of the character that was hit.
-- **`snap`** takes any position to a stop: `Before` to the nearest one at or before it, `After` to the nearest one at or after it, and to the only one left at the ends of the text. `caret`, `step`, `beside` and the selections of `Input` do this themselves. The view never changes a selection.
+- **`snap`** takes any position to a stop: `Before` to the nearest one at or before it, `After` to the nearest one at or after it, and to the only one left at the ends of the text. `caret`, `step` and `beside` do this themselves. The view never changes a selection.
 - `Step` is `Left`, `Right` (as seen on screen), `Previous`, `Next` (in the text), `Up { x }`, `Down { x }`, `LineStart`, `LineEnd`. Movement by words is the editor's, over the source text, with `snap` at its end.
 
 **Objects and links.** `Hit` answers two questions. `object` is what lies there in place of text: `range` is its source, with its delimiters. `link` is what a gesture there would open: the innermost link at the point, whether Markdown or a formula made it (`\href`, `\url`).
@@ -353,15 +369,17 @@ Paper, margins, columns, gap and zoom are settings. Columns, zoom and scrolling 
 
 - **`page(n)`** is a page's source range and its rectangle in the viewport's coordinates, which can lie outside of it. `exact` says whether any break before its end can still change. It comes from the table of breaks and needs no layout. `NoSuchPlace` comes only when the count is exact; before that, the answer for a page beyond the known breaks is `NotBroken`.
 - **`paint_page(n)`** paints one page in its own coordinates, from its upper left corner, without zoom, columns or viewport.
-- **Export** needs no mode of its own: a `Document` with the frozen text and a `View` with `Preview` and `Pages`, both only for this. Nobody edits that document, so its revision cannot change on the way. Its images have entries of their own, since it is another document. A web image that somebody has loaded in a pane begins as `Blocked` here too; the host finds both by their target and gives the size, or leaves the address on the page. A writer for PDF reads the `DisplayList`.
+- **Exact breaks** need the layout of every block and the size of every image before them. One loop finds them, for a jump and for an export. A pane makes one round in a frame; an export waits where nothing remains and images are `Loading`:
 
   ```text
-  d = Document::new(frozen, 1);  view = View::new(&d);  view.update(&d, …)
-  repeat  { p = view.advance(&d, …, 64);  for each of p.wanted: load it, set_external(id, Ready | Failed | Blocked) }
-  until p.remaining == 0 and p.wanted is empty
-  r = view.update(&d, …)              r.scroll.pages → {count: 12, exact: true}
-  for n in 0..12:  layout.paint_page(n) → Err(NotLaidOut(need));  view.prepare(&d, …, &need);  layout.paint_page(n) → Ok
+  r = view.update(&d, …)
+  while not r.scroll.pages.exact
+      p = view.advance(&d, …, 64)
+      for each of p.wanted: set_external(id, Loading), load it, and then Ready, Failed or Blocked
+      r = view.update(&d, …, {scroll: Keep})
   ```
+
+- **Export** needs no mode of its own: a `Document` with the frozen text and a `View` with `Preview` and `Pages`, both only for this. Nobody edits that document, so its revision cannot change on the way. Its images have entries of their own, since it is another document. A web image that somebody has loaded in a pane begins as `Blocked` here too; the host finds both by their target and gives the size, or leaves the address on the page. After the loop, for each page: `paint_page(n)`, and where that is `NotLaidOut(need)`, `prepare` and once more. A writer for PDF reads the `DisplayList`.
 
 ### Painting
 
@@ -379,7 +397,7 @@ R7's commands return a `Plan` with the `DocumentId` and the `TextRevision` it wa
 
 ### Sequences
 
-Each begins with the calls that went wrong in the first version. `…` stands for arguments that do not matter.
+Each shows calls that went wrong in an earlier version. `…` stands for arguments that do not matter.
 
 **B1, two documents at one revision, and an old position.**
 
@@ -396,6 +414,8 @@ view.layout(&a, &s7)                → Err(Revision{have: 8})   before: p was t
 view.layout(&a, &s8).caret(a.map(7, p))                        p where its neighbour is now
 view.update(&a, …, {revision: 7})   → Err(Stale(Revision{have: 8}))
 right = View::new(&a);  right.layout(&a, &s8) → Err(View)      a point of the left pane
+right.advance(&a, …)                → Err(NoLayout)
+view.follow(&a);  view.layout(&a, &s8) → Err(NoLayout)         before: Generation, and no stamp to take
 ```
 
 **B2, one more `a` in a row of them.** The text is 100 times `a`, the first visible line begins at 50, and no caret is on screen.
@@ -434,6 +454,15 @@ layout.float()     → x², below the line of the formula, without          befo
 
 With `Cell`, only the float is there. A selection of the `x` alone changes nothing. With one from the formula to the text beside it, in the same cell, the companion stays and the float goes.
 
+**A caret between the cells** of `| a |`, `|---|`, `| 1 |`, shown whole.
+
+```text
+caret in a      → companion
+Down, to |---|  → companion                                            before: none, and the text below jumped up
+Down, to 1      → companion                                            and down again
+from a to 1, selected → source without a companion                     D84
+```
+
 **B5, `x&fjlig;y`,** displayed as `xfjy`; the reference takes the bytes 1 to 8.
 
 ```text
@@ -458,11 +487,20 @@ view.layout(&d, &s).beside(q, Before) → Ok(None)                       nothing
 ```text
 update({flow: Pages{columns: 2, …}, scroll: Page(40)})
    → pages {count: 45, exact: false}, jump {40, Pending}               by estimates
-advance(…) until nothing remains;  update({scroll: Keep})
+the loop under "Pages", images included
    → pages {count: 43, exact: true}, jump {40, Arrived}                page 40 at the top all the time
 layout.page(40) → {range, rect, exact: true};  layout.page(43) → Err(NoSuchPlace)
 update({scroll: Page(60)})  → jump {60, NoSuchPage}, the last page
 update({scroll: By(30, 0)})                                            panning; before: two owners of the position
+```
+
+**The next line in the next column.** Pages of 600 with a gap of 40 and margins of 50. The caret is in the last line of page 0.
+
+```text
+c = layout.caret(p)                 → rect at 350, x: 300
+layout.step(p, Down{x: c.x})        → the place 300 into the text of page 1, at 990 on screen
+                                                                       before: 350 lies left of page 1, so its line start
+update({scroll: By(30, 0)});  the same step → the same place           before: 30 beside it
 ```
 
 **B8, two links in a formula.**
@@ -487,12 +525,13 @@ an image by https: never in wanted; Blocked, with a load action; on the gesture
 
 ### Limits that are known
 
-- **A frame costs what its blocks cost, each whole.** Layout is O(visible blocks + log of all blocks), and a block that is visible in part is laid out entirely. A paragraph of 100,000 characters is one block: a key in it reads and lays out all of it. Whether R3 can shape it by source lines, which `Live` keeps apart, is decided there, and whether that is needed, at 6a's measurement (D68).
+- **A frame costs what its blocks cost, each whole.** Layout is O(visible blocks + log of all blocks), and a block that is visible in part is laid out entirely. A paragraph of 100,000 characters is one block: a key in it reads and lays out all of it. Whether R3 can shape it by source lines, which `Live` keeps apart, is decided there, and whether that is needed, at 6a's measurement (D68). Equation numbers can break this bound (question 6).
 - **A key copies the text once inside this crate** and parses all of it: O(length), no matter how small the edit. No text crosses the boundary for it.
-- **Showing newer source while a parse is late** (D66) is *not offered.* `edit` returns when the blocks are there, and until then the old text is on screen. `Document` does not know `View` or `Resources`, so a host can run `edit` on another thread, but it cannot show the new text meanwhile. This would need an `edit` in two steps, first the text with the touched blocks as source, then the blocks.
-- **Glyph measurements from the host** (ADR 0026, "One layout") are *not offered.* They would enter at one place, the shaping of a run in R3, and need an input that is not designed.
+- **Showing newer source while a parse or a formula is late** (D66) is *not offered,* and no such delay is reported. `edit` returns when the blocks are there, and `update` when every formula on screen is read and laid out; until then the old text is on screen. `Document` does not know `View` or `Resources`, so a host can run `edit` on another thread, but it cannot show the new text meanwhile.
+- **An edited diagram outside of its companion** has the size of a placeholder until its new picture is there, so the text below moves twice. This is what the other pane of split mode shows. Only the companion keeps the last picture.
+- **Glyph measurements from the host** (ADR 0026, "One layout") are *not offered.*
 
-The last two are promises of accepted decisions, so they are questions 8 and 9 for the owner. This item does not claim them.
+Newer source and glyph measurements are promises of accepted decisions, so they are questions 8 and 9 for the owner. This item does not claim them.
 
 ### Open: composition
 
@@ -502,7 +541,7 @@ The composition interface is **not** frozen (D68, D112): it waits for the input 
 - Its line is shown as source, and the float is hidden (D84).
 - A place inside the uncommitted text is not an offset of the source, so it has its own address: `Place::Source(Pos)` or `Place::Composition(usize)`. `caret` takes both, so that a candidate window can be placed. `hit` would then have to return both, so `Hit::at` is a `Pos` only until this is settled.
 
-Nothing else depends on this section.
+Outside of this section three names depend on it: `Place` in `caret`, `Hit::at` and `Input::composition`.
 
 ### Reserved, not built
 
@@ -568,7 +607,7 @@ New spans are written to one reused buffer and compared with the old block found
 | Per edit, for `n` bytes, `B` blocks, `S` spans | Time | Memory allocated |
 |---|---|---|
 | New text, line starts | O(n) | the new text; the line table only grows |
-| Mapping of the edits (`Document::map`) | O(edits) | the last 8,192 changes and replacements, at most about 200 KB; a change with more is kept while it is the last one |
+| Mapping of the edits (`Document::map`) | O(edits) | the last 8,192 changes and replacements. Both lists grow to 16,384 places before the oldest go, 459 KB together, and do not shrink after a larger change, which took 12 bytes for each replacement |
 | Parse | O(n), one pass | comrak's arena, freed at the end |
 | Blocks where the dialect overrules comrak | O(their bytes + m log m) for m marks; the definitions are collected once if there is such a block | their content without prefixes, their tokens and marks, the definitions |
 | Extract and compare | O(n + S + B), times the depth of the containers | none, once the buffers have grown |
@@ -728,12 +767,16 @@ Each has a recommendation, and the work goes on with it where it can be taken ba
 2. **RaTeX 0.1.16, and `mhchem` left off.** *Recommended.* `mhchem` serves only `\ce{…}` and brings `regex` and `fancy-regex`, 1.80 MB in all, more than the rest of math. One formula of the corpus uses it and shows its source in red without it. The UI inventory plans chemistry as a plugin. Turning it on later is one word in the manifest.
 3. **Five direct dependencies that no ADR names:** `ratex-types`, `ratex-font`, `ratex-lexer`, `ratex-katex-fonts`, `unicode-segmentation`. *Recommended.* Only the fonts add to the build.
 4. **Two specifications in the repository.** The gate needs the 652 examples of CommonMark and 23 of GFM. Both texts are CC BY-SA 4.0 and this repository is MIT. *Recommended:* keep them under `crates/deve-render/tests/fixtures/`, each with its source and licence, for tests only. They are compiled into the test binaries and into no binary that ships. The first is the unchanged file of npm `commonmark-spec` 0.31.2, SHA-256 `257c41ad…4b80`; the second holds only the 23 examples, from github/cmark-gfm at tag 0.29.0.gfm.13. The licence of the first stands in the file itself. The licence of the second and the hash of the file it was taken from were not checked by a second reader yet.
-5. **Line breaks inside a paragraph** stay visible in live rendering and flow together in the preview ("What is revealed"). *Recommended.*
+5. **Line breaks inside a paragraph** stay visible in live rendering and flow together in the preview ("What is revealed"). So the live paged view can have other page numbers than the export, which is laid out as a preview; the paged preview has the same ones. *Recommended,* with that.
 6. **Gaps in math** (D87 brings them here before 6a builds on them). After R2 no fork of RaTeX and no patch to it is needed for the corpus. What is left:
    - **`multline`, `flalign`, `\intertext`** need the width of the line. They are drawn near to LaTeX and carry the error mark. *Recommended:* the width comes in with R3, and the mark goes then.
    - **`@{…}`, `[t]` and `[b]` of arrays, `\cfrac[l]`, the thickness of `\overbracket`** are ignored, with the mark; `\cline`, `\multicolumn` and `\smashoperator` are approximated, with the mark. *Recommended:* leave them so.
    - **The commands of `physics`** are built in with the meaning of that package: `\dv`, `\pdv`, `\dd`, `\qty`, `\abs`, `\norm`, `\order`, `\ev`, `\comm`, `\bra`, `\ket`, `\braket`, `\grad`. A definition of the user replaces them. *Recommended:* keep this list, and add to it only what the owner uses.
-   - **Equation numbers:** the engine is told how many equations came before a formula and says how many it numbered, so numbering through the document and inside of one formula are both possible. *Recommended:* through the document, as in LaTeX. An equation inserted at the top then lays out the later numbered ones again. `\tag` stands at the margin. `\label` is accepted and draws nothing; `\ref` and `\eqref` show the name in red, since no number is known. *Recommended:* references between formulas are a separate decision, not in 6a.
+   - **Equation numbers:** through the document as in LaTeX, or inside of one formula. *Recommended:* through the document. An equation inserted at the top then lays out the later numbered ones again. How many numbers a formula takes is known only when it has been read, so the number of an equation needs every numbered environment before it. For the first jump to a far heading there are two ways:
+     - *Read them all in that frame.* The numbers are right at once, and that frame costs the whole document, against "A frame costs what its blocks cost".
+     - *Let `advance` read them in portions.* Until then the place of the number is empty, and the report says that numbers are missing. The interface has no field for that yet. *Recommended,* since no frame is long and no number is wrong.
+
+     Numbers inside of one formula need neither. `\tag` stands at the margin. `\label` is accepted and draws nothing; `\ref` and `\eqref` show the name in red, since no number is known. *Recommended:* references between formulas are a separate decision, not in 6a.
    - **`tikzcd`**, and a macro file for each repository: *recommended,* not in 6a. `Settings::macros` already takes such a file's text.
    - **The hollow 1** of `\mathbb{1}`, `\mathbbm{1}` and `\mathds{1}` is an outline drawn for this crate, since no built-in font has it. *Recommended.*
 7. **Fonts for text.**
@@ -745,5 +788,6 @@ Each has a recommendation, and the work goes on with it where it can be taken ba
    | C | B, plus a Simplified Chinese font (such as Source Han Sans SC, OFL) | The same everywhere, also page breaks | Several MB for each weight, and more memory |
 
    *Recommended:* A for the desktop and mobile shells, and the decision for the browser with O2. The crate takes any of them. Two devices agree on page breaks only with C.
-8. **Newer source while a parse is late** (D66: "the current source shows briefly"). `Document::edit` returns when the text is parsed, so the interface has no moment at which newer text exists without its blocks. *Recommended:* not offered now. 6a's measurement (D68) shows whether a parse ever takes longer than a frame at the sizes that the gates name. If it does, `edit` gets two steps, the text with the touched blocks as source and then the blocks, and nothing else in the interface changes.
-9. **Measurements of glyphs from a host** (ADR 0026: "A host that shapes glyphs natively hands its measurements back to the same layout pass"). The interface has no input for them. *Recommended:* not offered until a host needs it. The clients of Deve draw with this crate's own shaping (ADR 0020). The place where they would enter is known, the shaping of a run in R3, and R3 keeps it in one function.
+8. **Newer source while a parse or a formula is late** (D66: "when parsing or a formula is not ready within a frame, the current source shows briefly, the delay to the complete rendering is reported separately"). `Document::edit` returns when the text is parsed and `View::update` when the formulas are laid out, so the interface has no moment at which newer text is there without them, and no field for the delay. *Recommended:* not offered now. 6a's measurement (D68) shows whether either ever takes longer than a frame at the sizes that the gates name. If so, `edit` gets two steps, first the text with the touched blocks as source, then the blocks; `update` leaves late formulas as source for one round; and the report names the delay.
+9. **Measurements of glyphs from a host** (ADR 0026: "A host that shapes glyphs natively hands its measurements back to the same layout pass"). The interface has no input for them, and since it has no callbacks, they would take a round trip: `update` reports the runs to measure, and the next input brings their sizes. So this is a change of the interface and not only of R3, where one function shapes a run. *Recommended:* not offered until a host needs it. The clients of Deve draw with this crate's own shaping (ADR 0020).
+10. **"While the caret is inside"** (ADR 0021), for previews: read here as "while the whole main selection is inside". *Recommended:* selecting a letter of a formula with the keyboard then moves nothing. The other reading, a caret and no selection, takes the preview away at the first Shift and arrow. For tables D84 stays as it is.
