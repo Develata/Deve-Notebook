@@ -7,25 +7,29 @@ use super::{
     args::{Act, Change, Input, New, Write},
     entry::{self, Notices, Settled},
     error::Failure,
-    output::{Answer, End, Output},
+    output::{Answer, End, Outcome, Output},
     prompt, read,
 };
 use crate::{
+    host::WHOLE_TEXT,
     journal::{
-        Action, EntryId, Head, Journal, Listed, Target, TargetKind, Work,
+        Action, EntryId, Head, Journal, Listed, Patience, Target, TargetKind, Work,
         step::{self, After, Open, Role, Stand},
     },
-    session::{self, CallError, Client, Heard, Link, Node, Version, within},
+    session::{self, CallError, Client, Heard, Link, Node, Stopped, Version, Worked, within},
     state::{StateError, StateRoot},
 };
 use deve_ledger::store::codec::RequestKey;
 use deve_model::{
     ActorId, BranchId, Frontier, IntentId, NodeId, NodeKind, RepoId,
     json::{Scratch, splices},
-    request::{Command, CommandBase, EditInput, RequestV1},
+    request::{Command, CommandBase, EditInput, FieldError, RequestV1},
     wire::{self, At, Call, Empty, Reply, TreeRoot},
 };
-use deve_protocol::{client::Response, limits::HostLimits};
+use deve_protocol::{
+    client::{Response, fingerprint},
+    limits::HostLimits,
+};
 use std::{
     fs::File,
     io::{self, Read},
@@ -38,9 +42,10 @@ use tokio::{sync::oneshot, time::Instant};
 /// How long a command waits in all for entries of its own action (S2 §1.8).
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 
-/// Stands for a node that only the host can name. A node's ID is a hash, so none has this
-/// one, and it is not one of the two reserved.
-const UNKNOWN: NodeId = NodeId([0xfe; 32]);
+/// Fills the place of a node that only the host can name, so that the other arguments can be
+/// checked before one is asked. It says nothing: [`resolve`] writes over it, and until then
+/// [`has_target`] knows whether there is one.
+const TO_RESOLVE: NodeId = NodeId([0xfe; 32]);
 
 /// Make one write, up to its receipt.
 pub async fn write(found: &Found, output: &mut Output<'_>, write: Write) -> Answer {
@@ -57,7 +62,7 @@ pub async fn write(found: &Found, output: &mut Output<'_>, write: Write) -> Answ
     let input = edited(&change, text.as_deref(), &mut scratch)?;
     let intent = IntentId(random()?);
     let mut command = drafted(&change, input, intent)?;
-    command.fields(true).map_err(Failure::field)?;
+    command.fields(WHOLE_TEXT).map_err(Failure::field)?;
 
     // 2. The host.
     let mut link = Link::new(found.place.clone(), until);
@@ -73,7 +78,7 @@ pub async fn write(found: &Found, output: &mut Output<'_>, write: Write) -> Answ
             repo,
             instance: instance.0,
             method: command.method().to_owned(),
-            target: target(&command),
+            target: has_target(&change).then(|| target(&command)).flatten(),
             input: named(&change),
         },
         stand: match new_action {
@@ -102,20 +107,25 @@ pub async fn write(found: &Found, output: &mut Output<'_>, write: Write) -> Answ
     }
     within(until, resolve(client, &change, &mut command)).await??;
 
-    // 5. The same action again, now by what it writes to.
-    let resolved = target(&command);
-    if resolved != own.action.target {
-        own.action.target = resolved;
-        own.look(&mut link, output).await?;
-    }
+    // 5. The same action again, now by what it writes to. Another command can have made one
+    // since the first look, so this is done also where the target was known then.
+    own.action.target = target(&command);
+    own.look(&mut link, output).await?;
     if let Command::DocEdit {
-        merge: true, base, ..
+        merge: true,
+        base,
+        doc,
+        ..
     } = &command
     {
         let question = format!(
-            "Merge into {} what was written on the version {}? Where others changed the same text since then, both changes are kept.",
-            shown(&own.action),
-            heads(&base.base)
+            "Merge into the document {}{} what was written on the version {}? Where others changed the same text since then, both changes are kept.",
+            session::spelled(doc),
+            match &own.action.input {
+                Some(path) => format!(" ({})", entry::pasted(path)),
+                None => String::new(),
+            },
+            version(&base.base)
         );
         if confirmed(question, until).await? != Some(true) {
             return Err(Failure::needs_confirmation(
@@ -130,35 +140,43 @@ pub async fn write(found: &Found, output: &mut Output<'_>, write: Write) -> Answ
         creating_key,
         request_id: random()?,
     };
-    let request = encoded(repo, author, command)?;
+    let limits = link.client().await?.limits().expect("known since hello");
+    let limit = limits.request_bytes.min(request_limit());
+    let request = encoded(repo, author, command, limit)?;
     let created = SystemTime::now().duration_since(UNIX_EPOCH);
     let created = created.ok().map(|since| since.as_secs());
     let mut work = own.journal.publish(&own.action, key, created, request)?;
+    let made = entry::request(work.entry().expect("just made"));
+    // It has no name yet. From the next step on it has, and is sent some day.
+    found.in_time()?;
     if let Err(error) = work.run().map(drop) {
         drop(work);
         // Its name can be there although a step after that failed.
-        let there = own.journal.in_flight(EntryId(key));
-        output.unsettled(!matches!(there, Ok(None)));
+        if !matches!(own.journal.in_flight(EntryId(key)), Ok(None)) {
+            output.made(made);
+            output.unsettled(true);
+        }
         return Err(error.into());
     }
+    output.made(made);
     output.unsettled(true);
-    output.made(entry::request(work.entry().expect("just made")));
 
     // 7 to 9. Send it, give its receipt, and take the entry out of the journal.
-    let end = link
-        .work(&mut work, |work, heard| give(output, work, heard, false))
-        .await?;
-    match end {
-        step::End::Dequeued(_) => {
-            output.unsettled(false);
-            match link.heard().and_then(rejected) {
-                Some(rejected) => Err(rejected.into()),
-                None => Ok(None),
+    let worked = settle(&mut link, output, &mut work, false).await?;
+    match worked.end {
+        step::End::Dequeued(_) => match worked.heard.as_ref().and_then(rejected) {
+            Some(rejected) => {
+                output.concluded(Outcome::Refused);
+                Err(rejected.into())
             }
-        }
+            None => {
+                output.concluded(Outcome::Done);
+                Ok(None)
+            }
+        },
         step::End::Open(Open::NotGiven) => Err(output.not_given()),
         step::End::Open(open) => {
-            let mut failure = Failure::open(open, &link);
+            let mut failure = Failure::open(open, &worked);
             failure.text.push_str(&format!(
                 ". The request is in the journal: the same command again settles it, or `deve request resend {}`",
                 EntryId(key)
@@ -167,6 +185,23 @@ pub async fn write(found: &Found, output: &mut Output<'_>, write: Write) -> Answ
         }
         end => unreachable!("the maker of an entry came to {end:?}"),
     }
+}
+
+/// Do the whole work on an entry. Its result is given where that is due, and it is told if
+/// the end of the entry may not last.
+pub async fn settle(
+    link: &mut Link,
+    output: &mut Output<'_>,
+    work: &mut Work<'_>,
+    recovered: bool,
+) -> Result<Worked, Stopped> {
+    let worked = link
+        .work(work, |work, heard| give(output, work, heard, recovered))
+        .await?;
+    if let Some(error) = work.unsynced() {
+        output.unsynced(error);
+    }
+    Ok(worked)
 }
 
 /// Give a receipt, and say whether it was written and flushed. What the host answered
@@ -224,37 +259,53 @@ impl Own<'_> {
             return Ok(());
         }
         let (mut ends, mut left) = (Vec::new(), Vec::new());
+        // What ends the look before every entry was worked on.
+        let mut stopped = None;
         for (id, role) in own {
-            let began = Instant::now();
-            let bound = began + LOCK_WAIT.saturating_sub(self.waited);
-            let bound = self.found.until.map_or(bound, |until| until.min(bound));
-            let mut work = self.journal.work(id, role, bound.into_std());
-            // It gets the lock here, or gives up.
-            work.run()?;
-            self.waited += began.elapsed();
-            let end = link
-                .work(&mut work, |work, heard| give(output, work, heard, true))
-                .await?;
-            match end {
+            let patience = match self.found.until {
+                Some(until) => Patience::Until(until.into_std()),
+                None => Patience::For(LOCK_WAIT.saturating_sub(self.waited)),
+            };
+            let mut work = self.journal.work(id, role, patience);
+            let worked = settle(link, output, &mut work, true).await;
+            self.waited += work.waited();
+            let worked = match worked {
+                Ok(worked) => worked,
+                Err(why) => {
+                    stopped = Some((id, why));
+                    break;
+                }
+            };
+            match worked.end {
                 step::End::Open(Open::NotGiven) => return Err(output.not_given()),
-                step::End::Open(open) => left.push((id, Failure::open(open, link).text)),
+                step::End::Open(open) => left.push((id, Failure::open(open, &worked).text)),
                 step::End::InFlight => left.push((id, "another command works on it".to_owned())),
                 _ => {}
             }
-            drop(work);
             self.handled.push(id);
-            ends.push(end);
+            ends.push(worked.end);
+        }
+        // A result that was given is what the user has to know first, whatever came after.
+        let recovered = After::all(ends.iter().copied(), self.stand) == After::Recovered;
+        if let Some((id, why)) = stopped {
+            if !recovered {
+                return Err(why.into());
+            }
+            left.push((id, self.found.why(why).text));
         }
         // What stays is one more thing that the user should know of.
-        let others = orphaned(&self.journal, self.found, &[])?;
-        output.notices(Notices::named(others));
+        match orphaned(&self.journal, self.found, &[]) {
+            Ok(others) => output.notices(Notices::named(others)),
+            Err(error) if !recovered => return Err(error.into()),
+            Err(_) => {}
+        }
         let left = || {
             let left = left.iter().map(|(id, why)| format!("{id}: {why}"));
             left.collect::<Vec<_>>().join("; ")
         };
         match After::all(ends, self.stand) {
             After::GoOn => Ok(()),
-            After::Recovered => Err(Failure::recovered().into()),
+            After::Recovered => Err(Failure::recovered(&left()).into()),
             After::InFlight => Err(Failure::in_flight(&left()).into()),
             After::NotGiven => Err(output.not_given()),
             After::Confirm => {
@@ -327,6 +378,21 @@ async fn aside<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> T
     answer.await.expect("the thread sends what it has")
 }
 
+/// A new branch. All zeros is the main one's, which nobody draws again.
+fn new_branch(mut draw: impl FnMut() -> Result<[u8; 16], Failure>) -> Result<BranchId, Failure> {
+    loop {
+        let branch = BranchId(draw()?);
+        if branch != BranchId::MAIN {
+            return Ok(branch);
+        }
+    }
+}
+
+/// The most bytes of a request that this program makes.
+fn request_limit() -> u32 {
+    HostLimits::default().wire.request_bytes
+}
+
 fn random<const N: usize>() -> Result<[u8; N], Failure> {
     let mut bytes = [0; N];
     getrandom::getrandom(&mut bytes).map_err(Failure::random)?;
@@ -337,7 +403,7 @@ fn random<const N: usize>() -> Result<[u8; N], Failure> {
 /// take for ever.
 async fn text_of(input: &Input, until: Option<Instant>) -> Result<String, End> {
     let (Input::Whole(file) | Input::Splices(file)) = input;
-    let limit = HostLimits::default().wire.request_bytes;
+    let limit = request_limit();
     let from = file.clone();
     let read = move || -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
@@ -373,14 +439,25 @@ fn edited<'a>(
         Input::Splices(file) => {
             let read =
                 splices(text, scratch).ok_or_else(|| Failure::input(file, "it is no JSON"))?;
-            EditInput::Splices(read.map_err(|error| Failure::input(file, spliced(&error)))?)
+            read.map_err(|error| match error {
+                // They are splices, and break the rule of their order (S1 §5).
+                wire::Error::SplicesOutOfOrder(at) => {
+                    Failure::field(FieldError::SplicesOutOfOrder(at.index as usize))
+                }
+                error => Failure::input(file, spliced(&error)),
+            })?
         }
     }))
 }
 
-/// The canonical request, within the bound of one.
-fn encoded(repo: RepoId, author: ActorId, command: Command<'_>) -> Result<Vec<u8>, Failure> {
-    let limit = HostLimits::default().wire.request_bytes;
+/// The canonical request, within what the host takes of one: it could never be sent
+/// otherwise, and would stay.
+fn encoded(
+    repo: RepoId,
+    author: ActorId,
+    command: Command<'_>,
+    limit: u32,
+) -> Result<Vec<u8>, Failure> {
     let request = RequestV1::command(repo, author, command).ok();
     let fits = |request: &RequestV1<'_>| request.encoded_len() <= u64::from(limit);
     match request.filter(fits) {
@@ -399,12 +476,30 @@ fn spliced(error: &wire::Error<'_>) -> String {
     }
 }
 
-/// The ID that a user gave, or that a path has by definition.
-fn known(node: &Node) -> NodeId {
+/// The ID that a user gave, or that a path has by definition. `None`: only the host knows.
+fn known(node: &Node) -> Option<NodeId> {
     match node {
-        Node::Id(id) => *id,
-        Node::Path(root, names) if names.is_empty() => read::top(root),
-        Node::Path(..) => UNKNOWN,
+        Node::Id(id) => Some(*id),
+        Node::Path(root, names) if names.is_empty() => Some(read::top(root)),
+        Node::Path(..) => None,
+    }
+}
+
+/// The directory of a create, as far as its arguments say it.
+fn known_parent(place: &New) -> Option<NodeId> {
+    match place {
+        New::Path(names) if names.len() == 1 => Some(NodeId::ROOT),
+        New::Path(_) => None,
+        New::In(parent, _) => Some(*parent),
+    }
+}
+
+/// Whether the arguments alone say what the command writes to.
+fn has_target(change: &Change) -> bool {
+    match change {
+        Change::Create { place, .. } => known_parent(place).is_some(),
+        Change::Edit { node, .. } | Change::Tree { node, .. } => known(node).is_some(),
+        _ => true,
     }
 }
 
@@ -421,16 +516,10 @@ fn drafted<'a>(
     };
     Ok(match change {
         Change::Create { kind, place, .. } => {
-            let (parent, name) = match place {
-                New::Path(names) => {
-                    let (name, parents) = names.split_last().expect("at least one name");
-                    let parent = match parents.is_empty() {
-                        true => NodeId::ROOT,
-                        false => UNKNOWN,
-                    };
-                    (parent, name)
-                }
-                New::In(parent, name) => (*parent, name),
+            let parent = known_parent(place).unwrap_or(TO_RESOLVE);
+            let name = match place {
+                New::Path(names) => names.last().expect("at least one name"),
+                New::In(_, name) => name,
             };
             match kind {
                 NodeKind::Doc => Command::DocCreate { parent, base, name },
@@ -438,25 +527,25 @@ fn drafted<'a>(
             }
         }
         Change::Edit { node, merge, .. } => Command::DocEdit {
-            doc: known(node),
+            doc: known(node).unwrap_or(TO_RESOLVE),
             base,
             merge: *merge,
             input: input.expect("an edit has one"),
         },
         Change::Tree { node, act, .. } => {
-            let node = known(node);
+            let node = known(node).unwrap_or(TO_RESOLVE);
             match act {
                 Act::Rename(name) => Command::TreeRename { node, base, name },
                 Act::Move(to) => Command::TreeMove {
                     node,
                     base,
-                    dst: known(to),
+                    dst: known(to).unwrap_or(TO_RESOLVE),
                 },
                 Act::Delete => Command::TreeDelete { node, base },
                 Act::Restore(to) => Command::TreeRestore {
                     node,
                     base,
-                    dst: known(to),
+                    dst: known(to).unwrap_or(TO_RESOLVE),
                 },
             }
         }
@@ -480,7 +569,7 @@ fn drafted<'a>(
             expected: *expected,
             to: match to {
                 Some(to) => *to,
-                None => BranchId(random()?),
+                None => new_branch(random)?,
             },
             intent,
         },
@@ -492,7 +581,7 @@ fn drafted<'a>(
     })
 }
 
-/// What a command writes to, once that is known.
+/// What a command writes to.
 fn target(command: &Command<'_>) -> Option<Target> {
     let (kind, node) = match command {
         Command::DocCreate { parent, .. } | Command::DirCreate { parent, .. } => {
@@ -513,7 +602,7 @@ fn target(command: &Command<'_>) -> Option<Target> {
             return None;
         }
     };
-    (*node != UNKNOWN).then(|| Target {
+    Some(Target {
         kind,
         id: node.0.to_vec(),
     })
@@ -596,21 +685,16 @@ async fn resolve(
         ) => {
             let branch = session::branch(client, branch).await?;
             let start = session::at(client, at.as_ref().unwrap_or(&Version::Tip)).await?;
-            let tip = matches!(start, At::Tip);
             let (id, _, version) = session::node(client, branch, start, node).await?;
             let to = match act {
-                Act::Move(to @ Node::Path(..)) | Act::Restore(to @ Node::Path(..)) => {
-                    // At the source's cut, which most often is still the newest (S2 §7).
-                    let same = session::again(&version);
-                    let first = if tip { At::Tip } else { same.clone() };
-                    let mut found = directory_at(client, branch, first, to).await;
-                    let moved = |at: &wire::Version| at.fingerprint != version.fingerprint;
-                    if tip && !matches!(&found, Ok((_, at)) if !moved(at)) {
-                        found = directory_at(client, branch, same, to).await;
+                Act::Move(to) | Act::Restore(to) => Some(match known(to) {
+                    Some(id) => id,
+                    // At the source's cut (S2 §7), also where something is newer by now.
+                    None => {
+                        let same = session::again(&version);
+                        directory_at(client, branch, same, to).await?.0
                     }
-                    Some(found?.0)
-                }
-                Act::Move(to) | Act::Restore(to) => Some(known(to)),
+                }),
                 Act::Rename(_) | Act::Delete => None,
             };
             let heads = match at {
@@ -690,17 +774,9 @@ async fn no_author(client: &mut Client) -> End {
     }
 }
 
-/// What an action is about, for its user.
-fn shown(action: &Action) -> String {
-    match (&action.input, &action.target) {
-        (Some(input), _) => entry::pasted(input),
-        (None, Some(target)) => format!("--id {}", entry::hex(&target.id)),
-        (None, None) => action.method.clone(),
-    }
-}
-
-/// A version for a question, which stays short.
-fn heads(heads: &Frontier) -> String {
+/// A version for a question: its fingerprint, which no other has, and the first of its
+/// heads.
+fn version(heads: &Frontier) -> String {
     const SHOWN: usize = 4;
     let shown: Vec<_> = heads
         .iter()
@@ -711,21 +787,57 @@ fn heads(heads: &Frontier) -> String {
         0 => String::new(),
         more => format!(" and {more} more"),
     };
-    format!("heads:{}{more}", shown.join(","))
+    let fingerprint = fingerprint(heads.len() as u32, heads.iter());
+    format!(
+        "{} (heads:{}{more})",
+        entry::hex(&fingerprint),
+        shown.join(",")
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use deve_model::OpId;
 
+    /// What is known of a node is apart from its ID: every ID is a user's to give.
     #[test]
-    fn a_node_that_is_not_known_yet_breaks_no_bound() {
-        assert!(!UNKNOWN.is_reserved());
+    fn an_id_is_known_whatever_it_is_and_a_path_is_not() {
+        assert!(!TO_RESOLVE.is_reserved(), "it breaks no bound");
         let path = |names: &[&str]| {
             let names = names.iter().map(|&name| name.to_owned()).collect();
             Node::Path(TreeRoot::Root, names)
         };
-        assert_eq!(known(&path(&["a"])), UNKNOWN);
-        assert_eq!(known(&path(&[])), NodeId::ROOT);
+        assert_eq!(known(&path(&["a"])), None);
+        assert_eq!(known(&path(&[])), Some(NodeId::ROOT));
+        assert_eq!(known(&Node::Id(TO_RESOLVE)), Some(TO_RESOLVE));
+        let edits = |node| Change::Tree {
+            branch: session::Branch::Id(BranchId::MAIN),
+            node,
+            base: None,
+            act: Act::Delete,
+        };
+        assert!(has_target(&edits(Node::Id(TO_RESOLVE))));
+        assert!(!has_target(&edits(path(&["a"]))));
+    }
+
+    /// Two versions with the same first heads are told apart, and the text stays short.
+    #[test]
+    fn a_question_names_one_version_and_no_other() {
+        let of = |last: u8| version(&[1, 2, 3, 4, last].map(|n| OpId([n; 32])).into());
+        assert_ne!(of(5), of(6));
+        for text in [of(5), of(6)] {
+            assert!(text.contains(&"01".repeat(32)), "{text}");
+            assert!(!text.contains(&"05".repeat(32)) && !text.contains(&"06".repeat(32)));
+            assert!(text.contains("1 more"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_new_branch_is_never_the_main_one() {
+        let mut drawn = [[0; 16], [0; 16], [7; 16], [8; 16]].into_iter();
+        let branch = new_branch(|| Ok(drawn.next().unwrap())).unwrap();
+        assert_eq!(branch, BranchId([7; 16]));
+        assert_eq!(drawn.len(), 1, "one draw is enough");
     }
 }

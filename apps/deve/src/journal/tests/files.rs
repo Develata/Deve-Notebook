@@ -2,11 +2,14 @@
 
 use super::super::{
     Publication,
+    files::remove_leftovers,
     fixtures::{Setup, command, edit, id},
-    step::Answer,
+    step::{Answer, End, Role},
 };
 use crate::{
     key_file::Directory,
+    state::StateError,
+    steps::break_syncs,
     test_support::{observed, traced},
 };
 use std::{
@@ -14,7 +17,7 @@ use std::{
     fs,
     io::Write,
     os::unix::fs::PermissionsExt,
-    path::Path,
+    path::{Path, PathBuf},
     sync::mpsc,
     thread,
 };
@@ -24,17 +27,21 @@ use std::{
 fn first_use_is_durable() {
     let setup = Setup::new();
     setup.host.judges(Answer::Rejected);
-    let stages = traced(|| {
+    let mut stages = traced(|| {
         setup.make(&edit(), id(1), command());
     });
+    // A file is written in several pieces.
+    stages.dedup();
     let expected = [
         // `journal/` is made, and durable in the root.
+        "directory-opened",
         "directory-synced",
         "root-synced",
         // The entry's bytes, its name, and the name's durability come before the send.
         "temp-created",
         "temp-locked",
         "temp-checked",
+        "temp-written",
         "temp-synced",
         "linked",
         "Link",
@@ -42,11 +49,13 @@ fn first_use_is_durable() {
         "Sync",
         "Send",
         // The same for `rejected/` and the record.
+        "directory-opened",
         "directory-synced",
         "root-synced",
         "temp-created",
         "temp-locked",
         "temp-checked",
+        "temp-written",
         "temp-synced",
         "Record(Rejected)",
         "directory-synced",
@@ -58,6 +67,58 @@ fn first_use_is_durable() {
         "SyncGone(Some(Rejected))",
     ];
     assert_eq!(stages, expected);
+}
+
+/// Every one of these fsyncs is the system's, and nothing goes on after one that fails: not
+/// the send, not the result. Only the last comes when all is given, and is told.
+#[test]
+fn an_fsync_that_fails_stops_the_work() {
+    let temp = |directory: PathBuf| {
+        let mut names = fs::read_dir(directory).unwrap().map(|name| name.unwrap());
+        let temp = names.find(|name| name.file_name().as_encoded_bytes().ends_with(b".tmp"));
+        temp.unwrap().path()
+    };
+    // The step before, how often that comes first, and what is synced next: a directory of
+    // the root, or the temporary file in it. Then what is left.
+    for (after, n, place, file, sent, there) in [
+        ("directory-opened", 1, "", false, 0, false),
+        ("temp-checked", 1, "journal", true, 0, false),
+        ("Link", 1, "journal", false, 0, true),
+        ("directory-opened", 2, "", false, 1, true),
+        ("temp-checked", 2, "rejected", true, 1, true),
+        ("Record(Rejected)", 1, "rejected", false, 1, true),
+        ("Unlink(Some(Rejected))", 1, "journal", false, 1, false),
+    ] {
+        let setup = Setup::new();
+        setup.host.judges(Answer::Rejected);
+        let root = setup.root.path("");
+        let mut left = n;
+        let breaks = move |stage: &str| {
+            left -= i32::from(stage == after);
+            if stage == after && left == 0 {
+                let place = root.join(place);
+                break_syncs(&if file { temp(place) } else { place });
+            }
+        };
+        let end = observed(breaks, || setup.try_make(&edit(), id(1), command()));
+        let last = after.starts_with("Unlink");
+        match end {
+            Ok(End::Dequeued(Answer::Rejected)) => assert!(last, "{after} {n}"),
+            Err(StateError::Io { .. }) => assert!(!last, "{after} {n}"),
+            other => panic!("{after} {n}: {other:?}"),
+        }
+        assert_eq!(setup.host.sends().len(), sent, "{after} {n}");
+        assert_eq!(setup.given().len(), usize::from(last), "{after} {n}");
+        let entry = setup.root.path("journal").join(format!("{}.req", id(1)));
+        assert_eq!(entry.exists(), there, "{after} {n}");
+        // Whatever is left, the next one goes on with it.
+        let end = setup.work(id(1), Role::Same);
+        let expected = match there {
+            true => End::Dequeued(Answer::Rejected),
+            false => End::Gone,
+        };
+        assert_eq!(end, expected, "{after} {n}");
+    }
 }
 
 #[test]
@@ -155,9 +216,12 @@ fn take_turns(bodies: &[Body<'_>], choices: &[usize]) -> Vec<(usize, Vec<usize>)
                 let says = says.clone();
                 scope.spawn(move || {
                     let _done = Done(i, says.clone());
-                    let pause = move |_: &str| {
-                        says.send((i, true)).unwrap();
-                        wait.recv().unwrap();
+                    let pause = move |stage: &str| {
+                        // Nobody else looks into a temporary file.
+                        if stage != "temp-written" {
+                            says.send((i, true)).unwrap();
+                            wait.recv().unwrap();
+                        }
                     };
                     pause("start");
                     observed(pause, body);
@@ -236,4 +300,24 @@ fn every_order_of_a_publisher_and_a_cleaner() {
     );
     println!("{orders} orders");
     assert!(orders > 100);
+}
+
+/// The same where a dead publisher left a file: both see it, and one of them removes it
+/// while the other holds it too.
+#[test]
+fn every_order_of_two_cleaners_at_one_leftover() {
+    let dead = ".0123456789abcdef.tmp";
+    let orders = in_every_order(
+        |scratch| {
+            fs::write(scratch.join(dead), []).unwrap();
+            let cleaner = || -> Box<dyn Fn() + Sync> {
+                let directory = Directory::open(scratch).unwrap();
+                Box::new(move || remove_leftovers(&directory).unwrap())
+            };
+            vec![cleaner(), cleaner()]
+        },
+        |scratch| assert_eq!(names(scratch), [""; 0]),
+    );
+    println!("{orders} orders");
+    assert!(orders > 5);
 }

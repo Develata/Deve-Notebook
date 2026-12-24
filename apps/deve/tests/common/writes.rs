@@ -4,29 +4,31 @@ use super::{
     Fixture, WAIT,
     cli::{Stream, ask, root, said},
     deve,
-    host::{Host, grant::AUTHOR, run, signal},
+    host::{grant::AUTHOR, run, signal},
     private,
     reads::Peer,
-    relay::{Fate, Seen, behind},
+    relay::{Fate, Seen, behind, method},
     streams::read_text,
     until,
 };
 use deve_app::{
     cli,
-    journal::{Action, EntryId, Journal, Target, Want},
+    journal::{Action, EntryId, Journal, Target, TargetKind, Want},
     state::{self, StateRoot},
     steps,
 };
 use deve_ledger::store::codec::RequestKey;
 use deve_model::{
-    BranchId, NodeId, NodeKind,
-    request::{Command, RequestV1},
+    BranchId, Frontier, IntentId, NodeId, NodeKind, SignerKey,
+    json::Encode,
+    request::{Command, CommandBase, RequestV1},
     wire::{self, At, Call, Reply, StatusOutcome, TreeList},
 };
 use deve_protocol::client::Response;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     fs,
+    io::{self, ErrorKind, Write},
     path::Path,
     process::Command as Process,
     sync::{
@@ -82,6 +84,11 @@ pub fn told(mut command: Process) -> Told {
     command.arg("--json");
     let (exit, out, err) = said(command);
     assert_eq!(err, "", "nothing goes to standard error");
+    heard(exit, &out)
+}
+
+/// The same for a command that ran elsewhere.
+pub fn heard(exit: i32, out: &str) -> Told {
     let mut lines: Vec<Value> = out
         .lines()
         .map(|line| serde_json::from_str(line).unwrap_or_else(|_| panic!("{line}")))
@@ -121,8 +128,9 @@ pub fn commits(f: &Fixture, words: &[&str], args: &[&str]) -> Value {
 
 /// The names in a directory of the CLI's state root, in order.
 pub fn files(f: &Fixture, directory: &str) -> Vec<String> {
-    let Ok(names) = fs::read_dir(root(f).join(directory)) else {
-        return Vec::new();
+    let names = match fs::read_dir(root(f).join(directory)) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Vec::new(),
+        names => names.unwrap(),
     };
     let mut names: Vec<_> = names
         .map(|name| name.unwrap().file_name().into_string().unwrap())
@@ -152,13 +160,11 @@ impl Lossy {
         let (off, armed) = (Arc::<AtomicBool>::default(), Arc::<AtomicBool>::default());
         let (cut, arm) = (off.clone(), armed.clone());
         let (front, seen) = behind(f, move |text| {
-            if text.contains("\"hello\"") {
+            let method = method(text);
+            if method == "hello" {
                 return Fate::Pass;
             }
-            if arm.load(Ordering::SeqCst)
-                && !cut.load(Ordering::SeqCst)
-                && text.contains(&format!("\"method\":\"{word}\""))
-            {
+            if arm.load(Ordering::SeqCst) && !cut.load(Ordering::SeqCst) && method == word {
                 cut.store(true, Ordering::SeqCst);
                 return match before {
                     true => Fate::Cut,
@@ -211,7 +217,7 @@ impl Gate {
         let (open, opened) = mpsc::channel::<()>();
         let kept = Mutex::new((n, opened));
         let (front, seen) = behind(f, move |text| {
-            if !text.contains(&format!("\"method\":\"{word}\"")) {
+            if method(text) != word {
                 return Fate::Pass;
             }
             let (left, opened) = &mut *kept.lock().unwrap();
@@ -241,14 +247,6 @@ impl Gate {
     }
 }
 
-/// A host that takes whole texts. The product takes none until P6 part 9 has fixed the
-/// diff's constants (P7, "What P7 waits for").
-pub fn started(f: &Fixture) -> Host<'_> {
-    f.start_with(|_, env| {
-        env.tune_engine = Some(Box::new(|engine| engine.test_enable_whole_text()));
-    })
-}
-
 /// End the host that a command of the CLI started, and wait until it is gone.
 pub async fn end_host(f: &Fixture) {
     let stream = tokio::net::UnixStream::connect(f.socket()).await.unwrap();
@@ -269,14 +267,33 @@ pub fn with_cli(test: impl Future<Output = ()>) {
 
 /// The writes that reached the relay, by their request IDs.
 pub fn sent(seen: &Seen) -> Vec<String> {
-    let id = |text: &String| {
-        let call: Value = serde_json::from_str(text).unwrap();
-        let method = call["method"].as_str().unwrap();
-        // A write is the one call with a digest that asks for nothing.
-        let write = !method.starts_with("request.") && call["params"].get("digest").is_some();
-        write.then(|| call["params"]["request_id"].as_str().unwrap().to_owned())
+    let id = |call: &Value| call["params"]["request_id"].as_str().unwrap().to_owned();
+    seen.calls()
+        .iter()
+        .filter(|call| is_write(call))
+        .map(id)
+        .collect()
+}
+
+/// A write is the one call with a digest that asks for nothing.
+fn is_write(call: &Value) -> bool {
+    let method = call["method"].as_str().unwrap();
+    !method.starts_with("request.") && call["params"].get("digest").is_some()
+}
+
+/// Which request each message is about, with its method: `status`, `write`, or the method
+/// itself.
+pub fn about(seen: &Seen) -> Vec<(String, String)> {
+    let one = |call: &Value| {
+        let id = call["params"]["request_id"].as_str()?.to_owned();
+        let method = match call["method"].as_str().unwrap() {
+            "request.status" => "status",
+            _ if is_write(call) => "write",
+            other => other,
+        };
+        Some((method.to_owned(), id))
     };
-    seen.messages().iter().filter_map(id).collect()
+    seen.calls().iter().filter_map(one).collect()
 }
 
 /// What is in a directory, by a raw client.
@@ -335,15 +352,90 @@ pub fn leave(
     created: Option<u64>,
     request: Vec<u8>,
 ) -> String {
+    leave_of(f, f.key(), action, request_id, created, request)
+}
+
+/// The same for an entry of another key than the device's.
+pub fn leave_of(
+    f: &Fixture,
+    creating_key: SignerKey,
+    action: &Action,
+    request_id: u8,
+    created: Option<u64>,
+    request: Vec<u8>,
+) -> String {
     let root = StateRoot::open(&state::root(&root(f)).unwrap()).unwrap();
     let mut journal = Journal::open(&root).unwrap();
     let key = RequestKey {
-        creating_key: f.key(),
+        creating_key,
         request_id: [request_id; 16],
     };
     let mut work = journal.publish(action, key, created, request).unwrap();
     assert!(matches!(work.run().unwrap(), Want::Send(_)));
     EntryId(key).to_string()
+}
+
+/// An entry as `request list` has it. `more`: what stands beside its name, its method and its
+/// state, or in their place. A `null` takes a member away.
+pub fn in_list(entry: &str, state: &str, more: Value) -> Value {
+    let mut row = json!({
+        "creating_key": entry[..64],
+        "request_id": entry[65..],
+        "method": "doc.create",
+        "state": state,
+    });
+    let members = row.as_object_mut().unwrap();
+    members.extend(more.as_object().unwrap().clone());
+    members.retain(|_, value| !value.is_null());
+    row
+}
+
+/// An entry as `request resend` has it once its result is given.
+pub fn settled(entry: &str) -> Value {
+    let clear = format!("deve request abandon {entry}");
+    json!({"id": entry, "state": "settled", "clear": clear})
+}
+
+/// One that stays for another reason, and what `request abandon` says of any.
+pub fn is(entry: &str, state: &str) -> Value {
+    json!({"id": entry, "state": state})
+}
+
+/// The whole table of a command on the journal: nothing else is in it.
+pub fn table(rows: impl IntoIterator<Item = Value>) -> Value {
+    json!({"entries": rows.into_iter().collect::<Vec<_>>()})
+}
+
+/// The same for `request list`, where nobody left a file of another kind.
+pub fn list(rows: impl IntoIterator<Item = Value>) -> Value {
+    let mut table = table(rows);
+    table["unknown_files"] = json!([]);
+    table
+}
+
+/// The root's version, with an intent of its own.
+pub fn base(intent: u8) -> CommandBase {
+    CommandBase {
+        branch: BranchId::MAIN,
+        base: Frontier::root(),
+        intent: IntentId([intent; 16]),
+    }
+}
+
+/// Leave a create of a document that was never sent.
+pub fn create_left(f: &Fixture, number: u8, name: &str, created: Option<u64>) -> String {
+    let create = Command::DocCreate {
+        parent: NodeId::ROOT,
+        base: base(number),
+        name,
+    };
+    let parent = Target {
+        kind: TargetKind::Parent,
+        id: NodeId::ROOT.0.to_vec(),
+    };
+    let input = format!("/{name}");
+    let action = action(f, "doc.create", Some(parent), Some(&input));
+    leave(f, &action, number, created, request(f, create))
 }
 
 /// The canonical bytes of a command under the fixture's author.
@@ -359,6 +451,16 @@ pub fn inside(
     command: &Process,
     observer: impl Fn(&str) + Send + 'static,
 ) -> thread::JoinHandle<(i32, String)> {
+    inside_to(command, usize::MAX, observer)
+}
+
+/// The same with a standard output that fails for good after this many calls. Each line of
+/// it is one write and one flush.
+pub fn inside_to(
+    command: &Process,
+    calls: usize,
+    observer: impl Fn(&str) + Send + 'static,
+) -> thread::JoinHandle<(i32, String)> {
     let args: Vec<_> = command.get_args().map(Into::into).collect();
     thread::spawn(move || {
         steps::observe(observer);
@@ -366,12 +468,54 @@ pub fn inside(
         let exit = cli::run(cli::Env {
             args,
             exe: Ok(deve().to_owned()),
-            out: Box::new(out.clone()),
+            out: Box::new(Breaks(calls, out.clone())),
             err: Box::new(err.clone()),
             ..cli::Env::product()
         });
         assert!(err.0.take().is_empty());
         (exit.into(), String::from_utf8(out.0.take()).unwrap())
+    })
+}
+
+struct Breaks(usize, Stream);
+
+impl Breaks {
+    fn call(&mut self) -> io::Result<()> {
+        self.0 = self.0.checked_sub(1).ok_or(ErrorKind::BrokenPipe)?;
+        Ok(())
+    }
+}
+
+impl Write for Breaks {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.call()?;
+        self.1.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.call()
+    }
+}
+
+/// What names a request among what a receipt or a last line has of one.
+pub fn names(request: &Value) -> Value {
+    let mut names = request.clone();
+    names.as_object_mut().unwrap().remove("intent");
+    names
+}
+
+/// The same of an entry in the journal.
+pub fn request_of(f: &Fixture, entry: &str) -> Value {
+    let root = StateRoot::open(&state::root(&root(f)).unwrap()).unwrap();
+    let journal = Journal::open(&root).unwrap();
+    let mut entries = journal.look().unwrap().entries.into_iter();
+    let listed = entries.find(|listed| listed.id.to_string() == entry);
+    let head = listed.expect("an entry").head.expect("a whole head");
+    let json = |value: String| -> Value { serde_json::from_str(&value).unwrap() };
+    serde_json::json!({
+        "creating_key": json(head.key.creating_key.to_json()),
+        "request_id": entry[65..],
+        "digest": json(head.digest.to_json()),
     })
 }
 

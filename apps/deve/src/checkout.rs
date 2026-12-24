@@ -6,9 +6,9 @@ use crate::steps::reached;
 use deve_model::{DocId, Frontier, json::Encode, wire::ExportPart};
 use std::{
     ffi::CString,
-    fs::{File, Metadata},
+    fs::File,
     io::{self, BufWriter, Write},
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
@@ -68,7 +68,7 @@ impl Target {
             .ok_or_else(|| failed(io::ErrorKind::NotADirectory.into()))?;
         let place = parent_directory(path);
         let directory = Directory::open_followed(place).map_err(failed)?;
-        if inside(&directory, place, data).map_err(failed)? {
+        if directory.inside(data).map_err(failed)? {
             return Err(CheckoutError::InsideData(path.to_owned()));
         }
         Ok(Self {
@@ -99,33 +99,6 @@ impl Target {
             source,
         }
     }
-}
-
-/// Whether the directory at `place` is one of `data`, or below one. Directories are compared
-/// by what they are, not by name, so no link, mount or letter case hides one. Looking at
-/// `..` takes no right to read a directory above, which a user may lack.
-fn inside(directory: &Directory, place: &Path, data: &[&Path]) -> io::Result<bool> {
-    let which = |meta: Metadata| (meta.dev(), meta.ino());
-    let mut known = Vec::with_capacity(data.len());
-    for path in data {
-        match path.metadata() {
-            Ok(meta) => known.push(which(meta)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-    }
-    let mut here = which(directory.file().metadata()?);
-    let mut path = place.to_owned();
-    while !known.contains(&here) {
-        path.push("..");
-        let above = which(path.metadata()?);
-        // Only the top is its own parent.
-        if above == here {
-            return Ok(false);
-        }
-        here = above;
-    }
-    Ok(true)
 }
 
 /// A checkout's file until it has its name. Dropped before that, it leaves nothing.
@@ -267,7 +240,7 @@ mod tests {
     use std::{
         convert::Infallible,
         fs,
-        os::unix::fs::{PermissionsExt, symlink},
+        os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     };
 
     fn refused(result: Result<Target, CheckoutError>) -> String {

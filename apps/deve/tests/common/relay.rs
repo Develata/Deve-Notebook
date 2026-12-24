@@ -1,8 +1,9 @@
 //! A relay between the CLI and the product host: it stands at the CLI's socket, and the
 //! host serves in another runtime directory. The CLI is not changed for it.
 
-use super::{Fixture, private};
+use super::{Fixture, WAIT, private, until};
 use deve_model::{json::Encode, wire::Error};
+use serde_json::Value;
 use std::{
     io::{Read, Write},
     net::Shutdown,
@@ -13,6 +14,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
+    time::Instant,
 };
 
 /// What becomes of one message of the client.
@@ -27,6 +29,13 @@ pub enum Fate {
     Cut,
     /// The client gets this text as the answer. The host gets nothing.
     Say(String),
+    /// The client gets a Close with this code and reason. The host gets nothing.
+    Close(u16, &'static str),
+}
+
+pub fn method(text: &str) -> String {
+    let call: Value = serde_json::from_str(text).unwrap();
+    call["method"].as_str().unwrap().to_owned()
 }
 
 /// The messages of every client so far.
@@ -36,11 +45,13 @@ pub struct Seen(Arc<Mutex<Vec<String>>>);
 impl Seen {
     pub fn methods(&self) -> Vec<String> {
         let seen = self.0.lock().unwrap();
-        let method = |text: &String| {
-            let call: serde_json::Value = serde_json::from_str(text).unwrap();
-            call["method"].as_str().unwrap().to_owned()
-        };
-        seen.iter().map(method).collect()
+        seen.iter().map(|text| method(text)).collect()
+    }
+
+    pub fn calls(&self) -> Vec<Value> {
+        let seen = self.0.lock().unwrap();
+        let call = |text: &String| serde_json::from_str(text).unwrap();
+        seen.iter().map(call).collect()
     }
 
     /// The whole messages.
@@ -57,7 +68,13 @@ pub fn relay(f: &Fixture, run: &Path, fate: impl Fn(&str) -> Fate + Send + Sync 
     let messages = seen.clone();
     thread::spawn(move || {
         for client in listener.incoming() {
-            let (client, host) = (client.unwrap(), UnixStream::connect(&host).unwrap());
+            // The host may be the next one, which is not there yet.
+            let mut there = None;
+            until(Instant::now() + WAIT, || {
+                there = UnixStream::connect(&host).ok();
+                there.is_some()
+            });
+            let (client, host) = (client.unwrap(), there.unwrap());
             let (messages, fate) = (messages.clone(), fate.clone());
             let back = (host.try_clone().unwrap(), client.try_clone().unwrap());
             // Set before the host gets the message, so whatever it says next is the answer.
@@ -103,7 +120,7 @@ fn forward(
     }
     host.write_all(&upgrade)?;
     loop {
-        let (raw, text) = frame(&mut client)?;
+        let (raw, text) = frame_of(&mut client)?;
         // A control frame.
         let Some(text) = text else {
             host.write_all(&raw)?;
@@ -131,13 +148,22 @@ fn forward(
                 frame.extend_from_slice(answer.as_bytes());
                 client.write_all(&frame)?;
             }
+            Fate::Close(code, reason) => {
+                let mut frame = vec![0x88, u8::try_from(reason.len() + 2).unwrap()];
+                frame.extend_from_slice(&code.to_be_bytes());
+                frame.extend_from_slice(reason.as_bytes());
+                client.write_all(&frame)?;
+                // The client's own Close comes back, and then the end of its stream.
+                while frame_of(&mut client).is_ok() {}
+                return Ok(());
+            }
         }
     }
 }
 
 /// An error of the host's, in answer to `call`.
 pub fn answered(call: &str, error: &Error<'_>) -> Fate {
-    let call: serde_json::Value = serde_json::from_str(call).unwrap();
+    let call: Value = serde_json::from_str(call).unwrap();
     Fate::Say(format!(
         r#"{{"jsonrpc":"2.0","id":{},"error":{}}}"#,
         call["id"],
@@ -168,7 +194,7 @@ pub fn behind(
 }
 
 /// The client's next frame as it came, and its text if it holds one.
-fn frame(client: &mut UnixStream) -> std::io::Result<(Vec<u8>, Option<String>)> {
+fn frame_of(client: &mut UnixStream) -> std::io::Result<(Vec<u8>, Option<String>)> {
     let mut raw = vec![0; 2];
     client.read_exact(&mut raw)?;
     let more = |raw: &mut Vec<u8>, client: &mut UnixStream, count: usize| {

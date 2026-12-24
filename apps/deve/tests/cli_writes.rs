@@ -14,9 +14,9 @@ use common::{
     host::{command, grant::AUTHOR},
     private,
     reads::{Peer, committed, make, node, splice},
-    relay::{Fate, behind},
+    relay::{Fate, answered, behind, method},
     writes::{
-        Gate, Lossy, commits, created, end_host, entries, files, inside, listing, started, tell,
+        Gate, Lossy, commits, created, end_host, entries, files, inside, listing, request_of, tell,
         text, told, with_cli,
     },
 };
@@ -28,16 +28,16 @@ use deve_model::{
     request::{Command, CommandBase, EditInput, Splice},
     wire::*,
 };
-use deve_protocol::client::Response;
+use deve_protocol::client::{Response, fingerprint};
 use serde_json::{Value, json};
 use std::{
     fs,
     io::Write,
-    os::unix::{fs::MetadataExt, process::CommandExt},
+    os::unix::process::CommandExt,
     path::Path,
     process::Stdio,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -52,6 +52,13 @@ fn input(f: &Fixture, name: &str, content: impl AsRef<[u8]>) -> String {
     let path = f.base.path().join(name);
     fs::write(&path, content).unwrap();
     path.to_str().unwrap().to_owned()
+}
+
+/// A file with these splices, each a position, a length and a text.
+fn splices(f: &Fixture, name: &str, splices: &[(usize, usize, &str)]) -> String {
+    let splice = |(pos, len, text): &_| json!({"pos": pos, "len": len, "text": text});
+    let splices: Vec<Value> = splices.iter().map(splice).collect();
+    input(f, name, serde_json::to_string(&splices).unwrap())
 }
 
 /// The version after a write, as the next one names it.
@@ -114,7 +121,7 @@ async fn aliases(peer: &mut Peer) -> Vec<(String, BranchId)> {
 fn cli_write_commands() {
     with_cli(async {
         let f = Fixture::initialized();
-        let host = started(&f);
+        let host = f.start();
 
         let docs = created(&commits(&f, &["dir", "create"], &["--path", "/docs"]));
         let first = created(&commits(&f, &["doc", "create"], &["--path", "/docs/a b"]));
@@ -129,23 +136,23 @@ fn cli_write_commands() {
         let by_id = ["--parent-id", &docs_id, "--name", "not a%20path"];
         let second = created(&commits(&f, &["doc", "create"], &by_id));
 
-        // The whole text against a base, then splices against the version that came of it,
-        // and a whole text in place of one that is there.
-        let whole = input(&f, "whole", "one\ntwo\n");
-        let args = ["--path", "/docs/a b", "--base", "tip", "--file", &whole];
+        // An edit against the newest version, and one against the version that came of it.
+        let file = splices(&f, "input", &[(0, 0, "one\ntwo\n")]);
+        let args = ["--path", "/docs/a b", "--base", "tip", "--splices", &file];
         let edited = commits(&f, &["doc", "edit"], &args);
         let at = next(&edited);
-        let splices = input(
-            &f,
-            "splices",
-            r#"[{"pos":0,"len":3,"text":"1"},{"pos":4,"len":0,"text":"and "}]"#,
-        );
+        let file = splices(&f, "input", &[(0, 3, "1"), (4, 0, "and ")]);
         let first_id = id(first);
-        let args = ["--id", &first_id, "--base", &at, "--splices", &splices];
-        let spliced = next(&commits(&f, &["doc", "edit"], &args));
-        let whole = input(&f, "whole", "1\nand 2\n");
-        let args = ["--id", &first_id, "--base", &spliced, "--file", &whole];
+        let args = ["--id", &first_id, "--base", &at, "--splices", &file];
         commits(&f, &["doc", "edit"], &args);
+
+        // Each of the next steps is there for a host that has only the store. Between them
+        // one host ends and the next begins.
+        drop(host);
+        let host = f.start();
+        let mut peer = host.client().await.0;
+        assert_eq!(text(&mut peer, first).await, "1\nand two\n");
+        drop(peer);
 
         // The tree: a new name, another directory, the trash, and back from there.
         let args = ["--path", "/docs/m%20re", "--name", "never"];
@@ -157,10 +164,18 @@ fn cli_write_commands() {
         commits(&f, &["tree", "move"], &args);
         let third = created(&commits(&f, &["doc", "create"], &["--path", "/gone"]));
         commits(&f, &["tree", "delete"], &["--path", "/gone"]);
+        drop(host);
+        let host = f.start();
+        let mut peer = host.client().await.0;
+        let gone = [("gone".to_owned(), NodeKind::Doc, third)];
+        assert_eq!(listing(&mut peer, NodeId::TRASH).await, gone);
+        drop(peer);
         let args = ["--trash", "--path", "/gone", "--to-id", &docs_id];
         commits(&f, &["tree", "restore"], &args);
 
         // A name for a version, and for a branch.
+        let at = edited["receipt"]["ops"][0]["op"].as_str().unwrap();
+        let at = format!("heads:{at}");
         let args = ["v1", "--message", "first\nof all", "--base", &at];
         let anchor = commits(&f, &["anchor", "create"], &args);
         let work = commits(&f, &["branch", "put"], &["work", "--new"]);
@@ -168,6 +183,17 @@ fn cli_write_commands() {
         assert_eq!(work, 32, "an alias has an intent too");
         let branch = result(ask(&f, &["branch", "resolve"], &["work"]));
         let branch = branch["branch"].as_str().unwrap().to_owned();
+        commits(&f, &["branch", "put"], &["again", "--new"]);
+        let again = result(ask(&f, &["branch", "resolve"], &["again"]));
+        let again = again["branch"].as_str().unwrap().to_owned();
+        assert!(again != branch && [&again, &branch].iter().all(|id| **id != "00".repeat(16)));
+        drop(host);
+        let host = f.start();
+        let mut peer = host.client().await.0;
+        let there = aliases(&mut peer).await;
+        assert_eq!(there.len(), 3, "main, and both: {there:?}");
+        drop(peer);
+        commits(&f, &["branch", "remove"], &["again", "--expected", &again]);
         let other = "0b".repeat(16);
         let args = ["work", "--to", &other, "--expected", &branch];
         commits(&f, &["branch", "put"], &args);
@@ -176,7 +202,7 @@ fn cli_write_commands() {
         commits(&f, &["branch", "remove"], &args);
 
         drop(host);
-        let host = started(&f);
+        let host = f.start();
         let mut peer = host.client().await.0;
         assert_eq!(
             listing(&mut peer, NodeId::ROOT).await,
@@ -196,7 +222,7 @@ fn cli_write_commands() {
             [("a b".to_owned(), NodeKind::Doc, first)]
         );
         assert!(listing(&mut peer, NodeId::TRASH).await.is_empty());
-        assert_eq!(text(&mut peer, first).await, "1\nand 2\n");
+        assert_eq!(text(&mut peer, first).await, "1\nand two\n");
         assert_eq!(
             aliases(&mut peer).await,
             [
@@ -208,7 +234,13 @@ fn cli_write_commands() {
         let anchors = anchors[0]["anchors"].as_array().unwrap();
         assert_eq!(anchors.len(), 1, "{anchors:?}");
         assert_eq!(anchors[0]["message"], "first\nof all");
+        assert_eq!(anchors[0]["name"], "v1");
         assert_eq!(anchors[0]["id"], anchor["receipt"]["ops"][0]["op"]);
+        // It names the version that was given: the text of then.
+        let anchor = format!("anchor:{}", anchors[0]["id"].as_str().unwrap());
+        let args = ["--id", &first_id, "--at", &anchor];
+        let then = common::cli::done(ask(&f, &["view"], &args));
+        assert!(then.ends_with("\n\none\ntwo\n"), "{then}");
         assert!(entries(&f).is_empty(), "every result was given");
     });
 }
@@ -219,7 +251,7 @@ fn cli_write_commands() {
 fn an_undo_covers_every_document_of_its_intent() {
     with_cli(async {
         let f = Fixture::initialized();
-        let host = started(&f);
+        let host = f.start();
         let mut peer = host.client().await.0;
         let one = make(&f, &mut peer, 300, NodeKind::Doc, NodeId::ROOT, "one", &[]).await;
         let two = make(
@@ -253,7 +285,7 @@ fn an_undo_covers_every_document_of_its_intent() {
 
         commits(&f, &["redo"], &undos);
         drop(host);
-        let host = started(&f);
+        let host = f.start();
         let mut peer = host.client().await.0;
         for (doc, parts) in [(one, &["both", "kept"][..]), (two, &["both"])] {
             let text = text(&mut peer, node(doc)).await;
@@ -275,11 +307,11 @@ fn an_undo_covers_every_document_of_its_intent() {
 fn a_name_that_leads_elsewhere_is_refused() {
     with_cli(async {
         let f = Fixture::initialized();
-        let host = started(&f);
+        let host = f.start();
         let mut peer = host.client().await.0;
         make(&f, &mut peer, 300, NodeKind::Doc, NodeId::ROOT, "doc", &[]).await;
         make(&f, &mut peer, 301, NodeKind::Dir, NodeId::ROOT, "dir", &[]).await;
-        let file = input(&f, "input", "text");
+        let file = splices(&f, "input", &[(0, 0, "text")]);
         for (words, args, code) in [
             (
                 &["doc", "create"][..],
@@ -288,7 +320,7 @@ fn a_name_that_leads_elsewhere_is_refused() {
             ),
             (
                 &["doc", "edit"],
-                &["--path", "/dir", "--base", "tip", "--file", &file],
+                &["--path", "/dir", "--base", "tip", "--splices", &file],
                 "PathNotADocument",
             ),
             (
@@ -335,7 +367,11 @@ fn a_name_that_leads_elsewhere_is_refused() {
         )
         .await;
         let told = tell(&f, &["tree", "delete"], &["--id", &name]);
-        assert_eq!(told.exit, 1, "{told:?}");
+        assert_eq!((told.exit, told.code()), (1, "NodeNotInBase"), "{told:?}");
+        assert_eq!(
+            told.own()["receipt"]["state"]["rejected"]["code"],
+            "NodeNotInBase"
+        );
         assert_eq!(listing(&mut peer, NodeId::ROOT).await.len(), 3);
     });
 }
@@ -348,7 +384,7 @@ fn cli_stale_tree_delete() {
         for on_its_way in [false, true] {
             let mut f = Fixture::initialized();
             let gate = Gate::new(&mut f, "tree.delete");
-            let host = started(&f);
+            let host = f.start();
             let mut peer = host.client().await.0;
             let old = make(&f, &mut peer, 300, NodeKind::Dir, NodeId::ROOT, "dir", &[]).await;
 
@@ -387,9 +423,15 @@ fn cli_stale_tree_delete() {
                 .collect();
             assert_eq!(sent.len(), 1);
             assert_eq!(sent[0]["params"]["node"], id(node(old)));
+            // At the version in which its path was looked up, which was looked up once.
+            let base = &sent[0]["params"]["base"];
+            assert_eq!(*base, json!([id(old)]));
+            let resolves = gate.seen.methods();
+            let resolves = resolves.iter().filter(|method| *method == "tree.resolve");
+            assert_eq!(resolves.count(), 1);
 
             drop(host);
-            let host = started(&f);
+            let host = f.start();
             let mut peer = host.client().await.0;
             let nodes = listing(&mut peer, NodeId::ROOT).await;
             assert!(nodes.contains(&("dir".to_owned(), NodeKind::Dir, new)));
@@ -411,7 +453,7 @@ fn a_destination_is_what_its_path_meant_at_the_source() {
     with_cli(async {
         let mut f = Fixture::initialized();
         let gate = Gate::nth(&mut f, "tree.resolve", 2);
-        let host = started(&f);
+        let host = f.start();
         let mut peer = host.client().await.0;
         let doc = created(&commits(&f, &["doc", "create"], &["--path", "/doc"]));
         let old = created(&commits(&f, &["dir", "create"], &["--path", "/to"]));
@@ -429,6 +471,41 @@ fn a_destination_is_what_its_path_meant_at_the_source() {
         assert_eq!(listing(&mut peer, new).await, []);
         let moved = [("doc".to_owned(), NodeKind::Doc, doc)];
         assert_eq!(listing(&mut peer, old).await, moved);
+        let methods = gate.seen.methods();
+        assert_eq!(
+            methods,
+            ["hello", "tree.resolve", "tree.resolve", "tree.move"]
+        );
+    });
+}
+
+/// What the host says about the destination is the answer, not what a second question on
+/// the same connection comes to.
+#[test]
+fn an_error_about_the_destination_is_the_hosts() {
+    with_cli(async {
+        for words in [["tree", "move"], ["tree", "restore"]] {
+            let mut f = Fixture::initialized();
+            let asked = AtomicUsize::new(0);
+            let (front, seen) = behind(&mut f, move |text| {
+                match method(text) == "tree.resolve" && asked.fetch_add(1, Ordering::SeqCst) == 1 {
+                    true => answered(text, &Error::StoreCorrupt(FatalDetail { outcome: None })),
+                    false => Fate::Pass,
+                }
+            });
+            let _host = f.start();
+            commits(&f, &["dir", "create"], &["--path", "/to"]);
+            commits(&f, &["doc", "create"], &["--path", "/doc"]);
+            let trash = words[1] == "restore";
+            if trash {
+                commits(&f, &["tree", "delete"], &["--path", "/doc"]);
+            }
+            let from = if trash { &["--trash"][..] } else { &[] };
+            let args = [from, &["--path", "/doc", "--to-path", "/to"]].concat();
+            let told = tell(&front, &words, &args);
+            assert_eq!((told.exit, told.code()), (1, "StoreCorrupt"), "{told:?}");
+            assert_eq!(seen.methods(), ["hello", "tree.resolve", "tree.resolve"]);
+        }
     });
 }
 
@@ -444,11 +521,11 @@ async fn overlapping(f: &Fixture, peer: &mut Peer) -> (NodeId, String) {
 fn cli_merge_confirmation() {
     with_cli(async {
         let f = Fixture::initialized();
-        let host = started(&f);
+        let host = f.start();
         let mut peer = host.client().await.0;
         let (doc, base) = overlapping(&f, &mut peer).await;
-        let file = input(&f, "input", "ONE two");
-        let args = ["--path", "/doc", "--base", &base, "--file", &file];
+        let file = splices(&f, "input", &[(0, 3, "ONE")]);
+        let args = ["--path", "/doc", "--base", &base, "--splices", &file];
         let merge = [&args[..], &["--merge"]].concat();
 
         // Without it the host refuses, and says where.
@@ -482,8 +559,18 @@ fn cli_merge_confirmation() {
         command.arg("--json");
         let ((exit, out, err), shown) = asked(command, "yes\n");
         assert_eq!((exit, &err[..]), (0, ""), "{out}");
-        assert!(shown.contains("--path-encoded '/doc'"), "{shown}");
-        assert!(shown.contains(&base), "{shown}");
+        let head = &base["heads:".len()..];
+        let fingerprint = fingerprint(1, [OpId(common::writes::node(&json!(head)).0)].iter());
+        let fingerprint: String = fingerprint
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        for part in [
+            &format!("the document {} (--path-encoded '/doc')", id(doc)),
+            &format!("the version {fingerprint} ({base})"),
+        ] {
+            assert!(shown.contains(part), "{shown}");
+        }
         let settled: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
         let settled = &settled["settled"];
         assert_eq!(settled["receipt"]["state"], "committed");
@@ -500,36 +587,52 @@ fn cli_exit_codes() {
         let mut f = Fixture::initialized();
         let lossy = Lossy::new(&mut f, "doc.create", true);
         lossy.back();
-        let _host = started(&f);
+        let _host = f.start();
         let front = &lossy.front;
-        let class = |args: &[&str], exit: i32, code: &str| {
+        commits(front, &["dir", "create"], &["--path", "/dir"]);
+        // Each form on a path of its own, so that each is a first try.
+        let class = |json: &[&str], people: &[&str], exit: i32, code: &str| {
             let words = &["doc", "create"][..];
-            let told = tell(front, words, args);
-            assert_eq!((told.exit, told.code()), (exit, code), "{args:?}: {told:?}");
+            let told = tell(front, words, json);
+            assert_eq!((told.exit, told.code()), (exit, code), "{json:?}: {told:?}");
             let last = &told.last;
             assert_eq!(last["command"], "doc create");
-            let (again, out, err) = said(ask(front, words, args));
-            (last.clone(), again, out, err)
+            if exit == 3 {
+                lossy.back();
+                lossy.arm();
+            }
+            let (again, out, err) = said(ask(front, words, people));
+            assert_eq!(again, exit, "{out}{err}");
+            let first = format!("deve doc create: {code}\n");
+            assert_eq!(err.starts_with(&first), exit != 0, "{err}");
+            (last.clone(), out)
         };
-        let (done, again, _, _) = class(&["--path", "/a"], 0, "");
+        let (a, b) = (&["--path", "/a"][..], &["--path", "/b"][..]);
+        let (done, out) = class(a, b, 0, "");
         assert!(done.get("error").is_none(), "{done}");
-        assert_eq!(again, 1, "the name is taken now");
-        let (last, again, out, err) = class(&["--path", "/a"], 1, "NameExists");
-        assert_eq!(again, 1);
+        assert!(out.starts_with("committed: doc.create --path-encoded '/b'"));
+        let (last, out) = class(a, b, 1, "NameExists");
         assert!(last["error"]["message"].is_string());
-        assert!(out.starts_with("rejected as NameExists: doc.create --path-encoded '/a'"));
-        assert!(err.starts_with("deve doc create: NameExists\n"), "{err}");
-        let (_, again, out, err) = class(&["--path", "/a", "--nmae", "b"], 2, "Usage");
-        assert_eq!((again, &out[..]), (2, ""));
-        assert!(err.starts_with("deve doc create: Usage\n"), "{err}");
+        assert!(out.starts_with("rejected as NameExists: doc.create --path-encoded '/b'"));
+        let wrong = &["--path", "/a", "--nmae", "b"][..];
+        let (_, out) = class(wrong, wrong, 2, "Usage");
+        assert_eq!(out, "");
         lossy.arm();
-        let (last, again, out, err) = class(&["--path", "/b"], 3, "RequestUnanswered");
-        assert_eq!((again, &out[..]), (1, ""), "the guard asks nobody: {err}");
-        let id = &entries(front)[0];
+        // Two parents, as a second create in the first one is the same action.
+        let (c, d) = (&["--path", "/c"][..], &["--path", "/dir/d"][..]);
+        let (last, out) = class(c, d, 3, "RequestUnanswered");
+        assert_eq!(out, "");
+        let id = &entries(front);
+        let id = id
+            .iter()
+            .find(|id| last["request"]["request_id"] == id[65..]);
+        let id = id.expect("the entry of the request");
+        assert_eq!(
+            common::writes::names(&last["request"]),
+            request_of(front, id)
+        );
         let message = last["error"]["message"].as_str().unwrap();
         assert!(message.contains(&format!("deve request resend {id}")));
-        assert_eq!(last["request"]["creating_key"], id[..64]);
-        assert_eq!(last["request"]["request_id"], id[65..]);
     });
 }
 
@@ -551,12 +654,13 @@ fn cli_deadline() {
                 _ => Fate::Pass,
             }
         });
-        let _host = started(&f);
+        let _host = f.start();
         let within = |words: &[&str], args: &[&str]| {
             let started = Instant::now();
             let told = tell(&front, words, &[args, &["--deadline-ms", "3000"]].concat());
             let took = started.elapsed();
-            assert!(took >= Duration::from_secs(3) && took < WAIT, "{took:?}");
+            let limit = Duration::from_secs(3);
+            assert!(took >= limit && took < 2 * limit, "{took:?}");
             assert_eq!(told.code(), "DeadlineExceeded", "{told:?}");
             told
         };
@@ -619,8 +723,7 @@ fn cli_state_root() {
         };
         let account = || {
             let own = Env::product().state_dir.unwrap();
-            let meta = own.symlink_metadata().ok();
-            meta.map(|meta| (meta.ino(), meta.mtime(), meta.mtime_nsec()))
+            own.symlink_metadata().is_ok().then(|| everything(&own))
         };
         let before = account();
 
@@ -629,6 +732,13 @@ fn cli_state_root() {
             let (code, out, err) = said(places(&f, &["--path", "/a"]));
             assert_eq!((code, &err[..]), (exit, ""), "{out}");
         }
+        // The host's own directory while it runs: its socket, and its log.
+        let mut there = 0;
+        for (path, (mode, ..)) in everything(&f.run) {
+            assert_eq!(mode & 0o077, 0, "{path:?}");
+            there += 1;
+        }
+        assert!(there > 2, "the directory and more");
         end_host(&f).await;
         let checked = |root: &Path| {
             let mut kinds = [0, 0];
@@ -646,7 +756,7 @@ fn cli_state_root() {
 
         // And one that stays in the journal.
         let lossy = Lossy::new(&mut f, "doc.create", true);
-        let host = started(&f);
+        let host = f.start();
         let (code, out, _) = said(places(&lossy.front, &["--path", "/b"]));
         assert_eq!(code, 3, "{out}");
         assert_eq!(checked(&root(&lossy.front)), [1, 2]);
@@ -680,11 +790,15 @@ fn a_wrong_input_contacts_nobody() {
             r#"[{"pos":4,"len":0,"text":"a"},{"pos":1,"len":0,"text":"b"}]"#,
         );
         let large = input(&f, "large", vec![b'a'; (16 << 20) + 1]);
+        let whole = input(&f, "whole", "text");
         let edit = |flag, file| vec!["--path", "/a", "--base", "tip", flag, file];
-        let long = "m".repeat(1 << 17);
+        // One byte more than a message may have.
+        let long = "m".repeat((16 << 10) + 1);
         let parent = "0a".repeat(32);
         let create = ["doc", "create"];
-        let cases: [(&[&str], Vec<&str>, i32, &str); 15] = [
+        let cases: [(&[&str], Vec<&str>, i32, &str); 16] = [
+            // The product's host takes none yet, so no request is made of one.
+            (&["doc", "edit"], edit("--file", &whole), 2, "InvalidParams"),
             (
                 &["doc", "edit"],
                 edit("--file", "/none"),
@@ -772,17 +886,26 @@ fn an_input_comes_from_a_pipe_and_in_any_size() {
     with_cli(async {
         let mut f = Fixture::initialized();
         let (front, seen) = behind(&mut f, |_| Fate::Pass);
-        let host = started(&f);
+        let host = f.start();
         let mut peer = host.client().await.0;
         let doc = make(&f, &mut peer, 300, NodeKind::Doc, NodeId::ROOT, "doc", &[]).await;
         // Over a message as JSON, and within the limit of a document.
         let whole: String = "0123456789abcde\n".repeat(MESSAGE_BYTES / 16 + 1);
-        let args = ["--path", "/doc", "--base", "tip", "--file", "-", "--json"];
+        let args = [
+            "--path",
+            "/doc",
+            "--base",
+            "tip",
+            "--splices",
+            "-",
+            "--json",
+        ];
         let mut command = ask(&front, &["doc", "edit"], &args);
         command.stdin(Stdio::piped());
         let mut child = Running::spawn(command);
         let mut to = child.child().stdin.take().unwrap();
-        to.write_all(whole.as_bytes()).unwrap();
+        let splices = json!([{"pos": 0, "len": 0, "text": whole}]);
+        to.write_all(splices.to_string().as_bytes()).unwrap();
         drop(to);
         let out = child.output(Instant::now() + WAIT);
         assert_eq!(out.status.code(), Some(0), "{out:?}");
@@ -809,7 +932,7 @@ fn a_device_without_an_author_is_told_so() {
         let mut f = Fixture::initialized();
         f.device = f.base.path().join("another");
         deve_app::device::DeviceKey::open_or_create(&f.device).unwrap();
-        let _host = started(&f);
+        let _host = f.start();
         let told = tell(&f, &["doc", "create"], &["--path", "/a"]);
         assert_eq!((told.exit, told.code()), (1, "AuthorNotBound"));
         assert!(entries(&f).is_empty());
@@ -821,7 +944,7 @@ fn a_device_without_an_author_is_told_so() {
 fn a_receipt_for_people() {
     with_cli(async {
         let f = Fixture::initialized();
-        let host = started(&f);
+        let host = f.start();
         let mut peer = host.client().await.0;
         let args = ["--path", "/it's\nhere"];
         let (exit, out, err) = said(ask(&f, &["doc", "create"], &args));
@@ -839,8 +962,8 @@ fn a_receipt_for_people() {
 
         // Both the path and the version can be used as they are.
         let (path, base) = (&path[16..path.len() - 1], base);
-        let file = input(&f, "input", "text");
-        let args = ["--path-encoded", path, "--base", base, "--file", &file];
+        let file = splices(&f, "input", &[(0, 0, "text")]);
+        let args = ["--path-encoded", path, "--base", base, "--splices", &file];
         commits(&f, &["doc", "edit"], &args);
 
         // A path in the trash is named as one.
@@ -852,8 +975,8 @@ fn a_receipt_for_people() {
 
         // A conflict names its ranges.
         let (_, base) = overlapping(&f, &mut peer).await;
-        let file = input(&f, "input", "ONE two");
-        let args = ["--path", "/doc", "--base", &base, "--file", &file];
+        let file = splices(&f, "input", &[(0, 3, "ONE")]);
+        let args = ["--path", "/doc", "--base", &base, "--splices", &file];
         let (exit, out, err) = said(ask(&f, &["doc", "edit"], &args));
         assert_eq!(exit, 1);
         assert!(

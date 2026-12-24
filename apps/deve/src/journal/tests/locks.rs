@@ -2,11 +2,17 @@
 //! process stands for another's.
 
 use super::super::{
-    fixtures::{Setup, command, edit, id},
+    Patience, Want,
+    fixtures::{Setup, command, edit, id, write_private},
     step::{After, Answer, End, Role, Stand},
 };
 use crate::test_support::{Process, observed, wait_until, worker};
-use std::{fs, fs::File, path::PathBuf, time::Duration};
+use std::{
+    fs,
+    fs::File,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 const TRIES: [Role; 3] = [Role::Resend, Role::List, Role::Abandon];
 const WAITS: [Role; 3] = [Role::Same, Role::SameAsks, Role::Revocation];
@@ -86,6 +92,56 @@ fn a_command_of_the_same_action_waits() {
     }
 }
 
+/// The time is up while it sleeps, and then the lock is free. That is too late: it has
+/// said by then how long it waits.
+#[test]
+fn a_lock_that_is_free_after_the_deadline_is_not_taken() {
+    for role in WAITS {
+        let setup = Setup::new();
+        let holder = left(&setup);
+        let patience = Duration::from_millis(30);
+        let began = Instant::now();
+        let late = move |stage: &str| {
+            if stage == "blocked" {
+                wait_until(|| began.elapsed() > 2 * patience);
+                holder.unlock().unwrap();
+            }
+        };
+        let end = observed(late, || setup.work_until(id(1), role, patience));
+        assert_eq!(end, End::InFlight, "{role:?}");
+        assert_eq!(setup.host.sends(), [""; 0]);
+    }
+}
+
+/// Only the wait for a lock counts, not what else the work does.
+#[test]
+fn a_work_says_how_long_it_waited_for_the_lock() {
+    let slow = Duration::from_millis(40);
+    let setup = Setup::new();
+    let holder = left(&setup);
+    let (began, mut holder) = (Instant::now(), Some(holder));
+    let acts = move |stage: &str| match stage {
+        "blocked" => {
+            wait_until(|| began.elapsed() > slow);
+            holder.take().unwrap().unlock().unwrap();
+        }
+        "Sync" => {
+            let now = Instant::now();
+            wait_until(|| now.elapsed() > 5 * slow);
+        }
+        _ => {}
+    };
+    let mut journal = setup.journal();
+    let hour = Patience::For(Duration::from_secs(3600));
+    let mut work = journal.work(id(1), Role::Same, hour);
+    let began = Instant::now();
+    observed(acts, || {
+        assert!(matches!(work.run().unwrap(), Want::Status(_)))
+    });
+    assert!(began.elapsed() > 5 * slow);
+    assert!((Duration::from_millis(1)..5 * slow).contains(&work.waited()));
+}
+
 #[test]
 fn an_entry_that_goes_between_its_opening_and_its_lock_is_gone() {
     for role in TRIES.into_iter().chain(WAITS) {
@@ -98,7 +154,7 @@ fn an_entry_that_goes_between_its_opening_and_its_lock_is_gone() {
                     let bytes = fs::read(&entry).unwrap();
                     fs::remove_file(&entry).unwrap();
                     if replaced {
-                        fs::write(&entry, bytes).unwrap();
+                        write_private(&entry, &bytes);
                     }
                 }
             };

@@ -6,11 +6,15 @@ use serde_json::Value;
 use std::{
     cell::RefCell,
     collections::BTreeMap,
-    fs::{self, File},
+    fs::{self, File, Permissions},
     io::{self, Read, Write},
     os::{
         fd::{AsRawFd, FromRawFd},
-        unix::{fs::MetadataExt, net::UnixListener, process::CommandExt},
+        unix::{
+            fs::{MetadataExt, PermissionsExt},
+            net::UnixListener,
+            process::CommandExt,
+        },
     },
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -39,7 +43,9 @@ pub fn configure(f: &Fixture, store: &Path, pin: &[u8]) -> PathBuf {
             private(directory);
         }
     }
-    fs::write(configuration.join("repo.pin"), pin).unwrap();
+    let file = configuration.join("repo.pin");
+    fs::write(&file, pin).unwrap();
+    fs::set_permissions(file, Permissions::from_mode(0o600)).unwrap();
     configuration
 }
 

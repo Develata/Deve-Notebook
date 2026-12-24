@@ -12,10 +12,15 @@ use common::{
     killed::killed,
     reads::{Peer, make, node, splice},
     writes::{
-        Told, commits, created, end_host, entries, files, listing, status_of, tell, text, with_cli,
+        Told, commits, created, end_host, entries, files, list, listing, names, request_of,
+        status_of, tell, text, with_cli,
     },
 };
-use deve_model::{NodeId, NodeKind, json::Encode, wire::StatusOutcome};
+use deve_model::{
+    NodeId, NodeKind,
+    json::Encode,
+    wire::{ReceiptState, StatusOutcome},
+};
 use serde_json::Value;
 use std::{fs, path::Path, process::Command as Process, slice::from_ref};
 
@@ -66,9 +71,13 @@ fn cli_journal_crash_windows() {
                 line.arg("--json");
                 let mark = f.base.path().join(format!("mark{stop}"));
                 let out = f.base.path().join(format!("out{stop}"));
-                let Some(step) = killed(&line, stop, &mark, &out) else {
-                    assert_eq!(given(&out).len(), 1);
-                    break;
+                let step = match killed(&line, stop, &mark, &out) {
+                    Ok(step) => step,
+                    Err(exit) => {
+                        assert_eq!(exit, u8::from(rejected));
+                        assert_eq!(given(&out).len(), 1);
+                        break;
+                    }
                 };
                 steps.push(step.clone());
                 let first = given(&out);
@@ -78,6 +87,22 @@ fn cli_journal_crash_windows() {
                 assert_eq!(entries_left(&f), usize::from(there), "{step}");
                 // Once it is gone, its result was given.
                 assert_eq!(first.len(), usize::from(is_given(&step)), "{step}");
+                // The host has it from the send on, and not before.
+                let nodes = listing(&mut peer, created(&made)).await.len();
+                let sent = !["temp-synced", "Link", "Sync"].contains(&&step[..]) || steps.len() > 4;
+                assert_eq!(nodes, usize::from(sent || rejected), "{step}");
+                if there {
+                    let entry = entry_left(&f);
+                    let request = request_of(&f, &entry);
+                    match status_of(&f, &mut peer, &request).await {
+                        StatusOutcome::Unknown => assert!(!sent, "{step}"),
+                        StatusOutcome::Receipt(receipt) => {
+                            let committed = matches!(receipt.state, ReceiptState::Committed);
+                            assert!(sent && committed != rejected, "{step}");
+                        }
+                        other => panic!("{step}: {other:?}"),
+                    }
+                }
 
                 let again = tell(&f, &["doc", "create"], &["--path", &path]);
                 let nodes = listing(&mut peer, created(&made)).await;
@@ -142,6 +167,12 @@ fn entries_left(f: &Fixture) -> usize {
     names.iter().filter(|name| name.ends_with(".req")).count()
 }
 
+fn entry_left(f: &Fixture) -> String {
+    let mut names = files(f, "journal").into_iter();
+    let name = names.find_map(|name| name.strip_suffix(".req").map(str::to_owned));
+    name.expect("an entry")
+}
+
 /// The commands on the journal, killed at each step of their work on one entry.
 #[test]
 fn a_killed_command_on_the_journal_can_be_run_again() {
@@ -157,16 +188,28 @@ fn a_killed_command_on_the_journal_can_be_run_again() {
                 let path = format!("{dir}/a");
                 let line = ask(&f, &["doc", "create"], &["--path", &path]);
                 let mark = f.base.path().join(format!("mark{stop}"));
-                let none = Path::new("/dev/null");
+                let out = f.base.path().join(format!("out{stop}"));
                 // An entry whose request committed, and whose result nobody was given.
-                let step = killed(&line, 4, &mark, none);
-                assert_eq!(step.as_deref(), Some("Send"));
+                let step = killed(&line, 4, &mark, &out);
+                assert_eq!(step.as_deref(), Ok("Send"));
                 let entry = entries(&f).remove(0);
                 fs::remove_file(&mark).unwrap();
-                let line = ask(&f, &["request", command], &[&entry]);
-                let ended = killed(&line, stop, &mark, none).is_none();
-
+                let mut line = ask(&f, &["request", command], &[&entry]);
+                line.arg("--json");
+                let step = killed(&line, stop, &mark, &out);
+                let ended = step.is_err();
+                // Who gives the result, and who takes the entry then, does it in this order.
+                let told = match &step {
+                    Ok(step) => is_given(step),
+                    Err(exit) => *exit == 0,
+                };
+                assert_eq!(given(&out).len(), usize::from(told), "{command} {step:?}");
+                let gone = match &step {
+                    Ok(step) => step.starts_with("Unlink") || step.starts_with("SyncGone"),
+                    Err(_) => command == "abandon",
+                };
                 let left = !entries(&f).is_empty();
+                assert_eq!(left, !gone, "{command} {step:?}");
                 let again = tell(&f, &["request", command], &[&entry]);
                 match left {
                     true => assert_eq!(again.exit, 0, "{again:?}"),
@@ -264,6 +307,13 @@ async fn replayed(barrier: Barrier) {
         let before = text(&mut peer, edited.doc).await;
         let durable = !matches!(barrier, Barrier::BeforeCommit);
         assert_eq!(before, if durable { "new base" } else { "base" });
+        let request = request_of(&f, &entry);
+        let kept = match status_of(&f, &mut peer, &request).await {
+            StatusOutcome::Receipt(receipt) => Some(receipt.to_json()),
+            StatusOutcome::Unknown => None,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(kept.is_some(), durable);
 
         let told: Told = match by_id {
             true => tell(&f, &["request", "resend"], &[&entry]),
@@ -283,7 +333,16 @@ async fn replayed(barrier: Barrier) {
         else {
             panic!("it settled")
         };
-        assert_eq!(settled["receipt"]["fingerprint"], id(receipt.fingerprint));
+        assert_eq!(names(&settled["request"]), request);
+        let receipt = receipt.to_json();
+        assert_eq!(
+            settled["receipt"],
+            serde_json::from_str::<Value>(&receipt).unwrap()
+        );
+        assert!(
+            kept.is_none_or(|kept| kept == receipt),
+            "it was never judged again"
+        );
         drop(peer);
         end_host(&f).await;
 
@@ -313,10 +372,12 @@ fn a_leftover_file_is_not_an_entry() {
         let line = ask(&f, &["doc", "create"], &["--path", "/a"]);
         let mark = f.base.path().join("mark");
         let step = killed(&line, 1, &mark, Path::new("/dev/null"));
-        assert_eq!(step.as_deref(), Some("temp-synced"));
-        assert_eq!(files(&f, "journal").len(), 1);
+        assert_eq!(step.as_deref(), Ok("temp-synced"));
+        let left = files(&f, "journal");
+        assert_eq!(left.len(), 1);
         let listed = common::cli::result(ask(&f, &["request", "list"], &["--all"]));
-        assert_eq!(listed, serde_json::json!({"entries": [], "unknown": []}));
+        assert_eq!(listed, list([]));
+        assert_eq!(files(&f, "journal"), left, "a reader removes nothing");
         assert!(root(&f).join("journal").exists());
         commits(&f, &["doc", "create"], &["--path", "/a"]);
         assert!(files(&f, "journal").is_empty());

@@ -13,12 +13,17 @@ use crate::{
 };
 use deve_ledger::store::codec::{Detail, decode_detail};
 use deve_model::{IntentId, json::Encode, request::Command, wire};
-use std::path::Path;
+use std::{os::unix::ffi::OsStrExt, path::Path};
 
 impl Encode for EntryId {
     fn write_json(&self, out: &mut dyn std::io::Write) -> std::io::Result<()> {
         self.to_string().write_json(out)
     }
+}
+
+/// A path under the state root, for programs.
+pub fn file(at: &Path) -> String {
+    path::of_file(at.as_os_str().as_bytes())
 }
 
 /// The intent of a command.
@@ -227,14 +232,14 @@ impl Settled<'_> {
 
     /// The line for programs.
     pub fn object(&self) -> Object {
-        let record = self.record.map(|path| path.to_string_lossy());
+        let record = self.record.map(file);
         Object::new()
             .put("method", self.entry.head.method.as_str())
             .put("request", &request(self.entry))
             .put("receipt", self.receipt)
             .put("detail", &self.detail().as_ref().and_then(detail::json))
             .put("next_base", &self.next_base)
-            .put("record", &record)
+            .put("record", &record.as_deref())
             .put("recovered", &self.recovered)
     }
 
@@ -264,7 +269,10 @@ impl Settled<'_> {
             }
             None => lines.push("its detail is too long to show here".into()),
         }
-        lines.extend(self.record.map(|path| format!("record {}", path.display())));
+        lines.extend(
+            self.record
+                .map(|path| format!("record {}", line(&file(path)))),
+        );
         match self.next_base {
             Some(wire::NextBase::Version(at)) => lines.push(format!("next base {}", version(at))),
             Some(wire::NextBase::Unavailable(_)) => {

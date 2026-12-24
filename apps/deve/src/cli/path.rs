@@ -81,22 +81,42 @@ fn components(
 /// The `--path-encoded` form of a path with these names. It holds nothing that a terminal
 /// or a shell would take for its own.
 pub fn printed<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
-    use std::fmt::Write;
     let mut text = String::new();
     for name in names {
         text.push('/');
-        for byte in name.bytes() {
-            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-                text.push(byte as char);
-            } else {
-                write!(text, "%{byte:02X}").expect("a string takes everything");
-            }
-        }
+        encode(&mut text, name.as_bytes(), "");
     }
     if text.is_empty() {
         text.push('/');
     }
     text
+}
+
+/// A path of the file system for programs: as it is, or in the same encoding where it is
+/// not UTF-8.
+pub fn of_file(path: &[u8]) -> String {
+    std::str::from_utf8(path).map_or_else(
+        |_| {
+            let mut text = String::new();
+            encode(&mut text, path, "/");
+            text
+        },
+        str::to_owned,
+    )
+}
+
+fn encode(text: &mut String, bytes: &[u8], plain: &str) {
+    use std::fmt::Write;
+    for &byte in bytes {
+        if byte.is_ascii_alphanumeric()
+            || matches!(byte, b'-' | b'.' | b'_' | b'~')
+            || plain.as_bytes().contains(&byte)
+        {
+            text.push(byte as char);
+        } else {
+            write!(text, "%{byte:02X}").expect("a string takes everything");
+        }
+    }
 }
 
 #[cfg(test)]

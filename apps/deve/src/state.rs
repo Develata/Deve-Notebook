@@ -27,6 +27,12 @@ pub enum StateError {
         /// The directory.
         path: PathBuf,
     },
+    /// The state root is in the store. It holds what has to survive the store.
+    #[error("StateInsecure: {} is inside the store", path.display())]
+    InsideStore {
+        /// The state root.
+        path: PathBuf,
+    },
     /// Another failure under the state root.
     #[error("StateIo: {}: {source}", path.display())]
     Io {
@@ -38,17 +44,20 @@ pub enum StateError {
 }
 
 impl StateError {
+    /// An error at this path. A refusal that is not the system's own is the private check's.
     pub(crate) fn io(path: PathBuf) -> impl FnOnce(io::Error) -> Self {
-        |source| Self::Io { path, source }
+        |source| match (source.raw_os_error(), source.kind()) {
+            (None, io::ErrorKind::PermissionDenied) => Self::Insecure { path },
+            _ => Self::Io { path, source },
+        }
     }
 
     fn opening(path: &Path, source: io::Error) -> Self {
         let path = path.to_owned();
         match source.raw_os_error() {
-            // The private check's own refusal, or something other than a directory.
-            None if source.kind() == io::ErrorKind::PermissionDenied => Self::Insecure { path },
+            // Something other than a directory.
             Some(libc::ENOTDIR | libc::ELOOP) => Self::Insecure { path },
-            _ => Self::Io { path, source },
+            _ => Self::io(path)(source),
         }
     }
 }
@@ -77,6 +86,28 @@ fn planned(path: &Path) -> io::Result<PathBuf> {
             Ok(planned(parent_directory(path))?.join(name))
         }
         (placed, _) => placed,
+    }
+}
+
+/// Refuse a state root inside the store at `instance`: the journal survives the loss, the
+/// move and the restore of a store because it is not in one (S2 §1.8). `root` is a path
+/// that [`root`] gave, and need not be there yet.
+pub fn outside(root: &Path, instance: &Path) -> Result<(), StateError> {
+    let mut there = root;
+    let directory = loop {
+        match Directory::open_followed(there) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound && there.parent().is_some() => {
+                there = parent_directory(there);
+            }
+            opened => break opened.map_err(|source| StateError::opening(there, source))?,
+        }
+    };
+    match directory.inside(&[instance]) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(StateError::InsideStore {
+            path: root.to_owned(),
+        }),
+        Err(source) => Err(StateError::io(root.to_owned())(source)),
     }
 }
 
@@ -130,6 +161,8 @@ impl StateRoot {
         let path = self.path(name);
         let directory = Directory::open_or_create_private(&path)
             .map_err(|source| StateError::opening(&path, source))?;
+        #[cfg(test)]
+        checkpoint("directory-opened");
         self.sync()?;
         Ok(directory)
     }
@@ -231,7 +264,12 @@ mod tests {
             });
             assert_eq!(
                 stages,
-                ["parent-synced", "directory-synced", "root-synced"],
+                [
+                    "parent-synced",
+                    "directory-opened",
+                    "directory-synced",
+                    "root-synced"
+                ],
                 "the root in its parent, then journal/ in the root"
             );
         }

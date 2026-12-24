@@ -2,7 +2,7 @@
 //! "Naming the repository"). It only reads.
 
 use super::{StateError, checked};
-use crate::key_file::placed;
+use crate::key_file::{check_private_file, placed};
 use deve_model::RepoId;
 use sha2::{Digest, Sha256};
 use std::{
@@ -115,6 +115,7 @@ fn configured(root: &Path, instance: &Path) -> Result<Option<RepoId>, LookupErro
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
+        check_private_file(&file)?;
         pin_of(file).map(Some)
     };
     match read() {
@@ -127,9 +128,6 @@ fn configured(root: &Path, instance: &Path) -> Result<Option<RepoId>, LookupErro
 }
 
 fn pin_of(file: File) -> io::Result<Option<RepoId>> {
-    if !file.metadata()?.is_file() {
-        return Ok(None);
-    }
     let mut bytes = Vec::with_capacity(33);
     file.take(33).read_to_end(&mut bytes)?;
     Ok(bytes.try_into().ok().map(RepoId))
@@ -140,7 +138,7 @@ mod tests {
     use super::*;
     use std::{
         fs::{self, DirBuilder},
-        os::unix::fs::{DirBuilderExt, symlink},
+        os::unix::fs::{DirBuilderExt, PermissionsExt, symlink},
     };
 
     const PIN: RepoId = RepoId([7; 32]);
@@ -149,7 +147,9 @@ mod tests {
         let path = configuration(root, instance);
         let mut private = DirBuilder::new();
         private.mode(0o700).recursive(true).create(&path).unwrap();
-        fs::write(path.join("repo.pin"), pin).unwrap();
+        let path = path.join("repo.pin");
+        fs::write(&path, pin).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
     }
 
     #[test]
@@ -215,9 +215,16 @@ mod tests {
 
     #[test]
     fn every_directory_on_the_way_is_checked() {
-        use std::os::unix::fs::PermissionsExt;
         let scratch = tempfile::tempdir().unwrap();
         let (root, store) = (scratch.path().join("root"), Path::new("/a/store"));
+        configured(&root, store, &PIN.0);
+        let pin = configuration(&root, store).join("repo.pin");
+        fs::set_permissions(&pin, fs::Permissions::from_mode(0o640)).unwrap();
+        let error = repository(&root, store, None).unwrap_err();
+        assert!(
+            matches!(&error, LookupError::State(StateError::Insecure { path }) if *path == pin),
+            "{error}"
+        );
         configured(&root, store, &PIN.0);
         for open in [
             root.clone(),

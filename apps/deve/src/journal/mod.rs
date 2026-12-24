@@ -16,6 +16,7 @@ mod fixtures;
 #[cfg(test)]
 mod tests;
 
+pub use files::Patience;
 use files::{Opened, Publication};
 pub use format::{Entry, EntryId, Form, Head, Rejection, Target, TargetKind};
 
@@ -34,7 +35,7 @@ use std::{
     fs::File,
     io::{self, BufReader, BufWriter, Seek, Write},
     path::{Path, PathBuf},
-    time::Instant,
+    time::Duration,
 };
 use step::{Answer, End, Event, Role, State, Step, Unsendable};
 
@@ -106,15 +107,52 @@ pub struct Look {
     pub unknown: Vec<CString>,
 }
 
+/// An open directory of the journal, and where it lies.
+#[derive(Debug)]
+struct Folder {
+    path: PathBuf,
+    directory: Directory,
+}
+
+impl Folder {
+    fn at(&self, name: &Name) -> PathBuf {
+        self.path.join(name.to_string())
+    }
+
+    /// An error at one of its files.
+    fn failed(&self, name: &Name) -> impl FnOnce(io::Error) -> StateError + use<> {
+        StateError::io(self.at(name))
+    }
+
+    fn names(&self) -> Result<Vec<CString>, StateError> {
+        let failed = StateError::io(self.path.clone());
+        self.directory.names().map_err(failed)
+    }
+
+    fn sync(&self) -> Result<(), StateError> {
+        let failed = StateError::io(self.path.clone());
+        self.directory.sync().map_err(failed)
+    }
+
+    fn again(&self) -> Result<Self, StateError> {
+        let directory = self.directory.again();
+        Ok(Self {
+            path: self.path.clone(),
+            directory: directory.map_err(StateError::io(self.path.clone()))?,
+        })
+    }
+}
+
 /// The open journal.
 ///
-/// Work on an entry borrows it mutably. So a process has the lock of one entry at a time,
-/// and never waits for one while it holds another (S2 §1.8, "The lock").
+/// Work on an entry borrows it mutably, so through one of these a process has the lock of one
+/// entry at a time. A second one would have its own: a command has one, and so never waits
+/// for a lock while it holds another (S2 §1.8, "The lock").
 #[derive(Debug)]
 pub struct Journal<'r> {
     root: &'r StateRoot,
-    entries: Directory,
-    rejected: OnceCell<Directory>,
+    entries: Folder,
+    rejected: OnceCell<Folder>,
 }
 
 impl<'r> Journal<'r> {
@@ -129,58 +167,42 @@ impl<'r> Journal<'r> {
         Ok(entries.map(|entries| Self::new(root, entries)))
     }
 
-    fn new(root: &'r StateRoot, entries: Directory) -> Self {
+    fn new(root: &'r StateRoot, directory: Directory) -> Self {
         Self {
             root,
-            entries,
+            entries: Folder {
+                path: root.path(JOURNAL),
+                directory,
+            },
             rejected: OnceCell::new(),
         }
     }
 
     /// `rejected/`, created and durable in the state root from its first use on.
-    fn rejected(&self) -> Result<&Directory, StateError> {
+    fn rejected(&self) -> Result<&Folder, StateError> {
         if self.rejected.get().is_none() {
-            let _ = self.rejected.set(self.root.directory(REJECTED)?);
+            let _ = self.rejected.set(Folder {
+                path: self.root.path(REJECTED),
+                directory: self.root.directory(REJECTED)?,
+            });
         }
         Ok(self.rejected.get().expect("just set"))
-    }
-
-    fn path(&self, name: &Name) -> PathBuf {
-        let directory = match name {
-            Name::Record(..) => REJECTED,
-            _ => JOURNAL,
-        };
-        self.root.path(directory).join(name.to_string())
-    }
-
-    fn failed(&self, name: &Name) -> impl FnOnce(io::Error) -> StateError + use<> {
-        StateError::io(self.path(name))
-    }
-
-    fn names(&self) -> Result<Vec<CString>, StateError> {
-        let failed = StateError::io(self.root.path(JOURNAL));
-        self.entries.names().map_err(failed)
-    }
-
-    fn sync(&self) -> Result<(), StateError> {
-        let failed = StateError::io(self.root.path(JOURNAL));
-        self.entries.sync().map_err(failed)
     }
 
     /// Read every entry's head. A file that is gone meanwhile is left out.
     pub fn look(&self) -> Result<Look, StateError> {
         let mut look = Look::default();
-        for file in self.names()? {
+        for file in self.entries.names()? {
             match Name::parse(&file) {
                 Some(Name::Entry(id)) => {
-                    let head = match read_head(&self.entries, &file) {
+                    let head = match read_head(&self.entries.directory, &file) {
                         Ok(None) => continue,
                         Ok(head) => head,
                         // A damaged one does not keep other commands from their work.
                         Err(ReadError::Corrupt) => None,
                         // It may be an entry of the same action, so nobody can go on.
                         Err(ReadError::Io(error)) => {
-                            return Err(self.failed(&Name::Entry(id))(error));
+                            return Err(self.entries.failed(&Name::Entry(id))(error));
                         }
                     };
                     look.entries.push(Listed { id, head });
@@ -201,45 +223,33 @@ impl<'r> Journal<'r> {
         Ok(look)
     }
 
-    /// The names in `rejected/` that are none of a record's.
-    pub fn unknown_records(&self) -> Result<Vec<CString>, StateError> {
-        let Some(rejected) = self.root.find_directory(REJECTED)? else {
-            return Ok(Vec::new());
-        };
-        let failed = StateError::io(self.root.path(REJECTED));
-        let mut names = rejected.names().map_err(failed)?;
-        names.retain(|name| {
-            !matches!(Name::parse(name), Some(Name::Record(..)))
-                && !crate::key_file::is_temp_name(name.to_bytes(), b".")
-        });
-        Ok(names)
-    }
-
     /// Whether another process works on this entry, or `None` if there is none.
     pub fn in_flight(&self, id: EntryId) -> Result<Option<bool>, StateError> {
         let name = Name::Entry(id);
-        let opened = match files::open_to_lock(&self.entries, &name.file()) {
-            // Nobody works on a link or a directory.
-            Err(error) if no_file(&error) => return Ok(Some(false)),
-            opened => opened,
+        let directory = &self.entries.directory;
+        let file = match files::open_to_lock(directory, &name.file()) {
+            Ok(Some(file)) => file,
+            Ok(None) => return Ok(None),
+            // Nobody works on what is no file.
+            Err(ReadError::Corrupt) => return Ok(Some(false)),
+            Err(ReadError::Io(error)) => return Err(self.entries.failed(&name)(error)),
         };
-        let found = opened.and_then(|file| {
-            let Some(file) = file else { return Ok(None) };
-            if !files::try_lock(&file)? {
-                return Ok(Some(true));
+        let found = match files::try_lock(&file) {
+            Ok(false) => Ok(Some(true)),
+            Ok(true) => {
+                files::leads_to(directory, &name.file(), &file).map(|there| there.then_some(false))
             }
-            let there = files::leads_to(&self.entries, &name.file(), &file)?;
-            Ok(there.then_some(false))
-        });
-        found.map_err(self.failed(&name))
+            Err(error) => Err(error),
+        };
+        found.map_err(self.entries.failed(&name))
     }
 
     /// Write a new entry for this action and lock it. It has no name yet: that is the
     /// first step of the work.
     ///
     /// # Panics
-    /// If `request` is not a canonical request to the action's repository. Its entry
-    /// would be `JournalCorrupt` for ever.
+    /// If `request` is not a canonical request to the action's repository, or a field is
+    /// over its bound. The entry would be `JournalCorrupt` for ever.
     pub fn publish(
         &mut self,
         action: &Action,
@@ -268,47 +278,52 @@ impl<'r> Journal<'r> {
             request,
         };
         assert!(entry.holds_its_request(), "not this repository's request");
+        assert!(entry.within_bounds(), "no command line is that long");
         let id = EntryId(key);
         let name = Name::Entry(id);
         let write = || -> io::Result<_> {
-            let out = BufWriter::new(Publication::create(&self.entries)?);
+            let out = BufWriter::new(Publication::create(&self.entries.directory)?);
             let mut publication = entry.write(out)?.into_inner()?;
             publication.sync()?;
             Ok(publication)
         };
-        let publication = write().map_err(self.failed(&name))?;
+        let publication = write().map_err(self.entries.failed(&name))?;
         Ok(Work {
             publication: Some(publication),
             entry: Some(entry),
             // It holds its lock already.
-            ..Work::new(self, id, Role::Maker, Instant::now())
+            ..Work::new(self, id, Role::Maker, Patience::For(Duration::ZERO))
         })
     }
 
-    /// Work on an entry. `deadline` bounds the wait for its lock, in a role that waits.
-    pub fn work(&mut self, id: EntryId, role: Role, deadline: Instant) -> Work<'_> {
-        Work::new(self, id, role, deadline)
+    /// Work on an entry. `patience` is for its lock, in a role that waits.
+    pub fn work(&mut self, id: EntryId, role: Role, patience: Patience) -> Work<'_> {
+        Work::new(self, id, role, patience)
     }
+}
+
+/// The names in `rejected/` that are none of a record's. The directory can be there without
+/// a journal.
+pub fn unknown_records(root: &StateRoot) -> Result<Vec<CString>, StateError> {
+    let Some(rejected) = root.find_directory(REJECTED)? else {
+        return Ok(Vec::new());
+    };
+    let failed = StateError::io(root.path(REJECTED));
+    let mut names = rejected.names().map_err(failed)?;
+    names.retain(|name| {
+        !matches!(Name::parse(name), Some(Name::Record(..)))
+            && !crate::key_file::is_temp_name(name.to_bytes(), b".")
+    });
+    Ok(names)
 }
 
 fn read_head(directory: &Directory, name: &CStr) -> Result<Option<Head>, ReadError> {
-    let file = match files::open(directory, name) {
-        Ok(Some(file)) => file,
-        Ok(None) => return Ok(None),
-        Err(error) if no_file(&error) => return Err(ReadError::Corrupt),
-        Err(error) => return Err(error.into()),
+    let Some(file) = files::open(directory, name)? else {
+        return Ok(None);
     };
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        return Err(ReadError::Corrupt);
-    }
-    let mut fields = Fields::new(BufReader::new(&*file), metadata.len());
+    let length = file.metadata()?.len();
+    let mut fields = Fields::new(BufReader::new(&*file), length);
     Head::read(&mut fields).map(Some)
-}
-
-/// Whether opening a name failed because it is a link or a directory.
-fn no_file(error: &io::Error) -> bool {
-    matches!(error.raw_os_error(), Some(libc::ELOOP | libc::EISDIR))
 }
 
 /// What the work needs from its caller.
@@ -323,7 +338,8 @@ pub enum Want<'a> {
     Page {
         /// The entry.
         entry: &'a Entry,
-        /// The rejection, whose fingerprint binds the page.
+        /// The rejection. That the page is of the receipt with this fingerprint is the
+        /// host's to keep. Here only its length is checked.
         rejection: &'a Rejection,
         /// The page's number, from 0.
         number: u64,
@@ -376,7 +392,9 @@ pub struct Work<'j> {
     journal: &'j Journal<'j>,
     id: EntryId,
     state: State,
-    deadline: Instant,
+    patience: Patience,
+    /// How long it waited for the lock.
+    waited: Duration,
     /// A new entry, before it has its name.
     publication: Option<Publication<'j>>,
     /// The entry's file, and with it the lock once that is taken.
@@ -387,6 +405,8 @@ pub struct Work<'j> {
     record: Option<Record<'j>>,
     /// The rejected record, once it has its name.
     recorded: Option<PathBuf>,
+    /// Why the end of the entry may not be durable.
+    unsynced: Option<StateError>,
 }
 
 /// A rejected record that is being written.
@@ -399,18 +419,20 @@ struct Record<'j> {
 }
 
 impl<'j> Work<'j> {
-    fn new(journal: &'j Journal<'j>, id: EntryId, role: Role, deadline: Instant) -> Self {
+    fn new(journal: &'j Journal<'j>, id: EntryId, role: Role, patience: Patience) -> Self {
         Self {
             journal,
             id,
             state: State::new(role),
-            deadline,
+            patience,
+            waited: Duration::ZERO,
             publication: None,
             file: None,
             entry: None,
             rejection: None,
             record: None,
             recorded: None,
+            unsynced: None,
         }
     }
 
@@ -422,6 +444,17 @@ impl<'j> Work<'j> {
     /// Where the rejected record is that this work published.
     pub fn record(&self) -> Option<&Path> {
         self.recorded.as_deref()
+    }
+
+    /// How long it has waited for the entry's lock.
+    pub fn waited(&self) -> Duration {
+        self.waited
+    }
+
+    /// Why a power loss may bring an entry back that this work removed. Its result was
+    /// given, and is given again then.
+    pub fn unsynced(&self) -> Option<&StateError> {
+        self.unsynced.as_ref()
     }
 
     /// Do the steps on files up to the next one that needs the caller.
@@ -497,7 +530,7 @@ impl<'j> Work<'j> {
     fn do_step(&mut self, step: Step) -> Result<Option<Event>, StateError> {
         let journal = self.journal;
         let name = Name::Entry(self.id);
-        let failed = journal.failed(&name);
+        let (directory, failed) = (&journal.entries.directory, journal.entries.failed(&name));
         let taken = |taken| if taken { Event::Done } else { Event::Held };
         let event = match step {
             Step::Link => {
@@ -505,22 +538,36 @@ impl<'j> Work<'j> {
                 self.file = Some(publication.link(&name.file()).map_err(failed)?);
                 Event::Done
             }
-            Step::Open => {
-                self.file = files::open_to_lock(&journal.entries, &name.file()).map_err(failed)?;
-                match self.file {
-                    Some(_) => Event::Done,
-                    None => Event::Absent,
+            Step::Open => match files::open_to_lock(directory, &name.file()) {
+                Ok(Some(file)) => {
+                    self.file = Some(file);
+                    Event::Done
                 }
-            }
+                Ok(None) => Event::Absent,
+                // It is no file, so there is nothing to lock or to read.
+                Err(ReadError::Corrupt) => Event::Unsendable(Unsendable::Corrupt),
+                Err(ReadError::Io(error)) => return Err(failed(error)),
+            },
             Step::TryLock => taken(files::try_lock(self.file()).map_err(failed)?),
-            Step::WaitLock => taken(files::wait_lock(self.file(), self.deadline).map_err(failed)?),
-            Step::CheckName => match files::leads_to(&journal.entries, &name.file(), self.file()) {
+            Step::WaitLock => {
+                let (began, end) = self.patience.starts();
+                let locked = files::wait_lock(self.file(), end).map_err(failed)?;
+                self.waited = began.elapsed();
+                taken(locked)
+            }
+            Step::CheckName => match files::leads_to(directory, &name.file(), self.file()) {
                 Ok(true) => Event::Done,
                 Ok(false) => Event::Absent,
                 Err(error) => return Err(failed(error)),
             },
-            Step::Sync | Step::SyncGone(_) => {
-                journal.sync()?;
+            Step::Sync => {
+                journal.entries.sync()?;
+                Event::Done
+            }
+            // Its name is gone and its result was given. So this error is one to tell, and
+            // not the end of the work (B02 of part 4's review: the owner decides).
+            Step::SyncGone(_) => {
+                self.unsynced = journal.entries.sync().err();
                 Event::Done
             }
             Step::Check => match read_entry(self.file(), self.id.0) {
@@ -544,12 +591,11 @@ impl<'j> Work<'j> {
                 }
             }
             Step::SyncRecords(_) => {
-                let failed = StateError::io(journal.root.path(REJECTED));
-                journal.rejected()?.sync().map_err(failed)?;
+                journal.rejected()?.sync()?;
                 Event::Done
             }
             Step::Unlink(_) => {
-                files::unlink(&journal.entries, &name.file()).map_err(failed)?;
+                files::unlink(directory, &name.file()).map_err(failed)?;
                 Event::Done
             }
             Step::Ask | Step::Send | Step::Give(_) | Step::End(_) => return Ok(None),
@@ -563,10 +609,10 @@ impl<'j> Work<'j> {
 
     /// Write a rejected record up to its detail, and the detail too if it is there.
     fn begin_record(&self, answer: Answer) -> Result<Record<'j>, StateError> {
-        let journal = self.journal;
-        let directory = journal.rejected()?;
+        let rejected = self.journal.rejected()?;
         let begin = || -> io::Result<_> {
-            let mut out = Hashed::new(BufWriter::new(Publication::create(directory)?));
+            let publication = Publication::create(&rejected.directory)?;
+            let mut out = Hashed::new(BufWriter::new(publication));
             out.version()?;
             // The entry as it was when it was checked, or made. Its encoding is the only
             // one, so these are the file's bytes, but for damage that came later.
@@ -590,7 +636,7 @@ impl<'j> Work<'j> {
             }
             Ok(Record { out, left, page: 0 })
         };
-        begin().map_err(StateError::io(journal.root.path(REJECTED)))
+        begin().map_err(StateError::io(rejected.path.clone()))
     }
 
     /// Take one page of the detail. `false`: it is not the page that was asked for.
@@ -600,7 +646,7 @@ impl<'j> Work<'j> {
         if length != record.left.min(DETAIL_PAGE_BYTES as u64) {
             return Ok(false);
         }
-        let failed = StateError::io(self.journal.root.path(REJECTED));
+        let failed = StateError::io(self.journal.rejected()?.path.clone());
         record.out.write_all(page).map_err(failed)?;
         record.left -= length;
         record.page += 1;
@@ -608,23 +654,21 @@ impl<'j> Work<'j> {
     }
 
     fn publish_record(&self, record: Record<'_>) -> Result<PathBuf, StateError> {
+        let rejected = self.journal.rejected()?;
         let publish = || -> io::Result<_> {
             let (out, checksum) = record.out.finish()?;
             let mut publication = out.into_inner()?;
             publication.sync()?;
             let name = Name::Record(self.id, checksum);
             publication.rename(&name.file())?;
-            Ok(self.journal.path(&name))
+            Ok(rejected.at(&name))
         };
-        publish().map_err(StateError::io(self.journal.root.path(REJECTED)))
+        publish().map_err(StateError::io(rejected.path.clone()))
     }
 }
 
 fn read_entry(mut file: &File, key: RequestKey) -> Result<Entry, ReadError> {
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        return Err(ReadError::Corrupt);
-    }
+    let length = file.metadata()?.len();
     file.rewind()?;
-    Entry::read(BufReader::new(file), metadata.len(), key)
+    Entry::read(BufReader::new(file), length, key)
 }

@@ -17,6 +17,7 @@ use std::{
 const ARGS: &str = "DEVE_CLI_TEST_ARGS";
 const STOP: &str = "DEVE_CLI_TEST_STOP";
 const MARK: &str = "DEVE_CLI_TEST_MARK";
+const EXIT: &str = "DEVE_CLI_TEST_EXIT";
 
 /// The body of the test `cli_child`, which each suite with such a CLI has.
 pub fn child() {
@@ -33,22 +34,25 @@ pub fn child() {
         }
     });
     let args: Vec<String> = serde_json::from_str(&args).unwrap();
-    cli::run(cli::Env {
+    let exit = cli::run(cli::Env {
         args: args.into_iter().map(OsString::from).collect(),
         exe: Ok(deve().to_owned()),
         ..cli::Env::product()
     });
+    fs::write(PathBuf::from(env::var_os(EXIT).unwrap()), exit.to_string()).unwrap();
 }
 
-/// Run a command to its step number `stop`, and kill it there. Its step is `None` if it
-/// ended before. Its standard output goes to `out`.
-pub fn killed(line: &Process, stop: usize, mark: &Path, out: &Path) -> Option<String> {
+/// Run a command to its step number `stop`, and kill it there. Gives that step, or the
+/// command's exit code if it ended before. Its standard output goes to `out`.
+pub fn killed(line: &Process, stop: usize, mark: &Path, out: &Path) -> Result<String, u8> {
+    let exit = mark.with_added_extension("exit");
     let args: Vec<_> = line.get_args().map(|arg| arg.to_str().unwrap()).collect();
     let mut child = Process::new(env::current_exe().unwrap())
         .args(["--exact", "cli_child", "--nocapture"])
         .env(ARGS, serde_json::to_string(&args).unwrap())
         .env(STOP, stop.to_string())
         .env(MARK, mark)
+        .env(EXIT, &exit)
         .stdout(File::create(out).unwrap())
         .spawn()
         .unwrap();
@@ -59,9 +63,9 @@ pub fn killed(line: &Process, stop: usize, mark: &Path, out: &Path) -> Option<St
     });
     if let Some(status) = ended {
         assert!(status.success());
-        return None;
+        return Err(fs::read_to_string(exit).unwrap().parse().unwrap());
     }
     child.kill().unwrap();
     child.wait().unwrap();
-    Some(fs::read_to_string(mark).unwrap())
+    Ok(fs::read_to_string(mark).unwrap())
 }

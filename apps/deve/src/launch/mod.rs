@@ -9,7 +9,7 @@ pub use command::{host_command, repo_to_hex};
 #[cfg(unix)]
 mod run;
 #[cfg(unix)]
-pub use run::{Config, Env, StartError, start};
+pub use run::{Config, Env, StartError, start, start_after};
 
 mod decision;
 pub use decision::step;
@@ -48,6 +48,8 @@ pub enum Poll {
     Refused,
     /// Disconnected before the hello reply.
     Disconnected,
+    /// The same, by a host that ends because it found its store damaged.
+    StoreDamaged,
     /// HTTP 503.
     ConnectionLimit,
 }

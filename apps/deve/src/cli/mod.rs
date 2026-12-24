@@ -34,6 +34,7 @@ use std::{
     io::{self, IsTerminal, Write},
     os::unix::ffi::OsStringExt,
     path::PathBuf,
+    time::Duration,
 };
 use tokio::time::Instant;
 
@@ -75,8 +76,9 @@ impl Env {
 
 /// Run one command, and give its exit code.
 pub fn run(mut env: Env) -> u8 {
+    let began = Instant::now();
     let outcome = match args::parse(&env.args, env.store.take()) {
-        Ok(invocation) => execute(env, invocation),
+        Ok(invocation) => execute(env, invocation, began),
         Err(Stop::Help(text)) => match env.out.write_all(text.as_bytes()) {
             Ok(()) => Outcome::Done,
             Err(_) => Outcome::Refused,
@@ -90,8 +92,8 @@ pub fn run(mut env: Env) -> u8 {
     outcome.code()
 }
 
-fn execute(env: Env, invocation: Invocation) -> Outcome {
-    let form = (invocation.json, invocation.words);
+fn execute(env: Env, invocation: Invocation, began: Instant) -> Outcome {
+    let form = (invocation.json, invocation.words, began);
     match invocation.command {
         Command::Host(config) => own_texts(env, host::serve(*config)),
         Command::Recover { store, repo } => own_texts(env, host::recover(&store, repo)),
@@ -119,15 +121,16 @@ fn own_texts(mut env: Env, result: Result<(), String>) -> Outcome {
     Outcome::Refused
 }
 
-/// Run a command of a store, once its places are known, and say how it ended.
+/// Run a command of a store, once its places are known, and say how it ended. Its form is
+/// whether it speaks JSON, its words, and when it began.
 fn at_host(
     mut env: Env,
-    (json, words): (bool, String),
+    (json, words, began): (bool, String, Instant),
     common: Common,
     command: impl AsyncFnOnce(&Found, &mut Output<'_>) -> Answer,
 ) -> Outcome {
     let mut output = Output::new(json, words, env.terminal, &mut env.out, &mut env.err);
-    let found = match find(common, env.state_dir, env.exe, env.uid) {
+    let found = match find(common, env.state_dir, env.exe, env.uid, began) {
         Ok(found) => found,
         Err(failure) => return output.failed(&failure),
     };
@@ -147,11 +150,23 @@ struct Found {
     root: PathBuf,
     /// The store's host.
     place: session::Place,
-    /// The end of the command's time, unless no clock reaches that.
+    /// The end of the command's time, if it has one.
     until: Option<Instant>,
 }
 
+/// The most time that a clock is asked to reach.
+const CENTURY: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+
 impl Found {
+    /// An error once the command's time is over. It is asked right before a step that has
+    /// an effect.
+    fn in_time(&self) -> Result<(), session::Stopped> {
+        match self.until {
+            Some(until) if Instant::now() >= until => Err(session::Stopped::Deadline),
+            _ => Ok(()),
+        }
+    }
+
     /// Why the host gave no answer.
     fn why(&self, stopped: session::Stopped) -> Failure {
         Failure::stopped(stopped, &self.place.store, self.place.repo)
@@ -163,15 +178,16 @@ fn find(
     default_root: io::Result<PathBuf>,
     exe: io::Result<PathBuf>,
     uid: u32,
+    began: Instant,
 ) -> Result<Found, Failure> {
-    let deadline = common.deadline;
-    let until = deadline.and_then(|limit| Instant::now().checked_add(limit));
+    let until = common.deadline.map(|limit| began + limit.min(CENTURY));
     let root = match common.state_dir {
         Some(root) => root,
         None => default_root.map_err(state::StateError::io(PathBuf::from("~/.deve")))?,
     };
     let root = state::root(&root)?;
     let instance = state::instance(&common.store)?;
+    state::outside(&root, &instance)?;
     let repo = state::repository(&root, &instance, common.repo)?;
     let device_dir = match common.device_dir {
         Some(directory) => directory,

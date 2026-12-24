@@ -23,8 +23,8 @@
 //!   an effect in this history that the user was not told of;
 //! - `late`: the first does not take effect after a second was made, unless the user knew;
 //! - `lost`: a request that was sent has its entry until its result was given;
-//! - `material`: a rejection or a conflict that was told has its record once the entry is
-//!   gone;
+//! - `material`: a rejection or a conflict is told only when no power loss can take its
+//!   record any more. Nothing here removes a record, so it is there from then on;
 //! - `wrong`: what is told is what the host has;
 //! - `escaped`: a device gets no rights from a grant whose entry was there when a
 //!   revocation of the device said that nothing was left.
@@ -40,7 +40,10 @@
 //! 4. `escaped`, when the store was restored since: it can take back the revocation too.
 //! 5. A re-run at another store path finds nothing there, as S2 §1.8 has it ("The limits").
 //! 6. `material`, when the record was damaged after it was made.
-
+//!
+//! What produces the events of [`State::next`] is no part of this: that a file is read, sent
+//! and written as the event says is for the tests of the work, and what two commands do that
+//! look at the journal in the same moment is a limit (S2 §1.8).
 use super::super::{
     Action, GRANT, Head, REVOKE_DEVICE, TargetKind,
     fixtures::{entry, signed, target},
@@ -421,16 +424,10 @@ impl World {
     fn breaks(&self, next: &World) -> impl Iterator<Item = &'static str> {
         let knew = matches!(next.told, Told::Result(Answer::Committed) | Told::Abandoned);
         let gone = next.names[ENTRY].now == File::Absent;
-        let record = match next.told {
-            Told::Result(Answer::Rejected) => next.names[REJECTION].now,
-            Told::Result(Answer::Conflict) => next.names[CONFLICT].now,
-            _ => File::Whole,
-        };
         let takes_effect = next.host.committed() && !self.host.committed();
         [
             ("late", takes_effect && next.second && !knew),
             ("lost", gone && next.sent && next.told == Told::Nothing),
-            ("material", gone && record == File::Absent),
             (
                 "escaped",
                 next.host == LIVE && self.host != LIVE && next.clean,
@@ -452,6 +449,8 @@ impl World {
             // Whether it had a claim matters only to the next restore.
             next.claimed &= next.budget.restores > 0;
             next.host = Host::Nothing;
+            // Its next rejection is another judgment, whose record has a name of its own.
+            next.names[REJECTION] = Name::durable(File::Absent);
             out.push(next);
             if self.host.committed() {
                 next.host = LIVE;
@@ -556,6 +555,19 @@ impl World {
                 {
                     broken.entry("wrong").or_insert(*self);
                 }
+                if let Step::Give(answer) = state.step()
+                    && !stale
+                {
+                    let record = match answer {
+                        Answer::Rejected => Some(REJECTION),
+                        Answer::Conflict => Some(CONFLICT),
+                        _ => None,
+                    };
+                    let lasts = |name: usize| !self.names[name].may[File::Absent as usize];
+                    if !record.is_none_or(lasts) {
+                        broken.entry("material").or_insert(*self);
+                    }
+                }
                 let mut to = |next: &World, event, locks| {
                     let mut next = *next;
                     next.moves_on(model, i, event, locks, broken);
@@ -586,7 +598,13 @@ impl World {
                             out.push(next);
                         }
                         Some(_) if entry == File::Absent => to(&next, Event::Absent, locks),
-                        Some(_) => to(&next, Event::Done, locks),
+                        Some(_) => {
+                            to(&next, Event::Done, locks);
+                            // Or something else than a file has the name.
+                            if entry == File::Damaged && !held {
+                                to(&next, Event::Unsendable(Unsendable::Corrupt), locks);
+                            }
+                        }
                     },
                     // Whoever waits is refused only when its time is up.
                     Step::TryLock | Step::WaitLock if held => to(&next, Event::Held, false),
@@ -629,6 +647,8 @@ impl World {
                         published.names[record].set(File::Whole);
                         to(&published, Event::Done, locks);
                         to(&next, Event::Lost, locks);
+                        // One of its pages is refused.
+                        to(&next, Event::Host(Answer::Refused), locks);
                     }
                     Step::SyncRecords(_) => {
                         next.names[REJECTION].sync();
@@ -976,7 +996,8 @@ fn every_step_is_needed() {
             "the fsync of the record",
             |state| matches!(state.step(), Step::SyncRecords(_)),
             &[MAKER, RERUN],
-            budget(0, 1, 0),
+            // Without any power loss: that one could take it is enough.
+            budget(0, 0, 0),
             "material",
         ),
         (

@@ -4,21 +4,25 @@
 use super::{
     Found,
     args::Request,
-    entry::{about, made_by},
+    entry::{file, made_by},
     error::Failure,
-    output::{Answer, End, Json, Object, Output, line},
-    write::{give, rejected},
+    output::{Answer, End, Json, Object, Outcome, Output, line},
+    path::of_file,
+    write::{give, rejected, settle},
 };
 use crate::{
     journal::{
-        EntryId, Head, Journal, Listed, Want,
-        step::{self, Answer as Judged, Open, Role, Unsendable},
+        self, EntryId, Head, Journal, Listed, Patience, Want,
+        step::{self, Answer as Judged, Open, Role},
     },
-    session::{Heard, Link, Stopped},
+    session::{Heard, Link, Stopped, Worked},
     state::StateRoot,
 };
-use deve_model::wire::{Bytes, ReceiptState};
-use std::{io::Write, time::Instant};
+use deve_model::wire::ReceiptState;
+use std::{ffi::CString, io::Write, time::Duration};
+
+/// They try the lock of an entry once. One that another process holds is in flight.
+const AT_ONCE: Patience = Patience::For(Duration::ZERO);
 
 /// Do one of them.
 pub async fn run(found: &Found, output: &mut Output<'_>, request: Request) -> Answer {
@@ -31,7 +35,11 @@ pub async fn run(found: &Found, output: &mut Output<'_>, request: Request) -> An
         output,
     };
     match request {
-        Request::List { all, status } => command.list(journal, all, status).await,
+        Request::List { all, status } => {
+            let records = root.as_ref().map(journal::unknown_records).transpose()?;
+            let records = records.unwrap_or_default();
+            command.list(journal, records, all, status).await
+        }
         Request::Resend(id) => command.resend(journal, id).await,
         Request::Abandon(id) => command.abandon(journal, id).await,
     }
@@ -43,158 +51,151 @@ struct Work<'a, 'o> {
     output: &'a mut Output<'o>,
 }
 
-/// What one of these commands found out about an entry.
-struct Row {
-    /// `orphaned`, `in_flight`, or `removed` once it is gone.
-    state: &'static str,
-    /// The host's answer, if it was asked and had one.
-    status: Option<&'static str>,
-    /// The stable code of what is wrong with it.
-    code: Option<String>,
+/// An entry as `request list` finds it.
+enum State {
+    /// Another process works on it. Nothing was checked.
+    InFlight,
+    /// It fails its checks.
+    Corrupt,
+    /// Nobody works on it.
+    Orphaned,
 }
 
-impl Row {
-    fn new(state: &'static str) -> Self {
-        Self {
-            state,
-            status: None,
-            code: None,
-        }
-    }
+/// The name of a host's answer, if it is one about the request.
+fn status(heard: &Heard) -> Option<&'static str> {
+    Some(match heard {
+        Heard::Unknown => "unknown",
+        Heard::Waiting(_) => "waiting",
+        Heard::Conflict => "conflict",
+        Heard::Receipt(receipt, _) => match receipt.state {
+            ReceiptState::Committed => "committed",
+            ReceiptState::Rejected(_) => "rejected",
+        },
+        Heard::Refused(_) => return None,
+    })
+}
 
-    /// The host was asked about it.
-    fn asked(state: &'static str, link: &Link) -> Self {
-        let status = link.heard().map(|heard| match heard {
-            Heard::Unknown => "unknown",
-            Heard::Waiting(_) => "waiting",
-            Heard::Conflict => "conflict",
-            Heard::Refused(_) => "refused",
-            Heard::Receipt(receipt, _) => match receipt.state {
-                ReceiptState::Committed => "committed",
-                ReceiptState::Rejected(_) => "rejected",
-            },
-        });
-        Self {
-            status,
-            code: link.heard().and_then(rejected).map(|failure| failure.code),
-            ..Self::new(state)
-        }
-    }
+/// The command that clears an entry whose result was given.
+fn clears(id: EntryId) -> String {
+    format!("deve request abandon {id}")
+}
 
-    fn with(self, code: &str) -> Self {
-        Self {
-            code: Some(code.to_owned()),
-            ..self
-        }
-    }
+/// What became of one entry, for the programs that asked for it.
+fn row(id: EntryId, state: &str) -> Object {
+    Object::new().put("id", &id).put("state", state)
+}
 
-    fn object(&self, id: EntryId, head: Option<&Head>) -> Object {
-        about(id, head)
-            .put("state", self.state)
-            .put("status", &self.status)
-            .put("code", &self.code.as_deref())
-    }
-
-    fn line(&self, id: EntryId, head: Option<&Head>) -> String {
-        let mut said = format!("{} {id}", self.state);
-        for word in [self.status, self.code.as_deref()].into_iter().flatten() {
-            said.push_str(&format!(" {word}"));
-        }
-        if let Some(head) = head {
-            said.push_str(&format!(" {}", made_by(head)));
-        }
-        said
-    }
+fn table(rows: &Vec<Json>) -> Json {
+    Object::new().put("entries", rows).value()
 }
 
 impl Work<'_, '_> {
     /// The whole work on an entry in one of these roles.
-    async fn work(&mut self, work: &mut crate::journal::Work<'_>) -> Result<step::End, Stopped> {
-        let Self {
-            link,
-            output,
-            found,
-        } = self;
-        let end = link
-            .work(work, |work, heard| give(output, work, heard, true))
-            .await;
-        if link.reached() {
-            output.reached(found.place.repo, found.place.instance.clone());
+    async fn work(&mut self, work: &mut journal::Work<'_>) -> Result<Worked, Stopped> {
+        let worked = settle(self.link, self.output, work, true).await;
+        if self.link.reached() {
+            let place = &self.found.place;
+            self.output.reached(place.repo, place.instance.clone());
         }
-        end
+        worked
     }
 
-    async fn list(mut self, journal: Option<Journal<'_>>, all: bool, status: bool) -> Answer {
+    /// `records` are the names in `rejected/` that are none of a record's.
+    async fn list(
+        mut self,
+        journal: Option<Journal<'_>>,
+        records: Vec<CString>,
+        all: bool,
+        ask: bool,
+    ) -> Answer {
         let (mut rows, mut unknown) = (Vec::new(), Vec::new());
+        // Why the host has no answer about an entry. The entries are listed all the same.
+        let mut failed: Option<End> = None;
         if let Some(mut journal) = journal {
             let look = journal.look()?;
-            for name in look.unknown {
-                unknown.push(format!("journal/{}", name.to_string_lossy()));
-            }
-            for name in journal.unknown_records()? {
-                unknown.push(format!("rejected/{}", name.to_string_lossy()));
-            }
+            unknown.extend(look.unknown.iter().map(|name| ("journal", name.clone())));
             for Listed { id, head } in look.entries {
-                if !all && !self.found.has(head.as_ref()) {
-                    continue;
-                }
-                let Some(row) = self.listed(&mut journal, id, head.as_ref(), status).await? else {
-                    continue;
+                let mut work = journal.work(id, Role::List, AT_ONCE);
+                // Its checks are made here, before anything is said on the strength of its
+                // head, its place included.
+                let (state, head) = match work.run()? {
+                    Want::End(step::End::Gone) => continue,
+                    Want::End(step::End::InFlight) => (State::InFlight, head),
+                    Want::End(_) => (State::Corrupt, head),
+                    Want::Status(entry) => (State::Orphaned, Some(entry.head.clone())),
+                    want => unreachable!("a listing came to {want:?}"),
                 };
-                self.output
-                    .people(|out| writeln!(out, "{}", row.line(id, head.as_ref())))?;
-                let mut object = row.object(id, head.as_ref());
-                if let Some(head) = head.as_ref().filter(|_| all) {
-                    let instance = Bytes(head.instance.clone());
-                    object = object.put("repo", &head.repo).put("instance", &instance);
+                let here = self.found.has(head.as_ref());
+                if !all && !here && !matches!(state, State::Corrupt) {
+                    continue;
                 }
-                rows.push(object.value());
+                let (mut said, mut why) = (None, None);
+                if ask && here && failed.is_none() && matches!(state, State::Orphaned) {
+                    match self.work(&mut work).await {
+                        Ok(Worked {
+                            end: step::End::Gone | step::End::InFlight,
+                            ..
+                        }) => unreachable!("it holds the lock"),
+                        Ok(worked) => {
+                            said = worked.heard.as_ref().and_then(status);
+                            why = worked.heard.as_ref().and_then(rejected);
+                            if let (None, step::End::Open(open)) = (said, worked.end) {
+                                let open_for = Failure::open(open, &worked);
+                                match open {
+                                    // It can be asked about nowhere from here.
+                                    Open::Unsendable(_) => why = Some(open_for),
+                                    _ => failed = Some(open_for.into()),
+                                }
+                            }
+                        }
+                        Err(stopped) => failed = Some(stopped.into()),
+                    }
+                }
+                let code = why.map(|why| why.code);
+                self.listed(id, head.as_ref(), &state, said, code.as_deref())?;
+                rows.push(entry_row(id, head.as_ref(), &state, said, code.as_deref()));
             }
         }
+        unknown.extend(records.into_iter().map(|name| ("rejected", name)));
+        let unknown: Vec<String> = unknown
+            .iter()
+            .map(|(directory, name)| format!("{directory}/{}", of_file(name.to_bytes())))
+            .collect();
         self.output.people(|out| {
             let mut names = unknown.iter();
             names.try_for_each(|name| writeln!(out, "not of the journal: {}", line(name)))
         })?;
-        let table = Object::new().put("entries", &rows);
         let unknown: Vec<&str> = unknown.iter().map(String::as_str).collect();
-        Ok(Some(Box::new(table.put("unknown", &unknown).value())))
+        let table = Object::new()
+            .put("entries", &rows)
+            .put("unknown_files", &unknown)
+            .value();
+        match failed {
+            None => Ok(Some(Box::new(table))),
+            Some(failed) => {
+                self.output.table(table);
+                Err(failed)
+            }
+        }
     }
 
-    /// One entry of a listing, or `None` if it is gone meanwhile.
-    async fn listed(
+    /// One entry of a listing, for people.
+    fn listed(
         &mut self,
-        journal: &mut Journal<'_>,
         id: EntryId,
         head: Option<&Head>,
-        status: bool,
-    ) -> Result<Option<Row>, End> {
-        let mut work = journal.work(id, Role::List, Instant::now());
-        // Its checks are made here. The host is asked only on demand.
-        let end = match work.run()? {
-            Want::End(end) => end,
-            _ if self.found.has(head) && !status => return Ok(Some(Row::new("orphaned"))),
-            _ if !status => step::End::Open(Open::Unsendable(Unsendable::Instance)),
-            _ => self.work(&mut work).await?,
-        };
-        Ok(match end {
-            step::End::Gone => None,
-            step::End::InFlight => Some(Row::new("in_flight")),
-            step::End::Settled(_) => {
-                let heard = self.link.heard().expect("it has a receipt");
-                if !give(self.output, &work, heard, true) {
-                    return Err(self.output.not_given());
-                }
-                Some(Row::asked("orphaned", self.link))
-            }
-            step::End::Open(Open::Host(Judged::Unknown | Judged::Waiting)) => {
-                Some(Row::asked("orphaned", self.link))
-            }
-            step::End::Open(open) => {
-                let code = Failure::open(open, self.link).code;
-                Some(Row::asked("orphaned", self.link).with(&code))
-            }
-            end => unreachable!("a listing came to {end:?}"),
-        })
+        state: &State,
+        said: Option<&str>,
+        code: Option<&str>,
+    ) -> Result<(), End> {
+        let mut words = vec![name(state).to_owned(), id.to_string()];
+        words.extend([said, code].into_iter().flatten().map(str::to_owned));
+        words.extend(head.map(made_by));
+        if let Some(head) = head.filter(|head| !self.found.has(Some(head))) {
+            words.push(format!("at {}", line(&of_file(&head.instance))));
+        }
+        self.output
+            .people(|out| writeln!(out, "{}", words.join(" ")))
     }
 
     async fn resend(mut self, journal: Option<Journal<'_>>, id: Option<EntryId>) -> Answer {
@@ -202,27 +203,41 @@ impl Work<'_, '_> {
         let Some(mut journal) = journal else {
             return match id {
                 Some(id) => Err(gone(id).into()),
-                None => Ok(Some(Box::new(table(Vec::new())))),
+                None => Ok(Some(Box::new(table(&Vec::new())))),
             };
         };
         let look = journal.look()?.entries.into_iter();
-        let asked: Vec<Listed> = match id {
-            Some(id) => look.filter(|listed| listed.id == id).collect(),
-            None => look
-                .filter(|listed| self.found.has(listed.head.as_ref()))
-                .collect(),
-        };
+        let asked: Vec<EntryId> = look
+            .filter(|listed| match id {
+                Some(id) => listed.id == id,
+                None => self.found.has(listed.head.as_ref()),
+            })
+            .map(|listed| listed.id)
+            .collect();
         if let (Some(id), true) = (id, asked.is_empty()) {
             return Err(gone(id).into());
         }
         // Whatever stops this command, one that was asked for is still open then.
         self.output.unsettled(!asked.is_empty());
-        let (mut rows, mut open, mut refused) = (Vec::new(), None, None);
+        let (mut rows, mut open, mut refused) = (Vec::new(), None::<End>, None);
         let only = id;
-        for Listed { id, head } in asked {
-            let mut work = journal.work(id, Role::Resend, Instant::now());
-            let end = self.work(&mut work).await?;
-            let row = match end {
+        let mut left = asked.into_iter();
+        while let Some(id) = left.next() {
+            let mut work = journal.work(id, Role::Resend, AT_ONCE);
+            let worked = match self.work(&mut work).await {
+                Ok(worked) => worked,
+                Err(stopped) => {
+                    // Nobody worked on the rest, so they are as they were.
+                    rows.extend(
+                        [id].into_iter()
+                            .chain(left)
+                            .map(|id| row(id, "kept").value()),
+                    );
+                    open.get_or_insert(stopped.into());
+                    break;
+                }
+            };
+            rows.push(match worked.end {
                 // Its own command finished it in this moment.
                 step::End::Gone if only == Some(id) => {
                     self.output.unsettled(false);
@@ -230,45 +245,52 @@ impl Work<'_, '_> {
                 }
                 step::End::Gone => continue,
                 step::End::InFlight => {
-                    open.get_or_insert(Failure::in_flight(&id.to_string()));
-                    Row::new("in_flight")
+                    open.get_or_insert(Failure::in_flight(&id.to_string()).into());
+                    row(id, "in_flight").value()
                 }
                 step::End::Settled(_) => {
-                    let heard = self.link.heard().expect("it has a receipt");
+                    let heard = worked.heard.as_ref().expect("it has a receipt");
                     if !give(self.output, &work, heard, true) {
                         return Err(self.output.not_given());
                     }
                     self.output.people(|out| {
                         writeln!(
                             out,
-                            "  it stays for its own command: `deve request abandon {id}` clears it"
+                            "  it stays for its own command: `{}` clears it",
+                            clears(id)
                         )
                     })?;
-                    if let Some(rejected) = self.link.heard().and_then(rejected) {
-                        refused.get_or_insert(rejected);
-                    }
-                    Row::asked("orphaned", self.link)
+                    refused = refused.or_else(|| rejected(heard));
+                    row(id, "settled").put("clear", clears(id).as_str()).value()
                 }
                 step::End::Open(why) => {
-                    let mut failure = Failure::open(why, self.link);
+                    let mut failure = Failure::open(why, &worked);
                     failure.text = format!("{id}: {}", failure.text);
                     self.output
                         .people(|out| writeln!(out, "not settled: {}", line(&failure.text)))?;
-                    let row = Row::asked("orphaned", self.link).with(&failure.code);
-                    open.get_or_insert(failure);
-                    row
+                    open.get_or_insert(failure.into());
+                    let waits = matches!(why, Open::Host(Judged::Waiting));
+                    row(id, if waits { "waiting" } else { "kept" }).value()
                 }
                 end => unreachable!("a resend came to {end:?}"),
-            };
-            rows.push(row.object(id, head.as_ref()).value());
+            });
         }
-        self.output.unsettled(open.is_some());
-        match open.or(refused) {
-            Some(failure) => {
-                self.output.table(table(rows));
-                Err(failure.into())
+        let table = table(&rows);
+        if let Some(open) = open {
+            self.output.table(table);
+            return Err(open);
+        }
+        // Every result is given, so this is how it ended, whatever becomes of the last line.
+        match refused {
+            Some(refused) => {
+                self.output.concluded(Outcome::Refused);
+                self.output.table(table);
+                Err(refused.into())
             }
-            None => Ok(Some(Box::new(table(rows)))),
+            None => {
+                self.output.concluded(Outcome::Done);
+                Ok(Some(Box::new(table)))
+            }
         }
     }
 
@@ -276,52 +298,71 @@ impl Work<'_, '_> {
         let Some(mut journal) = journal else {
             return Err(Failure::no_entry(id).into());
         };
-        let mut work = journal.work(id, Role::Abandon, Instant::now());
-        let stays = |why: Failure| {
-            End::from(Failure::not_abandonable(&format!(
-                "{}: {}",
-                why.code, why.text
-            )))
-        };
-        let end = match self.work(&mut work).await {
-            Ok(end) => end,
-            Err(Stopped::State(error)) => return Err(error.into()),
+        let mut work = journal.work(id, Role::Abandon, AT_ONCE);
+        let stays = |why: Failure| Failure::not_abandonable(&format!("{}: {}", why.code, why.text));
+        let why: End = match self.work(&mut work).await {
+            Err(Stopped::State(error)) => error.into(),
             // Nobody can say what became of it.
-            Err(stopped) => return Err(stays(self.found.why(stopped))),
-        };
-        let (row, record) = match end {
-            step::End::Gone => return Err(Failure::no_entry(id).into()),
-            step::End::InFlight => return Err(Failure::in_flight(&id.to_string()).into()),
-            // It is no receipt, so nothing said it yet.
-            step::End::Dequeued(Judged::Conflict) => (
-                Row::asked("removed", self.link).with("RequestConflict"),
-                work.record(),
-            ),
-            step::End::Dequeued(_) | step::End::Removed => (Row::asked("removed", self.link), None),
-            step::End::Open(Open::NotGiven) => return Err(self.output.not_given()),
-            step::End::Open(Open::Host(Judged::Unknown)) => {
-                return Err(Failure::not_abandonable(&format!(
+            Err(stopped) => stays(self.found.why(stopped)).into(),
+            Ok(worked) => match worked.end {
+                step::End::Gone => return Err(Failure::no_entry(id).into()),
+                step::End::Dequeued(_) | step::End::Removed => {
+                    self.output.concluded(Outcome::Done);
+                    return self.removed(id, &work, worked.end);
+                }
+                step::End::InFlight => Failure::in_flight(&id.to_string()).into(),
+                step::End::Open(Open::NotGiven) => self.output.not_given(),
+                step::End::Open(Open::Host(Judged::Unknown)) => Failure::not_abandonable(&format!(
                     "the host does not know the request: `deve request resend {id}` settles it once"
                 ))
-                .into());
-            }
-            step::End::Open(why) => return Err(stays(Failure::open(why, self.link))),
-            step::End::Settled(_) => unreachable!("it takes the result"),
+                .into(),
+                step::End::Open(why) => stays(Failure::open(why, &worked)).into(),
+                step::End::Settled(_) => unreachable!("it takes the result"),
+            },
         };
-        let record = record.map(|path| path.to_string_lossy().into_owned());
+        self.output.table(row(id, "kept").value());
+        Err(why)
+    }
+
+    /// The entry is gone. A conflict is no receipt, so nothing said yet where it is kept.
+    fn removed(&mut self, id: EntryId, work: &journal::Work<'_>, end: step::End) -> Answer {
+        let conflict = end == step::End::Dequeued(Judged::Conflict);
+        let record = work.record().filter(|_| conflict);
         self.output.people(|out| {
-            writeln!(out, "{}", row.line(id, None))?;
-            match &record {
-                Some(record) => writeln!(out, "  record {}", line(record)),
+            writeln!(out, "removed {id}")?;
+            match record {
+                Some(record) => writeln!(out, "  RequestConflict, record {}", line(&file(record))),
                 None => Ok(()),
             }
         })?;
-        let head = work.entry().map(|entry| &entry.head);
-        let object = row.object(id, head).put("record", &record.as_deref());
-        Ok(Some(Box::new(object.value())))
+        Ok(Some(Box::new(row(id, "removed").value())))
     }
 }
 
-fn table(rows: Vec<Json>) -> Json {
-    Object::new().put("entries", &rows).value()
+fn name(state: &State) -> &'static str {
+    match state {
+        State::InFlight => "in_flight",
+        State::Corrupt => "corrupt",
+        State::Orphaned => "orphaned",
+    }
+}
+
+/// One entry of a listing, for programs.
+fn entry_row(
+    id: EntryId,
+    head: Option<&Head>,
+    state: &State,
+    said: Option<&str>,
+    code: Option<&str>,
+) -> Json {
+    Object::new()
+        .put("creating_key", &id.0.creating_key)
+        .put("request_id", &id.0.request_id)
+        .put("method", &head.map(|head| head.method.as_str()))
+        .put("created", &head.and_then(|head| head.created))
+        .put("state", name(state))
+        .put("status", &said)
+        // What an answer says of a rejection. Why there is none is for people.
+        .put("code", &said.and(code))
+        .value()
 }

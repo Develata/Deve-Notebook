@@ -2,6 +2,7 @@
 mod check;
 mod driver;
 mod stage;
+pub use check::fingerprint;
 pub use driver::Client;
 pub use stage::{Content, Event, Installable};
 

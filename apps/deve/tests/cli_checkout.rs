@@ -342,9 +342,12 @@ fn a_killed_checkout_leaves_its_target_whole_or_absent() {
             private(&out);
             let target = out.join("new");
             let mark = f.base.path().join(format!("mark{stop}"));
-            let Some(step) = killed(&line(&target), stop, &mark, Path::new("/dev/null")) else {
-                assert_eq!(names(&out), ["new"]);
-                break;
+            let step = match killed(&line(&target), stop, &mark, Path::new("/dev/null")) {
+                Ok(step) => step,
+                Err(exit) => {
+                    assert_eq!((exit, names(&out)), (0, vec!["new".to_owned()]));
+                    break;
+                }
             };
             let whole = ["linked", "published"].contains(&&step[..]);
             assert_eq!(target.exists(), whole, "{step}");

@@ -13,7 +13,7 @@ use crate::{
         step::{Open, Unsendable},
     },
     launch,
-    session::{CallError, Heard, Link, Refusal, Stopped},
+    session::{CallError, Heard, Refusal, Stopped, Worked},
     state::{LookupError, StateError},
 };
 use deve_model::{
@@ -113,7 +113,10 @@ impl Failure {
                 "input",
                 "a splice starts before the end of the one before it",
             ),
-            FieldError::Unsupported => ("input", "the host takes no whole text"),
+            FieldError::Unsupported => (
+                "input",
+                "this version takes no whole text yet: say what changed with --splices",
+            ),
         };
         let error = match error {
             FieldError::InvalidParams(reason) => {
@@ -184,12 +187,14 @@ impl Failure {
         Self::new("NeedsConfirmation", text)
     }
 
-    /// A result of an earlier command of this action was given (S2 §1.8).
-    pub fn recovered() -> Self {
-        Self::new(
-            "RecoveredPending",
-            "an earlier request of this action has its result now, and this command did nothing: run it again if it is still wanted",
-        )
+    /// A result of an earlier command of this action was given (S2 §1.8). `left`: what
+    /// became of the others.
+    pub fn recovered(left: &str) -> Self {
+        let mut text = "an earlier request of this action has its result now, and this command did nothing: run it again if it is still wanted".to_owned();
+        if !left.is_empty() {
+            text.push_str(&format!(". Not settled: {left}"));
+        }
+        Self::new("RecoveredPending", text)
     }
 
     /// Another process works on the entry.
@@ -219,9 +224,8 @@ impl Failure {
     }
 
     /// Why an entry stays without a result.
-    pub fn open(open: Open, link: &Link) -> Self {
-        let heard = link.heard();
-        match (open, heard) {
+    pub fn open(open: Open, worked: &Worked) -> Self {
+        match (open, &worked.heard) {
             (Open::Host(_), Some(Heard::Refused(refusal))) => Self {
                 detail: Some(refusal.detail.clone()),
                 ..Self::new(refusal.code.name(), refusal.text.clone())
@@ -257,7 +261,10 @@ impl Failure {
                 "RequestUnanswered",
                 format!(
                     "the host gave no answer after three reconnections: {}",
-                    link.missed().unwrap_or("the connection was lost")
+                    worked
+                        .missed
+                        .as_deref()
+                        .unwrap_or("the connection was lost")
                 ),
             ),
         }
@@ -279,7 +286,7 @@ impl Failure {
                 };
                 failed.after(Start {
                     hint: Some(format!(
-                        "a new host found the store damaged again: restore a backup, or {way}"
+                        "the store is damaged, and another host did not help: restore a backup, or {way}"
                     )),
                     ..Start::default()
                 })
@@ -375,7 +382,15 @@ impl From<StateError> for Failure {
         match error {
             StateError::Insecure { path } => Self::new(
                 "StateInsecure",
-                format!("{path:?} must be a directory of yours alone, mode 0700, without an ACL"),
+                format!(
+                    "{path:?} must be yours alone: a directory with mode 0700, or a file with 0600, and without an ACL"
+                ),
+            ),
+            StateError::InsideStore { path } => Self::new(
+                "StateInsecure",
+                format!(
+                    "{path:?} is inside the store: what is there would be lost with it, so give another --state-dir"
+                ),
             ),
             StateError::Io { path, source } => Self::new("StateIo", at(&path, &source)),
         }

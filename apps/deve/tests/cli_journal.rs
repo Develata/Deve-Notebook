@@ -10,33 +10,43 @@ use common::{
     cli::{ask, asked, last_line, result, root, said},
     faults::{COMMIT_ERRORS, commit_failing, stopped_by},
     host::{command, grant::grant, raw_to},
-    reads::{committed, make, node, splice},
+    reads::{Peer, committed, make, node, splice},
     recovery::{Resend, Unresolved, pages},
-    relay::{Fate, answered, behind},
+    relay::{Fate, answered, behind, method},
     writes::{
-        Gate, Lossy, action, commits, copy_store, created, end_host, entries, files, inside, leave,
-        listing, request, sent, status_of, tell, text, with_cli,
+        Gate, Lossy, about, action, base, commits, copy_store, create_left, created, end_host,
+        entries, files, heard, in_list, inside, is, leave, leave_of, list, listing, request,
+        request_of, sent, settled, status_of, table, tell, text, with_cli,
     },
 };
 use deve_app::{
     device::{DeviceKey, KeyStore},
-    journal::{EntryId, Journal, Target, TargetKind, Want, step::Role},
+    journal::{EntryId, Journal, Patience, Target, TargetKind, Want, step::Role},
     state::{self, StateRoot},
 };
 use deve_model::{
-    BranchId, Frontier, IntentId, NodeId, NodeKind,
+    NodeId, NodeKind, SignerKey,
     json::Encode,
     request::{Command, CommandBase, RequestV1},
-    wire::{Call, Empty, Error, FatalDetail, FatalOutcome, StatusOutcome},
+    wire::{
+        Call, Empty, Error, FatalDetail, FatalOutcome, InvalidParamsDetail, ParamRule,
+        StatusOutcome,
+    },
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::pipe,
+    os::unix::fs::symlink,
+    path::PathBuf,
     process::Stdio,
     slice::from_ref,
-    sync::{Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -66,28 +76,21 @@ fn names(nodes: &[(String, NodeKind, NodeId)]) -> Vec<&str> {
     names
 }
 
-/// The rows of a command on the journal: each entry's ID, state, status and code.
-fn rows(result: &Value) -> Vec<(String, String, String, String)> {
-    let text = |row: &Value, member: &str| row[member].as_str().unwrap_or("").to_owned();
-    let row = |row: &Value| {
-        (
-            text(row, "id"),
-            text(row, "state"),
-            text(row, "status"),
-            text(row, "code"),
-        )
-    };
-    result["entries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(row)
-        .collect()
+/// The file of an entry.
+fn at(f: &Fixture, entry: &str) -> PathBuf {
+    root(f).join("journal").join(format!("{entry}.req"))
 }
 
-fn row(id: &str, state: &str, status: &str, code: &str) -> (String, String, String, String) {
-    (id.into(), state.into(), status.into(), code.into())
+/// What the host says of a settled request, by a raw client, as programs get it.
+async fn receipt(f: &Fixture, peer: &mut Peer, request: &Value) -> Value {
+    match status_of(f, peer, request).await {
+        StatusOutcome::Receipt(receipt) => serde_json::from_str(&receipt.to_json()).unwrap(),
+        other => panic!("not settled: {other:?}"),
+    }
 }
+
+/// How often a lost answer is asked for.
+const STATUSES: usize = 3;
 
 /// A create whose reply was lost has its receipt given to the next run, which makes
 /// nothing. The run after that is a new action.
@@ -110,6 +113,7 @@ fn cli_journal_rerun_stops() {
         assert_eq!((again.exit, again.code()), (1, "RecoveredPending"));
         let settled = again.earlier();
         assert_eq!(settled["request"], request);
+        assert_eq!(settled["receipt"], receipt(&f, &mut peer, &request).await);
         assert_eq!(nodes, [("a".to_owned(), NodeKind::Doc, created(settled))]);
         assert_eq!(settled.get("next_base"), None, "a status has none");
         assert!(entries(front).is_empty());
@@ -157,13 +161,19 @@ fn cli_journal_rerun_guard() {
         let entry = entries(&front);
         assert_eq!(entry.len(), 1);
 
-        // The path leads to another node now, and the old one is known by its ID. A third
-        // way to the old one, a new path, is found once that is looked up.
+        // The path leads to another node now, whichever way it is spelled, and the old one is
+        // known by its ID. A last way to the old one, a new path, is found once that is
+        // looked up.
         let args = ["--path", "/dir", "--name", "old"];
         commits(&front, &["tree", "rename"], &args);
         let new = commits(&front, &["dir", "create"], &["--path", "/dir"]);
         let before = sent(&seen);
-        for args in [["--path", "/dir"], ["--id", &old], ["--path", "/old"]] {
+        for args in [
+            ["--path", "/dir"],
+            ["--path-encoded", "/%64ir"],
+            ["--id", &old],
+            ["--path", "/old"],
+        ] {
             let told = delete(&args);
             assert_eq!(
                 (told.exit, told.code()),
@@ -179,7 +189,7 @@ fn cli_journal_rerun_guard() {
         assert_eq!(listing(&mut peer, NodeId::TRASH).await, []);
         // Each of them sent the old one again, and nothing else.
         let now = sent(&seen);
-        assert_eq!(now.len(), before.len() + 3);
+        assert_eq!(now.len(), before.len() + 4);
         assert!(now[before.len()..].iter().all(|id| entry[0].ends_with(id)));
 
         // At a terminal it asks. Only a yes goes on.
@@ -202,6 +212,40 @@ fn cli_journal_rerun_guard() {
         assert_eq!(told.own()["receipt"]["state"], "committed");
         assert_eq!(told.named(), entry, "and the old one is still named");
         assert_eq!(listing(&mut peer, NodeId::TRASH).await.len(), 2);
+    });
+}
+
+/// An ID that a user gives is known, whatever it is and whether there is such a node.
+#[test]
+fn an_action_on_any_id_is_found_again() {
+    with_cli(async {
+        let mut f = Fixture::initialized();
+        let (front, seen) = behind(&mut f, |_| Fate::Pass);
+        let host = f.start();
+        let mut peer = host.client().await.0;
+        for (n, byte) in [(0x31, 0xfe), (0x32, 0xab)] {
+            let nobody = NodeId([byte; 32]);
+            let delete = Command::TreeDelete {
+                node: nobody,
+                base: base(n),
+            };
+            let target = Target {
+                kind: TargetKind::Node,
+                id: nobody.0.to_vec(),
+            };
+            let action = action(&front, "tree.delete", Some(target), None);
+            let delete = request(&f, delete);
+            let entry = leave(&front, &action, n, None, delete);
+            let request = request_of(&front, &entry);
+            let told = tell(&front, &["tree", "delete"], &["--id", &id(nobody)]);
+            assert_eq!((told.exit, told.code()), (1, "RecoveredPending"));
+            let names = common::writes::names(&told.earlier()["request"]);
+            assert_eq!(names, request);
+            let receipt = receipt(&f, &mut peer, &request).await;
+            assert_eq!(told.earlier()["receipt"], receipt);
+            assert_eq!(sent(&seen).last().unwrap(), &entry[65..]);
+        }
+        assert_eq!(sent(&seen).len(), 2, "no request of its own");
     });
 }
 
@@ -287,6 +331,10 @@ fn cli_journal_own_action() {
             assert_eq!(named["target"], parent);
             assert!(named["created"].is_string() || named["created"].is_u64());
         }
+        let number = request["request_id"].as_str().unwrap();
+        let about = about(&lossy.seen);
+        let about = about.iter().filter(|(_, id)| id == number).count();
+        assert_eq!(about, 1 + STATUSES, "nobody asks once it is lost");
         let status = status_of(&f, &mut peer, &request).await;
         assert_eq!(status, StatusOutcome::Unknown);
         assert_eq!(entries(front), from_ref(&entry));
@@ -319,15 +367,17 @@ fn cli_journal_result_waits() {
         let front = &lossy.front;
         let (request, entry) = lost(&lossy, &["doc", "create"], &["--path", "/a"]);
         lossy.back();
+        let kept = fs::read(at(front, &entry)).unwrap();
         let resend = || tell(front, &["request", "resend"], &[&entry]);
         // The first settles it, and the second only asks.
         for _ in 0..2 {
             let shown = resend();
             assert_eq!(shown.exit, 0, "{shown:?}");
             assert_eq!(shown.earlier()["request"], request);
-            let expected = row(&entry, "orphaned", "committed", "");
-            assert_eq!(rows(&shown.last["result"]), [expected]);
-            assert_eq!(entries(front), from_ref(&entry));
+            let receipt = receipt(&f, &mut peer, &request).await;
+            assert_eq!(shown.earlier()["receipt"], receipt);
+            assert_eq!(shown.last["result"], table([settled(&entry)]));
+            assert!(fs::read(at(front, &entry)).unwrap() == kept);
         }
         assert_eq!(sent(&lossy.seen).len(), 2, "lost once, and sent once more");
         let (_, out, _) = said(ask(front, &["request", "resend"], &["--all"]));
@@ -340,36 +390,15 @@ fn cli_journal_result_waits() {
         let again = create();
         assert_eq!((again.exit, again.code()), (1, "RecoveredPending"));
         assert_eq!(again.earlier()["request"], request);
+        let receipt = receipt(&f, &mut peer, &request).await;
+        assert_eq!(again.earlier()["receipt"], receipt);
         assert!(entries(front).is_empty());
+        assert_eq!(sent(&lossy.seen).len(), 2);
         assert_eq!(create().code(), "NameExists", "it is a new action now");
         assert_eq!(names(&listing(&mut peer, NodeId::ROOT).await), ["a"]);
         let gone = resend();
         assert_eq!((gone.exit, gone.code()), (1, "EntryNotFound"));
     });
-}
-
-fn base(intent: u8) -> CommandBase {
-    CommandBase {
-        branch: BranchId::MAIN,
-        base: Frontier::root(),
-        intent: IntentId([intent; 16]),
-    }
-}
-
-/// Leave a create of a document that was never sent.
-fn create_left(f: &Fixture, number: u8, name: &str, created: Option<u64>) -> String {
-    let create = Command::DocCreate {
-        parent: NodeId::ROOT,
-        base: base(number),
-        name,
-    };
-    let parent = Target {
-        kind: TargetKind::Parent,
-        id: NodeId::ROOT.0.to_vec(),
-    };
-    let input = format!("/{name}");
-    let action = action(f, "doc.create", Some(parent), Some(&input));
-    leave(f, &action, number, created, request(f, create))
 }
 
 #[test]
@@ -387,9 +416,15 @@ fn cli_journal_order() {
             create_left(&front, 0x33, "d", Some(1_700_000_000)),
         ];
         let listed = result(ask(&front, &["request", "list"], &[]));
-        let ids: Vec<_> = rows(&listed).into_iter().map(|(id, ..)| id).collect();
-        assert_eq!(ids, left);
-        assert_eq!(listed["entries"][2].get("created"), None);
+        let times = [
+            Some("1800000000"),
+            Some("1800000000"),
+            None,
+            Some("1700000000"),
+        ];
+        let row =
+            |(entry, time): (&String, _)| in_list(entry, "orphaned", json!({"created": time}));
+        assert_eq!(listed, list(left.iter().zip(times).map(row)));
 
         let told = tell(&front, &["request", "resend"], &["--all"]);
         assert_eq!(told.exit, 0, "{told:?}");
@@ -434,17 +469,18 @@ fn cli_journal_in_flight() {
         let entry = &entry[0];
 
         let listed = result(ask(front, &["request", "list"], &["--status"]));
-        assert_eq!(rows(&listed), [row(entry, "in_flight", "", "")]);
+        let time = &listed["entries"][0]["created"];
+        assert!(time.is_string());
+        let row = in_list(entry, "in_flight", json!({"created": time}));
+        assert_eq!(listed, list([row]));
         for args in [&entry[..], "--all"] {
             let told = tell(front, &["request", "resend"], &[args]);
             assert_eq!((told.exit, told.code()), (3, "RequestInFlight"));
-            assert_eq!(
-                rows(&told.last["result"]),
-                [row(entry, "in_flight", "", "")]
-            );
+            assert_eq!(told.last["result"], table([is(entry, "in_flight")]));
         }
         let told = tell(front, &["request", "abandon"], &[entry]);
         assert_eq!((told.exit, told.code()), (1, "RequestInFlight"));
+        assert_eq!(told.last["result"], is(entry, "kept"));
         // Another action passes it, and does not name it.
         let args = ["--path", "/dir", "--name", "new"];
         let other = tell(front, &["tree", "rename"], &args);
@@ -458,7 +494,11 @@ fn cli_journal_in_flight() {
             &["doc", "create"],
             &["--path", "/a", "--deadline-ms", "1500"],
         );
-        assert!(started.elapsed() >= Duration::from_millis(1500));
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_millis(1500) && took < WAIT / 2,
+            "{took:?}"
+        );
         assert_eq!((late.exit, late.code()), (1, "RequestInFlight"));
         assert!(late.last.get("request").is_none());
         assert_eq!(entries(front), from_ref(entry));
@@ -471,6 +511,8 @@ fn cli_journal_in_flight() {
             }
         });
         waiting.recv_timeout(WAIT).unwrap();
+        assert!(!second.is_finished());
+        assert_eq!(sent(&gate.seen).len(), 2, "the first one's, and the rename");
         gate.open();
         let out = first.output(Instant::now() + WAIT);
         assert_eq!(out.status.code(), Some(0), "{out:?}");
@@ -484,11 +526,19 @@ fn cli_journal_in_flight() {
     });
 }
 
-/// Three ways to damage an entry, and what each command does with it.
+/// The ways to damage an entry, and what each command does with it.
 #[test]
 fn cli_journal_corrupt_entry() {
     with_cli(async {
-        for damage in ["request", "id", "name", "head"] {
+        for damage in [
+            "request",
+            "digest",
+            "id",
+            "name",
+            "head",
+            "directory",
+            "link",
+        ] {
             let mut f = Fixture::initialized();
             let (front, seen) = behind(&mut f, |_| Fate::Pass);
             let host = f.start();
@@ -509,11 +559,16 @@ fn cli_journal_corrupt_entry() {
                     bytes[n] ^= 1;
                     fs::write(&path, &bytes).unwrap();
                 }
-                // Another number, and a checksum that fits.
-                "id" => {
-                    let n = at(&bytes, &[9; 16]);
-                    bytes[n..n + 16].fill(8);
+                // Another number, or another request, and a checksum that fits.
+                "id" | "digest" => {
                     let end = bytes.len() - 32;
+                    match damage {
+                        "id" => {
+                            let n = at(&bytes, &[9; 16]);
+                            bytes[n..n + 16].fill(8);
+                        }
+                        _ => bytes[end - 1] ^= 1,
+                    }
                     let checksum = Sha256::digest(&bytes[..end]);
                     bytes[end..].copy_from_slice(&checksum);
                     fs::write(&path, &bytes).unwrap();
@@ -522,38 +577,61 @@ fn cli_journal_corrupt_entry() {
                     entry = format!("{}{}", &entry[..65], "08".repeat(16));
                     fs::rename(&path, journal.join(format!("{entry}.req"))).unwrap();
                 }
-                _ => fs::write(&path, &bytes[..40]).unwrap(),
+                "head" => fs::write(&path, &bytes[..40]).unwrap(),
+                // A good file, and a name in the journal that is not that file's.
+                _ => {
+                    fs::rename(&path, journal.join("aside")).unwrap();
+                    match damage {
+                        "link" => symlink("aside", &path).unwrap(),
+                        _ => fs::create_dir(&path).unwrap(),
+                    }
+                }
             }
+            let headless = ["head", "directory", "link"].contains(&damage);
             let path = journal.join(format!("{entry}.req"));
-            let kept = fs::read(&path).unwrap();
+            let kept = fs::read(&path).ok();
 
+            let of_a_head = match headless {
+                true => json!({"method": null}),
+                false => json!({"created": "1800000000"}),
+            };
+            let row = json!([in_list(&entry, "corrupt", of_a_head)]);
             for args in [&[][..], &["--status"], &["--all"]] {
                 let listed = result(ask(&front, &["request", "list"], args));
-                let expected = row(&entry, "orphaned", "", "JournalCorrupt");
-                assert_eq!(rows(&listed), [expected], "{damage}");
+                assert_eq!(listed["entries"], row, "{damage}");
             }
             for args in [&entry[..], "--all"] {
                 let told = tell(&front, &["request", "resend"], &[args]);
                 assert_eq!((told.exit, told.code()), (3, "JournalCorrupt"), "{damage}");
+                assert_eq!(told.last["result"], table([is(&entry, "kept")]));
             }
             let other = tell(&front, &["doc", "create"], &["--path", "/dir/b"]);
             assert_eq!(other.exit, 0, "{damage}: {other:?}");
             assert_eq!(other.named(), from_ref(&entry));
+            assert!(about(&seen).iter().all(|(method, _)| method == "write"));
             let corrupt = other.last["notices"]["entries"][0].get("corrupt");
-            assert_eq!(corrupt.is_some(), damage == "head", "only the head is read");
+            assert_eq!(corrupt.is_some(), headless, "only the head is read");
             assert_eq!(sent(&seen).len(), 1, "{damage}: only the other one");
-            assert!(fs::read(&path).unwrap() == kept, "{damage}");
+            assert!(fs::read(&path).ok() == kept, "{damage}");
 
             // The same action may be another one's repetition, as far as the head says so.
             let same = tell(&front, &["doc", "create"], &["--path", "/a"]);
-            match damage {
-                "head" => assert_eq!(same.exit, 0, "{same:?}"),
-                _ => assert_eq!((same.exit, same.code()), (1, "NeedsConfirmation")),
+            match headless {
+                true => assert_eq!(same.exit, 0, "{same:?}"),
+                false => assert_eq!((same.exit, same.code()), (1, "NeedsConfirmation")),
             }
             let gone = tell(&front, &["request", "abandon"], &[&entry]);
+            if damage == "directory" {
+                // Only its user can say what is in it.
+                assert_eq!((gone.exit, gone.code()), (1, "StateIo"), "{gone:?}");
+                assert_eq!(gone.last["result"], is(&entry, "kept"));
+                assert!(path.is_dir());
+                continue;
+            }
             assert_eq!(gone.exit, 0, "{damage}: {gone:?}");
-            assert_eq!(gone.last["result"]["state"], "removed");
-            assert!(entries(&front).is_empty() && files(&front, "rejected").is_empty());
+            assert_eq!(gone.last["result"], is(&entry, "removed"));
+            assert!(!path.exists() && files(&front, "rejected").is_empty());
+            assert_eq!(journal.join("aside").exists(), damage == "link");
         }
     });
 }
@@ -568,7 +646,9 @@ fn an_entry_of_another_key_is_only_sent_under_that_key() {
         let mut peer = host.client().await.0;
         let new = f.base.path().join("new");
         let key = DeviceKey::open_or_create(&new).unwrap().public_key();
-        let granted = f.entry(2, &grant(f.repo, key, 2, [f.genesis()].into()));
+        let first = grant(f.repo, key, 2, [f.genesis()].into());
+        let granted = f.entry(2, &first);
+        let before = deve_ledger::op_id(deve_ledger::parse_frame(&first).unwrap().body);
         committed(peer.call(&Call::EntrySubmit(granted)).await.unwrap());
         make(&f, &mut peer, 300, NodeKind::Dir, NodeId::ROOT, "dir", &[]).await;
         let (_, entry) = lost(&lossy, &["doc", "create"], &["--path", "/a"]);
@@ -583,10 +663,15 @@ fn an_entry_of_another_key_is_only_sent_under_that_key() {
             ..front
         };
         let listed = result(ask(&front, &["request", "list"], &["--status"]));
-        let expected = row(&entry, "orphaned", "", "JournalKeyUnavailable");
-        assert_eq!(rows(&listed), [expected]);
+        let time = &listed["entries"][0]["created"];
+        let row = in_list(&entry, "orphaned", json!({"created": time}));
+        assert_eq!(listed, list([row]));
+        let (_, out, _) = said(ask(&front, &["request", "list"], &["--status"]));
+        let first = format!("orphaned {entry} JournalKeyUnavailable doc.create ");
+        assert!(out.starts_with(&first), "{out}");
         let told = tell(&front, &["request", "resend"], &[&entry]);
         assert_eq!((told.exit, told.code()), (3, "JournalKeyUnavailable"));
+        assert_eq!(told.last["result"], table([is(&entry, "kept")]));
         let other = tell(&front, &["doc", "create"], &["--path", "/dir/b"]);
         assert_eq!((other.exit, other.named()), (0, vec![entry.clone()]));
         let same = tell(&front, &["doc", "create"], &["--path", "/a"]);
@@ -604,7 +689,30 @@ fn an_entry_of_another_key_is_only_sent_under_that_key() {
         assert_eq!(told.exit, 0, "{told:?}");
         assert_eq!(told.earlier()["request"]["creating_key"], entry[..64]);
         assert_eq!(times(), 1, "it was known");
-        assert!(seen.methods().contains(&"session.bind".to_owned()));
+
+        // One that the host does not know is sent under that key too, and not under the
+        // host's: here a signed entry, which any session may bring.
+        let other = SignerKey([3; 32]);
+        let frame = grant(f.repo, other, 3, [before].into());
+        let frames = [&frame[..]];
+        let signed = RequestV1::signed_entry(f.repo, &frames).unwrap();
+        let grantee = Target {
+            kind: TargetKind::Grantee,
+            id: other.0.to_vec(),
+        };
+        let action = action(&f, "grant", Some(grantee), None);
+        let old = EntryId::parse(&entry).unwrap().0.creating_key;
+        let granted = leave_of(&with_old, old, &action, 7, None, signed.encode());
+        let before = seen.calls().len();
+        let told = tell(&with_old, &["request", "resend"], &[&granted]);
+        assert_eq!(told.exit, 0, "{told:?}");
+        assert_eq!(told.earlier()["request"]["creating_key"], entry[..64]);
+        let calls = seen.calls().split_off(before);
+        let methods: Vec<_> = calls.iter().map(|call| &call["method"]).collect();
+        let way = ["hello", "session.bind", "request.status", "entry.submit"];
+        assert_eq!(methods, way);
+        assert_eq!(calls[1]["params"]["key"], entry[..64]);
+        tell(&with_old, &["request", "abandon"], &[&granted]);
 
         // Without it nobody can be asked, and it can be given up.
         let front = Fixture {
@@ -641,15 +749,22 @@ fn an_entry_of_another_place_is_never_sent() {
             ..front
         };
         let _host = f.start();
-        assert_eq!(rows(&result(ask(&front, &["request", "list"], &[]))), []);
+        assert_eq!(result(ask(&front, &["request", "list"], &[])), list([]));
         for args in [&["--all"][..], &["--all", "--status"]] {
             let all = result(ask(&front, &["request", "list"], args));
-            let expected = row(&entry, "orphaned", "", "JournalInstanceMismatch");
-            assert_eq!(rows(&all), [expected]);
-            assert_eq!(all["entries"][0]["instance"], id(&there));
+            let time = &all["entries"][0]["created"];
+            let row = in_list(&entry, "orphaned", json!({"created": time}));
+            assert_eq!(all, list([row]));
         }
+        let (_, out, _) = said(ask(&front, &["request", "list"], &["--all"]));
+        let at = format!(" at {}\n", std::str::from_utf8(&there.0).unwrap());
+        assert!(out.ends_with(&at), "{out}");
         let told = tell(&front, &["request", "resend"], &[&entry]);
         assert_eq!((told.exit, told.code()), (3, "JournalInstanceMismatch"));
+        assert_eq!(told.last["result"], table([is(&entry, "kept")]));
+        // `--all` is of this store alone.
+        let told = tell(&front, &["request", "resend"], &["--all"]);
+        assert_eq!((told.exit, &told.last["result"]), (0, &table([])));
         assert_eq!(seen.methods(), Vec::<String>::new(), "nobody was asked");
         // Its action is another store's, so nothing here is its repetition, or named.
         for path in ["/dir/b", "/a"] {
@@ -663,37 +778,109 @@ fn an_entry_of_another_place_is_never_sent() {
     });
 }
 
-/// A conflict over six hundred splices has a detail of more than a page.
+/// An edit whose rejection has a detail of more than a page: a conflict over six hundred
+/// splices. Gives the document, and what an edit of it takes.
+async fn conflicting(f: &Fixture, peer: &mut Peer) -> (NodeId, [String; 6]) {
+    const SPLICES: usize = 600;
+    let doc = make(f, peer, 300, NodeKind::Doc, NodeId::ROOT, "doc", &[]).await;
+    let whole: &'static str = "ab".repeat(SPLICES).leak();
+    let old = splice(f, peer, 301, node(doc), doc, (0, 0), whole).await;
+    let length = whole.len() as u32;
+    splice(f, peer, 302, node(doc), old, (0, length), "gone").await;
+    let splices: Vec<Value> = (0..SPLICES)
+        .map(|n| json!({"pos": 2 * n, "len": 1, "text": "x"}))
+        .collect();
+    let file = f.base.path().join("splices");
+    fs::write(&file, serde_json::to_string(&splices).unwrap()).unwrap();
+    let base = format!("heads:{}", id(old));
+    let file = file.to_str().unwrap();
+    let args = ["--path", "/doc", "--base", &base, "--splices", file];
+    (node(doc), args.map(str::to_owned))
+}
+
+/// Only a receipt that changed is asked for again. Any other refusal of a page is an answer:
+/// the entry stays, with the host's code.
+#[test]
+fn a_refused_page_is_no_lost_connection() {
+    with_cli(async {
+        for code in ["RequestConflict", "InvalidParams"] {
+            let mut f = Fixture::initialized();
+            let refuses = Arc::new(AtomicBool::new(true));
+            let still = refuses.clone();
+            let (front, seen) = behind(&mut f, move |text| {
+                let error = match code {
+                    "RequestConflict" => Error::RequestConflict(Empty {}),
+                    _ => Error::InvalidParams(InvalidParamsDetail {
+                        field: "page".into(),
+                        rule: ParamRule::NoSuchPage,
+                    }),
+                };
+                match method(text) == "request.detail" && still.load(Ordering::SeqCst) {
+                    true => answered(text, &error),
+                    false => Fate::Pass,
+                }
+            });
+            let host = f.start();
+            let mut peer = host.client().await.0;
+            let (_, args) = conflicting(&f, &mut peer).await;
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let told = tell(&front, &["doc", "edit"], &args);
+            assert_eq!((told.exit, told.code()), (3, code), "{told:?}");
+            assert!(told.settled.is_empty());
+            assert_eq!(
+                seen.methods().split_off(seen.methods().len() - 2),
+                ["doc.edit", "request.detail"]
+            );
+            assert_eq!(entries(&front).len(), 1);
+            assert!(
+                files(&front, "rejected")
+                    .iter()
+                    .all(|name| !name.ends_with(".rej"))
+            );
+            refuses.store(false, Ordering::SeqCst);
+            let told = tell(&front, &["doc", "edit"], &args);
+            assert_eq!((told.exit, told.code()), (1, "RecoveredPending"));
+            assert_eq!(files(&front, "rejected").len(), 1);
+        }
+    });
+}
+
 #[test]
 fn cli_journal_rejected_record() {
     with_cli(async {
-        const SPLICES: usize = 600;
         let mut f = Fixture::initialized();
-        // The first page is refused, as after a restore: the receipt is asked for again.
-        let refused = Mutex::new(false);
+        // The second page is refused, as after a restore: the receipt is asked for again, and
+        // every page with it.
+        let pages_asked = Mutex::new(0);
         let (front, seen) = behind(&mut f, move |text| {
-            let page = text.contains("\"method\":\"request.detail\"");
-            match page && !std::mem::replace(&mut *refused.lock().unwrap(), page) {
-                true => answered(text, &Error::PageCursorInvalidReceiptChanged(Empty {})),
-                false => Fate::Pass,
+            if method(text) != "request.detail" {
+                return Fate::Pass;
+            }
+            let mut asked = pages_asked.lock().unwrap();
+            *asked += 1;
+            match *asked {
+                2 => answered(text, &Error::PageCursorInvalidReceiptChanged(Empty {})),
+                _ => Fate::Pass,
             }
         });
         let host = f.start();
         let mut peer = host.client().await.0;
-        let doc = make(&f, &mut peer, 300, NodeKind::Doc, NodeId::ROOT, "doc", &[]).await;
-        let whole: &'static str = "ab".repeat(SPLICES).leak();
-        let old = splice(&f, &mut peer, 301, node(doc), doc, (0, 0), whole).await;
-        let length = whole.len() as u32;
-        splice(&f, &mut peer, 302, node(doc), old, (0, length), "gone").await;
-        let splices: Vec<Value> = (0..SPLICES)
-            .map(|n| json!({"pos": 2 * n, "len": 1, "text": "x"}))
-            .collect();
-        let file = f.base.path().join("splices");
-        fs::write(&file, serde_json::to_string(&splices).unwrap()).unwrap();
-        let base = format!("heads:{}", id(old));
-        let file = file.to_str().unwrap();
-        let args = ["--path", "/doc", "--base", &base, "--splices", file];
-        let told = tell(&front, &["doc", "edit"], &args);
+        let (doc, args) = conflicting(&f, &mut peer).await;
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        // The entry as it was when it had just been published.
+        let journal = root(&front).join("journal");
+        let (keep, kept) = mpsc::channel();
+        let mut command = ask(&front, &["doc", "edit"], &args);
+        command.arg("--json");
+        let edits = inside(&command, move |step| {
+            if step == "Sync" {
+                let entry = fs::read_dir(&journal).unwrap().next().unwrap().unwrap();
+                keep.send(fs::read(entry.path()).unwrap()).unwrap();
+            }
+        });
+        let (exit, out) = edits.join().unwrap();
+        let published = kept.recv().unwrap();
+        let told = heard(exit, &out);
         assert_eq!(told.exit, 1);
         assert!(told.code().starts_with("BaseConflict:"), "{told:?}");
         let settled = told.own();
@@ -728,19 +915,18 @@ fn cli_journal_rejected_record() {
         let number = settled["request"]["request_id"].as_str().unwrap();
         assert_eq!(records[0], format!("{key}-{number}-{checksum}.rej"));
         assert!(body.ends_with(&detail), "the whole detail");
-        // The entry as it was: whole, by its own checksum, and with the request's digest.
         let length = u32::from_be_bytes(body[2..6].try_into().unwrap()) as usize;
-        let (entry, own) = body[6..6 + length].split_at(length - 32);
-        assert_eq!(Sha256::digest(entry)[..], *own);
-        assert!(entry.windows(32).any(|window| window == digest));
+        assert!(body[6..6 + length] == published, "the entry as it was");
+        assert!(published.windows(32).any(|window| window == digest));
 
         assert!(entries(&front).is_empty());
-        assert_eq!(text(&mut peer, node(doc)).await, "gone");
+        assert_eq!(text(&mut peer, doc).await, "gone");
         let methods = seen.methods();
         let detail = |method: &&String| *method == "request.detail";
         let first = methods.iter().position(|method| method == "request.detail");
-        assert_eq!(methods[first.unwrap() + 1], "request.status");
-        assert_eq!(methods.iter().filter(detail).count(), 3, "{methods:?}");
+        let again = ["request.detail", "request.status", "request.detail"];
+        assert_eq!(methods[first.unwrap() + 1..][..3], again);
+        assert_eq!(methods.iter().filter(detail).count(), 4, "{methods:?}");
         let (_, out, _) = said(ask(&front, &["doc", "edit"], &args));
         assert!(
             out.contains("too long to show here: the record has it"),
@@ -763,6 +949,7 @@ fn cli_journal_restored_store() {
         lossy.back();
         let shown = tell(front, &["request", "resend"], &[&entry]);
         assert_eq!(shown.exit, 0, "{shown:?}");
+        assert_eq!(shown.earlier()["receipt"]["state"], "committed");
         drop(host);
 
         fs::rename(&f.store, f.base.path().join("replaced")).unwrap();
@@ -774,6 +961,7 @@ fn cli_journal_restored_store() {
         assert_eq!((again.exit, again.code()), (1, "RecoveredPending"));
         let settled = again.earlier();
         assert_eq!(settled["request"], request);
+        assert_eq!(settled["receipt"], receipt(&f, &mut peer, &request).await);
         let nodes = listing(&mut peer, NodeId::ROOT).await;
         assert_eq!(nodes, [("a".to_owned(), NodeKind::Doc, created(settled))]);
         assert!(settled["next_base"].is_object(), "it was settled anew");
@@ -791,15 +979,18 @@ fn cli_journal_abandon_unknown() {
         let (request, entry) = lost(&lossy, &["doc", "create"], &["--path", "/a"]);
         lossy.back();
         let mut front = lossy.front;
+        let kept = fs::read(at(&front, &entry)).unwrap();
         let abandon = |front: &Fixture| tell(front, &["request", "abandon"], &[&entry]);
         let told = abandon(&front);
         assert_eq!((told.exit, told.code()), (1, "NotAbandonable"));
+        assert_eq!(told.last["result"], is(&entry, "kept"));
         let message = told.last["error"]["message"].as_str().unwrap();
         let way = format!("deve request resend {entry}");
         assert!(message.contains(&way), "{message}");
         assert_eq!(entries(&front), from_ref(&entry));
         let status = status_of(&f, &mut peer, &request).await;
         assert_eq!(status, StatusOutcome::Unknown);
+        assert_eq!(sent(&lossy.seen).len(), 1, "it was only asked about");
 
         // Nor without an answer: nobody knows what became of it.
         let open = front.base.path().join("open");
@@ -810,7 +1001,8 @@ fn cli_journal_abandon_unknown() {
         assert_eq!((told.exit, told.code()), (1, "NotAbandonable"));
         let message = told.last["error"]["message"].as_str().unwrap();
         assert!(message.contains("EndpointRefused"), "{message}");
-        assert_eq!(entries(&front), from_ref(&entry));
+        assert_eq!(told.last["result"], is(&entry, "kept"));
+        assert!(fs::read(at(&front, &entry)).unwrap() == kept);
         front.run = run;
 
         // Settled, it goes, and its result is given a last time.
@@ -818,7 +1010,7 @@ fn cli_journal_abandon_unknown() {
         let told = abandon(&front);
         assert_eq!(told.exit, 0, "{told:?}");
         assert_eq!(told.earlier()["receipt"]["state"], "committed");
-        assert_eq!(told.last["result"]["state"], "removed");
+        assert_eq!(told.last["result"], is(&entry, "removed"));
         assert!(entries(&front).is_empty());
         assert_eq!(names(&listing(&mut peer, NodeId::ROOT).await), ["a"]);
         assert_eq!(abandon(&front).code(), "EntryNotFound");
@@ -829,7 +1021,8 @@ fn cli_journal_abandon_unknown() {
 #[test]
 fn cli_journal_abandon_waiting() {
     with_cli(async {
-        let f = Fixture::initialized();
+        let mut f = Fixture::initialized();
+        let (front, seen) = behind(&mut f, |_| Fate::Pass);
         let host = f.start();
         let mut peer = host.client().await.0;
         let missing = grant(f.repo, f.key(), 2, [f.genesis()].into());
@@ -843,22 +1036,24 @@ fn cli_journal_abandon_waiting() {
         };
         let action = action(&f, "grant", Some(grantee), None);
         let digest = signed.digest();
-        let entry = leave(&f, &action, 7, Some(1_800_000_000), signed.encode());
+        let entry = leave(&front, &action, 7, Some(1_800_000_000), signed.encode());
 
-        let told = tell(&f, &["request", "resend"], &[&entry]);
+        let told = tell(&front, &["request", "resend"], &[&entry]);
         assert_eq!((told.exit, told.code()), (3, "RequestWaiting"));
         assert_eq!(told.last["error"]["detail"]["count"], 1, "{told:?}");
-        let expected = row(&entry, "orphaned", "waiting", "RequestWaiting");
-        assert_eq!(rows(&told.last["result"]), [expected]);
-        let listed = result(ask(&f, &["request", "list"], &["--status"]));
-        assert_eq!(rows(&listed), [row(&entry, "orphaned", "waiting", "")]);
-        assert_eq!(listed["entries"][0]["target"]["kind"], "grantee");
+        assert_eq!(told.last["result"], table([is(&entry, "waiting")]));
+        let listed = result(ask(&front, &["request", "list"], &["--status"]));
+        let more = json!({"method": "grant", "created": "1800000000", "status": "waiting"});
+        assert_eq!(listed, list([in_list(&entry, "orphaned", more)]));
 
-        let told = tell(&f, &["request", "abandon"], &[&entry]);
+        let before = seen.methods().len();
+        let told = tell(&front, &["request", "abandon"], &[&entry]);
         assert_eq!(told.exit, 0, "{told:?}");
         assert!(told.settled.is_empty());
-        let listed = result(ask(&f, &["request", "list"], &["--all"]));
-        assert_eq!(rows(&listed), []);
+        assert_eq!(told.last["result"], is(&entry, "removed"));
+        assert_eq!(seen.methods()[before..], ["hello", "request.status"]);
+        let listed = result(ask(&front, &["request", "list"], &["--all"]));
+        assert_eq!(listed, list([]));
         let request = json!({
             "creating_key": id(f.key()),
             "request_id": "07".repeat(16),
@@ -879,7 +1074,7 @@ fn cli_journal_list() {
         let mut f = Fixture::initialized();
         // Nothing is made for it, and no host is started.
         let none = result(ask(&f, &["request", "list"], &["--status"]));
-        assert_eq!(none, json!({"entries": [], "unknown": []}));
+        assert_eq!(none, list([]));
         assert!(!root(&f).exists() && !f.socket().exists());
 
         let lossy = Lossy::new(&mut f, "doc.create", false);
@@ -894,21 +1089,41 @@ fn cli_journal_list() {
         let after = now();
         let hellos = lossy.seen.methods().len();
         let listed = result(ask(front, &["request", "list"], &[]));
-        assert_eq!(rows(&listed), [row(&entry, "orphaned", "", "")]);
-        let shown = &listed["entries"][0];
-        assert_eq!(shown["method"], "doc.create");
-        assert_eq!(shown["input"], "/a");
-        let created: u64 = shown["created"].as_str().unwrap().parse().unwrap();
-        assert!((before..=after).contains(&created));
+        let time = listed["entries"][0]["created"].as_str().unwrap();
+        let row = in_list(&entry, "orphaned", json!({"created": time}));
+        assert_eq!(listed, list([row]));
+        assert!((before..=after).contains(&time.parse().unwrap()));
         assert_eq!(lossy.seen.methods().len(), hellos, "nobody was asked");
 
+        // Beside it a damaged one, one that nobody sent, and one for a taken name, which the
+        // host has rejected. Each has its own answer, and no result is given.
         lossy.back();
+        let damaged = create_left(front, 0x31, "b", None);
+        let mut bytes = fs::read(at(front, &damaged)).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        fs::write(at(front, &damaged), bytes).unwrap();
+        let fresh = create_left(front, 0x32, "c", None);
+        let taken = create_left(front, 0x33, "a", None);
+        tell(front, &["request", "resend"], &[&taken]);
+        let written = sent(&lossy.seen).len();
         let told = tell(front, &["request", "list"], &["--status"]);
-        assert_eq!(told.exit, 0);
-        assert_eq!(told.earlier()["receipt"]["state"], "committed");
-        let expected = row(&entry, "orphaned", "committed", "");
-        assert_eq!(rows(&told.last["result"]), [expected]);
-        assert_eq!(entries(front), from_ref(&entry), "and it stays");
+        assert_eq!((told.exit, told.settled.len()), (0, 0));
+        let committed = json!({"created": time, "status": "committed"});
+        let rejected = json!({"status": "rejected", "code": "NameExists"});
+        let expected = [
+            in_list(&entry, "orphaned", committed),
+            in_list(&damaged, "corrupt", json!({})),
+            in_list(&fresh, "orphaned", json!({"status": "unknown"})),
+            in_list(&taken, "orphaned", rejected),
+        ];
+        assert_eq!(told.last["result"], list(expected));
+        assert_eq!(sent(&lossy.seen).len(), written, "and nothing is sent");
+        assert_eq!(entries(front).len(), 4, "they stay");
+        let (_, out, _) = said(ask(front, &["request", "list"], &["--status"]));
+        assert_eq!(out.lines().count(), 4, "nor for people: {out}");
+        for left in [&damaged, &fresh, &taken] {
+            fs::remove_file(at(front, left)).unwrap();
+        }
 
         // What is not the journal's is named, and left alone.
         let journal = root(front).join("journal");
@@ -917,7 +1132,7 @@ fn cli_journal_list() {
         fs::write(root(front).join("rejected/other"), "mine").unwrap();
         let listed = result(ask(front, &["request", "list"], &[]));
         let unknown = json!(["journal/notes\n.txt", "rejected/other"]);
-        assert_eq!(listed["unknown"], unknown);
+        assert_eq!(listed["unknown_files"], unknown);
         let (exit, out, err) = said(ask(front, &["request", "list"], &[]));
         assert_eq!((exit, &err[..]), (0, ""));
         let lines: Vec<_> = out.lines().collect();
@@ -1021,18 +1236,29 @@ fn a_request_whose_id_was_used_is_only_given_up() {
         );
         let told = tell(&front, &["request", "resend"], &[&entry]);
         assert_eq!((told.exit, told.code()), (3, "RequestConflict"));
+        assert_eq!(told.last["result"], table([is(&entry, "kept")]));
+        let listed = result(ask(&front, &["request", "list"], &["--status"]));
+        let row = in_list(&entry, "orphaned", json!({"status": "conflict"}));
+        assert_eq!(listed, list([row]));
         let same = tell(&front, &["doc", "create"], &["--path", "/a"]);
         assert_eq!((same.exit, same.code()), (1, "NeedsConfirmation"));
         assert_eq!(sent(&seen), Vec::<String>::new());
 
-        let told = tell(&front, &["request", "abandon"], &[&entry]);
-        assert_eq!(told.exit, 0, "{told:?}");
-        assert!(told.settled.is_empty(), "it is no receipt");
-        assert_eq!(told.last["result"]["code"], "RequestConflict");
+        let published = fs::read(at(&front, &entry)).unwrap();
+        let (exit, out, err) = said(ask(&front, &["request", "abandon"], &[&entry]));
+        assert_eq!((exit, &err[..]), (0, ""), "it is no receipt: {out}");
         let records = files(&front, "rejected");
         assert_eq!(records.len(), 1);
         let record = root(&front).join("rejected").join(&records[0]);
-        assert_eq!(told.last["result"]["record"], record.to_str().unwrap());
+        let expected = format!(
+            "removed {entry}\n  RequestConflict, record {}\n",
+            record.display()
+        );
+        assert_eq!(out, expected);
+        // The entry as it was, and that another request had its ID.
+        let record = fs::read(record).unwrap();
+        let (kept, outcome) = record[6..record.len() - 32].split_at(published.len());
+        assert!(kept == published && outcome == [2]);
         assert!(entries(&front).is_empty());
         assert_eq!(names(&listing(&mut peer, NodeId::ROOT).await), ["other"]);
     });
@@ -1048,8 +1274,14 @@ fn a_lost_reply_is_asked_for_three_times() {
         lost(&lossy, &["doc", "create"], &["--path", "/a"]);
         let methods = lossy.seen.methods();
         let at = methods.iter().position(|method| method == "doc.create");
-        let again = ["hello", "request.status"].repeat(3);
+        let again = ["hello", "request.status"].repeat(STATUSES);
         assert_eq!(methods[at.unwrap() + 1..], again);
+        let names = |call: Value| ["request_id", "digest"].map(|name| call["params"][name].clone());
+        let mut calls = lossy.seen.calls();
+        calls.retain(|call| call["params"].get("digest").is_some());
+        let about: Vec<_> = calls.into_iter().map(names).collect();
+        assert_eq!(about.len(), 1 + STATUSES);
+        assert!(about.iter().all(|one| *one == about[0]), "{about:?}");
     });
 }
 
@@ -1097,25 +1329,28 @@ fn a_store_that_stays_damaged_is_reported() {
 fn a_resend_out_of_time_leaves_the_entry() {
     with_cli(async {
         let mut f = Fixture::initialized();
-        let (front, _) = behind(&mut f, |text| {
-            match text.contains("\"method\":\"request.status\"") {
-                true => Fate::Hold,
-                false => Fate::Pass,
-            }
+        let (front, seen) = behind(&mut f, |text| match method(text) == "request.status" {
+            true => Fate::Hold,
+            false => Fate::Pass,
         });
         let _host = f.start();
         let entry = create_left(&front, 0x31, "a", None);
+        let kept = fs::read(at(&front, &entry)).unwrap();
         let late = |words: &[&str], args: &[&str]| {
             tell(&front, words, &[args, &["--deadline-ms", "1500"]].concat())
         };
         let told = late(&["request", "resend"], &[&entry]);
         assert_eq!((told.exit, told.code()), (3, "DeadlineExceeded"));
+        assert_eq!(told.last["result"], table([is(&entry, "kept")]));
         let told = late(&["request", "abandon"], &[&entry]);
         assert_eq!((told.exit, told.code()), (1, "NotAbandonable"));
+        assert_eq!(told.last["result"], is(&entry, "kept"));
         // The command's own request is not made yet.
         let told = late(&["doc", "create"], &["--path", "/a"]);
         assert_eq!((told.exit, told.code()), (1, "DeadlineExceeded"));
-        assert_eq!(entries(&front), [entry]);
+        assert_eq!(entries(&front), from_ref(&entry));
+        assert!(fs::read(at(&front, &entry)).unwrap() == kept);
+        assert!(sent(&seen).is_empty());
     });
 }
 
@@ -1140,20 +1375,27 @@ fn a_rerun_waits_half_a_minute_in_all() {
             .zip(&held)
             .map(|(journal, id)| {
                 let id = EntryId::parse(id).unwrap();
-                let mut work = journal.work(id, Role::Resend, Instant::now());
+                let mut work = journal.work(id, Role::Resend, Patience::For(Duration::ZERO));
                 assert!(matches!(work.run().unwrap(), Want::Status(_)));
                 work
             })
             .collect();
+        // A deadline of the user's own takes its place, also where it is a longer one.
         let started = Instant::now();
-        let create = ask(&f, &["doc", "create"], &["--path", "/a", "--json"]);
-        let out = Running::spawn(create).output(started + Duration::from_secs(50));
-        let took = started.elapsed();
-        assert_eq!(out.status.code(), Some(1), "{out:?}");
-        let out = String::from_utf8(out.stdout).unwrap();
-        assert!(out.contains("RequestInFlight"), "{out}");
-        let half = Duration::from_secs(30);
-        assert!(took >= half && took < half + WAIT, "{took:?}");
+        let create = |more: &[&str]| {
+            let args = [&["--path", "/a", "--json"], more].concat();
+            Running::spawn(ask(&f, &["doc", "create"], &args))
+        };
+        let (short, long) = (create(&[]), create(&["--deadline-ms", "36000"]));
+        for (waits, seconds) in [(short, 30), (long, 36)] {
+            let out = waits.output(started + Duration::from_secs(55));
+            let took = started.elapsed();
+            assert_eq!(out.status.code(), Some(1), "{out:?}");
+            let out = String::from_utf8(out.stdout).unwrap();
+            assert!(out.contains("RequestInFlight"), "{out}");
+            let bound = Duration::from_secs(seconds);
+            assert!(took >= bound && took < bound + WAIT / 2, "{took:?}");
+        }
         drop(works);
     });
 }
@@ -1174,6 +1416,9 @@ fn a_journal_out_of_reach_stops_a_command() {
         for (place, mode, code) in [
             (&journal, 0o755, "StateInsecure"),
             (&file, 0o000, "StateIo"),
+            // Another user could read it, or could have written it.
+            (&file, 0o640, "StateInsecure"),
+            (&file, 0o620, "StateInsecure"),
         ] {
             let before = fs::metadata(place).unwrap().permissions();
             common::mode(place, mode);
@@ -1232,6 +1477,8 @@ fn a_resend_of_several_tells_each_apart() {
         let told = tell(&front, &["request", "resend"], &["--all"]);
         assert_eq!((told.exit, told.code()), (1, "NameExists"), "{told:?}");
         assert_eq!(told.settled.len(), 2);
+        let expected = table([settled(&good), settled(&taken)]);
+        assert_eq!(told.last["result"], expected);
 
         let delete = Command::TreeDelete {
             node: node(dir),
@@ -1246,20 +1493,34 @@ fn a_resend_of_several_tells_each_apart() {
         };
         let action = action(&front, "tree.delete", Some(target), Some("/dir"));
         let open = leave(&front, &action, 0x33, None, request(&f, delete));
-        let last = create_left(&front, 0x34, "b", None);
+        // A rejected one after it, and a good one last.
+        let next = create_left(&front, 0x34, "dir", None);
+        let last = create_left(&front, 0x35, "b", None);
         let told = tell(&front, &["request", "resend"], &["--all"]);
         assert_eq!((told.exit, told.code()), (3, "ClockUnavailable"));
-        let expected = [
-            row(&good, "orphaned", "committed", ""),
-            row(&taken, "orphaned", "rejected", "NameExists"),
-            row(&open, "orphaned", "refused", "ClockUnavailable"),
-            // One that stays does not keep the next from its turn.
-            row(&last, "orphaned", "committed", ""),
-        ];
-        assert_eq!(rows(&told.last["result"]), expected);
+        // One that stays does not keep the next from its turn.
+        let expected = table([
+            settled(&good),
+            settled(&taken),
+            is(&open, "kept"),
+            settled(&next),
+            settled(&last),
+        ]);
+        assert_eq!(told.last["result"], expected);
+        let number = |settled: &Value| settled["request"]["request_id"].clone();
+        let given: Vec<_> = told.settled.iter().map(number).collect();
+        assert_eq!(given, [&good, &taken, &next, &last].map(|id| &id[65..]));
+        fs::remove_file(at(&front, &open)).unwrap();
+        let told = tell(&front, &["request", "resend"], &["--all"]);
+        assert_eq!(
+            (told.exit, told.code()),
+            (1, "NameExists"),
+            "the last is good"
+        );
         // A rejected one that is given up leaves its record.
         let told = tell(&front, &["request", "abandon"], &[&taken]);
         assert_eq!(told.exit, 0, "whatever its receipt said: {told:?}");
+        assert_eq!(told.last["result"], is(&taken, "removed"));
         assert_eq!(files(&front, "rejected").len(), 1);
         assert_eq!(entries(&front).len(), 3);
     });

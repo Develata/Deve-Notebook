@@ -3,8 +3,8 @@ use crate::endpoint::{self, SocketName};
 use deve_model::{
     RepoId, json,
     wire::{
-        Bytes, Call, ClientInfo, EndpointReason, Error, Hello, IncompatibleReason, MESSAGE_BYTES,
-        PipeEvent, StartFailure,
+        Bytes, Call, ClientInfo, EndpointReason, Error, ErrorCode, Hello, IncompatibleReason,
+        MESSAGE_BYTES, PipeEvent, StartFailure,
     },
 };
 use deve_protocol::{
@@ -144,7 +144,10 @@ async fn hello(
             Ok(Poll::HelloByDeadline)
         }
         // It is about to end, and another one can then be started.
-        Response::Error(Error::StoreStopped(_)) => Ok(Poll::Disconnected),
+        Response::Error(Error::StoreStopped(stop)) => Ok(match stop.cause {
+            ErrorCode::StoreCorrupt => Poll::StoreDamaged,
+            _ => Poll::Disconnected,
+        }),
         Response::Error(Error::IncompatibleClient(detail)) => {
             Ok(Poll::Final(match detail.reason {
                 IncompatibleReason::Version(_) => FinalError::Version,
@@ -215,7 +218,14 @@ async fn probe(
         Err(Failure::Identity) => Poll::Final(FinalError::Repository),
         Err(Failure::Transport(Transport::Busy)) => Poll::ConnectionLimit,
         Err(Failure::Transport(Transport::Timeout(_))) => return Ok(None),
-        Err(Failure::Transport(Transport::Closed | Transport::Socket(_))) => Poll::Disconnected,
+        Err(Failure::Transport(Transport::PeerClosed { reason, .. }))
+            if reason == ErrorCode::StoreCorrupt.name() =>
+        {
+            Poll::StoreDamaged
+        }
+        Err(Failure::Transport(
+            Transport::Closed | Transport::PeerClosed { .. } | Transport::Socket(_),
+        )) => Poll::Disconnected,
         Err(e) => return Err(io::Error::new(io::ErrorKind::InvalidData, e).into()),
     }))
 }
@@ -443,7 +453,17 @@ async fn poll_endpoint(
 
 /// Connect or start a detached host on the caller's current-thread runtime.
 /// Dropping a live attempt closes both read ends without stopping the host.
-pub async fn start(config: Config, mut env: Env) -> Result<Connection, StartError> {
+pub async fn start(config: Config, env: Env) -> Result<Connection, StartError> {
+    start_after(config, env, &mut false).await
+}
+
+/// [`start`], which also says whether a host that was about to end had found the store
+/// damaged.
+pub async fn start_after(
+    config: Config,
+    mut env: Env,
+    damaged: &mut bool,
+) -> Result<Connection, StartError> {
     let deadline = Instant::now() + config.deadline;
     let dir = match &config.runtime_dir {
         Some(dir) => dir.clone(),
@@ -477,6 +497,7 @@ pub async fn start(config: Config, mut env: Env) -> Result<Connection, StartErro
         };
         let in_flight = response.is_none();
         let (poll, connected) = response.unwrap_or_default();
+        *damaged |= poll == Some(Poll::StoreDamaged);
         let observed = Attempt::observe(&mut child)?;
         let now = Instant::now();
         let (next, decision) = step(

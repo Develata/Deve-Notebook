@@ -328,9 +328,25 @@ impl Running {
         self.0.as_mut().unwrap()
     }
 
+    /// Its streams are read while it runs: a full pipe would stop it.
     pub fn output(mut self, end: Instant) -> Output {
+        fn all(stream: Option<impl io::Read + Send + 'static>) -> thread::JoinHandle<Vec<u8>> {
+            thread::spawn(move || {
+                let mut bytes = Vec::new();
+                if let Some(mut stream) = stream {
+                    stream.read_to_end(&mut bytes).unwrap();
+                }
+                bytes
+            })
+        }
+        let (out, err) = (self.child().stdout.take(), self.child().stderr.take());
+        let (out, err) = (all(out), all(err));
         until(end, || self.child().try_wait().unwrap().is_some());
-        self.0.take().unwrap().wait_with_output().unwrap()
+        Output {
+            status: self.0.take().unwrap().wait().unwrap(),
+            stdout: out.join().unwrap(),
+            stderr: err.join().unwrap(),
+        }
     }
 }
 

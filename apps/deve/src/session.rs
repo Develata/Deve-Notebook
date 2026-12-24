@@ -3,7 +3,7 @@
 
 mod link;
 
-pub use link::{Heard, Link, Stopped, within};
+pub use link::{Heard, Link, Stopped, Worked, within};
 
 use crate::{host, launch};
 use deve_ledger::Descriptor;
@@ -47,8 +47,13 @@ pub struct Place {
     pub descriptor: Option<Descriptor>,
 }
 
-/// Reach the store's host, or start it, within `limit`.
-pub async fn start(place: Place, limit: Duration) -> Result<Client, launch::StartError> {
+/// Reach the store's host, or start it, within `limit`. `damaged` gets whether another one
+/// was about to end meanwhile because it had found the store damaged.
+pub async fn start(
+    place: Place,
+    limit: Duration,
+    damaged: &mut bool,
+) -> Result<Client, launch::StartError> {
     let mut config = launch::Config::new(place.repo, place.instance, place.uid, limit);
     config.runtime_dir = place.runtime_dir.clone();
     let mut child = host::Config::new(place.store, place.repo, place.device_dir);
@@ -57,7 +62,7 @@ pub async fn start(place: Place, limit: Duration) -> Result<Client, launch::Star
     let env = launch::Env {
         child: Box::new(move || launch::host_command(&place.exe, &child)),
     };
-    launch::start(config, env).await
+    launch::start_after(config, env, damaged).await
 }
 
 /// Why a call gave no result.
@@ -78,10 +83,12 @@ pub enum CallError {
 }
 
 /// A host's refusal, kept after its message.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Refusal {
     /// The stable code.
     pub code: ErrorCode,
+    /// What stopped the store, where the code is that it was stopped.
+    pub cause: Option<ErrorCode>,
     /// Its detail, as the wire writes it.
     pub detail: String,
     /// What it means, for people.
@@ -96,8 +103,13 @@ impl From<wire::Error<'_>> for Refusal {
         let detail = object
             .split_once(r#","detail":"#)
             .and_then(|(_, rest)| rest.strip_suffix("}}"));
+        let cause = match &error {
+            wire::Error::StoreStopped(stop) => Some(stop.cause),
+            _ => None,
+        };
         Self {
             code: error.code(),
+            cause,
             detail: detail.expect("an error has a detail").to_owned(),
             text: explained(&error),
         }

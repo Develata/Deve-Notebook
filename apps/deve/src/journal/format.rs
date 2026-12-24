@@ -18,6 +18,24 @@ use std::{
 
 const VERSION: u16 = 1;
 
+/// The most bytes of each field that has a length. A longer one is not ours, however long
+/// the file is: nothing is allocated for it.
+pub(super) mod most {
+    /// A path of the system, by the larger of its limits (Linux).
+    pub const INSTANCE: u64 = 4096;
+    /// A method's name.
+    pub const METHOD: u64 = 64;
+    /// An ID, or the name of an alias.
+    pub const TARGET: u64 = REQUEST;
+    /// What a user names is one argument, or a list of them. The system bounds those far
+    /// below this, also in the encoded spelling.
+    pub const INPUT: u64 = REQUEST;
+    /// A canonical request.
+    pub const REQUEST: u64 = crate::entries::REQUEST_LIMIT;
+    /// A list of ops. A request that names them holds no more.
+    pub const OPS: u64 = REQUEST;
+}
+
 /// A writer that hashes what passes through it.
 #[derive(Debug)]
 pub(super) struct Hashed<W> {
@@ -134,17 +152,17 @@ impl<R: Read> Fields<R> {
         }
     }
 
-    /// A length or a count, whose items have at least `size` bytes each.
-    pub(super) fn length(&mut self, size: u64) -> Result<usize, ReadError> {
+    /// A length or a count, whose items have `size` bytes each and `most` in all.
+    pub(super) fn length(&mut self, size: u64, most: u64) -> Result<usize, ReadError> {
         let n = u32::from_be_bytes(self.fixed()?);
-        if u64::from(n) * size > self.left {
+        if u64::from(n) * size > most.min(self.left) {
             return Err(ReadError::Corrupt);
         }
         usize::try_from(n).map_err(|_| ReadError::Corrupt)
     }
 
-    pub(super) fn blob(&mut self) -> Result<Vec<u8>, ReadError> {
-        let length = self.length(1)?;
+    pub(super) fn blob(&mut self, most: u64) -> Result<Vec<u8>, ReadError> {
+        let length = self.length(1, most)?;
         self.spend(length as u64)?;
         let mut field = vec![0; length];
         self.from.read_exact(&mut field)?;
@@ -152,8 +170,8 @@ impl<R: Read> Fields<R> {
         Ok(field)
     }
 
-    fn text(&mut self) -> Result<String, ReadError> {
-        String::from_utf8(self.blob()?).map_err(|_| ReadError::Corrupt)
+    fn text(&mut self, most: u64) -> Result<String, ReadError> {
+        String::from_utf8(self.blob(most)?).map_err(|_| ReadError::Corrupt)
     }
 
     pub(super) fn option<T>(
@@ -248,17 +266,17 @@ impl Head {
         Ok(Self {
             seq: u64::from_be_bytes(fields.fixed()?),
             repo: RepoId(fields.fixed()?),
-            instance: fields.blob()?,
-            method: fields.text()?,
+            instance: fields.blob(most::INSTANCE)?,
+            method: fields.text(most::METHOD)?,
             target: fields.option(|fields| {
                 let [code] = fields.fixed()?;
                 let kind = TargetKind::ALL.into_iter().find(|&kind| kind as u8 == code);
                 Ok(Target {
                     kind: kind.ok_or(ReadError::Corrupt)?,
-                    id: fields.blob()?,
+                    id: fields.blob(most::TARGET)?,
                 })
             })?,
-            input: fields.option(Fields::text)?,
+            input: fields.option(|fields| fields.text(most::INPUT))?,
             key: RequestKey {
                 creating_key: SignerKey(fields.fixed()?),
                 request_id: fields.fixed()?,
@@ -318,13 +336,29 @@ impl Entry {
     pub(super) fn read(from: impl Read, length: u64, key: RequestKey) -> Result<Self, ReadError> {
         let mut fields = Fields::new(from, length);
         let head = Head::read(&mut fields)?;
-        let request = fields.blob()?;
+        let request = fields.blob(most::REQUEST)?;
         fields.finish()?;
         let entry = Self { head, request };
         if entry.head.key != key || !entry.holds_its_request() {
             return Err(ReadError::Corrupt);
         }
         Ok(entry)
+    }
+
+    /// Whether a file of this entry can be read back.
+    pub(super) fn within_bounds(&self) -> bool {
+        let head = &self.head;
+        let target = head.target.as_ref().map_or(0, |target| target.id.len());
+        let input = head.input.as_ref().map_or(0, String::len);
+        [
+            (head.instance.len(), most::INSTANCE),
+            (head.method.len(), most::METHOD),
+            (target, most::TARGET),
+            (input, most::INPUT),
+            (self.request.len(), most::REQUEST),
+        ]
+        .iter()
+        .all(|&(length, most)| length as u64 <= most)
     }
 
     /// Whether `request` is canonical and the one that `repo` and `digest` name.
@@ -596,6 +630,71 @@ mod tests {
             corrupt(&bytes[..at]);
         }
         corrupt(&[&bytes[..], &[0]].concat());
+    }
+
+    /// `bytes` with another checksum, so that only what was changed before is wrong.
+    fn sealed(mut bytes: Vec<u8>) -> Vec<u8> {
+        bytes.truncate(bytes.len() - 32);
+        let checksum = Sha256::digest(&bytes);
+        bytes.extend_from_slice(&checksum);
+        bytes
+    }
+
+    #[test]
+    fn an_unknown_version_is_corrupt_although_its_checksum_holds() {
+        let entry = entry(1, command());
+        let mut bytes = bytes(&entry);
+        assert!(read(&sealed(bytes.clone()), entry.head.key).is_ok());
+        for version in [0_u16, 2, 0x0100] {
+            bytes[..2].copy_from_slice(&version.to_be_bytes());
+            let bytes = sealed(bytes.clone());
+            assert!(matches!(
+                read(&bytes, entry.head.key),
+                Err(ReadError::Corrupt)
+            ));
+            let mut fields = Fields::new(&bytes[..], bytes.len() as u64);
+            assert!(matches!(Head::read(&mut fields), Err(ReadError::Corrupt)));
+        }
+    }
+
+    /// A length over its field's bound ends the reading at once, although the file has as
+    /// many bytes. What is read is all zeros after the length.
+    #[test]
+    fn a_length_over_its_bound_is_never_allocated() {
+        struct Counted<'a>(io::Chain<&'a [u8], io::Repeat>, usize);
+        impl Read for Counted<'_> {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                let n = self.0.read(out)?;
+                self.1 += n;
+                Ok(n)
+            }
+        }
+        let entry = entry(1, command());
+        let bytes = bytes(&entry);
+        let head = &entry.head;
+        let instance = 2 + 8 + 32;
+        let method = instance + 4 + head.instance.len();
+        let target = method + 4 + head.method.len() + 2;
+        let input = target + 4 + 32 + 1;
+        let request = bytes.len() - 32 - entry.request.len() - 4;
+        for (at, most) in [
+            (instance, most::INSTANCE),
+            (method, most::METHOD),
+            (target, most::TARGET),
+            (input, most::INPUT),
+            (request, most::REQUEST),
+        ] {
+            let length = u32::try_from(most + 1).unwrap().to_be_bytes();
+            let start = [&bytes[..at], &length].concat();
+            let mut from = Counted(start.chain(io::repeat(0)), 0);
+            let result = Entry::read(&mut from, u64::from(u32::MAX), head.key);
+            assert!(matches!(result, Err(ReadError::Corrupt)), "{at}");
+            assert_eq!(from.1, start.len(), "nothing after the length is read");
+        }
+        let mut long = entry.clone();
+        assert!(long.within_bounds());
+        long.head.method = "m".repeat(most::METHOD as usize + 1);
+        assert!(!long.within_bounds());
     }
 
     /// Each is whole and its checksum holds, so only the check named finds it.

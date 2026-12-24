@@ -210,10 +210,13 @@ impl State {
             (Step::Sync, Done) if role == Role::Maker => Step::Send,
             (Step::Sync, Done) => Step::Check,
             (Step::Check, Done) => Step::Ask,
-            (Step::Check | Step::Ask | Step::Send, Event::Unsendable(why)) => match role {
-                Role::Abandon => Step::Unlink(None),
-                _ => Step::End(End::Open(Open::Unsendable(why))),
-            },
+            // At `Open` it is no file at all, which nobody can lock.
+            (Step::Open | Step::Check | Step::Ask | Step::Send, Event::Unsendable(why)) => {
+                match role {
+                    Role::Abandon => Step::Unlink(None),
+                    _ => Step::End(End::Open(Open::Unsendable(why))),
+                }
+            }
 
             (Step::Ask, Host(Answer::Unknown | Answer::Waiting)) if role.sends() => Step::Send,
             (Step::Ask, Host(Answer::Waiting)) if role == Role::Abandon => Step::Unlink(None),
@@ -227,7 +230,11 @@ impl State {
                     _ => Step::Give(result),
                 }
             }
-            (Step::Ask | Step::Send, Host(answer)) => Step::End(End::Open(Open::Host(answer))),
+            // A page that is refused leaves no whole record, so the entry stays.
+            (Step::Ask | Step::Send, Host(answer))
+            | (Step::Record(_), Host(answer @ Answer::Refused)) => {
+                Step::End(End::Open(Open::Host(answer)))
+            }
             (Step::Ask | Step::Send | Step::Record(_), Lost) => match self.reconnections {
                 0 => Step::End(End::Open(Open::Unanswered)),
                 _ => Step::Ask,

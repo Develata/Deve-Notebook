@@ -2,7 +2,7 @@
 //! writes to standard output or standard error, `deve host` and `deve recover` apart.
 
 use super::{entry::Notices, error::Failure};
-use crate::session::Stopped;
+use crate::{session::Stopped, state::StateError};
 use deve_model::{RepoId, json::Encode, wire::Bytes};
 use std::io::{self, Write};
 
@@ -148,10 +148,14 @@ pub struct Output<'a> {
     request: Option<Json>,
     /// Whether a request that this command answers for is still in the journal.
     unsettled: bool,
+    /// How the command ended already, although it has more to say.
+    concluded: Option<Outcome>,
     /// What a command without a method found, if it failed all the same.
     table: Option<Json>,
     /// What the command found in the journal and leaves there.
     notices: Option<Notices>,
+    /// Why an entry that is gone may be there again after a power loss.
+    unsynced: Option<String>,
     /// Why a receipt could not be written.
     unwritten: Option<io::Error>,
     out: &'a mut dyn Write,
@@ -174,8 +178,10 @@ impl<'a> Output<'a> {
             host: None,
             request: None,
             unsettled: false,
+            concluded: None,
             table: None,
             notices: None,
+            unsynced: None,
             unwritten: None,
             out,
             err,
@@ -201,6 +207,20 @@ impl<'a> Output<'a> {
     /// receipt, or no longer so.
     pub fn unsettled(&mut self, unsettled: bool) {
         self.unsettled = unsettled;
+    }
+
+    /// The command is done, or was refused for good: its result is given and its entry is
+    /// gone. Nothing that fails after this changes the exit code.
+    pub fn concluded(&mut self, outcome: Outcome) {
+        self.unsettled = false;
+        self.concluded = Some(outcome);
+    }
+
+    /// An entry is gone, but perhaps not for good. It takes nothing from the result.
+    pub(super) fn unsynced(&mut self, error: &StateError) {
+        self.unsynced = Some(format!(
+            "an entry that was given and removed may be back after a power loss, with the same result: {error}"
+        ));
     }
 
     /// What a command without a method found, although it fails.
@@ -322,9 +342,10 @@ impl<'a> Output<'a> {
 
     /// The class of a failure, which depends on what the command leaves in the journal.
     fn outcome(&self, outcome: Outcome) -> Outcome {
-        match (outcome, self.unsettled) {
-            (Outcome::Refused, true) => Outcome::Unsettled,
-            (outcome, _) => outcome,
+        match (outcome, self.concluded, self.unsettled) {
+            (_, Some(concluded), _) => concluded,
+            (Outcome::Refused, None, true) => Outcome::Unsettled,
+            (outcome, None, _) => outcome,
         }
     }
 
@@ -346,17 +367,19 @@ impl<'a> Output<'a> {
         last = last.put("error", &error);
         let hint = hint.flatten();
         let notices = self.notices.as_ref().map(Notices::object);
-        if notices.is_none() && hint.is_none() {
+        if notices.is_none() && hint.is_none() && self.unsynced.is_none() {
             return last;
         }
-        let notices = notices.unwrap_or_else(Object::new);
-        last.put("notices", &notices.put("hint", &hint).value())
+        let notices = notices.unwrap_or_else(Object::new).put("hint", &hint);
+        let notices = notices.put("unsynced", &self.unsynced.as_deref());
+        last.put("notices", &notices.value())
     }
 
     fn noticed(&mut self) -> io::Result<()> {
         let lines = self.notices.as_ref().map(Notices::lines);
-        for line in lines.into_iter().flatten() {
-            writeln!(self.err, "{}", printable(&line))?;
+        let unsynced = self.unsynced.as_ref().map(|why| format!("deve: {why}"));
+        for said in lines.into_iter().flatten().chain(unsynced) {
+            writeln!(self.err, "{}", line(&said))?;
         }
         self.err.flush()
     }

@@ -532,6 +532,43 @@ fn a_host_that_is_stopping_is_not_the_last_word() {
     assert_eq!(seen.methods(), ["hello", "hello", "repo.status"]);
 }
 
+/// One that ends because its store is damaged says so, in an answer or in its Close. It may
+/// say it more than once before the next one is there. If none comes, the damage is what the
+/// user has to know, and not that the time is up.
+#[test]
+fn a_host_that_stops_for_damage_is_believed() {
+    for (comes, closes) in [(true, false), (true, true), (false, false), (false, true)] {
+        let mut f = Fixture::new();
+        let left = std::sync::Mutex::new(2);
+        let (front, seen) = behind(&mut f, move |text| {
+            let mut left = left.lock().unwrap();
+            if comes && *left == 0 {
+                return Fate::Pass;
+            }
+            *left -= i32::from(comes);
+            let cause = ErrorCode::StoreCorrupt;
+            match closes {
+                true => Fate::Close(1011, "StoreCorrupt"),
+                false => answered(text, &Error::StoreStopped(StopCause { cause })),
+            }
+        });
+        let _host = ready(&f, deve());
+        let args = ["--store", front.store.to_str().unwrap(), "--repo", &f.pin()];
+        if comes {
+            let (exit, out, err) = said(status(&front, &args));
+            assert_eq!((exit, &err[..]), (0, ""), "{out}");
+            let expected = ["hello", "hello", "hello", "repo.status"];
+            assert_eq!(seen.methods(), expected);
+            continue;
+        }
+        let args = [&args[..], &["--deadline-ms", "2000"]].concat();
+        let said = refused(status(&front, &args), "StoreCorrupt");
+        assert!(said.contains("restore a backup"), "{said}");
+        assert!(said.contains("deve recover --store"), "{said}");
+        assert!(seen.methods().iter().all(|method| method == "hello"));
+    }
+}
+
 #[test]
 fn a_host_that_cannot_be_used() {
     let mut f = Fixture::new();
