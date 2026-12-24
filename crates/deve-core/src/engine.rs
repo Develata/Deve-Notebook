@@ -365,6 +365,12 @@ impl Engine {
         self.store.take_a3_counters()
     }
 
+    /// The tree entries the wide pages of this thread have read since last
+    /// taken.
+    pub fn test_take_tree_entries(&self) -> u64 {
+        crate::wide::take_entries()
+    }
+
     /// Snapshot the resident view charges without touching LRU order.
     pub fn test_cache_charges(&self) -> crate::CacheCharges {
         self.views.charges()

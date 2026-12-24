@@ -259,6 +259,19 @@ impl MoveTree {
         self.tree.iter().map(|(&id, entry)| (id, entry))
     }
 
+    /// The placed nodes of [Self::iter] whose IDs lie in `bounds`, sought in
+    /// the tree and not filtered from its start.
+    ///
+    /// # Panics
+    ///
+    /// As [BTreeMap::range] does, on bounds that end before they start.
+    pub fn range(
+        &self,
+        bounds: impl std::ops::RangeBounds<NodeId>,
+    ) -> impl Iterator<Item = (NodeId, &TreeEntry)> + '_ {
+        self.tree.range(bounds).map(|(&id, entry)| (id, entry))
+    }
+
     /// How many log entries every replay has redone since this replica was
     /// created: a move that finds `k` newer entries adds `k + 1`, a control
     /// op that changes an undone bit adds the entries with `ts ≥` the
