@@ -1,13 +1,17 @@
 //! The life of an edit: every state against every event, and the cases of the
-//! review of 2026-12-25 one by one.
+//! two reviews of 2026-12-25 one by one.
 
-use crate::session::{Access, Action, Answer, Event, Life, Request, Session, Then};
-use deve_editor::{Builder, Changes, Confirmed, Name, NameRun, Names, Pos, RunId, Selection};
+use crate::session::{
+    Access, Action, Answer, Event, Life, Request, SNAPSHOT_WITHIN, Session, Then,
+};
+use deve_editor::{
+    Builder, Changes, Confirmed, Name, NameRun, Names, Pos, RunId, Selection, Splice,
+};
 
 /// The name of a character of a run that is known by one byte.
-fn name(run: u8, offset: u32) -> Option<Name> {
-    let run = RunId([run; 16]);
-    Some(Name { run, offset })
+fn name(run: u8, offset: u32) -> Name {
+    let run = RunId([run; 32]);
+    Name { run, offset }
 }
 
 fn run(run: u8, offset: u32, len: u32) -> NameRun {
@@ -24,13 +28,8 @@ fn text(runs: &[(u8, &str)]) -> Confirmed {
     Confirmed::new(all.as_str().try_into().unwrap(), names).unwrap()
 }
 
-fn unnamed(text: &str) -> Confirmed {
-    let names = Names::unnamed(text.chars().count() as u32);
-    Confirmed::new(text.try_into().unwrap(), names).unwrap()
-}
-
 /// A report: a place, how much goes, and what comes under which name.
-fn report(len: u32, at: u32, deleted: u32, text: &str, name: Option<Name>) -> Changes {
+fn report(len: u32, at: u32, deleted: u32, text: &str, name: Name) -> Changes {
     let mut report = Builder::new(len);
     report.delete(Pos(at), deleted).unwrap();
     report.insert(Pos(at), text, name).unwrap();
@@ -64,6 +63,15 @@ fn write(session: &mut Session, from: u32, to: u32, text: &str, same_step: bool)
     session.replace(text, same_step).1
 }
 
+/// What the next edit asks of the host.
+fn submitted(session: &mut Session) -> Vec<Splice> {
+    let next = session.submit().expect("something is left to do");
+    let Action::Edit(changes) = next.action else {
+        panic!("an edit");
+    };
+    changes.splices()
+}
+
 /// The texts of a draft: what may be in the document, and what is not.
 fn drafts(session: &Session) -> Vec<(String, String)> {
     let drafts = session.drafts.iter().map(|draft| {
@@ -92,12 +100,6 @@ fn state(life: Life) -> Session {
         session.submit().unwrap();
     }
     write(&mut session, 5, 5, "lo", false);
-    let (edit, then) = (1, Then::Wait);
-    match life {
-        Life::Waiting => drop(session.take(Event::Waiting { edit })),
-        Life::Unsent => drop(session.take(Event::Refused { edit, then })),
-        _ => {}
-    }
     session.requests.clear();
     assert_eq!(session.life(), life);
     session
@@ -114,12 +116,12 @@ const EVENTS: &[(&str, Act)] = &[
         let changes = report(2, 2, 0, "hel", name(3, 0));
         s.take(changed(0, changes, answer(1, &[run(3, 0, 3)])));
     }),
-    ("the edit, without a change", |s| {
+    ("the edit, and nothing is left of it", |s| {
         s.take(Event::Changed {
             from: 0,
             to: 0,
             changes: Changes::identity(2),
-            answer: answer(1, &[]),
+            answer: answer(1, &[run(3, 0, 3)]),
         });
     }),
     ("a snapshot without it", |s| {
@@ -140,18 +142,28 @@ const EVENTS: &[(&str, Act)] = &[
         let (edit, then) = (1, Then::Again);
         s.take(Event::Refused { edit, then });
     }),
-    ("refused, wait", |s| {
-        let (edit, then) = (1, Then::Wait);
-        s.take(Event::Refused { edit, then });
-    }),
     ("refused, draft", |s| {
         let (edit, then) = (1, Then::Draft);
         s.take(Event::Refused { edit, then });
     }),
-    ("waiting", |s| drop(s.take(Event::Waiting { edit: 1 }))),
     ("unknown", |s| drop(s.take(Event::Unknown { edit: 1 }))),
-    ("a gap", |s| {
+    ("a change that does not follow", |s| {
         s.take(changed(7, report(2, 0, 0, "X", name(2, 0)), None));
+    }),
+    ("a change that does not fit", |s| {
+        s.take(changed(0, report(9, 0, 0, "X", name(2, 0)), None));
+    }),
+    ("a snapshot that does not fit", |s| {
+        s.take(Event::Snapshot {
+            revision: 1,
+            text: text(&[(1, "ba")]),
+            answer: None,
+        });
+    }),
+    ("no snapshot in time", |s| {
+        s.take(changed(7, report(2, 0, 0, "X", name(2, 0)), None));
+        s.requests.clear();
+        s.tick(SNAPSHOT_WITHIN);
     }),
     ("paused", |s| {
         s.take(Event::Access(Access::Paused));
@@ -169,17 +181,10 @@ const EVENTS: &[(&str, Act)] = &[
         write(s, end, end, "!", true);
     }),
     ("time to submit", |s| drop(s.submit())),
-    ("the user tries again", Session::retry),
     ("the user gives up", |s| drop(s.abandon())),
 ];
 
-const LIVES: [Life; 5] = [
-    Life::Idle,
-    Life::Queued,
-    Life::InFlight,
-    Life::Waiting,
-    Life::Unsent,
-];
+const LIVES: [Life; 3] = [Life::Idle, Life::Queued, Life::InFlight];
 
 /// The state after the event, the screen, the drafts and the requests.
 fn cell(life: Life, act: Act) -> String {
@@ -221,25 +226,25 @@ fn cell(life: Life, act: Act) -> String {
 /// braces are the parts of a draft, `{hel?}` for text that may be in the
 /// document. The dash means that nothing changes.
 const TABLE: &str = "\
-| others change the text | Idle `Xab` | Queued `Xabhello` | — | Waiting `Xabhello` | Unsent `Xabhello` |
-| a change with the edit | Idle `abhel` | Queued `abhellohel` | Queued `abhello` | Queued `abhello` | Unsent `abhellohel` |
-| the edit, without a change | — | — | Queued `ablo` | Queued `ablo` | — |
-| a snapshot without it | Idle `Xab` | Queued `Xabhello` | — | Waiting `Xabhello` | Unsent `Xabhello` |
-| a snapshot with it | Idle `Xabhel` | Queued `Xabhellohel` | Queued `Xabhello` | Queued `Xabhello` | Unsent `Xabhellohel` |
-| refused, again | — | — | Queued `abhello` +Backup | Queued `abhello` +Backup | — |
-| refused, wait | — | — | Unsent `abhello` +Backup | Unsent `abhello` +Backup | — |
-| refused, draft | — | — | Idle `ab` {hello} +Backup | Idle `ab` {hello} +Backup | — |
-| waiting | — | — | Waiting `abhello` | — | — |
-| unknown | — | — | Idle `ab` {hel?} {lo} +Backup | Idle `ab` {hel?} {lo} +Backup | — |
-| a gap | +Resync | +Resync | +Resync(edit) | +Resync(edit) | +Resync |
-| paused | — | — | — | — | — |
-| read only | — | Idle `ab` {hello} +Backup | InFlight `abhel` {lo} +Backup | Waiting `abhel` {lo} +Backup | Idle `ab` {hello} +Backup |
-| read and write | — | — | — | — | Queued `abhello` |
-| closed | Closed `ab` | Closed `abhello` {hello} +Backup | Closed `abhello` {hel?} {lo} +Backup | Closed `abhello` {hel?} {lo} +Backup | Closed `abhello` {hello} +Backup |
-| the user types | Queued `ab!` | Queued `abhello!` | InFlight `abhello!` | Waiting `abhello!` | Unsent `abhello!` |
-| time to submit | — | InFlight `abhello` +Submit | — | — | — |
-| the user tries again | — | — | — | — | Queued `abhello` |
-| the user gives up | — | Idle `ab` {hello} +Backup | Idle `ab` {hel?} {lo} +Abandon +Backup | Idle `ab` {hel?} {lo} +Abandon +Backup | Idle `ab` {hello} +Backup |
+| others change the text | Idle `Xab` | Queued `Xabhello` | — |
+| a change with the edit | Idle `abhel` | Queued `abhellohel` | Queued `abhello` |
+| the edit, and nothing is left of it | — | — | Queued `ablo` |
+| a snapshot without it | Idle `Xab` | Queued `Xabhello` | — |
+| a snapshot with it | Idle `Xabhel` | Queued `Xabhellohel` | Queued `Xabhello` |
+| refused, again | — | — | Queued `abhello` +Backup |
+| refused, draft | — | — | Idle `ab` {hello} +Backup |
+| unknown | — | — | Idle `ab` {hel?} {lo} +Backup |
+| a change that does not follow | +Resync | +Resync | +Resync(edit) |
+| a change that does not fit | +Resync | +Resync | +Resync(edit) |
+| a snapshot that does not fit | Closed `ab` | Closed `abhello` {hello} +Backup | Closed `abhello` {hel?} {lo} +Backup |
+| no snapshot in time | Closed `ab` | Closed `abhello` {hello} +Backup | Closed `abhello` {hel?} {lo} +Backup |
+| paused | — | — | — |
+| read only | — | Idle `ab` {hello} +Backup | InFlight `abhel` {lo} +Backup |
+| read and write | — | — | — |
+| closed | Closed `ab` | Closed `abhello` {hello} +Backup | Closed `abhello` {hel?} {lo} +Backup |
+| the user types | Queued `ab!` | Queued `abhello!` | InFlight `abhello!` |
+| time to submit | — | InFlight `abhello` +Submit | — |
+| the user gives up | — | Idle `ab` {hello} +Backup | Idle `ab` {hel?} {lo} +Abandon +Backup |
 ";
 
 #[test]
@@ -252,7 +257,7 @@ fn every_state_meets_every_event() {
     assert!(table == TABLE, "the table is now:\n{table}");
 }
 
-// What came back while it was held (B2).
+// What came back while it was held (first review, B2).
 
 /// `ab` is deleted and restored in one held stretch.
 fn held_and_restored(queue: impl Fn(&mut Session)) -> String {
@@ -260,7 +265,7 @@ fn held_and_restored(queue: impl Fn(&mut Session)) -> String {
     write(&mut session, 2, 2, "!", false);
     let edit = session.submit().unwrap().edit;
     queue(&mut session);
-    session.take(changed(0, report(2, 0, 2, "", None), None));
+    session.take(changed(0, report(2, 0, 2, "", name(1, 0)), None));
     session.take(changed(1, report(0, 0, 0, "ab", name(1, 0)), None));
     let mine = report(2, 2, 0, "!", name(3, 0));
     session.take(changed(2, mine, answer(edit, &[run(3, 0, 1)])));
@@ -281,7 +286,7 @@ fn text_that_came_back_is_the_same_text() {
     assert_eq!(deleted, "b!");
 }
 
-// A snapshot with another writer's equal letter (B3).
+// A snapshot with another writer's equal letter (first review, B3).
 
 #[test]
 fn a_snapshot_tells_equal_letters_apart() {
@@ -295,44 +300,87 @@ fn a_snapshot_tells_equal_letters_apart() {
         answer: answer(edit, &[run(3, 0, 1)]),
     });
     session.check();
-    let next = session.submit().expect("the deletion is still to do");
-    let Action::Edit(changes) = next.action else {
-        panic!("an edit");
-    };
-    assert_eq!(changes.splices()[0].at, Pos(1), "the user's own `a`");
+    assert_eq!(submitted(&mut session)[0].at, Pos(1), "the user's own `a`");
 }
 
-// A host that names nothing (B4).
+// What the two hardest cases of the second review have become.
+
+/// Letters that others typed go before the user's own, and the queue still
+/// deletes its own. No answer can leave its text without a name (second
+/// review, 3 and 5).
+#[test]
+fn a_deletion_follows_the_users_own_letter() {
+    let mut session = Session::open(text(&[(1, "a")]), 0);
+    write(&mut session, 0, 0, "x", false);
+    write(&mut session, 2, 2, "z", true);
+    let edit = session.submit().unwrap().edit;
+    session.take(changed(0, report(1, 0, 0, "x", name(2, 0)), None));
+    assert_eq!(session.view.to_string(), "xaz", "nothing shows yet");
+    write(&mut session, 0, 1, "", false);
+    let mut mine = Builder::new(2);
+    mine.insert(Pos(2), "z", name(3, 1)).unwrap();
+    mine.insert(Pos(1), "x", name(3, 0)).unwrap();
+    let names = answer(edit, &[run(3, 0, 2)]);
+    session.take(changed(1, mine.finish().unwrap(), names));
+    session.check();
+    assert_eq!(session.base().to_string(), "xxaz");
+    assert_eq!(submitted(&mut session)[0].at, Pos(1), "the second `x`");
+}
+
+/// Someone types an equal letter before a selected one. What is typed over the
+/// selection replaces the selected letter (second review, 4).
+#[test]
+fn typing_replaces_what_was_selected() {
+    let mut session = Session::open(text(&[(1, "ab")]), 0);
+    session.select(Selection {
+        anchor: Pos(0),
+        head: Pos(1),
+    });
+    session.take(Event::Snapshot {
+        revision: 1,
+        text: text(&[(2, "a"), (1, "ab")]),
+        answer: None,
+    });
+    session.replace("X", false);
+    let splices = submitted(&mut session);
+    assert_eq!((splices[0].at, splices[0].len), (Pos(1), 1));
+}
+
+/// The limit of what the editor can find: a host that gives a letter another
+/// name says that it is gone, and the queued deletion with it (second review,
+/// 1).
+#[test]
+fn a_renamed_letter_is_another_letter() {
+    let mut session = Session::open(text(&[(1, "a")]), 0);
+    write(&mut session, 0, 1, "", false);
+    session.take(Event::Snapshot {
+        revision: 1,
+        text: text(&[(2, "a")]),
+        answer: None,
+    });
+    assert_eq!(session.view.to_string(), "a");
+    assert!(session.submit().is_none(), "nothing is left to delete");
+}
+
+// Drafts (second review, 10).
 
 #[test]
-fn a_deletion_that_has_no_place_is_a_draft() {
-    let mut session = Session::open(unnamed(""), 0);
-    write(&mut session, 0, 0, "ab", false);
-    let edit = session.submit().unwrap().edit;
+fn a_snapshot_leaves_a_draft_its_place() {
+    let mut session = Session::open(text(&[(1, "abc")]), 0);
     write(&mut session, 1, 2, "", false);
-    let mine = report(0, 0, 0, "ab", None);
-    session.take(changed(0, mine, answer(edit, &[])));
-    session.check();
-    assert_eq!(session.view.to_string(), "ab");
+    session.abandon();
     assert_eq!(drafts(&session), [("".into(), "b→".into())]);
+    session.take(Event::Snapshot {
+        revision: 1,
+        text: text(&[(2, "b"), (1, "abc")]),
+        answer: None,
+    });
+    session.put_back(0, false);
+    assert_eq!(session.view.to_string(), "bac");
+    assert_eq!(submitted(&mut session)[0].at, Pos(2));
 }
 
-/// The everyday case costs nothing: typing on, behind the text in flight.
-#[test]
-fn typing_on_needs_no_names() {
-    let mut session = Session::open(unnamed("x"), 0);
-    write(&mut session, 1, 1, "ab", false);
-    let edit = session.submit().unwrap().edit;
-    write(&mut session, 3, 3, "cd", false);
-    let mine = report(1, 1, 0, "ab", None);
-    session.take(changed(0, mine, answer(edit, &[])));
-    session.check();
-    assert_eq!(session.view.to_string(), "xabcd");
-    assert!(session.drafts.is_empty());
-    assert_eq!(session.selection, Selection::caret(Pos(5)));
-}
-
-// The end of an edit (B5, B6, B7).
+// The end of an edit.
 
 /// The answer got lost, the user puts the rest back, and the edit comes late.
 #[test]
@@ -386,17 +434,72 @@ fn nothing_goes_out_inside_a_gap() {
     assert_eq!(session.submit().map(|sent| sent.base), Some(2));
 }
 
-/// Refused for now: the text stays, others go on, and it goes when it can.
+/// The host cannot sign now. Its adapter keeps the request, so the edit stays
+/// what it is: no other number, and the same place on screen (second review,
+/// 7).
 #[test]
-fn unsent_text_stays_on_screen() {
-    let mut session = state(Life::Unsent);
+fn a_pause_makes_no_new_edit() {
+    let mut session = state(Life::InFlight);
+    session.take(Event::Access(Access::Paused));
     session.take(changed(0, report(2, 0, 0, "X", name(2, 0)), None));
-    assert_eq!(session.view.to_string(), "Xabhello");
-    assert!(session.submit().is_none(), "not by itself");
     session.take(Event::Access(Access::ReadWrite));
+    assert_eq!(session.in_flight(), Some(1));
+    assert_eq!(session.view.to_string(), "abhello");
+    assert!(session.submit().is_none(), "the host has the edit");
+    assert_eq!(session.requests, []);
+    // The user need not wait for it.
+    session.abandon();
+    assert_eq!(session.view.to_string(), "Xab");
+    assert_eq!(drafts(&session), [("hel".into(), "lo".into())]);
+}
+
+/// Only the host's word that an edit is not there and never will be gives its
+/// text another number.
+#[test]
+fn a_refused_edit_goes_again_as_a_new_one() {
+    let mut session = state(Life::InFlight);
+    session.take(changed(0, report(2, 0, 0, "X", name(2, 0)), None));
+    let (edit, then) = (1, Then::Again);
+    session.take(Event::Refused { edit, then });
+    assert_eq!(session.view.to_string(), "Xabhello");
     let again = session.submit().expect("it goes again");
     assert!(again.edit > 2, "under a new number");
     assert_eq!(again.base, 1);
+}
+
+/// While an edit is in flight, nobody looks at what is held. What does not fit
+/// is found when it shows, and the edit still ends.
+#[test]
+fn a_held_report_can_be_wrong() {
+    let mut session = state(Life::InFlight);
+    // The `a` goes behind the `b`.
+    let mut moved = Builder::new(2);
+    moved.delete(Pos(0), 1).unwrap();
+    moved.insert(Pos(1), "a", name(1, 0)).unwrap();
+    session.take(changed(0, moved.finish().unwrap(), None));
+    assert_eq!(session.gap, None);
+    let (edit, then) = (1, Then::Draft);
+    session.take(Event::Refused { edit, then });
+    session.check();
+    assert!(session.requests.contains(&Request::Resync { edit: None }));
+    assert_eq!(session.view.to_string(), "ab");
+    assert_eq!(drafts(&session), [("".into(), "hello".into())]);
+}
+
+/// A call for a snapshot always ends. A pause does not count.
+#[test]
+fn a_snapshot_has_its_time() {
+    let mut session = state(Life::Queued);
+    session.take(changed(7, report(2, 0, 0, "X", name(2, 0)), None));
+    session.take(Event::Access(Access::Paused));
+    session.tick(5 * SNAPSHOT_WITHIN);
+    session.take(Event::Access(Access::ReadWrite));
+    session.tick(6 * SNAPSHOT_WITHIN - 1);
+    assert!(!session.closed);
+    session.tick(6 * SNAPSHOT_WITHIN);
+    assert!(session.closed);
+    assert_eq!(session.view.to_string(), "abhello", "the last screen stays");
+    assert_eq!(drafts(&session), [("".into(), "hello".into())]);
 }
 
 /// An undo has nothing on screen, so nothing goes with it.
@@ -439,62 +542,13 @@ fn half_a_step_can_be_undone() {
     assert!(!session.can_undo(step));
 }
 
-// What a crash loses (B8).
-
-/// Nine keys a second, and a host that answers once a second or not at all.
-#[test]
-fn slow_answers_do_not_make_a_crash_worse() {
-    for answers in [true, false] {
-        let mut session = Session::open(text(&[(1, "ab")]), 0);
-        let mut saved = Vec::new();
-        for now in 0..100 {
-            session.tick(now);
-            if now % 10 < 9 {
-                let end = session.view.len();
-                write(&mut session, end, end, "x", now % 10 > 0);
-            }
-            if now % 10 == 9 && answers && session.in_flight().is_some() {
-                let edit = session.in_flight().unwrap();
-                let len = session.base().len();
-                let (_, sent) = session.pending().next().unwrap();
-                let sent = sent.unwrap().splices()[0].text.clone();
-                let run_id = edit as u8 + 10;
-                let names = [run(run_id, 0, sent.len() as u32)];
-                let mine = report(len, len, 0, &sent, name(run_id, 0));
-                session.take(changed(session.head, mine, answer(edit, &names)));
-            }
-            session.submit();
-            for request in session.requests.drain(..) {
-                if let Request::Backup(backup) = request {
-                    saved = backup.edits;
-                }
-            }
-            // What the host has: the document, the edit in flight, and the
-            // backup without the edits that it got since.
-            let queued = session.backup().edits;
-            let letters = |edits: &[(u64, crate::session::Words)], edit: u64| {
-                let mine = edits.iter().filter(|other| other.0 == edit);
-                mine.flat_map(|other| &other.1).map(|w| w.1.len()).sum()
-            };
-            let lost: usize = queued
-                .iter()
-                .map(|(edit, _)| {
-                    let typed: usize = letters(&queued, *edit);
-                    typed - letters(&saved, *edit)
-                })
-                .sum();
-            assert!(lost <= 10, "{lost} keys at {now}");
-        }
-    }
-}
-
-// The caret (B12).
+// The caret (first review, B12).
 
 #[test]
 fn only_an_undo_moves_the_caret_to_its_text() {
     let place = |session: &mut Session| {
         let edit = session.submit().unwrap().edit;
-        let gone = report(3, 2, 1, "", None);
+        let gone = report(3, 2, 1, "", name(1, 0));
         session.take(Event::Changed {
             from: 1,
             to: 2,

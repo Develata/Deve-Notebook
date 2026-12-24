@@ -3,7 +3,7 @@
 //! yes would prove nothing.
 
 use crate::session::{Action, Answer, Event, Session, Submission, Then};
-use deve_editor::{Builder, Changes, Confirmed, Name, NameRun, Names, Pos, RunId, Selection, Text};
+use deve_editor::{Builder, Changes, Confirmed, Name, NameRun, Names, Pos, RunId, Selection};
 
 /// Input as a shell would send it.
 #[derive(Clone, Copy, Debug)]
@@ -16,31 +16,54 @@ enum Input {
     Pause,
     /// Another writer inserts text at a position of the host's text.
     Other(u32, &'static str),
+    /// Another program writes the file. All that the host sees is its text.
+    File(&'static str),
     /// The host answers what it has.
     Answer,
+    /// It sends its whole text, unasked.
+    Snapshot,
 }
 
 /// A host that is not Deve: it keeps one text and numbers its versions. It
-/// takes an edit only against its latest text. What comes with one version has
-/// the version for its name.
-struct Memory {
-    text: Text,
-    revision: u64,
+/// takes an edit only against its latest text.
+///
+/// What it does for the names: what comes with one version has the version for
+/// its name. The crate's own type keeps them beside the text.
+pub struct Memory {
+    pub file: Confirmed,
+    pub revision: u64,
     /// The write that it refuses, counted from 1.
     refuses: Option<u32>,
     writes: u32,
 }
 
-/// The name of a scalar that came with a version.
-fn name(revision: u64, offset: u32) -> Option<Name> {
-    let mut run = [0; 16];
+/// The name of a scalar that came with a version. A host that lives longer than
+/// one process adds a number that it draws at its start, so that a version that
+/// is counted again after a restore is not the same name.
+fn name(revision: u64, offset: u32) -> Name {
+    let mut run = [0; 32];
     run[..8].copy_from_slice(&revision.to_le_bytes());
     let run = RunId(run);
-    Some(Name { run, offset })
+    Name { run, offset }
 }
 
 impl Memory {
-    fn write(&mut self, submission: &Submission) -> Event {
+    pub fn new(text: &str, refuses: Option<u32>) -> Self {
+        let len = text.chars().count() as u32;
+        let names = Names::new([NameRun::new(name(0, 0), len).unwrap()]);
+        Self {
+            file: Confirmed::new(text.try_into().unwrap(), names.unwrap()).unwrap(),
+            revision: 0,
+            refuses,
+            writes: 0,
+        }
+    }
+
+    pub fn text(&self) -> String {
+        self.file.text().to_string()
+    }
+
+    pub fn write(&mut self, submission: &Submission) -> Event {
         let edit = submission.edit;
         let refused = |then| Event::Refused { edit, then };
         let Action::Edit(changes) = &submission.action else {
@@ -76,14 +99,33 @@ impl Memory {
     }
 
     fn other(&mut self, at: u32, text: &str) -> Event {
-        let mut report = Builder::new(self.text.len());
+        let mut report = Builder::new(self.file.text().len());
         let name = name(self.revision + 1, 0);
         report.insert(Pos(at), text, name).unwrap();
         self.commit(report.finish().unwrap(), None)
     }
 
+    /// A plain text does not say what stayed. So the host decides: what is
+    /// equal at both ends.
+    fn file(&mut self, new: &str) -> Event {
+        let old: Vec<char> = self.file.text().to_string().chars().collect();
+        let new: Vec<char> = new.chars().collect();
+        let equal = |(a, b): &(&char, &char)| a == b;
+        let head = old.iter().zip(&new).take_while(equal).count();
+        let ends = old[head..].iter().rev().zip(new[head..].iter().rev());
+        let tail = ends.take_while(equal).count();
+        let come: String = new[head..new.len() - tail].iter().collect();
+        let mut report = Builder::new(old.len() as u32);
+        let (at, gone) = (Pos(head as u32), old.len() - head - tail);
+        report.delete(at, gone as u32).unwrap();
+        let name = name(self.revision + 1, 0);
+        report.insert(at, &come, name).unwrap();
+        self.commit(report.finish().unwrap(), None)
+    }
+
     fn commit(&mut self, changes: Changes, answer: Option<Answer>) -> Event {
-        self.text.apply(&changes).unwrap();
+        let nothing = Changes::identity(self.file.text().len());
+        self.file.take(&nothing, &[], &changes).unwrap();
         self.revision += 1;
         Event::Changed {
             from: self.revision - 1,
@@ -104,17 +146,10 @@ struct Run {
 
 impl Run {
     fn new(text: &str, refuses: Option<u32>) -> Self {
-        let text = Text::try_from(text).unwrap();
-        let names = Names::new([NameRun::new(name(0, 0), text.len()).unwrap()]);
-        let confirmed = Confirmed::new(text.clone(), names.unwrap()).unwrap();
+        let host = Memory::new(text, refuses);
         Self {
-            session: Session::open(confirmed, 0),
-            host: Memory {
-                text,
-                revision: 0,
-                refuses,
-                writes: 0,
-            },
+            session: Session::open(host.file.clone(), 0),
+            host,
             sent: None,
             views: Vec::new(),
         }
@@ -146,7 +181,18 @@ impl Run {
                 let event = self.host.other(at, text);
                 self.session.take(event);
             }
+            Input::File(text) => {
+                let event = self.host.file(text);
+                self.session.take(event);
+            }
             Input::Answer => self.answer(),
+            Input::Snapshot => {
+                self.session.take(Event::Snapshot {
+                    revision: self.host.revision,
+                    text: self.host.file.clone(),
+                    answer: None,
+                });
+            }
         }
         self.session.check();
         self.views.push(self.session.view.to_string());
@@ -198,14 +244,14 @@ fn both_hosts_replay_one_stream() {
     let takes = Run::new("Hello", None).all(STREAM);
     let refuses = Run::new("Hello", Some(2)).all(STREAM);
 
-    assert_eq!(takes.host.text.to_string(), "«# Hi!，世界");
-    assert_eq!(takes.session.view, takes.host.text);
+    assert_eq!(takes.host.text(), "«# Hi!，世界");
+    assert_eq!(takes.session.view, *takes.host.file.text());
     assert!(takes.session.drafts.is_empty());
 
     // The refused replacement is out of the text, with what was typed behind
     // it, and not lost.
-    assert_eq!(refuses.host.text.to_string(), "«# Hello，世界");
-    assert_eq!(refuses.session.view, refuses.host.text);
+    assert_eq!(refuses.host.text(), "«# Hello，世界");
+    assert_eq!(refuses.session.view, *refuses.host.file.text());
     let [draft] = refuses.session.drafts.as_slice() else {
         panic!("one draft");
     };
@@ -225,7 +271,7 @@ fn a_replay_gives_the_same_screens() {
         let first = Run::new("Hello", refuses).all(STREAM);
         let second = Run::new("Hello", refuses).all(STREAM);
         assert_eq!(first.views, second.views);
-        assert_eq!(first.session.view, first.host.text);
+        assert_eq!(first.session.view, *first.host.file.text());
         assert_eq!(first.session.drafts.len(), usize::from(refuses.is_some()));
     }
 }
@@ -235,6 +281,29 @@ fn a_draft_goes_back_where_it_was() {
     let mut run = Run::new("Hello", Some(2)).all(STREAM);
     run.session.put_back(0, false);
     let run = run.all(&[]);
-    assert_eq!(run.host.text.to_string(), "«# Hi!，世界");
+    assert_eq!(run.host.text(), "«# Hi!，世界");
     assert!(run.session.drafts.is_empty());
+}
+
+/// What an application with a plain text gets. Another program changes the
+/// file while the user types and has text selected.
+#[test]
+fn a_host_with_a_plain_text() {
+    let mut run = Run::new("one two three", None);
+    let before = [
+        Input::Select(4, 7),
+        Input::Type("2"),
+        Input::Pause,
+        Input::Type("!"),
+        Input::File("One two three"),
+        Input::Answer,
+        Input::Snapshot,
+    ];
+    before.into_iter().for_each(|input| run.input(input));
+    assert_eq!(run.session.view.to_string(), "One 2! three");
+    // Now the ends differ, so this host says that every character is new. The
+    // edit has lost its place, and nothing that the user typed.
+    run.input(Input::File("A one, two and three."));
+    let run = run.all(&[]);
+    assert_eq!(run.host.text(), "2!A one, two and three.");
 }

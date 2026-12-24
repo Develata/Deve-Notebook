@@ -94,11 +94,11 @@ fn a_key_copies_one_path_of_the_text() {
     assert!(large.1 <= 64 * 1024, "bytes {small:?}, {large:?}");
 }
 
-fn name(run: u32, offset: u32) -> Option<Name> {
-    let mut bytes = [0; 16];
+fn name(run: u32, offset: u32) -> Name {
+    let mut bytes = [0; 32];
     bytes[..4].copy_from_slice(&run.to_le_bytes());
     let run = RunId(bytes);
-    Some(Name { run, offset })
+    Name { run, offset }
 }
 
 /// Names for `len` scalars that came in runs of `each`.
@@ -114,7 +114,7 @@ fn named(len: u32, each: u32) -> Names {
 /// the document.
 #[test]
 fn names_cost_by_the_run() {
-    assert_eq!(size_of::<NameRun>(), 28);
+    assert_eq!(size_of::<NameRun>(), 40);
     let live = |each: u32| {
         let before = LIVE.get();
         let names = named(100_000, each);
@@ -125,12 +125,13 @@ fn names_cost_by_the_run() {
     // Every scalar an op of its own, ten scalars an op, and one import.
     let costs = [1, 10, 100_000].map(live);
     println!("names of 100,000 scalars: {costs:?} bytes");
-    assert!(costs[0] <= 3_000_000, "{costs:?}");
-    assert!(costs[1] <= 300_000, "{costs:?}");
+    assert!(costs[0] <= 4_200_000, "{costs:?}");
+    assert!(costs[1] <= 420_000, "{costs:?}");
     assert!(costs[2] <= 1_000, "{costs:?}");
 }
 
-/// One answer reads the runs around it and writes a few chunks of them.
+/// One answer writes the runs around it and a new list of chunks, which has one
+/// entry for 64 runs.
 #[test]
 fn a_step_does_not_see_the_length() {
     let costs = [SMALL, LARGE].map(|len| {
@@ -142,13 +143,13 @@ fn a_step_does_not_see_the_length() {
         let mut report = Builder::new(len);
         report.insert(Pos(100), "字", name(u32::MAX, 0)).unwrap();
         report.delete(Pos(len / 2), 30).unwrap();
-        report.insert(Pos(40), "someone else", None).unwrap();
+        let other = name(u32::MAX - 1, 0);
+        report.insert(Pos(40), "someone else", other).unwrap();
         let report = report.finish().unwrap();
         let names = [NameRun::new(name(u32::MAX, 0), 1).unwrap()];
-        let (one, found) = cost(|| confirmed.take(&shown, &names, &report).unwrap());
-        assert!(found.sound && found.unsure.is_empty());
-        let (two, over) = cost(|| rebase(&queued, &found.step, First::Queued).unwrap());
-        let (three, _) = cost(|| found.step.then(&over.queued).unwrap());
+        let (one, step) = cost(|| confirmed.take(&shown, &names, &report).unwrap());
+        let (two, over) = cost(|| rebase(&queued, &step, First::Queued).unwrap());
+        let (three, _) = cost(|| step.then(&over.queued).unwrap());
         let (map, _) = cost(|| over.step.map(Pos(102), Role::Caret));
         assert_eq!(map, (0, 0));
         (one, [two, three])
@@ -157,7 +158,7 @@ fn a_step_does_not_see_the_length() {
     assert_eq!(algebra, same);
     println!("one answer: {small:?}, {large:?}");
     assert!(large.0 <= small.0 + 24, "allocations {small:?}, {large:?}");
-    // 2,000,000 scalars in 200,000 runs are 5.6 MB of names.
+    // 2,000,000 scalars in 200,000 runs are 8 MB of names.
     assert!(large.1 <= 256 * 1024, "bytes {small:?}, {large:?}");
 }
 

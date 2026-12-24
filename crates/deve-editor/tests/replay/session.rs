@@ -4,7 +4,9 @@
 //! It is test code on purpose. The interface between an editor and its host is
 //! not signed yet, and the crate must not offer one before that (`E1`).
 
-use deve_editor::{Changes, Confirmed, First, NameRun, Pos, Selection, Splice, Text, rebase};
+use deve_editor::{
+    ChangeError, Changes, Confirmed, First, NameRun, Pos, Selection, Splice, Text, rebase,
+};
 use std::collections::{BTreeSet, VecDeque};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,8 +29,7 @@ pub struct Submission {
 #[derive(Clone, Debug, Default)]
 pub struct Answer {
     pub edit: u64,
-    /// The names of the text that the edit inserted, in its order. Empty if the
-    /// host cannot tell.
+    /// The names of all the text that the edit inserted, in its order.
     pub names: Vec<NameRun>,
     /// Where an undo or a redo leaves the caret, in the text after the event.
     pub place: Option<Pos>,
@@ -37,10 +38,8 @@ pub struct Answer {
 /// What becomes of a refused edit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Then {
-    /// It goes again at once, on the new text.
+    /// It goes again at once, on the new text, as a new edit.
     Again,
-    /// It stays on screen, and is not sent until the user or the host says so.
-    Wait,
     /// It leaves the text.
     Draft,
 }
@@ -71,10 +70,6 @@ pub enum Event {
         edit: u64,
         then: Then,
     },
-    /// The host has the edit, and cannot tell now when it settles.
-    Waiting {
-        edit: u64,
-    },
     /// The host will never say more about the edit.
     Unknown {
         edit: u64,
@@ -91,21 +86,22 @@ pub enum Request {
     Resync {
         edit: Option<u64>,
     },
-    /// The user gave the edit up. The host need not try any more.
+    /// The editor does not wait for the edit any more. Nothing is withdrawn.
     Abandon {
         edit: u64,
     },
-    /// All text that is neither in the document nor submitted, as a whole.
-    Backup(Backup),
+    /// All text that is not known to be in the document. It is on the disk
+    /// before a later request goes out.
+    Backup(Vec<Kept>),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Backup {
-    /// The edits that wait to be submitted, with their numbers. The host leaves
-    /// out those that it has got since.
-    pub edits: Vec<(u64, Words)>,
-    /// Each with the part that may be in the document, and the rest.
-    pub drafts: Vec<(Words, Words)>,
+/// Text of the user in a backup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kept {
+    /// The edit that it is or was submitted with. If that is in the document
+    /// after a crash, this text is too. None for text that no edit has.
+    pub edit: Option<u64>,
+    pub words: Words,
 }
 
 /// What a change took away and what it put there, change by change.
@@ -114,6 +110,8 @@ pub type Words = Vec<(String, String)>;
 /// A change that left the text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
+    /// The edit it was submitted with.
+    pub edit: Option<u64>,
     /// On the host's text. Its places are the best the editor knows.
     pub changes: Changes,
     /// As the user made it.
@@ -149,15 +147,6 @@ impl Item {
     }
 }
 
-/// The edit that the host has.
-#[derive(Clone, Debug)]
-struct Flight {
-    item: Item,
-    /// The host said so. Then others' changes show, and the edit is carried
-    /// over them like a queued one, as long as its place is certain.
-    waiting: bool,
-}
-
 /// The life of the user's first edit that is not done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Life {
@@ -165,28 +154,27 @@ pub enum Life {
     Idle,
     Queued,
     InFlight,
-    Waiting,
-    /// Refused for now, and on screen.
-    Unsent,
 }
 
 /// How long text can wait for its backup, in the clock of [`Session::tick`].
 pub const BACKUP_AFTER: u64 = 10;
+
+/// How long the host can take for a snapshot, unless it is paused.
+pub const SNAPSHOT_WITHIN: u64 = 50;
 
 #[derive(Debug)]
 pub struct Session {
     /// The host's text at `revision`, without what is held.
     confirmed: Confirmed,
     pub revision: u64,
-    flight: Option<Flight>,
+    /// The edit that the host has.
+    flight: Option<Item>,
     queue: VecDeque<Item>,
-    /// The first of the queue does not go by itself.
-    halted: bool,
     /// What the host reported since `revision`, and up to where.
     held: Changes,
     pub head: u64,
-    /// A change did not follow the last one. Only a snapshot helps.
-    pub gap: bool,
+    /// Since when a report did not fit. Only a snapshot helps.
+    pub gap: Option<u64>,
     pub access: Access,
     pub closed: bool,
     pub view: Text,
@@ -194,12 +182,15 @@ pub struct Session {
     /// The step of an undo or a redo, if the user has done nothing since.
     follow: Option<u64>,
     pub drafts: Vec<Draft>,
+    /// What an earlier session left. It has no place in this text.
+    pub earlier: Vec<Kept>,
     pub requests: Vec<Request>,
     /// The steps with an edit in the document, or perhaps in it.
     steps: BTreeSet<u64>,
     now: u64,
-    /// Since when something is in no backup.
-    pub unsaved: Option<u64>,
+    saved: Vec<Kept>,
+    /// Since when a backup would be another one than the last.
+    unsaved: Option<u64>,
     /// The next backup does not wait.
     urgent: bool,
     next_edit: u64,
@@ -217,21 +208,34 @@ impl Session {
             head: revision,
             flight: None,
             queue: VecDeque::new(),
-            halted: false,
-            gap: false,
+            gap: None,
             access: Access::ReadWrite,
             closed: false,
             selection: Selection::default(),
             follow: None,
             drafts: Vec::new(),
+            earlier: Vec::new(),
             requests: Vec::new(),
             steps: BTreeSet::new(),
             now: 0,
+            saved: Vec::new(),
             unsaved: None,
             urgent: false,
             next_edit: 1,
             next_step: 1,
         }
+    }
+
+    /// After a crash, with all that the host gives back. Its last backup is
+    /// this and no more.
+    pub fn resume(confirmed: Confirmed, revision: u64, earlier: Vec<Kept>) -> Self {
+        let numbers = earlier.iter().filter_map(|kept| kept.edit);
+        let mut session = Self::open(confirmed, revision);
+        // No new edit has the number of an old one.
+        session.next_edit += numbers.max().unwrap_or(0);
+        session.saved.clone_from(&earlier);
+        session.earlier = earlier;
+        session
     }
 
     // What the user does.
@@ -275,14 +279,12 @@ impl Session {
     /// Whether something of the step is in the document, may be in it, or is on
     /// its way.
     pub fn can_undo(&self, step: u64) -> bool {
-        let sent = self.flight.iter().map(|flight| &flight.item);
-        let mut pending = sent.chain(self.queue.iter().filter(|item| !item.is_empty()));
+        let mut pending = self.items().filter(|item| !item.is_empty());
         self.steps.contains(&step) || pending.any(|item| item.step == step)
     }
 
     fn enqueue(&mut self, action: Action, same_step: bool) -> u64 {
         assert!(!self.closed && self.access != Access::ReadOnly);
-        self.unsaved.get_or_insert(self.now);
         if !same_step {
             self.next_step += 1;
         } else if let Some(last) = self.queue.back_mut()
@@ -290,10 +292,13 @@ impl Session {
             && let (Action::Edit(before), Action::Edit(new)) = (&mut last.action, &action)
         {
             *before = before.then(new).unwrap();
-            return last.step;
+            let step = last.step;
+            self.save();
+            return step;
         }
         let (step, edit) = (self.next_step, self.number());
         self.queue.push_back(Item { edit, step, action });
+        self.save();
         step
     }
 
@@ -319,64 +324,82 @@ impl Session {
         self.view.apply(&changes).unwrap();
         self.selection = self.selection.carried(&changes, &self.view);
         self.follow = None;
+        // From here on the new edit has the text, also on the disk.
+        self.urgent = true;
         let step = self.enqueue(Action::Edit(changes.clone()), false);
         (changes, step)
     }
 
-    /// The user wants the unsent edit to go now.
-    pub fn retry(&mut self) {
-        self.halted = false;
+    /// Types a text of an earlier session at the caret.
+    pub fn put_in(&mut self, earlier: usize) {
+        let kept = self.earlier.remove(earlier);
+        self.urgent = true;
+        let come = kept.words.into_iter().map(|(_, come)| come);
+        self.replace(&come.collect::<String>(), false);
     }
 
-    /// The user gives up the first edit that is not done, with everything
-    /// behind it. Returns the step of the view.
+    /// The user does not wait for the first edit that is not done. It leaves
+    /// the text, with everything behind it. Returns the step of the view.
     pub fn abandon(&mut self) -> Changes {
         self.follow = None;
-        let step = match self.flight.take() {
-            Some(flight) => {
-                let edit = flight.item.edit;
+        let step = match self.in_flight() {
+            Some(edit) => {
                 self.requests.push(Request::Abandon { edit });
-                self.give_up(flight)
+                self.give_up()
             }
-            None => self.draft_queue(),
+            None => self.draft(false),
         };
         self.shown(step, None)
     }
 
     // Time.
 
-    /// The clock. What waits for [`BACKUP_AFTER`] goes to the host.
+    /// The clock.
     pub fn tick(&mut self, now: u64) {
         self.now = now;
-        let waits = |since| now - since >= BACKUP_AFTER;
-        if self.unsaved.is_some_and(waits) {
-            self.back_up();
+        let late = |since| now - since >= SNAPSHOT_WITHIN;
+        if self.gap.is_some_and(late) && self.access != Access::Paused {
+            self.close();
+        }
+        self.save();
+    }
+
+    /// Asks for a backup if the last one is another one than this would be, for
+    /// long enough.
+    fn save(&mut self) {
+        let urgent = std::mem::take(&mut self.urgent);
+        let kept = self.backup();
+        if kept == self.saved {
+            self.unsaved = None;
+            return;
+        }
+        let since = *self.unsaved.get_or_insert(self.now);
+        if urgent || self.now - since >= BACKUP_AFTER {
+            self.unsaved = None;
+            self.saved.clone_from(&kept);
+            self.requests.push(Request::Backup(kept));
         }
     }
 
-    fn back_up(&mut self) {
-        (self.unsaved, self.urgent) = (None, false);
-        let backup = Request::Backup(self.backup());
-        self.requests.push(backup);
-    }
-
-    /// Everything that is neither in the document nor submitted.
-    pub fn backup(&self) -> Backup {
-        let mut before = self.base().changed(&self.sent()).unwrap();
-        let mut edits = Vec::new();
-        for item in &self.queue {
+    /// Everything that is not known to be in the document.
+    pub fn backup(&self) -> Vec<Kept> {
+        let mut before = self.base().clone();
+        let mut kept = Vec::new();
+        for item in self.items().filter(|item| !item.is_empty()) {
             if let Some(changes) = item.changes() {
-                edits.push((item.edit, words(changes, &before)));
+                let (edit, words) = (Some(item.edit), words(changes, &before));
+                kept.push(Kept { edit, words });
                 before.apply(changes).unwrap();
             }
         }
-        let part = |part: &Option<Part>| part.iter().flat_map(|part| part.words.clone()).collect();
         let drafts = self.drafts.iter();
-        let drafts = drafts.map(|draft| (part(&draft.perhaps), part(&draft.rest)));
-        Backup {
-            edits,
-            drafts: drafts.collect(),
-        }
+        let parts = drafts.flat_map(|draft| draft.perhaps.iter().chain(&draft.rest));
+        kept.extend(parts.map(|part| Kept {
+            edit: part.edit,
+            words: part.words.clone(),
+        }));
+        kept.extend(self.earlier.iter().cloned());
+        kept
     }
 
     // The way to the host.
@@ -386,9 +409,8 @@ impl Session {
         while self.queue.front().is_some_and(Item::is_empty) {
             // Others have done it already.
             self.queue.pop_front();
-            self.halted = false;
         }
-        let ready = self.access == Access::ReadWrite && !self.gap && !self.halted;
+        let ready = self.access == Access::ReadWrite && self.gap.is_none();
         if !ready || self.flight.is_some() {
             return None;
         }
@@ -399,8 +421,7 @@ impl Session {
             step: item.step,
             action: item.action.clone(),
         };
-        let waiting = false;
-        self.flight = Some(Flight { item, waiting });
+        self.flight = Some(item);
         self.requests.push(Request::Submit(submission.clone()));
         Some(submission)
     }
@@ -410,86 +431,76 @@ impl Session {
     /// Returns the step of the view.
     pub fn take(&mut self, event: Event) -> Changes {
         if self.closed {
-            return Changes::identity(self.view.len());
+            return self.nothing();
         }
         let mut place = None;
         let step = match event {
-            Event::Changed { from, .. } if self.gap || from != self.head => {
-                // The snapshot will say what this one says.
-                if !self.gap {
-                    self.gap = true;
-                    let edit = self.in_flight();
-                    self.requests.push(Request::Resync { edit });
-                }
-                None
-            }
+            // The snapshot will say what this one says.
+            Event::Changed { .. } if self.gap.is_some() => self.nothing(),
             Event::Changed {
+                from,
                 to,
                 changes,
                 answer,
-                ..
             } => {
-                self.held = self.held.then(&changes).unwrap();
-                self.head = to;
+                let follows = from == self.head;
+                let report = self.held.then(&changes).ok().filter(|_| follows);
                 place = self.place(answer.as_ref());
-                self.news(answer)
+                match report.map(|report| self.news(report, to, answer)) {
+                    Some(Ok(step)) => step,
+                    _ => {
+                        place = None;
+                        self.lose_track();
+                        self.nothing()
+                    }
+                }
             }
             Event::Snapshot {
                 revision,
                 text,
                 answer,
             } => {
-                self.held = Changes::replace_all(self.base().len(), &text).unwrap();
-                self.head = revision;
-                self.gap = false;
                 place = self.place(answer.as_ref());
-                self.news(answer)
+                match self.snapshot(revision, &text, answer) {
+                    Ok(step) => step,
+                    Err(_) => {
+                        place = None;
+                        self.close();
+                        self.nothing()
+                    }
+                }
             }
-            Event::Refused { edit, then } => {
-                let flight = self.landed(edit);
-                flight.map(|flight| self.refused(flight, then))
-            }
-            Event::Waiting { edit } => {
-                let flight = self.landed(edit);
-                flight.map(|flight| {
-                    let waiting = true;
-                    self.flight = Some(Flight { waiting, ..flight });
-                    self.settle(None)
-                })
-            }
-            Event::Unknown { edit } => {
-                let flight = self.landed(edit);
-                flight.map(|flight| self.give_up(flight))
-            }
+            Event::Refused { edit, then } if self.in_flight() == Some(edit) => self.refused(then),
+            Event::Unknown { edit } if self.in_flight() == Some(edit) => self.give_up(),
+            // It ended before.
+            Event::Refused { .. } | Event::Unknown { .. } => self.nothing(),
             Event::Access(access) => {
+                if self.access == Access::Paused {
+                    self.gap = self.gap.map(|_| self.now);
+                }
                 self.access = access;
-                self.halted &= access != Access::ReadWrite;
-                (access == Access::ReadOnly).then(|| self.draft_queue())
+                match access {
+                    Access::ReadOnly => self.draft(false),
+                    _ => self.nothing(),
+                }
             }
             Event::Closed => {
-                // The last screen stays. What the user typed is in drafts.
-                let screen = (self.view.clone(), self.selection);
-                let flight = self.flight.take();
-                match flight.filter(|flight| flight.item.changes().is_some()) {
-                    Some(flight) => self.give_up(flight),
-                    None => self.draft_queue(),
-                };
-                (self.view, self.selection) = screen;
-                self.closed = true;
-                None
+                self.close();
+                self.nothing()
             }
         };
-        let step = step.unwrap_or_else(|| Changes::identity(self.view.len()));
         self.shown(step, place)
+    }
+
+    fn nothing(&self) -> Changes {
+        Changes::identity(self.view.len())
     }
 
     /// Where the answer puts the caret, if the user waits for it.
     fn place(&self, answer: Option<&Answer>) -> Option<Pos> {
         let flight = self.flight.as_ref()?;
-        let answer = answer.filter(|answer| answer.edit == flight.item.edit)?;
-        answer
-            .place
-            .filter(|_| self.follow == Some(flight.item.step))
+        let answer = answer.filter(|answer| answer.edit == flight.edit)?;
+        answer.place.filter(|_| self.follow == Some(flight.step))
     }
 
     /// The view has taken a step.
@@ -499,133 +510,170 @@ impl Session {
             self.selection = Selection::caret(self.view.ceil_grapheme(place));
             self.follow = None;
         }
-        if self.urgent {
-            self.back_up();
-        }
+        self.save();
         step
     }
 
-    /// The edit in flight, if it is this one. It is no longer.
-    fn landed(&mut self, edit: u64) -> Option<Flight> {
-        self.flight.take_if(|flight| flight.item.edit == edit)
+    fn snapshot(
+        &mut self,
+        revision: u64,
+        text: &Confirmed,
+        answer: Option<Answer>,
+    ) -> Result<Changes, ChangeError> {
+        let report = Changes::replace_all(self.base().len(), text)?;
+        // It can be held for a while, and must be right then.
+        self.confirmed.correct(&report)?;
+        self.gap = None;
+        self.news(report, revision, answer)
     }
 
-    /// Something of the host's text is held now, perhaps with the edit.
-    fn news(&mut self, answer: Option<Answer>) -> Option<Changes> {
+    /// The host's text at `to` is known, perhaps with the edit in flight. An
+    /// error changes nothing.
+    fn news(
+        &mut self,
+        report: Changes,
+        to: u64,
+        answer: Option<Answer>,
+    ) -> Result<Changes, ChangeError> {
         // An answer to an edit that was given up is anyone's change.
-        let flight = answer.as_ref().and_then(|answer| self.landed(answer.edit));
-        if let (Some(flight), Some(answer)) = (flight, answer) {
-            self.steps.insert(flight.item.step);
-            return Some(self.settle(Some((flight.item, answer.names))));
-        }
-        // While an edit is in flight, nothing else shows.
-        let shows = self.flight.as_ref().is_none_or(|flight| flight.waiting);
-        shows.then(|| self.settle(None))
+        let answer = answer.filter(|answer| self.in_flight() == Some(answer.edit));
+        let step = match (&self.flight, answer) {
+            (Some(item), Some(answer)) => {
+                let (edit, step) = (joined(self.base().len(), [item]), item.step);
+                let shown = self.settle(&edit, &answer.names, &report)?;
+                self.steps.insert(step);
+                self.flight = None;
+                shown
+            }
+            (Some(_), None) => {
+                // Nothing else shows while an edit is in flight.
+                (self.held, self.head) = (report, to);
+                return Ok(self.nothing());
+            }
+            (None, _) => self.settle(&Changes::identity(self.base().len()), &[], &report)?,
+        };
+        (self.revision, self.head) = (to, to);
+        Ok(step)
     }
 
-    fn refused(&mut self, flight: Flight, then: Then) -> Changes {
-        self.urgent = true;
+    /// What the host said does not fit. The snapshot will say everything again.
+    fn lose_track(&mut self) {
+        self.gap = Some(self.now);
+        self.held = Changes::identity(self.base().len());
+        self.head = self.revision;
+        let edit = self.in_flight();
+        self.requests.push(Request::Resync { edit });
+    }
+
+    fn refused(&mut self, then: Then) -> Changes {
+        let item = self.flight.take().expect("the edit is in flight");
         let leaves = then == Then::Draft || self.access == Access::ReadOnly;
-        if leaves && flight.item.changes().is_none() {
+        if leaves && item.changes().is_none() {
             // Nothing on screen depends on an undo that did not come.
-            return self.settle(None);
+            return self.show_held();
         }
         // The host is done with the old number.
+        self.urgent = true;
         let edit = self.number();
-        self.queue.push_front(Item {
-            edit,
-            ..flight.item
-        });
-        if leaves {
-            return self.draft_queue();
-        }
-        self.halted = then == Then::Wait;
-        self.settle(None)
+        self.queue.push_front(Item { edit, ..item });
+        let back = match leaves {
+            true => self.draft(false),
+            false => self.nothing(),
+        };
+        back.then(&self.show_held()).unwrap()
+    }
+
+    /// The edit in flight has no answer, and will have none.
+    fn give_up(&mut self) -> Changes {
+        let item = self.flight.as_ref().expect("an edit is in flight");
+        let back = match item.changes() {
+            Some(_) => self.draft(true),
+            // Nothing on screen depends on it.
+            None => {
+                self.steps.insert(item.step);
+                self.flight = None;
+                self.nothing()
+            }
+        };
+        back.then(&self.show_held()).unwrap()
+    }
+
+    /// The last screen stays. What is not known to be in the document is in
+    /// drafts.
+    fn close(&mut self) {
+        let screen = (self.view.clone(), self.selection);
+        self.draft(true);
+        (self.view, self.selection) = screen;
+        (self.closed, self.gap) = (true, None);
     }
 
     // The rule.
 
-    /// The change of the edit that the host has.
-    fn sent(&self) -> Changes {
-        let sent = self.flight.iter().map(|flight| &flight.item);
-        joined(self.base().len(), sent)
-    }
-
-    /// The queue leaves the view for a draft. Gives the draft, on the host's
-    /// text, and the step of the view.
-    fn pull(&mut self) -> (Option<Part>, Changes) {
-        let sent = self.sent();
+    /// The queue leaves the view for a draft, and with `all` the edit in flight
+    /// too, as a part of its own. Returns the step of the view.
+    fn draft(&mut self, all: bool) -> Changes {
+        let sent = joined(self.base().len(), &self.flight);
         let before = self.base().changed(&sent).unwrap();
-        let queue = std::mem::take(&mut self.queue);
-        self.halted = false;
-        let all = joined(before.len(), &queue);
-        let back = all.inverse(&before).unwrap();
-        let part = (!all.is_identity()).then(|| {
-            let away = sent.inverse(self.base()).unwrap();
-            Part {
-                words: words(&all, &before),
-                changes: rebase(&all, &away, First::Queued).unwrap().queued,
-            }
-        });
+        let queued = joined(before.len(), &self.queue);
+        self.queue.clear();
+        let part = |edit, changes: Changes, words: Words| {
+            (!words.is_empty()).then_some(Part {
+                edit,
+                changes,
+                words,
+            })
+        };
+        let away = sent.inverse(self.base()).unwrap();
+        let on_host = rebase(&queued, &away, First::Queued).unwrap().queued;
+        let rest = part(None, on_host, words(&queued, &before));
+        let mut back = queued.inverse(&before).unwrap();
+        let mut perhaps = None;
         self.view = before;
-        (part, back)
-    }
-
-    fn keep(&mut self, perhaps: Option<Part>, rest: Option<Part>) {
+        if all && let Some(item) = self.flight.take() {
+            self.steps.insert(item.step);
+            let words = words(&sent, self.base());
+            perhaps = part(Some(item.edit), sent, words);
+            back = back.then(&away).unwrap();
+            self.view = self.base().clone();
+        }
         if perhaps.is_some() || rest.is_some() {
             self.drafts.push(Draft { perhaps, rest });
             self.urgent = true;
         }
+        back
     }
 
-    fn draft_queue(&mut self) -> Changes {
-        let (rest, back) = self.pull();
-        self.keep(None, rest);
-        if self.flight.is_some() {
-            return back;
-        }
-        back.then(&self.settle(None)).unwrap()
-    }
-
-    /// The edit in flight has no answer, and will have none.
-    fn give_up(&mut self, flight: Flight) -> Changes {
-        self.steps.insert(flight.item.step);
-        if flight.item.changes().is_none() {
-            return self.settle(None);
-        }
-        self.flight = Some(flight);
-        let (rest, back) = self.pull();
-        let sent = self.sent();
-        let perhaps = (!sent.is_identity()).then(|| Part {
-            words: words(&sent, self.base()),
-            changes: sent.clone(),
-        });
-        self.keep(perhaps, rest);
-        let item = self.flight.take().map(|flight| (flight.item, Vec::new()));
-        back.then(&self.settle(item)).unwrap()
-    }
-
-    /// Takes in what was held. `shown` is the edit that leaves the pending
-    /// ones, because it is in what was held, or because the view forgets it.
-    fn settle(&mut self, shown: Option<(Item, Vec<NameRun>)>) -> Changes {
-        let shown = shown.as_ref();
-        let edit = joined(self.base().len(), shown.map(|shown| &shown.0));
-        let names = shown.map_or(&[][..], |shown| &shown.1);
-        let before = self.base().changed(&edit).unwrap();
-        let actual = std::mem::replace(&mut self.held, Changes::identity(0));
-
-        let sent = joined(before.len(), self.flight.iter().map(|flight| &flight.item));
-        if self.flight.is_some() {
-            let found = self.confirmed.clone().take(&edit, names, &actual).unwrap();
-            if sent.touches(&found.unsure) {
-                // Nothing shows until the answer.
-                self.held = actual;
-                return Changes::identity(self.view.len());
+    /// Nothing is in flight any more, so what was held shows.
+    fn show_held(&mut self) -> Changes {
+        let nothing = Changes::identity(self.base().len());
+        let report = std::mem::replace(&mut self.held, nothing.clone());
+        match self.settle(&nothing, &[], &report) {
+            Ok(step) => {
+                self.revision = self.head;
+                step
+            }
+            Err(_) => {
+                self.lose_track();
+                self.nothing()
             }
         }
-        let found = self.confirmed.take(&edit, names, &actual).unwrap();
+    }
+
+    /// The host's text becomes what `report` says, which has the edit `shown`.
+    /// Everything pending is carried over the step. An error changes nothing.
+    fn settle(
+        &mut self,
+        shown: &Changes,
+        names: &[NameRun],
+        report: &Changes,
+    ) -> Result<Changes, ChangeError> {
+        // A draft is a change of the host's text, not of the view.
+        let below = match self.drafts.is_empty() {
+            true => None,
+            false => Some(self.confirmed.correct(report)?),
+        };
+        let mut over = self.confirmed.take(shown, names, report)?;
         self.held = Changes::identity(self.base().len());
-        self.revision = self.head;
         let carry = |changes: &mut Changes, over: &Changes, first| {
             let rebased = rebase(changes, over, first).unwrap();
             *changes = rebased.queued;
@@ -633,44 +681,23 @@ impl Session {
         };
         for draft in &mut self.drafts {
             for part in [&mut draft.perhaps, &mut draft.rest].into_iter().flatten() {
-                carry(&mut part.changes, &actual, First::Step);
+                let below = below.as_ref().expect("there are drafts");
+                carry(&mut part.changes, below, First::Step);
             }
         }
-
-        // What was typed on text that the host does not name stays as a draft.
-        let on = before.changed(&sent).unwrap();
-        let mut queue = joined(on.len(), &self.queue);
-        let away = sent.inverse(&before).unwrap();
-        let words = words(&queue, &on);
-        let mut step = queue.inverse(&on).unwrap();
-        carry(&mut queue, &away, First::Queued);
-        let lost = queue.touches(&found.unsure);
-        if lost {
-            carry(&mut queue, &found.step, First::Step);
-            let changes = queue;
-            self.queue.clear();
-            self.halted = false;
-            self.keep(None, Some(Part { changes, words }));
-        } else {
-            step = Changes::identity(self.view.len());
-        }
-
-        let mut over = found.step;
         let mut view = self.base().clone();
-        let flight = self.flight.iter_mut().map(|flight| &mut flight.item);
-        for item in flight.chain(&mut self.queue) {
+        for item in &mut self.queue {
             if let Action::Edit(changes) = &mut item.action {
                 over = carry(changes, &over, First::Queued);
                 view.apply(changes).unwrap();
             }
         }
         self.view = view;
-        step.then(&over).unwrap()
+        Ok(over)
     }
 
     fn items(&self) -> impl Iterator<Item = &Item> {
-        let flight = self.flight.iter().map(|flight| &flight.item);
-        flight.chain(&self.queue)
+        self.flight.iter().chain(&self.queue)
     }
 
     // For the tests.
@@ -686,15 +713,13 @@ impl Session {
     }
 
     pub fn in_flight(&self) -> Option<u64> {
-        self.flight.as_ref().map(|flight| flight.item.edit)
+        self.flight.as_ref().map(|item| item.edit)
     }
 
     pub fn life(&self) -> Life {
         match &self.flight {
-            Some(flight) if flight.waiting => Life::Waiting,
             Some(_) => Life::InFlight,
             None if self.queue.is_empty() => Life::Idle,
-            None if self.halted => Life::Unsent,
             None => Life::Queued,
         }
     }
@@ -713,7 +738,7 @@ impl Session {
         }
         let pending = joined(self.base().len(), self.items());
         assert_eq!(self.base().changed(&pending).unwrap(), self.view);
-        assert!(!self.halted || !self.queue.is_empty());
+        assert!(self.flight.is_some() || self.held.is_identity());
         assert!(!self.urgent, "the backup is made");
     }
 }

@@ -202,10 +202,6 @@ impl Ledger {
         &self.order
     }
 
-    pub fn author(&self, op: OpId) -> u8 {
-        self.ops[&op].author
-    }
-
     pub fn text(&self, version: &Version) -> String {
         let visible = self.visible(version);
         visible.into_iter().map(|char| self.value(char)).collect()

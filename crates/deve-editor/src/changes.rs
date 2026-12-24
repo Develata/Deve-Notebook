@@ -1,6 +1,7 @@
 //! One text turned into another.
 
-use crate::{Confirmed, Name, NameRun, Names, Pos, Role, Text};
+use crate::names::Reader;
+use crate::{Confirmed, Name, NameRun, Pos, Role, Text};
 use std::ops::Range;
 
 /// What turns one text into another: which ranges go, and what comes in.
@@ -59,8 +60,8 @@ pub(crate) struct Piece<'a> {
     pub text: &'a str,
     /// Its scalars.
     pub len: u32,
-    /// The name of its first scalar, if the host gave one. The next scalars
-    /// have the names behind it.
+    /// The name of its first scalar. The next scalars have the names behind it.
+    /// None for text that was typed here and that the host has not named yet.
     pub name: Option<Name>,
 }
 
@@ -98,6 +99,16 @@ pub enum ChangeError {
     /// A run of names ends behind the last number.
     #[error("a run of names is longer than its numbers")]
     BadName,
+    /// The host reports a character without its name.
+    #[error("a character has no name")]
+    NoName,
+    /// Two characters have one name.
+    #[error("two characters have one name")]
+    NameTwice,
+    /// A character is at another place among the ones that stay, or has another
+    /// letter.
+    #[error("a character changed its place or its letter")]
+    NameMoved,
 }
 
 pub(crate) fn scalars(text: &str) -> Result<u32, ChangeError> {
@@ -151,7 +162,7 @@ impl Changes {
     pub fn replace_all(len_before: u32, after: &Confirmed) -> Result<Self, ChangeError> {
         let mut out = Writer::default();
         let text = after.text();
-        out.insert_from(text, Some(after.names()), Pos(0)..text.end())?;
+        out.insert_from(text, Some(&mut after.names().reader()), Pos(0)..text.end())?;
         out.delete(len_before);
         out.finish()
     }
@@ -159,13 +170,18 @@ impl Changes {
     /// The changes that take these back, for the text after them. `before` is
     /// the text they were made on.
     pub fn inverse(&self, before: &Text) -> Result<Self, ChangeError> {
-        self.inverse_named(before, None)
+        self.inverse_with(before, None)
     }
 
-    pub(crate) fn inverse_named(
+    /// The same, with the names of what comes back.
+    pub(crate) fn inverse_named(&self, before: &Confirmed) -> Result<Self, ChangeError> {
+        self.inverse_with(before.text(), Some(before.names().reader()))
+    }
+
+    fn inverse_with(
         &self,
         before: &Text,
-        names: Option<&Names>,
+        mut names: Option<Reader<'_>>,
     ) -> Result<Self, ChangeError> {
         if before.len() != self.before {
             return Err(ChangeError::WrongLength {
@@ -177,73 +193,54 @@ impl Changes {
         let mut done = 0;
         for hunk in self.hunks() {
             out.keep(hunk.at.0 - done);
+            if let Some(names) = &mut names {
+                names.skip(hunk.at.0 - done);
+            }
             done = hunk.at.0 + hunk.deleted;
-            out.insert_from(before, names, hunk.at..Pos(done))?;
+            out.insert_from(before, names.as_mut(), hunk.at..Pos(done))?;
             out.delete(hunk.inserted_len);
         }
         out.keep(self.before - done);
         out.finish()
     }
 
-    /// The same changes with names for the inserted text, given for all of it
-    /// in its order. None if they are for a text of another length.
-    pub(crate) fn with_names(&self, names: &[NameRun]) -> Option<Self> {
-        let inserted: u64 = self.pieces.iter().map(|piece| u64::from(piece.len)).sum();
+    /// The same changes with these names for all the inserted text, in its
+    /// order.
+    pub(crate) fn with_names(&self, names: &[NameRun]) -> Result<Self, ChangeError> {
+        let inserted = self.pieces.iter().map(|piece| u64::from(piece.len)).sum();
         let named: u64 = names.iter().map(|run| u64::from(run.len())).sum();
         if inserted != named {
-            return None;
+            let length = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
+            return Err(ChangeError::WrongLength {
+                expected: length(inserted),
+                found: length(named),
+            });
         }
         let mut names = names.iter().copied().filter(|run| !run.is_empty());
         let mut run = names.next();
         let mut out = Writer::default();
         let mut spans = self.spans();
         while let Some(span) = spans.head {
-            let mut len = u32::MAX;
-            if let (Span::Insert(_), Some(run)) = (span, run) {
-                len = run.len();
-            }
-            match spans.take(len)? {
-                Span::Keep(n) => out.keep(n),
-                Span::Delete(n) => out.delete(n),
-                Span::Insert(piece) => {
-                    let (now, rest) = run?.split(piece.len);
+            let len = match (span, run) {
+                (Span::Insert(_), Some(run)) => run.len(),
+                _ => u32::MAX,
+            };
+            match spans.take(len) {
+                Some(Span::Keep(n)) => out.keep(n),
+                Some(Span::Delete(n)) => out.delete(n),
+                Some(Span::Insert(piece)) => {
+                    let (now, rest) = run.ok_or(ChangeError::NoName)?.split(piece.len);
                     out.insert(Piece {
-                        name: now.first(),
+                        name: Some(now.first()),
                         ..piece
                     });
                     run = Some(rest).filter(|rest| !rest.is_empty());
                     run = run.or_else(|| names.next());
                 }
+                None => break,
             }
         }
-        out.finish().ok()
-    }
-
-    /// Where the inserted text is in the text after the changes.
-    pub(crate) fn inserted_ranges(&self) -> impl Iterator<Item = Range<Pos>> {
-        let (mut deleted, mut inserted) = (0, 0);
-        self.hunks().filter_map(move |hunk| {
-            let at = hunk.at.0 - deleted + inserted;
-            deleted += hunk.deleted;
-            inserted += hunk.inserted_len;
-            (hunk.inserted_len > 0).then(|| Pos(at)..Pos(at + hunk.inserted_len))
-        })
-    }
-
-    /// Whether these changes delete a scalar of one of the ranges, or insert
-    /// between two scalars of one.
-    pub fn touches(&self, ranges: &[Range<Pos>]) -> bool {
-        self.hunks().any(|hunk| {
-            let (at, end) = (hunk.at.0, hunk.at.0 + hunk.deleted);
-            ranges.iter().any(|range| {
-                let (from, to) = (range.start.0, range.end.0);
-                if hunk.deleted > 0 {
-                    at < to && from < end
-                } else {
-                    from < at && at < to
-                }
-            })
-        })
+        out.finish()
     }
 
     /// The changes as an ordered list of splices, one for each hunk.
@@ -437,8 +434,9 @@ impl<'a> Piece<'a> {
         )
     }
 
-    pub(crate) fn names(self) -> NameRun {
-        NameRun::new(self.name, self.len).expect("checked when the piece came in")
+    /// Its names. An error for text that the host has not named.
+    pub(crate) fn names(self) -> Result<NameRun, ChangeError> {
+        NameRun::new(self.name.ok_or(ChangeError::NoName)?, self.len)
     }
 }
 
@@ -564,15 +562,14 @@ impl Writer {
         self.gap().pieces_end += 1;
     }
 
-    /// Inserts a range of a text, with its names if there are any.
+    /// Inserts a range of a text. `names` stands at its start, and moves on to
+    /// its end.
     pub(crate) fn insert_from(
         &mut self,
         text: &Text,
-        names: Option<&Names>,
+        mut names: Option<&mut Reader<'_>>,
         range: Range<Pos>,
     ) -> Result<(), ChangeError> {
-        let mut runs = names.map(|names| names.slice(range.clone()));
-        let mut run = None;
         for chunk in text.chunks(range).map_err(|_| ChangeError::OutOfRange)? {
             let mut rest = Piece {
                 text: chunk,
@@ -580,15 +577,9 @@ impl Writer {
                 name: None,
             };
             while rest.len > 0 {
-                if run.is_none() {
-                    run = runs.as_mut().and_then(Iterator::next);
-                }
+                let run = names.as_mut().and_then(|names| names.take(rest.len));
                 let (mut now, later) = rest.split(run.map_or(u32::MAX, NameRun::len));
-                if let Some(names) = run {
-                    let (these, left) = names.split(now.len);
-                    now.name = these.first();
-                    run = Some(left).filter(|left| !left.is_empty());
-                }
+                now.name = run.map(NameRun::first);
                 self.insert(now);
                 rest = later;
             }
@@ -631,8 +622,8 @@ impl Writer {
     }
 }
 
-/// Builds [`Changes`] from edits that are applied one after another, each with
-/// its place in the text that the ones before it left.
+/// Builds a host's report from edits that are applied one after another, each
+/// with its place in the text that the ones before it left.
 ///
 /// Joining `k` edits costs O(log k) passes over them, in whatever order their
 /// places are.
@@ -653,7 +644,7 @@ impl Builder {
     }
 
     /// Inserts `text`, whose first scalar has the name `name`.
-    pub fn insert(&mut self, at: Pos, text: &str, name: Option<Name>) -> Result<(), ChangeError> {
+    pub fn insert(&mut self, at: Pos, text: &str, name: Name) -> Result<(), ChangeError> {
         let rest = self.len.checked_sub(at.0).ok_or(ChangeError::OutOfRange)?;
         let names = NameRun::new(name, scalars(text)?)?;
         let mut edit = Writer::default();
@@ -661,7 +652,7 @@ impl Builder {
         edit.insert(Piece {
             text,
             len: names.len(),
-            name,
+            name: Some(name),
         });
         edit.keep(rest);
         self.push(edit)

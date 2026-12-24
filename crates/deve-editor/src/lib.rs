@@ -25,7 +25,7 @@ mod rebase;
 mod text;
 
 pub use changes::{Builder, ChangeError, Changes, Hunk, Splice};
-pub use confirmed::{Confirmed, Correction};
+pub use confirmed::Confirmed;
 pub use names::{Name, NameRun, Names, RunId};
 pub use position::{Byte, Pos, Role, Selection};
 pub use rebase::{First, Rebased, rebase};
