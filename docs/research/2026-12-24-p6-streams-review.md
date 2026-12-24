@@ -91,7 +91,7 @@ Controls for the four strengthened ones, each failing at its assertion: every co
 
 | Gap | Now |
 |---|---|
-| `ipc_fatal` allowed several pushes after the cause | only the one being sent |
+| `ipc_fatal` allowed several pushes after the cause | under half of the run that waited, in bytes: what the socket holds differs by platform, and a bound on the count failed on Linux |
 | the core's rollback hid the host's guard on the tip | `a_failed_answer_publishes_no_tip` |
 | the pre-trim test renewed the live view by a page at the tip | it takes the commit's one page; the old form did not fail without what it tests |
 | the differential compared version fingerprints over repetitive text | the text and the tree a client builds from the pushes are what a snapshot shows, and every step writes its own text |

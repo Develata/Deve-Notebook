@@ -130,9 +130,10 @@ fn ipc_recorded_step_corruption_stop() {
     });
 }
 
-/// The opcodes of the whole frames in `bytes`, and whether one is cut short.
-fn frames(mut bytes: &[u8]) -> (Vec<u8>, bool) {
-    let mut opcodes = Vec::new();
+/// The opcode and length of each whole frame in `bytes`, and whether one is
+/// cut short.
+fn frames(mut bytes: &[u8]) -> (Vec<(u8, usize)>, bool) {
+    let mut whole = Vec::new();
     while !bytes.is_empty() {
         let (header, length) = match bytes.get(1) {
             Some(n @ 0..=125) => (2, u64::from(*n)),
@@ -142,16 +143,16 @@ fn frames(mut bytes: &[u8]) -> (Vec<u8>, bool) {
             Some(127) if bytes.len() >= 10 => {
                 (10, u64::from_be_bytes(bytes[2..10].try_into().unwrap()))
             }
-            _ => return (opcodes, true),
+            _ => return (whole, true),
         };
         let end = header + usize::try_from(length).unwrap();
         if bytes.len() < end {
-            return (opcodes, true);
+            return (whole, true);
         }
-        opcodes.push(bytes[0] & 0x0f);
+        whole.push((bytes[0] & 0x0f, end));
         bytes = &bytes[end..];
     }
-    (opcodes, false)
+    (whole, false)
 }
 
 /// After the cause no push that still waits may start (P6, "Failures"): a
@@ -186,12 +187,14 @@ fn ipc_fatal_drops_queued_pushes() {
             matches!(failed, Response::Error(Error::StoreIo(_))),
             "{failed:?}"
         );
-        let (opcodes, cut) = frames(&subscriber.rest().await);
+        let (frames, cut) = frames(&subscriber.rest().await);
         assert!(!cut);
-        assert_eq!(opcodes.last(), Some(&8), "no Close");
-        let pushes = opcodes.iter().filter(|o| **o == 1).count();
-        // The begin, and the part the socket was taking.
-        assert!((1..=2).contains(&pushes), "{pushes} pushes");
+        assert_eq!(frames.last().map(|f| f.0), Some(8), "no Close");
+        let sent: usize = frames.iter().filter(|f| f.0 == 1).map(|f| f.1).sum();
+        // What the socket held and the part it was taking: 8 KiB of socket on
+        // macOS, some 200 KiB on Linux, and a part of 100 KiB. The run that
+        // waited is some 1 MiB.
+        assert!((1..512 << 10).contains(&sent), "{sent} bytes of pushes");
         stopped_by(host);
     });
 }
@@ -234,8 +237,11 @@ fn ipc_fatal_blocked_subscriber() {
             "past the deadline"
         );
         received.extend(subscriber.rest().await);
-        let (opcodes, cut) = frames(&received);
-        assert!(!opcodes.contains(&8), "a Close reached a blocked writer");
+        let (frames, cut) = frames(&received);
+        assert!(
+            frames.iter().all(|f| f.0 != 8),
+            "a Close reached a blocked writer"
+        );
         assert!(cut || received.len() < large.len(), "all of it was sent");
 
         assert!(
