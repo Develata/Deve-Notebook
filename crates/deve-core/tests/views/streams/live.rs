@@ -1315,7 +1315,9 @@ fn a_recorded_step_drops_the_replica_before_the_budget_is_held() {
         let mut stream = Follower::open(&mut e, MAIN, scope);
         let op = prepends(&w, &mut e, 1, 0).remove(0);
         admit(&mut e, &[&op]);
-        assert_eq!(stream.drain(&mut e), 1);
+        // The commit's one page and no page at the tip, which would use the
+        // live view after the replica.
+        assert!(matches!(stream.page(&mut e, u32::MAX).1, Did::Commit(..)));
         (directory, e, scope, stream)
     };
     let (_directory, e, ..) = prepare(u64::MAX);
