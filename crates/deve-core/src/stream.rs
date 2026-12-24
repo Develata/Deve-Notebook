@@ -606,6 +606,13 @@ impl Engine {
         self.views.set_mark_commits(commits);
     }
 
+    /// Testkit: the next update of a document view reports a run it does not
+    /// hold.
+    #[cfg(feature = "testkit")]
+    pub fn test_spoil_next_update(&mut self) {
+        self.views.spoil_update = true;
+    }
+
     /// Testkit: the next recorded document step names a run no view holds.
     #[cfg(feature = "testkit")]
     pub fn test_spoil_next_record(&mut self) {

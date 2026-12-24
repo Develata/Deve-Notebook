@@ -263,6 +263,8 @@ pub(crate) struct Views {
     pub(crate) interest: Interest,
     #[cfg(feature = "testkit")]
     visits: std::cell::Cell<u64>,
+    #[cfg(feature = "testkit")]
+    pub(crate) spoil_update: bool,
 }
 
 impl Views {
@@ -284,6 +286,8 @@ impl Views {
             interest: Interest::default(),
             #[cfg(feature = "testkit")]
             visits: std::cell::Cell::new(0),
+            #[cfg(feature = "testkit")]
+            spoil_update: false,
         };
         reader.at_cut(|cut| {
             let heads = cut.heads(MAIN_TREE.0.target(), MAIN_TREE.1)?;
@@ -990,7 +994,17 @@ impl Views {
                             self.clear();
                             return Ok(reset());
                         }
-                        let edits = sink.finish(view);
+                        #[cfg(feature = "testkit")]
+                        if std::mem::take(&mut self.spoil_update) {
+                            deve_ledger::store::ChangeSink::insert(
+                                &mut sink,
+                                0,
+                                OpId([0xff; 32]),
+                                0,
+                                1,
+                            );
+                        }
+                        let edits = sink.finish(view)?;
                         if let Some(viewer) = viewer.as_mut().filter(|_| live) {
                             viewer.apply(&edits);
                         }

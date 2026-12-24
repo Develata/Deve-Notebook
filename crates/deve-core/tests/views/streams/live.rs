@@ -1422,11 +1422,21 @@ fn a_replica_is_found_past_the_cuts_before_it() {
     assert!(e.test_take_stream_visits() <= count);
 }
 
-/// A recorded run the live view does not hold is corruption found after the
-/// commit: the call answers `StoreCorrupt`, no event of the commit is
-/// published, the handle stops, and the commit stands.
+#[test]
+fn a_reported_run_the_view_does_not_hold_fails_the_commit() {
+    a_run_the_view_does_not_hold(Engine::test_spoil_next_update);
+}
+
 #[test]
 fn a_recorded_run_the_view_does_not_hold_fails_the_commit() {
+    a_run_the_view_does_not_hold(Engine::test_spoil_next_record);
+}
+
+/// A run the live view does not hold, as the update reports it or as a step
+/// records it, is corruption found after the commit: the call answers
+/// `StoreCorrupt`, no event of the commit is published, the handle stops, and
+/// the commit stands.
+fn a_run_the_view_does_not_hold(spoil: fn(&mut Engine)) {
     let w = World::build();
     let (directory, mut e, scope) = long_document(&w, u64::MAX);
     let mut stream = Follower::open(&mut e, MAIN, scope);
@@ -1436,7 +1446,7 @@ fn a_recorded_run_the_view_does_not_hold_fails_the_commit() {
     let reader = e.test_reader();
     let op = prepends(&w, &mut e, 1, 0).remove(0);
     let ops = [&op];
-    e.test_spoil_next_record();
+    spoil(&mut e);
     let settled = e.settle_command(request(1), repo("R1"), [1; 32], CLOCK, |_| {
         Ok(plan(&ops, None))
     });

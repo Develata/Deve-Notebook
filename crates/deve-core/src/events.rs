@@ -239,32 +239,36 @@ impl RunEdits {
         self.0
     }
 
-    pub(crate) fn finish(&self, view: &TextView) -> Vec<TextChange> {
+    /// The changes with their characters, read from `view`. A run it does not
+    /// hold is corruption.
+    pub(crate) fn finish(&self, view: &TextView) -> deve_ledger::store::Result<Vec<TextChange>> {
         self.0
             .iter()
-            .map(|&edit| match edit {
-                RunEdit::Insert {
-                    pos,
-                    op,
-                    offset,
-                    len,
-                } => {
-                    let (author, chars) = view
-                        .text_of(op, offset, len)
-                        .expect("admitted reporting run");
-                    let run = crate::TextRun {
+            .map(|&edit| {
+                Ok(match edit {
+                    RunEdit::Insert {
+                        pos,
                         op,
                         offset,
                         len,
-                        author,
-                    };
-                    TextChange::Insert {
-                        pos,
-                        run,
-                        text: chars.collect(),
+                    } => {
+                        let (author, chars) = view
+                            .text_of(op, offset, len)
+                            .ok_or(deve_ledger::store::StoreError::StoreCorrupt("stream run"))?;
+                        let run = crate::TextRun {
+                            op,
+                            offset,
+                            len,
+                            author,
+                        };
+                        TextChange::Insert {
+                            pos,
+                            run,
+                            text: chars.collect(),
+                        }
                     }
-                }
-                RunEdit::Delete { pos, len } => TextChange::Delete { pos, len },
+                    RunEdit::Delete { pos, len } => TextChange::Delete { pos, len },
+                })
             })
             .collect()
     }
