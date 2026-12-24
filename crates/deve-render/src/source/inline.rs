@@ -5,19 +5,25 @@ use std::ops::Range;
 use comrak::{
     Node,
     arena_tree::NodeEdge,
-    nodes::{NodeLink, NodeValue, TableAlignment},
+    nodes::{NodeValue, TableAlignment},
 };
 
 use super::{
-    align::{self, Piece, Spelling},
+    align::{self, Spelling},
     block::{Checked, Fault, Writer},
-    dialect::{self, LineStart},
-    entity,
-    model::{Align, Break, MarkKind, Str, What},
+    content::Content,
+    dialect::{self, Overrules},
+    model::{Align, Break, MarkKind, What},
+    reader::{Construct, Piece, Reading},
 };
 
-impl<'a> Writer<'a> {
-    pub fn table(&mut self, node: Node<'_>, alignments: &[TableAlignment]) -> Checked {
+impl Writer<'_> {
+    pub fn table(
+        &mut self,
+        node: Node<'_>,
+        alignments: &[TableAlignment],
+        overrules: &Overrules,
+    ) -> Checked {
         for row in node.children() {
             let data = row.data();
             let NodeValue::TableRow(kind) = &data.value else {
@@ -35,7 +41,7 @@ impl<'a> Writer<'a> {
                     TableAlignment::Right => Align::Right,
                 };
                 self.mark(range, MarkKind::Cell { align });
-                self.inlines(cell, true)?;
+                self.inlines(cell, true, overrules)?;
             }
         }
         Ok(())
@@ -43,9 +49,12 @@ impl<'a> Writer<'a> {
 
     /// Displays the inline content of a paragraph, a heading or a cell, from
     /// the start of the block on.
-    pub fn inlines(&mut self, node: Node<'_>, cell: bool) -> Checked {
+    pub fn inlines(&mut self, node: Node<'_>, cell: bool, overrules: &Overrules) -> Checked {
+        let whole = self.src.range(node.data().sourcepos).ok_or(Fault)?;
+        if let Some((content, reading)) = overrules.reading(&whole)? {
+            return self.reading(content, reading, overrules);
+        }
         let from = self.base;
-        let mut line = LineStart::default();
         // The end of the last extended autolink.
         let mut address = 0;
         for edge in node.traverse().skip(1) {
@@ -58,7 +67,6 @@ impl<'a> Writer<'a> {
                 // The marker line of an alert, which is a block of its own.
                 continue;
             }
-            line.enter(&data.value, &range);
             if let NodeValue::Text(literal) = &data.value {
                 self.text(range.clone(), literal, cell, range.end > address)?;
                 continue;
@@ -68,7 +76,106 @@ impl<'a> Writer<'a> {
             {
                 address = range.end;
             }
-            self.inline(&data.value, range, cell, &line)?;
+            self.inline(&data.value, range, cell, overrules)?;
+        }
+        Ok(())
+    }
+
+    /// The same for a content that was read by the dialect's own reader.
+    fn reading(&mut self, content: &Content, reading: &Reading, notes: &Overrules) -> Checked {
+        let text = self.src.text;
+        // The marker line of an alert is a block of its own.
+        let base = self.base;
+        for mark in reading.marks.iter() {
+            let range = mark.start..mark.end;
+            if content.start(range.start) < base {
+                continue;
+            }
+            let kind = match &mark.construct {
+                Construct::Emph => MarkKind::Emph,
+                Construct::Strong => MarkKind::Strong,
+                Construct::Strike => MarkKind::Strike,
+                Construct::Code => MarkKind::Code,
+                Construct::Html if effect(&content.text[range.clone()]).is_some() => continue,
+                Construct::Html => MarkKind::Html,
+                Construct::Link { url, title } => MarkKind::Link {
+                    url: self.body.intern(url),
+                    title: self.body.intern(title),
+                },
+                Construct::Image { url, title } => MarkKind::Image {
+                    url: self.body.intern(url),
+                    title: self.body.intern(title),
+                },
+            };
+            self.mark(content.range(&range, text), kind);
+        }
+        for token in reading.tokens.iter().filter(|t| t.start < t.end) {
+            let own = token.start..token.end;
+            let range = content.range(&own, text);
+            if range.start < base {
+                continue;
+            }
+            let raw = &content.text[own.clone()];
+            match token.piece {
+                Piece::Text | Piece::Escaped | Piece::Address => {
+                    self.stretch(content, own, Break::Soft)?;
+                }
+                Piece::Entity => {
+                    let (_, value) = self.tables.decode(raw).ok_or(Fault)?;
+                    let value = self.body.intern(value);
+                    self.put(range, What::Decoded(value))?;
+                }
+                Piece::Break(kind) => self.put(range, What::Break(kind))?,
+                Piece::Code(ticks) => {
+                    let inner = own.start + ticks..own.end - ticks;
+                    let shown = unpadded(&content.text[inner.clone()]);
+                    let shown = inner.start + shown.start..inner.start + shown.end;
+                    for (piece, newline) in content.pieces(shown, text) {
+                        if newline {
+                            let space = self.body.intern(" ");
+                            self.put(piece, What::Decoded(space))?;
+                        } else {
+                            self.plain(piece)?;
+                        }
+                    }
+                }
+                Piece::Math {
+                    display,
+                    delimiter,
+                    code,
+                } => {
+                    let inner = &raw[delimiter..raw.len() - delimiter];
+                    let tex = if code {
+                        let shown = inner[unpadded(inner)].replace('\n', " ");
+                        self.body.intern(&shown)
+                    } else {
+                        self.body.intern(inner)
+                    };
+                    self.put(range, What::Math { display, tex })?;
+                }
+                Piece::Html => match effect(raw) {
+                    Some(what) => self.put(range, what)?,
+                    None => self.stretch(content, own, Break::Soft)?,
+                },
+                Piece::Note => {
+                    let (label, number) = notes.note(&raw[2..raw.len() - 1]).ok_or(Fault)?;
+                    let number = number.ok_or(Fault)?;
+                    let label = self.body.intern(label);
+                    self.put(range, What::Footnote { label, number })?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Displays a part of `content` as it is, with `end` for its line endings.
+    fn stretch(&mut self, content: &Content, range: Range<usize>, end: Break) -> Checked {
+        for (piece, newline) in content.pieces(range, self.src.text) {
+            if newline {
+                self.put(piece, What::Break(end))?;
+            } else {
+                self.plain(piece)?;
+            }
         }
         Ok(())
     }
@@ -78,7 +185,7 @@ impl<'a> Writer<'a> {
         value: &NodeValue,
         range: Range<usize>,
         cell: bool,
-        line: &LineStart,
+        notes: &Overrules,
     ) -> Checked {
         let text = self.src.text;
         match value {
@@ -101,14 +208,11 @@ impl<'a> Writer<'a> {
                 self.span_of_code(range.start + n..range.end - n, &code.literal, cell)
             }
             NodeValue::HtmlInline(html) => {
-                if html.starts_with("<!--") {
-                    self.put(range, What::Comment)
-                } else if is_line_break(html) {
-                    self.put(range, What::Break(Break::Tag))
-                } else {
-                    self.mark(range.clone(), MarkKind::Html);
-                    self.literal(range, html, cell)
+                if let Some(what) = effect(html) {
+                    return self.put(range, what);
                 }
+                self.mark(range.clone(), MarkKind::Html);
+                self.literal(range, html, cell)
             }
             NodeValue::Emph(_) => {
                 self.mark(range, MarkKind::Emph);
@@ -123,29 +227,22 @@ impl<'a> Writer<'a> {
                 Ok(())
             }
             NodeValue::Link(link) => {
-                if !dialect::wrong_link(text, &range, line) {
-                    let (url, title) = self.target(&range, link)?;
-                    self.mark(range, MarkKind::Link { url, title });
-                }
+                let (url, title) = (self.body.intern(&link.url), self.body.intern(&link.title));
+                self.mark(range, MarkKind::Link { url, title });
                 Ok(())
             }
             NodeValue::Image(link) => {
-                let (url, title) = self.target(&range, link)?;
+                let (url, title) = (self.body.intern(&link.url), self.body.intern(&link.title));
                 self.mark(range, MarkKind::Image { url, title });
                 Ok(())
             }
             NodeValue::FootnoteReference(note) => {
-                let label = self.body.intern(&note.name);
-                let number = note.ix;
+                let (label, number) = notes.note(&note.name).ok_or(Fault)?;
+                let number = number.ok_or(Fault)?;
+                let label = self.body.intern(label);
                 self.put(range, What::Footnote { label, number })
             }
             NodeValue::Math(math) => {
-                if dialect::wrong_math(text, &range) {
-                    let inner = range.start + 1..range.end - 1;
-                    self.plain(range.start..inner.start)?;
-                    self.literal(inner.clone(), &math.literal, cell)?;
-                    return self.plain(inner.end..range.end);
-                }
                 let tex = self.body.intern(&math.literal);
                 let display = math.display_math;
                 self.put(range, What::Math { display, tex })
@@ -162,13 +259,13 @@ impl<'a> Writer<'a> {
         };
         let mut pieces = std::mem::take(self.pieces);
         pieces.clear();
-        if !align::align(self.src.seen, range, literal, how, &mut pieces) {
+        if !align::align(self.src.text, range, literal, how, &mut pieces) {
             return Err(Fault);
         }
         for piece in &pieces {
             match piece {
-                Piece::Same(r) => self.plain(r.clone())?,
-                Piece::Newline(r) => self.put(r.clone(), What::Break(Break::Soft))?,
+                align::Piece::Same(r) => self.plain(r.clone())?,
+                align::Piece::Newline(r) => self.put(r.clone(), What::Break(Break::Soft))?,
             }
         }
         *self.pieces = pieces;
@@ -184,7 +281,7 @@ impl<'a> Writer<'a> {
         };
         let mut pieces = std::mem::take(self.pieces);
         pieces.clear();
-        let seen = self.src.seen;
+        let seen = self.src.text;
         let mut shown = 0..literal.len();
         if !align::align(seen, inner.clone(), literal, how, &mut pieces) {
             pieces.clear();
@@ -197,13 +294,13 @@ impl<'a> Writer<'a> {
         let mut at = 0;
         for piece in &pieces {
             match piece {
-                Piece::Same(r) => {
+                align::Piece::Same(r) => {
                     let from = shown.start.saturating_sub(at).min(r.len());
                     let to = (shown.end - at).min(r.len());
                     self.plain(r.start + from..r.start + to)?;
                     at += r.len();
                 }
-                Piece::Newline(r) => {
+                align::Piece::Newline(r) => {
                     if shown.contains(&at) {
                         let space = self.body.intern(" ");
                         self.put(r.clone(), What::Decoded(space))?;
@@ -219,7 +316,7 @@ impl<'a> Writer<'a> {
     /// Text in which entities, unless `entities` is false, and `\|` in a cell
     /// stand for something else.
     fn text(&mut self, range: Range<usize>, literal: &str, cell: bool, entities: bool) -> Checked {
-        let seen = &self.src.seen[range.clone()];
+        let seen = &self.src.text[range.clone()];
         if seen == literal {
             return self.plain(range);
         }
@@ -228,12 +325,13 @@ impl<'a> Writer<'a> {
         while let Some(i) = seen[at..].find(['&', '\\']) {
             at += i;
             let decoded = if seen[at..].starts_with('&') {
-                self.entities.decode(&seen[at..]).filter(|_| entities)
+                self.tables.decode(&seen[at..]).filter(|_| entities)
             } else {
                 (cell && seen[at..].starts_with("\\|")).then_some((1, ""))
             };
             let Some((len, value)) = decoded else {
-                at += 1;
+                // Backslashes count in pairs: the second one escapes nothing.
+                at += 1 + usize::from(cell && seen[at..].starts_with("\\\\"));
                 continue;
             };
             rest = rest.strip_prefix(&seen[from..at]).ok_or(Fault)?;
@@ -254,56 +352,28 @@ impl<'a> Writer<'a> {
         }
         self.plain(range.start + from..range.end)
     }
+}
 
-    /// The target and the title of a link or an image.
-    fn target(&mut self, range: &Range<usize>, link: &NodeLink) -> Result<(Str, Str), Fault> {
-        let masked = self.src.seen[range.clone()] != self.src.text[range.clone()];
-        if masked && link.reference.is_none() {
-            return self.masked_target(range, link);
-        }
-        Ok((self.body.intern(&link.url), self.body.intern(&link.title)))
-    }
-
-    /// The same for a link in which a byte was masked: the byte may lie in its
-    /// target. comrak reads the target once more, from the real text.
-    fn masked_target(
-        &mut self,
-        range: &Range<usize>,
-        link: &NodeLink,
-    ) -> Result<(Str, Str), Fault> {
-        let real = &self.src.text[range.clone()];
-        let seen = &self.src.seen[range.clone()];
-        if !real.starts_with(['[', '!']) {
-            // The address is the text itself, perhaps with a scheme before it.
-            // Without a `<` in front, a `>` at the end is a part of it.
-            let address = |s: &'a str| s.strip_prefix('<').map_or(s, |s| &s[..s.len() - 1]);
-            let scheme = link.url.strip_suffix(address(seen)).ok_or(Fault)?;
-            let url = format!("{scheme}{}", address(real));
-            return Ok((self.body.intern(&url), self.body.intern("")));
-        }
-        // A target has no bracket that is not escaped or paired, so its start is
-        // the last `](` whose tail comrak reads as the same target.
-        for (at, _) in real.rmatch_indices("](") {
-            let tail = |s: &str| entity::reparse_link(&unprefixed(&s[at..]));
-            if tail(seen).is_some_and(|(url, title)| url == link.url && title == link.title)
-                && let Some((url, title)) = tail(real)
-            {
-                return Ok((self.body.intern(&url), self.body.intern(&title)));
-            }
-        }
-        Err(Fault)
+/// What inline HTML does; `None` if it is shown as source.
+fn effect(html: &str) -> Option<What> {
+    if html.starts_with("<!--") {
+        Some(What::Comment)
+    } else if is_line_break(html) {
+        Some(What::Break(Break::Tag))
+    } else {
+        None
     }
 }
 
-/// `s` without the prefixes of its continuation lines.
-fn unprefixed(s: &str) -> String {
-    s.split_inclusive(['\n', '\r'])
-        .enumerate()
-        .map(|(i, line)| match i {
-            0 => line,
-            _ => line.trim_start_matches([' ', '\t', '>']),
-        })
-        .collect()
+/// What of the inside of a code span is displayed: one blank at each end is
+/// not, unless there is nothing else.
+fn unpadded(inner: &str) -> Range<usize> {
+    let blank = [' ', '\n'];
+    let padded = inner.starts_with(blank)
+        && inner.ends_with(blank)
+        && inner.contains(|c| !blank.contains(&c));
+    let pad = usize::from(padded);
+    pad..inner.len() - pad
 }
 
 /// `<br>`, `<br/>` or `<br />` in any case, without attributes.

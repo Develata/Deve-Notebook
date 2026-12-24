@@ -22,7 +22,8 @@ pub(crate) enum Piece {
 pub(crate) struct Spelling {
     /// What a line ending is in the literal: a newline, or a space in code.
     pub newline: u8,
-    /// Inside a table cell, where a backslash before `|` is dropped.
+    /// Inside a table cell, or in a paragraph that runs into a table: a
+    /// backslash before `|` is dropped.
     pub cell: bool,
 }
 
@@ -126,11 +127,14 @@ fn run(
     };
     let mut from = line.start;
     if cell {
-        for i in line.clone() {
-            if bytes[i] == b'\\' && i + 1 < line.end && bytes[i + 1] == b'|' {
-                take(from..i)?;
-                from = i + 1;
+        let mut at = line.start;
+        while at + 1 < line.end {
+            if bytes[at] == b'\\' && bytes[at + 1] == b'|' {
+                take(from..at)?;
+                from = at + 1;
             }
+            // Backslashes count in pairs: the second one escapes nothing.
+            at += 1 + usize::from(bytes[at] == b'\\');
         }
     }
     take(from..line.end)

@@ -4,6 +4,7 @@
 //! window system, and it reads no file, clock or environment. The work item is
 //! `docs/work/6a-render.md`.
 
+mod changes;
 mod document;
 #[cfg_attr(
     not(test),
@@ -12,4 +13,5 @@ mod document;
 mod math;
 mod source;
 
-pub use document::{Document, DocumentError, Edit, Heading, Revision};
+pub use changes::{Affinity, Pos};
+pub use document::{Document, DocumentError, DocumentId, Edit, Heading, TextRevision};

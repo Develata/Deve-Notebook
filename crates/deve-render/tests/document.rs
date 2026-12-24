@@ -1,9 +1,9 @@
 //! `Document` as a host uses it.
 
-use deve_render::{Document, DocumentError, Edit, Revision};
+use deve_render::{Document, DocumentError, Edit, TextRevision};
 
 fn new(text: &str) -> Document {
-    Document::new(text.to_owned(), Revision(5)).unwrap()
+    Document::new(text.to_owned(), TextRevision(5)).unwrap()
 }
 
 fn edits(document: &mut Document, edits: &[(usize, usize, &str)]) -> Result<(), DocumentError> {
@@ -15,7 +15,7 @@ fn edits(document: &mut Document, edits: &[(usize, usize, &str)]) -> Result<(), 
         })
         .collect();
     let from = document.revision();
-    document.edit(from, Revision(from.0 + 1), &list)
+    document.edit(from, TextRevision(from.0 + 1), &list)
 }
 
 #[test]
@@ -33,7 +33,7 @@ fn edits_refer_to_the_text_before_the_change() {
     )
     .unwrap();
     assert_eq!(document.text(), "Ab12ef!");
-    assert_eq!(document.revision(), Revision(6));
+    assert_eq!(document.revision(), TextRevision(6));
 }
 
 #[test]
@@ -49,7 +49,10 @@ fn a_refused_edit_changes_nothing() {
     ] {
         let mut document = new(text);
         assert_eq!(edits(&mut document, list), error, "{list:?}");
-        assert_eq!((document.text(), document.revision()), (text, Revision(5)));
+        assert_eq!(
+            (document.text(), document.revision()),
+            (text, TextRevision(5))
+        );
         assert_eq!(document.outline().count(), 1);
     }
     #[expect(clippy::reversed_empty_ranges, reason = "that is the case")]
@@ -58,7 +61,10 @@ fn a_refused_edit_changes_nothing() {
         text: "",
     };
     let mut document = new(text);
-    assert_eq!(document.edit(Revision(5), Revision(6), &[edit]), bad(0));
+    assert_eq!(
+        document.edit(TextRevision(5), TextRevision(6), &[edit]),
+        bad(0)
+    );
 }
 
 #[test]
@@ -66,17 +72,28 @@ fn revisions_only_grow() {
     let mut document = new("a");
     let wrong = |given| {
         Err(DocumentError::Revision {
-            have: Revision(5),
-            given: Revision(given),
+            have: TextRevision(5),
+            given: TextRevision(given),
         })
     };
-    assert_eq!(document.edit(Revision(4), Revision(6), &[]), wrong(4));
-    assert_eq!(document.edit(Revision(5), Revision(5), &[]), wrong(5));
-    assert_eq!(document.reset("b".into(), Revision(5)), wrong(5));
+    assert_eq!(
+        document.edit(TextRevision(4), TextRevision(6), &[]),
+        wrong(4)
+    );
+    assert_eq!(
+        document.edit(TextRevision(5), TextRevision(5), &[]),
+        wrong(5)
+    );
+    assert_eq!(document.reset("b".into(), TextRevision(5)), wrong(5));
     assert_eq!(document.text(), "a");
-    document.edit(Revision(5), Revision(9), &[]).unwrap();
-    document.reset("b".into(), Revision(10)).unwrap();
-    assert_eq!((document.text(), document.revision()), ("b", Revision(10)));
+    document
+        .edit(TextRevision(5), TextRevision(9), &[])
+        .unwrap();
+    document.reset("b".into(), TextRevision(10)).unwrap();
+    assert_eq!(
+        (document.text(), document.revision()),
+        ("b", TextRevision(10))
+    );
 }
 
 #[test]

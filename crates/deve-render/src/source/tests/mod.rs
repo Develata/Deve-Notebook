@@ -4,12 +4,13 @@ mod conformance;
 mod counts;
 mod dialect;
 mod properties;
+mod readers;
 
 use super::html::html;
-use crate::document::{Document, Revision};
+use crate::document::{Document, TextRevision};
 
 pub(in crate::source) fn document(text: &str) -> Document {
-    Document::new(text.to_owned(), Revision(0)).expect("short")
+    Document::new(text.to_owned(), TextRevision(0)).expect("short")
 }
 
 /// Checks everything that must hold for any text, and returns the document.

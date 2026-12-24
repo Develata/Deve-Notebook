@@ -4,10 +4,7 @@
 //! every line in exactly one of them. A block whose mapping cannot be proved
 //! is handed out as [`Kind::Source`] and counted.
 
-use std::{
-    collections::{HashMap, HashSet},
-    ops::Range,
-};
+use std::{collections::HashSet, ops::Range};
 
 use comrak::{
     Node,
@@ -17,7 +14,9 @@ use comrak::{
 
 use super::{
     block::{Buffers, Fault, Writer},
-    dialect::Source,
+    content::before_table,
+    dialect::{Overrules, Source},
+    entity,
     model::{Alert, Body, Container, Kind, MarkKind, Within},
 };
 
@@ -52,18 +51,16 @@ struct List {
     fresh: bool,
 }
 
-struct Extract<'a, 'n> {
+struct Extract<'a> {
     src: Source<'a>,
-    root: Node<'n>,
+    overrules: &'a Overrules,
     to: Writer<'a>,
     path: Vec<Open>,
     lists: Vec<List>,
     /// The first line that is in no block yet.
     next: usize,
+    /// The folded labels of the footnotes so far.
     footnotes: HashSet<String>,
-    /// The number of every footnote with a reference. Read when the first
-    /// definition is met.
-    numbers: Option<HashMap<String, u32>>,
     faults: u32,
     sink: &'a mut Sink<'a>,
 }
@@ -73,35 +70,35 @@ struct Extract<'a, 'n> {
 pub(crate) fn blocks<'a>(
     root: Node<'_>,
     src: Source<'a>,
+    overrules: &'a Overrules,
     buffers: &'a mut Buffers,
     sink: &'a mut Sink<'a>,
 ) -> u32 {
     let mut extract = Extract {
         src,
-        root,
+        overrules,
         to: Writer::new(src, buffers),
         path: Vec::new(),
         lists: Vec::new(),
         next: 0,
         footnotes: HashSet::new(),
-        numbers: None,
         faults: 0,
         sink,
     };
     if src.front > 0 {
         extract.raw(Kind::FrontMatter, 0..src.front);
     }
-    extract.tree();
+    extract.tree(root);
     extract.gap(src.lines.count());
     extract.faults
 }
 
-impl Extract<'_, '_> {
+impl Extract<'_> {
     // ---- Containers ----
 
-    fn tree(&mut self) {
+    fn tree(&mut self, root: Node<'_>) {
         let mut done: Option<Node<'_>> = None;
-        for edge in self.root.traverse() {
+        for edge in root.traverse() {
             match (edge, done) {
                 (NodeEdge::End(node), Some(d)) if node.same_node(d) => done = None,
                 (_, Some(_)) => {}
@@ -154,7 +151,7 @@ impl Extract<'_, '_> {
                 self.item(symbol.map(|at| (task.symbol.is_some(), at)))
             }
             NodeValue::FootnoteDefinition(note) => {
-                if !self.footnotes.insert(note.name.to_lowercase()) {
+                if !self.footnotes.insert(entity::label(&note.name).1) {
                     // The first definition of a label wins; this is a later one.
                     self.gap(lines.start);
                     self.source(lines);
@@ -235,21 +232,6 @@ impl Extract<'_, '_> {
         .find_map(|(n, alert)| n.eq_ignore_ascii_case(name).then_some(alert))
     }
 
-    fn number(&mut self, label: &str) -> Option<u32> {
-        let root = self.root;
-        self.numbers
-            .get_or_insert_with(|| {
-                root.descendants()
-                    .filter_map(|n| match &n.data().value {
-                        NodeValue::FootnoteReference(r) => Some((r.name.clone(), r.ix)),
-                        _ => None,
-                    })
-                    .collect()
-            })
-            .get(label)
-            .copied()
-    }
-
     // ---- One block ----
 
     /// Starts the block of the lines `lines`.
@@ -271,10 +253,11 @@ impl Extract<'_, '_> {
                     task: task.map(|(checked, _)| checked),
                 },
                 OpenKind::Footnote(label) => {
-                    let label = label.clone();
+                    let note = self.overrules.note(label);
+                    let (label, number) = note.unwrap_or((label, None));
                     Within::Footnote {
-                        number: self.number(&label),
-                        label: self.to.body.intern(&label),
+                        label: self.to.body.intern(label),
+                        number,
                     }
                 }
             };
@@ -400,18 +383,11 @@ impl Extract<'_, '_> {
         let data = node.data();
         Ok(match &data.value {
             NodeValue::Paragraph => {
-                // Like cmark-gfm, comrak drops the backslash of `\|` in a
-                // paragraph that runs into a table, before it reads inlines.
-                let table = node.next_sibling().is_some_and(|next| {
-                    let next = next.data();
-                    matches!(next.value, NodeValue::Table(_))
-                        && next.sourcepos.start.line == data.sourcepos.end.line + 1
-                });
-                self.to.inlines(node, table)?;
+                self.to.inlines(node, before_table(node), self.overrules)?;
                 Kind::Paragraph
             }
             NodeValue::Heading(heading) => {
-                self.to.inlines(node, false)?;
+                self.to.inlines(node, false, self.overrules)?;
                 Kind::Heading {
                     level: heading.level,
                 }
@@ -429,7 +405,7 @@ impl Extract<'_, '_> {
                 Kind::Definition
             }
             NodeValue::Table(table) => {
-                self.to.table(node, &table.alignments)?;
+                self.to.table(node, &table.alignments, self.overrules)?;
                 Kind::Table {
                     columns: table.num_columns as u32,
                 }

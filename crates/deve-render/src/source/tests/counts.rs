@@ -2,7 +2,7 @@
 //! hard on purpose.
 
 use super::{checked, document};
-use crate::document::{Document, Edit, Revision, Work};
+use crate::document::{Document, Edit, TextRevision, Work};
 
 /// A text of `n` paragraphs, each with some of everything.
 fn long(n: usize) -> String {
@@ -19,7 +19,7 @@ fn edit(document: &mut Document, at: usize, len: usize, text: &str) -> Work {
         text,
     };
     document
-        .edit(from, Revision(from.0 + 1), &[edit])
+        .edit(from, TextRevision(from.0 + 1), &[edit])
         .expect("a legal edit");
     super::check(document).expect("sound blocks");
     document.work()
@@ -36,7 +36,8 @@ fn one_key_builds_one_block() {
         assert_eq!(
             work,
             Work {
-                parses: 1,
+                again: 0,
+                steps: 0,
                 blocks: 2000,
                 compared: 1999,
                 projected: 1,
@@ -87,11 +88,15 @@ fn an_edit_without_effect_builds_nothing() {
     let text = long(10);
     let mut document = checked(&text);
     let from = document.revision();
-    document.edit(from, Revision(1), &[]).unwrap();
+    document.edit(from, TextRevision(1), &[]).unwrap();
     assert_eq!(document.work().projected, 0);
-    // Control: a new text without a list of edits builds everything.
-    document.reset(text, Revision(2)).unwrap();
-    assert_eq!(document.work().projected, 20);
+    document.reset(text.clone(), TextRevision(2)).unwrap();
+    assert_eq!(document.work().projected, 0);
+    // Control: another text of the same shape builds everything.
+    let other = text.to_uppercase();
+    document.reset(other, TextRevision(3)).unwrap();
+    // The blank line at the end is the same.
+    assert_eq!(document.work().projected, 19);
 }
 
 #[test]

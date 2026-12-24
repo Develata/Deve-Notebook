@@ -1,36 +1,28 @@
-//! comrak set to the product dialect, and the two acceptances that ADR 0022
-//! takes back: Unicode whitespace beside a `$`, and an extended autolink in the
-//! middle of a word.
+//! comrak set to the product dialect, and the blocks in which it accepts what
+//! ADR 0022 §4 refuses: Unicode whitespace beside a `$`, and an extended
+//! autolink in the middle of a word.
 //!
-//! **Why a second parse.** After a wrong formula or link the rest of the
-//! paragraph reads differently: in `$` U+00A0 `x$y$` the formula is `y`. So
-//! comrak is shown a copy in which the byte that opened the wrong construct is
-//! `%`, which means nothing to it, neither inline nor at the start of a block.
-//! Offsets do not move, and what is displayed always comes from the real text.
-//!
-//! **Why the dollars before it as well.** comrak pairs a `$` only with the next
-//! unescaped one, and turns it into text if that pair fails. Without the masked
-//! `$`, an earlier one that has already failed would find a later partner. A
-//! failed `$` is text for good, because comrak reads from left to right, so
-//! masking it changes nothing else.
+//! comrak only ever accepts too much, and it reads from left to right. So a
+//! block without a wrong formula or link in its tree was read rightly, and a
+//! block with one is read by [`reader`].
 
-use std::ops::Range;
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    ops::Range,
+};
 
 use comrak::{
     Node, Options,
-    arena_tree::NodeEdge,
-    nodes::{NodeLink, NodeValue, Sourcepos},
+    nodes::{NodeValue, Sourcepos},
 };
 
-use super::lines::Lines;
-
-/// Parses of one text at most. Each one settles at least the first wrong
-/// construct of every paragraph; what is still wrong after the last parse
-/// becomes text where it stands.
-pub(crate) const MAX_PARSES: u32 = 8;
-
-/// A byte without meaning in Markdown, HTML and TeX delimiters.
-const INERT: u8 = b'%';
+use super::{
+    block::Fault,
+    content::{self, Content},
+    entity::{self, Tables},
+    lines::Lines,
+    reader::{self, Reading, References, Rules},
+};
 
 pub(crate) fn options() -> Options<'static> {
     let mut options = Options::default();
@@ -51,12 +43,10 @@ pub(crate) fn options() -> Options<'static> {
     options
 }
 
-/// The text as it is and as comrak saw it. Both have the same length, and the
-/// same line endings.
+/// The text, and where its lines are.
 #[derive(Clone, Copy)]
 pub(crate) struct Source<'a> {
     pub text: &'a str,
-    pub seen: &'a str,
     pub lines: &'a Lines,
     /// Lines of front matter, which comrak did not see.
     pub front: usize,
@@ -76,28 +66,216 @@ impl Source<'_> {
     }
 }
 
-/// Follows the inline nodes of one paragraph, heading or cell and knows where
-/// the current source line begins, without the prefixes of its containers.
-#[derive(Default)]
-pub(crate) struct LineStart {
-    at: Option<usize>,
+/// Who reads the inlines.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Who {
+    /// comrak, except where the dialect overrules it.
+    #[default]
+    Product,
+    /// comrak alone.
+    #[cfg(test)]
+    Comrak,
+    /// The reader alone, by these rules.
+    #[cfg(test)]
+    Reader(Rules),
 }
 
-impl LineStart {
-    /// Call for every inline node in document order.
-    pub fn enter(&mut self, value: &NodeValue, range: &Range<usize>) {
-        match value {
-            NodeValue::SoftBreak | NodeValue::LineBreak => self.at = None,
-            _ => {
-                self.at.get_or_insert(range.start);
+/// A block or a cell that was read again.
+struct Again {
+    /// Where it lies in the text.
+    range: Range<usize>,
+    /// `None` if its lines could not be found.
+    read: Option<(Content, Reading)>,
+}
+
+/// What comrak's tree does not say, or says wrongly.
+#[derive(Default)]
+pub(crate) struct Overrules {
+    /// In the order of the text.
+    again: Vec<Again>,
+    references: References,
+    /// The footnotes with a reference, by their folded label: their place in
+    /// the order of first references, from 1.
+    numbers: HashMap<String, u32>,
+}
+
+impl Overrules {
+    /// O(nodes + bytes that are read again).
+    pub fn of(root: Node<'_>, src: Source<'_>, tables: &mut Tables, who: Who) -> Self {
+        let mut wrong: Vec<Node<'_>> = Vec::new();
+        let mut footnotes = false;
+        // The last node that holds inlines, and whether it is in the list.
+        let (mut block, mut known) = (root, true);
+        for node in root.descendants() {
+            let value = &node.data().value;
+            footnotes |= matches!(value, NodeValue::FootnoteDefinition(_));
+            if let NodeValue::Paragraph | NodeValue::Heading(_) | NodeValue::TableCell = value {
+                (block, known) = (node, false);
+            }
+            let read_again = match who {
+                Who::Product => is_wrong(node, src),
+                #[cfg(test)]
+                Who::Comrak => false,
+                #[cfg(test)]
+                Who::Reader(_) => node.same_node(block),
+            };
+            if read_again && !known {
+                wrong.push(block);
+                known = true;
             }
         }
+        if wrong.is_empty() && !footnotes {
+            return Self::default();
+        }
+        let rules = match who {
+            #[cfg(test)]
+            Who::Reader(rules) => rules,
+            _ => Rules::Dialect,
+        };
+        let mut references =
+            References::of(root, src.text.len() - src.lines.start(src.front, src.text));
+        let mut again = Vec::with_capacity(wrong.len());
+        for node in wrong {
+            // Cells without bytes hold nothing, and several can lie at one place.
+            let range = src.range(node.data().sourcepos);
+            let Some(range) = range.filter(|r| !r.is_empty()) else {
+                continue;
+            };
+            let content = match node.data().value {
+                NodeValue::TableCell => content::of_cell(node, src),
+                _ => content::of_block(node, src, content::before_table(node)),
+            };
+            let read = content.ok().map(|content| {
+                let reading = reader::read(&content, &mut references, tables, rules);
+                (content, reading)
+            });
+            again.push(Again { range, read });
+        }
+        // `reading` searches them.
+        debug_assert!(again.is_sorted_by(|a, b| ends(&a.range) < ends(&b.range)));
+        let mut overrules = Self {
+            again,
+            references,
+            numbers: HashMap::new(),
+        };
+        if footnotes {
+            overrules.number(root, src);
+        }
+        overrules
+    }
+
+    /// What was read again at `range`, if anything was.
+    pub fn reading(&self, range: &Range<usize>) -> Result<Option<(&Content, &Reading)>, Fault> {
+        let Ok(i) = (self.again).binary_search_by_key(&ends(range), |a| ends(&a.range)) else {
+            return Ok(None);
+        };
+        let (content, reading) = self.again[i].read.as_ref().ok_or(Fault)?;
+        Ok(Some((content, reading)))
+    }
+
+    /// The label of a footnote as its definition has it, and its number.
+    pub fn note(&self, label: &str) -> Option<(&str, Option<u32>)> {
+        let (folded, label) = reader::note(&self.references, label)?;
+        Some((label, self.numbers.get(folded).copied()))
+    }
+
+    /// Bytes that the reader looked at.
+    pub fn steps(&self) -> usize {
+        let readings = self.again.iter().filter_map(|a| a.read.as_ref());
+        readings.map(|(_, reading)| reading.steps).sum()
+    }
+
+    pub fn count(&self) -> usize {
+        self.again.len()
+    }
+
+    /// Numbers the footnotes as comrak does: by the references outside of all
+    /// footnotes, then by those in the footnotes found so far, and at last by
+    /// those in footnotes without a reference.
+    fn number(&mut self, root: Node<'_>, src: Source<'_>) {
+        let mut inside: HashMap<String, Vec<String>> = HashMap::new();
+        let mut in_order = Vec::new();
+        for node in root.descendants() {
+            if let NodeValue::FootnoteDefinition(note) = &node.data().value {
+                let label = entity::label(&note.name).1;
+                if !inside.contains_key(&label) {
+                    let found = self.referred(node, src);
+                    inside.insert(label.clone(), found);
+                    in_order.push(label);
+                }
+            }
+        }
+        let mut order: Vec<String> = Vec::new();
+        let mut walked = 0;
+        let mut waiting = in_order.iter();
+        let mut found = self.referred(root, src);
+        loop {
+            for label in found {
+                if let Entry::Vacant(number) = self.numbers.entry(label) {
+                    order.push(number.key().clone());
+                    number.insert(order.len() as u32);
+                }
+            }
+            // Every footnote is walked once.
+            let next = order.get(walked).inspect(|_| walked += 1).cloned();
+            let next = next.or_else(|| waiting.next().cloned());
+            let Some(next) = next else {
+                return;
+            };
+            found = inside.remove(&next).unwrap_or_default();
+        }
+    }
+
+    /// The footnotes that `container` refers to, in order, but not those in the
+    /// footnotes inside it.
+    fn referred(&self, container: Node<'_>, src: Source<'_>) -> Vec<String> {
+        let mut found = Vec::new();
+        let mut waiting: Vec<_> = container.children().collect();
+        waiting.reverse();
+        while let Some(node) = waiting.pop() {
+            let data = node.data();
+            match &data.value {
+                NodeValue::FootnoteDefinition(_) => continue,
+                NodeValue::FootnoteReference(note) => found.push(entity::label(&note.name).1),
+                NodeValue::Paragraph | NodeValue::Heading(_) | NodeValue::TableCell => {
+                    let range = src.range(data.sourcepos);
+                    let again = range.map_or(Ok(None), |range| self.reading(&range));
+                    if let Ok(Some((_, reading))) = again {
+                        found.extend(reading.notes.iter().cloned());
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            let from = waiting.len();
+            waiting.extend(node.children());
+            waiting[from..].reverse();
+        }
+        found
+    }
+}
+
+/// Two blocks or cells with bytes never have the same.
+fn ends(range: &Range<usize>) -> (usize, usize) {
+    (range.start, range.end)
+}
+
+/// Whether comrak accepted something at `node` that the dialect refuses. In
+/// doubt it did: the reader is right about everything.
+fn is_wrong(node: Node<'_>, src: Source<'_>) -> bool {
+    let data = node.data();
+    match &data.value {
+        NodeValue::Math(_) => (src.range(data.sourcepos)).is_some_and(|r| wrong_math(src.text, &r)),
+        NodeValue::Link(_) => (src.range(data.sourcepos)).is_some_and(|r| wrong_link(src.text, &r)),
+        // comrak drops what it has read in the label.
+        NodeValue::FootnoteReference(note) => note.name.contains('$'),
+        _ => false,
     }
 }
 
 /// Whether `$…$` at `range` has Unicode whitespace inside a delimiter. comrak
 /// tests space, tab and line endings only.
-pub(crate) fn wrong_math(text: &str, range: &Range<usize>) -> bool {
+fn wrong_math(text: &str, range: &Range<usize>) -> bool {
     let Some(inner) = text[range.clone()]
         .strip_prefix('$')
         .and_then(|s| s.strip_suffix('$'))
@@ -115,110 +293,8 @@ pub(crate) fn is_extended(text: &str, range: &Range<usize>) -> bool {
 
 /// Whether the link at `range` is an extended autolink in a place where GFM
 /// does not start one: it may follow a line start, whitespace, `*`, `_`, `~`
-/// or `(`.
-pub(crate) fn wrong_link(text: &str, range: &Range<usize>, line: &LineStart) -> bool {
-    is_extended(text, range)
-        && line.at != Some(range.start)
-        && text[..range.start]
-            .chars()
-            .next_back()
-            .is_some_and(|c| !c.is_whitespace() && !"*_~(".contains(c))
-}
-
-/// The byte that made comrak see a link, if undoing the link means reading its
-/// text again. An address is found in text that has already been read, so it
-/// never does.
-fn trigger(text: &str, range: &Range<usize>) -> Option<usize> {
-    let link = &text[range.clone()];
-    let at = match link.find("://") {
-        Some(colon) => colon,
-        None if link.starts_with("www.") => 3,
-        None => return None,
-    };
-    link.contains(['\\', '`', '*', '_', '~', '$', '<', '[', ']', '!', '&'])
-        .then_some(range.start + at)
-}
-
-/// Whether the text between the brackets of `link` is also its label. Masking
-/// a byte in there would lose the link.
-fn labelled(link: &NodeLink) -> bool {
-    link.reference.is_some()
-}
-
-/// The bytes to mask before the text is parsed again; none if comrak and the
-/// dialect agree, or if every difference can be undone in place. O(nodes).
-pub(crate) fn wrong(root: Node<'_>, source: Source<'_>, masks: &mut Vec<usize>) {
-    masks.clear();
-    let text = source.text;
-    let mut line = LineStart::default();
-    // The `$` that are text so far in this paragraph.
-    let mut failed: Vec<usize> = Vec::new();
-    // Nothing after a construct to undo is certain.
-    let mut settled = false;
-    let mut labels = 0;
-    for edge in root.traverse() {
-        let node = match edge {
-            NodeEdge::Start(node) => node,
-            NodeEdge::End(node) => {
-                if let NodeValue::Link(l) | NodeValue::Image(l) = &node.data().value
-                    && labelled(l)
-                {
-                    labels -= 1;
-                }
-                continue;
-            }
-        };
-        let data = node.data();
-        if data.value.block() {
-            line = LineStart::default();
-            failed.clear();
-            settled = false;
-            continue;
-        }
-        let range = source.range(data.sourcepos);
-        if let Some(range) = &range {
-            line.enter(&data.value, range);
-        }
-        match (&data.value, range) {
-            (NodeValue::Link(l) | NodeValue::Image(l), range) => {
-                if labelled(l) {
-                    labels += 1;
-                } else if labels == 0
-                    && let Some(range) = range
-                    && wrong_link(text, &range, &line)
-                    && let Some(at) = trigger(text, &range)
-                {
-                    masks.push(at);
-                    settled = true;
-                }
-            }
-            (NodeValue::Text(_), Some(range)) if !settled => {
-                let dollars = source.seen[range.clone()].match_indices('$');
-                let known = failed.len();
-                failed.extend(dollars.map(|(i, _)| range.start + i));
-                // A label cannot be masked, and without that nothing after it
-                // can be read again. What is wrong there is undone in place.
-                settled = labels > 0 && failed.len() > known;
-            }
-            (NodeValue::Math(_), Some(range))
-                if !settled && labels == 0 && wrong_math(text, &range) =>
-            {
-                masks.append(&mut failed);
-                masks.push(range.start);
-                settled = true;
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Puts the inert byte at every offset in `masks`.
-pub(crate) fn mask(seen: String, masks: &[usize]) -> String {
-    let mut bytes = seen.into_bytes();
-    for at in masks {
-        debug_assert!(bytes[*at].is_ascii());
-        bytes[*at] = INERT;
-    }
-    // One ASCII byte in place of another keeps UTF-8 valid.
-    String::from_utf8(bytes).expect("only ASCII bytes were replaced")
+/// or `(`. The marker of a container before it is in doubt.
+fn wrong_link(text: &str, range: &Range<usize>) -> bool {
+    let before = text[..range.start].chars().next_back();
+    is_extended(text, range) && before.is_some_and(|c| !c.is_whitespace() && !"*_~(".contains(c))
 }

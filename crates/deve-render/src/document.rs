@@ -1,19 +1,47 @@
 //! The text of one revision, and its blocks.
 
-use std::ops::Range;
-
-use crate::source::{
-    Parser,
-    lines::Lines,
-    model::{Body, Kind},
+use std::{
+    hash::{Hash, Hasher},
+    ops::Range,
+    sync::Arc,
 };
 
-/// A label that the host counts up with every change of the text.
+use crate::{
+    changes::{Changes, Pos, Replaced},
+    source::{
+        Parser,
+        lines::Lines,
+        model::{Body, Kind},
+    },
+};
+
+/// A label that the host counts up with every change of the text on screen.
 ///
-/// It is not a version of the ledger: a client shows text that no version has
-/// yet.
+/// It is not a version of the ledger, nor what a host calls the revision of a
+/// text it has confirmed: a client shows text that no version has yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Revision(pub u64);
+pub struct TextRevision(pub u64);
+
+/// Tells one [`Document`] from every other one, also if both are at the same
+/// [`TextRevision`]. No host has to invent it, and two documents never share
+/// one.
+// The address of an allocation that every copy keeps alive.
+#[derive(Clone, Debug)]
+pub struct DocumentId(Arc<()>);
+
+impl PartialEq for DocumentId {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for DocumentId {}
+
+impl Hash for DocumentId {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Arc::as_ptr(&self.0).hash(state);
+    }
+}
 
 /// One replacement in the text of the revision an edit starts from.
 ///
@@ -33,9 +61,9 @@ pub enum DocumentError {
     #[error("the document is at revision {have:?}, not {given:?}, or that is not a later one")]
     Revision {
         /// The revision of the document.
-        have: Revision,
+        have: TextRevision,
         /// The revision that did not fit.
-        given: Revision,
+        given: TextRevision,
     },
     /// An edit is out of order, outside the text, or inside a character.
     #[error("edit {index} is out of order, outside the text, or inside a character")]
@@ -43,8 +71,8 @@ pub enum DocumentError {
         /// Its place in the list, from 0.
         index: usize,
     },
-    /// The text would be 4 GiB or longer.
-    #[error("the text is 4 GiB or longer")]
+    /// The text would be 4 GiB or longer, or longer than this platform can hold.
+    #[error("the text is 4 GiB or longer, or too long for this platform")]
     TooLong,
 }
 
@@ -76,8 +104,10 @@ pub(crate) struct Block {
 /// What the last change cost, in things done and not in time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Work {
-    /// How often the whole text was parsed.
-    pub parses: u32,
+    /// Blocks and cells in which the dialect overruled comrak.
+    pub again: u32,
+    /// Bytes that were looked at to read these again.
+    pub steps: usize,
     /// Blocks of the new text.
     pub blocks: u32,
     /// Blocks that were compared with an old one.
@@ -94,11 +124,17 @@ pub(crate) struct Work {
 /// **Invariant:** the blocks are those of a new document with the same text,
 /// whatever edits led to it. Only their identities depend on the past.
 ///
-/// One change costs O(text + blocks + edits) time. It allocates what comrak
-/// needs for its tree, which is freed at once, and the blocks that changed.
+/// One change costs O(text + blocks + edits) time. It allocates the new text,
+/// what comrak needs for its tree, which is freed at once, and the blocks that
+/// changed.
+///
+/// It remembers its last changes, so that what was found in an earlier text can
+/// be brought up to date with [`Document::map`].
 pub struct Document {
+    id: DocumentId,
     text: String,
-    revision: Revision,
+    revision: TextRevision,
+    changes: Changes,
     lines: Lines,
     blocks: Vec<Block>,
     /// The blocks before the last change; empty between two changes.
@@ -115,17 +151,30 @@ struct Kept {
     len: usize,
 }
 
+impl Kept {
+    /// The bytes of `old` in the old text, which are at `new` now.
+    fn of(old: Range<usize>, new: usize) -> Self {
+        Self {
+            new,
+            old: old.start,
+            len: old.len(),
+        }
+    }
+}
+
 impl Document {
     /// A document with `text` at `revision`.
     ///
     /// # Errors
     ///
     /// [`DocumentError::TooLong`].
-    pub fn new(text: String, revision: Revision) -> Result<Self, DocumentError> {
-        check_length(text.len())?;
+    pub fn new(text: String, revision: TextRevision) -> Result<Self, DocumentError> {
+        length([text.len()], LONGEST).ok_or(DocumentError::TooLong)?;
         let mut document = Self {
+            id: DocumentId(Arc::new(())),
             text,
             revision,
+            changes: Changes::new(revision),
             lines: Lines::default(),
             blocks: Vec::new(),
             old: Vec::new(),
@@ -148,39 +197,48 @@ impl Document {
     /// Any [`DocumentError`]. Nothing has changed then.
     pub fn edit(
         &mut self,
-        from: Revision,
-        to: Revision,
+        from: TextRevision,
+        to: TextRevision,
         edits: &[Edit<'_>],
     ) -> Result<(), DocumentError> {
         if from != self.revision {
             return Err(self.wrong(from));
         }
         self.later(to)?;
-        let mut kept = Vec::with_capacity(edits.len() + 1);
-        let (mut old, mut new) = (0, 0);
+        let mut end = 0;
         for (index, edit) in edits.iter().enumerate() {
-            let Range { start, end } = edit.range;
-            if start < old || self.text.get(start..end).is_none() {
+            if edit.range.start < end || self.text.get(edit.range.clone()).is_none() {
                 return Err(DocumentError::Range { index });
             }
-            let len = start - old;
-            kept.push(Kept { new, old, len });
-            new += len + edit.text.len();
-            old = end;
+            end = edit.range.end;
         }
-        let len = self.text.len() - old;
-        kept.push(Kept { new, old, len });
-        check_length(new + len)?;
+        // The ranges are disjoint, so what they take away is in the text.
+        let taken: usize = edits.iter().map(|e| e.range.len()).sum();
+        let parts = edits.iter().map(|e| e.text.len());
+        let parts = std::iter::once(self.text.len() - taken).chain(parts);
+        let len = length(parts, LONGEST).ok_or(DocumentError::TooLong)?;
+        let mut text = String::new();
+        let reserved = text.try_reserve_exact(len);
+        reserved.map_err(|_| DocumentError::TooLong)?;
 
-        // Every byte moves once, however many edits there are.
-        let mut text = String::with_capacity(new + len);
+        // Nothing fails from here on. Every byte moves once, however many edits
+        // there are.
+        let mut kept = Vec::with_capacity(edits.len() + 1);
         let mut old = 0;
         for edit in edits {
+            kept.push(Kept::of(old..edit.range.start, text.len()));
             text.push_str(&self.text[old..edit.range.start]);
             text.push_str(edit.text);
             old = edit.range.end;
         }
+        kept.push(Kept::of(old..self.text.len(), text.len()));
         text.push_str(&self.text[old..]);
+        let replaced = edits.iter().map(|edit| Replaced {
+            at: edit.range.start as u32,
+            old: edit.range.len() as u32,
+            new: edit.text.len() as u32,
+        });
+        self.changes.push(to, replaced);
         self.text = text;
         self.revision = to;
         self.read(&kept);
@@ -190,17 +248,59 @@ impl Document {
     /// Replaces the whole text, when there is no list of edits from the
     /// revision this document has.
     ///
+    /// For [`Document::map`] it counts as one replacement: of what lies between
+    /// the first difference of the two texts and the last one.
+    ///
     /// # Errors
     ///
     /// [`DocumentError::Revision`] if `revision` is not a later one, and
     /// [`DocumentError::TooLong`]. Nothing has changed then.
-    pub fn reset(&mut self, text: String, revision: Revision) -> Result<(), DocumentError> {
+    pub fn reset(&mut self, text: String, revision: TextRevision) -> Result<(), DocumentError> {
         self.later(revision)?;
-        check_length(text.len())?;
+        length([text.len()], LONGEST).ok_or(DocumentError::TooLong)?;
+        let (old, new) = (self.text.as_bytes(), text.as_bytes());
+        let same = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+        let before = text.floor_char_boundary(same);
+        let rest = old[before..].iter().rev().zip(new[before..].iter().rev());
+        let same = rest.take_while(|(a, b)| a == b).count();
+        let after = text.len() - text.ceil_char_boundary(text.len() - same);
+        let kept = [
+            Kept::of(0..before, 0),
+            Kept::of(old.len() - after..old.len(), new.len() - after),
+        ];
+        let replaced = Replaced {
+            at: before as u32,
+            old: (old.len() - after - before) as u32,
+            new: (new.len() - after - before) as u32,
+        };
+        self.changes.push(revision, std::iter::once(replaced));
         self.text = text;
         self.revision = revision;
-        self.read(&[]);
+        self.read(&kept);
         Ok(())
+    }
+
+    /// Where `at`, a place in the text of revision `from`, is in this text.
+    ///
+    /// It stays with the neighbour that its affinity names. If that one was
+    /// deleted, it goes to the nearest one on the same side that is left.
+    ///
+    /// `None` if this document never had that revision, or if it was too long
+    /// ago: the last 8,192 changes are remembered, fewer if they have more than
+    /// 8,192 replacements together, and the very last one always.
+    #[must_use]
+    pub fn map(&self, from: TextRevision, at: Pos) -> Option<Pos> {
+        if at.offset > LONGEST {
+            return None;
+        }
+        let now = self.changes.map(from, at)?;
+        self.text.is_char_boundary(now.offset).then_some(now)
+    }
+
+    /// The identity of this document.
+    #[must_use]
+    pub fn id(&self) -> &DocumentId {
+        &self.id
     }
 
     /// The whole text.
@@ -211,7 +311,7 @@ impl Document {
 
     /// The revision of the text.
     #[must_use]
-    pub fn revision(&self) -> Revision {
+    pub fn revision(&self) -> TextRevision {
         self.revision
     }
 
@@ -240,14 +340,14 @@ impl Document {
         block.at as usize..(block.at + block.body.len) as usize
     }
 
-    fn wrong(&self, given: Revision) -> DocumentError {
+    fn wrong(&self, given: TextRevision) -> DocumentError {
         DocumentError::Revision {
             have: self.revision,
             given,
         }
     }
 
-    fn later(&self, to: Revision) -> Result<(), DocumentError> {
+    fn later(&self, to: TextRevision) -> Result<(), DocumentError> {
         if to > self.revision {
             Ok(())
         } else {
@@ -304,7 +404,8 @@ impl Document {
             });
         });
         drop(old);
-        work.parses = read.parses;
+        work.again = read.again;
+        work.steps = read.steps;
         work.faults = read.faults;
         self.work = work;
     }
@@ -321,11 +422,150 @@ impl Document {
     }
 }
 
-fn check_length(len: usize) -> Result<(), DocumentError> {
-    // `u32::MAX` itself stays free, so that every offset fits.
-    if len < u32::MAX as usize {
-        Ok(())
+/// The longest text. `u32::MAX` itself stays free, so that every offset fits,
+/// and no allocation is longer than `isize::MAX`.
+const LONGEST: usize = longest(isize::MAX as usize);
+
+const fn longest(allocation: usize) -> usize {
+    let offsets = u32::MAX as usize - 1;
+    if allocation < offsets {
+        allocation
     } else {
-        Err(DocumentError::TooLong)
+        offsets
+    }
+}
+
+/// The sum of `parts`; `None` if it is over `limit`.
+fn length(parts: impl IntoIterator<Item = usize>, limit: usize) -> Option<usize> {
+    let mut parts = parts.into_iter();
+    let sum = parts.try_fold(0usize, |sum, part| sum.checked_add(part));
+    sum.filter(|sum| *sum <= limit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::changes::Affinity;
+
+    fn document(text: &str) -> Document {
+        Document::new(text.to_owned(), TextRevision(7)).unwrap()
+    }
+
+    fn insertion(at: usize, text: &str) -> Edit<'_> {
+        Edit {
+            range: at..at,
+            text,
+        }
+    }
+
+    #[test]
+    fn a_length_is_checked_before_it_is_used() {
+        // What a 32-bit platform can allocate, and offsets of 32 bits.
+        let small = longest(i32::MAX as usize);
+        assert_eq!(small, 0x7fff_ffff);
+        assert_eq!(longest(isize::MAX as usize), 0xffff_fffe);
+        // B13: one string of 64 KiB, inserted 32,768 times.
+        let parts = |n| std::iter::repeat_n(1 << 16, n);
+        assert_eq!(length(parts(32_767), small), Some(0x7fff_0000));
+        assert_eq!(length(parts(32_768), small), None);
+        assert_eq!(length(parts(65_535), LONGEST), Some(0xffff_0000));
+        assert_eq!(length(parts(65_536), LONGEST), None);
+        // The sum itself does not fit.
+        assert_eq!(length([usize::MAX, 1], usize::MAX), None);
+        assert_eq!(length([usize::MAX, 0], usize::MAX), Some(usize::MAX));
+    }
+
+    #[test]
+    fn a_text_that_is_too_long_changes_nothing() {
+        // The edits borrow one string, so asking costs nothing.
+        let chunk = "a".repeat(1 << 16);
+        let edits = vec![insertion(1, &chunk); 65_536];
+        let mut document = document("ab");
+        let (from, to) = (TextRevision(7), TextRevision(8));
+        let error = document.edit(from, to, &edits).unwrap_err();
+        assert_eq!(error, DocumentError::TooLong);
+        assert_eq!((document.text(), document.revision()), ("ab", from));
+        document.edit(from, to, &edits[..1]).unwrap();
+        assert_eq!(document.text().len(), 65_538);
+    }
+
+    #[test]
+    fn two_documents_at_one_revision_are_two() {
+        let (a, b) = (document("a"), document("a"));
+        assert_eq!(a.revision(), b.revision());
+        assert_ne!(a.id(), b.id());
+        assert_eq!(a.id(), &a.id().clone());
+        // The identity outlives the document, and no later one gets it.
+        let id = a.id().clone();
+        drop(a);
+        for _ in 0..100 {
+            assert_ne!(document("a").id(), &id);
+        }
+    }
+
+    #[test]
+    fn an_anchor_follows_the_edit_and_not_the_text() {
+        // B2. Both edits lead to the same text and the same block.
+        let place = Pos {
+            offset: 500,
+            affinity: Affinity::After,
+        };
+        let long = "a".repeat(1000);
+        for (at, want) in [(0, 501), (1000, 500)] {
+            let mut document = document(&long);
+            let (from, to) = (TextRevision(7), TextRevision(8));
+            document.edit(from, to, &[insertion(at, "a")]).unwrap();
+            assert_eq!(document.text().len(), 1001);
+            assert_eq!(document.map(from, place).unwrap().offset, want);
+            assert_eq!(document.map(to, place), Some(place));
+        }
+    }
+
+    #[test]
+    fn a_reset_is_one_replacement() {
+        let map = |old: &str, new: &str, offset, affinity| {
+            let mut document = document(old);
+            document.reset(new.to_owned(), TextRevision(8)).unwrap();
+            assert_eq!(document.text(), new);
+            let at = Pos { offset, affinity };
+            document.map(TextRevision(7), at).unwrap().offset
+        };
+        use Affinity::{After, Before};
+        assert_eq!(map("one two", "one 2 two", 4, After), 6);
+        assert_eq!(map("one two", "one 2 two", 4, Before), 4);
+        assert_eq!(map("one two", "one two", 5, After), 5);
+        assert_eq!(map("one x two", "one two", 5, Before), 4);
+        assert_eq!(map("a", "", 1, Before), 0);
+        // The two characters share their first two bytes, or the last one.
+        assert_eq!(map("a\u{4e2d}b", "a\u{4e2e}b", 4, After), 4);
+        assert_eq!(map("a\u{4e2d}b", "a\u{4e2e}b", 1, Before), 1);
+        assert_eq!(map("a\u{4e2d}b", "a\u{4e2e}b", 4, Before), 1);
+        assert_eq!(map("a\u{4e2d}b", "a\u{4ead}b", 4, Before), 1);
+        // It keeps the blocks that are the same.
+        let mut document = document("x\n\ny\n\nz\n");
+        let text = "x\n\nw\n\nz\n".to_owned();
+        document.reset(text, TextRevision(8)).unwrap();
+        assert_eq!(document.work().projected, 1);
+    }
+
+    #[test]
+    fn a_place_of_an_unknown_revision_has_no_place() {
+        let mut document = document("\u{e9}");
+        let place = Pos {
+            offset: 0,
+            affinity: Affinity::After,
+        };
+        for revision in [6, 8] {
+            assert_eq!(document.map(TextRevision(revision), place), None);
+        }
+        let outside = |offset| Pos { offset, ..place };
+        for offset in [1, 3, usize::MAX] {
+            assert_eq!(document.map(TextRevision(7), outside(offset)), None);
+        }
+        let (from, to) = (TextRevision(7), TextRevision(9));
+        document.edit(from, to, &[insertion(0, "a")]).unwrap();
+        assert_eq!(document.map(TextRevision(8), place), None);
+        assert_eq!(document.map(TextRevision(7), place), Some(outside(1)));
+        assert_eq!(document.map(TextRevision(7), outside(usize::MAX)), None);
     }
 }

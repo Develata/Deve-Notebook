@@ -9,7 +9,7 @@ use proptest::{
 
 use super::{check, checked, document};
 use crate::{
-    document::{Document, Edit, Revision},
+    document::{Document, Edit, TextRevision},
     source::{
         dialect,
         html::html,
@@ -126,12 +126,12 @@ fn text(pieces: &'static [&'static str]) -> impl Strategy<Value = String> {
     prop::collection::vec(prop::sample::select(pieces), 0..24).prop_map(|v| v.concat())
 }
 
-fn any_text() -> impl Strategy<Value = String> {
+pub(super) fn any_text() -> impl Strategy<Value = String> {
     let all: Vec<&str> = PIECES.iter().chain(OVERRULED).copied().collect();
     prop::collection::vec(prop::sample::select(all), 0..24).prop_map(|v| v.concat())
 }
 
-fn runner(seed: u64, cases: u32) -> TestRunner {
+pub(super) fn runner(seed: u64, cases: u32) -> TestRunner {
     TestRunner::new(Config {
         cases,
         rng_seed: RngSeed::Fixed(seed),
@@ -140,7 +140,7 @@ fn runner(seed: u64, cases: u32) -> TestRunner {
     })
 }
 
-fn fail(e: String) -> TestCaseError {
+pub(super) fn fail(e: String) -> TestCaseError {
     TestCaseError::fail(e)
 }
 
@@ -337,7 +337,7 @@ fn incremental_equals_fresh_and_keeps_identities(seed: u64, cases: u32) {
                             text,
                         })
                         .collect();
-                    let (from, to) = (Revision(n as u64), Revision(n as u64 + 1));
+                    let (from, to) = (TextRevision(n as u64), TextRevision(n as u64 + 1));
                     document.edit(from, to, &list).unwrap();
                     let mut want = before.clone();
                     for (range, new) in placed.iter().rev() {
@@ -474,7 +474,9 @@ fn the_comparison_rejects_a_stale_block() {
         range: 14..15,
         text: "v",
     };
-    edited.edit(Revision(0), Revision(1), &[edit]).unwrap();
+    edited
+        .edit(TextRevision(0), TextRevision(1), &[edit])
+        .unwrap();
     let fresh = checked("[r]\n\nx\n\n[r]: /v\n");
     assert_eq!(same_blocks(&edited, &fresh), Ok(()));
     assert_ne!(edited.blocks()[0].id, stale.blocks()[0].id);

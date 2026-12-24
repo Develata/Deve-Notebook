@@ -5,7 +5,7 @@ use std::ops::Range;
 use super::{
     align::Piece,
     dialect::Source,
-    entity::Entities,
+    entity::Tables,
     model::{Body, Kind, Mark, MarkKind, Span, What},
     verbatim::Row,
 };
@@ -20,7 +20,13 @@ pub(crate) struct Buffers {
     body: Body,
     pieces: Vec<Piece>,
     rows: Vec<Row>,
-    entities: Entities,
+    tables: Tables,
+}
+
+impl Buffers {
+    pub fn tables(&mut self) -> &mut Tables {
+        &mut self.tables
+    }
 }
 
 /// Fills a [`Body`] from left to right.
@@ -37,7 +43,7 @@ pub(crate) struct Writer<'a> {
     cursor: usize,
     pub pieces: &'a mut Vec<Piece>,
     pub rows: &'a mut Vec<Row>,
-    pub entities: &'a mut Entities,
+    pub tables: &'a mut Tables,
 }
 
 impl<'a> Writer<'a> {
@@ -46,7 +52,7 @@ impl<'a> Writer<'a> {
             body,
             pieces,
             rows,
-            entities,
+            tables,
         } = buffers;
         Self {
             src,
@@ -55,7 +61,7 @@ impl<'a> Writer<'a> {
             cursor: 0,
             pieces,
             rows,
-            entities,
+            tables,
         }
     }
 

@@ -1,8 +1,6 @@
 //! The rules of ADR 0022 §4 that comrak does not follow by itself, and the
 //! gate cases of that ADR which concern parsing.
 
-use comrak::Arena;
-
 use super::{checked, document, rendered};
 use crate::source::{
     dialect,
@@ -53,65 +51,129 @@ fn unicode_whitespace_beside_a_dollar_gives_text() {
     assert_eq!(rendered("$x $"), p("$x $"));
 }
 
+/// How many blocks and cells the dialect's own reader read.
+fn again(text: &str) -> u32 {
+    document(text).work().again
+}
+
+fn a(url: &str, inner: &str) -> String {
+    format!("<a href=\"{url}\">{inner}</a>")
+}
+
 #[test]
 fn the_text_after_a_wrong_formula_is_read_again() {
-    for (text, want, parses) in [
-        ("$\u{a0}x$y$", format!("$\u{a0}x{}", math("y")), 2),
-        ("$x\u{a0}$y$", format!("$x\u{a0}{}", math("y")), 2),
+    for (text, want) in [
+        ("$\u{a0}x$y$", format!("$\u{a0}x{}", math("y"))),
+        ("$x\u{a0}$y$", format!("$x\u{a0}{}", math("y"))),
         // The first `$` has failed at the second one; it must not pair with the
-        // third when the second is taken away.
-        ("$a $\u{a0}b$ c", "$a $\u{a0}b$ c".to_owned(), 2),
+        // third when the second is text.
+        ("$a $\u{a0}b$ c", "$a $\u{a0}b$ c".to_owned()),
         // What the wrong formula had swallowed.
         (
             "$\u{a0}*x*$y$ `z`",
             format!("$\u{a0}<em>x</em>{} <code>z</code>", math("y")),
-            2,
         ),
         // A target that holds a `$`.
-        (
-            "$\u{a0}[a](u$v)",
-            "$\u{a0}<a href=\"u$v\">a</a>".to_owned(),
-            2,
-        ),
-        // A `$` in an address before it, which is masked with the others.
+        ("$\u{a0}[a](u$v)", format!("$\u{a0}{}", a("u$v", "a"))),
+        // An address before it that does.
         (
             "http://a.b/$\u{a0}> $\u{a0}x$",
-            "<a href=\"http://a.b/$%C2%A0%3E\">http://a.b/$\u{a0}&gt;</a> $\u{a0}x$".to_owned(),
-            2,
+            format!(
+                "{} $\u{a0}x$",
+                a("http://a.b/$%C2%A0%3E", "http://a.b/$\u{a0}&gt;")
+            ),
         ),
+        // The one before it is wrong as well.
         (
-            "http://a.b/$ $\u{a0}x$",
-            "<a href=\"http://a.b/$\">http://a.b/$</a> $\u{a0}x$".to_owned(),
-            2,
+            "$\u{a0}`x$` $\u{a0}`y$` *z*",
+            "$\u{a0}<code>x$</code> $\u{a0}<code>y$</code> <em>z</em>".to_owned(),
         ),
-        ("a $x$ b", format!("a {} b", math("x")), 1),
     ] {
         assert_eq!(rendered(text), p(&want), "{text:?}");
-        assert_eq!(document(text).work().parses, parses, "{text:?}");
+        assert_eq!(again(text), 1, "{text:?}");
     }
+    assert_eq!(rendered("a $x$ b"), p(&format!("a {} b", math("x"))));
+    assert_eq!(again("a $x$ b"), 0);
+}
+
+// The review of `ecb8b36c9` found the next five by reading: comrak was shown a
+// copy of the text in which a byte was replaced, and the byte leaked.
+
+#[test]
+fn a_label_is_compared_as_it_is_written() {
+    // B9. The byte was `%`, so this label became the other one.
+    let text = "[$\u{a0}x$]\n\n[%\u{a0}x$]: u\n";
+    assert_eq!(rendered(text), p("[$\u{a0}x$]"));
+    let text = "[$\u{a0}x$]\n\n[$\u{a0}X$]: u\n";
+    assert_eq!(rendered(text), p(&a("u", "$\u{a0}x$")));
+    // A footnote, whose label comrak does not keep in its tree.
+    let text = "[^$\u{a0}[$]\n\n[^$\u{a0}[$]: x\n";
+    let html = rendered(text);
+    assert!(html.starts_with(&p("[^$\u{a0}[$]")), "{html}");
 }
 
 #[test]
-fn a_label_keeps_its_link() {
-    // The label is `x $y`. Taking its `$` away would lose the link, so the
-    // wrong formula after it becomes text where it stands.
-    let text = "[x $y] $\u{a0}z$\n\n[x $y]: /u\n";
-    assert_eq!(rendered(text), p("<a href=\"/u\">x $y</a> $\u{a0}z$"));
+fn a_formula_is_given_as_it_is_written() {
+    // B10. The colon of the wrong address stands in a formula once the `$`
+    // before it has failed; the formula had `%` there.
+    let text = "$\u{a0}x$a 1http://a.b/*c* z$";
+    let want = format!("$\u{a0}x{}", math("a 1http://a.b/*c* z"));
+    assert_eq!(rendered(text), p(&want));
+    let text = "1http://a.b/$x$";
+    assert_eq!(rendered(text), p(&format!("1http://a.b/{}", math("x"))));
+}
+
+#[test]
+fn a_label_with_a_dollar_changes_nothing_after_it() {
+    // B11. No byte of a label could be replaced, so what followed stayed text.
+    let text = "[x $y] $\u{a0}*x*$y$\n\n[x $y]: /u\n";
+    let want = format!("{} $\u{a0}<em>x</em>{}", a("/u", "x $y"), math("y"));
+    assert_eq!(rendered(text), p(&want));
     let text = "[x $\u{a0}y$]\n\n[x $\u{a0}y$]: /u\n";
-    assert_eq!(rendered(text), p("<a href=\"/u\">x $\u{a0}y$</a>"));
+    assert_eq!(rendered(text), p(&a("/u", "x $\u{a0}y$")));
 }
 
 #[test]
-fn the_number_of_parses_is_bounded() {
-    // Every pair is wrong, and each parse finds the first one that is left.
-    let text = "$\u{a0}x$y ".repeat(40);
-    let document = checked(&text);
-    assert_eq!(document.work().parses, dialect::MAX_PARSES);
-    // Whatever is left becomes text where it stands: nothing wrong is accepted.
-    assert!(!rendered(&text).contains("\">\u{a0}"));
-    // One wrong pair in each of many paragraphs costs one parse more, not many.
-    let text = "$\u{a0}x$\n\n".repeat(40);
-    assert_eq!(checked(&text).work().parses, 2);
+fn any_number_of_wrong_formulas_is_read() {
+    // B11. After eight parses the rest of the paragraph became text.
+    let text = "$\u{a0}`x$` ".repeat(40) + "*y* $z$";
+    let want = "$\u{a0}<code>x$</code> ".repeat(40) + "<em>y</em> " + &math("z");
+    assert_eq!(rendered(&text), p(&want));
+    // The block is read again once, and no other one is.
+    assert_eq!(again(&text), 1);
+    assert_eq!(again(&"$\u{a0}x$\n\nx\n\n".repeat(40)), 40);
+}
+
+#[test]
+fn the_target_of_a_link_is_read_once() {
+    // B12. Every `](` in a title was tried as the start of the target.
+    let steps = |n: usize| {
+        let title = "](".repeat(n);
+        let text = format!("[$\u{a0}x$](u \"{title}\")");
+        let want = format!("<a href=\"u\" title=\"{title}\">$\u{a0}x$</a>");
+        assert_eq!(rendered(&text), p(&want));
+        document(&text).work().steps
+    };
+    let (small, large) = (steps(1000), steps(10_000));
+    assert!(large <= 10 * small, "{small} and {large}");
+    assert!(small >= 2000, "{small}");
+}
+
+#[test]
+fn backslashes_count_in_pairs_before_a_pipe() {
+    // A paragraph that runs into a table loses the backslash of `\\|`, but not
+    // one that is itself escaped.
+    for (code, want) in [
+        ("a\\\\|b", "a\\\\|b"),
+        ("a\\|b", "a|b"),
+        ("a\\\\\\|b", "a\\\\|b"),
+    ] {
+        let html = rendered(&format!("`{code}`\n|h|\n|-|\n"));
+        assert!(
+            html.starts_with(&p(&format!("<code>{want}</code>"))),
+            "{html}"
+        );
+    }
 }
 
 /// Which `$` are math, by the text of ADR 0022 and nothing else: an opening `$`
@@ -179,7 +241,7 @@ fn closing(
 }
 
 /// All strings over `alphabet` with up to `max` letters.
-fn words(alphabet: &[char], max: u32) -> impl Iterator<Item = String> + '_ {
+pub(super) fn words(alphabet: &[char], max: u32) -> impl Iterator<Item = String> + '_ {
     let n = alphabet.len();
     (0..=max).flat_map(move |len| {
         (0..n.pow(len)).map(move |mut code| {
@@ -275,18 +337,16 @@ fn an_autolink_starts_only_where_gfm_says() {
 
 #[test]
 fn the_text_of_a_wrong_autolink_is_read_again() {
-    for (text, want, parses) in [
-        // Nothing in it means anything, so it is undone in place.
-        ("1http://a.b/c", "1http://a.b/c", 1),
-        ("1http://a.b/*c*", "1http://a.b/<em>c</em>", 2),
-        ("1http://a.b/&amp;c", "1http://a.b/&amp;c", 2),
-        ("\\[www.a.b/`c`", "[www.a.b/<code>c</code>", 2),
+    for (text, want) in [
+        ("1http://a.b/c", "1http://a.b/c"),
+        ("1http://a.b/*c*", "1http://a.b/<em>c</em>"),
+        ("1http://a.b/&amp;c", "1http://a.b/&amp;c"),
+        ("\\[www.a.b/`c`", "[www.a.b/<code>c</code>"),
+        ("x:y@a.b *c*", "x:y@a.b <em>c</em>"),
     ] {
         assert_eq!(rendered(text), p(want), "{text:?}");
-        assert_eq!(document(text).work().parses, parses, "{text:?}");
+        assert_eq!(again(text), 1, "{text:?}");
     }
-    let text = "1http://a.b/$x$";
-    assert_eq!(rendered(text), p(&format!("1http://a.b/{}", math("x"))));
 }
 
 #[test]
@@ -431,19 +491,4 @@ fn a_wikilink_beside_a_definition_is_a_link_in_brackets() {
         p("[<a href=\"x\">Note</a>]")
     );
     assert_eq!(rendered("[[Note]] ==h== %%c%%"), p("[[Note]] ==h== %%c%%"));
-}
-
-/// comrak's position of an inert byte is the position of the byte it hides.
-#[test]
-fn a_mask_moves_nothing() {
-    let text = "中$\u{a0}x$y$";
-    let masked = dialect::mask(text.to_owned(), &[3]);
-    assert_eq!(masked, "中%\u{a0}x$y$");
-    let (a, b) = (Arena::new(), Arena::new());
-    let options = dialect::options();
-    let at = |root: comrak::Node<'_>| root.data().sourcepos.end;
-    assert_eq!(
-        at(comrak::parse_document(&a, text, &options)),
-        at(comrak::parse_document(&b, &masked, &options))
-    );
 }

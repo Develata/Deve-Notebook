@@ -219,7 +219,7 @@ Nothing else depends on this section.
 
 ### From text to blocks
 
-1. **Splice.** The edits go into the one `String`, last first.
+1. **Splice.** The new text is built in one pass into a new `String`, which takes the place of the old one. So a key in a long document copies all of it once inside this crate, and every byte moves once however many edits there are. No text crosses the boundary for it. The length is summed with checks and the memory is reserved before anything changes; a text that this platform cannot hold is `TooLong`.
 2. **Front matter** is recognised here by ADR 0022 §4, not by comrak, whose delimiter lines may end in spaces. The rest is parsed with its offset.
 3. **comrak parses the whole rest, once.** A partial parse is not safe: the budget for expanded references depends on the length of the whole text (joint record of the spike).
 4. **Blocks.** Every source line belongs to exactly one block, and the blocks are in order. A block is a leaf (paragraph, heading, code, display math, HTML, table, rule, reference definition, front matter, the marker line of an alert, blank lines) with the path of its containers.
@@ -246,17 +246,24 @@ Nothing else depends on this section.
 | Front matter | Allows trailing blanks | Recognised here |
 | The first word of a fence's info is exactly `math` | Leaves it to the reader | Read here |
 
-**Undoing an acceptance needs a second look.** After a wrongly accepted `$…$` or link, the rest of the paragraph has to be read again: in ``$`` U+00A0 `x$y$`, the formula is `y`. The adapter shows comrak a copy in which the byte that opened the wrong construct is `%`, which means nothing in any place, and parses once more. Offsets do not move, and the displayed text always comes from the real source.
+**Where comrak is overruled, the crate reads the block itself.** comrak cannot be told of the first and the third rule, and after a `$…$` or a link that the dialect refuses, the rest of the paragraph reads differently: in ``$`` U+00A0 `x$y$`, the formula is `y`. comrak reads from left to right and only ever accepts too much. So a block whose tree holds no refused construct was read rightly, and comrak's reading stands. A block or cell that holds one is read by `reader.rs`, once, from left to right, with the two rules in place. Its labels, targets and formulas come from the text itself.
 
-- **The failed `$` before it are masked too.** comrak pairs a `$` only with the next unescaped one, and gives up if that pair fails. If only the wrong one were masked, an earlier one that has already failed would find a partner behind it.
-- **A form feed in place of the whitespace does not work,** although it looks simpler: comrak 1.4.0 does not count U+000C as a blank beside a `$`, and before a `$` it would turn `-` U+00A0 into a list marker.
-- **The number of parses is bounded** by 8. Each one settles at least the first wrong construct of every paragraph at once. What is still wrong after the last becomes text where it stands. A wrong link without inline syntax in it is undone in place at once, and so are e-mail addresses.
+- **What it is.** The algorithm of the CommonMark appendix with the limits and choices of comrak 1.4.0, from which it is ported (BSD-2-Clause, `licenses/LICENSE-comrak`), for the constructs of the dialect. About 1,250 lines, with `scan.rs` for the tokens and `content.rs` for the lines of a block without their prefixes.
+- **Why it can be trusted.** It has a second set of rules, for tests only: comrak's own. With these it must read *every* paragraph as comrak does. And with the dialect's rules, used for every paragraph, it must agree with the product, which uses it only where comrak is overruled; this shows that no refused construct is missed. Both hold on all short texts over seven alphabets and on random ones ("Tests of R1").
+- **In doubt it is used.** A footnote reference with a `$` in its label is read again, because comrak drops what it read inside. This costs time only, since the two agree.
+- **One difference that stays.** Both readers may expand references to as many bytes as the document has (100,000 at least), each on its own account. In a document that uses them up, a block read here can show a link that comrak would not have expanded any more. The total is bounded by twice the allowance.
 
-**Known limits:**
+Ways that were tried or considered, and why not:
 
-- If the label of a reference link contains a `$` that is text, a wrong formula later in the same paragraph is undone in place, and what follows it is not read again. Masking the label would lose the link.
-- After more than seven wrong pairs in one paragraph, the same.
-- `mailto:a@b.c` and `xmpp:a@b.c` stay text, because a `:` stands before the address (ADR 0022 §4, example 602's rule). The specification at tag 0.29.0.gfm.13 has no such example.
+| Way | Why not |
+|---|---|
+| Show comrak a copy in which the refused byte is another one, and parse again (the first version) | The other byte leaks: into labels (a false link), into TeX, into targets that then have to be found again. A chain of refused constructs needs as many parses as it is long |
+| The same with whitespace of the same length | It leaks in the same places, and moves the ends of bare targets, `<…>`, attributes, hard breaks and closing `#` |
+| Read one paragraph again with placeholders for all refused `$` | A placeholder breaks tokens that may hold a `$`, and which `$` are refused is known only as one reads |
+| A patch to comrak (about 10 lines) | A fork to maintain for two conditions. It could be offered upstream, and would then make `reader.rs` unnecessary |
+| This reader for every paragraph | Less code in the product, since the undoing and the realignment of comrak's inlines go. A fault in it would then reach every text and not a few. Possible later |
+
+**A limit of the rule itself:** `mailto:a@b.c` and `xmpp:a@b.c` stay text, because a `:` stands before the address (ADR 0022 §4, example 602's rule). The specification at tag 0.29.0.gfm.13 has no such example.
 
 **An alert is read as GitHub reads it,** from the finished paragraph: the first line of the first paragraph of a top-level quote is the marker, blanks after it aside. So `> [!NOTE]` followed by an indented line gives a paragraph, not code.
 
@@ -267,20 +274,28 @@ New spans are written to one reused buffer and compared with the old block found
 | Per edit, for `n` bytes, `B` blocks, `S` spans | Time | Memory allocated |
 |---|---|---|
 | New text, line starts | O(n) | the new text; the line table only grows |
-| Parse | O(n), one pass, or up to 8 where the dialect overrules comrak | comrak's arena, freed at the end; a masked copy of the text if there is a second pass |
+| Mapping of the edits (`Document::map`) | O(edits) | the last 8,192 changes and replacements, at most about 200 KB; a change with more is kept while it is the last one |
+| Parse | O(n), one pass | comrak's arena, freed at the end |
+| Blocks where the dialect overrules comrak | O(their bytes + m log m) for m marks; the definitions are collected once if there is such a block | their content without prefixes, their tokens and marks, the definitions |
 | Extract and compare | O(n + S + B), times the depth of the containers | none, once the buffers have grown |
 | A changed block | O(its size) | one box and at most five lists |
 
 **Invariant:** after any sequence of edits, the blocks equal those of a new document with the same text.
 
+`reset` compares the old and the new text from both ends. What lies between the first difference and the last counts as one replacement, for the blocks as well as for the mapping.
+
 ### Tests of R1
 
 - **Conformance** (ADR 0022 §4), `source/tests/conformance.rs`. The base configuration gives the specification's HTML for all 652 examples. For the product configuration, a writer that exists only in the tests makes HTML from *our* blocks, spans and marks, not from comrak's tree: 646 examples give the official HTML and 6 their fixed expectation. So the counts test what the product uses. Example 12 is one paragraph of escaped characters, in which only `\[\\\]` is a formula; its fixed expectation has the rest as well.
-- **The dialect,** `source/tests/dialect.rs`: all 23 GFM examples of tables, task items, strikethrough and extended autolinks, copied from the specification; front matter; alerts; footnotes; comments and `<br>`; every delimiter of a formula. Every case that overrules comrak also shows that comrak alone gets it wrong.
+- **The dialect,** `source/tests/dialect.rs`: all 23 GFM examples of tables, task items, strikethrough and extended autolinks, copied from the specification; front matter; alerts; footnotes; comments and `<br>`; every delimiter of a formula. Every case that overrules comrak also shows that comrak alone gets it wrong. The findings B9 to B12 of the review of `ecb8b36c9` have their cases here; all of them fail on that commit (2026-12-25).
 - **`$` against a small reference scanner** written from the text of the ADR: all 55,987 strings of up to six letters over `$`, `a`, `1`, space, U+00A0 and `\`.
+- **The reader against comrak, both ways,** `source/tests/readers.rs`: by comrak's rules it gives comrak's blocks, and the product gives what the reader gives for every block. On all texts of up to 4 or 5 letters over five alphabets of delimiters and one of addresses, and on random paragraphs in 15 kinds of containers with 7 kinds of ends, lazy lines and tabs included. A test shows that the random texts hold every construct. Beyond the suite's 30,000 cases of each of the four random properties, 1,500,000 of each ran once on 2026-12-25 before the scanners were rewritten to count their steps, and 300,000 of each on the code as it is. The heavy form (3,000,000 each) has not run yet.
+- **Linear work:** for 10,000 random texts "beginning, piece repeated, middle, second piece repeated, end", the bytes looked at grow by at most the factor of the length, between 100 and 400 repetitions. What is asked of comrak for a new entity or character is not in that count; it is about 40 bytes each time.
+- **The mapping of positions,** `changes.rs`: against a model in which every character has a number, over several steps, for both affinities; and the order of places is kept.
 - **Properties,** `source/tests/properties.rs`, over random documents made of 84 difficult pieces, with fixed seeds: the spans partition the bytes and no block falls back to its source; the mapping is ordered, stays on character boundaries and round-trips; where the adapter does not overrule comrak, our HTML equals comrak's; after every edit the blocks equal those of a new document, and a kept identity means the same source and the same block. A heavy run (`--ignored`, in release) has a hundred times the cases.
-- **Counts,** `source/tests/counts.rs`: one key in 1,000 paragraphs builds 1 block, compares 1,999 and parses once. Changing a definition builds the blocks that use it. 24 hostile texts of up to 240,000 characters are read.
+- **Counts,** `source/tests/counts.rs`: one key in 1,000 paragraphs builds 1 block, compares 1,999 and reads none again. Changing a definition builds the blocks that use it. 24 hostile texts of up to 240,000 characters are read.
 - **Negative controls:** the partition check, the mapping check and the comparison are each shown to reject a wrong input. In addition, 13 defects were planted by hand one at a time on 2026-12-24 (a rule left out, a stale block kept, a line counted wrongly). The tests caught 12. The thirteenth showed that a rule was not needed, and it was removed. The next heavy run then found a fault in the code that the rule had hidden: an address that ends in `>`. It is fixed and has its own case.
+- **Negative controls of the reader, the mapping and the lengths:** 32 defects were planted by a script one at a time on 2026-12-25. The tests caught 30. The other two were a nested bracket that no longer rules out a label, which costs time and changes no result, and a scan that does not count its steps. The linear test now also nests its pieces and counts looked-up labels, every scanner has a test of its count, and both defects are caught.
 
 ## R2: math
 

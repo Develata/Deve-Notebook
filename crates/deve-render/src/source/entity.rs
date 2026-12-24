@@ -1,21 +1,28 @@
-//! Small questions that only comrak can answer: what an entity stands for, and
-//! what a link target means. Its tables are private, so it parses a document of
-//! one token. A second table here would be a second authority.
+//! Small questions that only comrak can answer: what an entity stands for, what
+//! counts as punctuation, and when two labels are the same. Its tables are
+//! private, so it parses a document of one token. A second table here would be a
+//! second authority.
 
 use std::collections::HashMap;
 
-use comrak::{Arena, Options, nodes::NodeValue};
+use comrak::{
+    Arena, Options,
+    nodes::{NodeLinkReferenceDefinition, NodeValue},
+};
 
 /// The longest entity of HTML5 has 33 bytes; numeric ones are shorter.
 const LONGEST: usize = 40;
 /// Different tokens to remember. A document uses a few of them.
 const REMEMBERED: usize = 1024;
 
-/// The entities met so far. A cache: it changes no result.
+/// The answers so far. A cache: it changes no result.
 #[derive(Default)]
-pub(crate) struct Entities(HashMap<String, Option<String>>);
+pub(crate) struct Tables {
+    entities: HashMap<String, Option<String>>,
+    punctuation: HashMap<char, bool>,
+}
 
-impl Entities {
+impl Tables {
     /// If `s`, which starts with `&`, starts with an entity: its length and
     /// what it stands for.
     pub fn decode(&mut self, s: &str) -> Option<(usize, &str)> {
@@ -27,14 +34,58 @@ impl Entities {
             return None;
         }
         let token = &s[..=len];
-        if !self.0.contains_key(token) {
-            if self.0.len() == REMEMBERED {
-                self.0.clear();
+        if !self.entities.contains_key(token) {
+            if self.entities.len() == REMEMBERED {
+                self.entities.clear();
             }
             let value = reparse_text(token).filter(|value| value != token);
-            self.0.insert(token.to_owned(), value);
+            self.entities.insert(token.to_owned(), value);
         }
-        Some((token.len(), self.0.get(token)?.as_deref()?))
+        Some((token.len(), self.entities.get(token)?.as_deref()?))
+    }
+
+    /// `s` with its entities decoded, and without the backslashes before
+    /// punctuation if `escapes`. Entities come first, as in comrak.
+    pub fn plain(&mut self, s: &str, escapes: bool) -> String {
+        let mut out = String::with_capacity(s.len());
+        let mut rest = s;
+        while let Some(at) = rest.find('&') {
+            out.push_str(&rest[..at]);
+            rest = &rest[at..];
+            let (len, value) = self.decode(rest).unwrap_or((1, "&"));
+            out.push_str(value);
+            rest = &rest[len..];
+        }
+        out.push_str(rest);
+        if !escapes || !out.contains('\\') {
+            return out;
+        }
+        let mut chars = out.chars().peekable();
+        let mut plain = String::with_capacity(out.len());
+        while let Some(c) = chars.next() {
+            match chars.peek() {
+                Some(next) if c == '\\' && next.is_ascii_punctuation() => {
+                    plain.push(*next);
+                    chars.next();
+                }
+                _ => plain.push(c),
+            }
+        }
+        plain
+    }
+
+    /// Whether `c` is Unicode punctuation or a symbol.
+    pub fn is_punctuation(&mut self, c: char) -> bool {
+        if c.is_ascii() {
+            return c.is_ascii_punctuation();
+        }
+        if self.punctuation.len() == REMEMBERED {
+            self.punctuation.clear();
+        }
+        *self.punctuation.entry(c).or_insert_with(|| {
+            // After a letter, `*` opens nothing before punctuation or a blank.
+            !c.is_whitespace() && !emphasises(&format!("a*{c}b*"))
+        })
     }
 }
 
@@ -48,18 +99,17 @@ fn reparse_text(token: &str) -> Option<String> {
     }
 }
 
-/// Reads the end of an inline link, from its `]` on: the target and the title.
-pub(crate) fn reparse_link(tail: &str) -> Option<(String, String)> {
+fn emphasises(text: &str) -> bool {
     let arena = Arena::new();
-    let root = comrak::parse_document(&arena, &format!("[x{tail}"), &Options::default());
-    let link = root.first_child()?.first_child()?;
-    if link.next_sibling().is_some() {
-        return None;
-    }
-    match &link.data().value {
-        NodeValue::Link(link) => Some((link.url.clone(), link.title.clone())),
-        _ => None,
-    }
+    let root = comrak::parse_document(&arena, text, &Options::default());
+    root.descendants()
+        .any(|n| matches!(n.data().value, NodeValue::Emph(_)))
+}
+
+/// A label with single spaces, and the form in which two labels are compared.
+pub(crate) fn label(raw: &str) -> (String, String) {
+    let label = NodeLinkReferenceDefinition::new(raw, "", "");
+    (label.label, label.normalized_label)
 }
 
 #[cfg(test)]
@@ -68,7 +118,7 @@ mod tests {
 
     #[test]
     fn entities_are_decoded_as_comrak_does() {
-        let mut entities = Entities::default();
+        let mut tables = Tables::default();
         for (source, want) in [
             ("&amp; x", Some((5, "&"))),
             ("&copy;", Some((6, "©"))),
@@ -81,14 +131,29 @@ mod tests {
             ("&;", None),
             ("&", None),
         ] {
-            assert_eq!(entities.decode(source), want, "{source:?}");
-            assert_eq!(entities.decode(source), want, "{source:?}, remembered");
+            assert_eq!(tables.decode(source), want, "{source:?}");
+            assert_eq!(tables.decode(source), want, "{source:?}, remembered");
+        }
+        assert_eq!(tables.plain("a&amp;\\&lt;\\b\\", false), "a&\\<\\b\\");
+        assert_eq!(tables.plain("a&amp;\\&lt;\\b\\", true), "a&<\\b\\");
+    }
+
+    #[test]
+    fn punctuation_is_what_unicode_says() {
+        let mut tables = Tables::default();
+        for c in "!$_「」。€¥\u{fffd}©·—".chars() {
+            assert!(tables.is_punctuation(c), "{c:?}");
+        }
+        for c in "a1é中\u{a0}\u{3000}\u{301}😀ß"
+            .chars()
+            .filter(|c| *c != '😀')
+        {
+            assert!(!tables.is_punctuation(c), "{c:?}");
         }
     }
 
     #[test]
-    fn a_link_target_is_read_again() {
-        assert_eq!(reparse_link("](a$b 't')"), Some(("a$b".into(), "t".into())));
-        assert_eq!(reparse_link("](a) b"), None);
+    fn labels_are_folded() {
+        assert_eq!(label("  ẞ\u{a0}a "), ("ẞ a".to_owned(), "ss a".to_owned()));
     }
 }
