@@ -66,8 +66,8 @@ A program loads a version, the host then publishes others, and the program saves
 | | the nearest | 20.1 % | – | – | **79.9 %** | – |
 | | **proposed** | 39.6 % | 26.1 % | – | 34.3 % | – |
 
-- **No rule can be right in the first and the last kind at once.** A writer who loaded the old version and changes a word elsewhere saves the same bytes as one who loaded the new version, deletes all of what the host brought, and changes that word. The proposed rule reads such a text as the first. The text of the host then stays although the writer deleted it, and the spec puts a mark there with a command that takes it out. The other reading loses a confirmed edit without a word.
-- **Half of the last two kinds is a deletion and nothing else.** Where it is a deletion of all, the text saved is exactly an older version. That is taken as a deliberate return, and it is right.
+- **No rule can be right in the first and the last kind at once.** A writer who loaded the old version and changes a word elsewhere saves the same bytes as one who loaded the new version, deletes all of what the host brought, and changes that word. The proposed rule reads such a text as the first. The text of the host then stays although the writer deleted it, and the spec puts a mark there. The other reading loses a confirmed edit without a word.
+- **Half of the last two kinds is a deletion and nothing else.** Where it is a deletion of all, the text saved is exactly an older version. That is taken as a deliberate return, and here it is right. A program that saves an old buffer unchanged makes the same bytes, which this script does not try. The spec puts that choice to the owner.
 - **What is left of the second kind** (2.9 % and 1.3 %) are small changes of the host's, a letter or a few, that E holds by chance or lacks only in part. Only the mark tells of them.
 - **These shares are not frequencies.** The kinds of writer are not equally common, and the script says nothing about how common they are. The last two are made so as to hit the rule where it is weakest.
 
