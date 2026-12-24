@@ -235,9 +235,11 @@ impl Path {
     /// is not there: then the line continues a paragraph lazily.
     fn descend<'a>(&self, line: usize, src: Source<'a>) -> Cursor<'a> {
         let range = src.lines.content(line, src.text);
+        // A byte order mark has no width.
+        let has_mark = line == 0 && src.text.starts_with('\u{feff}');
         let mut cursor = Cursor {
             line: &src.text.as_bytes()[..range.end],
-            at: range.start,
+            at: range.start + if has_mark { 3 } else { 0 },
             column: 0,
         };
         for frame in &self.0 {

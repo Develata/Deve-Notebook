@@ -23,8 +23,9 @@ pub(crate) const MOST_PARSES: u32 = 16;
 /// RaTeX says nothing if the end of a cell was read as an argument.
 const SWALLOWED: &str = "The end of a cell is no argument";
 
-/// Blanks before the text. A macro of RaTeX is shorter, so an error at a place
-/// below comes from the body of a macro and says nothing about the source.
+/// Blanks before the text. A macro of RaTeX is shorter, and what this crate
+/// makes itself stands at 0, so an error at a place below comes from the body of
+/// a macro and says nothing about the source.
 const PAD: usize = 4096;
 
 pub(crate) struct Reading {
@@ -67,7 +68,10 @@ pub(crate) fn read(definitions: &str, source: &str, taken: u32) -> (Option<Readi
     (reading, reader.effort)
 }
 
-/// Whether `definitions` define things and draw nothing.
+/// Whether `definitions` define things and leave a formula after them as it is.
+///
+/// A command that draws a sign stands behind them. One that is not finished,
+/// such as `\let\a=`, takes it, and others draw something or change it.
 pub(crate) fn check(definitions: &str) -> Result<(), String> {
     let mut reader = Reader {
         definitions,
@@ -76,10 +80,12 @@ pub(crate) fn check(definitions: &str) -> Result<(), String> {
         unknown: BTreeSet::new(),
         effort: Effort::default(),
     };
-    match reader.parse("") {
-        Ok(reading) if reading.nodes.is_empty() => Ok(()),
-        Ok(_) => Err("the definitions contain text".to_owned()),
-        Err(trouble) => Err(trouble.message),
+    let Reading { nodes, marked, .. } = reader
+        .parse(macros::PROBE)
+        .map_err(|trouble| trouble.message)?;
+    match nodes.as_slice() {
+        [ParseNode::MathOrd { text, .. }] if text == "x" && !marked => Ok(()),
+        _ => Err("the definitions are not finished, or contain text".to_owned()),
     }
 }
 
@@ -186,6 +192,9 @@ impl Reader<'_> {
             return true;
         }
         let place = trouble.at.map(|at| structure.place(at));
+        // A place that is none would be a fault of this crate or of RaTeX, and
+        // no reason to stop.
+        let place = place.filter(|(at, _)| structure.source().is_char_boundary(*at));
         let here = place.map(|(at, edit)| (at, edit.unwrap_or_else(|| structure.after_ends(at))));
         // What stands where an argument is missing: the end of a cell or a group.
         let is_missing = message.starts_with("Got function")
@@ -307,6 +316,44 @@ impl<'a> Structure<'a> {
         match role {
             Role::Mark => self.wider(unit?),
             Role::Close | Role::Fill => unit,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No text is known that leads to a wrong place. If there is one, the
+    /// formula has a wrong repair and nothing worse.
+    #[test]
+    fn a_wrong_place_does_no_harm() {
+        let source = r"中{\sqrt 中\left";
+        for message in [
+            "Extra }",
+            "Got function",
+            "Expected 'EOF'",
+            "Expected delimiter",
+            "Anything else",
+        ] {
+            for at in 0..100 {
+                let mut reader = Reader {
+                    definitions: "",
+                    source,
+                    taken: 0,
+                    unknown: BTreeSet::new(),
+                    effort: Effort::default(),
+                };
+                let mut structure = Structure::of(source).unwrap();
+                let trouble = Trouble {
+                    message: message.to_owned(),
+                    at: Some(at),
+                    fatal: false,
+                };
+                while reader.step(&mut structure, &trouble) {
+                    structure.text(source.len());
+                }
+            }
         }
     }
 }

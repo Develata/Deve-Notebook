@@ -461,8 +461,8 @@ impl Sheet {
         Some(())
     }
 
-    /// Adds a rectangle to the place of a link. `\pmb` draws its body twice, a
-    /// little apart, so there may be more than one.
+    /// Adds a rectangle to the place of a link. `\pmb` draws its body more
+    /// than once, a little apart, so there may be several.
     fn place(&mut self, link: usize, [x, y, width, height]: [f32; 4]) {
         if width <= 0.0 || height <= 0.0 {
             return;

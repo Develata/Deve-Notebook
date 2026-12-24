@@ -1,7 +1,9 @@
 //! The tokens inside a paragraph that need no state: tags, addresses in angle
 //! brackets, and the parts of a link target. By CommonMark 0.31.2 §6, with the
 //! choices of comrak 1.4.0 (`src/scanners.re`, BSD-2-Clause) where the
-//! specification leaves one.
+//! specification leaves one. The ends of comments, data and instructions are
+//! those of the specification, which comrak misses in one case each
+//! ([`dialect::PASSED`](super::dialect::PASSED)).
 //!
 //! A [`Scan`] starts at a place in the content. Its methods return the length
 //! of a token from there, or `None`. The time is linear in the bytes looked at.
@@ -145,35 +147,26 @@ impl<'a> Scan<'a> {
         })
     }
 
+    /// Up to the first `end` from `from` on.
+    fn until(&mut self, from: usize, end: &str) -> End {
+        let rest = &self.s[from..];
+        let found = rest.windows(end.len()).position(|w| w == end.as_bytes());
+        self.steps += found.unwrap_or(rest.len()) + end.len();
+        found.map_or(End::Missing, |at| End::At(from + at + end.len()))
+    }
+
     /// A comment, after the `<!--`, which is not one of the two short forms.
     pub fn comment(&mut self) -> End {
-        let mut at = 0;
-        loop {
-            at += self.run(at, |b| b != b'-');
-            match (self.s.get(at + 1), self.s.get(at + 2)) {
-                (Some(b'-'), Some(b'>')) => return End::At(at + 3),
-                (Some(b'-'), Some(_)) => at += 3,
-                (Some(next), _) if *next != b'-' => at += 2,
-                _ => return End::Missing,
-            }
-        }
+        self.until(0, "-->")
     }
 
     /// `CDATA[…]]>`, after the `<![`.
     pub fn cdata(&mut self) -> End {
         let name = self.s.get(..6);
-        if !name.is_some_and(|s| s.eq_ignore_ascii_case(b"CDATA[")) {
-            return End::None;
-        }
-        let mut at = 6;
-        loop {
-            at += self.run(at, |b| b != b']');
-            match (self.s.get(at + 1), self.s.get(at + 2)) {
-                (Some(b']'), Some(b'>')) => return End::At(at + 3),
-                (Some(b']'), Some(_)) => at += 3,
-                (Some(next), _) if *next != b']' => at += 2,
-                _ => return End::Missing,
-            }
+        if name.is_some_and(|s| s.eq_ignore_ascii_case(b"CDATA[")) {
+            self.until(6, "]]>")
+        } else {
+            End::None
         }
     }
 
@@ -193,15 +186,7 @@ impl<'a> Scan<'a> {
 
     /// `…?>`, after the `<?`.
     pub fn instruction(&mut self) -> End {
-        let mut at = 0;
-        loop {
-            at += self.run(at, |b| b != b'?');
-            match self.s.get(at + 1) {
-                Some(b'>') => return End::At(at + 2),
-                Some(_) => at += 2,
-                None => return End::Missing,
-            }
-        }
+        self.until(0, "?>")
     }
 
     /// The end of `\(` or `\[`: a backslash and `close`, where a backslash takes
@@ -321,6 +306,7 @@ mod tests {
     fn a_missing_end_is_told_from_no_opening() {
         assert_eq!(Scan::new(b" a -->b").comment(), End::At(6));
         assert_eq!(Scan::new(b" a --").comment(), End::Missing);
+        assert_eq!(Scan::new(b" a ---->b-->").comment(), End::At(8));
         assert_eq!(Scan::new(b"CDATA[a]b]]>c").cdata(), End::At(12));
         assert_eq!(Scan::new(b"CDATA[a]]").cdata(), End::Missing);
         assert_eq!(Scan::new(b"CDAT[a]]>").cdata(), End::None);

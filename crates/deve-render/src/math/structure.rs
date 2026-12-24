@@ -5,7 +5,7 @@ use std::{borrow::Cow, cell::Cell, cmp::Reverse, collections::HashMap, ops::Rang
 
 use ratex_lexer::Lexer;
 
-use super::macros::red;
+use super::macros::{Addresses, red};
 
 /// RaTeX reads 32 levels.
 const MOST_LEVELS: usize = 64;
@@ -92,11 +92,13 @@ impl<'a> Structure<'a> {
     pub(crate) fn of(source: &'a str) -> Option<Self> {
         let mut tokens = Vec::new();
         let mut lexer = Lexer::new(source);
+        let mut addresses = Addresses::default();
         loop {
             let token = lexer.next_span();
             if token.is_eof {
                 break;
             }
+            lexer.set_catcode('%', addresses.percent_after(token.text));
             tokens.push((token.text, token.loc.start..token.loc.end));
         }
         // What is closed at the end must not stand in a comment.

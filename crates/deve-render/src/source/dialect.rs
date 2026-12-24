@@ -1,10 +1,11 @@
-//! comrak set to the product dialect, and the blocks in which it accepts what
-//! ADR 0022 §4 refuses: Unicode whitespace beside a `$`, and an extended
-//! autolink in the middle of a word.
+//! comrak set to the product dialect, and the blocks that it reads otherwise
+//! than ADR 0022 §4 has it. They are read by [`reader`].
 //!
-//! comrak only ever accepts too much, and it reads from left to right. So a
-//! block without a wrong formula or link in its tree was read rightly, and a
-//! block with one is read by [`reader`].
+//! - It accepts too much: Unicode whitespace beside a `$`, and an extended
+//!   autolink in the middle of a word. It reads from left to right, so a block
+//!   without a wrong formula or link in its tree has none of these faults.
+//! - It misses the end of a comment, of data or of an instruction ([`PASSED`]).
+//!   The tree does not show that, but the text does.
 
 use std::{
     collections::{HashMap, hash_map::Entry},
@@ -42,6 +43,11 @@ pub(crate) fn options() -> Options<'static> {
     options.parse.escaped_char_spans = true;
     options
 }
+
+/// Ends of a comment, of data and of an instruction with one more sign before
+/// them. The patterns of comrak take that sign and the next ones as a pair or a
+/// triple, and so step over the end.
+pub(crate) const PASSED: [&str; 3] = ["--->", "]]]>", "??>"];
 
 /// The text, and where its lines are.
 #[derive(Clone, Copy)]
@@ -100,10 +106,24 @@ pub(crate) struct Overrules {
 }
 
 impl Overrules {
-    /// O(nodes + bytes that are read again).
+    /// O(bytes + nodes · log bytes).
     pub fn of(root: Node<'_>, src: Source<'_>, tables: &mut Tables, who: Who) -> Self {
         let mut wrong: Vec<Node<'_>> = Vec::new();
         let mut footnotes = false;
+        // Hardly any text has one.
+        let mut passed: Vec<usize> = PASSED
+            .iter()
+            .flat_map(|end| src.text.match_indices(end))
+            .map(|(at, _)| at)
+            .collect();
+        passed.sort_unstable();
+        let holds_passed = |node: Node<'_>| {
+            !passed.is_empty()
+                && src.range(node.data().sourcepos).is_some_and(|range| {
+                    let next = passed.partition_point(|at| *at < range.start);
+                    passed.get(next).is_some_and(|at| *at < range.end)
+                })
+        };
         // The last node that holds inlines, and whether it is in the list.
         let (mut block, mut known) = (root, true);
         for node in root.descendants() {
@@ -113,7 +133,9 @@ impl Overrules {
                 (block, known) = (node, false);
             }
             let read_again = match who {
-                Who::Product => is_wrong(node, src),
+                Who::Product => {
+                    is_wrong(node, src) || (node.same_node(block) && holds_passed(node))
+                }
                 #[cfg(test)]
                 Who::Comrak => false,
                 #[cfg(test)]

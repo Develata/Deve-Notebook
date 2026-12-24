@@ -1,6 +1,8 @@
 //! The rules of ADR 0022 §4 that comrak does not follow by itself, and the
 //! gate cases of that ADR which concern parsing.
 
+use std::ops::Range;
+
 use super::{checked, document, rendered};
 use crate::source::{
     dialect,
@@ -491,4 +493,98 @@ fn a_wikilink_beside_a_definition_is_a_link_in_brackets() {
         p("[<a href=\"x\">Note</a>]")
     );
     assert_eq!(rendered("[[Note]] ==h== %%c%%"), p("[[Note]] ==h== %%c%%"));
+}
+
+/// The comments of `text`, which has no other syntax: they end at the first
+/// `-->`. A direct search.
+fn comments(text: &str) -> Vec<Range<usize>> {
+    let (mut found, mut from) = (Vec::new(), 0);
+    while let Some(open) = text[from..].find("<!--") {
+        let start = from + open;
+        let inner = &text[start + 4..];
+        let short = [">", "->"].into_iter().find(|end| inner.starts_with(end));
+        let end = short.map(str::len);
+        let Some(end) = end.or_else(|| Some(inner.find("-->")? + 3)) else {
+            break;
+        };
+        from = start + 4 + end;
+        found.push(start..from);
+    }
+    found
+}
+
+/// The comments that `text` has as the product reads it.
+fn hidden(text: &str) -> Vec<Range<usize>> {
+    let mut hidden: Vec<Range<usize>> = Vec::new();
+    for block in checked(text).blocks() {
+        let at = block.at as usize;
+        for (range, what) in block.body.spans() {
+            let range = range.start + at..range.end + at;
+            if what != What::Comment {
+                continue;
+            }
+            // One that goes over a line end has several spans.
+            let opens = text[range.clone()].starts_with("<!--");
+            match hidden.last_mut() {
+                Some(last) if last.end == range.start && !opens => last.end = range.end,
+                _ => hidden.push(range),
+            }
+        }
+    }
+    hidden
+}
+
+/// CommonMark 0.31.2 §6.6. comrak passes an end with one more dash before it,
+/// so it is no oracle here.
+#[test]
+fn a_comment_ends_at_the_first_end() {
+    assert_eq!(rendered("foo <!-- a ---> bar").matches("bar").count(), 1);
+    assert_eq!(hidden("foo <!-- a ---> bar").first(), Some(&(4..15)));
+    assert_eq!(hidden("foo <!-- a ---> bar <!-- b --> c"), [4..15, 20..30]);
+    let mut seen = 0;
+    for word in words(&['o', 'c', '-', '>', 'a', 'n'], 5) {
+        let word = word.replace('o', "<!--").replace('c', "-->");
+        let word = word.replace('n', "\na");
+        // Only a comment in a paragraph goes over a line end.
+        for start in ["a", "<!--", "# a", "> - a", "|h|\n|-|\n|"] {
+            if start != "a" && word.contains('\n') {
+                continue;
+            }
+            let text = format!("{start}{word}");
+            let hidden = hidden(&text);
+            assert_eq!(hidden, comments(&text), "{text:?}");
+            seen += hidden.len();
+        }
+    }
+    assert!(seen > 5000, "{seen}");
+}
+
+/// The blocks of a text with a byte order mark are those of the text without.
+#[test]
+fn a_byte_order_mark_has_no_width() {
+    for text in [
+        "-   [ ] a\n\n       > $\u{a0}x$\n       > b\n",
+        "[^a]: $\u{a0}x$\n    b\n",
+        "> $\u{a0}x$\n> b\n",
+    ] {
+        assert_eq!(rendered(&format!("\u{feff}{text}")), rendered(text));
+    }
+}
+
+/// CommonMark 0.31.2 §6.6: what stands in one of these is no emphasis.
+#[test]
+fn data_and_instructions_end_at_the_first_end() {
+    for (open, close) in [("<![CDATA[", "]]>"), ("<?", "?>")] {
+        let last = &close[..1];
+        for before in ["", last, &last.repeat(2), &last.repeat(3)] {
+            let html = format!("{open}*a*{before}{close}");
+            let text = format!("x{html}*b*{close}");
+            let close = close.replace('>', "&gt;");
+            assert_eq!(
+                rendered(&text),
+                p(&format!("x{html}<em>b</em>{close}")),
+                "{text}"
+            );
+        }
+    }
 }

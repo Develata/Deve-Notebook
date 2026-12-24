@@ -230,6 +230,30 @@ fn many_random_formulas_do_no_harm() {
     });
 }
 
+/// For every macro of this crate, arguments that are longer than the blanks
+/// before a formula, of signs with three bytes, and with an error behind them.
+/// If such an argument is read anew as a text of its own, the error is at a
+/// place of that text, which is none of the formula.
+fn long_arguments() -> Vec<String> {
+    let long = "中".repeat(1400) + r"x\sqrt\sum+";
+    let mut sources = vec![format!(
+        r"\DeclarePairedDelimiter\p{{(}}{{)}}\p[{long}]{{x}}"
+    )];
+    for name in macros::names() {
+        for arguments in [
+            format!("{{{long}}}{{{long}}}{{{long}}}"),
+            format!("[{long}]{{{long}}}{{{long}}}"),
+            format!("*{{{long}}}{{x}}"),
+            format!("({long}){{x}}"),
+        ] {
+            sources.push(format!("{name}{arguments}"));
+        }
+    }
+    // An unknown command draws its name, which may be long too.
+    sources.push(format!(r"\{}\sqrt\sum中", "a".repeat(5000)));
+    sources
+}
+
 #[test]
 fn formulas_made_to_hurt_end() {
     let deep = |open: &str, close: &str, n| [open.repeat(n), "x".into(), close.repeat(n)].concat();
@@ -304,6 +328,9 @@ fn formulas_made_to_hurt_end() {
     let mut engine = Engine::new(1 << 20);
     let none = engine.definitions("");
     for source in &sources {
+        check(&mut engine, &none, source);
+    }
+    for source in &long_arguments() {
         check(&mut engine, &none, source);
     }
     // As definitions they do no harm either.

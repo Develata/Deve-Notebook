@@ -222,14 +222,14 @@ impl Engine {
             return failed;
         };
         let corrected = tree::correct(&mut reading.nodes);
-        let tag = take_tag(&mut reading.nodes);
+        let (tag, several) = take_tag(&mut reading.nodes);
         self.work.layouts += 1;
         let (nodes, tag) = (&reading.nodes, tag.as_deref());
         let Some(mut formula) = formula::draw(nodes, tag, &corrected.targets, display, host) else {
             return failed;
         };
         let is_red = |item: &Item| item.ink == Ink::Error;
-        if reading.marked || corrected.wrong || formula.items.iter().any(is_red) {
+        if reading.marked || corrected.wrong || several || formula.items.iter().any(is_red) {
             // Red source alone is better shown as source.
             if formula.items.iter().all(is_red) {
                 return failed;
@@ -241,15 +241,17 @@ impl Engine {
     }
 }
 
-/// Takes the content of a `\tag` that stands outside of every environment.
-fn take_tag(nodes: &mut Vec<ParseNode>) -> Option<Vec<ParseNode>> {
-    let mut tag = None;
+/// Takes the content of the last `\tag` that stands outside of every
+/// environment. Whether there were several, which is an error in LaTeX.
+fn take_tag(nodes: &mut Vec<ParseNode>) -> (Option<Vec<ParseNode>>, bool) {
+    let mut tags = Vec::new();
     nodes.retain_mut(|node| match node {
         ParseNode::Tag { tag: content, .. } => {
-            tag = Some(std::mem::take(content));
+            tags.push(std::mem::take(content));
             false
         }
         _ => true,
     });
-    tag
+    let several = tags.len() > 1;
+    (tags.pop(), several)
 }

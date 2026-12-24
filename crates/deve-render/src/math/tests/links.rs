@@ -115,6 +115,15 @@ fn links_are_found_wherever_they_stand() {
     for source in [r"\phantom{\href{u}{x}}y", r"\href{u}{}y"] {
         assert_eq!(targets(&draw(source)).len(), 0, "{source}");
     }
+    // A known limit: these are drawn, but their boxes are empty.
+    for source in [r"\href{u}{\smash{x}}", r"\href{u}{\mathllap{x}}"] {
+        let formula = draw(source);
+        assert_eq!(
+            (signs(&formula.items).as_str(), targets(&formula).len()),
+            ("x", 0),
+            "{source}"
+        );
+    }
     // A number has a column of its own.
     let formula = draw(r"\href{u}{x}\tag{\href{v}{1}}");
     let seen = formula.links.iter().map(|l| (&*l.target, l.in_numbers));
@@ -177,4 +186,39 @@ fn no_colour_makes_a_link() {
 fn a_target_is_in_the_budget() {
     let long = format!(r"\href{{{}}}{{x}}", "a".repeat(1000));
     assert!(draw(&long).bytes() >= draw(r"\href{a}{x}").bytes() + 999);
+}
+
+/// A `%` in an address is an ordinary character, wherever the address is read.
+#[test]
+fn an_address_may_hold_a_percent_sign() {
+    for (source, state, drawn) in [
+        (r"\href{a%20b}{x}", State::Clean, "x"),
+        (r"\href{a%20b}{x}\verb|y|", State::Clean, "xy"),
+        (r"\href{a%20b}{x}+\foo", State::Marked, r"x+⟨\foo⟩"),
+        (r"\url{a%20b}+\foo", State::Marked, r"a%20b+⟨\foo⟩"),
+        (r"\href %{x}+\foo", State::Marked, r"x+⟨\foo⟩"),
+        (
+            r"\begin{cases*}\href{a%20b}{x}&yes\end{cases*}",
+            State::Clean,
+            "{xyes",
+        ),
+        (
+            r"\begin{eqnarray}\href{a%20b}{x}&=&y\end{eqnarray}",
+            State::Clean,
+            "x=y(1)",
+        ),
+        // Behind it, it begins a comment again.
+        ("\\href{a%{2}0b}{x}% y\n+\\foo", State::Marked, r"x+⟨\foo⟩"),
+        (
+            "\\begin{cases*}\\href{a%20b}{x}% y\n&yes\\end{cases*}",
+            State::Clean,
+            "{xyes",
+        ),
+    ] {
+        let formula = draw(source);
+        let seen = (formula.state, signs(&formula.items));
+        assert_eq!(seen, (state, drawn.to_owned()), "{source}");
+        assert_eq!(formula.links.len(), 1, "{source}");
+        assert!(formula.links[0].target.contains('%'), "{source}");
+    }
 }

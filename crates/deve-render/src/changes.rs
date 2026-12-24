@@ -60,18 +60,20 @@ impl Changes {
         }
     }
 
-    /// Adds the step to `to`. Drops the oldest ones beyond [`KEPT`].
-    pub fn push(&mut self, to: TextRevision, replaced: impl Iterator<Item = Replaced>) {
-        let before = self.replaced.len();
-        self.replaced.extend(replaced);
-        self.steps.push_back((to, self.replaced.len() - before));
-        while self.steps.len() > 1 && self.replaced.len().max(self.steps.len()) > KEPT {
-            let Some((to, count)) = self.steps.pop_front() else {
-                return;
-            };
+    /// Adds the step to `to`. Drops the oldest ones beyond [`KEPT`] first, so
+    /// neither list ever has more places than that, except while the last step
+    /// alone needs them.
+    pub fn push(&mut self, to: TextRevision, replaced: impl ExactSizeIterator<Item = Replaced>) {
+        let new = replaced.len();
+        while (self.steps.len() == KEPT || self.replaced.len() + new > KEPT)
+            && let Some((to, count)) = self.steps.pop_front()
+        {
             self.replaced.drain(..count);
             self.first = to;
         }
+        self.replaced.shrink_to(KEPT);
+        self.replaced.extend(replaced);
+        self.steps.push_back((to, new));
     }
 
     /// Where `at`, a place in the text of `from`, is in the last text. `None`
@@ -238,6 +240,8 @@ mod tests {
             changes.push(TextRevision(n), replaced.into_iter());
         }
         assert_eq!(changes.steps.len(), 8192);
+        let places = |c: &Changes| (c.steps.capacity(), c.replaced.capacity());
+        assert_eq!(places(&changes), (8192, 4096));
         assert_eq!(changes.map(TextRevision(1807), place), None);
         let mapped = changes.map(TextRevision(1808), place).unwrap();
         assert_eq!(mapped.offset, 4096);
@@ -251,5 +255,11 @@ mod tests {
         changes.push(TextRevision(10_002), std::iter::once(one));
         assert_eq!(changes.replaced.len(), 1);
         assert_eq!(changes.first, TextRevision(10_001));
+        // Its memory is given back, and no more is taken again.
+        for n in 10_003..30_000 {
+            changes.push(TextRevision(n), std::iter::once(one));
+        }
+        assert_eq!(changes.steps.len(), 8192);
+        assert_eq!(places(&changes), (8192, 8192));
     }
 }

@@ -19,6 +19,9 @@ type Handler = fn(&mut MacroExpander<'_>) -> Expansion;
 /// LaTeX draws.
 const MARKED: &str = r"\deve@marked";
 
+/// A command that draws an `x`.
+pub(super) const PROBE: &str = r"\deve@probe";
+
 const TEXTS: &[(&str, &str)] = &[
     // xfrac, esint, mathdots, amsmath, mathtools
     (
@@ -58,6 +61,8 @@ const TEXTS: &[(&str, &str)] = &[
     (r"\ev", r"\left\langle#1\right\rangle"),
     (r"\comm", r"\mathopen{}\mathclose{\left[#1,#2\right]}"),
     (r"\grad", r"\boldsymbol{\nabla}"),
+    // Stands behind definitions, to see whether they leave it alone.
+    (PROBE, "x"),
 ];
 
 const HANDLERS: &[(&str, Handler)] = &[
@@ -140,6 +145,30 @@ const ALIASES: &[Alias] = &[
     same("rcases*", "rcases", second_is_text),
 ];
 
+/// Commands that RaTeX or this table has and LaTeX has not, also not with the
+/// packages of the dialect: short names of KaTeX, and those of `physics` and
+/// `braket`. Made by `scripts/latex-lacks.py`.
+pub(super) const LATEX_LACKS: &str = "\
+    \\Alpha \\Beta \\Bra \\Braket \\Chi \\Complex \\Dagger \\Darr \\Epsilon \\Eta \\Harr \
+    \\Iota \\KaTeX \\Kappa \\Ket \\Larr \\Lrarr \\Mu \\N \\Nu \\Omicron \\Overrightarrow \
+    \\R \\Rarr \\Reals \\Rho \\Set \\Tau \\Uarr \\Z \\Zeta \\abs \\alef \\alefsym \\angl \
+    \\angln \\approxcoloncolon \\arcctg \\arctg \\argmax \\argmin \\blue \\bra \\braket \
+    \\bull \\centernot \\ch \\clubs \\cnums \\coloncolon \\coloncolonapprox \
+    \\coloncolonequals \\coloncolonminus \\coloncolonsim \\colonequals \\colonminus \
+    \\comm \\cosec \\cotg \\ctg \\cth \\dArr \\darr \\dd \\degree \\diamonds \\dotsx \\dv \
+    \\equalscolon \\equalscoloncolon \\ev \\exist \\fCenter \\fint \\grad \\gray \
+    \\green \\gt \\hArr \\harr \\hdashline \\hearts \\htmlClass \\htmlData \\htmlId \
+    \\htmlStyle \\image \\imageof \\infin \\isin \\ket \\lArr \\lBrace \\lang \\larr \
+    \\llbracket \\lrArr \\lrarr \\lt \\mathsfit \\minuscolon \\minuscoloncolon \
+    \\minuso \\natnums \\norm \\notni \\oiiint \\oiint \\omicron \\orange \\order \
+    \\origof \\overgroup \\overleftharpoon \\overlinesegment \\overrightharpoon \
+    \\pdv \\phase \\pink \\plim \\plusmn \\purple \\qty \\rArr \\rBrace \\rang \\rarr \
+    \\reals \\red \\rrbracket \\sdot \\sect \\set \\sh \\simcoloncolon \\sixptsize \
+    \\slashed \\sout \\spades \\sub \\sube \\supe \\tg \\thetasym \\uArr \\uarr \
+    \\undergroup \\underlinesegment \\utilde \\varvdots \\weierp \\widecheck \
+    \\xleftequilibrium \\xlongequal \\xrightequilibrium \\xrightleftarrows \
+    \\xtofrom \\xtwoheadleftarrow \\xtwoheadrightarrow";
+
 fn alias(name: &str) -> Option<&'static Alias> {
     ALIASES.iter().find(|alias| alias.name == name)
 }
@@ -154,9 +183,17 @@ pub(crate) fn install(gullet: &mut MacroExpander<'_>) {
     }
 }
 
+/// Every command of the table.
+#[cfg(test)]
+pub(super) fn names() -> impl Iterator<Item = &'static str> {
+    let texts = TEXTS.iter().map(|(name, _)| *name);
+    texts.chain(HANDLERS.iter().map(|(name, _)| *name))
+}
+
 /// Makes an unknown command draw its own name as an error.
 pub(crate) fn unknown(gullet: &mut MacroExpander<'_>, name: &str) {
-    gullet.set_text_macro(name, &red(name));
+    let tokens = Out::default().text(&red(name)).done();
+    define(gullet, name.to_owned(), tokens, 0);
 }
 
 /// Whether a handler drew something only near to what LaTeX draws.
@@ -202,6 +239,8 @@ pub(crate) fn red(source: &str) -> String {
 struct Out(Vec<Token>);
 
 impl Out {
+    /// The tokens of `tex`. They have no place in the source of the formula, so
+    /// they stand at 0, before everything that has one.
     fn text(mut self, tex: &str) -> Self {
         let mut lexer = Lexer::new(tex);
         loop {
@@ -209,7 +248,7 @@ impl Out {
             if token.is_eof() {
                 return self;
             }
-            self.0.push(token);
+            self.0.push(Token::new(token.text, 0, 0));
         }
     }
 
@@ -300,17 +339,29 @@ fn new_command(me: &mut MacroExpander<'_>) -> Expansion {
     Ok(Vec::new())
 }
 
-/// `\providecommand` defines only what is not defined. An unknown command that
-/// draws its own name in a repaired formula is not.
+/// `\providecommand` defines only what is not defined.
 fn provide_command(me: &mut MacroExpander<'_>) -> Expansion {
     let command = Command::read(me)?;
-    let name = &command.name;
-    let is_unknown =
-        matches!(me.get_macro(name), Some(MacroDefinition::Text(text)) if *text == red(name));
-    if is_unknown || !me.is_defined(name) {
+    if !is_defined(me, &command.name) {
         command.define(me);
     }
     Ok(Vec::new())
+}
+
+/// Whether the document has defined `name`, or LaTeX has it.
+fn is_defined(me: &MacroExpander<'_>, name: &str) -> bool {
+    use MacroDefinition::{Function, Text, Tokens};
+    let mut fresh = MacroExpander::new("", Mode::Math);
+    install(&mut fresh);
+    let is_as_before = match (me.get_macro(name), fresh.get_macro(name)) {
+        // See `unknown`.
+        (Some(Tokens { tokens, .. }), _) if plain(tokens) == red(name) => return false,
+        (None, None) => true,
+        (Some(Text(now)), Some(Text(before))) => now == before,
+        (Some(Function(now)), Some(Function(before))) => std::ptr::fn_addr_eq(*now, *before),
+        _ => false,
+    };
+    !is_as_before || (me.is_defined(name) && !LATEX_LACKS.split(' ').any(|n| n == name))
 }
 
 /// What stands after `\newcommand`: `*{name}[count][default]{body}`.
@@ -410,11 +461,11 @@ fn paired(me: &mut MacroExpander<'_>) -> Expansion {
             .argument(right)
             .text("}"),
         Some(size) => {
-            let size = plain(&size);
-            out.text(&format!("{size}l"))
+            let (before, after) = (sized(&size, 'l')?, sized(&size, 'r')?);
+            out.argument(before)
                 .argument(left)
                 .argument(body)
-                .text(&format!("{size}r"))
+                .argument(after)
                 .argument(right)
         }
         None => out
@@ -425,6 +476,18 @@ fn paired(me: &mut MacroExpander<'_>) -> Expansion {
             .group(right),
     };
     Ok(out.done())
+}
+
+/// `\bigl` or `\bigr`, from `\big`.
+fn sized(size: &[Token], side: char) -> Expansion {
+    let mut tokens = size.iter().filter(|token| !token.is_space()).cloned();
+    match (tokens.next(), tokens.next()) {
+        (Some(mut token), None) if token.is_command() => {
+            token.text.push(side);
+            Ok(vec![token])
+        }
+        _ => Err(ParseError::new("Expected a size", size.last())),
+    }
 }
 
 fn ensure_math(me: &mut MacroExpander<'_>) -> Expansion {
@@ -662,15 +725,45 @@ fn drop_position(me: &mut MacroExpander<'_>) {
     }
 }
 
+/// Finds the addresses of `\href` and `\url` in a row of tokens. In them `%` is
+/// an ordinary character, as it is where RaTeX reads them itself.
+#[derive(Default)]
+pub(super) struct Addresses {
+    depth: i32,
+    /// The depth around the address that is read.
+    around: Option<i32>,
+}
+
+impl Addresses {
+    /// Takes the next token. The category code of `%` in the one after it.
+    pub fn percent_after(&mut self, token: &str) -> u8 {
+        const ACTIVE: u8 = 13;
+        const COMMENT: u8 = 14;
+        self.depth += i32::from(token == "{") - i32::from(token == "}");
+        if matches!(token, r"\href" | r"\url") {
+            self.around = Some(self.depth);
+        } else if token != " " && self.around >= Some(self.depth) {
+            self.around = None;
+        }
+        self.around.map_or(COMMENT, |_| ACTIVE)
+    }
+}
+
 /// Changes the cells of an environment up to its end. `f` gets every cell in
-/// reading order, and what ends it: `&`, `\\`, or the end of them all.
+/// reading order, and what ends it: `&`, `\\`, `\cr`, or the end of them all.
+///
+/// If the environment has no end, that is the end of the input. Everything goes
+/// back to where it was read from.
 fn cells(me: &mut MacroExpander<'_>, mut f: impl FnMut(&mut Vec<Token>, &mut Token)) {
     let (mut out, mut cell, mut depth) = (Vec::new(), Vec::new(), 0);
+    let mut addresses = Addresses::default();
     loop {
         let mut token = me.pop_token();
+        let percent = addresses.percent_after(&token.text);
+        me.lexer.set_catcode('%', percent);
         let text = token.text.as_str();
         let last = token.is_eof() || (depth == 0 && matches!(text, r"\end" | "}"));
-        if last || (depth == 0 && matches!(text, "&" | r"\\")) {
+        if last || (depth == 0 && (text == "&" || is_row_end(text))) {
             f(&mut cell, &mut token);
             out.append(&mut cell);
             out.push(token);
@@ -688,11 +781,15 @@ fn cells(me: &mut MacroExpander<'_>, mut f: impl FnMut(&mut Vec<Token>, &mut Tok
     me.push_tokens(out);
 }
 
+fn is_row_end(token: &str) -> bool {
+    matches!(token, r"\\" | r"\cr")
+}
+
 /// `multline` has one number, at its last row. RaTeX gives one to each.
 fn number_last_row(me: &mut MacroExpander<'_>) {
     let own = [r"\tag", r"\notag", r"\nonumber"];
     cells(me, |row, end| {
-        if end.text == r"\\" && !row.iter().any(|t| own.contains(&t.text.as_str())) {
+        if is_row_end(&end.text) && !row.iter().any(|t| own.contains(&t.text.as_str())) {
             row.push(Token::new(r"\nonumber", end.loc.start, end.loc.end));
         }
     });
@@ -921,5 +1018,18 @@ fn quantity(me: &mut MacroExpander<'_>) -> Expansion {
             _ => {}
         }
         out.0.push(token);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whatever is made here and not read from the formula has no place in it.
+    #[test]
+    fn what_is_made_has_no_place() {
+        let made = Out::default().text(&red(&"x".repeat(5000)));
+        assert!(made.0.len() > 5000);
+        assert!(made.0.iter().all(|token| token.loc.start == 0));
     }
 }

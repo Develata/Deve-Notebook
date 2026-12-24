@@ -40,9 +40,79 @@ fn provide_defines_only_what_is_not_defined() {
     // The others replace it.
     is_clean(r"\newcommand{\foo}{x}\renewcommand{\foo}{y}\foo", "y");
     assert_eq!(
-        signs(&with(r"\providecommand{\R}{x}\providecommand{\a}{y}", r"\a").items),
-        "y"
+        signs(&with(r"\providecommand{\sin}{x}\providecommand{\a}{y}", r"\sin\a").items),
+        "siny"
     );
+}
+
+/// RaTeX has short names of its own, and this crate those of `physics`. LaTeX
+/// does not know them, so a document that provides one means its own.
+#[test]
+fn provide_replaces_what_latex_does_not_have() {
+    is_clean(r"\providecommand{\R}{\mathcal{F}}\R", "F");
+    is_clean(r"\providecommand{\order}[1]{|#1|}\order{G}", "∣G∣");
+    is_clean(r"\providecommand{\abs}[1]{(#1)}\abs{x}", "(x)");
+    // This is so for each of them, and each is a command here.
+    let mut parser = ratex_parser::Parser::new("");
+    macros::install(&mut parser.gullet);
+    for name in macros::LATEX_LACKS.split(' ') {
+        assert!(parser.gullet.is_defined(name), "{name}");
+        let drawn = drawn(&format!(r"\providecommand{{{name}}}{{x}}{name}+y"));
+        assert_eq!(drawn, (State::Clean, "x+y".to_owned()), "{name}");
+    }
+    // Unless the document has defined it, in whatever way.
+    is_clean(r"\def\R{x}\providecommand{\R}{y}\R", "x");
+    is_clean(r"\let\R=\alpha\providecommand{\R}{y}\R", "α");
+    is_clean(r"\let\R=\dots\providecommand{\R}{y}\R", "…");
+    is_clean(r"\let\R=\mbox\providecommand{\R}[1]{y}\R{x}", "x");
+    is_clean(r"\providecommand{\R}{x}\providecommand{\R}{y}\R", "x");
+    // The names of the packages of the dialect stay.
+    for name in [r"\iddots", r"\mathbbm", r"\binom", r"\implies", r"\square"] {
+        let provided = drawn(&format!(r"\providecommand{{{name}}}{{y}}{name}{{x}}{{x}}"));
+        assert_eq!(provided, drawn(&format!("{name}{{x}}{{x}}")), "{name}");
+    }
+}
+
+/// `\cr` ends a row as `\\` does.
+#[test]
+fn both_row_ends_are_the_same() {
+    for rows in [
+        r"\begin{eqnarray}a&=&b\\c&=&d\end{eqnarray}",
+        r"\begin{eqnarray*}a&=&b\\c&=&d\\e&=&f\end{eqnarray*}",
+        r"\begin{cases*}a&if b\\c&if d\end{cases*}",
+        r"\begin{multline}a\\b\\c\end{multline}",
+    ] {
+        let (slashes, cr) = (draw(rows), draw(&rows.replace(r"\\", r"\cr ")));
+        assert_eq!(cr.items, slashes.items, "{rows}");
+        assert_eq!((cr.state, cr.counted), (slashes.state, slashes.counted));
+    }
+}
+
+/// amsmath reports a second one.
+#[test]
+fn one_formula_has_one_tag() {
+    is_clean(r"x\tag{1}", "x(1)");
+    assert_eq!(drawn(r"x\tag{1}\tag{2}").0, State::Marked);
+    assert_eq!(
+        drawn(r"\begin{equation}x\tag{1}\tag{2}\end{equation}+y").0,
+        State::Marked
+    );
+}
+
+/// The size of a paired delimiter is one command, such as `\big`.
+#[test]
+fn a_paired_delimiter_has_a_size() {
+    let paired = |size: &str| {
+        drawn(&format!(
+            r"\DeclarePairedDelimiter\p{{(}}{{)}}\p{size}{{x}}+y"
+        ))
+    };
+    assert_eq!(paired(r"[\big]"), (State::Clean, "(x)+y".to_owned()));
+    for wrong in ["[]", "[x]", r"[\big\big]", "[+]", "[中]"] {
+        let (state, signs) = paired(wrong);
+        assert_eq!(state, State::Marked, "{wrong}: {signs}");
+        assert!(signs.ends_with("+y"), "{wrong}: {signs}");
+    }
 }
 
 /// The first `\foo` has no meaning, and the repair that draws its name does not

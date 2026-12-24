@@ -87,6 +87,10 @@ fn read(text: &str, who: Who) -> (String, u32) {
 }
 
 fn same(text: &str, a: Who, b: Who) -> Result<(), String> {
+    // Here comrak is no oracle; `tests/dialect.rs` has another one.
+    if a == Who::Comrak && dialect::PASSED.iter().any(|end| text.contains(end)) {
+        return Ok(());
+    }
     let ((x, faults), (y, more)) = (read(text, a), read(text, b));
     if faults + more > 0 {
         return Err(format!("{faults} and {more} faults in {text:?}"));
@@ -358,6 +362,7 @@ const PLACES: &[(&str, &[&str])] = &[
         &[">   > ", ">   >", ">\t> ", ">  >", "> ", ""],
     ),
     ("-\t[ ] a\n\n\t> ", &["\t> ", "    > ", "  > ", "\t", ""]),
+    ("-   [ ] a\n\n       > ", &["       > ", "    > "]),
     ("- - 1. ", &["       ", "    ", ""]),
     ("[^n]: ", &["    ", "\t", "  "]),
     ("[^n]: > ", &["    > ", "\t>", "    ", ""]),
@@ -376,7 +381,9 @@ fn in_place() -> impl Strategy<Value = String> {
         any::<u64>(),
     );
     (pieces, places, ends).prop_map(|(pieces, (first, later), (last, line_end, mut dice))| {
-        let mut text = first.to_owned();
+        // A byte order mark has no width.
+        let mark = if dice >> 61 == 0 { "\u{feff}" } else { "" };
+        let mut text = mark.to_owned() + first;
         for piece in pieces.into_iter().chain([last]) {
             let mut parts = piece.split('\n');
             text += parts.next().unwrap_or_default();

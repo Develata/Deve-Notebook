@@ -2,17 +2,19 @@
 //! dialect.
 //!
 //! **Why there is one.** comrak accepts two things that ADR 0022 §4 refuses,
-//! and it cannot be told. What follows such a formula or link then reads
-//! differently, up to the end of the block. No copy of the text can be shown to
-//! comrak that leads to the right reading and changes nothing else: every byte
-//! may also be a part of a label, a target, code or TeX. So where comrak
-//! accepted one of them (`dialect::is_wrong`), the block is read here instead,
-//! from left to right, with the two rules in place. Everywhere else comrak's
-//! reading stands.
+//! and misses the end of a comment, and it cannot be told. What follows then
+//! reads differently, up to the end of the block. No copy of the text can be
+//! shown to comrak that leads to the right reading and changes nothing else:
+//! every byte may also be a part of a label, a target, code or TeX. So where
+//! one of these is met ([`dialect`](super::dialect)), the block is read here
+//! instead, from left to right, by the rules of the ADR. Everywhere else
+//! comrak's reading stands.
 //!
 //! **Why it can be trusted.** With [`Rules::Comrak`] it must read every text as
-//! comrak does, and with [`Rules::Dialect`] it must differ from comrak only
-//! where comrak is overruled. Both are properties in `tests/readers.rs`.
+//! comrak does, except for the ends that comrak misses; those are held against
+//! a direct search. With [`Rules::Dialect`] it must differ from comrak only
+//! where comrak is overruled. These are properties in `tests/readers.rs` and
+//! `tests/dialect.rs`.
 //!
 //! **Origin.** The algorithm is the one of the CommonMark appendix, with the
 //! limits and choices of comrak 1.4.0 (`src/parser/inlines.rs`,

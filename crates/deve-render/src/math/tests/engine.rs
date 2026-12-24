@@ -94,6 +94,24 @@ fn definitions_with_an_error_are_not_used() {
         r"\newcommand{\a}{x} y",
         r"\foo",
         "}",
+        // Not finished, as while they are typed: each would take the first sign
+        // of a formula, or change it.
+        r"\let\a=",
+        r"\let\a",
+        r"\let",
+        r"\futurelet",
+        r"\noexpand",
+        r"\def\a",
+        r"\newcommand{\a}[1]",
+        r"\providecommand\a",
+        r"\DeclareMathOperator{\a}",
+        r"\DeclarePairedDelimiter\a{(}",
+        r"\def\a{x}\mathbf",
+        r"\displaystyle",
+        r"\color{red}",
+        "^",
+        // It draws nothing, and every formula would have an error mark.
+        r"\cline{1-2}",
     ] {
         let definitions = engine.definitions(text);
         assert!(definitions.error.is_some(), "{text}");
