@@ -78,6 +78,8 @@ pub struct Session {
     instance: Bytes,
     peer: Option<Peer>,
     local_max: usize,
+    /// The most subscriptions at a time, ended ones not yet taken included.
+    subscriptions: usize,
     next: u64,
     pending: Option<Pending>,
     closed: bool,
@@ -93,6 +95,7 @@ impl Session {
             instance,
             peer: None,
             local_max: MESSAGE_BYTES,
+            subscriptions: HostLimits::default().subscriptions as usize,
             next: 1,
             pending: None,
             closed: false,
@@ -161,6 +164,11 @@ impl Session {
     fn begin(&mut self, call: &Call<'_>, original: Method) -> Result<String, Failure> {
         let method = call.method();
         if self.closed || self.pending.is_some() || (method == Method::Hello) != self.peer.is_none()
+        {
+            return Err(Failure::State);
+        }
+        if matches!(call, Call::StreamOpen(_) | Call::StreamResume(_))
+            && self.streams.count() >= self.subscriptions
         {
             return Err(Failure::State);
         }

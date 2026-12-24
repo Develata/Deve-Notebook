@@ -81,6 +81,9 @@ struct Stage {
     held_bytes: usize,
     /// The window the host granted, which bounds what is kept.
     window: u32,
+    /// Reset, and its reset not yet taken: it holds nothing but its place
+    /// among the subscriptions.
+    ended: bool,
 }
 
 // The fixed charge of a snapshot or commit holds what this client keeps of
@@ -120,6 +123,7 @@ impl Streams {
             held: VecDeque::new(),
             held_bytes: 0,
             window,
+            ended: false,
         };
         self.open.insert(id, stage);
         Ok(())
@@ -135,7 +139,17 @@ impl Streams {
     }
 
     pub(super) fn event(&mut self) -> Option<Event> {
-        self.events.pop_front()
+        let event = self.events.pop_front()?;
+        if let Event::Reset { subscription, .. } = event {
+            self.open.remove(&subscription);
+        }
+        Some(event)
+    }
+
+    /// The subscriptions that count against the limit: those open, and those
+    /// ended whose reset has not been taken.
+    pub(super) fn count(&self) -> usize {
+        self.open.len()
     }
 
     /// The next part credit to give back: subscription and message.
@@ -179,13 +193,20 @@ impl Streams {
     /// `snapshot_bytes`.
     pub(super) fn push(&mut self, push: Push<'_>, text: &str, limit: u64) -> Result<(), Failure> {
         let (id, message) = address(&push);
-        let s = self.open.get_mut(&id).ok_or(Failure::Protocol)?;
+        let s = self.open.get_mut(&id).filter(|s| !s.ended);
+        let s = s.ok_or(Failure::Protocol)?;
         if Some(message) != s.message.checked_add(1) {
             return Err(Failure::Protocol);
         }
         s.message = message;
         if let Push::StreamReset(r) = push {
-            self.open.remove(&id);
+            s.ended = true;
+            s.building = None;
+            s.held = VecDeque::new();
+            s.held_bytes = 0;
+            s.wide = None;
+            // No credit is owed for a subscription that is over.
+            s.part = s.acked;
             self.events.push_back(Event::Reset {
                 subscription: id,
                 code: r.code,

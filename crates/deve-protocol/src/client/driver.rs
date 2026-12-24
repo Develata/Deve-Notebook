@@ -31,12 +31,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             socket: Some(socket),
             session: Session {
                 local_max: limits.wire.message_bytes as usize,
+                subscriptions: limits.subscriptions as usize,
                 ..Session::new(repo, instance)
             },
             text: None,
         })
     }
-    /// Send one typed request.
+    /// Send one typed request. A `stream.open` or `stream.resume` is
+    /// [Failure::State], and not sent, while there are as many subscriptions
+    /// as the `subscriptions` given to [Client::connect]. One that ended
+    /// counts until its reset has been taken, so what is kept of ended
+    /// subscriptions stays within the limit times a window.
     pub async fn call(&mut self, call: &Call<'_>) -> Result<Response<'_>, Failure> {
         let payload = self.session.start(call)?;
         self.round(payload).await

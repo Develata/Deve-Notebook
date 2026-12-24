@@ -985,6 +985,63 @@ fn a_session_releases_a_held_end_once_installed() {
     }
 }
 
+/// An ended subscription counts until its reset has been taken, so that what
+/// is kept of ended ones stays within the limit.
+#[test]
+fn a_subscription_counts_until_its_reset_is_taken() {
+    let mut s = subscribed();
+    let limit = HostLimits::default().subscriptions;
+    // Each subscription brings a whole snapshot and then its reset, and
+    // nothing is taken. Calls are numbered from 3 after `subscribed`.
+    for id in 1..=limit {
+        if id > 1 {
+            s.start(&open()).unwrap();
+            let granted = Reply::StreamOpen(Subscription {
+                subscription: id,
+                window_bytes: WINDOW,
+            });
+            let call = (id + 1).to_string();
+            s.receive(&Outgoing::Result(&call, &granted).to_json())
+                .unwrap();
+        }
+        let begin = Push::SnapshotBegin(SnapshotBegin {
+            subscription: id,
+            message: 1,
+            version: version(1, false),
+        });
+        let end = Push::SnapshotEnd(SnapshotEnd {
+            subscription: id,
+            message: 2,
+            parts: 0,
+            bytes: begin.staged_bytes(),
+            cursor: Bytes(vec![1]),
+            fingerprint: version(1, false).fingerprint,
+        });
+        let reset = Push::StreamReset(StreamReset {
+            subscription: id,
+            message: 3,
+            code: ErrorCode::CursorInvalidEvicted,
+            detail: SnapshotLimit { limit: None },
+        });
+        for push in [begin, end, reset] {
+            feed(&mut s, &push).unwrap();
+        }
+    }
+    let refused = s.start(&open());
+    assert!(matches!(refused, Err(Failure::State)), "{refused:?}");
+    // The snapshot before the reset is kept, and taking it frees nothing.
+    assert!(matches!(s.event(), Some(Event::Installable(_))));
+    assert!(s.start(&open()).is_err());
+    assert!(matches!(
+        s.event(),
+        Some(Event::Reset {
+            subscription: 1,
+            ..
+        })
+    ));
+    s.start(&open()).unwrap();
+}
+
 /// What follows a version without heads is kept as it came, up to the window:
 /// more is the host's fault, and a reset needs no install.
 #[test]
