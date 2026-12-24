@@ -12,7 +12,12 @@ use crate::{
 };
 use deve_core::Engine;
 use deve_ledger::store::{Store, StoreError};
-use deve_model::{code::Code, json::Encode, wire::*};
+use deve_model::{
+    SignerKey,
+    code::Code,
+    json::{Encode, Outgoing},
+    wire::*,
+};
 use deve_protocol::{
     limits::HostLimits,
     server::{Admission, Context},
@@ -59,13 +64,51 @@ fn local_failure(step: &str, cause: impl std::fmt::Display) -> RunError {
 /// does not fit would end the engine thread, so no legal configuration may allow it.
 const MIN_MESSAGE_BYTES: u32 = 256 * 1024;
 
+/// The longest message that brings one whole part of a write: under a call ID of 128 bytes,
+/// and with every number at its widest.
+fn part_message_bytes(part_bytes: u32) -> u64 {
+    let part = Call::WritePart(WritePart {
+        upload_id: u32::MAX,
+        creating_key: SignerKey([0; 32]),
+        request_id: [0; 16],
+        digest: [0; 32],
+        index: u32::MAX,
+        data: PartData::new(""),
+    });
+    let envelope = Outgoing::Call(&"0".repeat(128), &part).encoded_len();
+    envelope as u64 + 4 * u64::from(part_bytes).div_ceil(3)
+}
+
+/// Refuse limits under which this host could not keep what it says. A client relies on
+/// them, and does not check one against the other.
 fn check_limits(limits: &HostLimits) -> Result<(), RunError> {
-    if limits.wire.message_bytes < MIN_MESSAGE_BYTES {
+    let wire = &limits.wire;
+    if wire.message_bytes < MIN_MESSAGE_BYTES {
         return Err(local_failure(
             "limits",
             format_args!(
                 "message_bytes {} is below the {MIN_MESSAGE_BYTES} a receipt needs",
-                limits.wire.message_bytes
+                wire.message_bytes
+            ),
+        ));
+    }
+    if wire.request_bytes < wire.message_bytes {
+        return Err(local_failure(
+            "limits",
+            format_args!(
+                "request_bytes {} is below message_bytes {}: a request in one message could \
+                 be over it",
+                wire.request_bytes, wire.message_bytes
+            ),
+        ));
+    }
+    let part = part_message_bytes(wire.part_bytes);
+    if part > wire.message_bytes.into() {
+        return Err(local_failure(
+            "limits",
+            format_args!(
+                "a part of part_bytes {} takes a message of {part} bytes, over message_bytes {}",
+                wire.part_bytes, wire.message_bytes
             ),
         ));
     }
@@ -198,6 +241,8 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         Box::new(move || command_clock()),
     )
     .map_err(store_failure)?;
+    // The CLI asks no host before it refuses a whole text.
+    debug_assert_eq!(engine.accepts_whole_text(), super::WHOLE_TEXT);
     // For the log's anchor report: two clock reads per check.
     engine.time_anchor_checks(env.anchor_clock);
     #[cfg(feature = "testkit")]
@@ -316,11 +361,50 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
 mod tests {
     use super::*;
 
+    /// A request in one message is within the request's limit, and a full part fits one
+    /// message: a client has nothing to check.
+    #[test]
+    fn a_request_fits_however_it_is_sent() {
+        let cause = |message, request, part| {
+            let mut limits = HostLimits::default();
+            (limits.wire.message_bytes, limits.wire.request_bytes) = (message, request);
+            limits.wire.part_bytes = part;
+            match check_limits(&limits) {
+                Ok(()) => String::new(),
+                Err(RunError::Start {
+                    cause: Some(cause), ..
+                }) => cause,
+                Err(error) => panic!("{error}"),
+            }
+        };
+        const M: u32 = MIN_MESSAGE_BYTES;
+        assert_eq!(cause(M, M, M / 2), "");
+        assert!(cause(M, M - 1, M / 2).starts_with("limits: request_bytes"));
+        // The widest part, by the message that a client would send.
+        let sent = |part: u32| {
+            let data = "A".repeat(4 * part.div_ceil(3) as usize);
+            let part = Call::WritePart(WritePart {
+                upload_id: u32::MAX,
+                creating_key: SignerKey([0xff; 32]),
+                request_id: [0xff; 16],
+                digest: [0xff; 32],
+                index: u32::MAX,
+                data: PartData::new(&data),
+            });
+            Outgoing::Call(&"9".repeat(128), &part).to_json().len()
+        };
+        let widest = (M / 2..M).take_while(|&part| cause(M, M, part).is_empty());
+        let widest = widest.last().unwrap();
+        assert!(sent(widest) <= M as usize && sent(widest + 1) > M as usize);
+        assert!(cause(M, M, widest + 1).starts_with("limits: a part"));
+    }
+
     #[test]
     fn message_limit_must_hold_the_widest_receipt() {
         let with = |message_bytes| {
             let mut limits = HostLimits::default();
             limits.wire.message_bytes = message_bytes;
+            limits.wire.part_bytes = 1024;
             check_limits(&limits)
         };
         assert!(with(HostLimits::default().wire.message_bytes).is_ok());

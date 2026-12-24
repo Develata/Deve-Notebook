@@ -1,8 +1,8 @@
 //! From `--store` to the instance, its configuration directory and the pin (P7,
 //! "Naming the repository"). It only reads.
 
-use super::{StateError, checked};
-use crate::key_file::placed;
+use super::{StateError, below};
+use crate::key_file::{check_private_file, placed};
 use deve_model::RepoId;
 use sha2::{Digest, Sha256};
 use std::{
@@ -72,6 +72,24 @@ pub fn instance(store: &Path) -> Result<PathBuf, LookupError> {
     }
 }
 
+/// Refuse an instance at which no directory is. Its host may still run after the store was
+/// moved away, and would answer for another place than its own. Only a command that creates
+/// the store goes on without it.
+pub fn present(store: &Path, instance: &Path) -> Result<(), LookupError> {
+    let path = store.to_owned();
+    match instance.symlink_metadata() {
+        Ok(there) if there.is_dir() => Ok(()),
+        Ok(_) => {
+            let source = io::ErrorKind::NotADirectory.into();
+            Err(LookupError::StoreIo { path, source })
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err(LookupError::StoreMissing { path })
+        }
+        Err(source) => Err(LookupError::StoreIo { path, source }),
+    }
+}
+
 /// The configuration directory of an instance.
 pub fn configuration(root: &Path, instance: &Path) -> PathBuf {
     let mut name = String::with_capacity(64);
@@ -99,13 +117,7 @@ pub fn repository(
 
 fn configured(root: &Path, instance: &Path) -> Result<Option<RepoId>, LookupError> {
     let path = configuration(root, instance);
-    // Each is checked like the root itself.
-    for directory in [root, &root.join("repos")] {
-        if checked(directory)?.is_none() {
-            return Ok(None);
-        }
-    }
-    let Some(configuration) = checked(&path)? else {
+    let Some(configuration) = below(root, &path)? else {
         return Ok(None);
     };
     let pin = path.join("repo.pin");
@@ -115,6 +127,7 @@ fn configured(root: &Path, instance: &Path) -> Result<Option<RepoId>, LookupErro
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
+        check_private_file(&file)?;
         pin_of(file).map(Some)
     };
     match read() {
@@ -122,14 +135,11 @@ fn configured(root: &Path, instance: &Path) -> Result<Option<RepoId>, LookupErro
         Ok(None) => Ok(None),
         Ok(Some(Some(repo))) => Ok(Some(repo)),
         Ok(Some(None)) => Err(LookupError::Corrupt { path: pin }),
-        Err(source) => Err(StateError::io(pin)(source).into()),
+        Err(source) => Err(StateError::opening(&pin, source).into()),
     }
 }
 
 fn pin_of(file: File) -> io::Result<Option<RepoId>> {
-    if !file.metadata()?.is_file() {
-        return Ok(None);
-    }
     let mut bytes = Vec::with_capacity(33);
     file.take(33).read_to_end(&mut bytes)?;
     Ok(bytes.try_into().ok().map(RepoId))
@@ -140,7 +150,7 @@ mod tests {
     use super::*;
     use std::{
         fs::{self, DirBuilder},
-        os::unix::fs::{DirBuilderExt, symlink},
+        os::unix::fs::{DirBuilderExt, PermissionsExt, symlink},
     };
 
     const PIN: RepoId = RepoId([7; 32]);
@@ -149,7 +159,9 @@ mod tests {
         let path = configuration(root, instance);
         let mut private = DirBuilder::new();
         private.mode(0o700).recursive(true).create(&path).unwrap();
-        fs::write(path.join("repo.pin"), pin).unwrap();
+        let path = path.join("repo.pin");
+        fs::write(&path, pin).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
     }
 
     #[test]
@@ -174,6 +186,26 @@ mod tests {
         fs::write(base.join("file"), []).unwrap();
         let error = instance(&base.join("file/store")).unwrap_err();
         assert!(matches!(error, LookupError::StoreIo { .. }), "{error}");
+    }
+
+    /// The digest is of the path's own bytes, whatever they are. Both were computed with
+    /// another program.
+    #[test]
+    fn a_configuration_is_named_by_the_bytes_of_the_path() {
+        for (path, digest) in [
+            (
+                &b"/a/store"[..],
+                "87274ffdee3a3856e3becc6fff3aa3973218b0cf137bc0bc2914424cc6f900db",
+            ),
+            (
+                b"/a/\xff\n\xc3\xa9",
+                "390eef0c2d33ad49dc738a8ca3db674133afafb45967583f78a856a055081b28",
+            ),
+        ] {
+            let instance = Path::new(std::ffi::OsStr::from_bytes(path));
+            let expected = Path::new("/root/repos").join(digest);
+            assert_eq!(configuration(Path::new("/root"), instance), expected);
+        }
     }
 
     /// D107: the pin only names a repository, and nothing is written below these.
@@ -215,9 +247,25 @@ mod tests {
 
     #[test]
     fn every_directory_on_the_way_is_checked() {
-        use std::os::unix::fs::PermissionsExt;
         let scratch = tempfile::tempdir().unwrap();
         let (root, store) = (scratch.path().join("root"), Path::new("/a/store"));
+        configured(&root, store, &PIN.0);
+        let pin = configuration(&root, store).join("repo.pin");
+        fs::set_permissions(&pin, fs::Permissions::from_mode(0o640)).unwrap();
+        let error = repository(&root, store, None).unwrap_err();
+        assert!(
+            matches!(&error, LookupError::State(StateError::Insecure { path }) if *path == pin),
+            "{error}"
+        );
+        // One that a link leads to is another file than the one that was checked.
+        fs::rename(&pin, root.join("aside")).unwrap();
+        symlink(root.join("aside"), &pin).unwrap();
+        let error = repository(&root, store, None).unwrap_err();
+        assert!(
+            matches!(&error, LookupError::State(StateError::Insecure { path }) if *path == pin),
+            "{error}"
+        );
+        fs::remove_file(&pin).unwrap();
         configured(&root, store, &PIN.0);
         for open in [
             root.clone(),

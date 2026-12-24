@@ -21,7 +21,7 @@ use common::{
     },
     recovery::{large_rejection, other_key, signing},
     streams::{WINDOW, Watch, ack, close, open, resume, splice_call},
-    upload::{Wire, base64},
+    upload::{SMALL_PART, Wire, base64, small_parts},
 };
 use deve_app::{
     device::{DeviceKey, Domain, KeyStore},
@@ -883,14 +883,10 @@ fn wire_of(f: &Fixture, n: u8, command_: Command<'_>) -> Wire {
 async fn uploads() {
     let f = Fixture::initialized();
     // Parts small enough that a command takes two.
-    let width = 256;
-    let host = f.start_with(|config, _| {
-        let limits = &mut config.limits.wire;
-        limits.part_bytes = width as u32;
-        limits.request_bytes = limits.parts * limits.part_bytes;
-    });
+    let width = SMALL_PART;
+    let host = f.start_with(|config, _| small_parts(&mut config.limits.wire));
     let mut c = Conn::open(&host).await;
-    let message = "m".repeat(200);
+    let message = "m".repeat(width);
     let anchor = Command::AnchorCreate {
         base: base(50, &[]),
         name: "uploaded",

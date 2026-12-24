@@ -1,4 +1,4 @@
-//! Version references: registration, its bound and a next base beyond it
+//! Version references: registration, its bound and a version beyond it
 //! (S2 §5.6; P6, "Versions, pages and tokens").
 #![cfg(all(unix, feature = "testkit"))]
 #[allow(dead_code)]
@@ -8,13 +8,18 @@ use common::{
     Fixture,
     host::{command, result, run},
     reads::{Peer, make, node, splice},
+    upload::{SMALL_PART, Wire, small_parts},
 };
+use deve_app::device::{DeviceKey, Domain, KeyStore};
 use deve_model::{
     BranchId, Frontier, IntentId, NodeId, NodeKind, OpId,
-    request::{Command, CommandBase},
+    request::{Command, CommandBase, RequestV1},
     wire::*,
 };
-use deve_protocol::{client::Response, parts::UploadPlan};
+use deve_protocol::{
+    client::{Response, fingerprint},
+    parts::UploadPlan,
+};
 use sha2::{Digest as _, Sha256};
 
 /// The version that registering `heads` with no reference from the host gives.
@@ -88,16 +93,13 @@ async fn three_heads(f: &Fixture, peer: &mut Peer) -> (Vec<OpId>, Vec<OpId>, Vec
 fn an_aborted_registration_is_gone_and_a_whole_one_reads_the_set() {
     run(async {
         let f = Fixture::initialized();
-        // Parts of 64 bytes: three heads are 100 bytes, two parts.
-        let host = f.start_with(|config, _| {
-            config.limits.wire.part_bytes = 64;
-            config.limits.wire.request_bytes = 4096;
-        });
+        let host = f.start_with(|config, _| small_parts(&mut config.limits.wire));
         let (mut c, _) = host.client().await;
         let (docs, typed, heads) = three_heads(&f, &mut c).await;
         let set: Frontier = heads.iter().copied().collect();
-        let mut bytes = 3u32.to_be_bytes().to_vec();
-        heads.iter().for_each(|id| bytes.extend_from_slice(&id.0));
+        // Heads that nobody has, enough for two parts. Only a finish would ask for them.
+        let mut bytes = 128u32.to_be_bytes().to_vec();
+        (0..128).for_each(|n| bytes.extend_from_slice(&[n; 32]));
 
         let (mut raw, _) = host.connected().await;
         let begin = Call::FrontierBegin(FrontierBegin {
@@ -111,7 +113,7 @@ fn an_aborted_registration_is_gone_and_a_whole_one_reads_the_set() {
             panic!("{text}")
         };
         let upload_id = upload.upload_id;
-        let data = [&bytes[..64], &bytes[64..]].map(common::upload::base64);
+        let data = [&bytes[..SMALL_PART], &bytes[SMALL_PART..]].map(common::upload::base64);
         let part = |index: u32| {
             Call::FrontierPart(FrontierPart {
                 upload_id,
@@ -168,30 +170,117 @@ fn a_set_of_the_most_heads_is_registered_and_read_back() {
     });
 }
 
+/// `count` more ops like the one `template` made, each concurrent with it: the same parents
+/// and grant, signed by the host's own key, in one signed entry.
+fn beside(f: &Fixture, template: OpId, count: u32) -> Wire {
+    let store = f.open();
+    let read = store.test_read().unwrap();
+    let op = read.op(&template).unwrap().unwrap();
+    drop(read);
+    store.close().unwrap();
+    let key = DeviceKey::open(&f.device).unwrap();
+    let frames: Vec<Vec<u8>> = (0..count)
+        .map(|n| {
+            let mut intent = [0xee; 16];
+            intent[..4].copy_from_slice(&n.to_be_bytes());
+            let intent = IntentId(intent);
+            let body = deve_ledger::encode(&deve_model::Op {
+                intent,
+                ..op.clone()
+            });
+            let signature = key.sign(Domain::OpSig, &body).unwrap();
+            deve_ledger::encode_frame(&body, &signature)
+        })
+        .collect();
+    let frames: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
+    let request = RequestV1::signed_entry(f.repo, &frames).unwrap();
+    Wire::new(f.key(), [0xee; 16], &request)
+}
+
+/// A host bounds a set that a client names by its limit of a request, and a version that it
+/// names itself by nothing. A command carries its base, so its next base is never wider than
+/// what a client can register: that one is read by the host's reference too, since no answer
+/// carries more than 64 heads.
 #[test]
 fn a_next_base_beyond_the_registration_bound_is_read_by_the_hosts_reference() {
     run(async {
+        // The least bound that a host takes, `(request_bytes - 4) / 32`. The product's is
+        // 524,287 by the same rule.
+        const MOST: u32 = 8191;
         let f = Fixture::initialized();
-        // A bound of 128 heads; the product's is 524,287 by the same rule,
-        // `(request_bytes - 4) / 32`. Over 64, no answer carries the heads.
-        let host = f.start_with(|config, _| config.limits.wire.request_bytes = 4 + 32 * 128);
+        let host = f.start();
         let (mut c, _) = host.client().await;
-        // 129 documents, each typed into on its own creation: 129 concurrent
-        // heads.
-        let (mut docs, mut heads) = (Vec::new(), Vec::new());
-        for n in 1..=129 {
-            let name = String::leak(format!("d{n}"));
-            let doc = make(&f, &mut c, n, NodeKind::Doc, NodeId::ROOT, name, &[]).await;
-            heads.push(splice(&f, &mut c, 1000 + n, node(doc), doc, (0, 0), "x").await);
-            docs.push(doc);
+        let doc = make(&f, &mut c, 1, NodeKind::Doc, NodeId::ROOT, "wide", &[]).await;
+        let typed = splice(&f, &mut c, 2, node(doc), doc, (0, 0), "x").await;
+        drop((c, host));
+        let wire = beside(&f, typed, MOST);
+        let host = f.start();
+        let (mut raw, hello) = host.connected().await;
+        let answer = raw.upload(&wire, hello.limits.part_bytes as usize).await;
+        let WriteOutcome::Receipt(receipt) = answer.outcome else {
+            panic!("{answer:?}")
+        };
+        assert_eq!(receipt.state, ReceiptState::Committed);
+        assert_eq!(receipt.op_count, u64::from(MOST));
+        drop((raw, host));
+
+        let host = f.start_with(|config, _| small_parts(&mut config.limits.wire));
+        let (mut c, _) = host.client().await;
+        let view = |at, page| {
+            Call::ViewGet(ViewGet {
+                branch: BranchId::MAIN,
+                at,
+                scope: Scope::Doc(node(doc)),
+                page,
+            })
+        };
+        let version = match c.call(&view(At::Tip, None)).await.unwrap() {
+            Response::Result(Reply::ViewGet(page)) => page.version,
+            other => panic!("expected a view, got {other:?}"),
+        };
+        assert_eq!((version.count, &version.heads), (MOST + 1, &None));
+        let heads = heads_of(&mut c, version.frontier_ref, MOST as usize + 1).await;
+        assert_eq!(
+            fingerprint(version.count, heads.iter()),
+            version.fingerprint
+        );
+        let (mut text, mut page) = (String::new(), None);
+        for _ in 0..=MOST {
+            let at = At::FrontierRef(version.frontier_ref);
+            let Response::Result(Reply::ViewGet(read)) = c.call(&view(at, page)).await.unwrap()
+            else {
+                panic!("the reference names the version")
+            };
+            for part in &read.parts {
+                match part {
+                    ViewPart::Doc(slice) => text.push_str(&slice.text),
+                    ViewPart::Tree(_) => panic!("a document only"),
+                }
+            }
+            page = read.next;
+            if page.is_none() {
+                break;
+            }
         }
-        heads.sort_unstable();
-        let set: Frontier = heads.iter().copied().collect();
+        assert_eq!(text, "x".repeat(MOST as usize + 1));
+
+        // A client with no reference must register the set: refused as it begins.
+        let (mut raw, _) = host.connected().await;
+        let begin = Call::FrontierBegin(FrontierBegin {
+            digest: [9; 32],
+            total_bytes: 4 + 32 * u64::from(MOST + 1),
+            part_count: 65,
+        });
+        raw.call("w", &begin).await;
+        raw.error(Some("w"), Error::FrontierTooWide(HeadLimit { limit: MOST }))
+            .await;
+
         // An anchor's next base is its base.
+        let some = &heads[..129];
         let anchor = Command::AnchorCreate {
             base: CommandBase {
                 branch: BranchId::MAIN,
-                base: set.clone(),
+                base: some.iter().copied().collect(),
                 intent: IntentId([7; 16]),
             },
             name: "wide",
@@ -209,19 +298,6 @@ fn a_next_base_beyond_the_registration_bound_is_read_by_the_hosts_reference() {
             panic!("expected a version, got {answer:?}")
         };
         assert_eq!((version.count, version.heads), (129, None));
-        // A client with no reference must register the set: refused as it
-        // begins.
-        let (mut raw, _) = host.connected().await;
-        let begin = Call::FrontierBegin(FrontierBegin {
-            digest: [9; 32],
-            total_bytes: 4 + 32 * 129,
-            part_count: 1,
-        });
-        raw.call("w", &begin).await;
-        raw.error(Some("w"), Error::FrontierTooWide(HeadLimit { limit: 128 }))
-            .await;
-        assert_eq!(heads_of(&mut c, version.frontier_ref, 129).await, heads);
-        let at = At::FrontierRef(version.frontier_ref);
-        assert_eq!(texts(&mut c, at, &docs).await, vec!["x"; 129]);
+        assert_eq!(heads_of(&mut c, version.frontier_ref, 129).await, some);
     });
 }

@@ -3,8 +3,8 @@ use crate::endpoint::{self, SocketName};
 use deve_model::{
     RepoId, json,
     wire::{
-        Bytes, Call, ClientInfo, EndpointReason, Error, Hello, IncompatibleReason, MESSAGE_BYTES,
-        PipeEvent, StartFailure,
+        Bytes, Call, ClientInfo, EndpointReason, Error, ErrorCode, Hello, IncompatibleDetail,
+        IncompatibleReason, MESSAGE_BYTES, PipeEvent, StartFailure,
     },
 };
 use deve_protocol::{
@@ -97,6 +97,9 @@ pub enum StartError {
     /// The endpoint answered but cannot be used.
     #[error("host rejected: {0:?}")]
     Final(FinalError),
+    /// The host takes no such client, and says what it takes.
+    #[error("host rejected: {0:?}")]
+    Incompatible(IncompatibleDetail),
     /// Full structured startup refusal.
     #[error("host start failed: {failure:?}")]
     Failed {
@@ -131,23 +134,36 @@ pub enum StartError {
 
 type Connection = Client<UnixStream>;
 
+/// What a host answered to a hello, beside what is decided on.
+enum Answer {
+    Hello(Box<Connection>),
+    Incompatible(IncompatibleDetail),
+}
+
 async fn hello(
     stream: UnixStream,
     config: &Config,
-    connected: &mut Option<Connection>,
+    answer: &mut Option<Answer>,
 ) -> Result<Poll, Failure> {
     let mut client =
         Client::connect(stream, &config.limits, config.repo, config.instance.clone()).await?;
     match client.call(&Call::Hello(config.hello.clone())).await? {
         Response::Result(_) => {
-            *connected = Some(client);
+            *answer = Some(Answer::Hello(Box::new(client)));
             Ok(Poll::HelloByDeadline)
         }
+        // It is about to end, and another one can then be started.
+        Response::Error(Error::StoreStopped(stop)) => Ok(match stop.cause {
+            ErrorCode::StoreCorrupt => Poll::StoreDamaged,
+            _ => Poll::Disconnected,
+        }),
         Response::Error(Error::IncompatibleClient(detail)) => {
-            Ok(Poll::Final(match detail.reason {
+            let error = match detail.reason {
                 IncompatibleReason::Version(_) => FinalError::Version,
                 IncompatibleReason::Capability(_) => FinalError::Capability,
-            }))
+            };
+            *answer = Some(Answer::Incompatible(detail));
+            Ok(Poll::Final(error))
         }
         Response::Error(_) => Err(Failure::Protocol),
     }
@@ -157,7 +173,7 @@ async fn probe(
     config: &Config,
     dir: &Path,
     name: &SocketName,
-    connected: &mut Option<Connection>,
+    answer: &mut Option<Answer>,
 ) -> Result<Option<Poll>, StartError> {
     if config.instance.0.is_empty() {
         // Resolution failed. Only the child can diagnose startup, never
@@ -208,12 +224,21 @@ async fn probe(
         return Ok(Some(Poll::Final(FinalError::Peer)));
     }
     use transport::Error as Transport;
-    Ok(Some(match hello(stream, config, connected).await {
+    Ok(Some(match hello(stream, config, answer).await {
         Ok(result) => result,
         Err(Failure::Identity) => Poll::Final(FinalError::Repository),
+        // It answers, and speaks another version of the protocol (P6: final).
+        Err(Failure::Transport(Transport::Subprotocol)) => Poll::Final(FinalError::Version),
         Err(Failure::Transport(Transport::Busy)) => Poll::ConnectionLimit,
         Err(Failure::Transport(Transport::Timeout(_))) => return Ok(None),
-        Err(Failure::Transport(Transport::Closed | Transport::Socket(_))) => Poll::Disconnected,
+        Err(Failure::Transport(Transport::PeerClosed { reason, .. }))
+            if reason == ErrorCode::StoreCorrupt.name() =>
+        {
+            Poll::StoreDamaged
+        }
+        Err(Failure::Transport(
+            Transport::Closed | Transport::PeerClosed { .. } | Transport::Socket(_),
+        )) => Poll::Disconnected,
         Err(e) => return Err(io::Error::new(io::ErrorKind::InvalidData, e).into()),
     }))
 }
@@ -225,32 +250,36 @@ struct Reports {
 }
 
 impl Reports {
-    // A partial line survives WouldBlock. Discard an oversized line through
-    // its newline, without retaining an unbounded buffer.
-    fn drain(&mut self, mut read: impl FnMut(&mut [u8]) -> io::Result<usize>) -> io::Result<bool> {
+    // Take one chunk, and give its length: nothing if none is there now, and 0 at the end.
+    // A partial line survives WouldBlock. Discard an oversized line through its newline,
+    // without retaining an unbounded buffer.
+    fn take(
+        &mut self,
+        mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
+    ) -> io::Result<Option<usize>> {
         let mut buffer = [0; 4096];
-        loop {
-            let n = match read(&mut buffer) {
-                Ok(0) => return Ok(true),
-                Ok(n) => n,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+        let n = loop {
+            match read(&mut buffer) {
+                Ok(n) => break n,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(e),
-            };
-            for &byte in &buffer[..n] {
-                if byte == b'\n' {
-                    if self.line.len() <= MESSAGE_BYTES
-                        && let Ok(text) = str::from_utf8(&self.line)
-                        && let Ok(line) = json::pipe(text)
-                    {
-                        self.latest = Some(line.event);
-                    }
-                    self.line.clear();
-                } else if self.line.len() <= MESSAGE_BYTES {
-                    self.line.push(byte);
+            }
+        };
+        for &byte in &buffer[..n] {
+            if byte == b'\n' {
+                if self.line.len() <= MESSAGE_BYTES
+                    && let Ok(text) = str::from_utf8(&self.line)
+                    && let Ok(line) = json::pipe(text)
+                {
+                    self.latest = Some(line.event);
                 }
+                self.line.clear();
+            } else if self.line.len() <= MESSAGE_BYTES {
+                self.line.push(byte);
             }
         }
+        Ok(Some(n))
     }
 }
 
@@ -407,12 +436,14 @@ impl Attempt {
             // Read the actual nonblocking fd before delivering this exit once.
             if let Some(pipe) = exited.pipe.take() {
                 let mut file = File::from(pipe.into_nonblocking_fd()?);
-                exited.reports.drain(|buf| file.read(buf))?;
+                while let Some(1..) = exited.reports.take(|buf| file.read(buf))? {}
             }
             return Ok(Child::Reaped(status, exited.reports.latest));
         }
+        // One chunk, so that a child which never stops writing cannot keep the launcher from
+        // its deadline or from another host. The pipe stays ready while it has more.
         if let Some(pipe) = &child.pipe
-            && child.reports.drain(|buf| pipe.try_read(buf))?
+            && child.reports.take(|buf| pipe.try_read(buf))? == Some(0)
         {
             child.pipe = None;
         }
@@ -425,15 +456,15 @@ async fn poll_endpoint(
     dir: &Path,
     name: &SocketName,
     deadline: Instant,
-) -> Result<(Option<Poll>, Option<Connection>), StartError> {
+) -> Result<(Option<Poll>, Option<Answer>), StartError> {
     let now = Instant::now();
     if now < deadline {
         let end = deadline.min(now + config.attempt_timeout);
-        let mut client = None;
-        if let Ok(result) = timeout_at(end, probe(config, dir, name, &mut client)).await
+        let mut answer = None;
+        if let Ok(result) = timeout_at(end, probe(config, dir, name, &mut answer)).await
             && Instant::now() <= end
         {
-            return Ok((result?, client));
+            return Ok((result?, answer));
         }
     }
     Ok((None, None))
@@ -441,7 +472,17 @@ async fn poll_endpoint(
 
 /// Connect or start a detached host on the caller's current-thread runtime.
 /// Dropping a live attempt closes both read ends without stopping the host.
-pub async fn start(config: Config, mut env: Env) -> Result<Connection, StartError> {
+pub async fn start(config: Config, env: Env) -> Result<Connection, StartError> {
+    start_after(config, env, &mut false).await
+}
+
+/// [`start`], which also says whether a host that was about to end had found the store
+/// damaged.
+pub async fn start_after(
+    config: Config,
+    mut env: Env,
+    damaged: &mut bool,
+) -> Result<Connection, StartError> {
     let deadline = Instant::now() + config.deadline;
     let dir = match &config.runtime_dir {
         Some(dir) => dir.clone(),
@@ -474,7 +515,8 @@ pub async fn start(config: Config, mut env: Env) -> Result<Connection, StartErro
             .await?
         };
         let in_flight = response.is_none();
-        let (poll, connected) = response.unwrap_or_default();
+        let (poll, answer) = response.unwrap_or_default();
+        *damaged |= poll == Some(Poll::StoreDamaged);
         let observed = Attempt::observe(&mut child)?;
         let now = Instant::now();
         let (next, decision) = step(
@@ -488,8 +530,16 @@ pub async fn start(config: Config, mut env: Env) -> Result<Connection, StartErro
         );
         state = next;
         match decision {
-            Decision::Done => return Ok(connected.expect("checked hello")),
-            Decision::Final(error) => return Err(StartError::Final(error)),
+            Decision::Done => match answer {
+                Some(Answer::Hello(client)) => return Ok(*client),
+                _ => unreachable!("checked hello"),
+            },
+            Decision::Final(error) => {
+                return Err(match answer {
+                    Some(Answer::Incompatible(detail)) => StartError::Incompatible(detail),
+                    _ => StartError::Final(error),
+                });
+            }
             Decision::Failed(failure) => {
                 // A caller that stays must keep no zombie of the host it
                 // started. What it wrote on the way out is still read.
@@ -537,5 +587,38 @@ pub async fn start(config: Config, mut env: Env) -> Result<Connection, StartErro
                 ready?;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    /// However much a child has said, one look at it takes one piece. So a child that never
+    /// stops keeps nobody from the clock, however fast it is.
+    #[test]
+    fn a_look_at_a_child_takes_one_piece() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        runtime.unwrap().block_on(async {
+            let (said, mut says) = io::pipe().unwrap();
+            says.write_all(&[b'\n'; 3 * 4096]).unwrap();
+            let mut slot = Some(Attempt {
+                process: Command::new("/bin/sleep").arg("60").spawn().unwrap(),
+                exit: None,
+                pipe: Some(Receiver::from_owned_fd(said.into()).unwrap()),
+                reports: Reports::default(),
+            });
+            Attempt::wake(slot.as_mut()).await.unwrap();
+            let looked = Attempt::observe(&mut slot);
+            let mut child = slot.unwrap();
+            child.process.kill().unwrap();
+            child.process.wait().unwrap();
+            assert!(matches!(looked, Ok(Child::Alive(None))));
+            let left = child.pipe.unwrap().try_read(&mut [0; 4 * 4096]);
+            assert_eq!(left.unwrap(), 2 * 4096);
+        });
     }
 }

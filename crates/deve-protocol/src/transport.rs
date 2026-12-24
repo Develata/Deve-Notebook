@@ -16,7 +16,7 @@ use tokio_tungstenite::{
     tungstenite::{
         Error as WsError, Message, Utf8Bytes,
         client::IntoClientRequest,
-        error::ProtocolError,
+        error::{ProtocolError, SubProtocolError},
         handshake::server::{Request, Response},
         http::{self, header::SEC_WEBSOCKET_PROTOCOL as PROTOCOL},
         protocol::{CloseFrame, WebSocketConfig},
@@ -45,12 +45,23 @@ pub enum Error {
     /// HTTP 503.
     #[error("connection limit reached")]
     Busy,
+    /// The peer does not speak this protocol.
+    #[error("the peer does not take {NAME}")]
+    Subprotocol,
     /// Handshake, hello, read or write.
     #[error("{0} deadline expired")]
     Timeout(&'static str),
     /// No more messages.
     #[error("connection ended")]
     Closed,
+    /// The peer said why it ends the connection.
+    #[error("the peer closed the connection: {code} {reason}")]
+    PeerClosed {
+        /// The close code.
+        code: u16,
+        /// The reason, which may be empty.
+        reason: String,
+    },
     /// Upgrade or framing error.
     #[error("websocket: {0}")]
     Socket(#[source] Box<dyn std::error::Error + Send + Sync>),
@@ -59,9 +70,20 @@ impl From<WsError> for Error {
     fn from(e: WsError) -> Self {
         match e {
             WsError::Http(r) if r.status() == 503 => Self::Busy,
+            WsError::Http(r) if refuses_subprotocol(&r) => Self::Subprotocol,
+            WsError::Protocol(ProtocolError::SecWebSocketSubProtocolError(_)) => Self::Subprotocol,
             _ => Self::Socket(Box::new(e)),
         }
     }
+}
+
+/// Whether this is the answer to an offer without the peer's protocol, as the wire document
+/// has it: 400 with an empty body. A 400 of another shape says nothing about that.
+fn refuses_subprotocol(answer: &http::Response<Option<Vec<u8>>>) -> bool {
+    let length = answer.headers().get(http::header::CONTENT_LENGTH);
+    answer.status() == 400
+        && length.is_some_and(|length| length == "0")
+        && answer.body().as_ref().is_none_or(Vec::is_empty)
 }
 
 pub(crate) fn ms(n: u32) -> Duration {
@@ -94,6 +116,8 @@ pub(crate) struct Socket<S> {
     write_time: Duration,
     control: bool,
     alarm: Option<Pin<Box<Sleep>>>,
+    /// What the peer's Close says.
+    closed: Option<CloseFrame>,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
@@ -130,7 +154,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
                 let (ws, res) = client_async_with_config(req, io, cfg).await?;
                 // The codec checks the first value against the offered list.
                 if res.headers().get_all(PROTOCOL).iter().count() != 1 {
-                    return Err(WsError::Io(std::io::ErrorKind::InvalidData.into()));
+                    return Err(ProtocolError::SecWebSocketSubProtocolError(
+                        SubProtocolError::InvalidSubProtocol,
+                    )
+                    .into());
                 }
                 Ok(ws)
             }
@@ -144,6 +171,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
             write_time: ms(limits.write_ms),
             control: false,
             alarm: None,
+            closed: None,
         })
     }
 
@@ -192,7 +220,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
                 self.control = true;
                 self.write
                     .get_or_insert_with(|| Instant::now() + self.write_time);
-                if m.is_close() {
+                if let Message::Close(frame) = m {
+                    self.closed = frame;
                     Event::PeerClose
                 } else {
                     Event::Control
@@ -301,7 +330,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
                     if let Some(code) = code {
                         self.close(code, "")?;
                     }
-                    self.drained().await?;
+                    let said = self.closed.take();
+                    // The peer that has closed may be gone before the answer to that is out.
+                    let drained = self.drained().await;
+                    if let Some(said) = said {
+                        return Err(Error::PeerClosed {
+                            code: said.code.into(),
+                            reason: said.reason.to_string(),
+                        });
+                    }
+                    drained?;
                     return Err(Error::Closed);
                 }
             }
