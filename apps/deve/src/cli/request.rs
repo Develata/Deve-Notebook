@@ -111,7 +111,7 @@ impl Work<'_, '_> {
 
     /// The whole work on an entry in one of these roles.
     async fn work(&mut self, work: &mut journal::Work<'_>) -> Result<Worked, Stopped> {
-        let worked = settle(self.link, self.output, work, true).await;
+        let worked = settle(self.link, self.output, work, true, None).await;
         if self.link.reached() {
             let place = &self.found.place;
             self.output.reached(place.repo, place.instance.clone());
@@ -266,7 +266,7 @@ impl Work<'_, '_> {
                 }
                 step::End::Settled(_) => {
                     let heard = worked.heard.as_ref().expect("it has a receipt");
-                    if !give(self.output, &work, heard, true, true) {
+                    if !give(self.output, &work, heard, None, true, true) {
                         return Err(self.output.not_given());
                     }
                     refused = refused.or_else(|| rejected(heard));

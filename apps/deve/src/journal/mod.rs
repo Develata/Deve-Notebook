@@ -16,8 +16,9 @@ mod fixtures;
 #[cfg(test)]
 mod tests;
 
+use files::Opened;
 pub use files::Patience;
-use files::{Opened, Publication};
+pub(crate) use files::Publication;
 pub use format::{Entry, EntryId, Form, Head, Rejection, Target, TargetKind};
 
 #[cfg(test)]
@@ -456,6 +457,11 @@ impl<'j> Work<'j> {
     /// can have sent it, or finished it, whatever became of this work.
     pub fn is_published(&self) -> bool {
         self.file.is_some()
+    }
+
+    /// The state root that the journal is in.
+    pub fn root(&self) -> &'j StateRoot {
+        self.journal.root
     }
 
     /// Where the rejected record is that this work published.

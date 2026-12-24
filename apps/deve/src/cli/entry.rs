@@ -6,13 +6,20 @@ use super::{
     output::{Json, Object, line},
     path,
     read::{utc, version},
+    write,
 };
 use crate::{
+    drafts::Draft,
     journal::{Entry, EntryId, Form, Head, Listed, Target, TargetKind},
     session::spelled,
 };
 use deve_ledger::store::codec::{Detail, decode_detail};
-use deve_model::{IntentId, json::Encode, request::Command, wire};
+use deve_model::{
+    IntentId,
+    json::Encode,
+    request::{Command, CommandBase, CommandV1},
+    wire,
+};
 use std::{os::unix::ffi::OsStrExt, path::Path};
 
 impl Encode for EntryId {
@@ -26,8 +33,8 @@ pub fn file(at: &Path) -> String {
     path::of_file(at.as_os_str().as_bytes())
 }
 
-/// The intent of a command.
-pub fn intent(command: &Command<'_>) -> IntentId {
+/// The branch, the version and the intent of a command. Only one for an alias has no base.
+fn base<'c>(command: &'c Command<'_>) -> Option<&'c CommandBase> {
     match command {
         Command::DocCreate { base, .. }
         | Command::DirCreate { base, .. }
@@ -38,18 +45,69 @@ pub fn intent(command: &Command<'_>) -> IntentId {
         | Command::DocEdit { base, .. }
         | Command::AnchorCreate { base, .. }
         | Command::UndoIntent { base, .. }
-        | Command::RedoOps { base, .. } => base.intent,
-        Command::BranchAliasPut { intent, .. } | Command::BranchAliasRemove { intent, .. } => {
-            *intent
-        }
+        | Command::RedoOps { base, .. } => Some(base),
+        Command::BranchAliasPut { .. } | Command::BranchAliasRemove { .. } => None,
     }
 }
 
 fn intent_of(entry: &Entry) -> Option<IntentId> {
-    match entry.form() {
-        Form::Command(command) => Some(intent(command.command())),
-        Form::Entry(_) => None,
+    let Form::Command(command) = entry.form() else {
+        return None;
+    };
+    match command.command() {
+        Command::BranchAliasPut { intent, .. } | Command::BranchAliasRemove { intent, .. } => {
+            Some(*intent)
+        }
+        command => base(command).map(|base| base.intent),
     }
+}
+
+/// What a command was told, by the names of the wire. `None` for an edit: its input is in its
+/// draft.
+fn arguments(command: &Command<'_>) -> Option<Vec<(&'static str, Json)>> {
+    let json = |value: &dyn Encode| Json(value.to_json());
+    let mut said = match command {
+        Command::DocEdit { .. } => return None,
+        Command::DocCreate { parent, name, .. } | Command::DirCreate { parent, name, .. } => {
+            vec![("parent", json(parent)), ("name", json(name))]
+        }
+        Command::TreeRename { node, name, .. } => {
+            vec![("node", json(node)), ("name", json(name))]
+        }
+        Command::TreeMove { node, dst, .. } | Command::TreeRestore { node, dst, .. } => {
+            vec![("node", json(node)), ("dst", json(dst))]
+        }
+        Command::TreeDelete { node, .. } => vec![("node", json(node))],
+        Command::AnchorCreate { name, message, .. } => {
+            vec![("name", json(name)), ("message", json(message))]
+        }
+        Command::UndoIntent {
+            target_author,
+            target_intent,
+            ..
+        } => vec![
+            ("target_author", json(target_author)),
+            ("target_intent", json(target_intent)),
+        ],
+        Command::RedoOps { targets, .. } => vec![("targets", json(targets))],
+        Command::BranchAliasPut {
+            name, expected, to, ..
+        } => {
+            let expected = expected
+                .as_ref()
+                .map(|expected| ("expected", json(expected)));
+            let mut said = vec![("name", json(name)), ("to", json(to))];
+            said.extend(expected);
+            said
+        }
+        Command::BranchAliasRemove { name, expected, .. } => {
+            vec![("name", json(name)), ("expected", json(expected))]
+        }
+    };
+    if let Some(base) = base(command) {
+        said.extend([("branch", json(&base.branch)), ("base", json(&base.base))]);
+    }
+    Some(said)
 }
 
 /// The identity of a request, and its intent if it has one.
@@ -219,6 +277,8 @@ pub struct Settled<'a> {
     pub next_base: Option<&'a wire::NextBase>,
     /// Where its rejected record is.
     pub record: Option<&'a Path>,
+    /// The draft of a rejected edit.
+    pub draft: Option<&'a Draft>,
     /// Whether an earlier command made it.
     pub recovered: bool,
     /// Whether the entry stays, for its own command.
@@ -237,15 +297,54 @@ impl Settled<'_> {
         decode_detail(self.receipt.detail_tag, &bytes.0).ok()
     }
 
+    fn is_committed(&self) -> bool {
+        matches!(self.receipt.state, wire::ReceiptState::Committed)
+    }
+
+    /// The rejected command, whose arguments go back to its user (S2 §2.7).
+    fn rejected(&self) -> Option<CommandV1<'_>> {
+        match self.entry.form() {
+            Form::Command(command) if !self.is_committed() => Some(command),
+            _ => None,
+        }
+    }
+
+    fn arguments(&self) -> Option<Json> {
+        let mut object = Object::new();
+        for (name, value) in arguments(self.rejected()?.command())? {
+            object = object.put(name, &value);
+        }
+        Some(object.value())
+    }
+
+    /// The same for people, who get a wide base in short.
+    fn arguments_lines(&self) -> Option<Vec<String>> {
+        let command = self.rejected()?;
+        let command = command.command();
+        let said = |(name, value): (&str, Json)| {
+            let value = match (name, base(command)) {
+                ("base", Some(base)) => write::version(&base.base),
+                _ => line(&value.0),
+            };
+            format!("argument {name} {value}")
+        };
+        Some(arguments(command)?.into_iter().map(said).collect())
+    }
+
     /// The line for programs.
     pub fn object(&self) -> Object {
         let record = self.record.map(file);
+        let draft = self.draft.map(|draft| file(&draft.path));
+        let without_old = self.draft.is_some_and(|draft| draft.without_old);
         Object::new()
             .put("method", self.entry.head.method.as_str())
             .put("request", &request(self.entry))
             .put("receipt", self.receipt)
             .put("detail", &self.detail().as_ref().and_then(detail::json))
             .put("next_base", &self.next_base)
+            .put("draft", &draft.as_deref())
+            .put("draft_without_old", &without_old.then_some(true))
+            .put("arguments", &self.arguments())
             .put("record", &record.as_deref())
             .put("recovered", &self.recovered)
     }
@@ -259,7 +358,6 @@ impl Settled<'_> {
                 format!("rejected as {}", rejection.code.name())
             }
         };
-        let committed = matches!(self.receipt.state, wire::ReceiptState::Committed);
         let who = match self.recovered {
             true => "earlier request ",
             false => "",
@@ -280,12 +378,22 @@ impl Settled<'_> {
             self.record
                 .map(|path| format!("record {}", line(&file(path)))),
         );
+        if let Some(draft) = self.draft {
+            lines.push(format!("draft {}", line(&file(&draft.path))));
+            if draft.without_old {
+                lines.push(
+                    "the draft does not say what it was to replace: the base could not be read"
+                        .into(),
+                );
+            }
+        }
+        lines.extend(self.arguments_lines().into_iter().flatten());
         match self.next_base {
             Some(wire::NextBase::Version(at)) => lines.push(format!("next base {}", version(at))),
             Some(wire::NextBase::Unavailable(_)) => {
                 lines.push("next base: too wide to name, so read the version again".into());
             }
-            None if committed && self.recovered => {
+            None if self.is_committed() && self.recovered => {
                 lines.push("read the version again for a next base".into());
             }
             None => {}

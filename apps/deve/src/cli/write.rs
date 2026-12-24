@@ -11,6 +11,7 @@ use super::{
     prompt, read,
 };
 use crate::{
+    drafts::Draft,
     host::WHOLE_TEXT,
     journal::{
         Action, EntryId, Head, Journal, Listed, Patience, Target, TargetKind, Work,
@@ -165,7 +166,7 @@ pub async fn write(
     ran?;
 
     // 7 to 9. Send it, give its receipt, and take the entry out of the journal.
-    let worked = settle(link, output, &mut work, false).await?;
+    let worked = settle(link, output, &mut work, false, own_file(&change)).await?;
     match worked.end {
         step::End::Dequeued(_) => match worked.heard.as_ref().and_then(rejected) {
             Some(rejected) => {
@@ -190,17 +191,29 @@ pub async fn write(
     }
 }
 
+/// The user's own file that a whole text is from. Standard input cannot be read again.
+fn own_file(change: &Change) -> Option<&Path> {
+    match change {
+        Change::Edit {
+            input: Input::Whole(file),
+            ..
+        } if file.as_path() != Path::new("-") => Some(file),
+        _ => None,
+    }
+}
+
 /// Do the whole work on an entry. Its result is given where that is due, and it is told if
-/// the end of the entry may not last.
+/// the end of the entry may not last. `file` is [`own_file`] for the command's own request.
 pub async fn settle(
     link: &mut Link,
     output: &mut Output<'_>,
     work: &mut Work<'_>,
     recovered: bool,
+    file: Option<&Path>,
 ) -> Result<Worked, Stopped> {
     let worked = link
-        .work(work, |work, heard| {
-            give(output, work, heard, recovered, false)
+        .work(work, file, |work, heard, draft| {
+            give(output, work, heard, draft, recovered, false)
         })
         .await?;
     if let Some(error) = work.unsynced() {
@@ -215,6 +228,7 @@ pub fn give(
     output: &mut Output<'_>,
     work: &Work<'_>,
     heard: &Heard,
+    draft: Option<&Draft>,
     recovered: bool,
     stays: bool,
 ) -> bool {
@@ -226,6 +240,7 @@ pub fn give(
         receipt,
         next_base: next_base.as_ref(),
         record: work.record(),
+        draft,
         recovered,
         stays,
     };
@@ -279,7 +294,7 @@ impl Own<'_> {
                 None => Patience::For(LOCK_WAIT.saturating_sub(self.waited)),
             };
             let mut work = self.journal.work(id, role, patience);
-            let worked = settle(link, output, &mut work, true).await;
+            let worked = settle(link, output, &mut work, true, None).await;
             self.waited += work.waited();
             let worked = match worked {
                 Ok(worked) => worked,
@@ -808,7 +823,7 @@ async fn no_author(client: &mut Client) -> End {
 
 /// A version for a question: its fingerprint, which no other has, and the first of its
 /// heads.
-fn version(heads: &Frontier) -> String {
+pub(super) fn version(heads: &Frontier) -> String {
     const SHOWN: usize = 4;
     let shown: Vec<_> = heads
         .iter()

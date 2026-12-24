@@ -42,7 +42,7 @@ impl Patience {
 /// An open file. Its lock ends with it, also while a child process that another thread is
 /// starting still has a copy of the descriptor.
 #[derive(Debug)]
-pub(super) struct Opened(File);
+pub(crate) struct Opened(File);
 
 impl Deref for Opened {
     type Target = File;
@@ -215,7 +215,7 @@ impl<'d> Publication<'d> {
 
     /// Give it a name that must be free. An error says that it has none. The caller fsyncs
     /// the directory, and keeps the lock by keeping the file.
-    pub(super) fn link(mut self, name: &CStr) -> io::Result<Opened> {
+    pub(crate) fn link(mut self, name: &CStr) -> io::Result<Opened> {
         self.directory.link(self.temp(), name)?;
         #[cfg(test)]
         checkpoint("linked");

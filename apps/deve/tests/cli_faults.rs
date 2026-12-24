@@ -718,9 +718,9 @@ fn the_path_of_a_record_is_one_line() {
         assert_eq!(said(create()).0, 0);
         let (exit, out, _) = said(create());
         assert_eq!(exit, 1);
-        let last = out.lines().last().unwrap();
-        assert!(last.starts_with("  record /"), "{out}");
-        assert!(last.contains("/st\\n\\tate/rejected/"), "{out}");
+        let mut lines = out.lines();
+        let record = lines.find(|line| line.starts_with("  record /")).unwrap();
+        assert!(record.contains("/st\\n\\tate/rejected/"), "{out}");
         let told = told(create());
         let record = told.own()["record"].as_str().unwrap();
         assert!(fs::exists(record).unwrap(), "for programs it is the path");

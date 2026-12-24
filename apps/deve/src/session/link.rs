@@ -2,9 +2,10 @@
 //! request that is in the journal (P7, "The order within one invocation"). The journal says
 //! what comes next, and the caller gets the results: here the questions go to the host.
 
-use super::{CallError, Client, Place, Refusal, start};
+use super::{CallError, Client, Place, Refusal, Start, Version, pages, start};
 use crate::{
     device::{DeviceKey, DeviceKeyError, Domain, KeyStore},
+    drafts::{Cutter, Draft, Rejected},
     journal::{
         Entry, Form, Rejection, Reply, Status, Want, Work,
         step::{End, Open, Unsendable},
@@ -13,8 +14,8 @@ use crate::{
     state::{self, LookupError, StateError},
 };
 use deve_model::{
-    SignerKey,
-    request::{RequestForm, RequestV1},
+    NodeId, SignerKey,
+    request::{Command, CommandBase, EditInput, RequestForm, RequestV1, Splice},
     wire::{self, Call, ErrorCode, Signature},
 };
 use deve_protocol::{
@@ -22,7 +23,7 @@ use deve_protocol::{
     parts::UploadPlan,
     transport::Error as Transport,
 };
-use std::{io, time::Duration};
+use std::{io, path::Path, time::Duration};
 use tokio::time::{Instant, timeout_at};
 
 /// How long a command waits for a host without `--deadline-ms`.
@@ -288,11 +289,13 @@ impl Link {
     }
 
     /// Do the whole work on an entry. `give` gets its result, once that is due, and says
-    /// whether it was given and flushed.
+    /// whether it was given and flushed. The draft of a rejected edit comes with it, and is
+    /// durable by then. `file` is where the command itself had a whole text from.
     pub async fn work(
         &mut self,
         work: &mut Work<'_>,
-        mut give: impl FnMut(&Work<'_>, &Heard) -> bool,
+        file: Option<&Path>,
+        mut give: impl FnMut(&Work<'_>, &Heard, Option<&Draft>) -> bool,
     ) -> Result<Worked, Stopped> {
         let (mut heard, mut missed) = (None, None);
         loop {
@@ -306,7 +309,8 @@ impl Link {
                 } => self.page(entry, rejection, number).await,
                 Want::Give(_) => {
                     let heard = heard.as_ref().expect("it is a result of the host");
-                    Ok(Answered::Given(give(work, heard)))
+                    let draft = self.draft(work, heard, file).await?;
+                    Ok(Answered::Given(give(work, heard, draft.as_ref())))
                 }
                 Want::End(End::Open(Open::Unanswered)) if self.damaged.is_some() => {
                     let known = self.damaged.take().expect("just seen");
@@ -336,6 +340,90 @@ impl Link {
                 }
             };
             work.reply(reply)?;
+        }
+    }
+
+    /// Keep the input of an edit that was rejected.
+    async fn draft(
+        &mut self,
+        work: &Work<'_>,
+        heard: &Heard,
+        file: Option<&Path>,
+    ) -> Result<Option<Draft>, Stopped> {
+        let entry = work.entry().expect("it was asked about");
+        let (Heard::Receipt(receipt, _), Form::Command(command)) = (heard, entry.form()) else {
+            return Ok(None);
+        };
+        let (
+            wire::ReceiptState::Rejected(rejection),
+            Command::DocEdit {
+                doc, base, input, ..
+            },
+        ) = (&receipt.state, command.command())
+        else {
+            return Ok(None);
+        };
+        let rejected = Rejected {
+            entry,
+            doc: *doc,
+            base,
+            input,
+            covered: match input {
+                EditInput::Splices(splices) => self.covered(*doc, base, splices).await?,
+                EditInput::Whole(_) => None,
+            },
+            fingerprint: &receipt.fingerprint,
+            code: rejection.code,
+        };
+        let keep = async { rejected.keep(work.root(), file) };
+        Ok(Some(within(self.until, keep).await??))
+    }
+
+    /// What splices cover at the base of their edit, or `None` if that cannot be read now.
+    async fn covered(
+        &mut self,
+        doc: NodeId,
+        base: &CommandBase,
+        splices: &[Splice<'_>],
+    ) -> Result<Option<Vec<String>>, Stopped> {
+        let mut cutter = Cutter::new(splices);
+        if splices.iter().all(|splice| splice.len == 0) {
+            return Ok(Some(cutter.end()));
+        }
+        let (until, version) = (self.until, Version::Heads(base.base.clone()));
+        let read = async {
+            let client = self.client().await?;
+            let start = Start::of(client, &version).await?;
+            let call = |at, page| {
+                Call::ViewGet(wire::ViewGet {
+                    branch: base.branch,
+                    at,
+                    scope: wire::Scope::Doc(doc),
+                    page,
+                })
+            };
+            pages(client, start, call, |reply| {
+                let wire::Reply::ViewGet(page) = reply else {
+                    return Err(CallError::Unexpected("the reply of another method"));
+                };
+                for part in &page.parts {
+                    if let wire::ViewPart::Doc(part) = part {
+                        cutter.piece(&part.text);
+                    }
+                }
+                Ok(())
+            })
+            .await?;
+            Ok::<_, Stopped>(())
+        };
+        match within(until, read).await? {
+            Ok(()) => Ok(Some(cutter.end())),
+            // The draft does without it, if there is still time for one. The connection may be
+            // lost, so nobody uses it again.
+            Err(_) => {
+                self.connected = None;
+                Ok(None)
+            }
         }
     }
 

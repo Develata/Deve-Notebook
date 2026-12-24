@@ -1,0 +1,836 @@
+//! P7 part 5: what a rejected `doc edit` leaves of its input, with the product binary, and
+//! with the library's CLI where one is killed or a file fails.
+#![cfg(unix)]
+
+#[allow(dead_code)]
+mod common;
+
+use common::{
+    Fixture,
+    cli::{ask, root, said},
+    host::Host,
+    killed::killed,
+    reads::{Peer, make, node, splice},
+    relay::{Fate, answered, behind, method},
+    streams::read_text,
+    writes::{
+        Told, action, base, commits, created, entries, files, heard, inside, leave, listing,
+        request, status_of, tell, text, with_cli,
+    },
+};
+use deve_app::{
+    journal::{Journal, Target, TargetKind, step::End},
+    session::{Link, Place},
+    state::StateRoot,
+    steps,
+};
+use deve_ledger::store::codec::RequestKey;
+use deve_model::{
+    BranchId, Frontier, NodeId, NodeKind, OpId,
+    json::Encode,
+    request::{Command, CommandBase, EditInput, Splice},
+    wire::{At, Empty, Error, ReceiptState, StatusOutcome},
+};
+use serde_json::{Value, json};
+use std::{
+    fs::{self, Permissions},
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::Duration,
+};
+
+#[test]
+fn cli_child() {
+    common::killed::child();
+}
+
+fn id(value: impl Encode) -> String {
+    value.to_json().trim_matches('"').to_owned()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// What the document of a [`Case`] has at the base of its edit.
+const OLD: &str = "one 🙂two\r\nthree";
+/// The same after another's edit, which took the first word away.
+const NEW: &str = "1 🙂two\r\nthree";
+
+/// The edit, and what each of its splices covers.
+const EDIT: [(u32, u32, &str, &str); 4] = [
+    (0, 3, "ONE", "one"),
+    (4, 2, "", "🙂t"),
+    (8, 0, "\n\"q\" \u{202e}\u{7}é", ""),
+    (10, 5, "3", "three"),
+];
+
+/// A document whose edit is refused, for either reason and with either input.
+struct Case {
+    f: Fixture,
+    doc: NodeId,
+    /// The version that its edit is based on.
+    old: OpId,
+    /// The host has no room for an op, however small. Otherwise others changed the same text.
+    narrow: bool,
+}
+
+impl Case {
+    async fn new(narrow: bool) -> Self {
+        let f = Fixture::initialized();
+        let (doc, old) = {
+            let host = f.start();
+            let mut peer = host.client().await.0;
+            let doc = make(&f, &mut peer, 300, NodeKind::Doc, NodeId::ROOT, "doc", &[]).await;
+            let old = splice(&f, &mut peer, 301, node(doc), doc, (0, 0), OLD).await;
+            if !narrow {
+                splice(&f, &mut peer, 302, node(doc), old, (0, 3), "1").await;
+            }
+            (node(doc), old)
+        };
+        Self {
+            f,
+            doc,
+            old,
+            narrow,
+        }
+    }
+
+    /// Its host, which also takes a whole text.
+    fn start(&self) -> Host<'_> {
+        let narrow = self.narrow;
+        self.f.start_with(|_, env| {
+            env.tune_engine = Some(Box::new(move |engine| {
+                engine.test_enable_whole_text();
+                if narrow {
+                    engine.test_set_chunk_bound(1);
+                }
+            }));
+        })
+    }
+
+    /// The document's text while none of its edits was taken.
+    fn text(&self) -> &'static str {
+        if self.narrow { OLD } else { NEW }
+    }
+
+    fn code(&self) -> &'static str {
+        match self.narrow {
+            true => "BaseNotRepresentable",
+            false => "BaseConflict:RunBroken",
+        }
+    }
+
+    /// How many ops the store has. Nobody serves it.
+    fn ops(&self) -> usize {
+        self.f.open().test_read().unwrap().ops().unwrap().len()
+    }
+
+    /// The arguments of `doc edit` with the splices of [`EDIT`].
+    fn args(&self) -> Vec<String> {
+        let base = format!("heads:{}", id(self.old));
+        let edit = EDIT.map(|(pos, len, text, _)| (pos, len, text));
+        let file = splices(&self.f, "input", &edit);
+        ["--path", "/doc", "--base", &base, "--splices", &file]
+            .map(str::to_owned)
+            .into()
+    }
+
+    fn command<'a>(&self, input: EditInput<'a>) -> Command<'a> {
+        Command::DocEdit {
+            doc: self.doc,
+            base: CommandBase {
+                base: [self.old].into(),
+                ..base(9)
+            },
+            merge: false,
+            input,
+        }
+    }
+
+    /// Leave an edit of the document that was never sent.
+    fn left(&self, number: u8, input: EditInput<'_>) -> String {
+        left(&self.f, self.doc, number, self.command(input))
+    }
+
+    /// The one draft that `settled` names, which is of its receipt and its request, and
+    /// private.
+    async fn draft(&self, peer: &mut Peer, settled: &Value, extension: &str) -> PathBuf {
+        let request = &settled["request"];
+        let StatusOutcome::Receipt(receipt) = status_of(&self.f, peer, request).await else {
+            panic!("a rejection is a receipt")
+        };
+        assert!(matches!(receipt.state, ReceiptState::Rejected(_)));
+        let name = format!(
+            "{}-{}-{}.{extension}",
+            request["creating_key"].as_str().unwrap(),
+            request["request_id"].as_str().unwrap(),
+            hex(&receipt.fingerprint),
+        );
+        let path = root(&self.f).join("drafts").join(name);
+        assert_eq!(settled["draft"], path.to_str().unwrap());
+        assert!(settled.get("draft_without_old").is_none(), "{settled}");
+        assert!(
+            settled.get("arguments").is_none(),
+            "the draft has them: {settled}"
+        );
+        assert_eq!(path.metadata().unwrap().mode() & 0o7777, 0o600);
+        path
+    }
+
+    /// The whole draft of [`EDIT`].
+    fn recovery(&self, settled: &Value) -> Value {
+        let splices = EDIT
+            .map(|(pos, len, text, old)| json!({"pos": pos, "len": len, "text": text, "old": old}));
+        json!({
+            "format": "deve-draft",
+            "version": 1,
+            "repo": id(self.f.repo),
+            "branch": "0".repeat(32),
+            "doc": id(self.doc),
+            "base": [id(self.old)],
+            "units": "unicode scalar",
+            "code": self.code(),
+            "request_id": settled["request"]["request_id"],
+            "splices": splices,
+        })
+    }
+}
+
+fn left(f: &Fixture, doc: NodeId, number: u8, command: Command<'_>) -> String {
+    let target = Target {
+        kind: TargetKind::Document,
+        id: doc.0.to_vec(),
+    };
+    let action = action(f, "doc.edit", Some(target), Some("/doc"));
+    leave(f, &action, number, None, request(f, command))
+}
+
+fn splices(f: &Fixture, name: &str, splices: &[(u32, u32, &str)]) -> String {
+    let splices: Vec<Value> = splices
+        .iter()
+        .map(|(pos, len, text)| json!({"pos": pos, "len": len, "text": text}))
+        .collect();
+    let file = f.base.path().join(name);
+    fs::write(&file, serde_json::to_string(&splices).unwrap()).unwrap();
+    file.to_str().unwrap().to_owned()
+}
+
+fn read(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+fn refs(args: &[String]) -> Vec<&str> {
+    args.iter().map(String::as_str).collect()
+}
+
+/// For positional edits, together with `cli_refused_draft_no_write`.
+#[test]
+fn cli_draft_recovery() {
+    with_cli(async {
+        for narrow in [false, true] {
+            let case = Case::new(narrow).await;
+            let (f, ops) = (&case.f, case.ops());
+            let host = case.start();
+            let mut peer = host.client().await.0;
+            let args = case.args();
+            let args = refs(&args);
+
+            let told = tell(f, &["doc", "edit"], &args);
+            assert_eq!((told.exit, told.code()), (1, case.code()), "{told:?}");
+            let settled = told.own();
+            let draft = case.draft(&mut peer, settled, "json").await;
+            assert_eq!(read(&draft), case.recovery(settled));
+            assert_eq!(files(f, "drafts").len(), 1);
+            assert!(entries(f).is_empty());
+            // One splice on each line, for whoever reads it with their own eyes.
+            let lines = fs::read_to_string(&draft).unwrap().lines().count();
+            assert_eq!(lines, EDIT.len() + 2);
+
+            // The same for people. It is another request, and so has a draft of its own.
+            let (exit, out, err) = said(ask(f, &["doc", "edit"], &args));
+            assert_eq!(exit, 1, "{err}");
+            let named = out.lines().find_map(|line| line.strip_prefix("  draft "));
+            let named = Path::new(named.unwrap_or_else(|| panic!("{out}")));
+            assert_ne!(named, draft);
+            let (mut again, first) = (read(named), read(&draft));
+            again["request_id"] = first["request_id"].clone();
+            assert_eq!(again, first);
+            assert_eq!(files(f, "drafts").len(), 2);
+
+            // Nothing of it is in the store, whoever looks.
+            assert_eq!(text(&mut peer, case.doc).await, case.text());
+            drop(peer);
+            drop(host);
+            assert_eq!(case.ops(), ops);
+        }
+    });
+}
+
+/// The same for whole content. The product's CLI takes no whole text before P6's part 9, so
+/// the request is an earlier command's here, and a later one gives its result.
+#[test]
+fn cli_refused_draft_no_write() {
+    const TEXT: &str = "ONE two 🙂\r\n\0\u{202e}\n\n";
+    with_cli(async {
+        for narrow in [false, true] {
+            let case = Case::new(narrow).await;
+            let (f, ops) = (&case.f, case.ops());
+            let entry = case.left(0x41, EditInput::Whole(TEXT));
+            let host = case.start();
+            let mut peer = host.client().await.0;
+            let (told, ends) = match narrow {
+                false => {
+                    let args = case.args();
+                    let told = tell(f, &["doc", "edit"], &refs(&args));
+                    (told, (1, "RecoveredPending"))
+                }
+                true => {
+                    // The entry stays with its input, so nothing is made of it yet.
+                    let sent = tell(f, &["request", "resend"], &[&entry]);
+                    assert_eq!((sent.exit, sent.code()), (1, case.code()), "{sent:?}");
+                    for member in ["draft", "record", "arguments"] {
+                        assert!(sent.earlier().get(member).is_none(), "{sent:?}");
+                    }
+                    assert!(files(f, "drafts").is_empty());
+                    (tell(f, &["request", "abandon"], &[&entry]), (0, ""))
+                }
+            };
+            assert_eq!((told.exit, told.code()), ends, "{told:?}");
+            let settled = told.earlier();
+            assert!(settled["receipt"].to_string().contains(case.code()));
+            let draft = case.draft(&mut peer, settled, "txt").await;
+            assert_eq!(fs::read(&draft).unwrap(), TEXT.as_bytes());
+            assert_eq!(files(f, "drafts").len(), 1);
+            assert!(entries(f).is_empty());
+
+            assert_eq!(text(&mut peer, case.doc).await, case.text());
+            drop(peer);
+            drop(host);
+            assert_eq!(case.ops(), ops);
+        }
+    });
+}
+
+/// The command that made the request can name its user's own file. The product's gets there
+/// with P6's part 9, so this is the work on the entry without the command line around it.
+#[test]
+fn the_users_own_file_is_the_draft_while_it_holds_the_text() {
+    const TEXT: &str = "ONE two";
+    with_cli(async {
+        let case = Case::new(false).await;
+        let f = &case.f;
+        let _host = case.start();
+        let own = f.base.path().canonicalize().unwrap().join("own");
+        let root = StateRoot::open(&root(f)).unwrap();
+        let mut journal = Journal::open(&root).unwrap();
+        let place = Place {
+            exe: common::deve().to_owned(),
+            store: f.store.clone(),
+            instance: f.instance(),
+            repo: f.repo,
+            device_dir: f.device.clone(),
+            runtime_dir: Some(f.run.clone()),
+            uid: f.store.metadata().unwrap().uid(),
+            descriptor: None,
+        };
+        let mut link = Link::new(place, None);
+        for (n, now, file) in [
+            (0x71, TEXT, Some(&*own)),
+            (0x72, "ONE two\n", Some(&*own)),
+            (0x73, TEXT, None),
+        ] {
+            fs::write(&own, now).unwrap();
+            let key = RequestKey {
+                creating_key: f.key(),
+                request_id: [n; 16],
+            };
+            let bytes = request(f, case.command(EditInput::Whole(TEXT)));
+            let action = action(f, "doc.edit", None, Some("/doc"));
+            let mut work = journal.publish(&action, key, None, bytes).unwrap();
+            let mut given = None;
+            let worked = link.work(&mut work, file, |_, _, draft| {
+                given = draft.map(|draft| (draft.path.clone(), draft.without_old));
+                true
+            });
+            let worked = worked.await.unwrap();
+            assert!(matches!(worked.end, End::Dequeued(_)), "{worked:?}");
+            let (path, without_old) = given.expect("a draft");
+            assert!(!without_old, "it has no splices");
+            assert_eq!(fs::read(&path).unwrap(), TEXT.as_bytes());
+            // No copy is made of what the user has.
+            assert_eq!(path == own, n == 0x71);
+            assert_eq!(files(f, "drafts").len(), usize::from(n - 0x71));
+        }
+    });
+}
+
+/// From the draft to the edit that was meant, on the new base.
+#[test]
+fn cli_draft_retry() {
+    with_cli(async {
+        let case = Case::new(false).await;
+        let f = &case.f;
+        let host = case.start();
+        let args = case.args();
+        let told = tell(f, &["doc", "edit"], &refs(&args));
+        let draft = PathBuf::from(told.own()["draft"].as_str().unwrap());
+
+        // Its positions are of the old base, so nobody sends it back by mistake.
+        let as_input = ["--path", "/doc", "--base", "tip"];
+        let as_input = [&as_input[..], &["--splices", draft.to_str().unwrap()]].concat();
+        let refused = tell(f, &["doc", "edit"], &as_input);
+        assert_eq!((refused.exit, refused.code()), (1, "InputUnreadable"));
+        assert!(entries(f).is_empty());
+
+        // The user finds each place by what it had, here from the end on, as every text that
+        // the draft names is there once. The first one is what the other edit changed.
+        let recovered = read(&draft);
+        let mut there = NEW;
+        let mut retry = Vec::new();
+        for splice in recovered["splices"].as_array().unwrap().iter().rev() {
+            let old = splice["old"].as_str().unwrap();
+            let (old, at) = match splice["pos"].as_u64().unwrap() {
+                0 => ("1", 0),
+                8 => ("", there.find("\r\n").unwrap() + "\r".len()),
+                _ => (old, there.find(old).expect("it is still there")),
+            };
+            let pos = there[..at].chars().count() as u32;
+            retry.push((
+                pos,
+                old.chars().count() as u32,
+                splice["text"].as_str().unwrap(),
+            ));
+            there = &there[..at];
+        }
+        retry.reverse();
+        let file = splices(f, "retry", &retry);
+        let args = ["--path", "/doc", "--base", "tip", "--splices", &file];
+        commits(f, &["doc", "edit"], &args);
+        drop(host);
+        let host = f.start();
+        let mut peer = host.client().await.0;
+        let meant = "ONE wo\r\n\"q\" \u{202e}\u{7}é\n3";
+        assert_eq!(text(&mut peer, case.doc).await, meant);
+        drop(peer);
+        drop(host);
+
+        // A whole draft is edited, and sent as the new text of the new base.
+        let _host = case.start();
+        let entry = case.left(0x51, EditInput::Whole("whole\r\n"));
+        let told = tell(f, &["request", "resend"], &[&entry]);
+        assert_eq!(told.exit, 1, "{told:?}");
+        let told = tell(f, &["request", "abandon"], &[&entry]);
+        let draft = fs::read_to_string(told.earlier()["draft"].as_str().unwrap()).unwrap();
+        let mut peer = _host.client().await.0;
+        let tip = tip(&mut peer, case.doc).await;
+        let again = Command::DocEdit {
+            doc: case.doc,
+            base: CommandBase {
+                base: tip,
+                ..base(8)
+            },
+            merge: false,
+            input: EditInput::Whole(&draft),
+        };
+        let entry = left(f, case.doc, 0x52, again);
+        let told = tell(f, &["request", "resend"], &[&entry]);
+        assert_eq!(told.exit, 0, "{told:?}");
+        assert_eq!(text(&mut peer, case.doc).await, "whole\r\n");
+    });
+}
+
+/// The version that a document has now.
+async fn tip(peer: &mut Peer, doc: NodeId) -> Frontier {
+    let version = read_text(peer, doc, At::Tip).await;
+    version.1.heads.expect("few heads").into_iter().collect()
+}
+
+/// A kill at any step leaves the entry or the draft, and with either the input. What the
+/// user made of the draft since then stays.
+#[test]
+fn a_killed_cli_leaves_the_input() {
+    with_cli(async {
+        let mut steps = Vec::new();
+        for stop in 1.. {
+            assert!(stop < 50, "{steps:?}");
+            let case = Case::new(false).await;
+            let f = &case.f;
+            let host = case.start();
+            let mut peer = host.client().await.0;
+            let args = case.args();
+            let mut line = ask(f, &["doc", "edit"], &refs(&args));
+            line.arg("--json");
+            let (mark, out) = (f.base.path().join("mark"), f.base.path().join("out"));
+            let step = match killed(&line, stop, &mark, &out) {
+                Ok(step) => step,
+                Err(exit) => {
+                    assert_eq!(exit, 1);
+                    break;
+                }
+            };
+            steps.push(step.clone());
+            let unborn = steps.len() == 1;
+            let given = fs::read_to_string(&out).unwrap().contains("{\"settled\"");
+            let mut made = files(f, "drafts");
+            made.retain(|name| !name.ends_with(".tmp"));
+            let there = made.len() == 1;
+            // It has its name before anybody is told of it, and before the entry goes.
+            let linked = steps.iter().any(|step| step == "draft-linked");
+            assert_eq!(there, linked, "{step}");
+            let gone = step.starts_with("Unlink") || step.starts_with("SyncGone");
+            assert_eq!(files(f, "journal").len(), usize::from(!gone), "{step}");
+            assert!(!given || there, "{step}");
+            assert!(!gone || given, "{step}");
+            if there {
+                fs::write(root(f).join("drafts").join(&made[0]), "edited since").unwrap();
+            }
+            if unborn {
+                continue;
+            }
+            // The next command starts where that one died, whatever it is about.
+            if !gone {
+                let told = tell(f, &["doc", "edit"], &refs(&args));
+                assert_eq!(told.code(), "RecoveredPending", "{step}: {told:?}");
+                let draft = case.draft(&mut peer, told.earlier(), "json").await;
+                match there {
+                    true => assert_eq!(fs::read(&draft).unwrap(), b"edited since", "{step}"),
+                    false => assert_eq!(read(&draft), case.recovery(told.earlier()), "{step}"),
+                }
+            }
+            assert_eq!(files(f, "drafts").len(), 1, "{step}: one, and no leftover");
+            assert!(files(f, "journal").is_empty(), "{step}");
+        }
+        let names = steps.iter().map(|step| step.split('(').next().unwrap());
+        let names: Vec<_> = names.skip_while(|step| *step != "SyncRecords").collect();
+        let expected = [
+            "SyncRecords",
+            "temp-synced",
+            "draft-linked",
+            "draft-synced",
+            "Give",
+            "Unlink",
+            "SyncGone",
+        ];
+        assert_eq!(names, expected);
+    });
+}
+
+/// Without the text at the base there is a draft all the same, and the output says what is
+/// missing in it. Time that runs out is no such answer: the entry stays for the next one.
+#[test]
+fn a_draft_does_without_what_nobody_can_read() {
+    with_cli(async {
+        for ends in ["cut", "refused", "late"] {
+            let mut case = Case::new(false).await;
+            let held = AtomicBool::new(false);
+            let (front, seen) = behind(&mut case.f, move |text| match (method(text), ends) {
+                (method, _) if method != "view.get" => Fate::Pass,
+                (_, "cut") => Fate::Cut,
+                (_, "refused") => answered(text, &Error::FrontierRefExpired(Empty {})),
+                _ if held.swap(true, Ordering::SeqCst) => Fate::Pass,
+                _ => Fate::Hold,
+            });
+            let _host = case.start();
+            let args = case.args();
+            let args = refs(&args);
+            if ends == "late" {
+                let timed = [&args[..], &["--deadline-ms", "1500"]].concat();
+                let told = tell(&front, &["doc", "edit"], &timed);
+                assert_eq!(
+                    (told.exit, told.code()),
+                    (3, "DeadlineExceeded"),
+                    "{told:?}"
+                );
+                assert!(told.settled.is_empty(), "{told:?}");
+                assert_eq!(
+                    (entries(&front).len(), files(&front, "drafts").len()),
+                    (1, 0)
+                );
+                // The next one has an answer.
+                let told = tell(&front, &["doc", "edit"], &args);
+                assert_eq!(told.code(), "RecoveredPending", "{told:?}");
+                let draft = told.earlier()["draft"].as_str().unwrap().to_owned();
+                assert_eq!(read(Path::new(&draft)), case.recovery(told.earlier()));
+                continue;
+            }
+            let told = tell(&front, &["doc", "edit"], &args);
+            assert_eq!(
+                (told.exit, told.code()),
+                (1, case.code()),
+                "{ends}: {told:?}"
+            );
+            let settled = told.own();
+            assert_eq!(settled["draft_without_old"], true);
+            let draft = read(Path::new(settled["draft"].as_str().unwrap()));
+            let mut expected = case.recovery(settled);
+            for splice in expected["splices"].as_array_mut().unwrap() {
+                splice.as_object_mut().unwrap().remove("old");
+            }
+            assert_eq!(draft, expected);
+            assert!(seen.methods().contains(&"view.get".to_owned()));
+            let (_, out, _) = said(ask(&front, &["doc", "edit"], &args));
+            let missing = "\n  the draft does not say what it was to replace: ";
+            assert!(out.contains(missing), "{out}");
+            assert!(entries(&front).is_empty());
+        }
+        // An edit that replaces nothing has nothing to read.
+        let mut case = Case::new(true).await;
+        let (front, seen) = behind(&mut case.f, |_| Fate::Pass);
+        let _host = case.start();
+        let base = format!("heads:{}", id(case.old));
+        let file = splices(&front, "input", &[(3, 0, "x"), (4, 0, "y")]);
+        let args = ["--path", "/doc", "--base", &base, "--splices", &file];
+        let told = tell(&front, &["doc", "edit"], &args);
+        assert_eq!(told.code(), case.code(), "{told:?}");
+        let draft = read(Path::new(told.own()["draft"].as_str().unwrap()));
+        assert_eq!(
+            draft["splices"][1],
+            json!({"pos": 4, "len": 0, "text": "y", "old": ""})
+        );
+        assert!(!seen.methods().contains(&"view.get".to_owned()));
+    });
+}
+
+/// The text at the base comes in pages, and a wide base has no name in one message.
+#[test]
+fn a_draft_of_a_long_text_and_a_wide_base() {
+    const HEADS: u16 = 66;
+    with_cli(async {
+        let mut f = Fixture::initialized();
+        let (front, seen) = behind(&mut f, |_| Fate::Pass);
+        let host = f.start();
+        let mut peer = host.client().await.0;
+        let doc = make(&f, &mut peer, 300, NodeKind::Doc, NodeId::ROOT, "doc", &[]).await;
+        let long: &'static str = (0..40_000)
+            .map(|n| char::from_u32(0x4e00 + n % 5000).unwrap())
+            .collect::<String>()
+            .leak();
+        let first = splice(&f, &mut peer, 301, node(doc), doc, (0, 0), long).await;
+        let mut heads = Vec::new();
+        for n in 0..HEADS {
+            // Concurrent with each other, each in a gap of its own.
+            let at = (100 * u32::from(n + 1), 0);
+            heads.push(splice(&f, &mut peer, 400 + n, node(doc), first, at, "+").await);
+        }
+        let doc = node(doc);
+        let wide: Frontier = heads.iter().copied().collect();
+        assert_eq!(wide.len(), usize::from(HEADS));
+        // Somebody else takes away what the edit replaces.
+        splice(&f, &mut peer, 500, doc, heads[0], (0, 10), "gone").await;
+        let splice = |pos, len| Splice {
+            pos,
+            len,
+            text: "new",
+        };
+        let edit = Command::DocEdit {
+            doc,
+            base: CommandBase {
+                base: wide.clone(),
+                ..base(9)
+            },
+            merge: false,
+            input: EditInput::Splices(vec![splice(2, 1), splice(5, 39_990), splice(39_999, 20)]),
+        };
+        let entry = left(&front, doc, 0x61, edit);
+        let told = tell(&front, &["request", "resend"], &[&entry]);
+        assert!(told.code().starts_with("BaseConflict:"), "{told:?}");
+        let told = tell(&front, &["request", "abandon"], &[&entry]);
+        let settled = told.earlier();
+        assert!(settled.get("draft_without_old").is_none(), "{settled}");
+        let draft = read(Path::new(settled["draft"].as_str().unwrap()));
+        let named: Vec<String> = wide.iter().map(id).collect();
+        assert_eq!(draft["base"], json!(named));
+        let mut whole: Vec<char> = long.chars().collect();
+        for n in (0..usize::from(HEADS)).rev() {
+            whole.insert(100 * (n + 1), '+');
+        }
+        for splice in draft["splices"].as_array().unwrap() {
+            let [pos, len] = ["pos", "len"].map(|name| splice[name].as_u64().unwrap() as usize);
+            let old: String = whole[pos..pos + len].iter().collect();
+            assert!(splice["old"] == old, "{pos}");
+        }
+        let methods = seen.methods();
+        let named = ["frontier.begin", "frontier.part", "frontier.finish"];
+        let reads = [&named[..], &["view.get"; 3]].concat();
+        assert_eq!(methods[methods.len() - reads.len()..], reads);
+    });
+}
+
+/// Another command's arguments go back to its user, as nothing else keeps them in the open.
+#[test]
+fn the_arguments_of_a_rejected_command_are_said_again() {
+    with_cli(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let mut peer = host.client().await.0;
+        let dir = created(&commits(&f, &["dir", "create"], &["--path", "/dir"]));
+        let doc = created(&commits(&f, &["doc", "create"], &["--path", "/dir/a\tb"]));
+        commits(&f, &["doc", "create"], &["--path", "/a\tb"]);
+        let (dir, doc, root_id) = (id(dir), id(doc), id(NodeId::ROOT));
+        let other = "0b".repeat(16);
+        let author = "0c".repeat(32);
+        let op = "0d".repeat(32);
+        let rows: [(&[&str], &[&str], Value, &str); 6] = [
+            (
+                &["doc", "create"],
+                &["--parent-id", &dir, "--name", "a\tb"],
+                json!({"parent": dir, "name": "a\tb"}),
+                "\n  argument name \"a\\tb\"\n",
+            ),
+            (
+                &["tree", "move"],
+                &["--id", &doc, "--to-path", "/"],
+                json!({"node": doc, "dst": root_id}),
+                &format!("\n  argument dst \"{root_id}\"\n"),
+            ),
+            (
+                &["tree", "restore"],
+                &["--id", &doc, "--to-id", &dir],
+                json!({"node": doc, "dst": dir}),
+                &format!("\n  argument dst \"{dir}\"\n"),
+            ),
+            (
+                &["undo"],
+                &[&other, "--author", &author],
+                json!({"target_author": author, "target_intent": other}),
+                &format!("\n  argument target_author \"{author}\"\n"),
+            ),
+            (
+                &["redo"],
+                &[&op],
+                json!({"targets": [op]}),
+                &format!("\n  argument targets [\"{op}\"]\n"),
+            ),
+            (
+                &["branch", "remove"],
+                &["work", "--expected", &other],
+                json!({"name": "work", "expected": other}),
+                &format!("\n  argument expected \"{other}\"\n"),
+            ),
+        ];
+        for (words, args, mut expected, line) in rows {
+            let told = tell(&f, words, args);
+            assert_eq!(told.exit, 1, "{words:?}: {told:?}");
+            let settled = told.own();
+            assert!(settled["record"].is_string(), "{settled}");
+            assert!(settled.get("draft").is_none(), "{settled}");
+            let mut arguments = settled["arguments"].clone();
+            if words[0] != "branch" {
+                expected["branch"] = json!(id(BranchId::MAIN));
+                let base = arguments.as_object_mut().unwrap().remove("base").unwrap();
+                assert!(!base.as_array().unwrap().is_empty());
+            }
+            assert_eq!(arguments, expected, "{words:?}");
+            let (exit, out, _) = said(ask(&f, words, args));
+            assert_eq!(exit, 1, "{out}");
+            assert!(format!("{out}\n").contains(line), "{words:?}: {out}");
+        }
+        // One that was done says nothing of it.
+        let done = commits(&f, &["anchor", "create"], &["v1", "--message", "first"]);
+        assert!(done.get("arguments").is_none(), "{done}");
+        assert!(files(&f, "drafts").is_empty());
+        assert_eq!(listing(&mut peer, NodeId::ROOT).await.len(), 2);
+    });
+}
+
+/// A draft that cannot be made keeps the entry, and with it the input. Nothing is repaired.
+#[test]
+fn an_entry_stays_until_its_draft_is_durable() {
+    with_cli(async {
+        let case = Case::new(false).await;
+        let f = &case.f;
+        let _host = case.start();
+        let args = case.args();
+        let drafts = root(f).join("drafts");
+        let stays = |told: Told, exit: i32, code: &str| {
+            assert_eq!((told.exit, told.code()), (exit, code), "{told:?}");
+            assert!(told.settled.is_empty(), "{told:?}");
+            assert_eq!(entries(f).len(), 1);
+        };
+        common::private(&root(f));
+        common::private(&drafts);
+        fs::set_permissions(&drafts, Permissions::from_mode(0o755)).unwrap();
+        let told = tell(f, &["doc", "edit"], &refs(&args));
+        stays(told, 3, "StateInsecure");
+        assert!(files(f, "drafts").is_empty());
+        fs::set_permissions(&drafts, Permissions::from_mode(0o700)).unwrap();
+        // The entry is an earlier command's now. The second of these finds a draft whose name
+        // may not last, as its maker stopped at the fsync.
+        for _ in 0..2 {
+            let mut line = ask(f, &["doc", "edit"], &refs(&args));
+            line.arg("--json");
+            let directory = drafts.clone();
+            let edit = inside(&line, move |step| {
+                if step == "draft-linked" {
+                    steps::break_syncs(&directory);
+                }
+            });
+            let (exit, out) = edit.join().unwrap();
+            stays(heard(exit, &out), 1, "StateIo");
+            assert_eq!(files(f, "drafts").len(), 1);
+        }
+        let told = tell(f, &["doc", "edit"], &refs(&args));
+        assert_eq!(told.code(), "RecoveredPending", "{told:?}");
+        let draft = told.earlier()["draft"].as_str().unwrap();
+        assert_eq!(read(Path::new(draft)), case.recovery(told.earlier()));
+        assert_eq!(files(f, "drafts").len(), 1);
+        assert!(entries(f).is_empty());
+    });
+}
+
+/// A draft is a step with an effect, so the clock is read before it, also where nothing had to
+/// be asked for it.
+#[test]
+fn a_draft_is_not_made_out_of_time() {
+    const LIMIT: Duration = Duration::from_secs(4);
+    with_cli(async {
+        let case = Case::new(true).await;
+        let f = &case.f;
+        let _host = case.start();
+        let base = format!("heads:{}", id(case.old));
+        let file = splices(f, "input", &[(3, 0, "x")]);
+        let args = ["--path", "/doc", "--base", &base, "--splices", &file];
+        let limit = LIMIT.as_millis().to_string();
+        let mut line = ask(f, &["doc", "edit"], &args);
+        line.args(["--json", "--deadline-ms", &limit]);
+        let edit = inside(&line, |step| {
+            if step.starts_with("SyncRecords") {
+                thread::sleep(LIMIT);
+            }
+        });
+        let (exit, out) = edit.join().unwrap();
+        let told = heard(exit, &out);
+        assert_eq!(
+            (told.exit, told.code()),
+            (3, "DeadlineExceeded"),
+            "{told:?}"
+        );
+        assert!(told.settled.is_empty(), "{told:?}");
+        assert_eq!((entries(f).len(), files(f, "drafts").len()), (1, 0));
+        let told = tell(f, &["doc", "edit"], &args);
+        assert_eq!(told.code(), "RecoveredPending", "{told:?}");
+        assert_eq!(files(f, "drafts").len(), 1);
+    });
+}
+
+/// Drafts have to survive the store, so they are not in it.
+#[test]
+fn drafts_are_outside_the_store() {
+    with_cli(async {
+        let case = Case::new(false).await;
+        let f = &case.f;
+        let _host = case.start();
+        commits(f, &["dir", "create"], &["--path", "/dir"]);
+        let inside = f.store.join("drafts");
+        common::private(&inside);
+        std::os::unix::fs::symlink(&inside, root(f).join("drafts")).unwrap();
+        let args = case.args();
+        let told = tell(f, &["doc", "edit"], &refs(&args));
+        assert_eq!((told.exit, told.code()), (1, "StateInsecure"), "{told:?}");
+        assert!(entries(f).is_empty());
+        assert!(files(f, "rejected").is_empty());
+    });
+}
