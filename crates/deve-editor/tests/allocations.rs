@@ -179,6 +179,8 @@ fn the_editor_does_not_see_the_length() {
         let (next, _) = cost(|| editor.insert(0, "字").unwrap());
         let (idle, _) = cost(|| (editor.next_call(), editor.selection()));
         assert_eq!(idle, (0, 0));
+        // The batch has 603 bytes by now, and a key does not copy them.
+        assert!(next.1 < 512, "{next:?}");
         editor.end_step(0);
         let requests = editor.requests();
         let [Request::Submit { edit, .. }] = requests[..] else {

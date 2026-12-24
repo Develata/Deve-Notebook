@@ -172,6 +172,60 @@ fn other_kinds_and_places_are_other_edits() {
     assert_eq!(pair.session.view(), pair.host.text());
 }
 
+/// A deletion goes on with the last one only where the caret is.
+#[test]
+fn a_deletion_at_another_place_is_another_step() {
+    let mut pair = Pair::new("abcdefgh");
+    select(&mut pair.session, 5, 5);
+    // Backspace, the other key, and a place where the caret is not.
+    for (from, to) in [(4, 5), (4, 5), (0, 1)] {
+        let delete = |editor: &mut Editor, now| editor.delete(now, Pos(from), Pos(to));
+        pair.session.call(delete).unwrap();
+        pair.session.check();
+    }
+    pair.session.call(Editor::end_step);
+    let (steps, texts): (Vec<_>, Vec<_>) = pair.answer().into_iter().unzip();
+    assert_eq!(texts, ["-2", "-1"]);
+    assert_ne!(steps[0], steps[1]);
+    assert_eq!(pair.host.text(), "bcdgh");
+}
+
+/// The edit in flight already deletes what a draft deletes. So nothing of the
+/// draft is left to submit when it goes back, and there is no step to undo.
+#[test]
+fn a_put_back_of_what_is_on_its_way_does_nothing() {
+    let mut pair = Pair::new("ab");
+    let delete = |editor: &mut Editor, now| editor.delete(now, Pos(1), Pos(2));
+    pair.session.take(paused());
+    pair.session.call(delete).unwrap();
+    pair.session.give_up();
+    pair.session.take(read_write());
+    assert_eq!(pair.session.view(), "ab");
+    pair.session.call(delete).unwrap();
+    pair.session.call(Editor::end_step);
+    let edit = pair.session.in_flight().unwrap();
+    pair.session.put_back(0, Half::Rest);
+    pair.session.check();
+    assert!(pair.session.drafts().is_empty());
+    let pending: Vec<_> = pair
+        .session
+        .editor
+        .pending()
+        .map(|edit| edit.edit)
+        .collect();
+    assert_eq!(pending, [edit]);
+    // If the edit in flight does not come, its draft has the deletion.
+    let (code, then) = (Code::from("no"), Then::Draft);
+    pair.session.take(HostEvent::Refused { edit, code, then });
+    assert!(!pair.session.editor.can_undo());
+    pair.session.put_back(0, Half::Rest);
+    pair.answer();
+    assert_eq!(
+        (pair.session.view(), pair.host.text()),
+        ("a".into(), "a".into())
+    );
+}
+
 #[test]
 fn a_batch_ends_when_nothing_can_be_typed() {
     let mut pair = Pair::new("");
@@ -443,6 +497,97 @@ fn a_lost_undo_can_be_tried_again() {
     assert_eq!(pair.session.editor.lost_undos(), [Reason::Refused(code)]);
     assert!(!pair.session.editor.can_undo());
     assert!(pair.session.drafts().is_empty());
+}
+
+/// Three ways to get lost.
+fn lose(pair: &mut Pair, how: usize) {
+    let edit = pair.session.in_flight().unwrap();
+    let code = Code::from("lost");
+    match how {
+        0 => {
+            pair.session.take(HostEvent::Unknown { edit, code });
+        }
+        1 => {
+            pair.session.give_up();
+        }
+        _ => {
+            let then = Then::Again;
+            pair.session.take(paused());
+            pair.session.take(HostEvent::Refused { edit, code, then });
+            pair.session.take(read_only());
+            pair.session.take(read_write());
+        }
+    }
+    pair.session.sent.clear();
+    assert!(!pair.session.editor.lost_undos().is_empty());
+}
+
+/// What the user typed before an undo got lost does not take the step out of
+/// the list.
+#[test]
+fn a_lost_undo_can_be_tried_again_behind_new_text() {
+    for how in 0..3 {
+        let mut pair = Pair::new("");
+        pair.type_at(0, "a");
+        pair.session.call(Editor::end_step);
+        let step = pair.answer()[0].0;
+        assert!(pair.session.undo());
+        pair.type_at(0, "b");
+        assert!(!pair.session.editor.can_redo(), "a new text ends the redos");
+        lose(&mut pair, how);
+        if pair.session.life() != Life::Idle {
+            // The new text is the last step.
+            assert!(pair.session.undo());
+        }
+        assert!(pair.session.undo());
+        let undone = pair.answer().pop().unwrap().1;
+        assert_eq!(undone, format!("undo {}", step.0));
+        assert!(!pair.session.editor.can_undo());
+    }
+}
+
+/// A redo that got lost was perhaps done. It can be tried again, and a new text
+/// ends that. Then the step counts as one of the document.
+#[test]
+fn a_lost_redo_can_be_tried_again() {
+    for (how, types) in [(0, false), (1, false), (2, false), (0, true), (1, true)] {
+        let mut pair = Pair::new("");
+        pair.type_at(0, "a");
+        pair.session.call(Editor::end_step);
+        let step = pair.answer()[0].0;
+        assert!(pair.session.undo());
+        let undo = pair.answer()[0].0;
+        assert!(pair.session.redo());
+        lose(&mut pair, how);
+        if types {
+            pair.session.replace("b", false);
+            assert!(!pair.session.editor.can_redo());
+            pair.session.undo();
+            assert!(pair.session.undo());
+            assert_eq!(pair.answer().pop().unwrap().1, format!("undo {}", step.0));
+        } else {
+            assert!(!pair.session.editor.can_undo());
+            assert!(pair.session.redo());
+            assert_eq!(pair.answer()[0].1, format!("redo {}", undo.0));
+            assert!(!pair.session.editor.can_redo() && pair.session.editor.can_undo());
+        }
+    }
+}
+
+/// What gets lost says nothing about an undo or a redo that was asked for
+/// after it.
+#[test]
+fn the_last_undo_or_redo_counts() {
+    let mut pair = Pair::new("");
+    pair.type_at(0, "a");
+    pair.session.call(Editor::end_step);
+    pair.answer();
+    assert!(pair.session.undo());
+    pair.answer();
+    assert!(pair.session.redo() && pair.session.undo());
+    lose(&mut pair, 0);
+    let editor = &pair.session.editor;
+    assert!(editor.can_redo() && !editor.can_undo());
 }
 
 // The rest of the interface.

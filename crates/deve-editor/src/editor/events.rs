@@ -124,7 +124,12 @@ impl Editor {
                 let (shown, step) = (joined(self.base().len(), [edit]), edit.step);
                 let shown = self.settle(&shown, &answer.names, report)?;
                 self.steps.is_there(step);
-                self.flight = None;
+                if let Some(edit) = self.flight.take()
+                    && edit.changes().is_none()
+                {
+                    self.steps.done(edit.step, &edit.work);
+                    self.review_steps();
+                }
                 shown
             }
             (Some(_), None) => {
@@ -175,10 +180,11 @@ impl Editor {
         let back = match edit.work {
             Work::Text(_) => self.leave(true, &reason),
             // Nothing on screen depends on it. It can be tried again.
-            Work::Undo(step) | Work::Redo { step, .. } => {
-                self.steps.set(step, None);
+            Work::Undo(_) | Work::Redo { .. } => {
+                self.steps.lost(edit.step, &edit.work);
                 self.lost_undos.push(reason);
                 self.flight = None;
+                self.review_steps();
                 self.nothing()
             }
         };
@@ -250,7 +256,7 @@ impl Editor {
         self.view = view;
         if self.deletions() != before {
             self.backups.differs(self.now);
-            self.forget_steps();
+            self.review_steps();
         }
         Ok(over)
     }

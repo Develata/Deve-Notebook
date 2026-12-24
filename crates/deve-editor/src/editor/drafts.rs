@@ -47,7 +47,7 @@ impl Draft {
         self.id
     }
 
-    /// Why it left the view.
+    /// Why it left the view. If another draft joined it, the later reason.
     pub fn reason(&self) -> &Reason {
         &self.reason
     }
@@ -180,7 +180,7 @@ impl Editor {
         }
         self.drafts.retain(|draft| !draft.is_empty());
         // Others may have done all of it already.
-        self.forget_steps();
+        self.review_steps();
         self.follow = None;
         // From here on the new edits have the text, also on the disk.
         self.backups.hurry();
@@ -286,17 +286,9 @@ impl Editor {
             on = edit.changes().map(|_| edit.id);
         }
         edits.extend(self.queue.drain(..));
-        // Nothing on screen depends on an undo. The last one is taken back
-        // first.
-        for edit in edits.iter().rev() {
-            match edit.work {
-                Work::Text(_) => continue,
-                Work::Undo(step) => self.steps.set(step, None),
-                Work::Redo { step, undo } => self.steps.set(step, Some(undo)),
-            }
-            self.lost_undos.push(reason.clone());
-        }
-        edits.retain(|edit| edit.changes().is_some());
+        // Nothing on screen depends on an undo.
+        let undos = edits.extract_if(.., |edit| edit.changes().is_none());
+        self.lost_undos.extend(undos.map(|_| reason.clone()));
         let under = self.below_the_queue();
         let back = joined(under.len(), &edits).inverse(&under).expect(FITS);
         self.view = under.clone();
@@ -343,16 +335,18 @@ impl Editor {
             self.drafts.push(draft);
             self.backups.hurry();
         }
-        self.forget_steps();
+        self.review_steps();
         back
     }
 
-    /// Forgets the steps of which nothing is left to undo.
-    pub(super) fn forget_steps(&mut self) {
+    /// Something pending has gone or got less, and with it perhaps a step.
+    pub(super) fn review_steps(&mut self) {
         let edits = self.flight.iter().chain(&self.queue);
-        let waits = edits.filter(|edit| edit.changes().is_some() && !edit.is_done());
+        let texts = edits.clone().filter(|edit| edit.changes().is_some());
+        let waits = texts.filter(|edit| !edit.is_done());
         let waits: Vec<_> = waits.map(|edit| edit.step).collect();
-        self.steps.keep(|step| waits.contains(&step));
+        let pending = edits.map(|edit| (edit.step, &edit.work));
+        self.steps.review(&waits, pending);
         if let Some(typing) = &self.typing
             && !self.steps.has(typing.step)
         {

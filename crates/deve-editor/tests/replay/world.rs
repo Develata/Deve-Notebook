@@ -92,11 +92,25 @@ impl Typed {
     }
 }
 
-/// A step of the user with text, and the undo that took it back.
-#[derive(Clone, Copy, Debug)]
-struct Mine {
+/// An undo or a redo that the user asked for, with its own number and the step
+/// that it is for. If it got lost and cannot have been done, it is not here.
+#[derive(Clone, Debug)]
+struct Asked {
+    own: StepId,
     step: StepId,
-    undone: Option<StepId>,
+    undoes: bool,
+    /// Nobody can say whether it was done.
+    lost: bool,
+    waits: bool,
+}
+
+/// What the user can do with a step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Can {
+    Undo,
+    /// Take back this undo.
+    Redo(StepId),
+    Nothing,
 }
 
 /// What becomes of the edit in flight.
@@ -134,9 +148,13 @@ pub struct World {
     typed: BTreeMap<Ident, u64>,
     /// What the user typed and deleted before it was submitted.
     given_up: BTreeSet<Ident>,
-    /// The steps with text, and what the ledger has of each undo.
-    steps: Vec<Mine>,
+    /// The steps with text, and the undos and redos, in their order.
+    steps: Vec<StepId>,
+    asked: Vec<Asked>,
     last_step: StepId,
+    /// The last number when the user wrote the last text.
+    wrote: StepId,
+    /// What the ledger has of each undo.
     undos: BTreeMap<StepId, OpId>,
     /// The steps with an edit in the document, or perhaps in it.
     may: BTreeSet<StepId>,
@@ -185,7 +203,9 @@ impl World {
             typed: BTreeMap::new(),
             given_up: BTreeSet::new(),
             steps: Vec::new(),
+            asked: Vec::new(),
             last_step: StepId(0),
+            wrote: StepId(0),
             undos: BTreeMap::new(),
             may: BTreeSet::new(),
             lost_undos: 0,
@@ -380,45 +400,68 @@ impl World {
     /// The last edit has the user's new text.
     fn begin_step(&mut self) {
         self.follow = None;
-        self.steps.retain(|mine| mine.undone.is_none());
+        self.wrote = self.last_step;
         // Others may have done all of it already. Then it is not there.
         let last = self.session.editor.pending().last().map(|edit| edit.step);
         if let Some(step) = last.filter(|step| *step > self.last_step) {
             self.last_step = step;
-            self.steps.push(Mine { step, undone: None });
+            self.steps.push(step);
         }
     }
 
     /// The steps of which something is in the document, or may be, or is on its
     /// way.
-    fn steps(&self) -> impl DoubleEndedIterator<Item = Mine> {
+    fn steps(&self) -> impl DoubleEndedIterator<Item = (StepId, Can)> {
         let pending = self.session.editor.pending();
         let has_text = |changes: &Changes| !changes.is_identity();
         let pending = pending.filter(|edit| edit.changes.is_some_and(has_text));
         let mut there: BTreeSet<_> = pending.map(|edit| edit.step).collect();
         there.extend(&self.may);
         let steps = self.steps.iter().copied();
-        steps.filter(move |mine| there.contains(&mine.step))
+        let steps = steps.filter(move |step| there.contains(step));
+        steps.map(|step| (step, self.can(step)))
+    }
+
+    /// The last undo or redo of a step counts that did not get lost. A new text
+    /// ends the redos.
+    fn can(&self, step: StepId) -> Can {
+        let mut perhaps = false;
+        for asked in self.asked.iter().rev().filter(|asked| asked.step == step) {
+            match (asked.undoes, asked.lost) {
+                (true, true) => {}
+                (false, true) => perhaps = true,
+                (false, false) => return Can::Undo,
+                (true, false) if asked.own > self.wrote => return Can::Redo(asked.own),
+                // Nobody can redo it, but a lost redo may have done it.
+                (true, false) if perhaps => return Can::Undo,
+                (true, false) => return Can::Nothing,
+            }
+        }
+        Can::Undo
     }
 
     /// The step that an undo must take: the last one that is not undone.
     fn to_undo(&self) -> Option<StepId> {
-        let step = self.steps().rev().find(|mine| mine.undone.is_none());
-        step.map(|mine| mine.step)
+        let step = self.steps().rev().find(|(_, can)| *can == Can::Undo);
+        step.map(|(step, _)| step)
     }
 
-    /// The step that a redo must take: the one that was undone last.
-    fn to_redo(&self) -> Option<Mine> {
-        self.steps().find(|mine| mine.undone.is_some())
+    /// The step that a redo must take, the one that was undone last, and its
+    /// undo.
+    fn to_redo(&self) -> Option<(StepId, StepId)> {
+        self.steps().find_map(|(step, can)| match can {
+            Can::Redo(undo) => Some((step, undo)),
+            Can::Undo | Can::Nothing => None,
+        })
     }
 
     fn control(&mut self, a: u16) {
         let undo = self.to_undo().filter(|_| a.is_multiple_of(4));
         let redo = self.to_redo().filter(|_| undo.is_none());
         let control = match (redo, self.to_undo()) {
-            (Some(mine), _) => {
+            (Some((step, undo)), _) => {
                 assert!(self.session.redo());
-                (Action::Redo(mine.undone.unwrap()), mine.step)
+                (Action::Redo(undo), step)
             }
             (None, Some(step)) => {
                 assert!(self.session.undo());
@@ -432,19 +475,19 @@ impl World {
         };
         let own = self.session.editor.pending().last().unwrap().step;
         self.last_step = own;
-        self.set_undone(control.1, redo.is_none().then_some(own));
+        self.asked.push(Asked {
+            own,
+            step: control.1,
+            undoes: redo.is_none(),
+            lost: false,
+            waits: true,
+        });
         self.queue.push_back(Typed {
             control: Some(control),
             ..Typed::default()
         });
         (self.same_step, self.follow) = (false, Some(own));
         self.settle();
-    }
-
-    fn set_undone(&mut self, step: StepId, undone: Option<StepId>) {
-        for mine in self.steps.iter_mut().filter(|mine| mine.step == step) {
-            mine.undone = undone;
-        }
     }
 
     /// The user looks first whether text that may be in the document is there.
@@ -1005,7 +1048,7 @@ impl World {
             }
             5 => {
                 // The user, on another device.
-                let step = pick(&self.steps, b)?.step.0;
+                let step = pick(&self.steps, b)?.0;
                 let mut ops = self.ledger.ops_of(USER, step);
                 ops.find(|op| past.contains(op))
                     .map(|_| Kind::Undo { author: USER, step })?
@@ -1176,11 +1219,13 @@ impl World {
                     self.queue.push_front(flight);
                 }
                 (Goes::Refused, Some((_, step))) => {
-                    self.steps.retain(|mine| mine.step != step);
+                    self.steps.retain(|mine| *mine != step);
                     self.lost_undos += 1;
                 }
-                (Goes::Perhaps, Some((_, step))) => {
-                    self.set_undone(step, None);
+                (Goes::Perhaps, Some(_)) => {
+                    let mut asked = self.asked.iter_mut();
+                    let asked = asked.find(|asked| Some(asked.own) == steps).unwrap();
+                    (asked.lost, asked.waits) = (true, false);
                     self.lost_undos += 1;
                 }
                 (Goes::Refused, None) => {
@@ -1193,20 +1238,24 @@ impl World {
                     left.push(flight);
                     leaves = true;
                 }
-                (Goes::InDocument | Goes::Stays, _) => self.may.extend(steps),
+                (Goes::InDocument | Goes::Stays, _) => {
+                    let mut asked = self.asked.iter_mut();
+                    if let Some(asked) = asked.find(|asked| Some(asked.own) == steps) {
+                        asked.waits = false;
+                    }
+                    self.may.extend(steps);
+                }
             }
         }
         if leaves {
             left.extend(self.queue.drain(..));
         }
-        // The last undo is taken back first.
-        for typed in left.iter().rev() {
-            match typed.control {
-                Some((Action::Redo(undo), step)) => self.set_undone(step, Some(undo)),
-                Some((_, step)) => self.set_undone(step, None),
-                None => continue,
-            }
-            self.lost_undos += 1;
+        if leaves {
+            // What was not sent was not done.
+            let flight = flight_step.filter(|_| self.flight.is_some());
+            self.asked
+                .retain(|asked| !asked.waits || Some(asked.own) == flight);
+            self.lost_undos += left.iter().filter(|typed| typed.control.is_some()).count();
         }
         self.left(&chain, &numbers, &on, left);
 

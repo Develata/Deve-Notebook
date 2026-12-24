@@ -94,6 +94,9 @@ impl Editor {
             len: to.0.checked_sub(from.0).ok_or(ChangeError::OutOfOrder)?,
             text: String::new(),
         };
+        if !(from..=to).contains(&self.selection.head) {
+            self.end_typing();
+        }
         let how = How::Typed(Kind::Delete);
         self.write(how, &[splice], |_| Selection::caret(from))
     }
@@ -136,9 +139,7 @@ impl Editor {
         let Some(step) = self.steps.to_undo() else {
             return Ok(false);
         };
-        let own = self.new_step();
-        self.steps.set(step, Some(own));
-        self.command(own, Work::Undo(step));
+        self.command(Work::Undo(step));
         Ok(true)
     }
 
@@ -150,9 +151,7 @@ impl Editor {
         let Some((step, undo)) = self.steps.to_redo() else {
             return Ok(false);
         };
-        let own = self.new_step();
-        self.steps.set(step, None);
-        self.command(own, Work::Redo { step, undo });
+        self.command(Work::Redo { step, undo });
         Ok(true)
     }
 
@@ -163,8 +162,10 @@ impl Editor {
         std::mem::take(&mut self.lost_undos)
     }
 
-    fn command(&mut self, step: StepId, work: Work) {
+    fn command(&mut self, work: Work) {
         self.end_typing();
+        let step = self.new_step();
+        self.steps.ask(step, &work);
         self.queue(step, work, true);
         self.follow = Some(step);
         self.settle_down();
