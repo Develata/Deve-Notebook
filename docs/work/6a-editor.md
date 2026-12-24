@@ -549,8 +549,8 @@ Nothing here is decided, and nothing above depends on it. The interface to input
 For `6a-render.md`, "Interface". Until that is accepted, nothing is built on it.
 
 1. **Input.** It reads the view through an O(1) clone of the rope, or by chunks, and gets for each step the version before, the version after, and the changed ranges. No whole text per frame.
-2. **Positions** as UTF-8 byte offsets of one version, with an affinity. The editor converts from scalars in O(log n). The renderer never returns an offset inside a cluster.
-3. **Vertical movement:** the next and previous visual line for a position and a wanted x, and the x that was used. The editor keeps the wanted x between keys.
+2. **Positions** as UTF-8 byte offsets of one version, with an affinity. The editor converts from scalars in O(log n). The renderer never returns an offset inside a cluster of what is displayed.
+3. **Vertical movement:** the next and previous visual line for a position and a wanted x, and the caret's own x to begin with, in a measure that scrolling and zoom do not change. The editor keeps the wanted x between keys.
 4. **Visual line** start and end for a position, and left and right in mixed-direction text, or a clear statement that movement is logical at first.
 5. **Position at a point,** also outside the text and between lines, and whether the point is on something that is not source text: a formula, a checkbox, an image.
 6. **Caret rectangle** for a position and affinity, also when it is not visible, for scrolling and for the input method's window.
@@ -558,12 +558,19 @@ For `6a-render.md`, "Interface". Until that is accepted, nothing is built on it.
 8. **Stability while dragging.** Active ranges follow the selection. If revealing source moves the layout under the pointer, the same point gives another position. Who freezes the layout until the button is released must be settled there.
 9. **Questions about an old version** are refused as such, not converted silently.
 
-**Checked against the proposal** in `6a-render.md` (its first version, commit `2b69b4289`): all nine are met. For 3, the wanted x of the first key comes from `caret`. For 6, a place outside the laid-out part needs `prepare` first. For 8, `pointer_down` freezes what is revealed. Four points for the acceptance of that interface:
+**Checked against the interface** in `6a-render.md` at `64fbc6d2f`, which the owner has not signed yet: all nine are met. What follows for `E3`:
 
-- **Two things are called `Revision`.** There it is a label of the text on screen, which the editor counts up at every step. Here it is the host's name for a text of the document. One of them should get another name, for example `ViewRevision` there.
-- **`caret` and `Input.selections` must accept every scalar boundary,** not only legal stops. A foreign change can leave the caret on a place that hidden syntax merges with another, and the editor does not know that. It asks `step` only when the user moves.
-- **The text exists twice in a client:** as the editor's rope, whose two versions share nodes, and as the renderer's one string, which comrak needs. Neither can drop its copy: the rope is what makes a key and an answer cheap.
-- **`Plan`** (its R7) names the revision it was computed for. If the view has moved on since, the editor asks again and does not carry the plan over.
+- **For 3:** `caret` gives `x`, counted from the left edge of the text area and without zoom. The editor keeps the one from before the first key and gives it unchanged to each `Up { x }` and `Down { x }`, until another command, a click or an edit of the user's own. A change by others does not end it.
+- **For 5:** a preview that waits or is dimmed shows an older text. A click in it still gives a place in the text of now, but no object and no link. So there is nothing to open or to tick there, only a caret to set.
+- **For 6:** a place outside the laid-out part needs `prepare` first.
+- **For 8:** `pointer_down` holds what is revealed until the button is released.
+- **For 9:** every answer belongs to a `Stamp`, and an old one is refused as `Stale`. `NoLayout` is one of the reasons: the view has had no `update` yet, or none since `follow`. The editor's positions stay good, since it carries them itself. The shell calls `update`, and then the editor asks again. A place that comes from an old layout goes through `Document::map`.
+- **The view does not move a selection to a stop.** What is revealed follows from the offsets as the editor gives them. So the editor gives its selection as it is, after its own rule for clusters (["Positions"](#positions)).
+- **The affinity is the editor's to keep.** `E0`'s `Selection` has none. `E3` keeps the one that `hit` or `step` gave until the next change of the text. After that it is `Before` for a caret, as in "Positions": what others insert there comes behind it.
+
+**One point is new: a stop can lie inside a cluster of the source.** The renderer's stops are boundaries of the displayed text. In `*`, U+0301, `b`, `*` at the start of a line, the first `*` is hidden and the accent is displayed. Between the two is a stop, `{1, After}`. In the source they are one cluster, and there the editor allows no caret. (comrak 1.4.0 reads it as emphasis, and UAX #29 as one cluster: both were run. No view exists yet to ask for the stop.) The editor moves such a place to the edge of the cluster: in the direction of the movement, so that a key always gets on, and to the start for a click. The renderer needs no change for it.
+
+**Of the four points about the first version,** three are settled there: its label is now called `TextRevision`, every character boundary is a valid position, and a `Plan` names its document and revision. The fourth stays as it is: the text exists twice in a client, as the editor's rope, whose two versions share nodes, and as the renderer's one string, which comrak needs.
 
 ## Tests
 
