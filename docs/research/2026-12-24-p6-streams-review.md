@@ -146,3 +146,5 @@ This round supersedes, above: that the session asks its host whether the store h
 - What a run's extra page holds at its peak goes to part 9's measurement.
 
 The fixes are commits `12b242c5e..c89002af6` on `p6-9-live-view`. **They have no independent review yet.** They touch `deve-core`, `deve-protocol` and the host.
+
+After the merge of `main` (`ecb08408f`, which also rewrites P7's `a_close_says_why` to send the cause by `Halt`), two commits more. `f7669b0fc` narrows the order check of `ipc_corruption_stop` and `ipc_read_io_stop` from three connections to two: the third only holds the engine and is dropped before the failure, so its disconnect can reach the engine first, as it did once in the run of the merge. `fe85cd49d` gives the row `ipc_drain_takes_no_call` the sentence `4656a6152` had rewritten, which only the acceptance check saw.
