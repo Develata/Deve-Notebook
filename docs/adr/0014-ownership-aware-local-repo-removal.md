@@ -1,11 +1,16 @@
 # 0014. Ownership-aware local repository removal
 
-- Status: Accepted
+- Status: Deprecated (D117): void
 - Date: 2026-07-20
 - Amended: 2026-07-21 (`A1-S + B1-S + C2′-S` safety refinement)
 - Amended: 2026-07-22 (`D1-SQ + O1-FREEZE` path-safety refinement)
 - Amended: 2026-07-22 (Option A two-stage owner-prepared same-RepoId reincarnation)
 - Amended: 2026-08-24 (ADR 0015 replaces only the unpublished F4/v5 wire-epoch target; repository removal semantics remain accepted)
+
+> **2026-12-24, D117.** This ADR is void. It rests on the catalog, the sessions
+> and the watcher of the legacy system. The host guide says which directories to
+> delete to remove a repository from a machine, and a command comes in Phase 6.
+> The text below is kept as history.
 
 ## Context
 
