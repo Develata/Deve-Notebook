@@ -6,8 +6,7 @@ opaque here. ("h", events) is a text that the host wrote, from the edits and sav
 have the bytes of something else: an empty one, and one that is exactly the beginning of what the host stages.
 The host sees bytes (`eye`), the checks see whose they are. Which version a save is an edit of is the matter of
 bases.py. What joins the two: this model shows that every save is handed over once, or lies in a file, or was
-overwritten outside, and that the list of versions has those that were in the file and no other; that one starts
-from there.
+overwritten outside, and that the list of versions has none that was never in the file; that one starts from there.
 
 Every step of the text is an action of its own. Between any two of them the others may act: programs that
 save in place, by a rename, or as Vim does; one that holds the file open; one that goes through a second
@@ -18,7 +17,10 @@ After a restore that was noticed the user says which side is right, the files or
 What is checked after every step
   LOST     A save that was whole, and that no program outside has overwritten or removed, is in a ledger or in a file.
   TWICE    No save enters a ledger twice, and no text that the host wrote enters the ledger that knows it.
-  LIST     A version joins the list when a publish ends if, and only if, it was in the file. (Not after a restore.)
+  LIST     A version joins the list when a publish ends only if it was in the file. And if it was, unless a loss of
+           power took it out of the file again. (Not after a restore.)
+  SIDE     Once the user has said that the notebook is right, no text that lay in the folder then enters MAIN.
+  NAMES    No rename into .deve/old/ finds its name taken, and no file that nobody knows gets a row.
   END      If all others stop, the host comes to rest: the file has the text of MAIN, no publish is open, no row is
            left, nothing is in .deve/new/, and in .deve/old/ exactly the files that had no row after a restore.
 
@@ -38,8 +40,8 @@ BASE = ("h", frozenset())
 # One store: `main` the events in MAIN, `text` its text, `known` all texts it ever had or took, `taken` the saves it
 # entered, `rec` the text that the record says is in P, `held` the texts that P held, oldest first, `open` the open
 # publish (the numbers of S and of the old file, the text; for the controls also which files S and P are), `old` {name: texts expected}, `runs` the
-# numbers that .deve/run may have, `strange` what holds since it had another one, until P has been judged: "halted",
-# "files" or "notebook", by what the user said; `pc` where its host is, `mem` what only its memory has.
+# numbers that .deve/run may have, `strange` what holds since it had another one, until the old files that have rows and
+# P have been judged: "halted", "files" or "notebook", by what the user said; `pc` where its host is, `mem` what only its memory has.
 Store = namedtuple("Store", "main text known taken rec held open old runs strange pc mem")
 
 
@@ -49,7 +51,7 @@ class Broken(Exception):
 
 class State:
     __slots__ = ("ino", "dur", "names", "dnames", "pend", "st", "writers", "edits", "kills", "cuts", "live", "snap", "copies", "forked", "mark", "dmark",
-                 "shown", "lost", "by")
+                 "shown", "lost", "by", "made", "said")
 
     def copy(self):
         s = State.__new__(State)
@@ -86,22 +88,26 @@ class State:
                 self.snap and (store(self.snap[0]), folder(self.snap[1], True), mark(self.snap[2])))
         ino = tuple((n, self.ino.get(i), self.dur.get(i)) for i, n in files.items() if i is not None)
         return hash((st, names, writers, rest, ino, self.edits, self.kills, self.cuts, frozenset(self.live), self.copies,
-                     self.forked, mark(self.mark), mark(self.dmark), self.shown, frozenset(map(old, self.lost)), self.by))
+                     self.forked, mark(self.mark), mark(self.dmark), self.shown, frozenset(map(old, self.lost)), self.by, self.made, self.said))
 
 
 class Model:
     def __init__(self, way="exchange", writers=("place",), edits=1, kills=0, cuts=0, restores=(), stores=1, lock=True,
-                 ask=True, ordered=True, careful=False, broken=None, end=True):
+                 ask=True, ordered=True, careful=False, broken=None, end=True, only=""):
         self.way, self.writers, self.n = way, writers, (edits, kills, cuts)
         self.restores, self.stores, self.lock, self.ask = restores, stores, lock, ask
         self.ordered, self.careful, self.broken, self.end = ordered, careful, broken, end
+        self.only = only  # for a control: the failure that it has to show, whatever else goes wrong before
 
     def start(self):
         s = State()
         s.ino, s.dur, s.names, s.dnames, s.pend = {0: BASE}, {0: BASE}, {"P": 0}, {"P": 0}, ()
         one = Store(frozenset(), BASE, frozenset({BASE}), (), BASE, (BASE,), None, {}, (0, 0), False, "run", None)
         s.mark = s.dmark = 0
-        s.shown, s.lost, s.by = frozenset(), frozenset(), None
+        s.shown, s.lost, s.by, s.said = frozenset(), frozenset(), None, frozenset()
+        s.made = not self.n[2]  # .deve/ and what is in it survive a loss of power; without one it does not matter
+        if not s.made:
+            one = one._replace(pc="attached")
         s.st = [one] + [one._replace(pc="down")] * (self.stores - 1)
         s.writers = tuple((kind, "idle", None, 0) for kind in self.writers)
         s.edits, s.kills, s.cuts = self.n
@@ -151,6 +157,14 @@ class Model:
             used |= {n[1:] for n in (*s.snap[1], *s.snap[0].old)} | {*(s.snap[0].open or ())[:2]}
         return (str(i) for i in range(99) if str(i) not in used)
 
+    def draws(self, s, t):
+        """What a random number can be: one that nothing knows, or one that a file in old/ or new/ has. That one is
+        drawn again, and one that a row names too."""
+        there = {n[1:] for n in s.names if n[0] in "no"}
+        if self.broken in ("a taken name is replaced", "a taken name is found by the rename alone"):
+            return [next(self.free(s)), *sorted(n[1:] for n in s.lost)]
+        return [x for x in (next(self.free(s)), *sorted(there)) if x not in there and "o" + x not in t.old]
+
     def eye(self, s, i):
         """The bytes of a file, as the host sees them."""
         c = s.ino.get(i)
@@ -172,12 +186,16 @@ class Model:
         if c == HALF:
             raise Broken("the host takes its own half-written text for an outside edit")
         if c[0] == "h":
+            if c in t.known and s.forked:  # MAIN has it, and something else since: it would stand twice, so it is asked
+                return self.aside(t, c, seen)
             if c in t.known:
                 raise Broken("the host takes its own text for an outside edit")
             if not s.forked:
                 raise Broken("a text of the host that its ledger does not know")
         if c in t.taken:
             raise Broken("one save enters the ledger twice")
+        if c in s.said:
+            raise Broken("the user said that the notebook is right, and a text of the folder enters MAIN")
         main = t.main | (c[1] if c[0] == "h" else {c[1]})
         text = ("h", main) if merged or seen != c else c
         return t._replace(main=main, text=text, taken=(*t.taken, c), known=t.known | {seen, text})
@@ -201,11 +219,15 @@ class Model:
         def go(pc, mem=None):
             return lambda n, t: t._replace(pc=pc, mem=mem)
 
-        if t.pc == "down":
+        if t.pc == "attached":
+            step("fsync of each directory that it has made, up to the folder", lambda n, t: (
+                setattr(n, "made", self.broken != "the directories are not made durable"), t._replace(pc="run"))[1])
+        elif t.pc == "down":
             if not self.lock or all(o.pc == "down" for o in s.st):
                 def begin(n, t):
                     used = {n.mark, n.dmark, *(r for o in (*n.st, *(n.snap or ())[:1]) for r in o.runs), *(n.snap or ())[2:]}
-                    strange = "halted" if n.mark not in t.runs and self.broken != "nothing is noticed" else t.strange
+                    strange = "halted" if n.mark not in t.runs and self.broken != "nothing is noticed" else (
+                        t.strange if self.broken != "the answer is not stored" else False)
                     if n.by not in (None, x) and not strange and self.broken != "nothing is noticed":
                         raise Broken("another store has worked in the folder, and nobody notices")
                     return t._replace(runs=(max(used) + 1, n.mark), strange=strange, pc="number")
@@ -213,15 +235,20 @@ class Model:
         elif t.pc == "number":
             step("writes the number into .deve/run", lambda n, t: (setattr(n, "mark", t.runs[0]), t._replace(pc="written down"))[1])
         elif t.pc == "written down":
-            step("fsync .deve/run and its directory", lambda n, t: (setattr(n, "dmark", n.mark if self.broken != "the number is not made durable" else n.dmark),
-                                                                   t._replace(pc="numbered"))[1])
+            step("fsync .deve/run and the directories up to the folder", lambda n, t: (
+                setattr(n, "dmark", n.mark if self.broken != "the number is not made durable" else n.dmark),
+                setattr(n, "made", n.made or self.broken != "the directories are not made durable"), t._replace(pc="numbered"))[2])
         elif t.pc == "numbered":
             runs = t.runs if self.broken == "the former number stays right" else t.runs[:1] * 2
             step("tx: only this number is right from now on", lambda n, t: (setattr(n, "by", x if self.stores > 1 else None),
                                                                             t._replace(runs=runs, pc="halted" if t.strange == "halted" else "start"))[1])
         elif t.pc == "halted":
             for side in ("files", "notebook"):
-                step(f"the user says: the {side} is right", lambda n, t, side=side: t._replace(strange=side, pc="start"))
+                def says(n, t, side=side):
+                    if side == "notebook":
+                        n.said = frozenset(c for c in (n.ino[i] for i in n.names.values()) if type(c) is tuple and c not in t.known and c not in t.taken)
+                    return t._replace(strange=side, pc="start")
+                step(f"the user says: the {side} is right", says)
         elif t.pc == "start":
             self.settle(s, t, step)
         elif t.pc == "ending":
@@ -243,19 +270,21 @@ class Model:
                     return t._replace(pc="written")
                 step("writes the rest of S; fsync S and new/", finish)
         elif t.pc == "written":
-            def begin(n, t):
+            def begin(n, t, Y):
                 X, text = t.mem[0][1:], t.mem[1]
                 ids = (n.names.get("o" + X, n.names.get("n" + X)), n.names.get("P")) if self.broken in (
                     "another file at S means that the swap happened", "the identity decides alone") else (None, None)
-                Y = X if self.way == "exchange" else next(self.free(n))
-                return t._replace(open=(X, Y, text, *ids), pc="opened", mem=None)
-            step("tx: the publish is open", begin)
+                return t._replace(open=(X, Y or X, text, *ids), pc="opened", mem=None)
+            for Y in [None] if self.way == "exchange" else self.draws(s, t):
+                step("tx: the publish is open", lambda n, t, Y=Y: begin(n, t, Y))
         elif t.pc in ("opened", "moved", "ready", "half") and self.staged(t) not in s.names:
             step("S is not there: the call fails", go("start"))
         elif t.pc == "opened":
             n, o = self.staged(t), "o" + t.open[0]
             if n == o or self.broken == "S goes from new/ to P":
                 step("goes on", go("ready"))
+            elif self.taken(s, o):
+                step("the name in old/ is taken: the call fails", go("start"))
             else:
                 step("moves S from new/ to old/", lambda m, t: (self.put(m, **{o: m.names[n], n: None}), t._replace(pc="moved"))[1])
         elif t.pc == "moved":
@@ -337,11 +366,12 @@ class Model:
             step("P is as the record says", lambda n, t: t._replace(strange=False))
         elif t.text != t.rec or i is None:
             if i is None or self.alone(s, i):  # a file with a second name is not published over
-                def stage(n, t):
-                    name = ("o" if self.broken == "staged in old/" else "n") + next(self.free(n))
+                def stage(n, t, x):
+                    name = ("o" if self.broken == "staged in old/" else "n") + x
                     self.put(n, **{name: self.new(n, HALF)})
                     return t._replace(pc="half written", mem=(name, t.text))
-                step("creates S in new/, writes half", stage)
+                for x in self.draws(s, t):
+                    step("creates S in new/, writes half", lambda n, t, x=x: stage(n, t, x))
 
     def entered(self, s, t):
         name, i, c, seen = t.mem
@@ -351,7 +381,7 @@ class Model:
             if cut:
                 t = self.aside(t, c, seen)
             elif seen not in t.known:
-                t = self.take(s, t, c, seen, merged=True)
+                t = self.aside(t, c, seen) if strange == "notebook" and self.broken != "the answer is for P alone" else self.take(s, t, c, seen, merged=True)
             elif c[0] != "h" and c in t.taken:
                 raise Broken("one save enters the ledger twice")
             return t._replace(old=t.old | {name: frozenset({seen})})
@@ -362,7 +392,7 @@ class Model:
         if seen == t.text or seen in t.held[at + 1:]:
             return t._replace(rec=seen, held=held)
         if strange == "notebook":  # what the notebook has is right; what it has not goes to a candidate
-            return (t if seen in t.known else self.aside(t, c, seen))._replace(rec=seen, held=held)
+            return t._replace(rec=seen, held=held) if seen in t.known else self.aside(t, c, seen)._replace(rec=seen)
         if c in t.taken and seen not in t.held:  # the same save, by way of another file
             return t._replace(rec=seen, held=held)
         if seen in t.known and seen in t.held:
@@ -375,6 +405,12 @@ class Model:
     def staged(self, t):
         return ("n" if (t.pc == "opened" or self.broken == "S goes from new/ to P") and self.broken != "staged in old/" else "o") + t.open[0]
 
+    def taken(self, s, name):
+        """No rename into old/ replaces. It never finds the name taken, since it was free when it was drawn."""
+        if name in s.names and self.broken not in ("a taken name is replaced", "a taken name is found by the rename alone"):
+            raise Broken("a rename into old/ finds its name taken")
+        return name in s.names and self.broken != "a taken name is replaced"
+
     def swap(self, s, t, step):
         X, Y = t.open[:2]
         if "P" not in s.names:
@@ -384,6 +420,8 @@ class Model:
             step("exchanges S and P", lambda n, t: (self.put(n, P=n.names[o], **{o: n.names["P"]}), t._replace(pc="swapped"))[1])
         elif self.broken == "a hard link, and a rename that replaces":
             step("links P to old/", lambda n, t: (self.put(n, **{"o" + Y: n.names["P"]}), t._replace(pc="half"))[1])
+        elif self.taken(s, "o" + Y):
+            step("the name in old/ is taken: the call fails", lambda n, t: t._replace(pc="start"))
         else:
             step("moves P to old/", lambda n, t: (self.put(n, P=None, **{"o" + Y: n.names["P"]}),
                                                   t._replace(pc="away" if self.broken != "no fsync between the renames" else "half"))[1])
@@ -408,9 +446,11 @@ class Model:
         X, Y, text = t.open[:3]
         row = frozenset({text, t.rec} | ({HALF} if self.broken == "a beginning of the staged text is expected" else set()))
         old = t.old | {o: row for o in ("o" + X, "o" + Y) if o in s.names}
+        if self.stores == 1 and s.lost & {"o" + X, "o" + Y}:
+            raise Broken("a file that nobody knows gets a row, and is read as an edit of this document")
         whole = lambda name: name in s.names and self.eye(s, s.names[name]) == text
         shown = whole("P") or "n" + X not in s.names and not whole("o" + X) or self.broken == "the staged version always joins the list"
-        if not s.forked and text not in t.held and (shown > (text in s.shown) or not self.n[2] and shown < (text in s.shown)):
+        if not s.forked and text not in t.held and shown != (text in s.shown):
             raise Broken("a version that was never in the file joins the list" if shown else "a version that was in the file is not on the list")
         if "o" + Y in s.names and self.broken == "the old file goes unread when a new P is there":
             del old["o" + Y]
@@ -542,7 +582,7 @@ class Model:
 
     def restore(self, s, how):
         store, files, mark = s.snap
-        s.shown = frozenset()
+        s.shown = s.said = frozenset()  # an answer from before does not hold for this
         if FOLDER in how:
             store = s.st[0]._replace(pc="down", mem=None)
         s.st[0], s.snap, s.forked = store, None, True
@@ -570,7 +610,7 @@ class Model:
         return frozenset(n for n in s.names if n[0] == "o" and n not in t.old and n[1:] not in (t.open or ())[:2])
 
     def power(self, s):
-        out = []
+        out, outcomes = [], []
         sets = [range(len(s.pend) + 1)] if self.ordered else [(0, 1)] * len(s.pend)
         for pick in product(*sets):
             if not self.ordered and any(pick[b] and not pick[a] and not s.pend[b][0] and s.pend[a][1].keys() & s.pend[b][1].keys()
@@ -580,15 +620,25 @@ class Model:
             base.pend = tuple(s.pend[:pick[0]] if self.ordered else (p for p, x in zip(s.pend, pick) if x))
             self.sync_names(base)
             base.names = dict(base.dnames)
+            outcomes.append((base, sorted({s.mark, s.dmark})))
+            if not s.made:  # .deve/ is not there any more, nor the number in it
+                bare = base.copy()
+                bare.names = {n: i for n, i in base.names.items() if n[0] not in "no"}
+                bare.dnames, bare.dmark = dict(bare.names), -1
+                outcomes.append((bare, [-1]))
+        for base, marks in outcomes:
             loose = [i for i in set(base.names.values()) if s.ino[i] != s.dur.get(i)]
             left = lambda i: {s.dur.get(i) or EMPTY, s.ino[i], EMPTY} | ({HALF if s.ino[i] == HALF or s.ino[i][0] == "h" else PART} if s.ino[i] != EMPTY else set())
-            for *contents, base.mark in product(*[sorted(left(i), key=str) for i in loose], sorted({s.mark, s.dmark})):
+            for *contents, base.mark in product(*[sorted(left(i), key=str) for i in loose], marks):
                 n = base.copy()
                 n.ino.update(zip(loose, contents))
                 n.dur, n.dmark = dict(n.ino), n.mark
                 n.cuts -= 1
                 n.st = [t._replace(pc="down", mem=None) for t in n.st]
                 n.writers = tuple((w[0], "done", None, 0) if w[1] != "idle" else w for w in n.writers)
+                if self.broken != "the list has what a loss of power took back":
+                    back = lambda X, text: any(n.ino.get(n.names.get(d + X)) == text for d in "no") and n.ino.get(n.names.get("P")) != text
+                    n.shown -= {t.open[2] for t in n.st if t.open and back(t.open[0], t.open[2])}
                 durable = {s.dur.get(i) for i in s.dnames.values()}
                 n.live = {k for k in n.live if self.found(n, k) or ("e", k) in durable}
                 n.lost = self.unknown(n) if s.forked and not s.copies and s.snap is None else n.lost  # a name can be back, or not there yet
@@ -645,6 +695,8 @@ class Model:
                     self.finishes(s, done)
                 moves = [m for x in range(len(s.st)) for m in self.host(s, x)] + self.outside(s) + self.faults(s)
             except Broken as e:
+                if self.only not in str(e):
+                    continue
                 path, at = [], k
                 while seen[at]:
                     at, label = seen[at]
@@ -679,6 +731,7 @@ for w in (E, T):
         "the power fails in any order, writers that fsync": dict(writers=("place", "rename"), cuts=1, ordered=False, careful=True),
         "a restore, in place": dict(writers=("place",), restores=HOW),
         "a restore, one holds the file": dict(writers=("late",), restores=HOW),
+        "a restore from an earlier run, in place": dict(writers=("place",), restores=HOW, kills=1),
         "a restore, and the power fails": dict(writers=("place",), restores=HOW, cuts=1),
         "the folder alone, from an earlier run": dict(writers=("place",), kills=1, restores=(FOLDER,)),
         "it cannot be asked, renames, a restore, 1 kill": dict(writers=("rename",), kills=1, restores=HOW, ask=False),
@@ -687,7 +740,16 @@ for w in (E, T):
         "a save that is a beginning of what is staged": dict(writers=("begins",), kills=1, cuts=1),
         "an empty save, a restore": dict(writers=("empties",), restores=HOW),
     }.items()}
+# The user's answer survives a kill. With two renames it held once too, in 3.9 million states.
+RUNS |= {f"{E}: a restore of the store from an earlier run, 2 kills": dict(writers=("place",), restores=HOW[:1], kills=2)}
 CONTROLS = {
+    # what the third review found, against the rule as it stood
+    "3-B1: the directories that the host made are not made durable": dict(broken="the directories are not made durable", writers=("rename",), cuts=1, careful=True, only="is gone"),
+    "3-B2: a name that is taken in old/ is replaced": dict(broken="a taken name is replaced", writers=("late",), restores=HOW[1:2], only="is gone"),
+    "3-B2: only the rename finds that a name is taken": dict(broken="a taken name is found by the rename alone", writers=("late",), restores=HOW[1:2]),
+    "3-B2: the same with two renames": dict(way=T, broken="a taken name is replaced", writers=("late",), restores=HOW[1:2], only="is gone"),
+    "3-B3: the user's answer is for P alone": dict(broken="the answer is for P alone", writers=("place",), restores=HOW[:1], kills=1),
+    "3-B3: the user's answer is not stored": dict(broken="the answer is not stored", writers=("place",), restores=HOW[:1], kills=2, only="enters MAIN"),
     # what the second review found, against the rule as it stood
     "F1: a row expects a beginning of the staged text too": dict(broken="a beginning of the staged text is expected", writers=("begins",), kills=1),
     "F2: no rule for a row whose file is missing": dict(broken="no rule for a row whose file is missing", writers=(), kills=1),
@@ -719,6 +781,8 @@ CONTROLS = {
     "the number of the run before stays right": dict(broken="the former number stays right", writers=(), kills=1, restores=(FOLDER,)),
     # not rules but limits: the first is the one that D120 accepts
     "(limit) it cannot be asked, and a program writes after the fixed time": dict(ask=False, writers=("late",)),
+    "(limit) a program has read the new text, and then a loss of power takes it out of the file": dict(
+        broken="the list has what a loss of power took back", writers=(), cuts=1),
     "(limit) the folder alone is put back to a copy from the same run": dict(writers=(), restores=(FOLDER + ", or the same",)),
 }
 
