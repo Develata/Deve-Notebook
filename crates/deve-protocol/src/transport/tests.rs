@@ -76,6 +76,46 @@ fn the_next_message_s_clock_stops_when_one_is_returned() {
         });
 }
 
+/// A read deadline that passes while the caller's `stop` is polled is found by
+/// the pause that follows, not stored as nothing left.
+#[test]
+fn a_deadline_that_passes_in_the_stop_is_not_paused_away() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut limits = HostLimits::default();
+            limits.wire.read_deadline_ms = 200;
+            let (near, far) = tokio::io::duplex(4096);
+            let server = accept_hdr_async_with_config(
+                far,
+                |_: &Request, mut res: Response| {
+                    res.headers_mut().insert(PROTOCOL, NAME.parse().unwrap());
+                    Ok(res)
+                },
+                None,
+            );
+            let (client, server) =
+                futures_util::future::join(Socket::upgrade(near, &limits, false), server).await;
+            let (mut client, mut server) = (client.unwrap(), server.unwrap());
+            // One whole message and half of a second, whose clock now runs.
+            server
+                .get_mut()
+                .write_all(&[0x81, 2, b'o', b'n', 0x81, 4, b't', b'h'])
+                .await
+                .unwrap();
+            assert_eq!(client.message().await.unwrap().as_str(), "on");
+            // The stop takes what is left of the deadline, then completes.
+            let stop = pin!(std::future::poll_fn(|_| {
+                std::thread::sleep(ms(limits.wire.read_deadline_ms) + ms(50));
+                std::task::Poll::Ready(())
+            }));
+            let waited = client.message_or(stop).await;
+            assert!(matches!(waited, Err(Error::Timeout("read"))), "{waited:?}");
+        });
+}
+
 /// A read deadline that has passed when the caller's `stop` completes is still
 /// the end of the connection.
 #[test]

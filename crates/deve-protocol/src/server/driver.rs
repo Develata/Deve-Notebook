@@ -219,7 +219,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin, H: Host>(
         }
 
         let readable = session.can_read();
-        socket.reading(readable);
+        socket.reading(readable)?;
         if readable && let Poll::Ready(event) = socket.read(cx) {
             progress = true;
             match event? {
@@ -239,7 +239,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin, H: Host>(
             if session.phase() != Phase::AwaitHello {
                 hello = None;
             }
-            socket.reading(session.can_read());
+            socket.reading(session.can_read())?;
         }
         let assembly = session.deadline().map(|d| start + Duration::from_millis(d));
         socket.arm(cx, hello.into_iter().chain(assembly).min());

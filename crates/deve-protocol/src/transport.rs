@@ -147,8 +147,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
         })
     }
 
-    pub fn reading(&mut self, enabled: bool) {
-        self.ws.get_mut().reading(enabled, Instant::now());
+    /// Runs or pauses the read deadline. One that has passed is not paused
+    /// away: it is the end, as at [Socket::check].
+    pub fn reading(&mut self, enabled: bool) -> Result<(), Error> {
+        let now = Instant::now();
+        let io = self.ws.get_mut();
+        if !enabled && io.deadline.is_some_and(|end| end <= now) {
+            return Err(Error::Timeout("read"));
+        }
+        io.reading(enabled, now);
+        Ok(())
     }
     pub fn check(&self) -> Result<(), Error> {
         let now = Instant::now();
@@ -271,7 +279,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
         &mut self,
         mut stop: Pin<&mut impl Future<Output = ()>>,
     ) -> Result<Option<Text>, Error> {
-        self.reading(true);
+        self.reading(true)?;
         loop {
             let event = std::future::poll_fn(|cx| {
                 // A deadline that has passed is the end, whatever the caller
@@ -286,12 +294,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
             })
             .await?;
             let Some(event) = event else {
-                self.reading(false);
+                self.reading(false)?;
                 return Ok(None);
             };
             match event {
                 Event::Text(s) => {
-                    self.reading(false);
+                    self.reading(false)?;
                     return Ok(Some(s));
                 }
                 Event::Control => self.drained().await?,
@@ -302,7 +310,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
                         Event::Binary(_) => Some(1003),
                         _ => None,
                     };
-                    self.reading(false);
+                    self.reading(false)?;
                     if let Some(code) = code {
                         self.close(code, "")?;
                     }
