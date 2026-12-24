@@ -555,7 +555,8 @@ pub struct RunReceipt {
     pub raw: String,
     /// The run parameters.
     pub params: RunParams,
-    /// Production judging charge coefficients in events/scalars/links/fixed order.
+    /// P2d's judging charge coefficients in events/scalars/links/fixed order;
+    /// none since the store charges the heap (D106).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replica_charge_coefficients: Option<[u64; 4]>,
     /// The setup record.

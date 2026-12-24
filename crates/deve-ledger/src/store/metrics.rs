@@ -123,17 +123,12 @@ pub(super) struct DeliveryTiming {
 pub struct JudgingReplica(engine::Text);
 
 impl JudgingReplica {
-    /// P2d's charge, no longer the store's (D106): bytes for each event,
-    /// inserted scalar and parent link, and a fixed part. The records of P2d
-    /// and its commands name it; it goes with them.
-    pub const COEFFICIENTS: [u64; 4] = [108, 5, 40, 4644];
-
     /// Events, inserted scalars and own-DAG parent links, in charge order.
     pub fn totals(&self) -> [u64; 3] {
         self.0.metrics_totals().fields()
     }
 
-    /// The same estimated charge used by the judging LRU.
+    /// The charge used by the judging LRU.
     pub fn charge(&self) -> Option<u64> {
         Some(self.0.charge())
     }
