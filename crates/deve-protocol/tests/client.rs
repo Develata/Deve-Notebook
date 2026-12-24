@@ -482,7 +482,7 @@ fn local_size() {
             ));
         };
         futures_util::future::join(host, peer).await;
-        tx.send(Completion::Close).unwrap();
+        tx.send(Completion::Close(None)).unwrap();
         task.await.unwrap().unwrap();
     });
 }
@@ -516,7 +516,7 @@ fn a_close_says_why() {
                 if let Some(cause) = cause {
                     tx.send(Completion::Halt(Some(cause))).unwrap();
                 }
-                tx.send(Completion::Close).unwrap();
+                tx.send(Completion::Close(cause)).unwrap();
             };
             let peer = async {
                 c.call(&hello()).await.unwrap();
@@ -655,7 +655,7 @@ fn unix_bind_and_uploads() {
             });
             tx.send(Completion::Answer(t.answer(Ok(&reply)).ok().unwrap()))
                 .unwrap();
-            tx.send(Completion::Close).unwrap();
+            tx.send(Completion::Close(None)).unwrap();
         };
         let peer = async {
             assert!(matches!(

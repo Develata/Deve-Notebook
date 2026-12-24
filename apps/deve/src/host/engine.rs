@@ -272,7 +272,7 @@ impl Client {
                 Point::Page(self.conn)
             }
             Completion::Halt(_) => Point::Halt(self.conn),
-            Completion::Close => {
+            Completion::Close(_) => {
                 self.sent_close = true;
                 Point::Close(self.conn)
             }
@@ -350,10 +350,8 @@ impl Writer {
                 let reply = self.perform(&mut client, job);
                 self.ring.push_back(client);
                 self.publish();
-                // Every connection, the one just served included, has the cause
-                // before any answer that follows the failure.
                 if healthy && self.failure.is_some() {
-                    self.halt(Some(self.cause()));
+                    self.stop_for_failure();
                 }
                 // A stop or disconnect may have arrived during the store call.
                 // Observe it before handing the answer to the driver.
@@ -405,13 +403,23 @@ impl Writer {
     }
 
     /// Tell every open connection to take no more calls: for a drain, or
-    /// with the store's fatal cause.
+    /// with the store's fatal cause. Nothing follows a Close.
     fn halt(&mut self, cause: Option<ErrorCode>) {
         for c in &mut self.ring {
-            if !c.closed {
+            if !c.closed && !c.sent_close {
                 c.send(Completion::Halt(cause), &*self.hooks);
             }
         }
+    }
+
+    /// The store has failed. Every connection, the one just served included,
+    /// has the cause before any answer that follows, and before the greeting's
+    /// watch and the host say it.
+    fn stop_for_failure(&mut self) {
+        let cause = self.cause();
+        self.halt(Some(cause));
+        let _ = self.opening.send_replace(Err(cause));
+        let _ = self.stop.take().unwrap().send(cause.name());
     }
 
     fn client(&mut self, id: u64) -> &mut Client {
@@ -423,16 +431,23 @@ impl Writer {
 
     fn receive(&mut self, job: Job) -> bool {
         match job {
-            Job::Register { conn, tx, guard } => self.ring.push_back(Client {
-                conn,
-                tx,
-                _guard: guard,
-                session: None,
-                jobs: VecDeque::new(),
-                busy: false,
-                closed: false,
-                sent_close: false,
-            }),
+            Job::Register { conn, tx, guard } => {
+                let mut client = Client {
+                    conn,
+                    tx,
+                    _guard: guard,
+                    session: None,
+                    jobs: VecDeque::new(),
+                    busy: false,
+                    closed: false,
+                    sent_close: false,
+                };
+                // It was in no broadcast: the cause is the first it hears.
+                if self.failure.is_some() {
+                    client.send(Completion::Halt(Some(self.cause())), &*self.hooks);
+                }
+                self.ring.push_back(client);
+            }
             Job::ReplyFree(id) => self.client(id).busy = false,
             Job::Closed(id) => {
                 let c = self.client(id);
@@ -479,12 +494,7 @@ impl Writer {
                     return false;
                 }
                 if self.closing && !c.sent_close {
-                    // A connection that came after the failure was in no
-                    // broadcast: its Close must name the cause too.
-                    if let Some(cause) = cause {
-                        c.send(Completion::Halt(Some(cause)), &*self.hooks);
-                    }
-                    c.send(Completion::Close, &*self.hooks);
+                    c.send(Completion::Close(cause), &*self.hooks);
                 }
             }
             true
@@ -507,10 +517,10 @@ impl Writer {
         }
     }
 
+    /// Only records the failure: [Writer::stop_for_failure] says it, once the
+    /// served connection is back among the others.
     fn fail(&mut self, error: StoreError) {
         self.failure = Some(error);
-        let _ = self.opening.send_replace(Err(self.cause()));
-        let _ = self.stop.take().unwrap().send(self.cause().name());
     }
 
     /// One job. `None`: a pull whose store failed, which no call waits for.

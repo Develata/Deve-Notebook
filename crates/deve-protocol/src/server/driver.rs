@@ -30,10 +30,10 @@ pub enum Completion {
     /// Stop input but continue accepting answers. With the store's fatal
     /// cause, also drop the pushes that wait ([Session::fail]).
     Halt(Option<ErrorCode>),
-    /// Drain both slots, then send Close: with the cause a `Halt` carried,
-    /// else 1001. A cause that comes after this message counts, as long as the
-    /// frame has not been handed to the codec.
-    Close,
+    /// Drain both slots, then send Close: with the store's fatal cause, else
+    /// 1001. The sender decides which when it sends this, and the driver takes
+    /// nothing after it.
+    Close(Option<ErrorCode>),
 }
 
 /// Engine end of the bounded completion channel. A host that answers `hello`
@@ -59,11 +59,11 @@ impl Inbox {
 }
 
 /// At most one suspended call (reads stop), one answer or run of pushes
-/// (until reply_free), three halts (a drain's, and a fatal cause at the failure
-/// and again before the Close) and one Close can coexist, even before the first
-/// receiver poll. This includes a bind queued behind an ordinary call.
+/// (until reply_free), two halts (a drain's and a fatal cause's) and one Close
+/// can coexist, even before the first receiver poll. This includes a bind queued
+/// behind an ordinary call.
 pub fn channel() -> (Sender, Inbox) {
-    let (tx, rx) = mpsc::channel(6);
+    let (tx, rx) = mpsc::channel(5);
     (
         Sender(tx),
         Inbox {
@@ -148,8 +148,8 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin, H: Host>(
     let mut socket = Socket::upgrade(io, &limits, true).await?;
     let start = Instant::now();
     let mut hello = Some(start + ms(limits.hello_ms));
-    // The host asked for the Close; a protocol fault found one.
-    let mut closing = false;
+    // The host asked for the Close, with this reason; a protocol fault found one.
+    let mut closing: Option<Option<ErrorCode>> = None;
     let mut invalid = None;
     let mut sent_close = false;
     poll_fn(|cx| {
@@ -169,12 +169,14 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin, H: Host>(
             });
         }
         // Consume pending control messages before allowing another read, up
-        // to the handover of the Close: the cause may still come after it.
-        while !sent_close && invalid.is_none() && session.phase() != Phase::Closed {
+        // to the host's Close, which is its last word.
+        while closing.is_none()
+            && !sent_close
+            && invalid.is_none()
+            && session.phase() != Phase::Closed
+        {
             match rx.poll_recv(cx) {
                 Poll::Pending => break,
-                // Nothing more is owed once the Close has been asked for.
-                Poll::Ready(None) if closing => break,
                 Poll::Ready(None) => return Poll::Ready(Err(transport::Error::Closed.into())),
                 Poll::Ready(Some(message)) => match message {
                     Completion::Opened(t, author) => session.opened(t, author)?,
@@ -186,15 +188,15 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin, H: Host>(
                     Completion::Pages(subscription, pages) => session.pages(subscription, pages),
                     Completion::Halt(cause) => {
                         match cause {
-                            Some(cause) => session.fail(cause),
+                            Some(_) => session.fail(),
                             None => session.halt(),
                         }
                         hello = None;
                     }
-                    Completion::Close => {
+                    Completion::Close(reason) => {
                         session.halt();
                         hello = None;
-                        closing = true;
+                        closing = Some(reason);
                     }
                 },
             }
@@ -209,8 +211,8 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin, H: Host>(
             if let Some(text) = session.take_reply().or_else(|| session.take_push()) {
                 socket.text(text)?;
                 progress = true;
-            } else if let Some((code, reason)) = if std::mem::take(&mut closing) {
-                Some(match session.cause() {
+            } else if let Some((code, reason)) = if let Some(reason) = closing {
+                Some(match reason {
                     Some(cause) => (fatal(cause), cause.name()),
                     None => (1001, ""),
                 })

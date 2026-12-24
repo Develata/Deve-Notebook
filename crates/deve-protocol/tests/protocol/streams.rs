@@ -418,7 +418,7 @@ fn a_resume_ahead_of_the_cause_succeeds_and_no_run_is_queued_after_it() {
     s.resumed(t, Ok(judged)).unwrap();
     assert_eq!(reply(&mut s)["result"]["subscription"], 1);
     pulled(&mut s);
-    s.fail(ErrorCode::StoreIo);
+    s.fail();
     let free = s.host_mut().free;
     give(&mut s, 1, 100, live(4), None);
     assert_eq!(s.host_mut().free, free + 1);
@@ -639,8 +639,7 @@ fn a_failure_stops_every_call_and_every_push() {
     pulled(&mut s);
     give(&mut s, 1, 100, snapshot(1), None);
     assert!(pulls(&mut s).is_empty());
-    s.fail(ErrorCode::CounterOverflow);
-    assert_eq!(s.cause(), Some(ErrorCode::CounterOverflow));
+    s.fail();
     assert_eq!(s.take_push(), None);
     assert!(!s.can_read());
     assert!(matches!(

@@ -176,8 +176,8 @@ pub struct Session<H: Host> {
     author: Option<ActorId>,
     phase: Phase,
     halted: bool,
-    /// The store's fatal cause, as [Session::fail] was given it.
-    cause: Option<ErrorCode>,
+    /// [Session::fail] was called: the store has failed.
+    failed: bool,
     sent_bind: bool,
     wrote: bool,
     flights: Flights,
@@ -208,7 +208,7 @@ impl<H: Host> Session<H> {
             author: None,
             phase: Phase::AwaitHello,
             halted: false,
-            cause: None,
+            failed: false,
             sent_bind: false,
             wrote: false,
             flights: Flights::default(),
@@ -262,18 +262,15 @@ impl<H: Host> Session<H> {
     pub fn halt(&mut self) {
         self.halted = true;
     }
-    /// [halt](Self::halt) for the store's fatal cause: from here on no message
+    /// [halt](Self::halt) for a store that has failed: from here on no message
     /// is taken and no run is asked for, and the pushes that wait never start.
     /// Call it where the cause arrives among the engine's completions, so that
-    /// the connection sees a prefix of the engine's order (P6, "Failures").
-    pub fn fail(&mut self, cause: ErrorCode) {
+    /// the connection sees a prefix of the engine's order (P6, "Failures"). The
+    /// cause itself comes with the engine's Close.
+    pub fn fail(&mut self) {
         self.halt();
         self.streams.drop_queued();
-        self.cause = Some(cause);
-    }
-    /// The cause [fail](Self::fail) was given: the Close's code.
-    pub fn cause(&self) -> Option<ErrorCode> {
-        self.cause
+        self.failed = true;
     }
     /// Next deadline, also while reads are paused.
     pub fn deadline(&self) -> Option<u64> {
@@ -313,7 +310,7 @@ impl<H: Host> Session<H> {
     /// subscription that has ended are dropped, as is every page after one that
     /// cannot be taken, and every page after [fail](Self::fail).
     pub fn pages(&mut self, subscription: u32, pages: impl IntoIterator<Item = Page>) {
-        if self.phase != Phase::Closed && self.cause.is_none() {
+        if self.phase != Phase::Closed && !self.failed {
             self.streams
                 .pages(subscription, pages, self.reservation.limits());
             self.pump();

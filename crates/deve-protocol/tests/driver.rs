@@ -137,7 +137,7 @@ fn upgrade_and_limit() {
                 assert!(p.task.await.unwrap().is_err());
             } else {
                 assert!(headers.contains("sec-websocket-protocol: deve.v1\r\n"));
-                p.tx.send(Completion::Close).unwrap();
+                p.tx.send(Completion::Close(None)).unwrap();
                 p.close(1001, "").await;
             }
         }
@@ -265,7 +265,7 @@ fn handshake_and_hello() {
         time::advance(Duration::from_secs(1)).await;
         p.tx.send(Completion::Opened(t, None)).unwrap();
         p.json().await;
-        p.tx.send(Completion::Close).unwrap();
+        p.tx.send(Completion::Close(None)).unwrap();
         p.close(1001, "").await;
     });
 }
@@ -334,7 +334,7 @@ fn write_and_assembly_clocks() {
         p.text(r#"{"jsonrpc":"2.0","id":"f","method":"frontier.finish","params":{"upload_id":1}}"#)
             .await;
         assert_eq!(p.json().await["error"]["message"], "UnknownUpload");
-        p.tx.send(Completion::Close).unwrap();
+        p.tx.send(Completion::Close(None)).unwrap();
         p.close(1001, "").await;
     });
 }
@@ -418,15 +418,15 @@ fn suspended_error() {
             assert!(p.jobs.try_recv().is_err());
             p.tx.send(Completion::Halt(Some(ErrorCode::CounterOverflow)))
                 .unwrap();
-            p.tx.send(Completion::Close).unwrap();
+            p.tx.send(Completion::Close(Some(ErrorCode::CounterOverflow)))
+                .unwrap();
             p.close(1011, "CounterOverflow").await;
         }
     });
 }
 
 /// The most that can wait in the inbox before the driver polls it: a failure
-/// and then a drain, or a drain whose Close is already there when a write
-/// fails.
+/// and then a drain, or a drain during which a write fails.
 #[test]
 fn bounded_channel() {
     run(async {
@@ -445,22 +445,16 @@ fn bounded_channel() {
             let cause = || Completion::Halt(Some(ErrorCode::StoreIo));
             let failed = answer(call, Error::StoreIo(FatalDetail { outcome: None }));
             let bound = Completion::Bound(t);
+            let close = Completion::Close(Some(ErrorCode::StoreIo));
             let messages = if drain_first {
-                [
-                    Completion::Halt(None),
-                    Completion::Close,
-                    cause(),
-                    failed,
-                    bound,
-                ]
+                [Completion::Halt(None), cause(), failed, bound, close]
             } else {
-                [cause(), failed, bound, Completion::Halt(None), cause()]
+                [cause(), failed, bound, Completion::Halt(None), close]
             };
-            let last = (!drain_first).then_some(Completion::Close);
             // No driver poll until every nonblocking send has returned.
             std::thread::scope(|s| {
                 s.spawn(|| {
-                    for message in messages.into_iter().chain(last) {
+                    for message in messages {
                         p.tx.send(message).unwrap();
                     }
                 })
@@ -497,7 +491,8 @@ fn a_fatal_cause_stops_input_ahead_of_the_failing_answer() {
         // The answer was taken, and the next thing the host hears is the end
         // of the connection: the second call never reached it.
         assert!(matches!(p.jobs.recv().await, Some(Job::Free)));
-        p.tx.send(Completion::Close).unwrap();
+        p.tx.send(Completion::Close(Some(ErrorCode::StoreIo)))
+            .unwrap();
         p.close(1011, "StoreIo").await;
     });
 }
@@ -549,7 +544,8 @@ fn a_fatal_cause_drops_every_push_not_begun() {
         }
         p.tx.send(Completion::Halt(Some(ErrorCode::StoreIo)))
             .unwrap();
-        p.tx.send(Completion::Close).unwrap();
+        p.tx.send(Completion::Close(Some(ErrorCode::StoreIo)))
+            .unwrap();
         for _ in 0..8 {
             tokio::task::yield_now().await;
         }
@@ -596,11 +592,10 @@ fn halt_and_drain() {
             }),
         ))
         .unwrap();
-        // The drain that follows, and the cause once more before its Close.
+        // The drain that follows, whose Close names the cause.
         p.tx.send(Completion::Halt(None)).unwrap();
-        p.tx.send(Completion::Halt(Some(ErrorCode::StoreCorrupt)))
+        p.tx.send(Completion::Close(Some(ErrorCode::StoreCorrupt)))
             .unwrap();
-        p.tx.send(Completion::Close).unwrap();
         assert_eq!(p.json().await["error"]["message"], "StoreStopped");
         assert!(matches!(p.jobs.recv().await, Some(Job::Free)));
         assert!(matches!(p.jobs.recv().await, Some(Job::Closed)));
@@ -609,7 +604,7 @@ fn halt_and_drain() {
 }
 
 #[test]
-fn the_close_carries_the_cause_known_when_it_is_sent() {
+fn a_close_s_reason_is_the_one_known_when_it_was_issued() {
     run(async {
         let mut p = pair(HostLimits::default(), 4096);
         p.ready().await;
@@ -627,13 +622,13 @@ fn the_close_carries_the_cause_known_when_it_is_sent() {
             .unwrap();
         assert!(matches!(p.jobs.recv().await, Some(Job::Free)));
         // A drain's Close reaches the driver while the answer still fills the
-        // pipe. The store fails before the Close can be written.
-        p.tx.send(Completion::Close).unwrap();
+        // pipe. What is sent behind it is not taken.
+        p.tx.send(Completion::Close(None)).unwrap();
         tokio::task::yield_now().await;
         p.tx.send(Completion::Halt(Some(ErrorCode::StoreIo)))
             .unwrap();
         assert_eq!(p.json().await["id"], "s");
-        p.close(1011, "StoreIo").await;
+        p.close(1001, "").await;
     });
 }
 
@@ -661,7 +656,7 @@ fn full_duplex() {
             panic!()
         };
         assert_eq!(p.json().await["id"], "s");
-        p.tx.send(Completion::Close).unwrap();
+        p.tx.send(Completion::Close(None)).unwrap();
         assert_eq!(p.frame(8).await, [3, 233]);
         p.task.await.unwrap().unwrap();
         assert!(matches!(p.jobs.recv().await, Some(Job::Closed)));
@@ -691,7 +686,7 @@ fn pong_backpressure() {
             assert_eq!(p.frame(10).await, [n; 125]);
         }
         assert!(matches!(p.jobs.recv().await, Some(Job::Call(_))));
-        p.tx.send(Completion::Close).unwrap();
+        p.tx.send(Completion::Close(None)).unwrap();
         p.close(1001, "").await;
     });
 }
