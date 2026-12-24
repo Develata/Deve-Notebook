@@ -1,102 +1,174 @@
 //! A session against a ledger, with other writers, in a random order of events.
 //!
-//! Every inserted scalar is used once, so its value is its identity, and what
-//! moved, came back or was lost shows in plain text.
+//! Letters repeat. Every inserted scalar has a number of its own, its ident,
+//! which the session never sees. From the ledger, the world knows which idents
+//! the screen must show, and compares.
 
 use crate::ledger::{CharId, Kind, Ledger, OpId, Version};
-use crate::session::{Action, End, Session, Submission};
-use deve_editor::{Builder, Changes, OwnRun, Pos, Selection, replaced_middle};
+use crate::session::{
+    Access, Action, Answer, BACKUP_AFTER, Backup, Event, Life, Request, Session, Submission, Then,
+    Words,
+};
+use deve_editor::{Builder, Changes, Confirmed, Name, NameRun, Names, Pos, Role, RunId, Selection};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// One event and the numbers it draws from.
-pub type Event = (u8, u16, u16);
+pub type Draw = (u8, u16, u16);
 
 const USER: u8 = 1;
+const LETTERS: [char; 4] = ['a', 'b', '数', '\u{301}'];
 
-/// Where a submitted edit is.
-#[derive(Debug)]
+type Ident = u32;
+
+/// Which characters the host names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Naming {
+    All,
+    /// All in its texts, but it cannot tell which text the edit became.
+    NoAnswers,
+    /// Only what the user typed.
+    Own,
+    None,
+}
+
+/// What the host has done with the submitted edit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Fate {
     Sent,
-    /// In the ledger since this commit, with the op of each inserted scalar.
+    /// In the ledger since this commit.
     Committed(usize),
-    Refused(End),
+    /// Nothing to do, so there is no commit.
+    Achieved,
+    Refused(Then),
+    Unknown,
 }
 
 #[derive(Debug)]
 struct Transit {
     submission: Submission,
+    /// What is on screen at the submission: the base with the edit.
+    shown: String,
     fate: Fate,
+    names: Vec<NameRun>,
+}
+
+/// An edit as the user made it on screen.
+#[derive(Clone, Debug, Default)]
+struct Typed {
+    undo: bool,
+    /// The scalars it inserts, in order.
+    ids: Vec<Ident>,
+    /// The scalars it deletes, as far as they are in the text before it.
+    gone: BTreeSet<Ident>,
+}
+
+/// What becomes of the edit in flight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Goes {
+    Stays,
+    InDocument,
+    Queued,
+    Perhaps,
+    /// An undo without a trace on screen.
+    Dropped,
 }
 
 #[derive(Debug)]
 pub struct World {
+    naming: Naming,
     ledger: Ledger,
     /// The version after each commit. A revision is an index here.
     commits: Vec<Version>,
     session: Session,
     transit: Option<Transit>,
-    /// For the edit in the ledger that has no answer: its characters, and
-    /// their places in its text.
-    own: BTreeMap<CharId, u32>,
-    /// What the user deleted on screen, for each queued edit and for the one
-    /// in flight.
-    queued: VecDeque<BTreeSet<char>>,
-    flight: BTreeSet<char>,
-    /// What a snapshot replaced by equal text while an edit was in flight. The
-    /// editor takes it for new text.
-    renewed: BTreeSet<char>,
-    /// The commit of the last snapshot. The editor saw none that it skipped.
-    jumped: usize,
-    typed: BTreeSet<char>,
-    /// What the user typed and then deleted.
-    given_up: BTreeSet<char>,
-    /// The steps the user made, and the undos with their ops.
+    /// The letter of each ident, and the ident of each character.
+    letters: Vec<char>,
+    idents: BTreeMap<CharId, Ident>,
+    /// What the screen shows.
+    view: Vec<Ident>,
+    flight: Option<Typed>,
+    queue: VecDeque<Typed>,
+    /// The parts of the drafts: perhaps in the document, and not in it.
+    drafts: Vec<[Vec<Ident>; 2]>,
+    typed: BTreeSet<Ident>,
+    /// What the user typed and deleted before it was submitted.
+    given_up: BTreeSet<Ident>,
+    /// The steps with text, and the undos.
     steps: Vec<u64>,
     undos: BTreeMap<u64, OpId>,
+    /// The next text can belong to the last step.
+    same_step: bool,
+    /// The last undo, if the user has done nothing since.
+    follow: Option<u64>,
+    now: u64,
+    submitted: BTreeSet<u64>,
+    backup: Backup,
+    /// The last call for a snapshot.
+    resync: Option<Request>,
+    /// The queue leaves the view, wherever it was.
+    leaves: bool,
+    /// The next answer places the caret.
+    placed: bool,
     ops: u64,
-    scalars: u32,
     /// What happened, so that a test can show that its cases are not empty.
     pub seen: BTreeMap<&'static str, u32>,
 }
 
 impl World {
-    pub fn new(len: u32) -> Self {
+    pub fn new(len: u32, naming: Naming) -> Self {
+        let empty = Confirmed::new("".try_into().unwrap(), Names::default()).unwrap();
         let mut world = Self {
+            naming,
             ledger: Ledger::default(),
             commits: vec![Version::new()],
-            session: Session::open("", 0),
+            session: Session::open(empty, 0),
             transit: None,
-            own: BTreeMap::new(),
-            queued: VecDeque::new(),
-            flight: BTreeSet::new(),
-            renewed: BTreeSet::new(),
-            jumped: 0,
+            letters: Vec::new(),
+            idents: BTreeMap::new(),
+            view: Vec::new(),
+            flight: None,
+            queue: VecDeque::new(),
+            drafts: Vec::new(),
             typed: BTreeSet::new(),
             given_up: BTreeSet::new(),
             steps: Vec::new(),
             undos: BTreeMap::new(),
+            same_step: false,
+            follow: None,
+            now: 0,
+            submitted: BTreeSet::new(),
+            backup: Backup::default(),
+            resync: None,
+            leaves: false,
+            placed: false,
             ops: 0,
-            scalars: 0,
             seen: BTreeMap::new(),
         };
         if len > 0 {
-            let text = world.fresh(len, 0);
-            world.foreign(0, Kind::Insert { at: 0, text }, &Version::new());
-            world.session = Session::open(&world.ledger.text(&world.commits[1]), 1);
+            let ids = world.fresh(len, 0);
+            let op = world.next_op();
+            world.insert(op, 2, 0, &Version::new(), 0, &ids);
+            world.commits.push([op].into());
+            world.session = Session::open(world.confirmed(1), 1);
+            world.view = world.visible(1);
         }
         world
     }
 
-    /// Scalars never used before: mostly ideographs, now and then a mark that
-    /// joins the cluster before it.
-    fn fresh(&mut self, count: u32, draw: u16) -> String {
-        (0..count)
-            .map(|index| {
-                self.scalars += 1;
-                let mark = (u32::from(draw) + index) % 7 == 1 && self.scalars < 0x70;
-                let from = if mark { 0x300 } else { 0x4e00 };
-                char::from_u32(from + self.scalars).unwrap()
-            })
+    /// New scalars. A mark joins the cluster before it.
+    fn fresh(&mut self, count: u32, draw: u16) -> Vec<Ident> {
+        let first = self.letters.len() as u32;
+        let letters = (0..count).map(|index| {
+            let draw = (u32::from(draw) / 4 + index * 5) % 11;
+            LETTERS[[0, 1, 2, 0, 1, 0, 0, 2, 1, 0, 3][draw as usize]]
+        });
+        self.letters.extend(letters);
+        (first..first + count).collect()
+    }
+
+    fn string<'a>(&self, ids: impl IntoIterator<Item = &'a Ident>) -> String {
+        ids.into_iter()
+            .map(|id| self.letters[*id as usize])
             .collect()
     }
 
@@ -112,27 +184,62 @@ impl World {
         *self.seen.entry(what).or_default() += 1;
     }
 
-    fn head(&self) -> &Version {
-        self.commits.last().unwrap()
+    fn head(&self) -> usize {
+        self.commits.len() - 1
     }
 
-    pub fn run(&mut self, event: Event) {
-        let (kind, a, b) = event;
-        match kind % 16 {
-            0 | 1 => self.type_text(1 + u32::from(b) % 2, a),
-            3 => self.select(a, b),
-            4 => self.delete(a),
-            2 | 5 => self.control(a, b),
-            6 => self.submit(),
-            7 => self.host(a, b),
-            8 | 9 => self.answer(usize::from(a % 3)),
-            10..=12 => self.other_writer(a, b),
-            13 | 14 => self.deliver(usize::from(a % 4)),
-            _ => match a % 3 {
+    /// The idents of the host's text after a commit.
+    fn visible(&self, commit: usize) -> Vec<Ident> {
+        let visible = self.ledger.visible(&self.commits[commit]);
+        visible.iter().map(|char| self.idents[char]).collect()
+    }
+
+    fn name(&self, char: CharId) -> Option<Name> {
+        let named = match self.naming {
+            Naming::All | Naming::NoAnswers => true,
+            Naming::Own => self.ledger.author(char.0) == USER,
+            Naming::None => false,
+        };
+        let mut run = [0; 16];
+        run[..8].copy_from_slice(&char.0.to_le_bytes());
+        named.then_some(Name {
+            run: RunId(run),
+            offset: char.1,
+        })
+    }
+
+    fn confirmed(&self, commit: usize) -> Confirmed {
+        let visible = self.ledger.visible(&self.commits[commit]);
+        let runs = visible.iter().map(|char| NameRun::new(self.name(*char), 1));
+        let names = Names::new(runs.map(Result::unwrap)).unwrap();
+        let text = self.ledger.text(&self.commits[commit]);
+        Confirmed::new(text.as_str().try_into().unwrap(), names).unwrap()
+    }
+
+    pub fn run(&mut self, (kind, a, b): Draw) {
+        let can_type = self.session.access != Access::ReadOnly;
+        match kind % 20 {
+            0 | 1 if can_type => self.type_text(1 + u32::from(b) % 2, a),
+            2 => self.select(a, b),
+            3 if can_type => self.delete(a),
+            4 | 19 if can_type => self.control(a, b),
+            5 | 6 => self.submit(),
+            7 | 8 => self.host(a, b),
+            9 | 10 => self.answer(usize::from(a % 3)),
+            11..=13 => self.other_writer(a, b),
+            14 | 15 => self.deliver(usize::from(a % 4)),
+            16 => match a % 3 {
                 0 => self.snapshot(),
-                _ => self.put_back(),
+                1 => self.lose(),
+                _ if can_type => self.put_back(b),
+                _ => {}
             },
+            17 => self.access(a),
+            18 if a.is_multiple_of(3) => self.abandon(b),
+            18 => self.session.retry(),
+            _ => {}
         }
+        self.pass(u64::from(b % 4));
     }
 
     // The user.
@@ -141,177 +248,256 @@ impl World {
         let view = &self.session.view;
         let place =
             |share: u16| view.floor_grapheme(Pos(u32::from(share) * (view.len() + 1) / 65536));
-        self.session.selection = match b % 2 {
-            0 => Selection::caret(place(a)),
-            _ => Selection {
-                anchor: place(a),
-                head: place(b),
-            },
-        };
+        let (anchor, head) = (place(a), place(b));
+        self.session.select(match b % 2 {
+            0 => Selection::caret(anchor),
+            _ => Selection { anchor, head },
+        });
+        self.follow = None;
     }
 
     fn type_text(&mut self, count: u32, draw: u16) {
-        let text = self.fresh(count, draw);
-        self.typed.extend(text.chars());
-        self.replace(&text, !draw.is_multiple_of(4));
+        let ids = self.fresh(count, draw);
+        self.typed.extend(&ids);
+        self.replace(ids, !draw.is_multiple_of(4));
     }
 
     fn delete(&mut self, draw: u16) {
-        if self.session.selection.is_empty() {
-            let head = self.session.selection.head;
-            self.session.selection.anchor = self.session.view.prev_grapheme(head);
+        let mut selection = self.session.selection;
+        if selection.is_empty() {
+            selection.anchor = self.session.view.prev_grapheme(selection.head);
+            self.session.select(selection);
+            self.follow = None;
         }
-        if !self.session.selection.is_empty() {
-            self.replace("", !draw.is_multiple_of(4));
+        if !selection.is_empty() {
+            self.replace(Vec::new(), !draw.is_multiple_of(4));
         }
     }
 
-    fn replace(&mut self, text: &str, same_step: bool) {
-        // An undo ends a step.
-        let same_step = same_step && self.steps.last().is_some_and(|step| *step > 0);
-        let selection = self.session.selection;
-        let gone: String = self
-            .session
-            .view
-            .chunks(selection.start()..selection.end())
-            .unwrap()
-            .collect();
-        let (_, step) = self.session.replace(text, same_step);
-        self.after_enqueue(gone.chars().collect());
+    fn replace(&mut self, ids: Vec<Ident>, same_step: bool) {
+        let text = self.string(&ids);
+        let same_step = same_step && self.same_step;
+        let (changes, step) = self.session.replace(&text, same_step);
+        self.made(&changes, ids, step);
+    }
+
+    /// The user has made a change on screen.
+    fn made(&mut self, changes: &Changes, ids: Vec<Ident>, step: u64) {
+        let (view, mut gone) = apply(&self.view, changes, &ids);
+        self.view = view;
+        let queued = self.session.pending().count() - usize::from(self.flight.is_some());
+        if queued == self.queue.len() {
+            // It went into the last edit.
+            let last = self.queue.back_mut().unwrap();
+            let own: BTreeSet<_> = last.ids.iter().chain(&ids).copied().collect();
+            self.given_up.extend(own.intersection(&gone));
+            gone.retain(|id| !own.contains(id));
+            last.gone.extend(gone);
+            last.ids = self
+                .view
+                .iter()
+                .filter(|id| own.contains(id))
+                .copied()
+                .collect();
+        } else {
+            let undo = false;
+            self.queue.push_back(Typed { undo, ids, gone });
+        }
         if self.steps.last() != Some(&step) {
             self.steps.push(step);
         }
+        self.same_step = true;
+        self.follow = None;
         self.check();
-    }
-
-    fn after_enqueue(&mut self, gone: BTreeSet<char>) {
-        self.given_up.extend(gone.intersection(&self.typed));
-        if self.queued.len() < self.session.queued() {
-            self.queued.push_back(gone);
-        } else {
-            self.queued.back_mut().unwrap().extend(gone);
-        }
     }
 
     fn control(&mut self, a: u16, b: u16) {
-        if a.is_multiple_of(2) && !self.undos.is_empty() {
-            let undo = self.undos.keys().nth(usize::from(b) % self.undos.len());
-            self.session.redo(*undo.unwrap());
-        } else if let Some(step) = pick(&self.steps, b).filter(|step| **step > 0) {
-            self.session.undo(*step);
+        let base = &self.commits[self.session.revision as usize];
+        let undos = self.undos.iter().filter(|undo| base.contains(undo.1));
+        let undos: Vec<_> = undos.map(|undo| *undo.0).collect();
+        let steps = self.steps.iter().copied();
+        let steps: Vec<_> = steps.filter(|step| self.session.can_undo(*step)).collect();
+        self.follow = Some(if !a.is_multiple_of(4) && !undos.is_empty() {
+            self.session.redo(*pick(&undos, b).unwrap())
+        } else if let Some(step) = pick(&steps, b) {
+            self.session.undo(*step)
         } else {
             return;
-        }
-        self.steps.push(0);
-        self.after_enqueue(BTreeSet::new());
+        });
+        self.queue.push_back(Typed {
+            undo: true,
+            ..Typed::default()
+        });
+        self.same_step = false;
         self.check();
     }
 
-    fn put_back(&mut self) {
-        // Text that may be in the document already would come twice.
-        let ready = self.session.drafts.iter().position(|draft| !draft.perhaps);
-        if let Some(index) = ready {
-            let gone = self.session.put_back(index);
-            self.steps.push(0);
-            self.after_enqueue(gone.chars().collect());
-            self.note("draft put back");
-            self.check();
+    /// The user looks first whether text that may be in the document is there.
+    fn put_back(&mut self, draw: u16) {
+        let stored: BTreeSet<_> = self.idents.values().copied().collect();
+        let mut parts = Vec::new();
+        for (index, draft) in self.session.drafts.iter().enumerate() {
+            let ids = &self.drafts[index][0];
+            let absent = !ids.is_empty() && ids.iter().all(|id| !stored.contains(id));
+            if draft.perhaps.is_some() && absent {
+                parts.push((index, true));
+            }
+            if draft.rest.is_some() {
+                parts.push((index, false));
+            }
         }
+        let Some(&(index, perhaps)) = pick(&parts, draw) else {
+            return;
+        };
+        let ids = std::mem::take(&mut self.drafts[index][usize::from(!perhaps)]);
+        let before = self.session.drafts.len();
+        let (changes, step) = self.session.put_back(index, perhaps);
+        if self.session.drafts.len() < before {
+            let rest = self.drafts.remove(index);
+            assert!(rest.concat().is_empty(), "both parts are back");
+        }
+        self.made(&changes, ids, step);
+        self.note("draft put back");
+    }
+
+    fn abandon(&mut self, draw: u16) {
+        let goes = match (&self.transit, self.session.life()) {
+            (_, Life::Idle) => return,
+            (Some(transit), _) => {
+                // The host may have it done before it hears of it.
+                if transit.fate == Fate::Sent && draw.is_multiple_of(2) {
+                    self.commit(draw);
+                }
+                self.transit = None;
+                self.note("abandoned, and submitted");
+                Goes::Perhaps
+            }
+            (None, _) => Goes::Stays,
+        };
+        self.follow = None;
+        self.leaves = true;
+        self.play(goes, Session::abandon);
+        self.leaves = false;
     }
 
     // The way to the host and back.
 
     fn submit(&mut self) {
-        if let Some(submission) = self.session.submit() {
-            assert!(self.transit.is_none(), "one edit in flight");
-            self.flight = self.queued.pop_front().unwrap();
-            self.transit = Some(Transit {
-                submission,
-                fate: Fate::Sent,
-            });
+        // What others have done already does not go.
+        let sent = usize::from(self.flight.is_some());
+        let queued = self.session.pending().skip(sent);
+        let done = queued.take_while(|item| item.1.is_some_and(Changes::is_identity));
+        for typed in self.queue.drain(..done.count()) {
+            assert!(typed.ids.is_empty(), "typed text goes");
+            *self.seen.entry("nothing left to submit").or_default() += 1;
         }
+        let Some(submission) = self.session.submit() else {
+            return self.check();
+        };
+        assert!(self.transit.is_none(), "one edit in flight");
+        assert!(self.submitted.insert(submission.edit), "a new number");
+        assert_eq!(submission.base, self.session.revision);
+        self.flight = self.queue.pop_front();
+        let shown = match &submission.action {
+            Action::Edit(changes) => {
+                assert!(!changes.is_identity());
+                self.session.base().changed(changes).unwrap().to_string()
+            }
+            _ => self.session.base().to_string(),
+        };
+        self.transit = Some(Transit {
+            submission,
+            shown,
+            fate: Fate::Sent,
+            names: Vec::new(),
+        });
+        self.check();
     }
 
     fn host(&mut self, a: u16, b: u16) {
-        let Some(Transit {
-            submission,
-            fate: Fate::Sent,
-        }) = &self.transit
-        else {
+        let Some(transit) = &mut self.transit else {
             return;
         };
-        let submission = submission.clone();
-        let fate = match a % 12 {
-            0 => Fate::Refused(End::Rebase),
-            1 => Fate::Refused(End::Refused),
-            2 => Fate::Refused(End::Unknown),
-            _ if self.commit(&submission, b) => Fate::Committed(self.commits.len() - 1),
-            _ => Fate::Refused(End::Refused),
+        if transit.fate != Fate::Sent {
+            return;
+        }
+        transit.fate = match a % 16 {
+            0 => Fate::Refused(Then::Again),
+            1 => Fate::Refused(Then::Draft),
+            2 => Fate::Refused(Then::Wait),
+            3 => Fate::Unknown,
+            4 | 5 => {
+                let edit = transit.submission.edit;
+                self.note("waiting");
+                return self.play(Goes::Stays, |session| session.take(Event::Waiting { edit }));
+            }
+            _ => return self.commit(b),
         };
-        self.transit = Some(Transit { submission, fate });
     }
 
-    /// Builds the ops as S2 §2.2 says and commits them. False if there is
-    /// nothing to undo.
-    fn commit(&mut self, submission: &Submission, draw: u16) -> bool {
+    /// Builds the ops as S2 §2.2 says and commits them.
+    fn commit(&mut self, draw: u16) {
+        let transit = self.transit.take().unwrap();
+        let Transit {
+            submission, shown, ..
+        } = transit;
         let base = self.commits[submission.base as usize].clone();
         let mut past = base.clone();
         let step = submission.step;
-        self.own.clear();
+        let mut names = Vec::new();
         match &submission.action {
             Action::Edit(changes) => {
-                let shown = self.session.base().changed(changes).unwrap();
+                let ids = self.flight.as_ref().unwrap().ids.clone();
+                let mut chars = vec![(0, 0); ids.len()];
                 let splices = changes.splices();
-                let mut end: u32 = splices.iter().map(|s| s.text.chars().count() as u32).sum();
+                let mut end = ids.len();
                 for splice in splices.iter().rev() {
-                    let heads = past.clone();
+                    let mut heads = past.clone();
                     let (at, len) = (splice.at.0, splice.len);
                     if len > 0 {
                         let op = self.next_op();
-                        self.ledger
-                            .add(op, USER, step, &heads, Kind::Delete { at, len });
+                        let kind = Kind::Delete { at, len };
+                        self.ledger.add(op, USER, step, &heads, kind);
                         past.insert(op);
                     }
                     // Between the first two targets, else in the left gap.
                     let mut at = if len >= 2 { at + 1 } else { at };
-                    let text: Vec<char> = splice.text.chars().collect();
-                    let mut offset = end - text.len() as u32;
-                    end = offset;
-                    let mut heads = heads;
-                    for chunk in text.chunks(2) {
+                    let mut from = end - splice.text.chars().count();
+                    let text = from..end;
+                    end = from;
+                    for chunk in ids[text].chunks(2) {
                         let op = self.next_op();
-                        let text = chunk.iter().collect();
-                        self.ledger
-                            .add(op, USER, step, &heads, Kind::Insert { at, text });
-                        for index in 0..chunk.len() as u32 {
-                            self.own.insert((op, index), offset + index);
+                        self.insert(op, USER, step, &heads, at, chunk);
+                        for index in 0..chunk.len() {
+                            chars[from + index] = (op, index as u32);
                         }
                         heads.insert(op);
                         past.insert(op);
                         at += chunk.len() as u32;
-                        offset += chunk.len() as u32;
+                        from += chunk.len();
                     }
                 }
+                if !matches!(self.naming, Naming::NoAnswers | Naming::None) {
+                    let runs = chars.iter().map(|char| NameRun::new(self.name(*char), 1));
+                    names = runs.collect::<Result<_, _>>().unwrap();
+                }
                 // Assumption A3: the base with the edit is what is on screen.
-                assert_eq!(self.ledger.text(&past), shown.to_string());
+                assert_eq!(self.ledger.text(&past), shown);
             }
             Action::Undo { step: target } => {
-                let targets: Vec<_> = self.ledger.ops_of(USER, *target).collect();
-                let all = targets.iter().all(|op| base.contains(op));
-                assert!(all, "the base of an undo has the whole step");
-                if targets.is_empty() {
-                    return false;
+                let there = |op| base.contains(&op);
+                if self.ledger.ops_of(USER, *target).any(there) {
+                    let op = self.next_op();
+                    let (author, target) = (USER, *target);
+                    let kind = Kind::Undo {
+                        author,
+                        step: target,
+                    };
+                    self.ledger.add(op, USER, step, &base, kind);
+                    self.undos.insert(step, op);
+                    past.insert(op);
+                    self.note("undo");
                 }
-                let op = self.next_op();
-                let (author, target) = (USER, *target);
-                let kind = Kind::Undo {
-                    author,
-                    step: target,
-                };
-                self.ledger.add(op, USER, step, &base, kind);
-                self.undos.insert(submission.edit, op);
-                past.insert(op);
-                self.note("undo");
             }
             Action::Redo { undo } => {
                 let op = self.next_op();
@@ -321,27 +507,36 @@ impl World {
                 self.note("redo");
             }
         }
-        let mut version = self.head().clone();
-        version.extend(&past);
-        if draw.is_multiple_of(4)
-            && let Some(op) = self.make_foreign(draw, draw.rotate_left(5))
-        {
-            // An op that waited for something in this commit.
-            version.insert(op);
-            self.note("commit wakes another op");
+        let mut fate = Fate::Achieved;
+        if past != base {
+            let mut version = self.commits.last().unwrap().clone();
+            version.extend(&past);
+            if draw.is_multiple_of(4)
+                && let Some(op) = self.make_foreign(draw, draw.rotate_left(5))
+            {
+                // An op that waited for something in this commit.
+                version.insert(op);
+                self.note("commit wakes another op");
+            }
+            self.commits.push(version);
+            fate = Fate::Committed(self.head());
         }
-        self.commits.push(version);
-        true
+        self.transit = Some(Transit {
+            submission,
+            shown,
+            fate,
+            names,
+        });
     }
 
-    /// The commit that the editor may only see together with its answer.
+    /// Up to where the editor may see commits without the answer.
     fn limit(&self) -> usize {
         match &self.transit {
             Some(Transit {
                 fate: Fate::Committed(commit),
                 ..
             }) => commit - 1,
-            _ => self.commits.len() - 1,
+            _ => self.head(),
         }
     }
 
@@ -349,7 +544,7 @@ impl World {
         let from = self.session.head as usize;
         let to = (from + 1 + more).min(self.limit());
         if from < to {
-            let held = self.session.in_flight().is_some();
+            let held = self.session.life() == Life::InFlight || self.session.gap;
             let before = self.session.view.clone();
             self.take_in(from, to, None);
             if held {
@@ -359,199 +554,211 @@ impl World {
         }
     }
 
+    /// The next change gets lost, and the editor sees the one behind it.
+    fn lose(&mut self) {
+        let from = self.session.head as usize + 1;
+        if from > self.head() || self.session.gap {
+            return;
+        }
+        let (changes, _) = self.report(from, self.head(), None);
+        let answer = self.answered().map(|commit| {
+            let names = self.transit.as_ref().unwrap().names.clone();
+            let edit = self.session.in_flight().unwrap();
+            assert!(commit <= self.head());
+            Answer {
+                edit,
+                names,
+                place: None,
+            }
+        });
+        let edit = self.session.in_flight();
+        self.note(match answer {
+            Some(_) => "gap with the answer",
+            None => "gap",
+        });
+        let event = Event::Changed {
+            from: from as u64,
+            to: self.head() as u64,
+            changes,
+            answer,
+        };
+        self.play(Goes::Stays, |session| session.take(event));
+        assert!(self.session.gap);
+        assert_eq!(self.resync.take(), Some(Request::Resync { edit }));
+    }
+
+    /// The commit whose text has the edit in flight, if it has.
+    fn answered(&self) -> Option<usize> {
+        match self.transit.as_ref()?.fate {
+            Fate::Committed(commit) => Some(commit),
+            Fate::Achieved => Some(self.session.head as usize),
+            Fate::Sent | Fate::Refused(_) | Fate::Unknown => None,
+        }
+    }
+
     fn answer(&mut self, more: usize) {
-        let Some(Transit { submission, fate }) = &self.transit else {
+        let Some(transit) = &self.transit else {
             return;
         };
-        let (from, edit) = (self.session.head as usize, submission.edit);
-        match *fate {
+        let (fate, edit) = (transit.fate, transit.submission.edit);
+        assert_eq!(self.session.in_flight(), Some(edit));
+        match fate {
             Fate::Sent => {}
-            Fate::Committed(commit) => {
-                let to = (commit + more).min(self.commits.len() - 1);
-                if to > commit {
+            // The host gives up now and then, though the edit is in.
+            Fate::Committed(_) if self.ops.is_multiple_of(11) => {
+                self.transit = None;
+                self.note("unknown, but committed");
+                self.play(Goes::Perhaps, |s| s.take(Event::Unknown { edit }));
+            }
+            Fate::Committed(_) | Fate::Achieved => {
+                let from = self.session.head as usize;
+                let first = self.answered().unwrap();
+                let to = (first + more).min(self.head());
+                if fate == Fate::Achieved {
+                    self.note("answer without a commit");
+                } else if to > first {
                     self.note("answer with later commits");
                 }
-                // Now and then the answer gets lost, and the host gives up.
-                if self.ops.is_multiple_of(11) {
-                    self.undos.remove(&edit);
-                    self.transit = None;
-                    self.own.clear();
-                    self.end(End::Unknown);
-                    self.note("unknown, but committed");
-                    return;
-                }
-                assert_eq!(self.session.in_flight(), Some(edit));
-                self.transit = None;
-                self.take_in(from, to, Some(commit));
+                self.take_in(from, to, Some(first));
             }
-            Fate::Refused(end) => {
+            Fate::Refused(then) => {
                 self.transit = None;
-                self.end(end);
-                self.note(match end {
-                    End::Rebase => "refused, to be rebased",
-                    End::Refused => "refused",
-                    _ => "unknown, not committed",
+                self.note(match then {
+                    Then::Again => "refused, goes again",
+                    Then::Wait => "refused for now",
+                    Then::Draft => "refused",
+                });
+                let undo = self.flight.as_ref().unwrap().undo;
+                let leaves = then == Then::Draft || self.session.access == Access::ReadOnly;
+                let goes = match undo && leaves {
+                    true => Goes::Dropped,
+                    false => Goes::Queued,
+                };
+                self.play(goes, |s| s.take(Event::Refused { edit, then }));
+            }
+            Fate::Unknown => {
+                self.transit = None;
+                self.note("unknown, not committed");
+                self.play(Goes::Perhaps, |s| s.take(Event::Unknown { edit }));
+            }
+        }
+    }
+
+    /// The editor gets the commits after `from`, up to `to`. The one that is
+    /// named has the edit in flight.
+    fn take_in(&mut self, from: usize, to: usize, first: Option<usize>) {
+        let (changes, place) = self.report(from, to, first);
+        let answer = first.map(|_| {
+            let transit = self.transit.as_ref().unwrap();
+            let undo = !matches!(transit.submission.action, Action::Edit(_));
+            Answer {
+                edit: transit.submission.edit,
+                names: transit.names.clone(),
+                place: place.filter(|_| undo),
+            }
+        });
+        let step = self.transit.as_ref().map(|transit| transit.submission.step);
+        let place = answer.as_ref().and_then(|answer| answer.place);
+        let place = place.filter(|_| self.follow == step && !self.session.gap);
+        self.placed = place.is_some();
+        let goes = match answer {
+            Some(_) if !self.session.gap => Goes::InDocument,
+            _ => Goes::Stays,
+        };
+        if goes == Goes::InDocument {
+            self.transit = None;
+        }
+        let event = Event::Changed {
+            from: from as u64,
+            to: to as u64,
+            changes,
+            answer,
+        };
+        self.play(goes, |session| session.take(event));
+        if let Some(place) = place {
+            let place = self.session.view.ceil_grapheme(place);
+            assert_eq!(self.session.selection, Selection::caret(place));
+            (self.follow, self.placed) = (None, false);
+            self.note("caret goes to the undone text");
+        }
+    }
+
+    /// Some commits as a list of edits, as the wire has them. Also the end of
+    /// the last change of one of them, in the text after all.
+    fn report(&self, from: usize, to: usize, own: Option<usize>) -> (Changes, Option<Pos>) {
+        let len = self.ledger.visible(&self.commits[from]).len() as u32;
+        let mut all = Changes::identity(len);
+        let mut place = None;
+        for commit in from + 1..=to {
+            let old = self.ledger.visible(&self.commits[commit - 1]);
+            let new = self.ledger.visible(&self.commits[commit]);
+            let mut report = Builder::new(old.len() as u32);
+            let mut at = 0;
+            for char in self.ledger.order() {
+                match (old.contains(char), new.contains(char)) {
+                    (true, true) => at += 1,
+                    (true, false) => report.delete(Pos(at), 1).unwrap(),
+                    (false, true) => {
+                        let value = self.ledger.value(*char).to_string();
+                        report.insert(Pos(at), &value, self.name(*char)).unwrap();
+                        at += 1;
+                    }
+                    (false, false) => {}
+                }
+            }
+            let report = report.finish().unwrap();
+            place = place.map(|place| report.map(place, Role::Caret));
+            if own == Some(commit) {
+                let last = report.hunks().next_back();
+                place = last.map(|hunk| {
+                    let end = Pos(hunk.at.0 + hunk.deleted);
+                    let behind = report.len_before() - end.0;
+                    Pos(report.len_after() - behind)
                 });
             }
+            all = all.then(&report).unwrap();
         }
-    }
-
-    /// The editor gets the commits after `from`, up to `to`.
-    fn take_in(&mut self, from: usize, to: usize, answers: Option<usize>) {
-        let mut report = Builder::new(self.ledger.visible(&self.commits[from]).len() as u32);
-        for commit in from..to {
-            self.report(commit, &mut report);
-        }
-        let report = report.finish().unwrap();
-        let before = self.session.revision as usize;
-        let old = self.session.view.to_string();
-        let (caret, was) = (self.session.selection, answers.is_some());
-        let step = self.session.changed(from as u64, to as u64, &report, was);
-        if was {
-            self.flight.clear();
-        }
-        self.settled(before);
-        self.check_step(&old, caret, &step, before);
-        if self.session.in_flight().is_none() {
-            self.renewed.clear();
-        }
-        if was {
-            self.own.clear();
-        }
-        self.check();
-    }
-
-    fn end(&mut self, end: End) {
-        let before = self.session.revision as usize;
-        let old = self.session.view.to_string();
-        let caret = self.session.selection;
-        let pending = self.session.pending_steps();
-        let step = self.session.end(end);
-        let flight = std::mem::take(&mut self.flight);
-        match end {
-            End::Rebase => self.queued.push_front(flight),
-            _ => {
-                // A step that became a draft cannot be undone.
-                self.queued.clear();
-                self.steps.retain(|step| !pending.contains(step));
-            }
-        }
-        self.settled(before);
-        self.check_step(&old, caret, &step, before);
-        if self.session.in_flight().is_none() {
-            self.renewed.clear();
-        }
-        self.check();
-    }
-
-    /// The editor now stands at a later revision. A character that was gone in
-    /// between came back as new text, which no queued deletion covers.
-    fn settled(&mut self, before: usize) {
-        let mut queued = std::mem::take(&mut self.queued);
-        for commit in self.taken_in(before) {
-            let visible = self.values(commit);
-            for gone in &mut queued {
-                gone.retain(|char| !self.is_in(commit, *char) || visible.contains(char));
-            }
-        }
-        if self.session.in_flight().is_none() {
-            for gone in &mut queued {
-                gone.retain(|char| !self.renewed.contains(char));
-            }
-        }
-        self.queued = queued;
-    }
-
-    /// The commits that the editor's text passed through since `before`.
-    fn taken_in(&self, before: usize) -> std::ops::RangeInclusive<usize> {
-        self.jumped.max(before + 1)..=self.session.revision as usize
-    }
-
-    fn is_in(&self, commit: usize, char: char) -> bool {
-        let id = self.ledger.find(char);
-        id.is_some_and(|id| self.commits[commit].contains(&id.0))
-    }
-
-    fn values(&self, commit: usize) -> BTreeSet<char> {
-        self.ledger.text(&self.commits[commit]).chars().collect()
-    }
-
-    /// One commit as a list of edits, as the wire has it.
-    fn report(&self, commit: usize, report: &mut Builder) {
-        let old = self.ledger.visible(&self.commits[commit]);
-        let new = self.ledger.visible(&self.commits[commit + 1]);
-        let mut at = 0;
-        for char in self.ledger.order() {
-            match (old.contains(char), new.contains(char)) {
-                (true, true) => at += 1,
-                (true, false) => report.delete(Pos(at), 1).unwrap(),
-                (false, true) => {
-                    let value = self.ledger.value(*char).to_string();
-                    let own = self.own.get(char).copied();
-                    report.insert(Pos(at), &value, own).unwrap();
-                    at += 1;
-                }
-                (false, false) => {}
-            }
-        }
+        (all, place)
     }
 
     fn snapshot(&mut self) {
-        let to = self.commits.len() - 1;
-        let answered = matches!(
-            self.transit,
-            Some(Transit {
-                fate: Fate::Committed(_),
-                ..
-            })
-        );
-        let visible = self.ledger.visible(&self.commits[to]);
-        let own = (0..).zip(&visible).filter_map(|(at, char)| {
-            let own = *self.own.get(char)?;
-            Some(OwnRun {
-                at: Pos(at),
-                own,
-                len: 1,
-            })
-        });
-        let own: Vec<_> = own.collect();
-        let text = self.ledger.text(&self.commits[to]);
-        let new = text.as_str().try_into().unwrap();
-        let report = replaced_middle(self.session.base(), &new, &own).unwrap();
-        // Text of the replaced middle is new text to the editor.
-        let new: BTreeSet<_> = report.hunks().flat_map(|h| h.inserted.chars()).collect();
-        let mine: BTreeSet<_> = own.iter().map(|run| char_at(&text, run.at)).collect();
-        self.renewed = new.difference(&mine).copied().collect();
-        self.jumped = to;
-        let before = self.session.revision as usize;
-        let old = self.session.view.to_string();
-        let step = self.session.snapshot(to as u64, report, answered);
-        if answered {
-            self.transit = None;
-            self.flight.clear();
-            self.own.clear();
-        }
-        self.settled(before);
-        if self.session.in_flight().is_none() {
-            let kept = kept(&old, &step);
-            let shown = self.session.view.to_string();
-            for char in mine.iter().filter(|char| old.contains(**char)) {
-                assert!(
-                    kept.contains(char) || !shown.contains(*char),
-                    "own text stays"
-                );
+        let to = self.head();
+        let answer = self.answered().map(|_| {
+            let transit = self.transit.take().unwrap();
+            Answer {
+                edit: transit.submission.edit,
+                names: transit.names,
+                place: None,
             }
-            self.renewed.clear();
-        }
+        });
+        let goes = match answer {
+            Some(_) => Goes::InDocument,
+            None => Goes::Stays,
+        };
+        let event = Event::Snapshot {
+            revision: to as u64,
+            text: self.confirmed(to),
+            answer,
+        };
         self.note("snapshot");
-        self.check();
+        self.play(goes, |session| session.take(event));
+        assert!(!self.session.gap);
+    }
+
+    fn access(&mut self, draw: u16) {
+        let access = match (self.session.access, draw % 4) {
+            (Access::ReadWrite, 0) => Access::ReadOnly,
+            (Access::ReadWrite, _) => Access::Paused,
+            _ => Access::ReadWrite,
+        };
+        self.play(Goes::Stays, |session| session.take(Event::Access(access)));
     }
 
     // Other writers.
 
     fn other_writer(&mut self, a: u16, b: u16) {
         if let Some(op) = self.make_foreign(a, b) {
-            let mut version = self.head().clone();
+            let mut version = self.commits.last().unwrap().clone();
             version.insert(op);
             self.commits.push(version);
         }
@@ -560,24 +767,26 @@ impl World {
     /// An op of someone who may not have seen the latest commits.
     fn make_foreign(&mut self, a: u16, b: u16) -> Option<OpId> {
         let behind = usize::from(a >> 8) % 4;
-        let past = self.commits[self.commits.len().saturating_sub(1 + behind)].clone();
+        let past = self.commits[self.head().saturating_sub(behind)].clone();
         let len = self.ledger.visible(&past).len() as u32;
         let at = u32::from(b) * (len + 1) / 65536;
+        let op = self.next_op();
         let kind = match a % 8 {
-            0..=3 => Kind::Insert {
-                at,
-                text: self.fresh(1 + u32::from(a >> 4) % 3, b),
-            },
-            4 | 5 => {
+            0..=2 => {
+                let ids = self.fresh(1 + u32::from(a >> 4) % 3, b);
+                let step = past.len() as u64 / 2;
+                self.insert(op, 2, step, &past, at, &ids);
+                return Some(op);
+            }
+            3 | 4 => {
                 let len = (len - at).min(1 + u32::from(a >> 4) % 4);
                 (len > 0).then_some(Kind::Delete { at, len })?
             }
-            6 => {
+            5 => {
                 // The user, on another device.
-                let step = *pick(&self.steps, b).filter(|step| **step > 0)?;
+                let step = *pick(&self.steps, b)?;
                 let mut ops = self.ledger.ops_of(USER, step);
-                ops.next()
-                    .filter(|op| past.contains(op))
+                ops.find(|op| past.contains(op))
                     .map(|_| Kind::Undo { author: USER, step })?
             }
             _ => Kind::Undo {
@@ -585,134 +794,309 @@ impl World {
                 step: past.len() as u64 / 2,
             },
         };
-        let op = self.next_op();
-        let author = if a % 8 == 6 { USER } else { 2 };
+        let author = if a % 8 == 5 { USER } else { 2 };
         let step = 1000 * u64::from(author == USER) + past.len() as u64 / 2;
         self.ledger.add(op, author, step, &past, kind);
         Some(op)
     }
 
-    fn foreign(&mut self, author: u8, kind: Kind, past: &Version) {
-        let op = self.next_op();
-        self.ledger.add(op, author, 0, past, kind);
-        let mut version = self.head().clone();
-        version.insert(op);
-        self.commits.push(version);
+    fn insert(&mut self, op: OpId, by: u8, step: u64, past: &Version, at: u32, ids: &[Ident]) {
+        let text = self.string(ids);
+        self.ledger
+            .add(op, by, step, past, Kind::Insert { at, text });
+        for (offset, id) in (0..).zip(ids) {
+            self.idents.insert((op, offset), *id);
+        }
     }
 
     // What must hold.
 
-    /// After every event.
-    fn check(&self) {
-        self.session.check();
-        assert_eq!(self.queued.len(), self.session.queued());
-        let view = self.session.view.to_string();
-        let base = self
-            .ledger
-            .text(&self.commits[self.session.revision as usize]);
-        assert_eq!(
-            self.session.base().to_string(),
-            base,
-            "the base is the host's"
-        );
-        let gone: BTreeSet<char> = self
-            .queued
-            .iter()
-            .flatten()
-            .chain(&self.flight)
-            .copied()
-            .collect();
-        let host: String = base.chars().filter(|char| !gone.contains(char)).collect();
-        let shown: String = view.chars().filter(|char| base.contains(*char)).collect();
-        assert_eq!(shown, host, "the host's text without what the user deleted");
-        let mut pending = view.chars().filter(|char| !base.contains(*char));
-        assert!(pending.all(|char| self.typed.contains(&char)));
+    /// The idents of the host's text at the editor's revision, and then with
+    /// each pending edit. A queued edit deletes exactly what it deleted when
+    /// the user made it, as far as it is still there.
+    fn chain(&mut self) -> Vec<Vec<Ident>> {
+        let mut chain = vec![self.visible(self.session.revision as usize)];
+        let mut typed = self.flight.iter_mut().chain(&mut self.queue);
+        for (_, changes) in self.session.pending() {
+            let typed = typed.next().expect("the world knows the edit");
+            assert_eq!(typed.undo, changes.is_none());
+            let Some(changes) = changes else {
+                chain.push(chain.last().unwrap().clone());
+                continue;
+            };
+            let before = chain.last().unwrap();
+            let there: BTreeSet<_> = before.iter().copied().collect();
+            let (after, gone) = apply(before, changes, &typed.ids);
+            let still = typed.gone.intersection(&there).copied();
+            assert_eq!(gone, still.collect(), "the deletion hits its target");
+            typed.gone = gone;
+            chain.push(after);
+        }
+        assert!(typed.next().is_none(), "the session has the edit");
+        chain
+    }
+
+    /// One call of the session that is not the user's own change of the text.
+    fn play(&mut self, goes: Goes, act: impl FnOnce(&mut Session) -> Changes) {
+        let old = self.view.clone();
+        let mut chain = self.chain();
+        let caret = self.session.selection;
+        let drafts = self.session.drafts.len();
+        let waited = self.session.life() == Life::Waiting;
+        let step = act(&mut self.session);
+
+        // Where the edit in flight went.
+        let mut perhaps = None;
+        let flight = match goes {
+            Goes::Stays => self.flight.clone(),
+            _ => self.flight.take(),
+        };
+        if let Some(flight) = flight {
+            let on = chain.remove(0);
+            if goes == Goes::Queued {
+                chain.insert(0, on);
+                self.queue.push_front(flight);
+            } else if goes == Goes::Perhaps && !flight.undo {
+                let gone = on.iter().filter(|id| flight.gone.contains(id));
+                let words = (self.string(gone), self.string(&flight.ids));
+                perhaps = Some((flight.ids, words));
+            }
+        }
+
+        // Whether the queue became a draft.
+        let queued = self.session.pending().count() - usize::from(self.flight.is_some());
+        let mut rest = None;
+        if queued < self.queue.len() {
+            assert_eq!(queued, 0, "all of it or nothing");
+            let pulled = std::mem::take(&mut self.queue);
+            let ids: BTreeSet<_> = pulled.iter().flat_map(|typed| &typed.ids).collect();
+            let (left, dropped): (Vec<Ident>, Vec<Ident>) =
+                ids.into_iter().partition(|id| old.contains(id));
+            self.given_up.extend(dropped);
+            let ids: Vec<_> = old.iter().filter(|id| left.contains(id)).copied().collect();
+            let gone = chain[0].iter().filter(|id| !old.contains(id));
+            let words = (self.string(gone), self.string(&ids));
+            rest = Some((ids, words));
+            let lost = matches!(goes, Goes::Stays | Goes::InDocument)
+                && self.session.access != Access::ReadOnly
+                && !self.leaves;
+            if lost {
+                self.note("text that cannot be placed");
+                // Only the user's own text can move, and only if it waited.
+                assert!(self.naming != Naming::All || waited, "every place is known");
+            }
+        }
+        let is_empty =
+            |part: &(Vec<Ident>, (String, String))| part.1.0.is_empty() && part.1.1.is_empty();
+        let perhaps = perhaps.filter(|part| !is_empty(part));
+        let rest = rest.filter(|part| !is_empty(part));
+        if perhaps.is_some() || rest.is_some() {
+            assert_eq!(self.session.drafts.len(), drafts + 1, "a draft");
+            let draft = self.session.drafts.last().unwrap();
+            let found = [&draft.perhaps, &draft.rest];
+            for (found, part) in found.into_iter().zip([&perhaps, &rest]) {
+                let found = found.as_ref().map(|part| flat(&part.words));
+                assert_eq!(found, part.as_ref().map(|part| part.1.clone()));
+            }
+            let ids = |part: Option<(Vec<Ident>, _)>| part.map_or(Vec::new(), |part| part.0);
+            self.drafts.push([ids(perhaps), ids(rest)]);
+        } else {
+            assert_eq!(self.session.drafts.len(), drafts, "no draft");
+        }
+
+        if !self.session.closed {
+            self.view = self.chain().pop().unwrap();
+        }
+        let sure = match goes {
+            // The answer to an edit that waited can move the edit's own text.
+            Goes::InDocument if waited => false,
+            // For an edit without an answer, the step has no names.
+            Goes::Perhaps => false,
+            _ => true,
+        };
+        self.check_step(&old, caret, &step, sure);
+        self.check();
     }
 
     /// Claims 1 and 3 for one step.
-    fn check_step(&self, old: &str, selection: Selection, step: &Changes, before: usize) {
-        let kept = kept(old, step);
-        let new = self.session.view.to_string();
-        for char in new.chars().filter(|char| old.contains(*char)) {
-            let mut versions = self.taken_in(before);
-            let blinked = versions
-                .any(|commit| self.is_in(commit, char) && !self.values(commit).contains(&char));
-            assert!(
-                kept.contains(&char) || blinked || self.renewed.contains(&char),
-                "{char} was moved"
-            );
+    fn check_step(&mut self, old: &[Ident], caret: Selection, step: &Changes, sure: bool) {
+        let kept = kept(step);
+        let new = &self.view;
+        let both = |one: &[Ident], other: &[Ident]| -> Vec<Ident> {
+            let there: BTreeSet<_> = other.iter().collect();
+            one.iter()
+                .filter(|id| there.contains(id))
+                .copied()
+                .collect()
+        };
+        let stays = both(old, new);
+        if sure {
+            assert_eq!(stays, both(new, old), "nothing that stays moves");
         }
-        if selection.is_empty() {
-            let caret = self.session.selection.head;
+        if sure && self.naming == Naming::All {
+            let kept: Vec<_> = kept
+                .iter()
+                .map(|(from, to)| (old[*from], new[*to]))
+                .collect();
+            let stays: Vec<_> = stays.iter().map(|id| (*id, *id)).collect();
+            assert_eq!(kept, stays, "what stays is kept, and nothing else");
+        }
+        if caret.is_empty() {
+            let head = self.session.selection.head;
             assert!(self.session.selection.is_empty());
-            let left = self.session.view.prev_grapheme(caret);
-            for char in &kept {
-                let was = index(old, *char) < selection.head.0;
-                let is = index(&new, *char);
-                if was {
-                    assert!(is < caret.0, "{char} was before the caret");
+            if self.placed {
+                return;
+            }
+            let left = self.session.view.prev_grapheme(head);
+            for (from, to) in kept {
+                if (from as u32) < caret.head.0 {
+                    assert!((to as u32) < head.0, "it was before the caret");
                 } else {
-                    assert!(is >= left.0, "{char} was behind the caret");
+                    assert!(
+                        to as u32 >= left.0,
+                        "it was behind the caret: {:?} {caret:?} {step:?} {:?} {:?}",
+                        self.string(old),
+                        self.session.view.to_string(),
+                        self.session.selection
+                    );
                 }
             }
         }
     }
 
-    /// Lets everything arrive, and compares the ends.
-    pub fn finish(&mut self) {
-        while !self.session.is_idle() || (self.session.head as usize) < self.commits.len() - 1 {
+    /// After every event.
+    fn check(&mut self) {
+        self.session.check();
+        if !self.session.closed {
+            let chain = self.chain();
+            assert_eq!(chain.last(), Some(&self.view));
+        }
+        assert_eq!(self.session.view.to_string(), self.string(&self.view));
+        // A step can be undone as long as something of it is in the document.
+        for step in &self.steps {
+            let stored = self.ledger.ops_of(USER, *step).next().is_some();
+            assert!(!stored || self.session.can_undo(*step), "a step is lost");
+        }
+        for request in self.session.requests.drain(..) {
+            match request {
+                Request::Backup(backup) => self.backup = backup,
+                Request::Resync { .. } => self.resync = Some(request),
+                Request::Submit(_) | Request::Abandon { .. } => {}
+            }
+        }
+    }
+
+    /// Time passes. What a crash can lose is what the user did just now.
+    fn pass(&mut self, time: u64) {
+        self.now += time;
+        self.session.tick(self.now);
+        self.check();
+        if let Some(since) = self.session.unsaved {
+            assert!(self.now - since < BACKUP_AFTER, "text waits for its backup");
+            return;
+        }
+        let now = self.session.backup();
+        let saved: BTreeMap<_, _> = self.backup.edits.iter().cloned().collect();
+        for (edit, words) in &now.edits {
+            let saved = saved.get(edit).expect("the edit is in the backup");
+            assert_eq!(flat(saved).1, flat(words).1);
+        }
+        assert_eq!(now.drafts, self.backup.drafts);
+    }
+
+    /// Lets everything arrive, or closes the document, and counts.
+    pub fn finish(&mut self, close: bool) {
+        if close {
+            let goes = match self.flight {
+                Some(_) => Goes::Perhaps,
+                None => Goes::Stays,
+            };
+            self.note("closed");
+            self.leaves = true;
+            self.play(goes, |session| session.take(Event::Closed));
+            assert!(self.session.closed && self.queue.is_empty());
+        } else {
+            self.drain();
+            let end = self.visible(self.head());
+            assert_eq!(self.view, end);
+        }
+        // Every scalar that the user typed is in the document, or was, or is in
+        // a draft, or was deleted before it was submitted.
+        let stored: Vec<_> = self.idents.values().copied().collect();
+        let unique: BTreeSet<_> = stored.iter().copied().collect();
+        assert_eq!(unique.len(), stored.len(), "nothing is doubled");
+        let drafts: BTreeSet<_> = self.drafts.iter().flatten().flatten().collect();
+        for id in &self.typed {
+            let safe = unique.contains(id) || drafts.contains(id);
+            assert!(safe || self.given_up.contains(id), "{id} is lost");
+        }
+    }
+
+    fn drain(&mut self) {
+        for _ in 0..1000 {
+            let arrived = self.session.head as usize == self.head();
+            if self.session.is_idle() && arrived && !self.session.gap {
+                return;
+            }
+            self.play(Goes::Stays, |session| {
+                session.take(Event::Access(Access::ReadWrite))
+            });
+            if self.session.gap {
+                self.snapshot();
+            }
             self.submit();
             self.deliver(9);
-            self.host(3, 1);
+            self.host(6, 1);
             self.answer(1);
         }
-        assert_eq!(self.session.view.to_string(), self.ledger.text(self.head()));
-
-        // Every scalar the user typed is in the ledger once, or in a draft, or
-        // was deleted before it was sent.
-        let stored = self.ledger.order().iter().map(|id| self.ledger.value(*id));
-        let mut count = BTreeMap::<char, u32>::new();
-        stored.for_each(|char| *count.entry(char).or_default() += 1);
-        assert!(
-            count.values().all(|count| *count == 1),
-            "nothing is doubled"
-        );
-        let drafts: String = self
-            .session
-            .drafts
-            .iter()
-            .flat_map(|draft| draft.changes.splices())
-            .map(|splice| splice.text)
-            .collect();
-        for char in &self.typed {
-            let safe = count.contains_key(char) || drafts.contains(*char);
-            assert!(safe || self.given_up.contains(char), "{char} is lost");
-        }
+        panic!("the session does not come to rest");
     }
 }
 
-fn pick(all: &[u64], draw: u16) -> Option<&u64> {
-    all.get(usize::from(draw).checked_rem(all.len())?)
-}
-
-fn index(text: &str, char: char) -> u32 {
-    text.chars().position(|other| other == char).unwrap() as u32
-}
-
-fn char_at(text: &str, at: Pos) -> char {
-    text.chars().nth(at.0 as usize).unwrap()
-}
-
-/// The characters of the old text that the step leaves where they are.
-fn kept(old: &str, step: &Changes) -> BTreeSet<char> {
-    let mut kept: BTreeSet<char> = BTreeSet::new();
-    let mut chars = old.chars();
+/// The list after the changes, and what they delete. `ids` are for the
+/// inserted text.
+fn apply(before: &[Ident], changes: &Changes, ids: &[Ident]) -> (Vec<Ident>, BTreeSet<Ident>) {
+    assert_eq!(before.len(), changes.len_before() as usize);
+    let (mut after, mut gone) = (Vec::new(), BTreeSet::new());
+    let mut ids = ids.iter().copied();
     let mut at = 0;
-    for hunk in step.hunks() {
-        kept.extend(chars.by_ref().take((hunk.at.0 - at) as usize));
-        chars.by_ref().take(hunk.deleted as usize).for_each(drop);
-        at = hunk.at.0 + hunk.deleted;
+    for hunk in changes.hunks() {
+        let (from, to) = (hunk.at.0 as usize, (hunk.at.0 + hunk.deleted) as usize);
+        after.extend(&before[at..from]);
+        after.extend(ids.by_ref().take(hunk.inserted_len as usize));
+        gone.extend(&before[from..to]);
+        at = to;
     }
-    kept.extend(chars);
+    after.extend(&before[at..]);
+    assert!(ids.next().is_none(), "all of the text is there");
+    assert_eq!(after.len(), changes.len_after() as usize);
+    (after, gone)
+}
+
+/// Where each scalar was and is that the step leaves in the text.
+fn kept(step: &Changes) -> Vec<(usize, usize)> {
+    let mut kept = Vec::new();
+    let (mut from, mut to) = (0, 0);
+    for hunk in step.hunks() {
+        while from < hunk.at.0 {
+            kept.push((from as usize, to as usize));
+            (from, to) = (from + 1, to + 1);
+        }
+        from += hunk.deleted;
+        to += hunk.inserted_len;
+    }
+    while from < step.len_before() {
+        kept.push((from as usize, to as usize));
+        (from, to) = (from + 1, to + 1);
+    }
     kept
+}
+
+/// Everything deleted, and everything inserted.
+fn flat(words: &Words) -> (String, String) {
+    words.iter().cloned().unzip()
+}
+
+fn pick<T>(all: &[T], draw: u16) -> Option<&T> {
+    all.get(usize::from(draw).checked_rem(all.len())?)
 }

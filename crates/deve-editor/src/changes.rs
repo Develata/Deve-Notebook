@@ -1,13 +1,15 @@
 //! One text turned into another.
 
-use crate::{Pos, Role};
+use crate::{Confirmed, Name, NameRun, Names, Pos, Role, Text};
+use std::ops::Range;
 
 /// What turns one text into another: which ranges go, and what comes in.
 ///
 /// The form is canonical. Between two hunks there is at least one scalar that
 /// stays, so a hunk is one gap in the kept text, with what was deleted there
 /// and what was inserted there. Where exactly an insertion stood among the
-/// deleted scalars is not kept, because no text shows it.
+/// deleted scalars is not kept, because no text shows it. So replacements that
+/// touch are one replacement.
 ///
 /// All operations are linear in the number of hunks and the inserted text,
 /// never in the length of the text they apply to.
@@ -26,7 +28,7 @@ struct PieceRecord {
     len: u32,
     /// Where it ends in `Changes::text`.
     text_end: usize,
-    own: Option<u32>,
+    name: Option<Name>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,15 +54,14 @@ pub struct Hunk<'a> {
 
 /// A piece of inserted text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Piece<'a> {
+pub(crate) struct Piece<'a> {
     /// The text.
     pub text: &'a str,
     /// Its scalars.
     pub len: u32,
-    /// If the piece belongs to the edit that waits for an answer: which scalar
-    /// of the text that edit inserted is the first one here, counted over all
-    /// its insertions in the order of the text.
-    pub own: Option<u32>,
+    /// The name of its first scalar, if the host gave one. The next scalars
+    /// have the names behind it.
+    pub name: Option<Name>,
 }
 
 /// One replacement in a list, with its place in the text before all of them.
@@ -94,6 +95,9 @@ pub enum ChangeError {
     /// The text would have more than `u32::MAX` scalars.
     #[error("the text would be longer than u32::MAX scalars")]
     TooLong,
+    /// A run of names ends behind the last number.
+    #[error("a run of names is longer than its numbers")]
+    BadName,
 }
 
 pub(crate) fn scalars(text: &str) -> Result<u32, ChangeError> {
@@ -132,13 +136,114 @@ impl Changes {
             out.insert(Piece {
                 text: &splice.text,
                 len: scalars(&splice.text)?,
-                own: None,
+                name: None,
             });
             out.delete(splice.len);
             done = splice.at.0 + splice.len;
         }
         out.keep(len_before - done);
         out.finish()
+    }
+
+    /// The change from a text of `len_before` scalars to another one, when no
+    /// one says what happened in between: everything goes, and everything
+    /// comes. The names tell what stayed ([`Confirmed::take`]).
+    pub fn replace_all(len_before: u32, after: &Confirmed) -> Result<Self, ChangeError> {
+        let mut out = Writer::default();
+        let text = after.text();
+        out.insert_from(text, Some(after.names()), Pos(0)..text.end())?;
+        out.delete(len_before);
+        out.finish()
+    }
+
+    /// The changes that take these back, for the text after them. `before` is
+    /// the text they were made on.
+    pub fn inverse(&self, before: &Text) -> Result<Self, ChangeError> {
+        self.inverse_named(before, None)
+    }
+
+    pub(crate) fn inverse_named(
+        &self,
+        before: &Text,
+        names: Option<&Names>,
+    ) -> Result<Self, ChangeError> {
+        if before.len() != self.before {
+            return Err(ChangeError::WrongLength {
+                expected: self.before,
+                found: before.len(),
+            });
+        }
+        let mut out = Writer::default();
+        let mut done = 0;
+        for hunk in self.hunks() {
+            out.keep(hunk.at.0 - done);
+            done = hunk.at.0 + hunk.deleted;
+            out.insert_from(before, names, hunk.at..Pos(done))?;
+            out.delete(hunk.inserted_len);
+        }
+        out.keep(self.before - done);
+        out.finish()
+    }
+
+    /// The same changes with names for the inserted text, given for all of it
+    /// in its order. None if they are for a text of another length.
+    pub(crate) fn with_names(&self, names: &[NameRun]) -> Option<Self> {
+        let inserted: u64 = self.pieces.iter().map(|piece| u64::from(piece.len)).sum();
+        let named: u64 = names.iter().map(|run| u64::from(run.len())).sum();
+        if inserted != named {
+            return None;
+        }
+        let mut names = names.iter().copied().filter(|run| !run.is_empty());
+        let mut run = names.next();
+        let mut out = Writer::default();
+        let mut spans = self.spans();
+        while let Some(span) = spans.head {
+            let mut len = u32::MAX;
+            if let (Span::Insert(_), Some(run)) = (span, run) {
+                len = run.len();
+            }
+            match spans.take(len)? {
+                Span::Keep(n) => out.keep(n),
+                Span::Delete(n) => out.delete(n),
+                Span::Insert(piece) => {
+                    let (now, rest) = run?.split(piece.len);
+                    out.insert(Piece {
+                        name: now.first(),
+                        ..piece
+                    });
+                    run = Some(rest).filter(|rest| !rest.is_empty());
+                    run = run.or_else(|| names.next());
+                }
+            }
+        }
+        out.finish().ok()
+    }
+
+    /// Where the inserted text is in the text after the changes.
+    pub(crate) fn inserted_ranges(&self) -> impl Iterator<Item = Range<Pos>> {
+        let (mut deleted, mut inserted) = (0, 0);
+        self.hunks().filter_map(move |hunk| {
+            let at = hunk.at.0 - deleted + inserted;
+            deleted += hunk.deleted;
+            inserted += hunk.inserted_len;
+            (hunk.inserted_len > 0).then(|| Pos(at)..Pos(at + hunk.inserted_len))
+        })
+    }
+
+    /// Whether these changes delete a scalar of one of the ranges, or insert
+    /// between two scalars of one.
+    pub fn touches(&self, ranges: &[Range<Pos>]) -> bool {
+        self.hunks().any(|hunk| {
+            let (at, end) = (hunk.at.0, hunk.at.0 + hunk.deleted);
+            ranges.iter().any(|range| {
+                let (from, to) = (range.start.0, range.end.0);
+                if hunk.deleted > 0 {
+                    at < to && from < end
+                } else {
+                    from < at && at < to
+                }
+            })
+        })
     }
 
     /// The changes as an ordered list of splices, one for each hunk.
@@ -169,18 +274,28 @@ impl Changes {
 
     /// The hunks, in the order of the text.
     pub fn hunks(&self) -> impl DoubleEndedIterator<Item = Hunk<'_>> + ExactSizeIterator {
+        self.hunks_with_pieces().map(|(hunk, _)| hunk)
+    }
+
+    /// The hunks, each with the pieces that it inserts.
+    pub(crate) fn hunks_with_pieces(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = (Hunk<'_>, impl DoubleEndedIterator<Item = Piece<'_>>)>
+    + ExactSizeIterator {
         (0..self.hunks.len()).map(|index| {
             let hunk = &self.hunks[index];
             let first = index.checked_sub(1).map_or(0, |i| self.hunks[i].pieces_end);
-            Hunk {
+            let pieces = first..hunk.pieces_end;
+            let whole = Hunk {
                 at: Pos(hunk.at),
                 deleted: hunk.deleted,
                 inserted: &self.text[self.text_start(first)..self.text_start(hunk.pieces_end)],
-                inserted_len: self.pieces[first..hunk.pieces_end]
+                inserted_len: self.pieces[pieces.clone()]
                     .iter()
                     .map(|piece| piece.len)
                     .sum(),
-            }
+            };
+            (whole, pieces.map(|index| self.piece(index)))
         })
     }
 
@@ -194,7 +309,7 @@ impl Changes {
         Piece {
             text: &self.text[self.text_start(index)..piece.text_end],
             len: piece.len,
-            own: piece.own,
+            name: piece.name,
         }
     }
 
@@ -312,14 +427,18 @@ impl<'a> Piece<'a> {
             Self {
                 text: left,
                 len: n,
-                own: self.own,
+                name: self.name,
             },
             Self {
                 text: right,
                 len: self.len - n,
-                own: self.own.map(|own| own + n),
+                name: self.name.map(|name| name.after(n)),
             },
         )
+    }
+
+    pub(crate) fn names(self) -> NameRun {
+        NameRun::new(self.name, self.len).expect("checked when the piece came in")
     }
 }
 
@@ -431,7 +550,7 @@ impl Writer {
         let text_end = self.text.len();
         if let Some(last) = self.pieces.last_mut()
             && !first
-            && last.own.map(|own| own + last.len) == piece.own
+            && last.name.map(|name| name.after(last.len)) == piece.name
         {
             last.len += piece.len;
             last.text_end = text_end;
@@ -440,9 +559,41 @@ impl Writer {
         self.pieces.push(PieceRecord {
             len: piece.len,
             text_end,
-            own: piece.own,
+            name: piece.name,
         });
         self.gap().pieces_end += 1;
+    }
+
+    /// Inserts a range of a text, with its names if there are any.
+    pub(crate) fn insert_from(
+        &mut self,
+        text: &Text,
+        names: Option<&Names>,
+        range: Range<Pos>,
+    ) -> Result<(), ChangeError> {
+        let mut runs = names.map(|names| names.slice(range.clone()));
+        let mut run = None;
+        for chunk in text.chunks(range).map_err(|_| ChangeError::OutOfRange)? {
+            let mut rest = Piece {
+                text: chunk,
+                len: scalars(chunk)?,
+                name: None,
+            };
+            while rest.len > 0 {
+                if run.is_none() {
+                    run = runs.as_mut().and_then(Iterator::next);
+                }
+                let (mut now, later) = rest.split(run.map_or(u32::MAX, NameRun::len));
+                if let Some(names) = run {
+                    let (these, left) = names.split(now.len);
+                    now.name = these.first();
+                    run = Some(left).filter(|left| !left.is_empty());
+                }
+                self.insert(now);
+                rest = later;
+            }
+        }
+        Ok(())
     }
 
     fn gap_is_empty(&self) -> bool {
@@ -501,15 +652,16 @@ impl Builder {
         }
     }
 
-    /// Inserts `text`. For [`Piece::own`], see there.
-    pub fn insert(&mut self, at: Pos, text: &str, own: Option<u32>) -> Result<(), ChangeError> {
+    /// Inserts `text`, whose first scalar has the name `name`.
+    pub fn insert(&mut self, at: Pos, text: &str, name: Option<Name>) -> Result<(), ChangeError> {
         let rest = self.len.checked_sub(at.0).ok_or(ChangeError::OutOfRange)?;
+        let names = NameRun::new(name, scalars(text)?)?;
         let mut edit = Writer::default();
         edit.keep(at.0);
         edit.insert(Piece {
             text,
-            len: scalars(text)?,
-            own,
+            len: names.len(),
+            name,
         });
         edit.keep(rest);
         self.push(edit)

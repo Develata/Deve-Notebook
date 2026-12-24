@@ -4,13 +4,18 @@
 //! The counting allocator needs `unsafe`. It is the only place in the crate.
 #![allow(unsafe_code)]
 
-use deve_editor::{Builder, Changes, Pos, Role, Splice, Text, correct, rebase};
+use deve_editor::{
+    Builder, Changes, Confirmed, First, Name, NameRun, Names, Pos, Role, RunId, Splice, Text,
+    rebase,
+};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 thread_local! {
     /// Allocations of this thread, and their bytes.
     static COUNT: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    /// The bytes that are allocated now.
+    static LIVE: Cell<isize> = const { Cell::new(0) };
 }
 
 struct Counting;
@@ -18,10 +23,11 @@ struct Counting;
 fn count(bytes: usize) {
     let (calls, all) = COUNT.get();
     COUNT.set((calls + 1, all + bytes));
+    LIVE.set(LIVE.get() + bytes as isize);
 }
 
 // SAFETY: every call goes to `System` with the arguments it came with. The
-// counter is a thread-local without a destructor and allocates nothing.
+// counters are thread-locals without a destructor and allocate nothing.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         count(layout.size());
@@ -30,12 +36,14 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+        LIVE.set(LIVE.get() - layout.size() as isize);
         // SAFETY: as for the caller.
         unsafe { System.dealloc(at, layout) }
     }
 
     unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         count(size);
+        LIVE.set(LIVE.get() - layout.size() as isize);
         // SAFETY: as for the caller.
         unsafe { System.realloc(at, layout, size) }
     }
@@ -86,27 +94,71 @@ fn a_key_copies_one_path_of_the_text() {
     assert!(large.1 <= 64 * 1024, "bytes {small:?}, {large:?}");
 }
 
+fn name(run: u32, offset: u32) -> Option<Name> {
+    let mut bytes = [0; 16];
+    bytes[..4].copy_from_slice(&run.to_le_bytes());
+    let run = RunId(bytes);
+    Some(Name { run, offset })
+}
+
+/// Names for `len` scalars that came in runs of `each`.
+fn named(len: u32, each: u32) -> Names {
+    let runs = (0..len.div_ceil(each)).map(|run| {
+        let len = each.min(len - run * each);
+        NameRun::new(name(run, 0), len).unwrap()
+    });
+    Names::new(runs).unwrap()
+}
+
+/// The runs beside the host's text cost by their number, not by the length of
+/// the document.
 #[test]
-fn the_algebra_does_not_see_the_length() {
+fn names_cost_by_the_run() {
+    assert_eq!(size_of::<NameRun>(), 28);
+    let live = |each: u32| {
+        let before = LIVE.get();
+        let names = named(100_000, each);
+        let live = LIVE.get() - before;
+        assert_eq!(names.len(), 100_000);
+        live as usize
+    };
+    // Every scalar an op of its own, ten scalars an op, and one import.
+    let costs = [1, 10, 100_000].map(live);
+    println!("names of 100,000 scalars: {costs:?} bytes");
+    assert!(costs[0] <= 3_000_000, "{costs:?}");
+    assert!(costs[1] <= 300_000, "{costs:?}");
+    assert!(costs[2] <= 1_000, "{costs:?}");
+}
+
+/// One answer reads the runs around it and writes a few chunks of them.
+#[test]
+fn a_step_does_not_see_the_length() {
     let costs = [SMALL, LARGE].map(|len| {
         let base = document(len);
         let len = base.len();
+        let mut confirmed = Confirmed::new(base, named(len, 10)).unwrap();
         let shown = typed(len, 100);
         let queued = typed(len + 1, 101);
         let mut report = Builder::new(len);
-        report.insert(Pos(100), "字", Some(0)).unwrap();
+        report.insert(Pos(100), "字", name(u32::MAX, 0)).unwrap();
         report.delete(Pos(len / 2), 30).unwrap();
         report.insert(Pos(40), "someone else", None).unwrap();
         let report = report.finish().unwrap();
-        let (one, found) = cost(|| correct(&base, &shown, &report).unwrap());
-        assert!(found.sound);
-        let (two, over) = cost(|| rebase(&queued, &found.step).unwrap());
+        let names = [NameRun::new(name(u32::MAX, 0), 1).unwrap()];
+        let (one, found) = cost(|| confirmed.take(&shown, &names, &report).unwrap());
+        assert!(found.sound && found.unsure.is_empty());
+        let (two, over) = cost(|| rebase(&queued, &found.step, First::Queued).unwrap());
         let (three, _) = cost(|| found.step.then(&over.queued).unwrap());
         let (map, _) = cost(|| over.step.map(Pos(102), Role::Caret));
         assert_eq!(map, (0, 0));
-        [one, two, three]
+        (one, [two, three])
     });
-    assert_eq!(costs[0], costs[1]);
+    let [(small, algebra), (large, same)] = costs;
+    assert_eq!(algebra, same);
+    println!("one answer: {small:?}, {large:?}");
+    assert!(large.0 <= small.0 + 24, "allocations {small:?}, {large:?}");
+    // 2,000,000 scalars in 200,000 runs are 5.6 MB of names.
+    assert!(large.1 <= 256 * 1024, "bytes {small:?}, {large:?}");
 }
 
 #[test]

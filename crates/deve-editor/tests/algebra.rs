@@ -2,8 +2,8 @@
 //! each have an identity.
 
 use deve_editor::{
-    Builder, ChangeError, Changes, OwnRun, Pos, Role, Selection, Splice, Text, correct, rebase,
-    replaced_middle,
+    Builder, ChangeError, Changes, Confirmed, Correction, First, Name, NameRun, Names, Pos, Role,
+    RunId, Selection, Splice, Text, rebase,
 };
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
@@ -112,7 +112,7 @@ fn leads(changes: &Changes, before: &[Char], after: &[Char]) -> Result<(), TestC
 
 /// The rule of `rebase`, written as a sort: which character of either side
 /// stands where, for the text both changes apply to.
-fn both(before: &[Char], queued: &Changes, step: &Changes) -> Vec<(char, bool)> {
+fn both(before: &[Char], queued: &Changes, step: &Changes, first: First) -> Vec<(char, bool)> {
     let mut items = Vec::new();
     let mut gone = vec![false; before.len()];
     for (changes, mine) in [(queued, true), (step, false)] {
@@ -124,9 +124,9 @@ fn both(before: &[Char], queued: &Changes, step: &Changes) -> Vec<(char, bool)> 
             // behind it, then the next character.
             let key = match (mine, at < end) {
                 (false, true) => (end, 0),
-                (true, false) => (at, 1),
+                (true, false) if first == First::Queued => (at, 1),
                 (false, false) => (at, 2),
-                (true, true) => (at, 3),
+                (true, _) => (at, 3),
             };
             items.extend(hunk.inserted.chars().map(|c| (key, c, mine)));
         }
@@ -176,16 +176,17 @@ proptest! {
 
     #[test]
     fn queued_edits_and_a_step_pass_each_other(
-        start in string(0..12), mine in edits(6), theirs in edits(6),
+        start in string(0..12), mine in edits(6), theirs in edits(6), draft in any::<bool>(),
     ) {
         let before = first(&start);
         let (shown, queued) = edited(&before, &mine, 1);
         let (host, step) = edited(&before, &theirs, 2);
-        let over = rebase(&queued, &step).unwrap();
+        let who = if draft { First::Step } else { First::Queued };
+        let over = rebase(&queued, &step, who).unwrap();
         let joined = step.then(&over.queued).unwrap();
         prop_assert_eq!(&joined, &queued.then(&over.step).unwrap());
 
-        let expected = both(&before, &queued, &step);
+        let expected = both(&before, &queued, &step, who);
         let end: String = expected.iter().map(|item| item.0).collect();
         prop_assert_eq!(text(&before).changed(&joined).unwrap().to_string(), end);
 
@@ -223,7 +224,7 @@ proptest! {
         let (_, step) = edited(&before, &list, 2);
         let typed = [Splice { at, len: 0, text: "Q".into() }];
         let queued = Changes::from_splices(before.len() as u32, &typed).unwrap();
-        let over = rebase(&queued, &step).unwrap();
+        let over = rebase(&queued, &step, First::Queued).unwrap();
         prop_assert_eq!(over.queued.hunks().next().unwrap().at, step.map(at, Role::Caret));
         // The caret behind the letter stays directly behind it.
         let behind = over.step.map(Pos(at.0 + 1), Role::Caret);
@@ -260,112 +261,309 @@ proptest! {
     }
 }
 
-/// The one order of all characters that a list CRDT gives, with whether each is
-/// visible.
-struct Order(Vec<(Char, bool)>);
+/// A character in the one order that a list CRDT gives, with who hides it.
+#[derive(Clone, Copy, Debug)]
+struct Item {
+    char: Char,
+    /// The edit deletes it.
+    by_me: bool,
+    /// Someone else does.
+    by_others: bool,
+}
+
+/// All characters that ever were, in that order.
+#[derive(Clone, Debug)]
+struct Order {
+    items: Vec<Item>,
+    /// Whether the edit is in the host's text.
+    committed: bool,
+}
 
 impl Order {
-    fn visible(&self) -> Vec<Char> {
-        self.0.iter().filter(|c| c.1).map(|c| c.0).collect()
+    fn visible(&self, item: &Item) -> bool {
+        let mine = match (item.char.0, item.by_me) {
+            (1, deleted) => self.committed && !deleted,
+            (_, deleted) => !(self.committed && deleted),
+        };
+        mine && !item.by_others
+    }
+
+    fn chars(&self) -> Vec<Char> {
+        let shown = self.items.iter().filter(|item| self.visible(item));
+        shown.map(|item| item.char).collect()
     }
 
     /// Where the visible character `index` is among all.
     fn place(&self, index: usize) -> usize {
-        let mut visible = (0..self.0.len()).filter(|at| self.0[*at].1);
+        let mut visible = (0..self.items.len()).filter(|at| self.visible(&self.items[*at]));
         visible.nth(index).unwrap()
     }
 
-    /// The same edits as in [`edited`].
-    fn edit(&mut self, edits: &Edits, maker: u8) {
-        let mut number = 0;
+    /// The same edits as in [`edited`]. The numbers begin behind `number`.
+    fn edit(&mut self, edits: &Edits, maker: u8, mut number: u32) {
         for (share, deleted, inserted) in edits {
-            let len = self.visible().len();
+            let len = self.chars().len();
             let at = usize::from(*share) * (len + 1) / 65536;
             for _ in at..(at + usize::from(*deleted)).min(len) {
                 let place = self.place(at);
-                self.0[place].1 = false;
+                let item = &mut self.items[place];
+                if maker == 1 {
+                    item.by_me = true;
+                } else {
+                    item.by_others = true;
+                }
             }
             let place = at.checked_sub(1).map_or(0, |left| self.place(left) + 1);
             let new = inserted.chars().map(|c| {
                 number += 1;
-                ((maker, number, c), true)
+                Item {
+                    char: (maker, number, c),
+                    by_me: false,
+                    by_others: false,
+                }
             });
-            self.0.splice(place..place, new);
+            self.items.splice(place..place, new);
         }
+    }
+
+    /// Takes back what others deleted.
+    fn restore(&mut self, picks: &[u8]) {
+        for pick in picks {
+            let mut hidden = self.items.iter_mut().filter(|item| item.by_others);
+            if let Some(item) = hidden.nth(usize::from(*pick)) {
+                item.by_others = false;
+            }
+        }
+    }
+
+    /// What a host reports from this state to a later one.
+    fn report(&self, later: &Order, name: impl Fn(Char) -> Option<Name>) -> Changes {
+        let before: BTreeSet<_> = self.chars().into_iter().collect();
+        let after: BTreeSet<_> = later.chars().into_iter().collect();
+        let mut report = Builder::new(before.len() as u32);
+        let mut at = 0;
+        for item in &later.items {
+            let char = item.char;
+            match (before.contains(&char), after.contains(&char)) {
+                (true, true) => at += 1,
+                (true, false) => report.delete(Pos(at), 1).unwrap(),
+                (false, true) => {
+                    let value = char.2.to_string();
+                    report.insert(Pos(at), &value, name(char)).unwrap();
+                    at += 1;
+                }
+                (false, false) => {}
+            }
+        }
+        report.finish().unwrap()
     }
 }
 
-/// An edit that the editor shows, and the host's text that has it.
+/// The host's name for a character.
+fn name(char: Char) -> Name {
+    Name {
+        run: RunId([char.0; 16]),
+        offset: char.1,
+    }
+}
+
+fn runs(chars: &[Char], name: impl Fn(Char) -> Option<Name>) -> Vec<NameRun> {
+    let runs = chars.iter().map(|char| NameRun::new(name(*char), 1));
+    runs.collect::<Result<_, _>>().unwrap()
+}
+
+/// What other people do while the edit is on its way, and after it.
+#[derive(Clone, Debug)]
+struct Others {
+    before: Edits,
+    restored: Vec<u8>,
+    after: Edits,
+    restored_later: Vec<u8>,
+}
+
+fn others() -> impl Strategy<Value = Others> {
+    let picks = || prop::collection::vec(0..6u8, 0..4);
+    (edits(4), picks(), edits(4), picks()).prop_map(|all| Others {
+        before: all.0,
+        restored: all.1,
+        after: all.2,
+        restored_later: all.3,
+    })
+}
+
+/// An edit that the editor shows, and the host's texts from the one it was
+/// made on to one that has it.
 #[derive(Debug)]
 struct Answer {
     base: Vec<Char>,
     shown: Vec<Char>,
     edit: Changes,
-    host: Vec<Char>,
+    states: Vec<Order>,
 }
 
 impl Answer {
-    /// The host's text has the edit, then other people's edits, which can
-    /// delete parts of it, and then some deletions undone.
-    fn new(start: &str, mine: &Edits, theirs: &Edits, restored: &[u8]) -> Self {
+    fn new(start: &str, mine: &Edits, others: &Others) -> Self {
         let base = first(start);
         let (shown, edit) = edited(&base, mine, 1);
-        let mut order = Order(base.iter().map(|char| (*char, true)).collect());
-        order.edit(mine, 1);
-        assert_eq!(order.visible(), shown);
-        order.edit(theirs, 2);
-        let host = restored.iter().fold(order, |mut order, pick| {
-            let hidden = (0..order.0.len()).filter(|at| !order.0[*at].1 && order.0[*at].0.0 == 0);
-            if let Some(at) = hidden.collect::<Vec<_>>().get(usize::from(*pick)) {
-                order.0[*at].1 = true;
-            }
-            order
+        let items = base.iter().map(|char| Item {
+            char: *char,
+            by_me: false,
+            by_others: false,
         });
-        let host = host.visible();
+        let mut order = Order {
+            items: items.collect(),
+            committed: true,
+        };
+        order.edit(mine, 1, 0);
+        assert_eq!(order.chars(), shown);
+        order.committed = false;
+        assert_eq!(order.chars(), base);
+        let mut states = vec![order.clone()];
+        let mut done = |order: &Order| states.push(order.clone());
+        order.edit(&others.before, 2, 0);
+        done(&order);
+        order.restore(&others.restored);
+        done(&order);
+        order.committed = true;
+        done(&order);
+        order.edit(&others.after, 3, 0);
+        done(&order);
+        order.restore(&others.restored_later);
+        done(&order);
         Self {
             base,
             shown,
             edit,
-            host,
+            states,
         }
     }
 
-    /// The host's report over the base. `label` gives what it says about a
-    /// character of the edit, from its place in the edit's text.
-    fn report(&self, label: impl Fn(u32) -> Option<u32>) -> Changes {
-        let own: Vec<_> = self.shown.iter().filter(|char| char.0 == 1).collect();
-        let mut report = Builder::new(self.base.len() as u32);
-        // From the end, so that places in the base stay valid.
-        let mut at = self.base.len() as u32;
-        for char in self.host.iter().rev() {
-            if char.0 == 0 {
-                report.delete(Pos(char.1 + 1), at - char.1 - 1).unwrap();
-                at = char.1;
-            } else {
-                let place = own.iter().position(|own| *own == char);
-                let label = place.and_then(|place| label(place as u32));
-                let value = char.2.to_string();
-                report.insert(Pos(at), &value, label).unwrap();
+    fn host(&self) -> Vec<Char> {
+        self.states.last().unwrap().chars()
+    }
+
+    /// All reports up to the last state, as one change. Every state knows of
+    /// all characters that the last one does.
+    fn report(&self, name: impl Fn(Char) -> Option<Name> + Copy) -> Changes {
+        let last = self.states.last().unwrap();
+        let mut all = Changes::identity(self.base.len() as u32);
+        let mut from = &self.states[0];
+        for to in &self.states[1..] {
+            let all_items = Order {
+                items: last
+                    .items
+                    .iter()
+                    .map(|item| {
+                        let known = to.items.iter().find(|known| known.char == item.char);
+                        known.copied().unwrap_or(Item {
+                            by_others: true,
+                            ..*item
+                        })
+                    })
+                    .collect(),
+                committed: to.committed,
+            };
+            all = all.then(&from.report(&all_items, name)).unwrap();
+            from = to;
+        }
+        all
+    }
+
+    /// The names of the text that the edit inserts.
+    fn inserted(&self, name: impl Fn(Char) -> Option<Name>) -> Vec<NameRun> {
+        let mine = self.shown.iter().filter(|char| char.0 == 1);
+        runs(&mine.copied().collect::<Vec<_>>(), name)
+    }
+
+    fn confirmed(&self, name: impl Fn(Char) -> Option<Name>) -> Confirmed {
+        let names = Names::new(runs(&self.base, name)).unwrap();
+        Confirmed::new(text(&self.base), names).unwrap()
+    }
+
+    /// The editor takes the report in, and has the host's text and names.
+    fn take(
+        &self,
+        report: &Changes,
+        name: impl Fn(Char) -> Option<Name> + Copy,
+    ) -> Result<Correction, TestCaseError> {
+        let mut confirmed = self.confirmed(name);
+        let found = confirmed.take(&self.edit, &self.inserted(name), report);
+        let host = self.host();
+        prop_assert_eq!(confirmed.text(), &text(&host));
+        let names = Names::new(runs(&host, name)).unwrap();
+        prop_assert!(flat(confirmed.names()).eq(flat(&names)));
+        Ok(found.unwrap())
+    }
+
+    /// Outside the unsure stretches, the step keeps exactly what stays.
+    fn is_right_outside(&self, found: &Correction) -> Result<(), TestCaseError> {
+        let host = self.host();
+        let mut kept = vec![None; self.shown.len()];
+        for (at, origin) in origins(&found.step).iter().enumerate() {
+            if let Some(origin) = origin {
+                kept[*origin as usize] = Some(host[at]);
             }
         }
-        report.delete(Pos(0), at).unwrap();
-        report.finish().unwrap()
+        for (at, char) in self.shown.iter().enumerate() {
+            let unsure =
+                |range: &std::ops::Range<Pos>| (range.start.0..range.end.0).contains(&(at as u32));
+            if !found.unsure.iter().any(unsure) {
+                prop_assert_eq!(kept[at], host.contains(char).then_some(*char));
+            }
+        }
+        Ok(())
     }
+}
+
+fn flat(names: &Names) -> impl Iterator<Item = Option<Name>> + '_ {
+    let runs = names.slice(Pos(0)..Pos(names.len()));
+    runs.flat_map(|run| {
+        (0..run.len()).map(move |n| {
+            run.first().map(|name| Name {
+                offset: name.offset + n,
+                ..name
+            })
+        })
+    })
+}
+
+/// Which characters a host names. The bits are for the characters of a maker.
+fn some_named(bits: u8) -> impl Fn(Char) -> Option<Name> + Copy {
+    move |char| (bits >> ((u32::from(char.0) * 2 + char.1 % 2) % 8) & 1 == 1).then(|| name(char))
 }
 
 proptest! {
     #![proptest_config(config(3000, 0x6a_e0_02))]
 
+    /// Also what was deleted and came back while it was held.
     #[test]
     fn an_answer_moves_nothing(
-        start in string(0..12), mine in edits(5), theirs in edits(5),
-        restored in prop::collection::vec(0..6u8, 0..3),
+        start in string(0..12), mine in edits(5), others in others(),
     ) {
-        let answer = Answer::new(&start, &mine, &theirs, &restored);
-        let report = answer.report(Some);
-        let found = correct(&text(&answer.base), &answer.edit, &report).unwrap();
+        let answer = Answer::new(&start, &mine, &others);
+        let report = answer.report(|char| Some(name(char)));
+        let found = answer.take(&report, |char| Some(name(char)))?;
         prop_assert!(found.sound);
-        leads(&found.step, &answer.shown, &answer.host)?;
+        prop_assert_eq!(&found.unsure, &[]);
+        leads(&found.step, &answer.shown, &answer.host())?;
+    }
+
+    /// A host can name everything, nothing, or a part. What the step says to be
+    /// sure of is right.
+    #[test]
+    fn a_step_knows_what_it_does_not_know(
+        start in string(0..12), mine in edits(5), others in others(), named in any::<u8>(),
+    ) {
+        for named in [named, 0, 0b1100] {
+            let answer = Answer::new(&start, &mine, &others);
+            let found = answer.take(&answer.report(some_named(named)), some_named(named))?;
+            prop_assert!(found.sound);
+            answer.is_right_outside(&found)?;
+            prop_assert_eq!(
+                text(&answer.shown).changed(&found.step).unwrap(),
+                text(&answer.host())
+            );
+        }
     }
 
     #[test]
@@ -375,70 +573,99 @@ proptest! {
         let base = first(&start);
         let (shown, edit) = edited(&base, &mine, 1);
         let (host, held) = edited(&base, &theirs, 2);
-        let found = correct(&text(&base), &edit, &held).unwrap();
-        prop_assert!(found.sound);
-        leads(&found.step, &shown, &host)?;
+        let back = edit.inverse(&text(&base)).unwrap();
+        prop_assert_eq!(text(&shown).changed(&back).unwrap(), text(&base));
+        let names = Names::unnamed(base.len() as u32);
+        let mut confirmed = Confirmed::new(text(&base), names).unwrap();
+        let nothing = Changes::identity(base.len() as u32);
+        let found = confirmed.take(&nothing, &[], &held).unwrap();
+        // Nothing of the edit is in the way, so the step is the host's report.
+        // The guess can only keep more.
+        prop_assert_eq!(text(&base).changed(&found.step).unwrap(), text(&host));
+        prop_assert_eq!(confirmed.text(), &text(&host));
     }
 
-    /// Whatever a host claims, the text is the host's.
+    /// Whatever a host says, the text is the host's.
     #[test]
-    fn wrong_labels_do_no_harm_to_the_text(
-        start in string(0..12), mine in edits(5), theirs in edits(5), wrong in any::<[u8; 8]>(),
+    fn wrong_names_do_no_harm_to_the_text(
+        start in string(0..12), mine in edits(5), others in others(), wrong in any::<[u8; 8]>(),
     ) {
-        let answer = Answer::new(&start, &mine, &theirs, &[]);
-        let report = answer.report(|own| Some(u32::from(wrong[own as usize % 8] % 12)));
-        let found = correct(&text(&answer.base), &answer.edit, &report).unwrap();
+        let answer = Answer::new(&start, &mine, &others);
+        let wrong = |char: Char| {
+            let draw = wrong[(char.1 as usize + usize::from(char.0)) % 8];
+            let offset = u32::from(draw % 12);
+            let far = draw.is_multiple_of(3);
+            let run = RunId([draw % 2; 16]);
+            let offset = if far { u32::MAX - 1 - offset } else { offset };
+            (draw % 5 > 0).then_some(Name { run, offset })
+        };
+        let found = answer.take(&answer.report(wrong), wrong)?;
         prop_assert_eq!(
-            text(&answer.shown).changed(&found.step).unwrap().to_string(),
-            text(&answer.host).to_string()
-        );
-        let none = correct(&text(&answer.base), &answer.edit, &answer.report(|_| None)).unwrap();
-        prop_assert!(none.sound);
-        prop_assert_eq!(
-            text(&answer.shown).changed(&none.step).unwrap().to_string(),
-            text(&answer.host).to_string()
+            text(&answer.shown).changed(&found.step).unwrap(),
+            text(&answer.host())
         );
     }
 
     #[test]
-    fn a_snapshot_replaces_the_middle(
-        start in string(0..12), mine in edits(4), theirs in edits(4), labels in any::<bool>(),
+    fn a_snapshot_is_a_report(
+        start in string(0..12), mine in edits(4), others in others(), named in any::<u8>(),
     ) {
-        let answer = Answer::new(&start, &mine, &theirs, &[]);
-        let own: Vec<_> = answer.shown.iter().filter(|char| char.0 == 1).collect();
-        let mut runs: Vec<OwnRun> = Vec::new();
-        for (at, char) in (0..).zip(&answer.host) {
-            let place = own.iter().position(|own| *own == char).filter(|_| labels);
-            if let Some(place) = place {
-                runs.push(OwnRun { at: Pos(at), own: place as u32, len: 1 });
-            }
-        }
-        let (old, new) = (text(&answer.base), text(&answer.host));
-        let report = replaced_middle(&old, &new, &runs).unwrap();
-        prop_assert_eq!(old.changed(&report).unwrap(), new.clone());
-        prop_assert!(report.hunks().len() <= 1);
-        if !labels {
-            // Nothing is left that both texts begin or end with.
-            if let Some(hunk) = report.hunks().next() {
-                let from = hunk.at.0 as usize;
-                let gone = &answer.base[from..from + hunk.deleted as usize];
-                let come: Vec<_> = hunk.inserted.chars().collect();
-                if let (Some(gone), Some(come)) = (gone.first(), come.first()) {
-                    prop_assert_ne!(gone.2, *come);
-                }
-                if let (Some(gone), Some(come)) = (gone.last(), come.last()) {
-                    prop_assert_ne!(gone.2, *come);
-                }
-            }
-        }
-        // Every part of the edit that the snapshot names is kept on screen.
-        let found = correct(&old, &answer.edit, &report).unwrap();
+        let answer = Answer::new(&start, &mine, &others);
+        let host = answer.host();
+        let snapshot = |name: &dyn Fn(Char) -> Option<Name>| {
+            let names = Names::new(runs(&host, name)).unwrap();
+            let host = Confirmed::new(text(&host), names).unwrap();
+            Changes::replace_all(answer.base.len() as u32, &host).unwrap()
+        };
+        let found = answer.take(&snapshot(&|char| Some(name(char))), |char| Some(name(char)))?;
         prop_assert!(found.sound);
-        prop_assert_eq!(text(&answer.shown).changed(&found.step).unwrap(), new);
-        let origins = origins(&found.step);
-        for run in runs {
-            let from = origins[run.at.0 as usize];
-            prop_assert!(from.is_some_and(|at| answer.shown[at as usize].0 == 1));
+        prop_assert_eq!(&found.unsure, &[]);
+        leads(&found.step, &answer.shown, &host)?;
+
+        let found = answer.take(&snapshot(&some_named(named)), some_named(named))?;
+        prop_assert!(found.sound);
+        answer.is_right_outside(&found)?;
+    }
+}
+
+proptest! {
+    #![proptest_config(config(200, 0x6a_e0_05))]
+
+    /// Enough runs for many chunks, and edits that join and split them.
+    #[test]
+    fn names_follow_a_long_text(
+        start in 0..600u32, list in prop::collection::vec(
+            (any::<u16>(), 0..200u32, 0..150u32, any::<bool>()), 1..12,
+        ),
+    ) {
+        let one = |maker: u8, number: u32| (maker, number * 2, 'a');
+        let mut chars: Vec<Char> = (0..start).map(|number| one(0, number)).collect();
+        let named = |char: Char| (!char.1.is_multiple_of(14)).then(|| name(char));
+        let names = Names::new(runs(&chars, named)).unwrap();
+        let mut confirmed = Confirmed::new(text(&chars), names).unwrap();
+        for (maker, (share, deleted, inserted, loose)) in (1..).zip(list) {
+            let at = usize::from(share) * (chars.len() + 1) / 65536;
+            let end = (at + deleted as usize).min(chars.len());
+            let mut report = Builder::new(chars.len() as u32);
+            report.delete(Pos(at as u32), (end - at) as u32).unwrap();
+            let new = (0..inserted).map(|number| match loose {
+                true => one(maker, number),
+                false => (maker, number + 1, 'a'),
+            });
+            let new: Vec<Char> = new.collect();
+            for char in new.iter().rev() {
+                report.insert(Pos(at as u32), "a", named(*char)).unwrap();
+            }
+            chars.splice(at..end, new);
+            let nothing = Changes::identity(confirmed.text().len());
+            confirmed.take(&nothing, &[], &report.finish().unwrap()).unwrap();
+            let names = confirmed.names();
+            prop_assert_eq!(names.len() as usize, chars.len());
+            prop_assert!(flat(names).eq(chars.iter().map(|char| named(*char))));
+            let (from, to) = (at / 2, (at / 2 + 70).min(chars.len()));
+            let part = names.slice(Pos(from as u32)..Pos(to as u32));
+            let part = Names::new(part).unwrap();
+            prop_assert!(flat(&part).eq(chars[from..to].iter().map(|char| named(*char))));
         }
     }
 }
@@ -459,9 +686,18 @@ fn change(len: u32, splices: &[Splice]) -> Changes {
 fn queued_text_goes_first_in_a_shared_gap() {
     let queued = change(2, &[splice(1, 0, "X")]);
     let step = change(2, &[splice(1, 0, "Y")]);
-    let over = rebase(&queued, &step).unwrap();
+    let over = rebase(&queued, &step, First::Queued).unwrap();
     assert_eq!(over.queued.splices(), [splice(1, 0, "X")]);
     assert_eq!(over.step.splices(), [splice(2, 0, "Y")]);
+}
+
+/// What was typed behind text that comes in only now.
+#[test]
+fn a_draft_goes_behind_its_own_text() {
+    let rest = change(0, &[splice(0, 0, "lo")]);
+    let late = change(0, &[splice(0, 0, "hel")]);
+    let over = rebase(&rest, &late, First::Step).unwrap();
+    assert_eq!(over.queued.splices(), [splice(3, 0, "lo")]);
 }
 
 /// As the ledger places a replacement (S2 §2.2: `bc → Z` in `LXbcYR` gives
@@ -470,7 +706,7 @@ fn queued_text_goes_first_in_a_shared_gap() {
 fn a_queued_replacement_keeps_its_place() {
     let queued = change(4, &[splice(1, 2, "Z")]);
     let step = change(4, &[splice(1, 0, "X"), splice(3, 0, "Y")]);
-    let over = rebase(&queued, &step).unwrap();
+    let over = rebase(&queued, &step, First::Queued).unwrap();
     assert_eq!(over.queued.splices(), [splice(2, 2, "Z")]);
     assert_eq!(over.step.splices(), [splice(1, 0, "X"), splice(2, 0, "Y")]);
 }
@@ -479,7 +715,7 @@ fn a_queued_replacement_keeps_its_place() {
 fn text_inside_a_queued_deletion_survives() {
     let queued = change(6, &[splice(1, 4, "Z")]);
     let step = change(6, &[splice(3, 0, "数")]);
-    let over = rebase(&queued, &step).unwrap();
+    let over = rebase(&queued, &step, First::Queued).unwrap();
     assert_eq!(over.queued.splices(), [splice(1, 2, "Z"), splice(4, 2, "")]);
 }
 
@@ -526,15 +762,87 @@ fn an_emptied_selection_selects_nothing() {
     assert_eq!(selected.carried(&step, &after), Selection::caret(Pos(2)));
 }
 
+fn unnamed(text: &str) -> Confirmed {
+    let text = Text::try_from(text).unwrap();
+    let names = Names::unnamed(text.len());
+    Confirmed::new(text, names).unwrap()
+}
+
+fn mine(offset: u32) -> Option<Name> {
+    let run = RunId([1; 16]);
+    Some(Name { run, offset })
+}
+
 #[test]
 fn a_host_that_reorders_is_followed() {
-    let base = Text::try_from("ab").unwrap();
-    let edit = change(2, &[splice(1, 0, "X")]);
-    let mut report = Builder::new(2);
-    report.insert(Pos(2), "X", Some(0)).unwrap();
-    let found = correct(&base, &edit, &report.finish().unwrap()).unwrap();
+    let edit = change(1, &[splice(1, 0, "x")]);
+    let mut report = Builder::new(1);
+    report.insert(Pos(0), "x", mine(0)).unwrap();
+    let names = [NameRun::new(mine(0), 1).unwrap()];
+    let mut confirmed = unnamed("a");
+    let found = confirmed.take(&edit, &names, &report.finish().unwrap());
+    let found = found.unwrap();
     assert!(!found.sound);
-    assert_eq!(found.step.splices(), [splice(1, 1, ""), splice(3, 0, "X")]);
+    assert_eq!(confirmed.text().to_string(), "xa");
+    assert_eq!(found.step.splices(), [splice(0, 0, "x"), splice(1, 1, "")]);
+    // What is queued on the `x` does not go with it.
+    assert_eq!(found.unsure, [Pos(1)..Pos(2)]);
+}
+
+#[test]
+fn a_name_has_one_letter() {
+    let edit = change(0, &[splice(0, 0, "x")]);
+    let mut report = Builder::new(0);
+    report.insert(Pos(0), "y", mine(0)).unwrap();
+    let names = [NameRun::new(mine(0), 1).unwrap()];
+    let found = unnamed("").take(&edit, &names, &report.finish().unwrap());
+    let found = found.unwrap();
+    assert!(!found.sound);
+    assert_eq!(found.unsure, [Pos(0)..Pos(1)]);
+}
+
+#[test]
+fn a_run_of_names_ends_with_the_numbers() {
+    let mut report = Builder::new(0);
+    let long = report.insert(Pos(0), "xy", mine(u32::MAX - 1));
+    assert_eq!(long, Err(ChangeError::BadName));
+    assert_eq!(NameRun::new(mine(1), u32::MAX), Err(ChangeError::BadName));
+    report.insert(Pos(0), "x", mine(u32::MAX - 1)).unwrap();
+    // Names for a text of another length are no names.
+    let edit = change(0, &[splice(0, 0, "xy")]);
+    let names = [NameRun::new(mine(0), 1).unwrap()];
+    let found = unnamed("").take(&edit, &names, &report.finish().unwrap());
+    let found = found.unwrap();
+    assert!(!found.sound);
+    assert!(found.unsure.contains(&(Pos(0)..Pos(2))));
+}
+
+/// Both replace the same word. The queued text has no place of its own any
+/// more, and goes first like any queued insertion.
+#[test]
+fn two_replacements_of_one_word() {
+    let (queued, step) = (
+        change(1, &[splice(0, 1, "Q")]),
+        change(1, &[splice(0, 1, "R")]),
+    );
+    let over = rebase(&queued, &step, First::Queued).unwrap();
+    assert_eq!(over.queued.splices(), [splice(0, 0, "Q")]);
+}
+
+/// So text that someone puts between them stands before or behind the whole.
+#[test]
+fn replacements_that_touch_are_one() {
+    let touching = change(2, &[splice(0, 1, "x"), splice(1, 1, "y")]);
+    assert_eq!(touching.splices(), [splice(0, 2, "xy")]);
+}
+
+#[test]
+fn what_touches_an_unsure_stretch() {
+    let unsure = [Pos(2)..Pos(4)];
+    let touches = |at, len, text| change(6, &[splice(at, len, text)]).touches(&unsure);
+    assert!(touches(3, 0, "x") && touches(1, 2, "") && touches(3, 3, "x"));
+    assert!(!touches(2, 0, "x") && !touches(4, 0, "x"));
+    assert!(!touches(0, 2, "x") && !touches(4, 1, ""));
 }
 
 #[test]
@@ -544,10 +852,15 @@ fn what_does_not_fit_is_refused() {
     let other = change(4, &[]);
     assert_eq!(one.len_after(), 4);
     assert_eq!(one.then(&one), Err(short(4)));
-    assert_eq!(rebase(&one, &other), Err(short(4)));
+    assert_eq!(rebase(&one, &other, First::Queued), Err(short(4)));
     let text = Text::try_from("abcd").unwrap();
     assert_eq!(text.changed(&one), Err(short(4)));
-    assert_eq!(correct(&text, &one, &other), Err(short(4)));
+    assert_eq!(one.inverse(&text), Err(short(4)));
+    let mut confirmed = unnamed("abcd");
+    assert_eq!(confirmed.take(&one, &[], &other), Err(short(4)));
+    assert!(confirmed.take(&other, &[], &one).is_err());
+    assert_eq!(confirmed.text(), &text);
+    assert!(Confirmed::new(text.clone(), Names::unnamed(3)).is_err());
     let mut same = text.clone();
     assert!(same.apply(&one).is_err());
     assert_eq!(same, text);
@@ -565,14 +878,4 @@ fn what_does_not_fit_is_refused() {
     assert_eq!(builder.insert(Pos(4), "x", None), far);
     assert_eq!(builder.delete(Pos(2), 2), far);
     assert!(builder.finish().unwrap().is_identity());
-
-    let run = |at, len| OwnRun {
-        at: Pos(at),
-        own: 0,
-        len,
-    };
-    let middle = |runs: &[OwnRun]| replaced_middle(&text, &text, runs);
-    assert_eq!(middle(&[run(4, 1)]), Err(ChangeError::OutOfRange));
-    let mixed = [run(2, 2), run(3, 1)];
-    assert_eq!(middle(&mixed), Err(ChangeError::OutOfOrder));
 }

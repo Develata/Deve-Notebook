@@ -2,8 +2,8 @@
 //! refuses one (ADR 0026, "Consequences", proof 1). A host that only ever says
 //! yes would prove nothing.
 
-use crate::session::{Action, End, Session, Submission};
-use deve_editor::{Builder, Changes, Pos, Selection, Text};
+use crate::session::{Action, Answer, Event, Session, Submission, Then};
+use deve_editor::{Builder, Changes, Confirmed, Name, NameRun, Names, Pos, RunId, Selection, Text};
 
 /// Input as a shell would send it.
 #[derive(Clone, Copy, Debug)]
@@ -21,7 +21,8 @@ enum Input {
 }
 
 /// A host that is not Deve: it keeps one text and numbers its versions. It
-/// takes an edit only against its latest text.
+/// takes an edit only against its latest text. What comes with one version has
+/// the version for its name.
 struct Memory {
     text: Text,
     revision: u64,
@@ -30,48 +31,66 @@ struct Memory {
     writes: u32,
 }
 
-enum Answer {
-    Accepted(Changes),
-    Stale,
-    Refused,
+/// The name of a scalar that came with a version.
+fn name(revision: u64, offset: u32) -> Option<Name> {
+    let mut run = [0; 16];
+    run[..8].copy_from_slice(&revision.to_le_bytes());
+    let run = RunId(run);
+    Some(Name { run, offset })
 }
 
 impl Memory {
-    fn write(&mut self, submission: &Submission) -> Answer {
-        let Action::Edit(edit) = &submission.action else {
-            return Answer::Refused;
+    fn write(&mut self, submission: &Submission) -> Event {
+        let edit = submission.edit;
+        let refused = |then| Event::Refused { edit, then };
+        let Action::Edit(changes) = &submission.action else {
+            return refused(Then::Draft);
         };
         if submission.base != self.revision {
-            return Answer::Stale;
+            return refused(Then::Again);
         }
         self.writes += 1;
         if self.refuses == Some(self.writes) {
-            return Answer::Refused;
+            return refused(Then::Draft);
         }
-        self.text.apply(edit).unwrap();
-        self.revision += 1;
-        // The same edit as a report, with every scalar labelled.
-        let mut report = Builder::new(edit.len_before());
-        let (mut at, mut own) = (0, 0);
-        let mut done = 0;
-        for splice in edit.splices() {
-            at += splice.at.0 - done;
-            done = splice.at.0 + splice.len;
-            report.delete(Pos(at), splice.len).unwrap();
-            report.insert(Pos(at), &splice.text, Some(own)).unwrap();
-            let len = splice.text.chars().count() as u32;
-            (at, own) = (at + len, own + len);
+        let mut report = Builder::new(changes.len_before());
+        let mut own: usize = changes
+            .splices()
+            .iter()
+            .map(|splice| splice.text.chars().count())
+            .sum();
+        let all = own;
+        for splice in changes.splices().iter().rev() {
+            own -= splice.text.chars().count();
+            let name = name(self.revision + 1, own as u32);
+            report.delete(splice.at, splice.len).unwrap();
+            report.insert(splice.at, &splice.text, name).unwrap();
         }
-        Answer::Accepted(report.finish().unwrap())
+        let names = NameRun::new(name(self.revision + 1, 0), all as u32);
+        let answer = Answer {
+            edit,
+            names: vec![names.unwrap()],
+            place: None,
+        };
+        self.commit(report.finish().unwrap(), Some(answer))
     }
 
-    fn other(&mut self, at: u32, text: &str) -> Changes {
+    fn other(&mut self, at: u32, text: &str) -> Event {
         let mut report = Builder::new(self.text.len());
-        report.insert(Pos(at), text, None).unwrap();
-        let report = report.finish().unwrap();
-        self.text.apply(&report).unwrap();
+        let name = name(self.revision + 1, 0);
+        report.insert(Pos(at), text, name).unwrap();
+        self.commit(report.finish().unwrap(), None)
+    }
+
+    fn commit(&mut self, changes: Changes, answer: Option<Answer>) -> Event {
+        self.text.apply(&changes).unwrap();
         self.revision += 1;
-        report
+        Event::Changed {
+            from: self.revision - 1,
+            to: self.revision,
+            changes,
+            answer,
+        }
     }
 }
 
@@ -85,10 +104,13 @@ struct Run {
 
 impl Run {
     fn new(text: &str, refuses: Option<u32>) -> Self {
+        let text = Text::try_from(text).unwrap();
+        let names = Names::new([NameRun::new(name(0, 0), text.len()).unwrap()]);
+        let confirmed = Confirmed::new(text.clone(), names.unwrap()).unwrap();
         Self {
-            session: Session::open(text, 0),
+            session: Session::open(confirmed, 0),
             host: Memory {
-                text: Text::try_from(text).unwrap(),
+                text,
                 revision: 0,
                 refuses,
                 writes: 0,
@@ -104,14 +126,15 @@ impl Run {
                 self.session.replace(text, true);
             }
             Input::Select(anchor, head) => {
-                self.session.selection = Selection {
+                self.session.select(Selection {
                     anchor: Pos(anchor),
                     head: Pos(head),
-                };
+                });
             }
             Input::Backspace => {
                 let head = self.session.selection.head;
-                self.session.selection.anchor = self.session.view.prev_grapheme(head);
+                let anchor = self.session.view.prev_grapheme(head);
+                self.session.select(Selection { anchor, head });
                 self.session.replace("", false);
             }
             Input::Pause => {
@@ -120,10 +143,8 @@ impl Run {
                 }
             }
             Input::Other(at, text) => {
-                let from = self.host.revision;
-                let report = self.host.other(at, text);
-                let to = self.host.revision;
-                self.session.changed(from, to, &report, false);
+                let event = self.host.other(at, text);
+                self.session.take(event);
             }
             Input::Answer => self.answer(),
         }
@@ -132,21 +153,9 @@ impl Run {
     }
 
     fn answer(&mut self) {
-        let Some(submission) = self.sent.take() else {
-            return;
-        };
-        let from = self.host.revision;
-        match self.host.write(&submission) {
-            Answer::Accepted(report) => {
-                let to = self.host.revision;
-                self.session.changed(from, to, &report, true);
-            }
-            Answer::Stale => {
-                self.session.end(End::Rebase);
-            }
-            Answer::Refused => {
-                self.session.end(End::Refused);
-            }
+        if let Some(submission) = self.sent.take() {
+            let event = self.host.write(&submission);
+            self.session.take(event);
         }
     }
 
@@ -200,9 +209,9 @@ fn both_hosts_replay_one_stream() {
     let [draft] = refuses.session.drafts.as_slice() else {
         panic!("one draft");
     };
-    let splices = draft.changes.splices();
-    assert_eq!(splices.len(), 1);
-    assert_eq!((splices[0].len, splices[0].text.as_str()), (5, "Hi!"));
+    assert!(draft.perhaps.is_none());
+    let rest = draft.rest.as_ref().unwrap();
+    assert_eq!(rest.words, [("Hello".into(), "Hi!".into())]);
 
     // Until the refusal, the screens are the same.
     let refusal = STREAM.iter().take(9).count();
@@ -224,7 +233,7 @@ fn a_replay_gives_the_same_screens() {
 #[test]
 fn a_draft_goes_back_where_it_was() {
     let mut run = Run::new("Hello", Some(2)).all(STREAM);
-    run.session.put_back(0);
+    run.session.put_back(0, false);
     let run = run.all(&[]);
     assert_eq!(run.host.text.to_string(), "«# Hi!，世界");
     assert!(run.session.drafts.is_empty());

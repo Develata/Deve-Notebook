@@ -202,10 +202,8 @@ impl Ledger {
         &self.order
     }
 
-    /// The first character with this value.
-    pub fn find(&self, value: char) -> Option<CharId> {
-        let mut nodes = self.nodes.iter();
-        nodes.find(|node| node.1.value == value).map(|node| *node.0)
+    pub fn author(&self, op: OpId) -> u8 {
+        self.ops[&op].author
     }
 
     pub fn text(&self, version: &Version) -> String {

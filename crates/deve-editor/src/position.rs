@@ -69,7 +69,9 @@ impl Selection {
     ///
     /// Text inserted at an edge stays outside the selection. No end stays
     /// inside a grapheme cluster: a caret moves forward, so that it stays
-    /// behind what the user typed, and a selection grows to whole clusters.
+    /// behind what the user typed, and a selection grows to whole clusters. So
+    /// text that joins a selected cluster, such as an accent on its last
+    /// letter, is selected with it.
     pub fn carried(self, changes: &Changes, after: &Text) -> Self {
         if !self.is_empty() {
             let start = changes.map(self.start(), Role::Start);

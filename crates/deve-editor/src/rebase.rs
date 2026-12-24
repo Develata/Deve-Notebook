@@ -12,20 +12,32 @@ pub struct Rebased {
     pub step: Changes,
 }
 
+/// Whose text comes first where both only insert into one gap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum First {
+    /// The queued text, so that text on screen stays before a caret behind it.
+    Queued,
+    /// The step's. For a draft, whose own text can come in with the step: what
+    /// was typed behind it then stays behind it.
+    Step,
+}
+
 /// Carries `queued` over `step`. Both are changes to the same text, and both
 /// orders lead to the same one: `step` then `queued'`, and `queued` then
 /// `step'`.
 ///
 /// - What one of them deletes is gone. What the other inserted inside it stays.
-/// - Where both insert into one gap, the queued text comes first.
+/// - Where both only insert into one gap, `first` says whose text comes first.
 /// - A replacement keeps the place of what it replaces. So queued text directly
 ///   behind a stretch that the step replaced stays behind the replacement, and
 ///   a queued replacement stays behind what the step inserted directly before.
+/// - A queued replacement of which the step has deleted everything has no such
+///   place any more. It is a plain insertion, before what the step put there.
 ///
 /// [`Role::Caret`](crate::Role::Caret) is where a queued insertion goes, not
 /// where a queued replacement does. A caret behind either is behind text of
 /// `queued`, so it is carried by `Rebased::step` and stays with that text.
-pub fn rebase(queued: &Changes, step: &Changes) -> Result<Rebased, ChangeError> {
+pub fn rebase(queued: &Changes, step: &Changes, first: First) -> Result<Rebased, ChangeError> {
     if queued.len_before() != step.len_before() {
         return Err(ChangeError::WrongLength {
             expected: queued.len_before(),
@@ -44,14 +56,14 @@ pub fn rebase(queued: &Changes, step: &Changes) -> Result<Rebased, ChangeError> 
             theirs.advance();
         }
         let replaces = matches!(theirs.head, Some(Span::Delete(_)));
+        if !replaces && (first == First::Step || mine.is_replacement()) {
+            for piece in waiting.drain(..) {
+                queued_out.keep(piece.len);
+                step_out.insert(piece);
+            }
+        }
         if !replaces {
             // A plain insertion of the step waits, or nothing does.
-            if mine.is_replacement() {
-                for piece in waiting.drain(..) {
-                    queued_out.keep(piece.len);
-                    step_out.insert(piece);
-                }
-            }
             while let Some(Span::Insert(piece)) = mine.head {
                 queued_out.insert(piece);
                 step_out.keep(piece.len);
