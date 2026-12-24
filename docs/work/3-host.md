@@ -1,6 +1,6 @@
 # Phase 3 spec: the folder in the host, its commands, and iOS
 
-- **Status:** written on 2026-12-24, revised on 2026-12-25 after two reviews. The owner approved its questions (D125). The plan is [3.md](3.md). Nothing of it is built.
+- **Status:** written on 2026-12-24, revised on 2026-12-25 after three reviews. The owner approved its questions (D125). The plan is [3.md](3.md). Nothing of it is built.
 - **No number here has been measured.** They are measured once, at acceptance (D68).
 
 ## Who does what
@@ -32,7 +32,7 @@ One **folder thread** beside the engine thread of Phase 2. A host has one reposi
 
 **The scan is what counts, the watcher makes it quick.** Everything a watcher misses, the next scan finds.
 
-- **A full scan runs** at the start, every 5 minutes, after a `Rescan` event or an error of the watcher, after a change of `.deveignore`, when iOS lets the app go on, and on `deve folder scan`. It lists names, sizes, times and inodes, and reads a file only if these differ from the record.
+- **A full scan runs** at the start, every 5 minutes, after a `Rescan` event or an error of the watcher, after a change of `.deveignore`, when iOS lets the app go on, and on `deve folder scan`. It lists names, sizes, times and inodes, and reads a file only if these differ from the record, or if the record says that its text is [still to be read](3-names.md#what-a-scan-finds).
 - **A file whose mtime or ctime is less than 2 seconds older than the look at it** is read again at the next scan, since a change in the same tick would not show.
 - **What a scan misses:** on macOS a write through a mapping, until the program calls `msync` or ends. It is found then. On Windows there is no ctime of this kind; a change that keeps size and mtime is found there only by `deve folder scan --full`, which reads every file.
 - **The host's own changes** come back as events too. They cost a look at the file, and the record says that it is the same.
@@ -46,14 +46,14 @@ One **folder thread** beside the engine thread of Phase 2. A host has one reposi
 |---|---|---|---|
 | Disk full, quota, no permission, read-only, before the swap | This publish. The host has not touched `P` | `FolderIo` with the system's code, and the document | [Ends the publish](3-publish.md#after-a-crash-or-a-failed-call) and tries again |
 | The same, or a failed `fsync`, at the swap or after it | This document. `P` has the new text, or **is missing** if it failed between two renames | The same, and that the file is missing | The same function. The first thing that is tried again |
-| Less than 256 MB free on the disk of the store | Entering saves and names, keeping bytes, and, if the folder is on the same disk, publishes. The files stay as they are | `LowSpace` | By itself, when there is space |
+| What is to be written does not fit on the store's disk [with 256 MB to spare](3-publish.md#the-disk-it-costs) | Entering saves and names, keeping bytes, and, if the folder is on the same disk, publishes. The files stay as they are | `LowSpace` | By itself, when there is space |
 | Old files take 256 MB | New publishes | `OldFilesFull`, with the largest file and who has it open | When one goes. While a program holds them open there is no limit in time |
 | The store's disk is full | The host, as in Phase 2 (`StoreIo`) | – | Phase 2's rules. The folder is as after a kill |
 | The folder is gone, or another is in its place | Everything in the folder | `FolderHalted` | [3-names.md](3-names.md#a-file-is-gone) |
 | Another host has the lock | The folder is not opened | `FolderInUse` | Tried again |
 | The number of the run is a strange one, or missing | Everything in the folder | `FolderRestored` | The user says [which side is right](3-publish.md#after-a-restore-or-a-copy) |
 | The watcher | Nothing | `WatcherFailed` | Started again at each full scan |
-| A path is blocked, a file is no text, or its text cannot be entered | One document | `PathBlocked`, `NotUtf8`, `FileTooLarge`, `TooManyChanges`, `BaseNotRepresentable` | By itself or by command, as each section says |
+| A path is blocked, a file is no text, or its text cannot be entered | One document | `PathBlocked`, `NotUtf8`, `FileTooLarge`, `TooManyChanges`, `BaseNotRepresentable`, `CapacityExceeded` | By itself or by command, as each section says |
 
 - **No fault of the folder touches the ledger.** Every read, every edit through the CLI and every confirmation goes on as without a folder. Only the commands on the folder itself answer with its fault.
 - **The fault is as durable as it needs to be:** what was not published is still pending after a restart, and is tried and reported again. No row holds an error.
@@ -94,15 +94,16 @@ All are methods of the wire as well (`folder.*`), with the same codes, and take 
 | `deve folder scan [--full]` | Looks now, and answers when what it found has been entered |
 | `deve folder detach`, `forget ID` | Stops, and leaves files and [records](3-names.md#the-first-scan). `forget` removes the records of a folder that is not attached |
 | `deve folder move DIR` | The folder was moved by the user: checks `folder.json` there and goes on |
-| `deve folder resume [DOC]` | **The files are right.** Ends a halt, or the pause of one document, and reads the files as always |
-| `deve folder restore [DOC]` | **The notebook is right.** Writes the text of every document, or of one under its best name. What a file had and the notebook does not goes to a candidate, or to `kept` if it is no text |
+| `deve folder resume [DOC]` | **The files are right.** Ends a halt, or the pause of one document, and reads the files as always. The answer is stored until it is carried out |
+| `deve folder restore [DOC]` | **The notebook is right.** Writes the text of every document, or of one under its best name. What a file had and the notebook does not goes to a candidate, or to `kept` if it is no text or cannot be entered. The answer is stored as well |
 | `deve folder kept`, `kept export`, `kept discard` | Bytes that are no text, and unknown files in `.deve/old/` |
 | `deve folder candidates [show]` | [Candidates](3-intake.md#asked-a-candidate), with the difference |
 | `deve folder marks [show\|clear] [--saved-over]` | [Marks](3-intake.md#marks) |
 
+- **After a restore** `resume` and `restore` [name the open requests](3-publish.md#after-a-restore-or-a-copy) of this CLI's journal and ask once. `--yes` confirms.
 - **`repo.status` gets one line:** no folder, clean, how many documents wait or have a fault, or halted.
 - **The whole notebook as Markdown files** (`cli_export_inspect.d`) is `attach` on an empty directory and `detach`. A command of its own is not needed.
-- **New codes:** `FolderBoundElsewhere`, `FolderUnsupported`, `FolderHalted`, `FolderInUse`, `FolderRestored`, `FolderIo`, `LowSpace`, `FolderAuthorMissing`, `OldFilesFull`, `PathBlocked`, `NotUtf8`, `FileTooLarge`, `TooManyChanges`, `KeptFull`, `Ignored`, `HardLinked`, `WatcherFailed`, `NoFolder`. They go into the one table of codes (S2, gate A4).
+- **New codes:** `FolderBoundElsewhere`, `FolderUnsupported`, `FolderHalted`, `FolderInUse`, `FolderRestored`, `FolderIo`, `LowSpace`, `FolderAuthorMissing`, `OldFilesFull`, `PathBlocked`, `NotUtf8`, `FileTooLarge`, `TooManyChanges`, `KeptFull`, `Ignored`, `HardLinked`, `WatcherFailed`, `NoFolder`. They go into the one table of codes (S2, gate A4). `NeedsConfirmation`, `BaseNotRepresentable` and `CapacityExceeded` are there already.
 
 ## Memory
 
@@ -112,7 +113,7 @@ Against 512 MB for a server (D104). Estimated from the sizes of the structures, 
 |---|---|
 | For each document in memory: a node ID, the fingerprint of its file, a state | about 200, so 2 MB for 10,000 documents |
 | The records with their lists of versions | in the store, read when needed |
-| Comparing texts: the two texts, the line tables, the search | for a document of 100 KB under 2 MB. For the largest, 16 MiB, about 100 MB: 32 MB of text, 32 MB of line tables, and the search within its bounds |
+| Comparing texts: the two texts, the line tables, the search | for a document of 100 KB under 2 MB. For the largest, 16 MiB, about 100 MB: 32 MB of text, 32 MB of line tables, and the search within its bounds. A search over breaks alone needs 6 MB more |
 | A list of 256 versions | one text at a time, and only for a save that takes something back |
 | Two new libraries, `notify` and `ignore` | to be measured by the part that adds them |
 

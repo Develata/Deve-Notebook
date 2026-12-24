@@ -1,6 +1,6 @@
 # Phase 3 spec: the folder's state, and how a file is published
 
-- **Status:** written on 2026-12-24, revised on 2026-12-25 after two reviews. The owner approved its questions (D125). The plan is [3.md](3.md). Nothing of it is built.
+- **Status:** written on 2026-12-24, revised on 2026-12-25 after three reviews. The owner approved its questions (D125). The plan is [3.md](3.md). Nothing of it is built.
 - **Evidence:** the trials of file systems and editors ([RESULTS](../../experiments/projection-trials/RESULTS.md)); the model of a publish ([README](../research/2026-12-24-projection-publish/README.md)).
 - **Decided:** [D120 and D125](3.md#decided).
 
@@ -28,8 +28,8 @@ The tables lie in the store's file, so that an op taken from a file and the chan
 
 | Table | Key | Holds |
 |---|---|---|
-| `folder` | folder ID (16 random bytes) | One row for each folder that was ever attached, and which one is now. Path, how it replaces a file (`exchange`, `two_renames` or, on Windows, `replace_file`), whether "is it open elsewhere?" can be asked there, the external editor's `ActorId`, why it is halted, and the [number of the run](#one-host-in-the-folder) |
-| `folder_files` | folder ID, `NodeId` | The **record**: the name and parent that the file has, and the place in the ledger that this name was chosen for; the version, hash and length of the last text seen or written, and whether that text is the version's (it is not after a [candidate](3-intake.md#asked-a-candidate)); size, mtime, ctime, inode and birth time; the list of versions ([3-intake.md](3-intake.md#what-can-be-known-about-a-writer)); why it is paused, if it is. A directory has a record too, with name, place, inode and birth time |
+| `folder` | folder ID (16 random bytes) | One row for each folder that was ever attached, and which one is now. Path, how it replaces a file (`exchange`, `two_renames` or, on Windows, `replace_file`), whether "is it open elsewhere?" can be asked there, the external editor's `ActorId`, why it is halted, [what the user answered](#after-a-restore-or-a-copy) for as long as that holds, and the [number of the run](#one-host-in-the-folder) |
+| `folder_files` | folder ID, `NodeId` | The **record**: the name and parent that the file has, and the place in the ledger that this name was chosen for; the version, hash and length of the last text seen or written, and whether that text is the version's (it is not after a [candidate](3-intake.md#asked-a-candidate)); inode and birth time; size, mtime and ctime at the look at which its text was read, or none, and then **its text is still to be read**; the list of versions ([3-intake.md](3-intake.md#what-can-be-known-about-a-writer)); why it is paused, if it is; and whether a [scan has put the node into the trash](3-names.md#a-file-is-gone). A directory has a record too, with name, place, inode and birth time |
 | `folder_publish` | folder ID, `NodeId` | The **open publish**: the names of `S` and of the old file, the inode and birth time of `S`, the version and hash of its text. For a [rename](3-names.md#what-the-ledger-does-to-the-folder): the new name and the place it is for |
 | `folder_old` | folder ID, the old file's name | The document, the hash or hashes expected in it, the version and the list of that time, and since when |
 | `folder_candidates` | branch ID | One row for each save that was [asked](3-intake.md#asked-a-candidate): the document, the version on the branch, the reason and the time |
@@ -60,13 +60,15 @@ notes/                 the folder
 
 **Attaching a folder** (`deve folder attach DIR`):
 
-1. The folder is a directory of ours, not inside another attached folder, and its `folder.json` is missing or names this store. Otherwise `FolderBoundElsewhere`. So a folder that a sync tool copied to a second device is not taken over by the host there.
+1. The folder is a directory of ours, not inside another attached folder, and it has no `.deve/`, or one whose `folder.json` names this store. Otherwise `FolderBoundElsewhere`, and nothing has been written. So a folder that a sync tool copied to a second device is not taken over by the host there, and neither is a home directory, whose `.deve/run` is the host's own (`2-p6.md`, "The endpoint").
+   - A new `.deve/` is made under another name that begins with a dot, `folder.json` first. The trials below run in it. Then it is renamed, without replacing, so there is never a `.deve/` that says nothing of whose it is. If the folder is refused it is removed. A kill can leave it, and nobody needs it then.
 2. The host **tries whether a lock holds**, here and at each start: it makes a file and locks it in the same call, and tries with a second handle after a second. If the second gets the lock too: `FolderUnsupported` ([why](#one-host-in-the-folder)). Then it takes its own lock.
 3. It **tries** the file system, with files of its own in `.deve/new/`: the exchange, else the rename that does not replace. With neither: `FolderUnsupported`, which names the operation and the file system. Its name decides nothing.
 4. It tries whether a file keeps its inode and birth time through these, and says "no identity" if not ([3-names.md](3-names.md#what-a-scan-finds)).
 5. It tries whether it can ask if a file is open elsewhere: it holds one open, then only maps one, and asks each time. The answers must be yes, yes, and afterwards no.
 6. It makes files durable once (`F_FULLFSYNC` on macOS, else `fsync`) and stops with `FolderUnsupported` if that is refused.
-7. One transaction writes the `folder` row. Then the first scan runs ([3-names.md](3-names.md#the-first-scan)).
+7. `.deve/`, `new/` and `old/` are made durable, each in the directory above it, up to the folder. **That holds for every directory that the host makes,** also one for a document: nothing goes into it before. Otherwise a loss of power can take the directory, with the save that was moved into it.
+8. One transaction writes the `folder` row. Then the first scan runs ([3-names.md](3-names.md#the-first-scan)).
 
 **Tools that watch the folder** should leave `.deve/` out. None of them was tried, and neither was iCloud Drive, which may take files off the disk.
 
@@ -84,7 +86,7 @@ Two stores can name the same folder: one is a restored copy of the other, and bo
 - **The number of the run** shows afterwards that another store has worked here, or that something was put back. At each start, in this order:
   1. The host reads `.deve/run`. If it is missing, cannot be read, or has a number that the `folder` row does not have, the folder is **halted** (`FolderRestored`).
   2. One transaction writes a new random number beside the one that was found.
-  3. The number goes into a file in `new/`, which is made durable, is renamed over `.deve/run`, and `.deve/` is made durable.
+  3. The number goes into a file in `new/`, which is made durable, is renamed over `.deve/run`, and `.deve/` and the folder are made durable. If `new/` or `old/` was missing, it is made first.
   4. A second transaction forgets the older number.
 
   Only then does the host look at anything else in the folder. In another order a loss of power could bring an older number back, and the store that it belongs to would not notice that another has worked here (the model has it). Each scan compares the number once more.
@@ -99,22 +101,23 @@ A store can be put back from a backup without the folder, the folder without the
 | The user says | What happens | Right when |
 |---|---|---|
 | `deve folder resume`: the files are right | Each file is read as after any pause. An older text is a return to it | the store was put back, and the files have what it lacks |
-| `deve folder restore`: the notebook is right | Each file gets the document's text. What a file had goes to a [candidate](3-intake.md#asked-a-candidate) if the notebook does not have it, or to `folder_kept` if it cannot be entered | the folder was put back, and its files are old |
+| `deve folder restore`: the notebook is right | Each file gets the document's text. What a file had, or an old file that has a row, goes to a [candidate](3-intake.md#asked-a-candidate) if the notebook does not have it, or to `folder_kept` if it cannot be entered. Nothing of it goes into `MAIN` | the folder was put back, and its files are old |
 
+- **The answer is stored** and holds until the old files that have rows, and then `P`, have been judged by it. So a kill does not lose it, and nobody is asked twice.
 - **After either,** the start goes on from step 2 above. An open publish ends [as after a crash](#after-a-crash-or-a-failed-call), and a file in `old/` that has no row [stays](#a-file-that-nobody-knows). So neither answer loses a text.
-- **A file that belongs to no document** becomes a new one after both. So documents that were deleted or renamed since a copy of the folder come back from it as new ones.
-- **Both do nothing while this CLI's journal has open requests** for this repository. They name them and answer `NeedsConfirmation`, with a terminal or without. The user settles each with `deve request resend` or `abandon` (S2 §1.8), and calls again. A request that is sent after the files were read may enter a text twice. Nothing is sent unasked (D101), and the journals of others are not seen.
+- **The answer is about texts. Names go by the [scan](3-names.md#what-a-scan-finds) after both.** A file that the scan pairs with its document, by the file itself or by its whole text, gives that document its old name again, or takes it out of the trash. Any other becomes a new document.
+- **If this CLI's journal has open requests** for this repository, both commands name them and ask once whether to go on. Such a request may have reached the ledger that is gone, and its text may be in the files. If it is sent later, consequence (b) below follows. The command settles none of them: a command handles only its own request (D101), and one whose state is `unknown` cannot be given up at all (S2 §1.8). Where it cannot ask, as under `--json`, it stops with `NeedsConfirmation`, and `--yes` confirms. The journals of others are not seen.
 
-**A restore can go unnoticed,** if the copy is from the same run, or from the one before and the host was killed between steps 2 and 4 above. Then the files are read as always. Older texts that come back so are edits with the mark [`TakenBack`](3-intake.md#marks), since a `git checkout` of an older version looks the same and is meant. Nobody needs a backup of the folder: `deve folder restore` writes the files from the ledger, and the guide has to say so.
+**A restore can go unnoticed,** if the copy is from the same run, or from the one before and the host was killed between steps 2 and 4 above. Then the files are read as always. Older texts that come back so are edits with the mark [`TakenBack`](3-intake.md#marks), since a `git checkout` of an older version looks the same and is meant. A text of the host's own that `MAIN` has, with something else since, would stand twice, so it is asked. Nobody needs a backup of the folder: `deve folder restore` writes the files from the ledger, and the guide has to say so.
 
 ### What a restore costs
 
 Some promises do not hold across it. The owner has accepted these consequences (D125):
 
 - **(a)** A confirmed edit that neither the ledger nor the folder still has is gone.
-- **(b)** A text can stand twice: the restored ledger lacks a request that had reached the file, the text comes in from the file, and a client that never got its answer sends the request again.
+- **(b)** A text can stand twice: the restored ledger lacks a request that had reached the file, the text comes in from the file, and a client that never got its answer sends the request again. The command that reads the files has named such requests before, those of this journal.
 - **(c)** What only the lost ledger had comes back with the external editor as its author.
-- **(d)** A folder put back alone, if nobody notices or the user calls it right, takes documents back to older texts and puts those that are newer than the copy into the trash. Documents that were deleted or renamed since come back from it as new ones, whatever the user answers.
+- **(d)** A folder put back alone, if nobody notices or the user calls it right, takes documents back to older texts and puts those that are newer than the copy into the trash. Whatever the user answers, documents that were deleted or renamed since come back from it: under their old name or out of the trash where the scan pairs the file with them, and else as new ones.
 - **(e)** Copies of store and folder from two moments of one run cannot be told from a run that went on, and (a) to (d) hold unnoticed.
 - **(f)** Store and folder put back from one moment are the notebook as at that moment, and everything later is gone. The model has this with a copy from every step.
 - **(g)** The host has to be stopped before anything is put back.
@@ -128,9 +131,9 @@ It starts when the text of `MAIN` is not what the record says is in the file, at
 | Step | With the exchange | With two renames |
 |---|---|---|
 | 1 Look | `P` is a regular file with one name and the record's bytes, or is missing as the record says. No old file of the document waits to be taken in | the same |
-| 2 Stage | Write the text of `MAIN` to `S`, a new random name in `new/`, with the mode of `P` and an mtime of now, or 1 ms after that of `P` if that is later. `fsync` `S` and `new/` | the same |
+| 2 Stage | Create `S` in `new/` under a random name that is not taken, and write the text of `MAIN` to it, with the mode of `P` and an mtime of now, or 1 ms after that of `P` if that is later. `fsync` `S` and `new/` | the same |
 | 3 Open | One transaction: the open publish, with this version | the same |
-| 4 Move | Rename `S` into `old/`. `fsync` both | the same |
+| 4 Move | Rename `S` into `old/`, without replacing. `fsync` both | the same |
 | 5 Swap | Exchange `S` and `P`. If `P` is missing, only 5c | a. Rename `P` to a second name in `old/`, without replacing. b. `fsync` `old/` and the directory of `P`. c. Rename `S` to `P`, without replacing |
 | 6 Durable | `fsync` `old/` and the directory of `P` | the same |
 | 7 Close | One transaction: the record names the version of step 3; the old file gets a row that expects the bytes that the record named before; the open publish goes | the same |
@@ -143,6 +146,7 @@ It starts when the text of `MAIN` is not what the record says is in the file, at
 - **A file with a second hard link** is not published over: the other name would keep the old text and nobody would see it. `status` says `HardLinked`, and what is saved through either name is taken in.
 - **Several documents can share the transactions** of steps 3 and 7. `attach` and `restore` publish in groups of 64.
 - **On Windows** `ReplaceFileW` with a backup name does step 5. Error 1177 leaves `P` missing, the old file under the backup's name and `S` in place, as after step 5a. Errors 1175 and 1176 change no name. All of this was read, not tried.
+- **A name that is taken is drawn again:** if `new/`, `old/` or a row has it. After a restore, a file that nobody knows may lie in `old/` and be the only copy of a save. `S` is created only if there is no such file, and no rename into `old/` replaces. As long as only the host writes into `.deve/`, neither finds its name taken (the model checks that). If one does, the folder is halted.
 - **"The publish is complete"** (architecture §6) means that the old file's row is settled. The record moves before that, at step 7.
 
 ### After a crash or a failed call
@@ -165,6 +169,7 @@ What `P` holds then (the states that ADR 0022 §3 asks for), with or without a s
 | Nothing | The document is published again. The host cannot tell its own gap from a deletion |
 
 - **`P` can be missing** from step 5a until the next publish of the document, which is the first thing that the host does for it. If the folder can no longer be written, that lasts as long as the fault, and `status` names the document.
+- **After a loss of power the list can lack a version that was in the file.** If the power fails between steps 5 and 6, the swap can be undone, and nobody knows whether a program had read the new text. The next publish puts that version on the list, unless `MAIN` has gone on by then. An editor may keep its unsaved text in a backup of its own and save it after the start. Then the text is compared with the versions before, and brings along what the app wrote: as a rule it is [asked](3-intake.md#the-rule), and where the diff cuts it another way a passage can stand twice. No text is lost.
 - **One case cannot be told apart:** a kill between 5 and 7, and before the next start somebody saves exactly the text from before. It is published over, and is in the history.
 
 ### How an old file goes
@@ -191,7 +196,15 @@ Everything in `old/` leaves the disk by this procedure and by no other. In this 
 - **Where it can be asked,** one old file for a moment. A program that holds files open can keep them there **without any limit in time**, and the host does not delete them.
 - **Where it cannot,** a document is published at most every 30 seconds, so at most 21 old files of it exist: 2 MB for a document of 100 KB, 21 MB for one of 1 MB.
 - **All old files together** may take 256 MB. Beyond that publishes wait until one has gone, and `status` names the largest and who has it open (`OldFilesFull`). Nothing is deleted early.
-- **The store comes first.** While less than 256 MB are free on the store's disk, nothing from the folder is entered, no text, name or bytes, and, if the folder is on the same disk, nothing is published (`LowSpace`). What one transaction can add is [bounded](3-intake.md#a-text-that-cannot-be-entered) below that. So the folder does not use up what the ledger needs for its next commit. Other programs still can.
+
+**The store comes first.** 256 MB stay free on the store's disk. So the host counts what it is about to write, **before** it writes, and it has to fit on top of them. Otherwise it waits with `LowSpace`, and the files stay as they are:
+
+| Before | What is counted |
+|---|---|
+| A publish, if the folder is on the store's disk | The size of `S` |
+| An entry: a text, names, or bytes to keep | The ops as they are built and the bytes, exactly; and 1,024 bytes for each op, for the indexes and the pages that the store writes anew |
+
+**The 1,024 bytes are an estimate and no bound.** They are the 256 bytes that an op may take on average (D44), times the factor of 4 above which P2 had to report what is stored (S1 §11, Q-S1-3). P2d's stream took 330 (156.4 × 2.097). But the indexes of a single op have reached 692,044 bytes there, in an input made for it (`2-p2d.md`, S3). If an entry takes more than was counted, it takes that from the 256 MB. The [largest](3-intake.md#a-text-that-cannot-be-entered) would have to take three and a half times its estimate to use them up. M7 measures it. If the disk is full all the same, the transaction fails whole, and the host stops as in Phase 2 (`StoreIo`). Other programs can use the space up at any time.
 
 ### A file that nobody knows
 
@@ -212,7 +225,7 @@ ADR 0022 §3 fixes the properties. A tracked file, or an old file, that is not v
 - **While a document is paused** no op comes from its file and nothing is written to it. Edits in the app go on. Other documents are not affected.
 - **Every version that was observed stays** in `folder_kept`, also a later one through an old descriptor, until `deve folder kept discard`. `deve folder kept export` writes one out byte for byte. They lie in the store, so a backup has them.
 - **What is not copied is not written over either:** a file over 16 MiB (`FileTooLarge`), and every further version once 64 of them or 256 MB are kept (`KeptFull`). An old file with it is not deleted. It ends when the user makes the file smaller or discards something.
-- **Two kinds of text pause a document in the same way,** since they [cannot be entered](3-intake.md#a-text-that-cannot-be-entered).
+- **Some texts pause a document in the same way,** since they [cannot be entered](3-intake.md#a-text-that-cannot-be-entered).
 
 ### A path that is taken before the first publish
 
@@ -224,7 +237,7 @@ There is no record yet, so there is no version to compare with, and none is made
 
 ## Why nothing is lost or entered twice
 
-The model walks through every order of the steps above, each as an action of its own, with kills, losses of power and restores between any two, against programs that save in every way that the trials saw. It checks that no save is lost, that none is entered twice and none of the host's own texts comes back, that the list has the versions that were in the file and no other, and that everything comes to rest with the text of `MAIN` in `P`. It holds for both ways to replace a file, and each rule has a control in which it is broken and a check fails. Which version a save is an edit of is another question, with [another model](3-intake.md#which-version-it-is-an-edit-of).
+The model walks through every order of the steps above, each as an action of its own, with kills, losses of power and restores between any two, against programs that save in every way that the trials saw. It checks that no save is lost, that none is entered twice and none of the host's own texts comes back, that no version is on the list that was never in the file, that one is missing there only after a loss of power, that nothing which lay in the folder enters `MAIN` once the user has said that the notebook is right, and that everything comes to rest with the text of `MAIN` in `P`. It holds for both ways to replace a file, and each rule has a control in which it is broken and a check fails. Which version a save is an edit of is another question, with [another model](3-intake.md#which-version-it-is-an-edit-of).
 
 **It rests on five assumptions.** Without `fsync` by the other program, a loss of power can take its last save, whatever the host does.
 

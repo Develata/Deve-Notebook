@@ -1,6 +1,6 @@
 # Phase 3 spec: names, directories, and files that are not documents
 
-- **Status:** written on 2026-12-24, revised on 2026-12-25 after two reviews. The owner approved its questions (D125). The plan is [3.md](3.md). Nothing of it is built.
+- **Status:** written on 2026-12-24, revised on 2026-12-25 after three reviews. The owner approved its questions (D125). The plan is [3.md](3.md). Nothing of it is built.
 - **Evidence:** the tables "Names", "Which file it is" and "How editors save" of the trials ([RESULTS](../../experiments/projection-trials/RESULTS.md)); [the model of names](../research/2026-12-25-projection-names/README.md), for [what a scan finds](#what-a-scan-finds), [a file is gone](#a-file-is-gone) and [what the ledger does](#what-the-ledger-does-to-the-folder). The rest of this file has not been modelled.
 
 Three rules carry the rest:
@@ -77,8 +77,10 @@ A scan lists the folder and compares the list with the records. The watcher only
 
 What stays without a partner is gone, or new. **The names come first, then the texts:**
 
-- **One transaction for all that the scan found about names:** a `Move` for each node that was renamed, moved, made or deleted, and the records with their files as they are now. It also ends the open publishes and renames of these documents. The [bound of 100,000 ops](3-intake.md#a-text-that-cannot-be-entered) holds here too: new files beyond it wait for the next scan, as if they had been made later.
-- **Then one for each text** that is not the record's: an ordinary [intake](3-intake.md#what-is-written). A crash in between leaves records that say so, and the next scan goes on.
+- **One transaction for all that the scan found about names:** a `Move` for each node that was renamed, moved, made or deleted, and the records with their files as they are now. It also ends the open publishes and renames of these documents.
+- **A record whose file has another text than it says gets no size and no times in it.** That says durably that the text is still to be read, and no scan skips such a file, whatever its size and times are. They are written by the transaction that takes the text in.
+- **The [bound of 100,000 ops](3-intake.md#a-text-that-cannot-be-entered) holds here too.** What is beyond it waits for the next scan, as if it had been done later. New files wait so without a question. More changes of names than that are [too much at once](#a-file-is-gone), and the user is asked first. After `resume` they go in by portions, one for each scan, and the stored yes holds until a scan leaves nothing for a later one, and has found no file missing for the first time. So nobody is asked twice, also not after a kill. Each portion has an intent of its own, so an undo takes back one.
+- **Then one transaction for each text** that is to be read: an ordinary [intake](3-intake.md#what-is-written). After a crash in between, the next scan goes on.
 
 | Outside | What comes out |
 |---|---|
@@ -88,12 +90,18 @@ What stays without a partner is gone, or new. **The names come first, then the t
 | A sync tool swaps two files by writing both anew | Two edits. Each text is in the history of both |
 | `a.md` is renamed to `old.md`, and a new `a.md` is written | The document is now `old.md`, and `a.md` is a new one. An editor that keeps its backups under names ending in `.md` does this at each save. None of those tried does |
 
-**"The file in the record"** has the record's inode, and its birth time: the same, or on macOS an earlier one. Neither is enough alone ([observed](../../experiments/projection-trials/RESULTS.md#which-file-it-is)). Where a folder has no birth time, or a file does not keep these through a rename, as `attach` found, the first rule counts only for a file with the text of the record.
+**"The file in the record"** has the record's inode, and its birth time: the same, or on macOS an earlier one. Neither is enough alone ([observed](../../experiments/projection-trials/RESULTS.md#which-file-it-is)).
 
 - **A directory** is found by the first two rules. Then one `Move` of the directory is entered, and none for what is below it.
 - **If the ledger has renamed the node too,** and the folder does not have that yet, the ledger's name wins. The file gets it, and the document a mark.
 - **The record says for which place in the ledger the file's name was chosen.** A name that somebody else gave the file was chosen for none, until it is the ledger's. Without that, a node that is renamed in the ledger and back keeps the wrong file name for good (the model found it).
 - **One case goes wrong without a loss:** a program renames `b.md` over `a.md` between the host's look and its swap. The swap then takes the other document's file. Its text becomes an edit of the first document, and the second goes to the trash with its history.
+
+**A folder without identity** has no birth time, or its files do not keep these through a rename, as `attach` found. No number counts there. In place of the first and the third rule:
+
+- **By the whole text:** a file belongs to the document whose record has its text, or whose open publish has staged it. First at the path of the record, and then anywhere, if this is the only pair possible on both sides. Documents that a scan has put into the trash come last.
+- **Then by the path,** as above. So a file that is renamed and changed between two scans is a new document there, and the old one is gone. One that is renamed over another document's, and changed, is an edit of that one. Nothing is lost by either.
+- **Directories** go by the path alone: one that is renamed is a new one, and its documents move into it by their texts.
 
 ### A new file
 
@@ -108,12 +116,13 @@ It becomes a document: a `Move` that creates the node, with a record of an empty
 1. **The host has seen it missing in two scans, at least 10 seconds apart,** the last of them just before the transaction, and all old files of the document are settled. Vim, Emacs and git take the file away for a moment at each save. *What happened between two scans the host does not know.* A file that was away for an hour and is there again was never missing for it, and one that was made in the place of another is an edit.
 2. **If the ledger has something that was never in the file,** the file is published again, and the document gets the mark `Kept`. Whoever deleted it had not seen that.
 3. **Otherwise the node goes to `TRASH`,** entered by the external editor. All deletions of one scan have one intent, so one undo brings them back. A directory goes when it is missing and all of its documents went.
-4. **The record stays** as long as the node is in the trash, and the rules 1 and 3 above go on for it. So the node leaves the trash if its own file, or one with its content, appears at a document's path. Any other file at the old path is a new document. A node that was put into the trash in the app has no record any more.
+4. **The record stays** as long as the node is in the trash, and the rules 1 and 3 above, or the one by the whole text, go on for it. So the node leaves the trash if its own file, or one with its content, appears at a document's path. Any other file at the old path is a new document.
+5. **Only a node that a scan has put there leaves the trash in this way.** The record says so. One that was deleted in the app stays deleted: as long as its file is still in the folder, a scan only notes where it lies, until the host [moves it to `.deve/old/`](#what-the-ledger-does-to-the-folder) and the record goes. (The model found this. Before, a scan between the two brought the document back.)
 
 **Too much at once is not taken for a deletion.** The folder is **halted** if:
 
 - the path of the folder leads to another directory than before, or to none, or its `folder.json` is missing or another;
-- or the changes of names of one scan, without the new files, would need more than 100,000 ops;
+- or the changes of names of one scan, without the new files, would need more than 100,000 ops, and the user has not yet said yes to them;
 - or, of the documents that had a file ten minutes ago, more than half and at least 10 are missing, or all of at least 2. A sync tool may take them away one by one;
 - or [another host was here](3-publish.md#one-host-in-the-folder), or something was put back.
 
@@ -127,7 +136,7 @@ A folder that is halted takes nothing in and publishes nothing (`FolderHalted`).
 |---|---|
 | A document is renamed or moved | Rename without replacing. If a file of another document has the name and is itself to be renamed, one of them goes through a name in `.deve/old/`. `EEXIST`: a changed name |
 | A directory is renamed or moved | One rename of the whole directory, so files that are not ours go along. If the target is there already, its documents move one by one |
-| A document goes to the trash | Its file moves to `.deve/old/` as an old file: read, taken in if it differs, and deleted by the rules of [3-publish.md](3-publish.md#how-an-old-file-goes). A text that differs is then in the history of the document in the trash |
+| A document goes to the trash, or its creation is undone | Its file moves to `.deve/old/`, wherever a scan has found it by then, as an old file: read, taken in if it differs, and deleted by the rules of [3-publish.md](3-publish.md#how-an-old-file-goes). A text that differs is then in the [history of the document](3-intake.md#what-is-written), which stays where it is |
 | A directory goes to the trash | Its documents as above, then the directory, if it is empty then |
 | A node leaves the trash | A first publish |
 

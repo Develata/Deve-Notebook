@@ -1,6 +1,6 @@
 # Phase 3 spec: how a file saved outside becomes an edit
 
-- **Status:** written on 2026-12-24, revised on 2026-12-25 after two reviews. The owner approved its questions (D125). The plan is [3.md](3.md). Nothing of it is built.
+- **Status:** written on 2026-12-24, revised on 2026-12-25 after three reviews. The owner approved its questions (D125). The plan is [3.md](3.md). Nothing of it is built.
 - **Evidence:** the comparison of diffs and the rule for the version ([README](../research/2026-12-24-projection-diff/README.md), also on where the script differs from this text; when a text is taken is in no model); the model of a publish ([README](../research/2026-12-24-projection-publish/README.md)); the editors in the trials ([RESULTS](../../experiments/projection-trials/RESULTS.md)).
 
 `E` is the text that was read, from `P` or from an old file. `N` is the version that its record or row names. `MAIN` is the document's main version now.
@@ -35,7 +35,7 @@ A program may have loaded an older version than `N`, and then saves over it. VS 
 3. **Time says nothing.** Another program may keep its old buffer for a day.
 4. **A long text that came later and is there** says that the writer had it.
 
-**The record keeps the list of the versions that the file has held,** each with who brought it: the host's publish, or a save. One leaves only when there are more than 256, the oldest first. The record then keeps the oldest version that it has dropped, so that it knows of the gap. **No version is on the list that was not in the file,** also not after a crash ([3-publish.md](3-publish.md#after-a-crash-or-a-failed-call)): such a one could come out as the nearest, and the save would take back an edit that its writer never saw. For an old file its row has the list of its time.
+**The record keeps the list of the versions that the file has held,** each with who brought it: the host's publish, or a save. One leaves only when there are more than 256, the oldest first. The record then keeps the oldest version that it has dropped, so that it knows of the gap. **No version is on the list that was not in the file,** also not after a crash ([3-publish.md](3-publish.md#after-a-crash-or-a-failed-call)): such a one could come out as the nearest, and the save would take back an edit that its writer never saw. The other way round one can be missing, [after a loss of power](3-publish.md#after-a-crash-or-a-failed-call): then a save is asked more often than it has to be. For an old file its row has the list of its time.
 
 A **piece** is a run of text that came to the file, or went from it, between two versions of the list.
 
@@ -64,8 +64,9 @@ A **piece** is a run of text that came to the file, or went from it, between two
 | The work for all comparisons of this save is used up | The result would be a guess |
 
 - **"Touches"** is S2's rule for a stale agent (Q9, §2.2), with the same code. What is deleted has to be there still, and side by side; the gap of an insertion has to be a gap still.
-- **For one save there is one budget** of 10⁷ steps. It counts the texts that are read too.
-- **Every save that takes something back gets a mark,** whichever version was chosen. In all 61,824 small histories, and in 12,000 random ones, no piece that came went from `MAIN` without one. In 0.1 % of the random ones a deletion came back in part, by too little to show.
+- **For one save there is one budget** of 10⁷ steps. It counts the texts that are read too. The comparison with `N` is outside of it if only CR and LF differ: that one has [bounds of its own](#which-diff).
+- **Every save that takes something back gets a mark,** whichever version was chosen. **What counts is the document after the save,** not only what `E` shows: the app may have deleted meanwhile what `E` still has. So a piece that came is taken back too if neither all that `MAIN` had of it nor 24 bytes in a row are left there, and one that went, if 24 bytes of it are there anew.
+- In all 88,992 small histories, and in 12,000 random ones, no piece that came went from `MAIN` without a mark. In 0.1 % of the random ones a deletion came back in part, by too little to show.
 - **What was in the file before the list begins** is no piece. If it goes, the history has it and there is no mark.
 
 **What the rule gets wrong.** Different writers save the same bytes, so no rule can be right for all. These are heuristics too:
@@ -99,7 +100,7 @@ The alternatives, to keep the app's text or to ask, bring a paragraph back each 
 
 **Lines first, then characters.** The search is that of diff v1 (`2-p5.md`, 6b), written once over any sequence of items:
 
-1. If the texts differ in CR and LF only, compare them gap by gap: between two other characters, the smallest change from one run of breaks to the other. If one run lies in the other, as in every conversion, this has no bound. Otherwise the bounds below hold for the gap.
+1. If the texts differ in CR and LF only, compare them gap by gap: between two other characters, the smallest change from one run of breaks to the other. If one run lies in the other, as in every conversion, this needs no search and has no bound. Otherwise the search goes up to a distance of 10⁴ for the gap, whatever its work, and beyond that the run is replaced whole.
 2. Trim the common start and end.
 3. Search over lines. A line owns the whole run of breaks after it. Two lines are equal here if they differ only in spaces, tabs or that run.
 4. For each pair of such lines, and for each block without a partner, run diff v1 over the characters.
@@ -107,7 +108,9 @@ The alternatives, to keep the app's text or to ask, bring a paragraph back each 
 6. Where a bound is reached, replace what is left of that block whole.
 
 - **Diff v1 alone** gives up when a long file changes all its line breaks or is indented anew, and then every character loses its identity. Git's histogram gave the same results as this, with a second algorithm.
-- **The bounds** are a distance of 10⁴ and the work of the save. They are the host's own and not in any format: the ops are what is stored. So the diff can improve later without a new version of anything.
+- **The bounds** are a distance of 10⁴ and the work of the save. Only the comparison with `N` in point 1 is not bound by the work: 3,000 CR and then 3,000 LF, turned around, take 1.8·10⁷ steps, and would be replaced whole although they are far below 10⁴. Older versions are compared within the work, since there the distance only decides which is nearest.
+  - **It is bounded all the same.** One gap visits at most 5·10⁷ points and needs a bit for each, 6 MB. The steps along equal breaks are at most 2·10⁴ times the length of the text, compared 8 at a time: 4·10¹⁰ comparisons at the worst, for 16 MiB of nothing but breaks. And all gaps of a save together change at most 100,000 breaks in this way, where a run that is replaced whole counts as 10,000. A save with more is one of [too many changes](#a-text-that-cannot-be-entered).
+- **None of these numbers is in a format.** They are the host's own: the ops are what is stored. So the diff can improve later without a new version of anything.
 - **Its memory.** One entry of 16 bytes for each line. A text with more than 2²⁰ lines is compared by characters only; point 1 holds for it too.
 
 **Line breaks and bytes (ADR 0022).** There is no normalization in either direction: the text is the file's bytes. A change of line breaks alone changes no other character. It comes out as the smallest set of CR and LF inserted and deleted, for a file of any length, **with one limit:** if a single run of blank lines is changed in more than 10,000 breaks, and neither the old run lies in the new one nor the new one in the old, the run is replaced whole. `a\r\nb` to `a\rb` deletes the LF, and the CR keeps its identity. A byte order mark is the character U+FEFF.
@@ -126,18 +129,19 @@ An intake is no request: nobody waits for an answer, and the record makes sure t
 - **Before the transaction** the host makes the file and its directory durable ([why](3-publish.md#why-nothing-is-lost-or-entered-twice)).
 - **It is one transaction,** as a request is in Phase 2 (S1 §5), and the engine does nothing else meanwhile. Taking a save in by parts was left out: between two parts the record would name a version that the file never held. So [its size is bounded](#a-text-that-cannot-be-entered).
 - **It gets a commit number, a `delivery` row and events** like every transaction that admits ops, so clients see it as any other edit.
-- **The document may be in the trash** when an old file of it is read. The text is then entered there, as history. S2 §2.3 refuses that to a request, and excepts the folder.
+- **The document may be in the trash** when an old file of it is read, or unplaced, since its creation was undone. The text goes into its history all the same, and the document stays where it is. S2 §2.3 refuses that to a request, and excepts the folder (D129).
 
 ### A text that cannot be entered
 
-Two kinds. The host keeps the bytes in `folder_kept`, pauses the document with the code, and does nothing by itself:
+Three kinds. The host keeps the bytes in `folder_kept`, pauses the document with the code, and does nothing by itself:
 
 | Code | When | The way out |
 |---|---|---|
-| `TooManyChanges` | The edit needs more than **100,000 ops**. A short insertion is an op of its own, so a file with 1.3 million lines that gets CRLF would need 1.3 million. That is more than 800 MB. Without a bound it could fill the store's disk or the memory, and again at each start | `deve folder restore DOC` writes the document's text again, and `kept export` gives out what was saved. The user makes the change in steps |
-| `BaseNotRepresentable` (B5, G9) | The version has more than about 32,000 heads and cannot be the base of an op. No later op changes that, and the host does not take a smaller base by itself | The same two commands give the bytes back, but **no edit of this document can be entered any more, from the app neither.** ADR 0025 accepts that. The text goes on as a new document, under another name |
+| `TooManyChanges` | The edit needs more than **100,000 ops**, or changes more than 100,000 breaks in the [search of point 1](#which-diff). A short insertion is an op of its own, so a file with 1.3 million lines that gets CRLF would need 1.3 million. That is more than 800 MB. Without a bound it could fill the store's disk or the memory, and again at each start | `deve folder restore DOC` writes the document's text again, and `kept export` gives out what was saved. The user makes the change in steps |
+| `BaseNotRepresentable` (B5, G9) | The version has more than about 32,000 heads and cannot be the base of an op. The host does not take a smaller base by itself | The same two commands give the bytes back. **No edit of the current version can be entered, from the app neither.** One on a narrower version can, with an explicit base (S2 §2.1). If that names some of the heads, its op joins them into one, and the document can be narrow enough again (inferred from S2 §2.1, not tried). No command does this by itself; until one does, the text can go on as a new document, under another name |
+| `CapacityExceeded` (S2 §1.5, row 8) | An op of the edit holds, since the document's history has reached what the engine can number (B5, stage 12): its inserted characters, its events and their parents each stay below 2³² − 1. Nothing of the transaction is written | The same. Here too the text goes on as a new document |
 
-- **100,000 is the host's own limit,** for one transaction of a folder, and sits in no format. A small insertion has a frame of about 310 bytes (S2 §2.2, S1 §3), and its indexes took 330 in P2d's stream (`2-p2d.md`, D44: 156.4 × 2.097). That makes 64 MB, and there is room for much more in the [256 MB that have to be free](3-publish.md#the-disk-it-costs) before anything is entered. M7 measures it, and how long the engine is held. For names see [What a scan finds](3-names.md#what-a-scan-finds). **A request has no such limit yet:** that is question 3 of P5, open until P6 has measured. If it gets one, this is the same.
+- **100,000 is the host's own limit,** for one transaction of a folder, and sits in no format. A small insertion has a frame of about 310 bytes (S2 §2.2, S1 §3), and its indexes took 330 in P2d's stream (`2-p2d.md`, D44: 156.4 × 2.097). That makes 64 MB. Before it writes, the host [counts](3-publish.md#the-disk-it-costs) the frames, which it has, and 1,024 bytes for each op: about 31 and 102 MB, on top of the 256 that stay free. M7 measures it, and how long the engine is held. For names see [What a scan finds](3-names.md#what-a-scan-finds). **A request has no such limit yet:** that is question 3 of P5, open until P6 has measured. If it gets one, this is the same.
 
 **Who wrote it (D121).** The author is an actor of kind external editor, one for each device. Its label is the device's label and nothing more. The actor's kind already says that the text came from a file, and a client says so in the language of its user. A label is signed, so an English "files on" in it would stay for good. The device's key signs. See [3-host.md](3-host.md#who-signs) for its grant.
 
@@ -151,7 +155,7 @@ Two kinds. The host keeps the bytes in `folder_kept`, pauses the document with t
 
 - **A program that goes on with the text that was asked** and does not read the file again makes a further candidate with each save that differs. Each has the whole text.
 - **Seeing it:** `deve folder candidates` lists document, branch, time and reason, and shows the diff against `N` and against `MAIN`. The branch goes to other devices with the ledger; the row does not, so the reason is known on this device only.
-- **The reasons:** `NoSingleBase`, `Conflict`, `AmbiguousSlide`, `StandsTwice`, `OldVersionUnknown`, `CutShort`, `TooMuchWork`, and `Restored` for what a file had when the user [said that the notebook is right](3-publish.md#after-a-restore-or-a-copy).
+- **The reasons:** `NoSingleBase`, `Conflict`, `AmbiguousSlide`, `StandsTwice`, `OldVersionUnknown`, `CutShort`, `TooMuchWork`, and `Restored` for what a file, or an old file, had when the user [said that the notebook is right](3-publish.md#after-a-restore-or-a-copy).
 - **The same text saved once more** makes no second candidate, by point 1 of the rule.
 - **Taking it:** Phase 4 brings review and adoption. Until then the user copies what is wanted, or says "this is the text" with `deve doc edit` at the current version, which asks nothing.
 
@@ -162,7 +166,7 @@ A mark tells the user that a save outside met an edit by someone else, or that t
 | Reason | When |
 |---|---|
 | `Kept` | The saved text lacked something of the app's, and it stayed |
-| `TakenBack` | The save took back a piece that the app brought, or brought back one that the app deleted |
+| `TakenBack` | The save [took back](#the-rule) a piece that the app brought, or brought back one that the app deleted |
 | `SavedOver` | The same with a piece that an earlier save brought or deleted |
 | `Overlap` | The edit overlaps with one that was not in the file yet |
 | `OtherFile` | The host was stopped while it renamed the document's file, and then found a file for it only [by the path](3-names.md#what-a-scan-finds). It may be another one |
