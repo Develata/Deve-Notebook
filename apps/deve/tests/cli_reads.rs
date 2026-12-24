@@ -394,6 +394,23 @@ fn every_listing_is_what_a_raw_client_reads() {
                 expected.len()
             );
             let given = listed(ask(&f, words, &args));
+            // The references are the host's own, and each leads to the same version.
+            let mut held = BTreeSet::new();
+            for page in given.iter().filter(|_| at.is_some()) {
+                held.insert(page["version"]["frontier_ref"].as_str().unwrap());
+            }
+            for held in &held {
+                let held = format!("ref:{held}");
+                let mut again = args.clone();
+                *again.last_mut().unwrap() = &held;
+                let again = listed(ask(&f, words, &again));
+                assert_eq!(
+                    again.into_iter().map(without_refs).collect::<Vec<_>>(),
+                    given.iter().cloned().map(without_refs).collect::<Vec<_>>(),
+                    "{words:?} {args:?}"
+                );
+            }
+            assert_eq!(held.is_empty(), at.is_none());
             assert_eq!(
                 given.into_iter().map(without_refs).collect::<Vec<_>>(),
                 expected.into_iter().map(without_refs).collect::<Vec<_>>(),

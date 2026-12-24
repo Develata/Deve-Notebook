@@ -1221,17 +1221,17 @@ fn cli_journal_result_unprinted() {
         let host = f.start();
         let mut peer = host.client().await.0;
         let mut expected = Vec::new();
+        let unheard = |mut command: std::process::Command| {
+            let (reader, writer) = pipe().unwrap();
+            drop(reader);
+            command.stdout(writer).stderr(Stdio::piped());
+            let out = command.spawn().unwrap().wait_with_output().unwrap();
+            (out.status.code(), String::from_utf8(out.stderr).unwrap())
+        };
         for (n, form) in [&["--json"][..], &[]].iter().enumerate() {
             let path = format!("/{n}");
             let mut create = ask(&f, &["doc", "create"], &["--path", &path]);
             create.args(*form);
-            let unheard = |mut command: std::process::Command| {
-                let (reader, writer) = pipe().unwrap();
-                drop(reader);
-                command.stdout(writer).stderr(Stdio::piped());
-                let out = command.spawn().unwrap().wait_with_output().unwrap();
-                (out.status.code(), String::from_utf8(out.stderr).unwrap())
-            };
             let (exit, err) = unheard(create);
             assert_eq!(exit, Some(3));
             assert_eq!(err.is_empty(), !form.is_empty(), "{err}");
@@ -1255,6 +1255,21 @@ fn cli_journal_result_unprinted() {
             assert_eq!(node.unwrap().2, created(settled));
             assert!(entries(&f).is_empty());
         }
+
+        // Once it is deleted, its path leads nowhere. What became of the delete is said all
+        // the same, since the journal is looked at before the path.
+        let delete = || ask(&f, &["tree", "delete"], &["--path", "/0"]);
+        assert_eq!(unheard(delete()).0, Some(3));
+        let left = entries(&f);
+        assert_eq!(left.len(), 1);
+        assert_eq!(names(&listing(&mut peer, NodeId::ROOT).await), ["1"]);
+        let again = common::writes::told(delete());
+        assert_eq!((again.exit, again.code()), (1, "RecoveredPending"));
+        let settled = again.earlier();
+        assert_eq!(settled["request"]["request_id"], left[0][65..]);
+        assert_eq!(settled["receipt"]["state"], "committed");
+        assert!(entries(&f).is_empty());
+        assert_eq!(common::writes::told(delete()).code(), "PathNotFound");
     });
 }
 
