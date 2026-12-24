@@ -37,7 +37,7 @@ Default features are off wherever that is possible. "Named" means that ADR 0020 
 | cosmic-text | `=0.19.0`, `std`, `swash` | Named. Shaping, bidirectional text, line breaking, glyph images | Fonts stay in the host's memory (below); 1.73 MB of code together with tiny-skia |
 | tiny-skia | `=0.12.0`, `std`, `simd` | Named. Fills paths into the host's pixel buffer | No memory at rest |
 | ratex-parser, ratex-layout | `=0.1.16`, without `mhchem` | Named (RaTeX). 0.1.16 rather than the spike's 0.1.14, because the coverage check ran on it | Caches with a byte budget (R2); 1.09 MB with the fonts. `mhchem` would add 1.80 MB (question 2) |
-| ratex-types, ratex-font | `=0.1.16` | RaTeX's own types: the display list, and the font names in it. Already in the tree through ratex-layout | none of their own |
+| ratex-types, ratex-font, ratex-lexer | `=0.1.16` | RaTeX's own types: the display list, the font names in it, and the tokens that a macro is made of. Already in the tree through ratex-parser and ratex-layout | none of their own |
 | ratex-katex-fonts | `=0.1.16` | The 20 KaTeX fonts, matched to the metrics that ratex-layout was built with. SIL OFL 1.1 | 0.55 MB of static data in the binary, nothing on the heap |
 | unicode-segmentation | `1` | Grapheme boundaries, the legal caret stops. Already in the tree through cosmic-text | static tables |
 | thiserror | workspace | Library errors | none |
@@ -284,14 +284,64 @@ New spans are written to one reused buffer and compared with the old block found
 
 ## R2: math
 
-- **Delimiters** of D21, each with its kind: `$…$`, `$$…$$`, `` $`…`$ ``, a `math` fence, `\(…\)`, `\[…\]`. The text of a formula comes from the source, without the prefixes of quotes and lists.
-- **The macro layer.** Definitions that RaTeX lacks and that a macro can express are set on its macro table. They are not put before the formula's text, so the positions in an error stay those of the source.
-- **Partial rendering** (D84): an unknown command becomes red text and the rest renders; open groups are closed for the rendering only; what still cannot be read is red source; the error mark stays. The number of parses per formula has a fixed bound.
-- **No silent mistakes.** A character without a glyph gets a visible box and the error mark. Input that RaTeX accepts and draws wrongly is repaired by the macro layer or marked.
-- **The cache** is keyed by environment, text and kind, with a byte budget. The size of the text is not in the key: a layout is in em.
-- **Ported code** keeps its origin (StickyMD's commit and path, RaTeX's), its licence file and its tests (D22).
+`Engine` in `src/math/` turns a formula into glyphs, lines and outlines in em, with its own box, and keeps the results. The text of a formula comes from R1: every delimiter of D21, without the prefixes of quotes and lists.
 
-**The corpus** is `docs/research/2026-12-21-math-coverage/corpus.txt`, 115 formulas. Each has a recorded state: `right`, `partial`, `wrong` or `unsupported`. A change for the worse fails. "RaTeX accepts it" is not a state: six formulas were accepted and drawn wrongly, and each has a geometric test of its own. **The comparison with LaTeX was made by eye** and is not repeated by a program; row `math_corpus_latex` stands for it.
+| File | What it does |
+|---|---|
+| `macros.rs` | Commands and environments that RaTeX lacks or reads wrongly, on its macro table. Nothing is put before the text, so the places in an error stay those of the source |
+| `tree.rs` | Corrects what RaTeX accepts and would draw wrongly, between its parser and its layout |
+| `recover.rs`, `structure.rs` | Reads a formula with errors (D84) |
+| `formula.rs` | From RaTeX's display list to ours: colours as roles, equation numbers apart, glyphs of the host's fonts, a box for a missing one |
+| `cache.rs` | Results by definitions, source, style and equation number, with a budget in bytes; the one used longest ago goes first. Ported from StickyMD (MIT, `licenses/LICENSE-StickyMD`) |
+
+### Reading a formula with errors
+
+A formula is read as it stands. If RaTeX reports an error, a copy is repaired and read again:
+
+1. At once: what is open is closed at the end of its cell or of the text, `\left` and `\right` without a delimiter get an empty one, and a half-typed `\begin{…` or a stray `}` becomes red.
+2. For each error after that: an unknown command draws its own name in red, together with all other unknown ones; a missing argument is empty; what still cannot be read is its source in red.
+3. The mark stays, the source is never changed, and what draws nothing but red is shown as source by the host.
+
+**Bound:** 16 readings of one formula. **Termination:** each repair either adds an insertion, at most three at one place, or gives up a stretch of the source, and nothing is repaired inside of what was given up. RaTeX's own limits end a formula whose macros expand without end, and that is not tried again.
+
+**No silent mistakes.** `\sqrt&` and `\frac{a}\\` are errors in TeX, but RaTeX takes the end of the cell as the argument; the tree is checked for it. Six characters that RaTeX has metrics for are missing from its fonts and go to the host. A character that no font has is a visible box and an error.
+
+| Per formula of `n` bytes | Readings | Layouts | Memory |
+|---|---|---|---|
+| Stored | 0 | 0 | none |
+| Correct | 1 | 1, or 2 if it needs the host's fonts | the result, counted against the budget |
+| With errors | at most 16 | the same | the same |
+
+A source over 64 KiB is shown as source.
+
+### LaTeX is the reference (D87)
+
+The corpus is the 115 formulas of [the coverage study](../research/2026-12-21-math-coverage/corpus.txt), and beside it 88 short formulas, one or more for each command that this crate adds or corrects. The tables `src/math/tests/corpus.txt` and `commands.txt` record for each the state, the size of its box, what is drawn, and the size that LaTeX gives. Any change fails a test.
+
+| State | Corpus | Meaning |
+|---|---|---|
+| `Clean` | 106 | Drawn, no mark |
+| `Marked` | 7 | Drawn in part, or only near to LaTeX, with the error mark |
+| `Failed` | 2 | The source is shown |
+
+- **Marked:** 025 `multline` and 027 `flalign` (they need the width of the line; drawn as `gather` and `align`), 031 `\intertext` (a row of the display, not text at the margin), 041 `@{…}` (ignored), 042 `\cline` and `\multicolumn` (approximated), 073 (Chinese in `\text`; the test host has no font), 107 `\ce` (`mhchem` is off).
+- **Failed:** 034, a lone `\eqref`; 091, `tikzcd`.
+- The coverage study found 25 refused and 6 drawn wrongly by RaTeX 0.1.16 alone.
+
+**Two comparisons with LaTeX:**
+
+- **By eye** (2026-12-24, by Claude alone): all 203 pictures side by side with pdflatex. No formula in state `Clean` is wrong; the small differences are below. LaTeX gave no usable picture for 067, 073, 093, 095, 108, 114 and the two `\DeclareMathOperator` of the short ones, so those were judged without it.
+- **By the size of the box:** 187 formulas of which LaTeX can give one, measured by `scripts/latex-sizes.py` with pdflatex (TeX Live 2026). A test compares width, height and depth. Every length may differ by 0.2 em. Beyond that a width may be 2 % more or 12 % less, because LaTeX has a wider font for scripts and KaTeX makes the same letters smaller. The 20 that differ by more are listed in `tests/corpus.rs`, each with its reason, and the test fails if one of them comes near without leaving the list.
+
+**Small differences that stay:** arrows with text have a shortest and a longest form; `\dddot` has wider dots; `\sideset` puts the width of the right scripts on the left too; the two left scripts of `\prescript` begin at one line and do not end at one; a root sign and what `\left` stretches are not bold in `\boldsymbol`; `\mod` in a line of text has the space of a display; `\bra{a}\ket{b}` are two brackets, which `physics` joins.
+
+### Tests of R2
+
+- **Recovery,** `tests/recovery.rs`: exact pictures and exact numbers of readings for what is unknown, open, missing or unreadable. Of the 7,375 beginnings of the corpus formulas, as they appear while one types, 6,195 are drawn (a test asks for 83 %), in at most 11 readings.
+- **Fonts and numbers,** `tests/fonts.rs`, `tests/engine.rs`: a font reaches everything inside it, operators keep their space, colours are roles, equation numbers stand aside and are counted, a wrong text of definitions is not used and its error is kept, a formula defines nothing for the next.
+- **Counts:** a stored formula is neither parsed nor laid out.
+- **Hostile input,** `tests/hostile.rs`: random pieces, damaged corpus formulas, and formulas made to hurt end within the bound with finite sizes. A heavy run (`--ignored`, in release) has 400,000 of them. On 2026-12-24 it found a repair inside of a stretch that was already given up, which panicked. That is fixed, has its own cases, and the invariant is asserted in debug builds.
+- **Negative controls:** 26 defects were planted by hand one at a time on 2026-12-24, such as a macro that is not marked, a key without the style, or a cell that swallows the next. The tests caught 25. The bound on the columns that `*{n}{…}` writes out was not watched; it has a test now, which catches that defect.
 
 ## R3 to R7
 
@@ -321,16 +371,15 @@ cargo check --locked -p deve-render --target aarch64-apple-ios
 
 ### Rows of the matrix
 
-D86 allows new rows for build boundaries and external evidence, not for library tests. So conformance, the mapping, breaking and the corpus states are tests of `cargo test`, and the matrix gets four rows, all `planned`:
+D86 allows new rows for build boundaries and external evidence, not for library tests. So conformance, the mapping, breaking and the corpus states are tests of `cargo test`, and the matrix gets three rows, all `planned` and due with this item:
 
-| Row | Promise | Due |
-|---|---|---|
-| `render_dependency_tree` | A host that links `deve-render` gets no `deve-core`, `deve-ledger` or `redb`, and no network library (ADR 0026) | R1 |
-| `render_builds_wasm` | It builds for `wasm32-unknown-unknown` | R1 |
-| `render_builds_ios` | It builds for `aarch64-apple-ios` | R1 |
-| `math_corpus_latex` | The corpus, drawn by this crate and by LaTeX, side by side and judged (D87) | R2 |
+| Row | Promise |
+|---|---|
+| `render_dependency_tree` | A host that links `deve-render` gets no other crate of this workspace, no store and no network library (ADR 0026): `scripts/check-boundary.sh` |
+| `render_portable_builds` | It builds for `wasm32-unknown-unknown` and `aarch64-apple-ios` |
+| `math_corpus_latex` | The corpus, drawn by this crate and by LaTeX, side by side and judged by two reviewers (D87) |
 
-**They are not in `flows.toml` yet.** The tool looks for the item of a `due` in `docs/work/<phase>.md`, so phase `6a` needs a file `docs/work/6a.md`. That file serves both lines of 6a and is outside this item's boundary. With it, the rows go in as one block.
+**They are not in `flows.toml` yet.** The tool looks for the item of a `due` in `docs/work/<phase>.md`, so phase `6a` needs a file `docs/work/6a.md`, outside this item's boundary. With it, the rows go in as one block.
 
 Latency (p99 of typing and scrolling, 100,000 characters) and the views of a real shell belong to the whole of 6a, not to this item.
 
@@ -338,25 +387,27 @@ Latency (p99 of typing and scrolling, 100,000 characters) and the views of a rea
 
 This file, in the same commit as the behaviour. What other documents need, for the session that owns them:
 
-- `docs/work/6a.md`: an index with the headings `R1` to `R7` and those of the editor.
+- `docs/work/6a.md`: an index that names the items `6a-render` and `6a-editor`.
 - `docs/architecture.md` §5: `deve-render` does not depend on `deve-model`. O5 can be closed with comrak 1.x.
 - `rust-toolchain.toml` and CI: the iOS target, if its row should run there.
-- The product's notices: the licences under `crates/deve-render/licenses/`.
+- The product's notices: the licences under `crates/deve-render/licenses/` (StickyMD's MIT, and the OFL of the KaTeX fonts), and RaTeX's MIT licence as a dependency.
 
 ## Questions for the owner
 
 Each has a recommendation, and the work goes on with it where it can be taken back.
 
 1. **comrak 1.4.0** in place of the versions the ADR measured (0.59, 1.0.0-rc.1). *Recommended*, if the counts of ADR 0022 hold unchanged; a different set would be a change under its §7.
-2. **RaTeX 0.1.16, and `mhchem` left off.** *Recommended.* `mhchem` serves only `\ce{…}` and brings `regex` and `fancy-regex`, 1.80 MB in all, more than the rest of math. One formula of the corpus uses it and is `unsupported` without it. The UI inventory plans chemistry as a plugin. Turning it on later is one word in the manifest.
-3. **Four direct dependencies that no ADR names:** `ratex-types`, `ratex-font`, `ratex-katex-fonts`, `unicode-segmentation`. *Recommended.* Only the fonts add to the build.
+2. **RaTeX 0.1.16, and `mhchem` left off.** *Recommended.* `mhchem` serves only `\ce{…}` and brings `regex` and `fancy-regex`, 1.80 MB in all, more than the rest of math. One formula of the corpus uses it and shows its source in red without it. The UI inventory plans chemistry as a plugin. Turning it on later is one word in the manifest.
+3. **Five direct dependencies that no ADR names:** `ratex-types`, `ratex-font`, `ratex-lexer`, `ratex-katex-fonts`, `unicode-segmentation`. *Recommended.* Only the fonts add to the build.
 4. **Two specifications in the repository.** The gate needs the 652 examples of CommonMark and 23 of GFM. Both texts are CC BY-SA 4.0 and this repository is MIT. *Recommended:* keep them under `crates/deve-render/tests/fixtures/`, each with its source and licence, for tests only, never in a binary. The first is the unchanged file of npm `commonmark-spec` 0.31.2, SHA-256 `257c41ad…4b80`; the second holds only the 23 examples, from github/cmark-gfm at tag 0.29.0.gfm.13.
 5. **Line breaks inside a paragraph** stay visible in live rendering and flow together in the preview ("What is revealed"). *Recommended.*
-6. **Gaps in math** (D87 brings them here before 6a builds on them):
-   - Macros for what macros can do: a built-in table. *Recommended*, and started in R2.
-   - `multline`, `flalign`, `\intertext`, `\cline`, `\multicolumn`, `@{…}`, `\tensor`, `\qty`: they need changes in RaTeX. *Recommended:* patches offered upstream; until they are merged, partial rendering shows them with a mark. No fork now.
-   - The hollow 1 (`\mathbb{1}`): *recommended,* one outline of our own, since no built-in font has it.
-   - Numbering across a document with `\label` and `\eqref`, `tikzcd`, and a macro file per repository: *recommended,* not in 6a. `Settings::macros` already takes such a file's text.
+6. **Gaps in math** (D87 brings them here before 6a builds on them). After R2 no fork of RaTeX and no patch to it is needed for the corpus. What is left:
+   - **`multline`, `flalign`, `\intertext`** need the width of the line. They are drawn near to LaTeX and carry the error mark. *Recommended:* the width comes in with R3, and the mark goes then.
+   - **`@{…}`, `[t]` and `[b]` of arrays, `\cfrac[l]`, the thickness of `\overbracket`** are ignored, with the mark; `\cline`, `\multicolumn` and `\smashoperator` are approximated, with the mark. *Recommended:* leave them so.
+   - **The commands of `physics`** are built in with the meaning of that package: `\dv`, `\pdv`, `\dd`, `\qty`, `\abs`, `\norm`, `\order`, `\ev`, `\comm`, `\bra`, `\ket`, `\braket`, `\grad`. A definition of the user replaces them. *Recommended:* keep this list, and add to it only what the owner uses.
+   - **Equation numbers:** the engine is told how many equations came before a formula and says how many it numbered, so numbering through the document and inside of one formula are both possible. *Recommended:* through the document, as in LaTeX. An equation inserted at the top then lays out the later numbered ones again. `\tag` stands at the margin. `\label` is accepted and draws nothing; `\ref` and `\eqref` show the name in red, since no number is known. *Recommended:* references between formulas are a separate decision, not in 6a.
+   - **`tikzcd`**, and a macro file for each repository: *recommended,* not in 6a. `Settings::macros` already takes such a file's text.
+   - **The hollow 1** of `\mathbb{1}`, `\mathbbm{1}` and `\mathds{1}` is an outline drawn for this crate, since no built-in font has it. *Recommended.*
 7. **Fonts for text.**
 
    | | What ships | For | Against |

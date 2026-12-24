@@ -5,6 +5,11 @@
 //! `docs/work/6a-render.md`.
 
 mod document;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the layout (R3) is its first user")
+)]
+mod math;
 mod source;
 
 pub use document::{Document, DocumentError, Edit, Heading, Revision};

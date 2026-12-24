@@ -1,0 +1,846 @@
+//! Commands that RaTeX lacks and that its macro table can express.
+//!
+//! They are set on the table and never put before the text of a formula. A
+//! handler that cannot give what LaTeX gives draws the nearest thing and calls
+//! [`mark`], so the formula keeps its error mark: nothing is wrong in silence.
+
+use ratex_lexer::{Lexer, Token};
+use ratex_parser::{
+    Mode, ParseError, ParseResult,
+    macro_expander::{MacroDefinition, MacroExpander},
+};
+
+use super::formula::ERROR;
+
+type Expansion = ParseResult<Vec<Token>>;
+type Handler = fn(&mut MacroExpander<'_>) -> Expansion;
+
+/// Defined while a formula is expanded, if something in it is only near to what
+/// LaTeX draws.
+const MARKED: &str = r"\deve@marked";
+
+const TEXTS: &[(&str, &str)] = &[
+    // xfrac, esint, mathdots, amsmath, mathtools
+    (
+        r"\sfrac",
+        r"\mathchoice{\deve@sfrac{\scriptstyle}{0.32em}{#1}{#2}}{\deve@sfrac{\scriptstyle}{0.32em}{#1}{#2}}{\deve@sfrac{\scriptscriptstyle}{0.2em}{#1}{#2}}{\deve@sfrac{\scriptscriptstyle}{0.2em}{#1}{#2}}",
+    ),
+    (
+        r"\deve@sfrac",
+        r"\raisebox{#2}{$#1 #3$}\mkern-2mu/\mkern-2mu{#1 #4}",
+    ),
+    (
+        r"\fint",
+        r"\mathrlap{\mathchoice{\mkern5mu\rule[0.23em]{0.45em}{0.045em}}{\mkern2.5mu\rule[0.23em]{0.4em}{0.04em}}{\mkern2.5mu\rule[0.23em]{0.4em}{0.04em}}{\mkern2.5mu\rule[0.23em]{0.4em}{0.04em}}}\int",
+    ),
+    (
+        r"\iddots",
+        r"\mathinner{\mkern1mu\raisebox{0.1em}{.}\mkern2mu\raisebox{0.4em}{.}\mkern2mu\raisebox{0.7em}{.}\mkern1mu}",
+    ),
+    (r"\iiiint", r"\mathop{\iint\mkern-11mu\iint}\nolimits"),
+    (r"\idotsint", r"\mathop{\int\!\cdots\!\int}\nolimits"),
+    (r"\coloneq", r"\coloneqq"),
+    (r"\mspace", r"\mskip#1\relax"),
+    (r"\mbox", r"\text{#1}"),
+    (r"\strut", r"\rule[-0.3em]{0em}{1em}"),
+    (r"\prescript", r"{\vphantom{#3}}^{#1}_{#2}{#3}"),
+    // physics
+    (r"\dd", r"\mathinner{\mathrm{d}#1}"),
+    (r"\abs", r"\mathopen{}\mathclose{\left\lvert#1\right\rvert}"),
+    (
+        r"\norm",
+        r"\mathopen{}\mathclose{\left\lVert#1\right\rVert}",
+    ),
+    (
+        r"\order",
+        r"\mathcal{O}\mathopen{}\mathclose{\left(#1\right)}",
+    ),
+    (r"\ev", r"\left\langle#1\right\rangle"),
+    (r"\comm", r"\mathopen{}\mathclose{\left[#1,#2\right]}"),
+    (r"\grad", r"\boldsymbol{\nabla}"),
+];
+
+const HANDLERS: &[(&str, Handler)] = &[
+    (r"\newcommand", new_command),
+    (r"\renewcommand", new_command),
+    (r"\providecommand", new_command),
+    (r"\deve@optional", optional_command),
+    (r"\DeclareMathOperator", declare_operator),
+    (r"\DeclarePairedDelimiter", declare_paired),
+    (r"\deve@paired", paired),
+    (r"\ensuremath", ensure_math),
+    (r"\sideset", sideset),
+    (r"\tensor", tensor),
+    (r"\indices", indices),
+    (r"\mathbb", double_struck),
+    (r"\mathbbm", double_struck),
+    (r"\mathds", double_struck),
+    (r"\textsc", small_caps),
+    (r"\label", label),
+    (r"\ref", reference),
+    (r"\eqref", reference),
+    (r"\begin", begin),
+    (r"\end", end),
+    (r"\cline", cline),
+    (r"\multicolumn", multicolumn),
+    (r"\intertext", intertext),
+    (r"\shortintertext", intertext),
+    (r"\smashoperator", smash_operator),
+    (r"\cfrac", continued_fraction),
+    (r"\overbracket", over_bracket),
+    (r"\underbracket", under_bracket),
+    (r"\dv", derivative),
+    (r"\pdv", partial_derivative),
+    (r"\qty", quantity),
+    (r"\braket", bracket),
+];
+
+/// An environment that RaTeX lacks, drawn as another one.
+struct Alias {
+    name: &'static str,
+    other: &'static str,
+    /// Changes its rows first.
+    rows: Option<fn(&mut MacroExpander<'_>)>,
+    /// Whether the result is only near to that of LaTeX.
+    near: bool,
+}
+
+const fn near(name: &'static str, other: &'static str) -> Alias {
+    Alias {
+        name,
+        other,
+        rows: None,
+        near: true,
+    }
+}
+
+const fn same(name: &'static str, other: &'static str, rows: fn(&mut MacroExpander<'_>)) -> Alias {
+    Alias {
+        name,
+        other,
+        rows: Some(rows),
+        near: false,
+    }
+}
+
+const ALIASES: &[Alias] = &[
+    // These need the width of the line, which is not known here.
+    Alias {
+        rows: Some(number_last_row),
+        ..near("multline", "gather")
+    },
+    near("multline*", "gather*"),
+    near("multlined", "gathered"),
+    near("flalign", "align"),
+    near("flalign*", "align*"),
+    same("eqnarray", "align", join_relation),
+    same("eqnarray*", "align*", join_relation),
+    same("cases*", "cases", second_is_text),
+    same("dcases*", "dcases", second_is_text),
+    same("rcases*", "rcases", second_is_text),
+];
+
+fn alias(name: &str) -> Option<&'static Alias> {
+    ALIASES.iter().find(|alias| alias.name == name)
+}
+
+/// Puts the table on a new expander. A definition in the formula replaces it.
+pub(crate) fn install(gullet: &mut MacroExpander<'_>) {
+    for (name, body) in TEXTS {
+        gullet.set_text_macro(name, body);
+    }
+    for (name, handler) in HANDLERS {
+        gullet.set_macro((*name).to_owned(), MacroDefinition::Function(*handler));
+    }
+}
+
+/// Makes an unknown command draw its own name as an error.
+pub(crate) fn unknown(gullet: &mut MacroExpander<'_>, name: &str) {
+    gullet.set_text_macro(name, &red(name));
+}
+
+/// Whether a handler drew something only near to what LaTeX draws.
+pub(crate) fn marked(gullet: &MacroExpander<'_>) -> bool {
+    gullet.get_macro(MARKED).is_some()
+}
+
+fn mark(me: &mut MacroExpander<'_>) {
+    me.set_macro_global(MARKED.to_owned(), MacroDefinition::Text(String::new()));
+}
+
+/// TeX that shows `source` as it is written, in the colour of errors. It can
+/// stand wherever one group can, in both modes.
+pub(crate) fn red(source: &str) -> String {
+    let mut out = format!(r"{{\textcolor{{{ERROR}}}{{\texttt{{");
+    let mut blank = false;
+    for c in source.chars() {
+        if c.is_whitespace() {
+            if !blank {
+                out += r"\ ";
+            }
+            blank = true;
+            continue;
+        }
+        blank = false;
+        match c {
+            '\\' => out += r"\textbackslash{}",
+            '^' => out += r"\textasciicircum{}",
+            '~' => out += r"\textasciitilde{}",
+            '{' | '}' | '$' | '%' | '#' | '&' | '_' => out.extend(['\\', c]),
+            // Two of them would join into one glyph.
+            '-' | '`' | '\'' => out.extend(['{', c, '}']),
+            _ => out.push(c),
+        }
+    }
+    out + "}}}"
+}
+
+// ---- Building an expansion ----
+
+/// Tokens in reading order. RaTeX keeps them in reverse, as a stack.
+#[derive(Default)]
+struct Out(Vec<Token>);
+
+impl Out {
+    fn text(mut self, tex: &str) -> Self {
+        let mut lexer = Lexer::new(tex);
+        loop {
+            let token = lexer.lex();
+            if token.is_eof() {
+                return self;
+            }
+            self.0.push(token);
+        }
+    }
+
+    /// A command of RaTeX itself that the table hides.
+    fn native(mut self, name: &str) -> Self {
+        let mut token = Token::new(name, 0, 0);
+        token.noexpand = true;
+        self.0.push(token);
+        self
+    }
+
+    /// An argument, as RaTeX hands it over: reversed.
+    fn argument(mut self, tokens: Vec<Token>) -> Self {
+        self.0.extend(tokens.into_iter().rev());
+        self
+    }
+
+    fn group(self, tokens: Vec<Token>) -> Self {
+        self.text("{").argument(tokens).text("}")
+    }
+
+    fn done(mut self) -> Vec<Token> {
+        self.0.reverse();
+        self.0
+    }
+}
+
+/// The next argument, reversed.
+fn argument(me: &mut MacroExpander<'_>) -> Expansion {
+    Ok(me.consume_arg(None)?.tokens)
+}
+
+/// `[…]`, reversed.
+fn optional(me: &mut MacroExpander<'_>) -> ParseResult<Option<Vec<Token>>> {
+    me.consume_spaces();
+    if me.future().text != "[" {
+        return Ok(None);
+    }
+    me.pop_token();
+    Ok(Some(me.consume_arg(Some(&["]"]))?.tokens))
+}
+
+fn star(me: &mut MacroExpander<'_>) -> bool {
+    let star = me.future().text == "*";
+    if star {
+        me.pop_token();
+    }
+    star
+}
+
+/// What `tokens`, which are reversed, say.
+fn plain(tokens: &[Token]) -> String {
+    tokens.iter().rev().map(|t| t.text.as_str()).collect()
+}
+
+fn count(tokens: &[Token]) -> ParseResult<usize> {
+    let text = plain(tokens);
+    match text.trim().parse() {
+        Ok(n) if n < 10 => Ok(n),
+        _ => Err(ParseError::new(
+            format!("Invalid number: '{text}'"),
+            tokens.last(),
+        )),
+    }
+}
+
+/// The command that a definition defines.
+fn name(me: &mut MacroExpander<'_>) -> ParseResult<String> {
+    let tokens = argument(me)?;
+    match tokens.last() {
+        Some(token) if token.text.starts_with('\\') => Ok(token.text.clone()),
+        token => Err(ParseError::new("Expected a control sequence", token)),
+    }
+}
+
+fn define(me: &mut MacroExpander<'_>, name: String, tokens: Vec<Token>, num_args: usize) {
+    me.set_macro(name, MacroDefinition::Tokens { tokens, num_args });
+}
+
+// ---- Definitions ----
+
+/// `\newcommand` and its relatives. RaTeX takes no default for the first
+/// argument, and refuses names that it knows and a document may not, such as
+/// `\R`.
+fn new_command(me: &mut MacroExpander<'_>) -> Expansion {
+    star(me);
+    let name = name(me)?;
+    let count = match optional(me)? {
+        Some(tokens) => count(&tokens)?,
+        None => 0,
+    };
+    let default = optional(me)?;
+    let body = argument(me)?;
+    let Some(default) = default else {
+        define(me, name, body, count);
+        return Ok(Vec::new());
+    };
+    // As LaTeX does it: the command looks for a `[`, then calls the body with
+    // what it found or with the default.
+    define(me, format!("{name}@default"), default, 0);
+    define(me, format!("{name}@body"), body, count);
+    let call = Out::default().text(r"\deve@optional").native(&name).done();
+    define(me, name, call, 0);
+    Ok(Vec::new())
+}
+
+fn optional_command(me: &mut MacroExpander<'_>) -> Expansion {
+    let name = me.pop_token().text;
+    let first = match optional(me)? {
+        Some(tokens) => tokens,
+        None => match me.get_macro(&format!("{name}@default")) {
+            Some(MacroDefinition::Tokens { tokens, .. }) => tokens.clone(),
+            _ => Vec::new(),
+        },
+    };
+    let mut out = Out::default();
+    out.0.push(Token::new(format!("{name}@body"), 0, 0));
+    Ok(out.group(first).done())
+}
+
+fn declare_operator(me: &mut MacroExpander<'_>) -> Expansion {
+    let operator = match star(me) {
+        true => r"\operatorname*",
+        false => r"\operatorname",
+    };
+    let name = name(me)?;
+    let body = argument(me)?;
+    define(
+        me,
+        name,
+        Out::default().text(operator).group(body).done(),
+        0,
+    );
+    Ok(Vec::new())
+}
+
+fn declare_paired(me: &mut MacroExpander<'_>) -> Expansion {
+    let name = name(me)?;
+    let (left, right) = (argument(me)?, argument(me)?);
+    let call = Out::default()
+        .text(r"\deve@paired")
+        .group(left)
+        .group(right);
+    define(me, name, call.done(), 0);
+    Ok(Vec::new())
+}
+
+fn paired(me: &mut MacroExpander<'_>) -> Expansion {
+    let (left, right) = (argument(me)?, argument(me)?);
+    let stretch = star(me);
+    let size = optional(me)?;
+    let body = argument(me)?;
+    let out = Out::default();
+    let out = match size {
+        _ if stretch => out
+            .text(r"\mathopen{}\mathclose{\left")
+            .argument(left)
+            .argument(body)
+            .text(r"\right")
+            .argument(right)
+            .text("}"),
+        Some(size) => {
+            let size = plain(&size);
+            out.text(&format!("{size}l"))
+                .argument(left)
+                .argument(body)
+                .text(&format!("{size}r"))
+                .argument(right)
+        }
+        None => out
+            .text(r"\mathopen")
+            .group(left)
+            .argument(body)
+            .text(r"\mathclose")
+            .group(right),
+    };
+    Ok(out.done())
+}
+
+fn ensure_math(me: &mut MacroExpander<'_>) -> Expansion {
+    let body = argument(me)?;
+    let out = Out::default();
+    let out = match me.mode {
+        Mode::Text => out.text("$").argument(body).text("$"),
+        Mode::Math => out.group(body),
+    };
+    Ok(out.done())
+}
+
+// ---- Symbols ----
+
+/// Scripts at the four corners of a large operator. The space of the right ones
+/// is repeated on the left, so that limits stay centred below the operator.
+fn sideset(me: &mut MacroExpander<'_>) -> Expansion {
+    let (left, right, operator) = (argument(me)?, argument(me)?, argument(me)?);
+    let space = |out: Out, script: &[Token]| match script.is_empty() {
+        true => out,
+        false => {
+            let out = out.text(r"\hphantom{{}").argument(script.to_vec());
+            out.text("}")
+        }
+    };
+    let out = space(Out::default(), &left).text(r"\mathop{");
+    let mut out = space(out, &right);
+    if !left.is_empty() {
+        out = out
+            .text(r"\mathllap{{\vphantom")
+            .group(operator.clone())
+            .text("}")
+            .argument(left)
+            .text("}");
+    }
+    let out = out.argument(operator).text(r"\nolimits").argument(right);
+    Ok(out.text("}").done())
+}
+
+/// Indices one after the other, none above another.
+fn tensor(me: &mut MacroExpander<'_>) -> Expansion {
+    let base = argument(me)?;
+    let mut out = indices(me)?;
+    out.extend(Out::default().group(base).done());
+    Ok(out)
+}
+
+fn indices(me: &mut MacroExpander<'_>) -> Expansion {
+    let mut out = Out::default();
+    let mut depth = 0;
+    for token in argument(me)?.into_iter().rev() {
+        match token.text.as_str() {
+            "{" => depth += 1,
+            "}" => depth -= 1,
+            "^" | "_" if depth == 0 && !out.0.is_empty() => out = out.text("{}"),
+            _ => {}
+        }
+        out.0.push(token);
+    }
+    Ok(out.done())
+}
+
+/// The fonts have hollow capitals and a `k`. Every other letter and digit
+/// becomes its own Unicode character: the 1 is ours, and the rest comes from
+/// the host's fonts or is shown as missing.
+fn double_struck(me: &mut MacroExpander<'_>) -> Expansion {
+    fn flush(native: &mut Vec<Token>, out: Out) -> Out {
+        if native.is_empty() {
+            return out;
+        }
+        native.reverse();
+        out.native(r"\mathbb").group(std::mem::take(native))
+    }
+    let mut out = Out::default();
+    let mut native = Vec::new();
+    let mut depth = 0;
+    for token in argument(me)?.into_iter().rev() {
+        depth += i32::from(token.text == "{") - i32::from(token.text == "}");
+        let other = match *token.text.as_bytes() {
+            _ if depth > 0 => None,
+            [b'k'] => None,
+            [c @ b'0'..=b'9'] => char::from_u32(0x1D7D8 + u32::from(c - b'0')),
+            [c @ b'a'..=b'z'] => char::from_u32(0x1D552 + u32::from(c - b'a')),
+            _ => None,
+        };
+        match other {
+            Some(c) => {
+                out = flush(&mut native, out);
+                out.0.push(Token::new(c, token.loc.start, token.loc.end));
+            }
+            None => native.push(token),
+        }
+    }
+    Ok(flush(&mut native, out).done())
+}
+
+/// Small capitals: capitals of a smaller size. The fonts have no others.
+fn small_caps(me: &mut MacroExpander<'_>) -> Expansion {
+    let mut out = Out::default().text(r"\text{");
+    let mut small = false;
+    for mut token in argument(me)?.into_iter().rev() {
+        let capital = capital(&token.text);
+        let lower = capital.is_some();
+        if lower != small {
+            out = out.text(if lower { r"{\footnotesize " } else { "}" });
+            small = lower;
+        }
+        if let Some(capital) = capital {
+            token.text = capital;
+        }
+        out.0.push(token);
+    }
+    Ok(out.text(if small { "}}" } else { "}" }).done())
+}
+
+/// The capital of a token that is a small letter.
+fn capital(token: &str) -> Option<String> {
+    let mut chars = token.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else {
+        return None;
+    };
+    let capital: String = c.to_uppercase().collect();
+    (c.is_lowercase() && capital.chars().count() == 1).then_some(capital)
+}
+
+// ---- References ----
+
+/// A label draws nothing, in LaTeX either.
+fn label(me: &mut MacroExpander<'_>) -> Expansion {
+    argument(me)?;
+    Ok(Vec::new())
+}
+
+/// The number is a matter of the whole document, and not known here.
+fn reference(me: &mut MacroExpander<'_>) -> Expansion {
+    let key = plain(&argument(me)?);
+    mark(me);
+    Ok(Out::default().text(&red(&format!("({key})"))).done())
+}
+
+// ---- Environments and tables ----
+
+/// `\begin`, with another name for an environment that RaTeX lacks, and without
+/// the parts of its arguments that RaTeX does not read.
+fn begin(me: &mut MacroExpander<'_>) -> Expansion {
+    let name = argument(me)?;
+    let text = plain(&name);
+    let is_array = matches!(text.as_str(), "array" | "darray");
+    if is_array || matches!(text.as_str(), "aligned" | "alignedat" | "gathered") {
+        drop_position(me);
+    }
+    let out = Out::default().native(r"\begin");
+    if let Some(alias) = alias(&text) {
+        if alias.near {
+            mark(me);
+        }
+        if let Some(rows) = alias.rows {
+            rows(me);
+        }
+        return Ok(out.text(&format!("{{{}}}", alias.other)).done());
+    }
+    let out = out.group(name);
+    if !is_array {
+        return Ok(out.done());
+    }
+    let columns = argument(me)?;
+    let columns = columns_of(me, columns)?;
+    Ok(out.group(columns).done())
+}
+
+fn end(me: &mut MacroExpander<'_>) -> Expansion {
+    let name = argument(me)?;
+    let out = Out::default().native(r"\end");
+    let out = match alias(&plain(&name)) {
+        Some(alias) => out.text(&format!("{{{}}}", alias.other)),
+        None => out.group(name),
+    };
+    Ok(out.done())
+}
+
+/// Drops the `[t]` that moves an environment against the line. Another `[` is
+/// the beginning of its first cell.
+fn drop_position(me: &mut MacroExpander<'_>) {
+    let mut taken = Vec::new();
+    for expected in [&["["][..], &["t", "c", "b"], &["]"]] {
+        taken.push(me.pop_token());
+        let last = taken.last().map_or("", |token| token.text.as_str());
+        if !expected.contains(&last) {
+            taken.reverse();
+            me.push_tokens(taken);
+            return;
+        }
+    }
+    if taken[1].text != "c" {
+        mark(me);
+    }
+}
+
+/// Changes the cells of an environment up to its end. `f` gets every cell in
+/// reading order, and what ends it: `&`, `\\`, or the end of them all.
+fn cells(me: &mut MacroExpander<'_>, mut f: impl FnMut(&mut Vec<Token>, &mut Token)) {
+    let (mut out, mut cell, mut depth) = (Vec::new(), Vec::new(), 0);
+    loop {
+        let mut token = me.pop_token();
+        let text = token.text.as_str();
+        let last = token.is_eof() || (depth == 0 && matches!(text, r"\end" | "}"));
+        if last || (depth == 0 && matches!(text, "&" | r"\\")) {
+            f(&mut cell, &mut token);
+            out.append(&mut cell);
+            out.push(token);
+            if last {
+                break;
+            }
+            continue;
+        }
+        // The braces around the name of an environment cancel out.
+        depth += i32::from(matches!(text, "{" | r"\begin"));
+        depth -= i32::from(matches!(text, "}" | r"\end"));
+        cell.push(token);
+    }
+    out.reverse();
+    me.push_tokens(out);
+}
+
+/// `multline` has one number, at its last row. RaTeX gives one to each.
+fn number_last_row(me: &mut MacroExpander<'_>) {
+    let own = [r"\tag", r"\notag", r"\nonumber"];
+    cells(me, |row, end| {
+        if end.text == r"\\" && !row.iter().any(|t| own.contains(&t.text.as_str())) {
+            row.push(Token::new(r"\nonumber", end.loc.start, end.loc.end));
+        }
+    });
+}
+
+/// `eqnarray` has the relation in a column of its own.
+fn join_relation(me: &mut MacroExpander<'_>) {
+    let mut column = 0;
+    cells(me, |_, end| {
+        column = if end.text == "&" { column + 1 } else { 0 };
+        if column == 2 {
+            r"\relax".clone_into(&mut end.text);
+        }
+    });
+}
+
+/// `cases*` has text in its second column.
+fn second_is_text(me: &mut MacroExpander<'_>) {
+    let mut column = 0;
+    cells(me, |cell, end| {
+        if column == 1 {
+            let blanks = cell.iter().take_while(|token| token.text == " ").count();
+            cell.drain(..blanks);
+            cell.splice(0..0, Out::default().text(r"\text{").0);
+            cell.extend(Out::default().text("}").0);
+        }
+        column = if end.text == "&" { column + 1 } else { 0 };
+    });
+}
+
+/// The next group of `rest`, a stack, without its braces and reversed.
+fn next_group(rest: &mut Vec<Token>) -> Vec<Token> {
+    let mut depth = 0;
+    let mut group = Vec::new();
+    while let Some(token) = rest.pop() {
+        depth += i32::from(token.text == "{") - i32::from(token.text == "}");
+        group.push(token);
+        if depth == 0 {
+            break;
+        }
+    }
+    if group.first().is_some_and(|t| t.text == "{") {
+        group.pop();
+        group.remove(0);
+    }
+    group.reverse();
+    group
+}
+
+/// `rest`, a reversed column specification, with `*{n}{…}` written out. What
+/// RaTeX cannot read is dropped and marked.
+///
+/// Ends: a step takes a token, and only a repetition adds some, at most
+/// [`MOST_COLUMNS`] in total.
+fn columns_of(me: &mut MacroExpander<'_>, mut rest: Vec<Token>) -> Expansion {
+    let mut added = 0;
+    let mut out = Vec::new();
+    while let Some(token) = rest.pop() {
+        match token.text.as_str() {
+            "@" | "!" | ">" | "<" => {
+                next_group(&mut rest);
+                mark(me);
+            }
+            "p" | "m" | "b" => {
+                next_group(&mut rest);
+                mark(me);
+                out.push(Token::new("l", token.loc.start, token.loc.end));
+            }
+            "*" => {
+                let times = plain(&next_group(&mut rest));
+                let columns = next_group(&mut rest);
+                let times: usize = times.trim().parse().unwrap_or(0);
+                added = columns
+                    .len()
+                    .max(1)
+                    .saturating_mul(times)
+                    .saturating_add(added);
+                if added > MOST_COLUMNS {
+                    return Err(ParseError::new("Too many columns", Some(&token)));
+                }
+                for _ in 0..times {
+                    rest.extend(columns.iter().cloned());
+                }
+            }
+            _ => out.push(token),
+        }
+    }
+    out.reverse();
+    Ok(out)
+}
+
+const MOST_COLUMNS: usize = 256;
+
+/// Not drawn: RaTeX has only lines over the whole width.
+fn cline(me: &mut MacroExpander<'_>) -> Expansion {
+    argument(me)?;
+    mark(me);
+    Ok(Vec::new())
+}
+
+/// The content goes into the first of the cells.
+fn multicolumn(me: &mut MacroExpander<'_>) -> Expansion {
+    let cells = count(&argument(me)?)?;
+    argument(me)?;
+    let body = argument(me)?;
+    mark(me);
+    let rest = "&".repeat(cells.saturating_sub(1));
+    Ok(Out::default().group(body).text(&rest).done())
+}
+
+/// A row of its own.
+fn intertext(me: &mut MacroExpander<'_>) -> Expansion {
+    let body = argument(me)?;
+    mark(me);
+    Ok(Out::default().text(r"\text").group(body).text(r"\\").done())
+}
+
+/// The limits keep their width.
+fn smash_operator(me: &mut MacroExpander<'_>) -> Expansion {
+    optional(me)?;
+    let body = argument(me)?;
+    mark(me);
+    Ok(Out::default().argument(body).done())
+}
+
+/// A command whose options only move or measure a part of it. RaTeX does not
+/// read them.
+fn without_options(me: &mut MacroExpander<'_>, name: &str) -> Expansion {
+    while optional(me)?.is_some() {
+        mark(me);
+    }
+    Ok(Out::default().native(name).done())
+}
+
+fn continued_fraction(me: &mut MacroExpander<'_>) -> Expansion {
+    without_options(me, r"\cfrac")
+}
+
+fn over_bracket(me: &mut MacroExpander<'_>) -> Expansion {
+    without_options(me, r"\overbracket")
+}
+
+fn under_bracket(me: &mut MacroExpander<'_>) -> Expansion {
+    without_options(me, r"\underbracket")
+}
+
+// ---- physics ----
+
+fn derivative(me: &mut MacroExpander<'_>) -> Expansion {
+    quotient(me, r"\mathrm{d}")
+}
+
+fn partial_derivative(me: &mut MacroExpander<'_>) -> Expansion {
+    quotient(me, r"\partial ")
+}
+
+/// `\dv[n]{f}{x}`, or `\dv{x}` for the operator alone.
+fn quotient(me: &mut MacroExpander<'_>, d: &str) -> Expansion {
+    let order = optional(me)?;
+    let first = argument(me)?;
+    let (function, variable) = match me.future().text == "{" {
+        true => (first, argument(me)?),
+        false => (Vec::new(), first),
+    };
+    let power = |out: Out| match &order {
+        Some(n) => out.text("^").group(n.clone()),
+        None => out,
+    };
+    let above = power(Out::default().text(r"\frac{").text(d)).argument(function);
+    let below = power(above.text("}{").text(d).argument(variable));
+    Ok(below.text("}").done())
+}
+
+/// `\braket{a|b}` of the package braket, or `\braket{a}{b}` of physics.
+fn bracket(me: &mut MacroExpander<'_>) -> Expansion {
+    let left = argument(me)?;
+    let out = Out::default();
+    Ok(match me.future().text == "{" {
+        true => {
+            let right = argument(me)?;
+            let out = out.text(r"\left\langle").argument(left);
+            out.text(r"\middle\vert")
+                .argument(right)
+                .text(r"\right\rangle")
+        }
+        false => {
+            let out = out.text(r"\mathinner{\langle").group(left);
+            out.text(r"\rangle}")
+        }
+    }
+    .done())
+}
+
+/// `\qty(…)`: brackets of the right size around everything up to their pair.
+fn quantity(me: &mut MacroExpander<'_>) -> Expansion {
+    me.consume_spaces();
+    let open = me.pop_token();
+    let close = match open.text.as_str() {
+        "(" => ")",
+        "[" => "]",
+        "|" => "|",
+        r"\{" => r"\}",
+        _ => return Err(ParseError::new("Expected a bracket", Some(&open))),
+    };
+    let unclosed = || ParseError::new(format!("Expected '{close}'"), Some(&open));
+    let (mut braces, mut depth) = (0, 0);
+    let mut out = Out::default()
+        .text(r"\mathopen{}\mathclose{\left")
+        .text(&open.text);
+    loop {
+        let token = me.pop_token();
+        match token.text.as_str() {
+            _ if token.is_eof() => return Err(unclosed()),
+            "{" => braces += 1,
+            "}" if braces == 0 => return Err(unclosed()),
+            "}" => braces -= 1,
+            text if braces == 0 && text == close => {
+                if depth == 0 {
+                    return Ok(out.text(r"\right").text(close).text("}").done());
+                }
+                depth -= 1;
+            }
+            text if braces == 0 && text == open.text => depth += 1,
+            _ => {}
+        }
+        out.0.push(token);
+    }
+}

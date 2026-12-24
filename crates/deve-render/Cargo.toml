@@ -14,6 +14,7 @@ cosmic-text.workspace = true
 ratex-font.workspace = true
 ratex-katex-fonts.workspace = true
 ratex-layout.workspace = true
+ratex-lexer.workspace = true
 ratex-parser.workspace = true
 ratex-types.workspace = true
 thiserror.workspace = true

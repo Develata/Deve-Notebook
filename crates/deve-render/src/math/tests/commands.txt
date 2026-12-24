@@ -1,0 +1,88 @@
+\mathbf{a+b}	Clean	2.420 0.694 0.083	a+b	2.420 0.694 0.083
+\mathbf{x_i^2}	Clean	1.059 0.864 0.247	x2i	1.110 0.864 0.247
+\mathbf{\frac{a}{b}}	Clean	0.879 1.121 0.686	ab-	0.879 1.121 0.686
+\mathbf{\alpha 1 a}	Clean	1.777 0.644 0.000	α1a	1.777 0.644 0.000
+\mathbf{\Gamma}	Clean	0.692 0.686 0.000	Γ	0.692 0.686 0.000
+\mathbf{\bar{x}}	Clean	0.607 0.781 0.000	xˉ	0.607 0.596 0.000
+\mathrm{a=b}	Clean	2.389 0.694 0.000	a=b	2.389 0.694 0.000
+\mathrm{Var}(X)	Clean	3.340 0.750 0.250	Var(X)	3.243 0.750 0.250
+\mathsf{a+b}	Clean	2.219 0.694 0.083	a+b	2.219 0.694 0.083
+\mathtt{a=b}	Clean	2.383 0.611 0.000	a=b	2.383 0.611 0.000
+\mathcal{A+B}	Clean	2.708 0.683 0.083	A+B	2.708 0.683 0.083
+\mathfrak{A+B}	Clean	2.824 0.691 0.083	A+B	2.824 0.691 0.083
+\boldsymbol{a+b}	Clean	2.493 0.694 0.133	a+b	2.493 0.694 0.133
+\boldsymbol{\frac{a}{b}}	Clean	0.873 1.121 0.686	ab-	0.873 1.191 0.756
+\boldsymbol{\sqrt{x}}	Clean	1.492 0.856 0.184	√-x	1.617 0.886 0.174
+\boldsymbol{(a,b)}	Clean	2.534 0.750 0.250	(a,b)	2.534 0.750 0.250
+\boldsymbol{\left(a\right)}	Clean	1.411 0.750 0.250	(a)	1.527 0.750 0.250
+\boldsymbol{\alpha 1}	Clean	1.336 0.644 0.000	α1	1.336 0.644 0.000
+\boldsymbol{\Gamma\nabla\le\infty\partial}	Clean	4.942 0.697 0.197	Γ∇≤∞∂	4.942 0.697 0.197
+\boldsymbol{x_{n+1}}	Clean	2.237 0.444 0.243	xn+1	2.440 0.444 0.273
+\boldsymbol{\hat{\beta}}	Clean	0.694 0.958 0.194	β^	0.694 0.944 0.194
+\boldsymbol{\sin x}	Clean	2.238 0.694 0.000	sinx	2.238 0.694 0.000
+\boldsymbol{\mathcal{F}}	Clean	0.818 0.683 0.000	FFFF	0.916 0.686 0.000
+\boldsymbol{\mathrm{ab}}	Clean	1.198 0.694 0.000	ab	1.198 0.694 0.000
+\boldsymbol{\mathbb{R}}	Clean	0.722 0.689 0.000	R	0.722 0.689 0.000
+\mathbb{1}	Clean	0.500 0.666 0.000	~	0.722 0.689 0.000
+\mathbbm{1}_{A}	Clean	1.075 0.666 0.150	~A	1.254 0.644 0.150
+\frac{\mathbbm{1}}{2}	Clean	0.740 1.343 0.686	~2-	0.843 1.321 0.686
+\operatorname{rk}A	Clean	1.836 0.694 0.000	rkA	1.836 0.694 0.000
+\operatorname{ess\,inf}_x f	Clean	3.753 0.694 0.194	essinfxf	3.884 0.694 0.194
+\operatorname*{ess\,inf}_x f	Clean	3.303 0.694 0.780	essinfxf	3.381 0.694 0.700
+\mathop{\mathrm{esssup}}_{x}f	Clean	3.503 0.694 0.894	esssupxf	3.503 0.694 0.894
+\textstyle\mathop{\mathrm{esssup}}_{x}f	Clean	3.953 0.694 0.244	esssupxf	4.006 0.694 0.244
+\mathop{A}\nolimits_n	Clean	1.220 0.592 0.150	An	1.294 0.592 0.150
+\mathop{\mathrm{lim}}\limits_{n}	Clean	1.389 0.694 0.700	limn	1.389 0.694 0.700
+\sfrac{12}{25}x	Clean	2.249 0.771 0.250	12/25x	2.499 0.750 0.250
+x^{\sfrac{1}{2}}	Clean	1.289 0.938 0.000	x1/2	1.575 0.938 0.000
+\fint_{B} f	Clean	1.936 1.361 0.911	-∫Bf	2.008 1.361 0.911
+\textstyle\fint_{B} f	Clean	1.852 0.805 0.356	-∫Bf	1.924 0.806 0.356
+\prescript{14}{6}{\mathbf{C}}	Clean	1.581 0.890 0.247	146C	1.678 0.890 0.247
+\tensor{R}{^a_b_c^d}	Clean	2.305 0.899 0.150	Rabcd	2.376 0.899 0.247
+\tensor{\Gamma}{_{ij}^k}	Clean	1.681 0.899 0.286	Γijk	1.771 0.899 0.383
+X\indices{^a_b}	Clean	1.677 0.714 0.150	Xab	1.742 0.714 0.247
+\sideset{}{'}\sum_{n} a_n	Clean	3.262 1.192 1.250	∑′nan	3.131 1.192 1.250
+\sideset{^*}{}\prod_{k}y	Clean	2.537 1.129 1.302	∗∏ky	2.597 1.128 1.303
+\sideset{_a^b}{_c^d}\sum_{i=1}^{n} x	Clean	3.765 1.890 1.327	ba∑dcni=1x	3.299 1.890 1.330
+\iiiint f	Clean	3.432 1.360 0.862	∬∬f	3.764 1.361 0.861
+\idotsint f	Clean	3.936 1.361 0.861	∫⋯∫f	4.264 1.361 0.861
+a\coloneq b	Clean	2.502 0.694 0.000	a:=b	2.502 0.694 0.000
+\overbracket[1pt]{a+b}	Marked	2.180 1.234 0.083	a+b~	2.180 1.182 0.083
+\cfrac[l]{1}{2}	Marked	0.620 1.590 0.686	12-	0.620 1.590 0.686
+\textsc{Sc}	Clean	1.133 0.683 0.000	SC	1.202 0.683 0.000
+\text{\ensuremath{\alpha} b}	Clean	1.449 0.694 0.000	αb	1.532 0.694 0.000
+\mbox{g h}	Clean	1.306 0.694 0.194	gh	1.389 0.694 0.194
+a\mspace{6mu}b	Clean	1.291 0.694 0.000	ab	1.291 0.694 0.000
+\strut	Clean	0.000 0.700 0.300	-	0.000 0.840 0.360
+\begin{array}{*{3}{c}|r}1&2&3&4\\5&6&7&8\end{array}	Clean	6.000 1.450 0.950	-12345678	6.000 1.450 0.950
+\begin{array}[t]{c|c}a&b\\c&d\end{array}	Marked	3.049 1.450 0.950	-abcd	3.049 0.840 1.560
+\begin{aligned}[t]a&=b\\c&=d\end{aligned}	Marked	2.382 1.600 1.100	a=bc=d	2.382 0.840 1.860
+\begin{aligned}[a]&=b\end{aligned}	Clean	2.847 0.850 0.350	[a]=b	2.847 0.850 0.350
+\begin{cases*}1&if $x>0$,\\0& otherwise\end{cases*}	Clean	6.425 1.750 1.250	{1ifx>0,0otherwise	6.545 1.750 1.250
+\begin{multlined}a+b\\+c\end{multlined}	Marked	2.180 1.600 1.100	a+b+c	3.180 1.550 1.050
+\newcommand{\foo}[2][p]{#1_{#2}}\foo{x}\foo[q]{y}	Clean	1.818 0.431 0.286	pxqy	1.934 0.431 0.286
+\newcommand*\foo{x}\foo	Clean	0.572 0.431 0.000	x	0.572 0.431 0.000
+\providecommand{\foo}{x}\foo	Clean	0.572 0.431 0.000	x	0.572 0.431 0.000
+\DeclareMathOperator{\Tr}{Tr}\Tr A	Clean	2.031 0.683 0.000	TrA	1.947 0.683 0.000
+\DeclareMathOperator*{\argmin}{arg\,min}\argmin_{x} f	Clean	3.989 0.694 0.974	argminxf	4.003 0.694 0.894
+\DeclarePairedDelimiter{\flo}{\lfloor}{\rfloor}\flo{x}\flo[\Big]{y}\flo*{\frac{a}{b}}	Clean	4.866 1.150 0.686	⌊x⌋⌊y⌋⌊ab-⌋	4.866 1.150 0.686
+f\qty(x)	Clean	1.947 0.750 0.250	f(x)	1.947 0.750 0.250
+f\qty[\frac{x}{2}]	Clean	2.353 1.150 0.686	f[x2-]	2.353 1.150 0.686
+f\abs{x}	Clean	1.724 0.750 0.250	f∣x∣	1.724 0.750 0.250
+f\norm{x}	Clean	2.169 0.750 0.250	f∥x∥	2.169 0.750 0.250
+f\ev{x}	Clean	2.113 0.750 0.250	f⟨x⟩	2.113 0.750 0.250
+f\comm{a}{b}	Clean	2.555 0.750 0.250	f[a,b]	2.555 0.750 0.250
+f\order{n}	Clean	2.799 0.750 0.250	fO(n)	2.799 0.750 0.250
+\dv{x}	Clean	1.367 1.371 0.686	ddx-	1.367 1.371 0.686
+\dv{f}{x}	Clean	1.393 1.371 0.686	dfdx-	1.393 1.371 0.686
+\dv[2]{f}{x}	Clean	1.793 1.491 0.686	d2fdx2-	1.841 1.491 0.686
+\pdv[2]{f}{x}	Clean	1.824 1.491 0.686	∂2f∂x2-	1.872 1.491 0.686
+\int f\dd{x}	Clean	3.058 1.361 0.861	∫fdx	3.058 1.361 0.861
+\braket{a}{b}	Clean	2.013 0.750 0.250	⟨a∣b⟩	2.013 0.750 0.250
+\bra{x}	Clean	1.238 0.750 0.250	⟨x∣	1.238 0.750 0.250
+\grad f	Clean	1.556 0.694 0.194	∇f	1.556 0.694 0.194
+\left\lvert\frac{a}{b}\right\rvert	Clean	1.435 1.150 0.686	~ab-~	1.435 1.150 0.686
+x\smash{\frac{a}{b}}	Clean	1.340 0.431 0.000	xab-	1.340 0.431 0.000
+x\label{a}	Clean	0.572 0.431 0.000	x	0.572 0.431 0.000
+a\boldsymbol{+}b	Clean	2.297 0.694 0.133	a+b	2.297 0.694 0.133
+a\bm{=}b	Clean	2.408 0.694 0.000	a=b	2.408 0.694 0.000
