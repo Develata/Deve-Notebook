@@ -11,6 +11,14 @@ KaTeX's own MIT license applies to its software, not to the font binaries;
 font licensing follows OFL as described in KaTeX's documentation and
 upstream repository.
 
+Each font file carries this notice (read from the files of ratex-katex-fonts
+0.1.16; <Name> is AMS, Caligraphic, Fraktur, Main, Math, SansSerif, Script,
+Size1, Size2, Size3, Size4 or Typewriter):
+
+  Copyright (c) 2009-2010, Design Science, Inc. (<www.mathjax.org>)
+  Copyright (c) 2014-2018 Khan Academy (<www.khanacademy.org>),
+  with Reserved Font Name KaTeX_<Name>.
+
 SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
 -----------------------------------------------------------
 

@@ -173,11 +173,13 @@ fn picture(formula: &Formula, em: f32) -> Vec<u8> {
 }
 
 /// Writes pictures into the folder `DEVE_PICTURES`: of the corpus, or of the
-/// lines of the file `DEVE_FORMULAS`.
+/// lines of the file `DEVE_FORMULAS`. A tool, not a check.
 #[test]
 #[ignore = "writes files for a comparison by eye"]
 fn pictures() {
-    let folder = std::env::var("DEVE_PICTURES").expect("DEVE_PICTURES names a folder");
+    let Ok(folder) = std::env::var("DEVE_PICTURES") else {
+        return println!("DEVE_PICTURES names no folder: nothing written");
+    };
     let own = std::env::var("DEVE_FORMULAS").map(|file| std::fs::read_to_string(file).unwrap());
     let formulas: Vec<(usize, &str)> = match &own {
         Ok(lines) => lines.lines().enumerate().collect(),

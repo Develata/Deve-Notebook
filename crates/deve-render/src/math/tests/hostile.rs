@@ -261,6 +261,12 @@ fn formulas_made_to_hurt_end() {
         "[".repeat(10_000),
         r"\sqrt[".repeat(5_000),
         r"\verb|".repeat(5_000),
+        // Many cells that end in an open command.
+        format!(
+            r"\begin{{matrix}}{}x\end{{matrix}}",
+            r"\sqrt&".repeat(10_000)
+        ),
+        r"\frac{1}\\".repeat(5_000),
         "$".repeat(10_001),
         "x".repeat(LONGEST),
         "x".repeat(LONGEST + 1),

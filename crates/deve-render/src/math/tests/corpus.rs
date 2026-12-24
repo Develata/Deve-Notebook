@@ -153,10 +153,13 @@ fn boxes_are_those_of_latex() {
 
 /// Writes a table anew into the file `DEVE_TABLE`: of the lines of the file
 /// `DEVE_FORMULAS`, or else of the study, with the sizes of LaTeX in the file
-/// `DEVE_LATEX`.
+/// `DEVE_LATEX`. A tool, not a check.
 #[test]
 #[ignore = "writes the expected files"]
 fn write_table() {
+    let Ok(table) = std::env::var("DEVE_TABLE") else {
+        return println!("DEVE_TABLE names no file: nothing written");
+    };
     let read = |name| std::env::var(name).map(|file| std::fs::read_to_string(file).unwrap());
     let own = read("DEVE_FORMULAS");
     let formulas: Vec<(String, &str)> = match &own {
@@ -176,5 +179,5 @@ fn write_table() {
         out += &format!("{name}\t{state:?}\t{width:.3} {ascent:.3} {descent:.3}\t");
         out += &format!("{signs}\t{latex}\n");
     }
-    std::fs::write(std::env::var("DEVE_TABLE").unwrap(), out).unwrap();
+    std::fs::write(table, out).unwrap();
 }

@@ -294,6 +294,8 @@ New spans are written to one reused buffer and compared with the old block found
 | `formula.rs` | From RaTeX's display list to ours: colours as roles, equation numbers apart, glyphs of the host's fonts, a box for a missing one |
 | `cache.rs` | Results by definitions, source, style and equation number, with a budget in bytes; the one used longest ago goes first. Ported from StickyMD (MIT, `licenses/LICENSE-StickyMD`) |
 
+The rest is written for this crate. One function, the walk over RaTeX's tree in `tree.rs`, follows RaTeX's own (MIT, `licenses/LICENSE-RaTeX`).
+
 ### Reading a formula with errors
 
 A formula is read as it stands. If RaTeX reports an error, a copy is repaired and read again:
@@ -306,11 +308,13 @@ A formula is read as it stands. If RaTeX reports an error, a copy is repaired an
 
 **No silent mistakes.** `\sqrt&` and `\frac{a}\\` are errors in TeX, but RaTeX takes the end of the cell as the argument; the tree is checked for it. Six characters that RaTeX has metrics for are missing from its fonts and go to the host. A character that no font has is a visible box and an error.
 
-| Per formula of `n` bytes | Readings | Layouts | Memory |
-|---|---|---|---|
-| Stored | 0 | 0 | none |
-| Correct | 1 | 1, or 2 if it needs the host's fonts | the result, counted against the budget |
-| With errors | at most 16 | the same | the same |
+| Per formula of `n` bytes | Readings | Layouts | Time beside RaTeX's own | Memory |
+|---|---|---|---|---|
+| Stored | 0 | 0 | one hash of the source, O(n), and O(1) | none |
+| Correct | 1 | 1, or 2 if it needs the host's fonts | O(n + nodes of the tree) | the result, counted against the budget |
+| With errors | at most 16 | the same | O(n + units · repairs) for each reading, so O(n²) at worst | the same, and a repaired copy of the source for each reading |
+
+The square comes from a list of repairs that is searched and inserted into. It needs many open commands in one formula: 10,000 cells that each end in `\sqrt` are in the tests. The store drops an entry by looking through all of them, O(entries).
 
 A source over 64 KiB is shown as source.
 
@@ -367,6 +371,7 @@ cargo test --locked -p deve-render
 crates/deve-render/scripts/check-boundary.sh
 cargo check --locked -p deve-render --target wasm32-unknown-unknown
 cargo check --locked -p deve-render --target aarch64-apple-ios
+cargo test --release --locked -p deve-render --lib -- --ignored    # the heavy suites
 ```
 
 ### Rows of the matrix
@@ -387,10 +392,10 @@ Latency (p99 of typing and scrolling, 100,000 characters) and the views of a rea
 
 This file, in the same commit as the behaviour. What other documents need, for the session that owns them:
 
-- `docs/work/6a.md`: an index that names the items `6a-render` and `6a-editor`.
+- `docs/work/6a.md`: an index that names the items `6a-render` and `6a-editor`. The acceptance tool cuts a `due` at its first hyphen, so the file needs a heading, or a first cell of a table, that is `6a` or begins with `6a` and a blank.
 - `docs/architecture.md` §5: `deve-render` does not depend on `deve-model`. O5 can be closed with comrak 1.x.
 - `rust-toolchain.toml` and CI: the iOS target, if its row should run there.
-- The product's notices: the licences under `crates/deve-render/licenses/` (StickyMD's MIT, and the OFL of the KaTeX fonts), and RaTeX's MIT licence as a dependency.
+- The product's notices: the licences under `crates/deve-render/licenses/` (StickyMD's and RaTeX's MIT, and the OFL of the KaTeX fonts with the notice that stands in each font file).
 
 ## Questions for the owner
 

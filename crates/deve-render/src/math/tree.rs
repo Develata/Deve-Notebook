@@ -317,6 +317,9 @@ fn class_of(family: AtomFamily) -> &'static str {
 
 /// Calls `f` for every node directly below `node`, and tells it whether that is
 /// the whole of an argument, and not a part of a row.
+///
+/// The cases follow the walk in RaTeX's `stack_safety.rs` (ratex-parser 0.1.16,
+/// MIT, see licenses/LICENSE-RaTeX).
 fn children(node: &mut ParseNode, f: &mut dyn FnMut(&mut ParseNode, bool)) {
     match node {
         ParseNode::OrdGroup { body, .. }
