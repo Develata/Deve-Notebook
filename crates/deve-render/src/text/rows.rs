@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use super::{
-    Cell, Glyph, Placed, Row, Sheet,
+    Cell, Glyph, Placed, Row, Sheet, Unit,
     shape::{Kind, Shaped},
 };
 
@@ -115,8 +115,14 @@ pub(super) fn in_sight(levels: &[u8], order: &mut Vec<usize>) {
     }
 }
 
-/// Adds the rows to `out`, in a text of `width`.
-pub(super) fn place(shaped: &Shaped, rows: &[Filled], width: f32, out: &mut Sheet) {
+/// Adds the rows of `unit` to `out`, in a text of `width`.
+pub(super) fn place(
+    shaped: &Shaped,
+    rows: &[Filled],
+    width: f32,
+    unit: &Unit<'_>,
+    out: &mut Sheet,
+) {
     let paragraph = u8::from(shaped.rtl);
     let mut order = Vec::new();
     let mut levels = Vec::new();
@@ -131,18 +137,19 @@ pub(super) fn place(shaped: &Shaped, rows: &[Filled], width: f32, out: &mut Shee
             false => paragraph,
         }));
         in_sight(&levels, &mut order);
+        let outer = unit.left;
         let left = match shaped.rtl {
-            true => width - row.width,
-            false => 0.0,
+            true => outer + width - row.width,
+            false => outer,
         };
         let right = left + row.width;
         // Blanks at the end stand at the outer edge of the text at most.
         let blanks = row.blanks - row.clusters.start;
-        let outer = (left.min(0.0), right.max(width));
+        let outer = (left.min(outer), right.max(outer + width));
         let beyond: f32 = clusters[blanks..].iter().map(|c| c.width).sum();
         let mut x = match shaped.rtl {
             true => left - beyond,
-            false => 0.0,
+            false => left,
         };
         lefts.clear();
         lefts.resize(clusters.len(), 0.0);
@@ -160,7 +167,7 @@ pub(super) fn place(shaped: &Shaped, rows: &[Filled], width: f32, out: &mut Shee
             let first = out.cells.len();
             while let Some(start) = graphemes.next_if(|g| *g < end) {
                 out.cells.push(Cell {
-                    start,
+                    start: unit.at + start,
                     left,
                     right: left,
                     rtl,
@@ -190,7 +197,7 @@ pub(super) fn place(shaped: &Shaped, rows: &[Filled], width: f32, out: &mut Shee
         }
         let range = |from: usize, to: usize| from as u32..to as u32;
         out.rows.push(Row {
-            text: text(row.clusters.start)..text(row.clusters.end),
+            text: unit.at + text(row.clusters.start)..unit.at + text(row.clusters.end),
             cells: range(from[0], out.cells.len()),
             glyphs: range(from[1], out.glyphs.len()),
             objects: range(from[2], out.objects.len()),

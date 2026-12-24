@@ -126,12 +126,12 @@ fn text(pieces: &'static [&'static str]) -> impl Strategy<Value = String> {
     prop::collection::vec(prop::sample::select(pieces), 0..24).prop_map(|v| v.concat())
 }
 
-pub(super) fn any_text() -> impl Strategy<Value = String> {
+pub(crate) fn any_text() -> impl Strategy<Value = String> {
     let all: Vec<&str> = PIECES.iter().chain(OVERRULED).copied().collect();
     prop::collection::vec(prop::sample::select(all), 0..24).prop_map(|v| v.concat())
 }
 
-pub(super) fn runner(seed: u64, cases: u32) -> TestRunner {
+pub(crate) fn runner(seed: u64, cases: u32) -> TestRunner {
     TestRunner::new(Config {
         cases,
         rng_seed: RngSeed::Fixed(seed),
@@ -148,61 +148,6 @@ fn every_text_is_covered_and_no_block_falls_back(seed: u64, cases: u32) {
     runner(seed, cases)
         .run(&any_text(), |text| {
             check(&document(&text)).map_err(|e| fail(format!("{e} in {text:?}")))
-        })
-        .unwrap();
-}
-
-/// Round trip and order of the mapping, on character boundaries only.
-fn mapping(source: &str, body: &Body) -> Result<(), String> {
-    let shown = body.displayed(source);
-    let mut last = 0;
-    let boundaries = |s: &str| {
-        let ends = s.char_indices().map(|(i, _)| i).collect::<Vec<_>>();
-        ends.into_iter().chain([s.len()])
-    };
-    for at in boundaries(source) {
-        let to = body.to_displayed(at);
-        if to < last || !shown.is_char_boundary(to) {
-            return Err(format!("source {at} goes to {to} after {last}"));
-        }
-        last = to;
-        let back = body.to_source(to);
-        let replaced = body
-            .spans()
-            .any(|(r, w)| r.start < at && at < r.end && !matches!(w, What::Text | What::Hidden));
-        if !replaced && !(back.start <= at && at <= back.end) {
-            return Err(format!("source {at} goes to {to} and back to {back:?}"));
-        }
-    }
-    if last != shown.len() {
-        return Err(format!("the end goes to {last}"));
-    }
-    let mut last = 0;
-    for at in boundaries(&shown) {
-        let back = body.to_source(at);
-        if source.get(back.clone()).is_none() || back.start < last {
-            return Err(format!("displayed {at} goes to {back:?} after {last}"));
-        }
-        last = back.start;
-        let inside = |w: What| matches!(w, What::Decoded(_));
-        let replaced = body.spans().any(|(r, w)| r == back && inside(w));
-        if !replaced && (body.to_displayed(back.start), body.to_displayed(back.end)) != (at, at) {
-            return Err(format!("displayed {at} goes to {back:?} and not back"));
-        }
-    }
-    Ok(())
-}
-
-fn the_mapping_is_ordered_and_round_trips(seed: u64, cases: u32) {
-    runner(seed, cases)
-        .run(&any_text(), |text| {
-            let document = document(&text);
-            for block in document.blocks() {
-                let source = &text[block.at as usize..][..block.body.len as usize];
-                mapping(source, &block.body)
-                    .map_err(|e| fail(format!("{e} in {source:?}\n{:#?}", block.body)))?;
-            }
-            Ok(())
         })
         .unwrap();
 }
@@ -375,11 +320,6 @@ fn covered() {
 }
 
 #[test]
-fn mapped() {
-    the_mapping_is_ordered_and_round_trips(0x6a_0002, 10_000);
-}
-
-#[test]
 fn as_comrak() {
     blocks_say_what_comrak_says(0x6a_0003, 20_000);
 }
@@ -395,12 +335,6 @@ fn incremental() {
 #[ignore = "heavy: run in release at acceptance"]
 fn heavy_covered() {
     every_text_is_covered_and_no_block_falls_back(0x6a_1001, 2_000_000);
-}
-
-#[test]
-#[ignore = "heavy: run in release at acceptance"]
-fn heavy_mapped() {
-    the_mapping_is_ordered_and_round_trips(0x6a_1002, 1_000_000);
 }
 
 #[test]
@@ -440,29 +374,6 @@ fn the_checker_rejects_wrong_bodies() {
     };
     assert!(broken(&|b| b.marks = vec![mark(0, 3), mark(2, 5)]).contains("not inside"));
     assert!(broken(&|b| b.marks = vec![mark(0, last)]).contains("cuts"));
-}
-
-#[test]
-fn the_mapping_check_rejects_a_shifted_span() {
-    let text = "a**b** c";
-    let document = checked(text);
-    let mut body = (*document.blocks()[0].body).clone();
-    assert_eq!(mapping(text, &body), Ok(()));
-    // `b` is hidden and the asterisk after it is shown.
-    body.spans[2].what = What::Hidden;
-    body.spans[3].what = What::Text;
-    assert_ne!(body.displayed(text), "ab c");
-    // A mapping that is off by one everywhere is caught as well.
-    let mut body = (*document.blocks()[0].body).clone();
-    let s = body.intern("xy");
-    body.spans[2].what = What::Decoded(s);
-    assert!(
-        mapping(text, &body).is_ok(),
-        "a replacement is a legal mapping"
-    );
-    // Text that lies before the text in front of it is not.
-    body.spans.swap(0, 2);
-    assert!(std::panic::catch_unwind(|| mapping(text, &body)).is_ok_and(|r| r.is_err()));
 }
 
 #[test]

@@ -6,8 +6,13 @@ mod dialect;
 mod properties;
 mod readers;
 
+pub(crate) use properties::{any_text, runner};
+
 use super::html::html;
-use crate::document::{Document, TextRevision};
+use crate::{
+    document::{Document, TextRevision},
+    source::model::Body,
+};
 
 pub(in crate::source) fn document(text: &str) -> Document {
     Document::new(text.to_owned(), TextRevision(0)).expect("short")
@@ -42,6 +47,15 @@ pub(super) fn check(document: &Document) -> Result<(), String> {
         0 => Ok(()),
         n => Err(format!("{n} blocks failed their check")),
     }
+}
+
+/// The displayed text of a block, with every break as a newline.
+pub(super) fn displayed(body: &Body, source: &str) -> String {
+    let mut out = String::new();
+    for (range, what) in body.spans() {
+        body.display(source, range, what, &mut out);
+    }
+    out
 }
 
 pub(super) fn rendered(text: &str) -> String {

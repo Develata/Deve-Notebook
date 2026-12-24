@@ -53,6 +53,8 @@ fn sheet(fonts: &mut Fonts, text: &str, width: f32) -> Sheet {
         runs: &runs,
         objects: &objects,
         tab: 10.0,
+        at: 0,
+        left: 0.0,
     };
     let mut out = Sheet::default();
     lay_out(fonts, &unit, width, &mut out);
@@ -178,6 +180,8 @@ fn a_formula_is_a_letter_without_a_direction() {
         runs: &runs,
         objects: &[],
         tab: 10.0,
+        at: 0,
+        left: 0.0,
     };
     let mut out = Sheet::default();
     lay_out(&mut fonts, &unit, 100.0, &mut out);
@@ -244,6 +248,8 @@ fn a_run_has_its_own_size_and_place() {
         runs: &runs,
         objects: &[],
         tab: 10.0,
+        at: 0,
+        left: 0.0,
     };
     let mut out = Sheet::default();
     lay_out(&mut fonts, &unit, 100.0, &mut out);
@@ -364,7 +370,7 @@ proptest! {
         sheet(&mut fonts, &text, width);
         let runs = [run(0, text_type(&mut fonts))];
         let objects = objects(&text, 20.0);
-        let unit = Unit { text: &text, runs: &runs, objects: &objects, tab: 10.0 };
+        let unit = Unit { text: &text, runs: &runs, objects: &objects, tab: 10.0, at: 0, left: 0.0 };
         let mut shaped = shape(&mut fonts, &unit);
         let filled = fill(&mut shaped, width, 10.0);
         let widths: Vec<_> = shaped.clusters.iter().map(|c| c.width).collect();
@@ -425,6 +431,8 @@ fn the_work_grows_with_the_text() {
             runs: &runs,
             objects: &objects,
             tab: 10.0,
+            at: 0,
+            left: 0.0,
         };
         let mut out = Sheet::default();
         lay_out(&mut fonts, &unit, 100.0, &mut out);

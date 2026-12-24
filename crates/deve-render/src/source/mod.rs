@@ -8,7 +8,6 @@
 //! | `content`, `reader`, `scan` | The inlines of a block where it does |
 //! | `extract` | Containers and lines: which blocks there are |
 //! | `block`, `inline`, `verbatim` | The spans and marks of one block |
-//! | `map` | Between source offsets and displayed ones |
 //! | `align`, `entity` | Where a literal lies in the source |
 //!
 //! comrak's tree never leaves [`Parser::read`].
@@ -22,8 +21,6 @@ mod extract;
 mod front;
 mod inline;
 pub(crate) mod lines;
-#[cfg_attr(not(test), expect(dead_code, reason = "R3 shapes the displayed text"))]
-pub(crate) mod map;
 pub(crate) mod model;
 mod reader;
 mod scan;

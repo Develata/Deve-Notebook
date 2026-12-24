@@ -153,7 +153,7 @@ pub(crate) struct Link {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Formula {
     pub state: State,
-    /// Of the formula without its numbers.
+    /// Of the formula without its numbers. Not negative.
     pub width: f32,
     /// Above and below the baseline, numbers included. The ink of a `\smash`
     /// reaches beyond.
@@ -175,6 +175,9 @@ pub(crate) struct HostGlyph {
     pub ascent: f32,
     pub descent: f32,
 }
+
+/// TeX refuses a larger one: 2¹⁴ pt, in em at 10 pt.
+const LARGEST: f64 = 1638.4;
 
 /// What a missing glyph is shown as: a box of this size.
 const MISSING: HostGlyph = HostGlyph {
@@ -267,6 +270,9 @@ pub(crate) fn draw(
             width: column as f32,
         };
         let [_, ascent, descent] = sheet.size;
+        if sheet.size.iter().any(|size| size.abs() > LARGEST) {
+            return None;
+        }
         return Some(Formula {
             state: match (sheet.items.is_empty(), sheet.boxes) {
                 (true, _) => State::Blank,

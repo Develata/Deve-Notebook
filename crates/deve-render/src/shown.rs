@@ -1,0 +1,621 @@
+//! What a block displays, and where each part of it stands in the source.
+//!
+//! The displayed text is cut into *units*, each of which ends hard. Between two
+//! units may stand a `\n`, which is in the text and in no unit.
+
+use std::{ops::Range, sync::Arc};
+
+use crate::{
+    changes::{Affinity, Pos},
+    math::{Formula, State},
+    settings::Mode,
+    source::model::{Alert, Body, Break, Kind, Mark, MarkKind, Str, What, Within},
+    text::{OBJECT, Style},
+};
+
+/// How a piece of the source is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Way {
+    /// As it is, byte for byte.
+    Same,
+    /// As something else, and there is no place inside of it.
+    Whole,
+    /// Not at all.
+    Nothing,
+}
+
+/// It ends where the next one starts, in the source and in the displayed text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Piece {
+    pub source: u32,
+    pub shown: u32,
+    pub way: Way,
+}
+
+/// The type that a block is set in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Base {
+    #[default]
+    Text,
+    Code,
+    /// From 1 to 6.
+    Heading(u8),
+}
+
+/// A stretch of the displayed text in one style. It ends where the next one
+/// starts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Look {
+    pub start: u32,
+    pub style: Style,
+}
+
+/// Something in place of text.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Object {
+    pub source: Range<u32>,
+    pub shown: Range<u32>,
+    pub thing: Thing,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Thing {
+    Formula(Arc<Formula>),
+    TaskBox {
+        checked: bool,
+    },
+    /// The number of a footnote. It is text, and the others are [`OBJECT`]s.
+    Footnote,
+}
+
+/// A link of the text. Those inside of a formula are in the formula.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Link {
+    pub source: Range<u32>,
+    pub shown: Range<u32>,
+    /// In [`Body::text`].
+    pub url: Str,
+}
+
+/// Displayed text that ends hard: a line, or a paragraph that flows.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Unit {
+    pub shown: Range<u32>,
+    /// The object that it consists of, if it is a display formula.
+    pub formula: Option<u32>,
+    /// The place in the source of an empty one.
+    pub home: u32,
+}
+
+/// Offsets are relative to the block, in the source and in `text`.
+///
+/// **Invariants:**
+/// 1. The pieces cover the source and the text. Both of their offsets ascend.
+/// 2. The units ascend and do not overlap. Between two of them lies one `\n` or
+///    nothing, and nothing lies before the first and after the last one.
+/// 3. An empty unit has a `\n`, or the end of the text, on either side.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Shown {
+    pub base: Base,
+    pub text: String,
+    /// Bytes of the source.
+    pub len: u32,
+    pub pieces: Vec<Piece>,
+    pub looks: Vec<Look>,
+    pub objects: Vec<Object>,
+    pub links: Vec<Link>,
+    /// None for a block that shows nothing.
+    pub units: Vec<Unit>,
+}
+
+/// What the text of a block depends on beside its source.
+pub(crate) struct Around<'a> {
+    pub mode: Mode,
+    pub alerts: &'a [Arc<str>; 5],
+    /// Lays out a formula, in display style or in that of a line.
+    pub formula: &'a mut dyn FnMut(&str, bool) -> Arc<Formula>,
+}
+
+/// Whether a block shows nothing at all. O(spans).
+pub(crate) fn is_silent(body: &Body, mode: Mode) -> bool {
+    match (mode, body.kind) {
+        (Mode::Source, _) => false,
+        (Mode::Preview, Kind::Blank { .. } | Kind::Definition | Kind::FrontMatter) => true,
+        // Nothing but comments.
+        (_, Kind::Html) => body
+            .spans
+            .iter()
+            .all(|s| matches!(s.what, What::Hidden | What::Comment | What::Break(_))),
+        _ => false,
+    }
+}
+
+impl Shown {
+    /// What `body` displays. `source` is the text of the block. O(its size),
+    /// beside its formulas.
+    pub fn new(source: &str, body: &Body, around: &mut Around<'_>) -> Self {
+        let mut builder = Builder {
+            source,
+            body,
+            mode: around.mode,
+            out: Self {
+                len: body.len,
+                ..Self::default()
+            },
+            style: Style::default(),
+            line: Line::Ended,
+            waiting: None,
+        };
+        if !is_silent(body, around.mode) {
+            builder.block(around);
+            builder.finish();
+        }
+        builder.out
+    }
+
+    /// The displayed bytes of a piece.
+    fn piece_end(&self, at: usize) -> (u32, u32) {
+        let next = self.pieces.get(at + 1);
+        next.map_or((self.len, self.text.len() as u32), |n| (n.source, n.shown))
+    }
+
+    /// Where a place of the source lies in the displayed text. Hidden syntax
+    /// lies at the place where it is hidden. Inside of a piece that is shown as
+    /// something else, it is the end that the affinity names. O(log pieces).
+    pub fn place(&self, at: u32, affinity: Affinity) -> u32 {
+        let next = self.pieces.partition_point(|p| p.source <= at);
+        let Some(i) = next.checked_sub(1) else {
+            return 0;
+        };
+        let piece = self.pieces[i];
+        match piece.way {
+            _ if at == piece.source => piece.shown,
+            Way::Same => piece.shown + (at - piece.source),
+            Way::Whole if affinity == Affinity::After || at >= self.piece_end(i).0 => {
+                self.piece_end(i).1
+            }
+            Way::Whole | Way::Nothing => piece.shown,
+        }
+    }
+
+    /// The displayed text of all pieces that `source` touches.
+    pub fn cover(&self, source: Range<u32>) -> Range<u32> {
+        let start = self.place(source.start, Affinity::Before);
+        let end = self.place(source.end, Affinity::After);
+        match source.is_empty() {
+            true => start..start,
+            false => start..end,
+        }
+    }
+
+    /// The piece that shows the byte at `shown`.
+    fn piece_at(&self, shown: u32) -> usize {
+        self.pieces.partition_point(|p| p.shown <= shown) - 1
+    }
+
+    /// The piece in place of something else that `shown` lies inside of.
+    pub fn whole_around(&self, shown: u32) -> Option<Range<u32>> {
+        if shown as usize >= self.text.len() {
+            return None;
+        }
+        let i = self.piece_at(shown);
+        let piece = self.pieces[i];
+        let is_inside = piece.way == Way::Whole && piece.shown < shown;
+        is_inside.then(|| piece.shown..self.piece_end(i).1)
+    }
+
+    /// The name in the source of the stop at `shown` in `unit`: on the side
+    /// that `affinity` says, or on the only one that there is.
+    pub fn name(&self, unit: usize, shown: u32, affinity: Affinity) -> Pos {
+        let Unit {
+            shown: range, home, ..
+        } = &self.units[unit];
+        if range.is_empty() {
+            return Pos {
+                offset: *home as usize,
+                affinity: Affinity::After,
+            };
+        }
+        let before = match affinity {
+            Affinity::Before => shown > range.start,
+            Affinity::After => shown == range.end,
+        };
+        let i = self.piece_at(if before { shown - 1 } else { shown });
+        let piece = self.pieces[i];
+        let offset = match piece.way {
+            Way::Same => piece.source + (shown - piece.shown),
+            _ if before => self.piece_end(i).0,
+            _ => piece.source,
+        };
+        Pos {
+            offset: offset as usize,
+            affinity: match before {
+                true => Affinity::Before,
+                false => Affinity::After,
+            },
+        }
+    }
+}
+
+/// The line that is being written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Line {
+    /// There is none.
+    Ended,
+    Text,
+    /// It is a display formula, and nothing can be added to it.
+    Formula,
+}
+
+struct Builder<'a> {
+    source: &'a str,
+    body: &'a Body,
+    mode: Mode,
+    out: Shown,
+    style: Style,
+    line: Line,
+    /// The piece of a line ending, and what it becomes if something follows in
+    /// the block. If not, it shows nothing.
+    waiting: Option<(usize, char)>,
+}
+
+impl Builder<'_> {
+    fn block(&mut self, around: &mut Around<'_>) {
+        let len = self.body.len as usize;
+        self.out.base = match self.body.kind {
+            _ if self.mode == Mode::Source => Base::Code,
+            Kind::Heading { level } => Base::Heading(level),
+            Kind::Blank { .. } | Kind::Paragraph | Kind::Rule | Kind::AlertMarker | Kind::Math => {
+                Base::Text
+            }
+            Kind::Code { .. }
+            | Kind::Html
+            | Kind::Table { .. }
+            | Kind::Definition
+            | Kind::FrontMatter
+            | Kind::Source => Base::Code,
+        };
+        match self.body.kind {
+            Kind::Blank { lines } => self.blank(lines),
+            _ if self.mode == Mode::Source => self.literal(0..len, Break::Line),
+            Kind::Table { .. } | Kind::Source => self.literal(0..len, Break::Line),
+            Kind::AlertMarker => self.alert(around),
+            Kind::Html | Kind::Definition | Kind::FrontMatter => {
+                self.style = Style::FAINT;
+                self.spans(around);
+            }
+            Kind::Paragraph
+            | Kind::Heading { .. }
+            | Kind::Code { .. }
+            | Kind::Math
+            | Kind::Rule => {
+                self.spans(around);
+            }
+        }
+    }
+
+    fn blank(&mut self, lines: u32) {
+        let mut at = 0;
+        for _ in 0..lines {
+            let (content, end) = self.line_at(at, self.source.len());
+            match self.mode {
+                Mode::Source => self.text(content.clone()),
+                _ => self.nothing(content.clone()),
+            }
+            if end > content.end {
+                self.line_break(content.end..end, Break::Line);
+            } else if self.line == Line::Ended {
+                // The last line of the document.
+                self.empty(end);
+            }
+            at = end;
+        }
+    }
+
+    /// The content of the source line at `at`, up to `end`, and where the next
+    /// line starts.
+    fn line_at(&self, at: usize, end: usize) -> (Range<usize>, usize) {
+        let rest = &self.source[at..end];
+        let content = rest.find(['\n', '\r']).unwrap_or(rest.len());
+        let ending = match rest.as_bytes()[content..] {
+            [] => 0,
+            [b'\r', b'\n', ..] => 2,
+            _ => 1,
+        };
+        (at..at + content, at + content + ending)
+    }
+
+    /// Shows `range` as it is written. Its line endings are breaks of `kind`.
+    fn literal(&mut self, range: Range<usize>, kind: Break) {
+        let mut at = range.start;
+        while at < range.end {
+            let (content, end) = self.line_at(at, range.end);
+            // NUL is shown as in a paragraph.
+            let mut from = content.start;
+            for (nul, _) in self.source[content.clone()].match_indices('\0') {
+                let nul = content.start + nul;
+                self.text(from..nul);
+                self.whole(nul..nul + 1, "\u{fffd}");
+                from = nul + 1;
+            }
+            self.text(from..content.end);
+            if end > content.end {
+                self.line_break(content.end..end, kind);
+            }
+            at = end;
+        }
+    }
+
+    fn alert(&mut self, around: &mut Around<'_>) {
+        let alert = self.body.path.iter().find_map(|c| match c.kind {
+            Within::Quote { alert } => alert,
+            _ => None,
+        });
+        let title = &around.alerts[match alert {
+            None | Some(Alert::Note) => 0,
+            Some(Alert::Tip) => 1,
+            Some(Alert::Important) => 2,
+            Some(Alert::Warning) => 3,
+            Some(Alert::Caution) => 4,
+        }];
+        let start = self.source.find('[').unwrap_or(0);
+        let end = self.source.find(']').map_or(start, |end| end + 1);
+        self.style = Style::STRONG;
+        self.nothing(0..start);
+        self.whole(start..end, title);
+        self.nothing(end..self.source.len());
+    }
+
+    fn spans(&mut self, around: &mut Around<'_>) {
+        let body = self.body;
+        let mut marks = body.marks.iter().peekable();
+        // The marks around, with the style inside of each.
+        let mut open: Vec<(Mark, Style)> = Vec::new();
+        let plain = self.style;
+        for (range, what) in body.spans() {
+            let start = range.start as u32;
+            // A task is hidden, and its box stands inside of the hidden span.
+            if what == What::Hidden {
+                let task = |m: &&&Mark| m.kind == MarkKind::Task && (m.end as usize) <= range.end;
+                let task = marks.peek().filter(task).copied().copied();
+                match task {
+                    None => self.nothing(range),
+                    Some(task) => {
+                        marks.next();
+                        self.nothing(range.start..task.start as usize);
+                        self.task(task.start as usize..task.end as usize);
+                        self.nothing(task.end as usize..range.end);
+                    }
+                }
+                continue;
+            }
+            while let Some(mark) = marks.next_if(|m| m.start <= start) {
+                while open.pop_if(|(o, _)| o.end <= mark.start).is_some() {}
+                let around = open.last().map_or(plain, |o| o.1);
+                open.push((*mark, around.with(style_of(mark.kind))));
+            }
+            while open.pop_if(|(o, _)| o.end <= start).is_some() {}
+            self.style = open.last().map_or(plain, |o| o.1);
+            match what {
+                What::Text => self.text(range),
+                What::Decoded(s) => self.whole(range, body.get(s)),
+                What::Nul => self.whole(range, "\u{fffd}"),
+                What::Hidden | What::Comment => self.nothing(range),
+                What::Break(kind) => self.line_break(range, kind),
+                What::Math { display, tex } => {
+                    let formula = (around.formula)(body.get(tex), display);
+                    self.formula(range, formula, display);
+                }
+                What::Footnote { number, .. } => {
+                    self.style = self.style.with(Style::RAISED).with(Style::LINK);
+                    self.whole(range.clone(), &number.to_string());
+                    self.object(range, Thing::Footnote);
+                }
+            }
+        }
+        for mark in &body.marks {
+            if let MarkKind::Link { url, .. } = mark.kind {
+                let source = mark.start..mark.end;
+                let shown = self.out.cover(source.clone());
+                if !shown.is_empty() {
+                    self.out.links.push(Link { source, shown, url });
+                }
+            }
+        }
+    }
+
+    fn task(&mut self, range: Range<usize>) {
+        let checked = self.body.path.iter().rev().find_map(|c| match c.kind {
+            Within::Item { task, .. } => task,
+            _ => None,
+        });
+        let checked = checked == Some(true);
+        self.style = Style::default();
+        self.whole(range.clone(), OBJECT.encode_utf8(&mut [0; 4]));
+        self.object(range, Thing::TaskBox { checked });
+    }
+
+    fn formula(&mut self, range: Range<usize>, formula: Arc<Formula>, display: bool) {
+        if matches!(formula.state, State::Blank | State::Failed) {
+            // As it is written, in the type of code.
+            match self.body.kind {
+                Kind::Math => self.out.base = Base::Code,
+                _ => self.style = self.style.with(Style::CODE),
+            }
+            if formula.state == State::Failed {
+                self.style = self.style.with(Style::ERROR);
+            }
+            let kind = if display { Break::Line } else { Break::Soft };
+            return self.literal(range, kind);
+        }
+        if display {
+            self.end();
+        }
+        self.whole(range.clone(), OBJECT.encode_utf8(&mut [0; 4]));
+        self.object(range, Thing::Formula(formula));
+        if display {
+            let unit = self.out.units.last_mut().expect("just written");
+            unit.formula = Some(self.out.objects.len() as u32 - 1);
+            self.end();
+            self.line = Line::Formula;
+        }
+    }
+
+    /// The last piece stands for the object in `source`.
+    fn object(&mut self, source: Range<usize>, thing: Thing) {
+        let piece = self.out.pieces.last().expect("just written");
+        self.out.objects.push(Object {
+            source: source.start as u32..source.end as u32,
+            shown: piece.shown..self.out.text.len() as u32,
+            thing,
+        });
+    }
+
+    fn piece(&mut self, source: usize, way: Way) {
+        self.out.pieces.push(Piece {
+            source: source as u32,
+            shown: self.out.text.len() as u32,
+            way,
+        });
+    }
+
+    fn nothing(&mut self, range: Range<usize>) {
+        if range.is_empty() {
+            return;
+        }
+        let last = self.out.pieces.len().wrapping_sub(1);
+        let is_waiting = self.waiting.is_some_and(|w| w.0 == last);
+        if is_waiting || self.out.pieces.last().is_none_or(|p| p.way != Way::Nothing) {
+            self.piece(range.start, Way::Nothing);
+        }
+    }
+
+    fn text(&mut self, mut range: Range<usize>) {
+        if self.line == Line::Formula {
+            // TeX has no blank behind a display formula.
+            let text = &self.source[range.clone()];
+            let blanks = text.len() - text.trim_start_matches([' ', '\t']).len();
+            self.nothing(range.start..range.start + blanks);
+            range.start += blanks;
+        }
+        if range.is_empty() {
+            return;
+        }
+        self.open();
+        self.piece(range.start, Way::Same);
+        self.out.text.push_str(&self.source[range]);
+        self.close();
+    }
+
+    fn whole(&mut self, range: Range<usize>, text: &str) {
+        if text.is_empty() || range.is_empty() {
+            return self.nothing(range);
+        }
+        self.open();
+        self.piece(range.start, Way::Whole);
+        self.out.text.push_str(text);
+        self.close();
+    }
+
+    /// Before something visible: writes the line ending that waits, and begins a
+    /// unit and a style if they are new.
+    fn open(&mut self) {
+        self.write_waiting();
+        let start = self.out.text.len() as u32;
+        if self.line != Line::Text {
+            self.unit(start as usize, 0);
+            self.line = Line::Text;
+        }
+        if self.out.looks.last().is_none_or(|l| l.style != self.style) {
+            let style = self.style;
+            self.out.looks.push(Look { start, style });
+        }
+    }
+
+    /// After something visible: the unit has it now.
+    fn close(&mut self) {
+        let unit = self.out.units.last_mut().expect("begun by `open`");
+        unit.shown.end = self.out.text.len() as u32;
+    }
+
+    fn unit(&mut self, start: usize, home: usize) {
+        self.out.units.push(Unit {
+            shown: start as u32..start as u32,
+            formula: None,
+            home: home as u32,
+        });
+    }
+
+    fn write_waiting(&mut self) {
+        let Some((at, c)) = self.waiting.take() else {
+            return;
+        };
+        self.out.text.push(c);
+        self.out.pieces[at].way = Way::Whole;
+        for piece in &mut self.out.pieces[at + 1..] {
+            piece.shown += 1;
+        }
+        // A blank belongs to its line.
+        if self.line == Line::Text {
+            self.close();
+        }
+    }
+
+    /// An empty line whose place in the source is `home`.
+    fn empty(&mut self, home: usize) {
+        self.write_waiting();
+        self.unit(self.out.text.len(), home);
+    }
+
+    /// Ends the line that is being written, if there is one.
+    fn end(&mut self) {
+        if self.line == Line::Text {
+            // A blank that waits is at the end.
+            self.waiting = None;
+        }
+        self.line = Line::Ended;
+    }
+
+    fn line_break(&mut self, range: Range<usize>, kind: Break) {
+        let becomes = match (kind, self.line, self.mode) {
+            // The line has ended already, by `<br>`, or had only a comment.
+            (Break::Soft, Line::Ended, _) | (Break::Soft, Line::Formula, Mode::Preview) => None,
+            (Break::Soft, Line::Text, Mode::Preview) => self.waiting.is_none().then_some(' '),
+            (Break::Hard | Break::Tag | Break::Line, Line::Ended, _) => {
+                self.empty(range.start);
+                Some('\n')
+            }
+            _ => {
+                self.end();
+                Some('\n')
+            }
+        };
+        let Some(c) = becomes else {
+            return self.nothing(range);
+        };
+        self.piece(range.start, Way::Nothing);
+        self.waiting = Some((self.out.pieces.len() - 1, c));
+    }
+
+    fn finish(&mut self) {
+        if self.out.units.is_empty() {
+            // Everything is hidden. The end of the first line is its place.
+            let (content, _) = self.line_at(0, self.source.len());
+            self.empty(content.end);
+        }
+    }
+}
+
+fn style_of(mark: MarkKind) -> Style {
+    match mark {
+        MarkKind::Emph => Style::SLANTED,
+        MarkKind::Strong => Style::STRONG,
+        MarkKind::Strike => Style::STRIKE,
+        MarkKind::Code => Style::CODE,
+        MarkKind::Html => Style::CODE.with(Style::FAINT),
+        MarkKind::Link { .. } => Style::LINK,
+        MarkKind::Image { .. } | MarkKind::Task | MarkKind::Row { .. } | MarkKind::Cell { .. } => {
+            Style::default()
+        }
+    }
+}

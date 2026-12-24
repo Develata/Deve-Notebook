@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use super::{checked, document, rendered};
+use super::{checked, displayed, document, rendered};
 use crate::source::{
     dialect,
     model::{Kind, What},
@@ -456,7 +456,7 @@ fn html_takes_effect_only_as_a_break_or_a_comment() {
         let mut out = String::new();
         for block in document.blocks() {
             let source = &text[block.at as usize..][..block.body.len as usize];
-            out += &block.body.displayed(source);
+            out += &displayed(&block.body, source);
         }
         out
     };
@@ -481,7 +481,7 @@ fn html_takes_effect_only_as_a_break_or_a_comment() {
 fn nul_is_not_the_replacement_character() {
     let document = checked("\0\u{fffd}");
     let body = &document.blocks()[0].body;
-    assert_eq!(body.displayed(document.text()), "\u{fffd}\u{fffd}");
+    assert_eq!(displayed(body, document.text()), "\u{fffd}\u{fffd}");
     let kinds: Vec<What> = body.spans.iter().map(|s| s.what).collect();
     assert_eq!(kinds, [What::Nul, What::Text]);
 }

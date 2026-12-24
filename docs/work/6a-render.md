@@ -683,9 +683,9 @@ New spans are written to one reused buffer and compared with the old block found
 - **The reader against comrak, both ways,** `source/tests/readers.rs`: by comrak's rules it gives comrak's blocks, and the product gives what the reader gives for every block. On all texts of up to 4 or 5 letters over five alphabets of delimiters and one of addresses, and on random paragraphs in 15 kinds of containers with 7 kinds of ends, lazy lines and tabs included. A test shows that the random texts hold every construct. Beyond the suite's 30,000 cases of each of the four random properties, 1,500,000 of each ran once on 2026-12-25 before the scanners were rewritten to count their steps, and 300,000 of each on the code as it is. The heavy form (3,000,000 each) has not run yet.
 - **Linear work:** for 10,000 random texts "beginning, piece repeated, middle, second piece repeated, end", the bytes looked at grow by at most the factor of the length, between 100 and 400 repetitions. What is asked of comrak for a new entity or character is not in that count; it is about 40 bytes each time.
 - **The mapping of positions,** `changes.rs`: against a model in which every character has a number, over several steps, for both affinities; and the order of places is kept.
-- **Properties,** `source/tests/properties.rs`, over random documents made of 84 difficult pieces, with fixed seeds: the spans partition the bytes and no block falls back to its source; the mapping is ordered, stays on character boundaries and round-trips; where the adapter does not overrule comrak, our HTML equals comrak's; after every edit the blocks equal those of a new document, and a kept identity means the same source and the same block. A heavy run (`--ignored`, in release) has a hundred times the cases.
+- **Properties,** `source/tests/properties.rs`, over random documents made of 84 difficult pieces, with fixed seeds: the spans partition the bytes and no block falls back to its source; where the adapter does not overrule comrak, our HTML equals comrak's; after every edit the blocks equal those of a new document, and a kept identity means the same source and the same block. A heavy run (`--ignored`, in release) has a hundred times the cases. The way between the source and the displayed text is tested with R3 (`tests/shown.rs`).
 - **Counts,** `source/tests/counts.rs`: one key in 1,000 paragraphs builds 1 block, compares 1,999 and reads none again. Changing a definition builds the blocks that use it. 24 hostile texts of up to 240,000 characters are read.
-- **Negative controls:** the partition check, the mapping check and the comparison are each shown to reject a wrong input. In addition, 13 defects were planted by hand one at a time on 2026-12-24 (a rule left out, a stale block kept, a line counted wrongly). The tests caught 12. The thirteenth showed that a rule was not needed, and it was removed. The next heavy run then found a fault in the code that the rule had hidden: an address that ends in `>`. It is fixed and has its own case.
+- **Negative controls:** the partition check and the comparison are each shown to reject a wrong input. In addition, 13 defects were planted by hand one at a time on 2026-12-24 (a rule left out, a stale block kept, a line counted wrongly). The tests caught 12. The thirteenth showed that a rule was not needed, and it was removed. The next heavy run then found a fault in the code that the rule had hidden: an address that ends in `>`. It is fixed and has its own case.
 - **Negative controls of the reader, the mapping and the lengths:** 32 defects were planted by a script one at a time on 2026-12-25. The tests caught 30. The other two were a nested bracket that no longer rules out a label, which costs time and changes no result, and a scan that does not count its steps. The linear test now also nests its pieces and counts looked-up labels, every scanner has a test of its count, and both defects are caught.
 - **Negative controls of the repairs after the second review:** 14 defects were planted by a script one at a time on 2026-12-25, among them comrak's own three patterns, and the tests catch all 14. One passed at first, a log of changes that keeps one replacement too many; it has a case now.
 
@@ -814,7 +814,7 @@ impl Type { pub fn new(family: &str, size: f32, line: f32, weight: u16) -> Optio
 
 | Module | What it does |
 |---|---|
-| `shown.rs` | The displayed text of a block, and for each piece of it the source: the same bytes, a replacement, or nothing. Objects are U+FFFC. It cuts the text into *units*, each of which ends hard |
+| `shown.rs` | The displayed text of a block, and for each piece of it the source: the same bytes, a replacement, or nothing. Formulas and task boxes are U+FFFC. It cuts the text into *units*, each of which ends hard |
 | `fonts.rs` | The host's faces, and which one draws a character |
 | `text/` | One unit to clusters with widths (`shape.rs`), and these to rows (`rows.rs`) |
 | `block.rs` | A block to rows and frames: indentation, markers, bars, panels, formulas in the middle, numbers at the edge |
@@ -839,6 +839,14 @@ So there is still one engine that breaks lines, for text and formulas alike:
 This is O(n) for a unit of n bytes, with the levels of direction as a factor, at most 126.
 
 **A formula** has the size of the text around it. One that is wider than its row is made smaller, together with its number. One without a picture is its source, in the type of code.
+
+**What stands beside what** follows from the marks alone:
+
+- A break ends its line only if something visible follows in the block. So `<br>` before a line ending counts once, and a line whose content is hidden is no line.
+- Beside a display formula no blank and no empty line is shown, as in TeX. One that is larger than TeX's largest dimension (1638.4 em) is its source.
+- Code in a line goes with the size of that line: in a heading it is larger. The number of a footnote is raised and small, by TeX's ratios.
+- Containers indent by `indent` each, but the text keeps 10 em where there are as many. The box of a task is an object in the text, with a stop on either side, and stands in place of the bullet.
+- In `Source` nothing is indented, and there are no panels.
 
 **The baseline** of a row comes from the first face of its type and not from the one that a sign was found in, so all lines of a text have one height. Only a formula makes a row higher.
 
@@ -880,6 +888,8 @@ A layout is kept under the `BlockId`, for the settings and the width it was made
 
 They need fonts that every machine has. A small builder in the test code makes them, with known widths, letters of Latin, Hebrew and Chinese, a ligature, a mark, and defects. The formula fonts serve as real ones.
 
+- The displayed text of random documents in all three modes: the pieces cover source and text, every stop has a name that leads back to it, nothing visible lies between the two names of a stop, and `Source` has the lines of the text.
+- The rows and frames of each kind of block, with their places. For random documents the height that is known without a layout is the one with it.
 - Rows against a plain second implementation that tries every break, on random words, blanks, objects, directions and widths. The order against UAX 9 on single clusters.
 - Every offset of a text has a caret. `Next` from the start meets every stop once, and `Previous` the same ones backwards. A `hit` on a caret gives its place.
 - After any edits, movements and changes of size, what is on screen and every height equal those of a new view.

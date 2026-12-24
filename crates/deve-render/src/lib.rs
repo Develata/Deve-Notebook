@@ -4,25 +4,23 @@
 //! window system, and it reads no file, clock or environment. The work item is
 //! `docs/work/6a-render.md`.
 
+#[allow(dead_code)]
+mod block;
 mod changes;
 mod document;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the layout of blocks is its first user")
-)]
+#[allow(dead_code)]
 mod fonts;
 mod geometry;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the layout (R3) is its first user")
-)]
+#[allow(dead_code)]
 mod math;
 mod settings;
+#[allow(dead_code)]
+mod shown;
 mod source;
 mod target;
 #[cfg(test)]
 mod tests;
-#[expect(dead_code, reason = "the layout of blocks is its first user")]
+#[allow(dead_code)]
 mod text;
 
 pub use changes::{Affinity, Pos};

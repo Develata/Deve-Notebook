@@ -17,8 +17,7 @@ use crate::fonts::{FaceId, Fonts, WantedId};
 /// The character that stands for an object in the displayed text.
 pub(crate) const OBJECT: char = '\u{fffc}';
 
-/// What a stretch of text is, as bits. The painter gives each a colour or a
-/// line, and none of them changes a width.
+/// What a stretch of text is, as bits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Style(pub u8);
 
@@ -29,6 +28,10 @@ impl Style {
     /// Syntax and what is only source.
     pub const FAINT: Self = Self(8);
     pub const ERROR: Self = Self(16);
+    pub const STRONG: Self = Self(32);
+    pub const SLANTED: Self = Self(64);
+    /// A small number above the line.
+    pub const RAISED: Self = Self(128);
 
     pub fn has(self, other: Self) -> bool {
         self.0 & other.0 == other.0
@@ -61,6 +64,10 @@ pub(crate) struct Extent {
 /// One unit. Offsets are bytes from its start.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Unit<'a> {
+    /// What is added to every offset in the result.
+    pub at: u32,
+    /// What is added to every place in the result.
+    pub left: f32,
     /// Without a line ending.
     pub text: &'a str,
     /// Ascending. The first one starts at 0.
@@ -120,7 +127,8 @@ pub(crate) struct Placed {
 /// One row of a unit.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Row {
-    /// What it displays. The blanks at its end belong to it.
+    /// What it displays: ascending over all rows. The blanks at its end belong
+    /// to it.
     pub text: Range<u32>,
     pub cells: Range<u32>,
     pub glyphs: Range<u32>,
@@ -137,7 +145,8 @@ pub(crate) struct Row {
 /// Rows with what is in them.
 ///
 /// **Invariants:** the rows of a unit follow each other and cover its text, and
-/// the cells of a row cover its text in ascending order.
+/// the cells of a row cover its text in ascending order. A row has no cell only
+/// if its unit is empty.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Sheet {
     pub rows: Vec<Row>,
@@ -156,5 +165,5 @@ pub(crate) struct Sheet {
 pub(crate) fn lay_out(fonts: &mut Fonts, unit: &Unit<'_>, width: f32, out: &mut Sheet) {
     let mut shaped = shape::shape(fonts, unit);
     let rows = rows::fill(&mut shaped, width, unit.tab);
-    rows::place(&shaped, &rows, width, out);
+    rows::place(&shaped, &rows, width, unit, out);
 }

@@ -393,7 +393,9 @@ impl Fonts {
     pub(crate) fn extent(&self, wanted: WantedId) -> (f32, f32) {
         let choice = self.nearest(self.family(wanted), wanted);
         let face = &self.faces[choice.face.0 as usize];
-        (face.ascent, face.descent)
+        // A font may say anything here. The line keeps its height in any case.
+        let sane = |size: f32| size.clamp(0.0, 2.0);
+        (sane(face.ascent), sane(face.descent))
     }
 
     /// The width of a blank in the lines of `wanted`, in em.
