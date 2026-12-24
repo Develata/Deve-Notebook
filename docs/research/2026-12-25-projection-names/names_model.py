@@ -15,6 +15,13 @@ What is checked
   NEW      No document is made for a file that a document had, and none for the host's own file.
   MARK     If a rename of the host was interrupted, and a file is taken for the document's that has nothing of it, and
            not the text of its record either, the document has a mark.
+  DELETED  A document that was deleted in the app is in the trash in the end.
+  ASKED    The user is asked once for what one scan found, however many transactions it takes, also across a kill.
+
+In a folder without identity (`identity=False`) a file is known by its text and its path alone. MIXED and NEW cannot hold
+there for a file that was renamed and changed. What is checked instead:
+  OWN      A file that has, whole, the text that the host wrote or was writing for a document without a file, as the only
+           one, is not taken for another document's. And a document whose file lies at its path with its text keeps it.
 
 Run: python3 -I names_model.py [random walks]. Exit 0: all runs hold and all controls are caught.
 """
@@ -29,8 +36,10 @@ Node = namedtuple("Node", "dir name text trash")
 # What the host last saw of its file: directory, name in the folder, which file, its text; the place in the
 # ledger for which that name was chosen, None if somebody else chose it; how often it was missing; and the rename that
 # the host has begun: the new directory and name, and the place in the ledger that they are for; and the file that it has
-# staged for a publish that is open
-Rec = namedtuple("Rec", "dir name file text wanted missed to staged", defaults=(None, None))
+# staged for a publish that is open, with its text; and the size and the times that the file had when its text was read, for
+# which the text itself stands here, since each change shows in them. None: the text is still to be read. `gone`: a scan
+# has put the document into the trash because the file was missing, and nobody in the app has
+Rec = namedtuple("Rec", "dir name file text wanted missed to staged due stat gone", defaults=(None, None, None, None, False))
 IDLE = "nothing to do"
 
 
@@ -44,7 +53,7 @@ class Broken(Exception):
 
 class State:
     """`dirs` {directory: {name: file}}, None is the root; a directory's number is its file. `text` {file: text}."""
-    __slots__ = "dirs text turns nodes recs old pc seen owner live budget next marks".split()
+    __slots__ = "dirs text turns nodes recs old pc seen owner live budget next marks yes asked deleted".split()
 
     def copy(self):
         s = State.__new__(State)
@@ -60,12 +69,12 @@ class State:
         def n(i):
             return number.setdefault(i, len(number))
         nodes = tuple((k, v) for k, v in sorted(self.nodes.items()))
-        recs = tuple((k, *r[:2], n(r.file), *r[3:7], n(r.staged)) for k, r in sorted(self.recs.items()))
+        recs = tuple((k, *r[:2], n(r.file), *r[3:7], n(r.staged), r.due, r.stat, r.gone) for k, r in sorted(self.recs.items()))
         dirs = tuple((n(d), tuple((x, n(i)) for x, i in sorted(e.items()))) for d, e in sorted(self.dirs.items(), key=lambda x: (x[0] is not None, x[0])))
         old = tuple(sorted((x, k, n(i)) for x, (k, i) in self.old.items()))
         seen = self.seen and tuple(tuple(sorted(((n(d), turn - self.turns, tuple(sorted((x, n(i), t) for x, i, t in e))) for d, turn, e in one), key=repr)) for one in self.seen)
         files = tuple((j, self.text.get(i), self.owner.get(i)) for i, j in number.items())
-        return hash((nodes, recs, dirs, old, seen, files, self.pc, frozenset(self.live), self.budget, frozenset(self.marks)))
+        return hash((nodes, recs, dirs, old, seen, files, self.pc, frozenset(self.live), self.budget, frozenset(self.marks), self.yes, self.asked, self.deleted))
 
     # the folder, for anybody
 
@@ -94,18 +103,19 @@ class State:
 
 
 class Model:
-    def __init__(self, docs="ab", folder=False, outside=2, app=0, kills=0, acts=None, broken=None):
+    def __init__(self, docs="ab", folder=False, outside=2, app=0, kills=0, acts=None, broken=None, identity=True, portion=None):
         self.docs, self.folder, self.budgets, self.acts, self.broken = docs, folder, (outside, app, kills), acts, broken
+        self.identity, self.portion = identity, portion  # `portion`: how many names one transaction may change
 
     def start(self):
         s = State()
         s.dirs, s.text, s.turns, s.nodes, s.recs, s.old, s.pc, s.seen, s.owner, s.live, s.next, s.marks = {None: {}}, {}, 0, {}, {}, {}, "rest", None, {}, set(), 0, set()
-        s.budget = self.budgets
+        s.budget, s.yes, s.asked, s.deleted = self.budgets, False, False, frozenset()
         for k in self.docs:
             i = s.new(frozenset({k.upper()}), k)
             s.put(None, k, i)
             s.nodes[k] = Node(None, k, s.text[i], False)
-            s.recs[k] = Rec(None, k, i, s.text[i], (None, k), 0)
+            s.recs[k] = Rec(None, k, i, s.text[i], (None, k), 0, stat=s.text[i])
         if self.folder:
             d = s.new(None)
             s.put(None, "d", d)
@@ -113,7 +123,7 @@ class Model:
             i = s.new(frozenset({"C"}), "c")
             s.put(d, "c", i)
             s.nodes |= {"D": Node(None, "d", None, False), "c": Node("D", "c", s.text[i], False)}
-            s.recs |= {"D": Rec(None, "d", d, None, (None, "d"), 0), "c": Rec("D", "c", i, s.text[i], ("D", "c"), 0)}
+            s.recs |= {"D": Rec(None, "d", d, None, (None, "d"), 0), "c": Rec("D", "c", i, s.text[i], ("D", "c"), 0, stat=s.text[i])}
         return s
 
     # --- the host
@@ -145,14 +155,41 @@ class Model:
         if s.pc != "decide":
             return self.read(n)
         n.pc, n.seen = "rest", None
-        done, texts = self.decide(n, s.seen[0])
+        if self.portion:
+            many = self.decide(s.copy(), s.seen[0], None)[2]
+            if many > self.portion and not s.yes:
+                if s.asked:
+                    raise Broken("the user is asked again for what was answered")
+                n.yes = n.asked = True
+                return "the folder is halted; the user says that the files are right", n
+        done, texts, _ = self.decide(n, s.seen[0], self.portion)
+        if self.portion:  # the answer goes with the scan that leaves nothing for a later one
+            n.yes = s.yes and (many > self.portion or "is missing" in done and self.broken != "the answer goes when a file is missing once") and (
+                self.broken != "the answer goes with the first portion")
+        if not self.identity:
+            home = {}  # what the documents outside the trash have at the paths of their records, unless two have the same
+            root = {x: i for x, i, _ in s.seen[0][0][2]}
+            for d, _, e in s.seen[0]:
+                for x, i, t in e:
+                    here = [k for k, r in s.recs.items() if not s.nodes[k].trash and r.name == x and t is not None and t in (r.text, r.due)
+                            and d == (None if r.dir is None else root.get(s.recs[r.dir].name, "?"))]
+                    home |= {here[0]: i} if len(here) == 1 else {}
+            if any(n.recs[k].file != i or n.recs[k].missed for k, i in home.items()):
+                raise Broken("a file that lies where it was, with the text that it had, is taken for another document's")
         for k, r in s.recs.items():
+            if k not in n.recs:
+                continue
             i = n.recs[k].file
             if r.to and i not in (r.file, r.staged) and k.upper() not in n.text.get(i, k.upper()) and n.text.get(i) != r.text and k not in n.marks:
                 raise Broken("a stranger's file is taken for the document's, and nothing says so")
-            for o, q in n.recs.items():
+            for o, q in n.recs.items() if self.identity else ():
                 if o != k and q.file in (r.file, r.staged) and (o not in s.recs or q.file != s.recs[o].file):
                     raise Broken(f"the file of {k} is taken for the one of {o}")
+            if not self.identity and s.nodes[k].text is not None and n.recs[k].missed and not s.nodes[k].trash:
+                mine = [i for _, _, e in s.seen[0] for x, i, t in e if is_document(x) and t in (r.text, r.due)]
+                others = [(q, s.recs[o]) for o, q in n.recs.items() if o != k and o in s.recs]
+                if len(mine) == 1 and any(q.file == mine[0] != was.file and n.text[mine[0]] not in (was.text, was.due) for q, was in others):
+                    raise Broken(f"what the host wrote for {k} is taken for an edit of another document")
         if texts:
             n.pc = ("texts", texts)
         if done:
@@ -168,13 +205,14 @@ class Model:
         if s.dirs.get(home, {}).get(r.name) != r.file:
             return f"the file of {k} is not there any more", s
         t = s.text[r.file]
-        s.nodes[k], s.recs[k] = s.nodes[k]._replace(text=s.nodes[k].text | t), r._replace(text=t)
+        s.nodes[k], s.recs[k] = s.nodes[k]._replace(text=s.nodes[k].text | t), r._replace(text=t, stat=t)
         return f"tx: {k} is edited", s
 
-    def decide(self, s, listing):
+    def decide(self, s, listing, portion):
         """The whole set of files against the whole set of records, in one transaction: names, and which file is whose.
-        What changed, and the documents whose text is to be read."""
-        said, texts = [], []
+        What changed, the documents whose text is to be read, and how many names of nodes that were there have changed.
+        With a `portion` no more than that go into it, and the next scan finds the rest."""
+        said, texts, many, room = [], [], 0, portion or 99
         names = {None: None}  # directory's file -> node
         at = {}  # node -> (file's directory, name, file, text)
         entries = {(d, x): (i, t) for d, _, e in listing for x, i, t in e if is_document(x)}
@@ -184,12 +222,15 @@ class Model:
         kinds = [k for k in s.recs if s.nodes[k].text is None]
         for k in kinds:
             r = s.recs[k]
-            here = [(p, i) for p, (i, _) in entries.items() if i in isdir and (i == r.file)] or [
-                (p, i) for p, (i, _) in entries.items() if i in isdir and p == (None, r.name) and all(q.file != i for q in s.recs.values())]
+            here = [(p, i) for p, (i, _) in entries.items() if i in isdir and (i == r.file) and self.identity] or [
+                (p, i) for p, (i, _) in entries.items() if i in isdir and p == (None, r.name) and (not self.identity or all(q.file != i for q in s.recs.values()))]
             if here:
                 (d, x), i = here[0]
                 names[i] = k
                 if x != r.name:
+                    many, room = many + 1, room - 1
+                    if room < 0:
+                        continue
                     said.append(f"directory {k} is now {x}")
                     if s.nodes[k][:2] == r.wanted:
                         s.nodes[k] = s.nodes[k]._replace(name=x)
@@ -199,6 +240,9 @@ class Model:
                 s.recs[k] = r._replace(name=x, file=i, missed=0)
         for (d, x), (i, _) in entries.items():
             if i in isdir and i not in names:
+                room -= 1
+                if room < 0:
+                    continue
                 k = f"D{len(s.nodes)}"
                 names[i] = k
                 s.nodes[k], s.recs[k] = Node(None, x, None, False), Rec(None, x, i, None, (None, x), 0)
@@ -209,6 +253,21 @@ class Model:
         def match(k, p):
             i, t = free.pop(p)
             at[k] = (p[0], p[1], i, t)
+
+        def by_own_text():
+            """In place of `by_file` where a file has no identity: the text of the record, or of the staged file. First at
+            the path of the record, then anywhere if this is the only pair. Documents in the trash come last."""
+            last = [] if self.broken == "the trash does not come last" else [k for k in docs if s.recs[k].gone]
+            order = [k for k in docs if k not in last] + last
+            own = {k: {s.recs[k].text} | ({s.recs[k].due} if self.broken != "the text of the staged file does not count" else set()) for k in docs}
+            for k in order:
+                home = (where.get(s.recs[k].dir, "?"), s.recs[k].name)
+                if home in free and free[home][1] in own[k]:
+                    match(k, home)
+            for k in order:
+                mine = [p for p, (_, t) in free.items() if t in own[k]]
+                if k not in at and len(mine) == 1 and not any(free[mine[0]][1] in own[o] for o in docs if o != k and o not in at and (o not in last or k in last)):
+                    match(k, mine[0])
 
         def by_file():
             for k in docs:
@@ -226,7 +285,7 @@ class Model:
                     paths.append((where.get(r.to[0], "?"), r.to[1]))
                 for p in paths:
                     taken = any(o != k and (where.get(q.dir, "?"), q.name) == p for o, q in s.recs.items()) and p != (where.get(r.dir, "?"), r.name)
-                    if k not in at and p in free and not node.trash and not taken:
+                    if k not in at and p in free and not r.gone and not taken:
                         match(k, p)
                         if r.to and self.broken != "no mark after an interrupted rename":
                             s.marks.add(k)
@@ -236,10 +295,20 @@ class Model:
                 same = [p for p, (_, t) in free.items() if t == s.recs[k].text]
                 if k not in at and len(same) == 1 and sum(1 for o in docs if o not in at and s.recs[o].text == s.recs[k].text) == 1:
                     match(k, same[0])
-        for rule in {"the path comes first": (by_path, by_file, by_text), "no rule for the file": (by_path, by_text)}.get(self.broken, (by_file, by_path, by_text)):
+        for rule in (by_own_text, by_path) if not self.identity else {"the path comes first": (by_path, by_file, by_text), "no rule for the file": (by_path, by_text)}.get(self.broken, (by_file, by_path, by_text)):
             rule()
         for k, (d, x, i, t) in at.items():
+            if d not in names:
+                continue  # its directory waits for the next portion
             r, node, home = s.recs[k], s.nodes[k], names[d]
+            if node.trash and not r.gone and self.broken != "whatever has a file leaves the trash":
+                # deleted in the app, and the file is still there: it goes to old/ next, wherever it is by now
+                s.recs[k] = r._replace(dir=home, name=x, file=i, missed=0, to=None, staged=None, due=None)
+                continue
+            if node.trash or (home, x) != (r.dir, r.name) and not (r.to and (home, x) == r.to[:2]):
+                many, room = many + 1, room - 1
+                if room < 0:
+                    continue
             if node.trash:
                 said.append(f"{k} leaves the trash")
                 node = node._replace(trash=False)
@@ -253,36 +322,47 @@ class Model:
                 r = r._replace(dir=home, name=x, wanted=(home, x) if node[:2] == (home, x) else r.wanted if self.broken == "a file name without a place" else None)
             elif i != r.file:
                 said.append(f"{k} has a new file")
-            if t != r.text:
+            stat = r.stat
+            if t != stat:
                 texts.append(k)
+                stat = t if self.broken == "nothing says that a text is to be read" else None
             if r.staged:
                 said.append(f"the open publish of {k} ends")
-            s.nodes[k], s.recs[k] = node, r._replace(file=i, missed=0, to=None, staged=None)
+            s.nodes[k], s.recs[k] = node, r._replace(file=i, missed=0, to=None, staged=None, due=None, stat=stat, gone=False)
         for k in docs:
             node, r = s.nodes[k], s.recs[k]
-            if k in at or node.trash:
+            if k in at or r.gone:
                 continue
             if r.missed < 1:
                 s.recs[k] = r._replace(missed=r.missed + 1)
                 said.append(f"{k} is missing")
+            elif node.trash:
+                del s.recs[k]
+                said.append(f"{k} was deleted in the app, and its file is not there: its record goes")
             elif node.text != r.text:
                 said.append(f"{k} is written again")
                 self.write(s, k)
             else:
+                many, room = many + 1, room - 1
+                if room < 0:
+                    continue
                 said.append(f"{k} goes to the trash")
-                s.nodes[k] = node._replace(trash=True)
+                s.nodes[k], s.recs[k] = node._replace(trash=True), r._replace(gone=True)
         for (d, x), (i, t) in free.items():
             k = f"n{len(s.nodes)}"
-            if s.owner.get(i) and any(r.file == i for r in s.recs.values()):
+            room -= 1
+            if room < 0 or d not in names:
+                continue
+            if self.identity and s.owner.get(i) and any(r.file == i for r in s.recs.values()):
                 raise Broken("a document is made for a file that another one has")
-            s.nodes[k], s.recs[k] = Node(names[d], x, frozenset(), False), Rec(names[d], x, i, frozenset(), (names[d], x), 0)
+            s.nodes[k], s.recs[k] = Node(names[d], x, frozenset(), False), Rec(names[d], x, i, frozenset(), (names[d], x), 0, stat=t if self.broken == "nothing says that a text is to be read" else None)
             s.owner[i] = k
             texts.append(k)
             said.append(f"a new document {x}")
         for k, r in s.recs.items():
             if r.file in s.owner:
                 s.owner[r.file] = s.owner[r.file] or k
-        return "; ".join(said), tuple(texts)
+        return "; ".join(said), tuple(texts), many
 
     def place(self, s, k):
         """The directory and the name that the file of k has to get, and who has them now."""
@@ -307,7 +387,7 @@ class Model:
             x = self.other(s, d, x, k, r.file)
         i = s.new(s.nodes[k].text, k)
         s.put(d, x, i)
-        s.recs[k] = Rec(s.nodes[k].dir, x, i, s.text[i], s.nodes[k][:2], 0)
+        s.recs[k] = Rec(s.nodes[k].dir, x, i, s.text[i], s.nodes[k][:2], 0, stat=s.text[i])
 
     def project(self, s):
         """What the ledger has and the folder has not: one name, or one text."""
@@ -346,7 +426,7 @@ class Model:
                 shown = s.text[r.file]
                 if shown != r.text:
                     continue
-                s.recs[k], s.pc = r._replace(staged=s.new(node.text, k)), ("staged", k, node.text)
+                s.recs[k], s.pc = r._replace(staged=s.new(node.text, k), due=node.text), ("staged", k, node.text)
                 return f"tx: the publish of {k} is open, and names the staged file", s
         return None
 
@@ -377,10 +457,10 @@ class Model:
         r = s.recs[k]
         home = None if r.dir is None else s.recs[r.dir].file
         if how == "swapped":
-            s.pc, s.recs[k] = "rest", r._replace(file=r.staged, text=text, staged=None)
+            s.pc, s.recs[k] = "rest", r._replace(file=r.staged, text=text, staged=None, due=None, stat=text)
             return f"tx: {k} is published", s
         if s.dirs.get(home, {}).get(r.name) != r.file or s.text[r.file] != r.text:
-            s.pc, s.recs[k] = "rest", r._replace(staged=None)
+            s.pc, s.recs[k] = "rest", r._replace(staged=None, due=None)
             return f"tx: {k} is not published", s
         s.take(home, r.name)
         s.put(home, r.name, r.staged)
@@ -419,7 +499,7 @@ class Model:
                 return
             n = s.copy()
             f(n)
-            n.budget = budget
+            n.budget, n.asked = budget, s.asked and label == "the host is killed"
             n.live = {e for e in n.live if self.found(n, e)}
             out.append((label, n))
         if ext:
@@ -478,7 +558,10 @@ class Model:
                     n.live.add(e)
                     n.nodes[k] = n.nodes[k]._replace(text=n.nodes[k].text | {e})
                 act(f"the app edits {k}", edit, left)
-                act(f"the app deletes {k}", lambda n, k=k: n.nodes.update({k: n.nodes[k]._replace(trash=True)}), left)
+
+                def delete(n, k=k):
+                    n.nodes[k], n.deleted = n.nodes[k]._replace(trash=True), n.deleted | {k}
+                act(f"the app deletes {k}", delete, left)
                 for o in docs:
                     if k < o:
                         a, b = s.nodes[k], s.nodes[o]
@@ -522,6 +605,8 @@ class Model:
             raise Broken("the host does not come to rest")
         if self.acts and any(v.trash for v in s.nodes.values()):
             raise Broken("nobody deleted or moved a file, and a document is in the trash")
+        if any(not s.nodes[k].trash for k in s.deleted):
+            raise Broken("a document that was deleted in the app is back")
         have = {}
         for k, r in s.recs.items():
             node = s.nodes[k]
@@ -530,7 +615,7 @@ class Model:
             home = None if r.dir is None else s.recs[r.dir].file
             here = s.dirs.get(home, {}).get(r.name)
             if node.trash:
-                if any(i == r.file and is_document(x) for _, x, i in s.files()):
+                if self.identity and any(i == r.file and is_document(x) for _, x, i in s.files()):
                     raise Broken(f"{k} is in the trash, and its file is there")
                 continue
             if here != r.file or s.text[here] != node.text:
@@ -544,7 +629,7 @@ class Model:
             if is_document(x):
                 if i not in have:
                     raise Broken(f"{x} belongs to no document")
-                if s.owner[i] != have[i]:
+                if self.identity and s.owner[i] != have[i]:
                     raise Broken(f"the file of {s.owner[i]} is now the document {have[i]}")
         done.update(seen)
 
@@ -598,8 +683,22 @@ RUNS = {
     "programs only save: nothing goes to the trash": dict(docs="a", folder=True, outside=2, app=2, kills=1, acts=SAVES),
     "a directory, 2 changes outside, 1 kill": dict(docs="a", folder=True, outside=2, kills=1),
     "a directory, 1 outside, 1 in the app, 1 kill": dict(docs="a", folder=True, outside=1, app=1, kills=1),
+    "no identity, 2 outside, 1 in the app, 1 kill": dict(outside=2, app=1, kills=1, identity=False),
+    "no identity, a directory, 2 outside, 1 kill": dict(docs="a", folder=True, outside=2, kills=1, identity=False),
+    "one name in a transaction, 2 outside, 1 in the app, 1 kill": dict(outside=2, app=1, kills=1, portion=1),
+    "one name in a transaction, a directory, 2 outside, 1 kill": dict(docs="a", folder=True, outside=2, kills=1, portion=1),
 }
 CONTROLS = {
+    "3-B9: without identity, and the text of the staged file does not count": dict(
+        broken="the text of the staged file does not count", outside=1, app=1, kills=1, identity=False),
+    "without identity, a document in the trash is served before one that is not": dict(
+        broken="the trash does not come last", outside=2, app=1, kills=1, identity=False),
+    "a document that was deleted in the app leaves the trash, since its file is still there": dict(
+        broken="whatever has a file leaves the trash", outside=0, app=1),
+    "3-B10: nothing says that a text is still to be read": dict(broken="nothing says that a text is to be read", outside=2, kills=1),
+    "3-B13: the user's answer goes with the first portion": dict(broken="the answer goes with the first portion", outside=3, portion=1),
+    "the user's answer goes when a scan finds a file missing for the first time": dict(
+        broken="the answer goes when a file is missing once", outside=2, kills=1, portion=1),
     "F15: the row of a publish does not name the staged file": dict(broken="the row does not name the staged file", outside=1, app=1, kills=1),
     "F16: no mark after an interrupted rename": dict(broken="no mark after an interrupted rename", outside=2, app=1, kills=1),
     "B17: the path comes before the file": dict(broken="the path comes first"),
