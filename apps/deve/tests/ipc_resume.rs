@@ -861,16 +861,15 @@ fn ipc_stream_version_reset() {
         let mut held = HeldText::default();
         held.apply(&snapshot.content);
         install(&mut sub, &snapshot).await;
-        // Two edits merged from the first version leave three heads.
+        // Two edits merged from the first version leave three heads. Each commit
+        // is taken before the next edit: a reset drops what was not taken.
         scene.edit(0, 0, "a").await;
         let mut heads = vec![scene.head];
         for (n, name) in [(300, "b"), (301, "c")] {
-            heads.push(merged(&f, &mut scene, n, made, name).await);
-        }
-        for _ in 0..2 {
             let commit = installable(&mut sub).await;
             held.apply(&commit.content);
             install(&mut sub, &commit).await;
+            heads.push(merged(&f, &mut scene, n, made, name).await);
         }
         let versions = ErrorCode::ResourceExhaustedVersions;
         assert_eq!(reset(&mut sub).await, (id, versions, None));
