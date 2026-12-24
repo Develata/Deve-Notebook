@@ -6,7 +6,7 @@
 mod common;
 use common::{
     Fixture,
-    host::{Raw, grant::AUTHOR, run},
+    host::{Raw, command, grant::AUTHOR, run},
     reads::{committed, make, node, splice},
     streams::*,
 };
@@ -122,7 +122,7 @@ fn ipc_stream_install_tree() {
         .await;
         let under = node(dir);
         let base = [dir];
-        make(
+        let inner = make(
             &f,
             &mut scene.peer,
             301,
@@ -132,7 +132,20 @@ fn ipc_stream_install_tree() {
             &base,
         )
         .await;
-        for _ in 0..2 {
+        // A change of a node the stream holds: it starts from where that was.
+        let renamed = Command::TreeRename {
+            node: node(inner),
+            base: CommandBase {
+                branch: BranchId::MAIN,
+                base: [inner].into(),
+                intent: IntentId([7; 16]),
+            },
+            name: "renamed",
+        };
+        let mut call = command(&f, 0, renamed);
+        call.request_id = [7; 16];
+        committed(scene.peer.call(&Call::Command(call)).await.unwrap());
+        for _ in 0..3 {
             let commit = installable(&mut sub).await;
             held.apply(&commit.content);
             install(&mut sub, &commit).await;
