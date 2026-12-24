@@ -103,7 +103,8 @@ A store can be put back from a backup without the folder, the folder without the
 **It is a heuristic: the numbers can fit although something was put back.**
 
 - **Store and folder,** from a copy of the same run: the rows and files are of one moment, except for what is newer in the folder. The rules for a crash cover this. The model has it with a copy from every step, put back in three ways.
-- **The folder alone,** from a copy of the same run, as of last week on a server that has run for a month: the older texts look as if somebody had saved them. Each document goes back, with the mark [`TakenBack`](3-intake.md#marks), and the history has what went. Undo brings it back. Nobody needs a backup of the folder for that: `deve folder restore` writes the files from the ledger, and the guide has to say so.
+- **The folder alone,** from a copy of the same run, as of last week on a server that has run for a month: the older texts look as if somebody had saved them. Each document goes back, with the mark [`TakenBack`](3-intake.md#marks), and the history has what went. `git checkout` of an older version looks the same, and is meant. *Proposed, for the owner (Q15).* Nobody needs a backup of the folder: `deve folder restore` writes the files from the ledger, and the guide has to say so.
+- **The folder alone, from the run before,** if the host was killed between writing the new number and forgetting the older one. The same happens.
 
 **What ends at a restore, proposed for the owner (Q13):**
 
@@ -196,8 +197,8 @@ Everything in `old/` leaves the disk by this procedure and by no other. In this 
 
 A file in `old/` without a row is there after a restore, or after a crash between steps 2 and 3.
 
-- **It is empty, has one name, and nobody has it open:** it is deleted.
-- **Anything else stays.** It may be the only copy of a save. It is not read as an edit, since nobody knows of what. It goes by no clock and does not count for the 256 MB. `deve folder kept` lists it, and `kept discard` removes it when the user says so.
+- **It is empty:** it goes by the [procedure above](#how-a-file-goes), as if a row expected an empty file. Where it cannot be asked who has it open, that is ten minutes after the host first saw it.
+- **Anything else stays,** also what is written into an empty one before it goes. It may be the only copy of a save. It is not read as an edit, since nobody knows of what. It goes by no clock and does not count for the 256 MB. `deve folder kept` lists it, and `kept discard` removes it when the user says so.
 
 ## Bytes that are not a text
 

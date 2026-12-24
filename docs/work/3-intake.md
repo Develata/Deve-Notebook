@@ -59,7 +59,7 @@ A **piece** is a run of text that came to the file, or went from it, between two
 |---|---|
 | A change could lie elsewhere at the same cost, and `MAIN` has changed that range | The places give different texts ([ambiguous](#what-counts-as-ambiguous)) |
 | The edit inserts, at a place that `MAIN` changed since that version, a text that `MAIN` has gained there | It would stand twice |
-| The list was cut, `E` shows none of the pieces that are on it, and `E` takes back an edit of the app from before | The writer may have a version that the host no longer knows |
+| The list was cut, `E` shows none of the pieces that are on it, and `E` takes back something that came or went between the dropped version and the list | The writer may have a version that the host no longer knows |
 | The work for all comparisons of this save is used up | The result would be a guess |
 
 - **"Touches"** is S2's rule for a stale agent (Q9, §2.2), with the same code. What is deleted has to be there still, and side by side; the gap of an insertion has to be a gap still.
@@ -170,12 +170,13 @@ A mark tells the user that a save outside met an edit by someone else. It does n
 
 ## The text and the script
 
-`bases.py` carries out points 1 to 4 and the four checks on characters, and leaves out one part at a time. It differs from this text in three places:
+`bases.py` carries out points 1 to 4 and the four checks on characters, and leaves out one part at a time. It differs from this text in four places:
 
 | Here | There |
 |---|---|
 | Point 1: any text that the notebook has | The text of `MAIN` only. The rest is in the model of a publish |
 | Used-up work makes it asked | Only if an older version than `N` came out |
+| Of the versions that left the list the record keeps the oldest, so nobody knows who brought what came after it | It has them all, and asks only if the app's is taken back |
 | Candidates | "Asked" is the end |
 
 When a text is taken is in no model.
