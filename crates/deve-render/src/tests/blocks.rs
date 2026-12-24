@@ -1,9 +1,10 @@
 //! Blocks to rows and frames. The sizes of the fonts are those of `font.rs`,
 //! and the metrics those of `settings`.
 
-use super::{document, laid, settings};
+use super::{document, font, laid, settings};
 use crate::{
-    block::{Area, Drawn, Frame, Guess, Laid, Units, units},
+    block::{Area, Drawn, Frame, Guess, Laid, Units, lay_out, units},
+    fonts::Fonts,
     math::Engine,
     settings::Mode::{Live, Preview, Source},
     shown::{Thing, is_silent},
@@ -139,7 +140,7 @@ fn a_formula_makes_its_row_higher_and_never_wider() {
     assert_eq!(line.baseline, units(32.0));
     assert_eq!(line.height - line.baseline, units(7.0));
     assert_eq!((line.ascent, line.descent), (units(8.0), units(2.0)));
-    let set = block.sets[0];
+    let set = &block.sets[0];
     assert_eq!((set.x, set.size), (7.5, 10.0));
     assert_eq!(block.sheet.cells[2].right, 27.5);
     // One that is wider than its row begins a row and is made smaller.
@@ -160,8 +161,9 @@ fn a_display_formula_stands_in_the_middle() {
     let of = |tex: &str, width| {
         let block = laid(&format!("a\n$${tex}$$"), &live, width).remove(0);
         let row = block.sheet.rows[1].clone();
-        let set = block.sets[0];
-        ((row.left, row.right), set.size, set.numbers)
+        let set = &block.sets[0];
+        let number = block.places.get(1).map(|[x, _]| set.x + x * set.size);
+        ((row.left, row.right), set.size, number)
     };
     let rule = r"\rule{4em}{1em}";
     assert_eq!(of(rule, 200.0), ((80.0, 120.0), 10.0, None));
@@ -176,6 +178,47 @@ fn a_display_formula_stands_in_the_middle() {
     // In a heading it has the size of the heading.
     let block = &laid("# $$x$$", &live, 200.0)[0];
     assert_eq!(block.sets[0].size, 30.0);
+}
+
+/// The width of the line places the parts of a formula, and is no input of its
+/// layout.
+#[test]
+fn another_width_moves_the_parts_and_reads_nothing() {
+    let settings = settings(Live);
+    let mut fonts = Fonts::new(font::fonts()).unwrap();
+    let mut math = Engine::new(1 << 20);
+    let definitions = math.definitions("");
+    let mut lay = |tex: &str, width| {
+        let text = format!("$${tex}$$");
+        let area = Area {
+            settings: &settings,
+            definitions: &definitions,
+            width,
+        };
+        let document = document(&text);
+        let body = &document.blocks()[0].body;
+        let block = lay_out(&mut fonts, &mut math, &area, &text, body);
+        let work = math.work();
+        ((work.parses, work.layouts), block)
+    };
+    // 4 em and 2 em, with 1 em between them at least.
+    let columns = r"\begin{flalign*}\rule{4em}{1em}&&\rule{2em}{1em}&\end{flalign*}";
+    for (width, size, second) in [(200.0, 10.0, 18.0), (100.0, 10.0, 8.0), (35.0, 5.0, 5.0)] {
+        let (work, block) = lay(columns, width);
+        assert_eq!(work, (1, 1));
+        assert_eq!(block.sets[0].size, size, "{width}");
+        assert_eq!(block.places, [[0.0, 0.0], [second, 0.0]], "{width}");
+        let row = &block.sheet.rows[0];
+        assert_eq!((row.left, row.right), (0.0, width));
+    }
+    // A text between rows has a second row, 1.2 em below the first.
+    let text = r"\begin{gather*}a\\ \intertext{\rule{4em}{1em} \rule{4em}{1em}}b\end{gather*}";
+    let (wide, narrow) = (lay(text, 200.0), lay(text, 60.0));
+    assert_eq!((wide.0, narrow.0), ((2, 2), (2, 2)));
+    assert_eq!(narrow.1.height - wide.1.height, units(12.0));
+    let lower = |block: &Laid| block.places.iter().map(|[_, y]| *y).collect::<Vec<_>>();
+    assert_eq!(lower(&wide.1), [0.0; 4]);
+    assert_eq!(lower(&narrow.1), [0.0, 0.0, 1.2, 1.2]);
 }
 
 #[test]

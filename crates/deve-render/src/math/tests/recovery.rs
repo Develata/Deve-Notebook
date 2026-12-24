@@ -183,5 +183,5 @@ fn beginnings_are_drawn() {
     }
     // Clean, marked, blank, failed. A change for the better is one as well, and
     // the work item states these numbers.
-    assert_eq!((counts, most), ([936, 5_229, 25, 1_185], 11));
+    assert_eq!((counts, most), ([936, 5_231, 25, 1_183], 11));
 }

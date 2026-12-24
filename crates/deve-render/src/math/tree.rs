@@ -11,7 +11,10 @@ use ratex_parser::{
 };
 use ratex_types::color::Color;
 
-use super::formula::{ERROR, LINK, is_reserved, region};
+use super::{
+    formula::{ERROR, LINK, is_reserved, region},
+    spread::BETWEEN_ROWS,
+};
 
 pub(crate) struct Corrected {
     /// Whether something can only be marked as wrong.
@@ -30,7 +33,8 @@ pub(crate) struct Corrected {
 ///   its target. RaTeX would draw it blue and lose the target.
 /// - `\pmb` is bold, and one inside of another adds nothing. Otherwise every
 ///   level would draw three times as much.
-pub(crate) fn correct(nodes: &mut [ParseNode]) -> Corrected {
+/// - A text between two rows that is still here is where LaTeX has none.
+pub(crate) fn correct<'a>(nodes: impl IntoIterator<Item = &'a mut ParseNode>) -> Corrected {
     let (mut wrong, mut targets) = (false, Vec::new());
     for node in nodes {
         wrong |= correct_node(node, false, &mut targets);
@@ -60,15 +64,19 @@ fn number_node(node: &mut ParseNode, last: &mut u32) {
         return;
     };
     for tag in tags {
-        // Behind the bracket stands a sign for formulas. A tag is read as text.
         if let ArrayTag::Explicit(signs) = tag
-            && matches!(signs.get(1), Some(ParseNode::MathOrd { loc: None, .. }))
-            && signs.len() > 2
+            && is_counted(signs)
         {
             *last = last.saturating_add(1);
             *signs = format!("({last})").chars().map(letter).collect();
         }
     }
+}
+
+/// Whether RaTeX wrote this number, and not a `\tag`.
+pub(super) fn is_counted(signs: &[ParseNode]) -> bool {
+    // Behind the bracket stands a sign for formulas. A tag is read as text.
+    signs.len() > 2 && matches!(signs[1], ParseNode::MathOrd { loc: None, .. })
 }
 
 fn letter(c: char) -> ParseNode {
@@ -134,6 +142,7 @@ fn correct_node(node: &mut ParseNode, in_pmb: bool, targets: &mut Vec<String>) -
         }
         ParseNode::Html { attributes, .. } => {
             if let Some(style) = attributes.get_mut("style") {
+                wrong |= style.starts_with(BETWEEN_ROWS);
                 let is_free = |part: &&str| {
                     let value = part.split_once(':').map(|(_, value)| value.trim());
                     !value.and_then(Color::parse).is_some_and(is_reserved)
@@ -191,6 +200,11 @@ fn correct_color(color: &mut String) -> bool {
         "#00000000".clone_into(color);
     }
     read.is_none()
+}
+
+/// Whether it is a group without content.
+pub(super) fn is_blank(node: &ParseNode) -> bool {
+    matches!(node, ParseNode::OrdGroup { body, .. } if body.is_empty())
 }
 
 /// A node that draws nothing.

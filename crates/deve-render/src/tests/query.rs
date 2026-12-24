@@ -151,6 +151,38 @@ fn left_and_right_are_those_on_screen() {
     assert_eq!(rects(&layout, 1..4), [(15.0, 0.0, 5.0), (32.0, 0.0, 6.0)]);
 }
 
+/// A link goes with its part: a column at the right end, a number, or a word in
+/// the third row of a text.
+#[test]
+fn links_stand_where_the_parts_of_a_formula_are() {
+    let link = r"\href{u}{\rule{2em}{1em}}";
+    let places = |tex: String| {
+        let text = format!("$${tex}$$");
+        let pane = pane(&text, Live, 100.0);
+        let layout = pane.show();
+        let links = layout.links().map(|link| {
+            assert_eq!((link.range.clone(), link.target), (0..text.len(), "u"));
+            let hit = layout.hit(point(link.rect.x + 1.0, link.rect.y + 1.0));
+            assert_eq!(hit.link.as_ref(), Some(&link));
+            place(link.rect)
+        });
+        links.collect::<Vec<_>>()
+    };
+    // The text area goes from 10 to 90.
+    let columns = format!(r"\begin{{flalign*}}a&&{link}&\end{{flalign*}}");
+    assert_eq!(places(columns)[0].0, 70.0);
+    let number = format!(r"\begin{{align*}}a\tag*{{{link}}}\end{{align*}}");
+    assert_eq!(places(number)[0].0, 70.0);
+    let texts = format!(
+        r"\begin{{gather*}}a\\ \intertext{{{link} \rule{{8em}}{{1em}} {link}}}\end{{gather*}}"
+    );
+    let [first, second] = places(texts)[..] else {
+        panic!("two links");
+    };
+    assert_eq!((first.0, second.0), (10.0, 10.0));
+    assert!((second.1 - first.1 - 24.0).abs() < 0.01);
+}
+
 #[test]
 fn objects_and_links_are_found_at_their_places() {
     let text = "a[b*c*](http://u) $x$ $\\href{a.md}{y}$\n\n- [x] d[^1]\n\n[^1]: e";

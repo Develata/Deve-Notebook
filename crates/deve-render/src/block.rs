@@ -40,9 +40,6 @@ const TASK_BOX: f32 = 1.25;
 /// From here on a text is bold.
 const BOLD: u16 = 700;
 
-/// The least distance of a formula from its number, in em (amsmath).
-const BEFORE_NUMBER: f32 = 0.5;
-
 /// Indentation leaves this much for the text, in em, where there is as much.
 const LEAST_TEXT: f32 = 10.0;
 
@@ -58,7 +55,7 @@ pub(crate) struct Line {
 }
 
 /// Where an object is.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Set {
     /// Its number in [`Shown::objects`].
     pub object: u32,
@@ -66,8 +63,8 @@ pub(crate) struct Set {
     pub x: f32,
     /// Of one em.
     pub size: f32,
-    /// The left edge of the numbers of a formula.
-    pub numbers: Option<f32>,
+    /// Those of the pieces of a formula in [`Laid::places`].
+    pub places: Range<u32>,
 }
 
 /// What is drawn beside the text.
@@ -101,6 +98,9 @@ pub(crate) struct Laid {
     /// One for each row.
     pub lines: Vec<Line>,
     pub sets: Vec<Set>,
+    /// Where the pieces of the formulas are, to the right of their [`Set::x`] and
+    /// below the baseline, in em.
+    pub places: Vec<[f32; 2]>,
     pub frames: Vec<Frame>,
     /// The number of an item or of a footnote, on the baseline of the first row.
     pub number: Sheet,
@@ -250,7 +250,7 @@ pub(crate) fn lay_out(
         laid,
         runs: Vec::new(),
         extents: Vec::new(),
-        numbers: Vec::new(),
+        sizes: Vec::new(),
         look: 0,
         object: 0,
     };
@@ -301,7 +301,7 @@ struct Setter<'a> {
     runs: Vec<Run>,
     extents: Vec<Extent>,
     /// The number of each of these in [`Shown::objects`], and its em.
-    numbers: Vec<(u32, f32)>,
+    sizes: Vec<(u32, f32)>,
     /// The next ones of the block.
     look: usize,
     object: usize,
@@ -350,7 +350,7 @@ impl Setter<'_> {
     fn text(&mut self, range: Range<u32>) {
         self.runs.clear();
         self.extents.clear();
-        self.numbers.clear();
+        self.sizes.clear();
         while let Some(look) = self.laid.shown.looks.get(self.look).copied()
             && look.start < range.end
         {
@@ -385,7 +385,7 @@ impl Setter<'_> {
             };
             if let Some((em, width)) = set {
                 self.extents.push(Extent { at, width });
-                self.numbers.push((self.object as u32, em));
+                self.sizes.push((self.object as u32, em));
             }
             self.object += 1;
         }
@@ -409,26 +409,29 @@ impl Setter<'_> {
             let mut formulas = (0.0f32, 0.0f32);
             for placed in &mut self.laid.sheet.objects[objects.start as usize..objects.end as usize]
             {
-                let (object, size) = self.numbers[placed.object as usize];
+                let (object, size) = self.sizes[placed.object as usize];
                 placed.object = object;
+                let places = &mut self.laid.places;
+                let from = places.len() as u32;
+                let thing = &self.laid.shown.objects[object as usize].thing;
+                if let Thing::Formula(formula) = thing {
+                    let down = formula.place(formula.width, places).down;
+                    formulas.0 = formulas.0.max(formula.ascent * size);
+                    formulas.1 = formulas.1.max((formula.descent + down) * size);
+                }
                 self.laid.sets.push(Set {
                     object,
                     row: row as u32,
                     x: placed.x,
                     size,
-                    numbers: None,
+                    places: from..places.len() as u32,
                 });
-                let object = &self.laid.shown.objects[object as usize];
-                if let Thing::Formula(formula) = &object.thing {
-                    formulas.0 = formulas.0.max(formula.ascent * size);
-                    formulas.1 = formulas.1.max(formula.descent * size);
-                }
             }
             self.line(formulas);
         }
     }
 
-    /// Sets the row of a display formula, and its number at the right edge.
+    /// Sets the row of a display formula, which takes the whole line.
     fn formula(&mut self, object: u32) {
         self.object = object as usize + 1;
         let Object { shown, thing, .. } = &self.laid.shown.objects[object as usize];
@@ -436,43 +439,42 @@ impl Setter<'_> {
             return;
         };
         let (shown, formula) = (shown.clone(), formula.clone());
-        let numbers = formula.numbers.map(|n| n.width);
-        let beside = numbers.map_or(0.0, |width| width + BEFORE_NUMBER);
         let size = self.base.size;
-        let size = size * fit(self.width, (formula.width + beside) * size);
-        let width = formula.width * size;
-        // In the middle, or as near to it as the number leaves room.
-        let middle = (self.width - width) / 2.0;
-        let x = self.left + middle.min(self.width - beside * size - width).max(0.0);
-        let right = self.left + self.width;
+        let size = size * fit(self.width, formula.width * size);
+        let places = &mut self.laid.places;
+        let from = places.len() as u32;
+        let extent = formula.place(self.width / size, places);
+        let places = from..places.len() as u32;
+        let [left, right] = [extent.left, extent.right].map(|x| self.left + x * size);
         let sheet = &mut self.laid.sheet;
         let (cells, row) = (sheet.cells.len() as u32, sheet.rows.len() as u32);
         let (glyphs, objects) = (sheet.glyphs.len() as u32, sheet.objects.len() as u32);
         sheet.cells.push(Cell {
             start: shown.start,
-            left: x,
-            right: x + width,
+            left,
+            right,
             rtl: false,
         });
-        sheet.objects.push(text::Placed { object, x });
+        sheet.objects.push(text::Placed { object, x: left });
         sheet.rows.push(Row {
             text: shown,
             cells: cells..cells + 1,
             glyphs: glyphs..glyphs,
             objects: objects..objects + 1,
-            left: x,
-            right: x + width,
+            left,
+            right,
             rtl: false,
             soft: false,
         });
         self.laid.sets.push(Set {
             object,
             row,
-            x,
+            x: self.left,
             size,
-            numbers: numbers.map(|width| right - width * size),
+            places,
         });
-        self.line((formula.ascent * size, formula.descent * size));
+        let descent = formula.descent + extent.down;
+        self.line((formula.ascent * size, descent * size));
     }
 
     /// Adds the place of the next row. `formulas` is how far its formulas reach

@@ -39,7 +39,35 @@ fn check(engine: &mut Engine, definitions: &Definitions, source: &str) -> State 
             .iter()
             .all(|i| i.x.is_finite() && i.y.is_finite())
     );
+    stands_in_its_line(&formula, source);
     formula.state
+}
+
+/// Every piece has its place between the ends of the line.
+fn stands_in_its_line(formula: &Formula, source: &str) {
+    let mut from = 0;
+    for piece in &formula.pieces {
+        assert!(piece.from >= from, "{source}");
+        from = piece.from;
+    }
+    // A negative space makes a box that begins behind its end.
+    if formula.pieces.iter().any(|piece| piece.width < 0.0) {
+        return;
+    }
+    for line in [formula.width, 1.5 * formula.width + 3.0] {
+        let mut places = Vec::new();
+        let extent = formula.place(line, &mut places);
+        assert_eq!(places.len(), formula.pieces.len(), "{source}");
+        let near = 1e-3 + 1e-5 * line;
+        let mut lowest = 0.0;
+        for (piece, [x, down]) in formula.pieces.iter().zip(places) {
+            assert!(x >= -near && x + piece.width <= line + near, "{source}");
+            assert!(down >= lowest, "{source}");
+            lowest = down;
+        }
+        assert_eq!(extent.down, lowest, "{source}");
+        assert!(extent.left <= extent.right, "{source}");
+    }
 }
 
 pub(super) const PIECES: &[&str] = &[
@@ -105,6 +133,8 @@ pub(super) const PIECES: &[&str] = &[
     r"\end{array}",
     r"\begin{multline}",
     r"\end{multline}",
+    r"\begin{flalign*}",
+    r"\end{flalign*}",
     r"\begin{cases*}",
     r"\end{cases*}",
     r"\begin{foo}",
@@ -115,6 +145,7 @@ pub(super) const PIECES: &[&str] = &[
     r"\cline{1-2}",
     r"\multicolumn{2}{c}",
     r"\intertext",
+    r"\shortintertext{a b}",
     r"\tag",
     r"\nonumber",
     r"\label{a}",
@@ -296,6 +327,20 @@ fn formulas_made_to_hurt_end() {
         "[".repeat(10_000),
         r"\sqrt[".repeat(5_000),
         r"\verb|".repeat(5_000),
+        // Many texts between rows, many words, and many columns.
+        format!(
+            r"\begin{{align}}{}\end{{align}}",
+            r"\hline\intertext{a}".repeat(3_000)
+        ),
+        format!(
+            r"\begin{{gather}}\intertext{{{}}}\end{{gather}}",
+            "a ".repeat(20_000)
+        ),
+        format!(r"\begin{{flalign}}{}\end{{flalign}}", "a&".repeat(20_000)),
+        format!(
+            r"\begin{{multline}}{}\end{{multline}}",
+            r"a\\".repeat(10_000)
+        ),
         // Many cells that end in an open command.
         format!(
             r"\begin{{matrix}}{}x\end{{matrix}}",
@@ -341,4 +386,44 @@ fn formulas_made_to_hurt_end() {
         let definitions = engine.definitions(source);
         check(&mut engine, &definitions, "x+y");
     }
+}
+
+/// Rows, columns, texts and numbers in every order, in the displays that are set
+/// over the line.
+#[test]
+fn random_displays_stand_in_their_lines() {
+    const ENVIRONMENTS: [&str; 6] = [
+        "multline", "flalign", "align", "gather", "align*", "flalign*",
+    ];
+    const CELLS: [&str; 12] = [
+        "a",
+        "b+c",
+        "=d",
+        r"\frac{a}{b}",
+        "&",
+        "&",
+        "&",
+        r"\\ ",
+        r"\\ ",
+        r"\tag{x}",
+        r"\nonumber",
+        r"\intertext{so $x$ and thus}",
+    ];
+    let mut engine = Engine::new(1 << 20);
+    let none = engine.definitions("");
+    let mut dice = Dice(0x6A_0050);
+    let (mut clean, mut spread) = (0, 0);
+    for _ in 0..3_000 {
+        let name = ENVIRONMENTS[dice.roll(ENVIRONMENTS.len())];
+        let cells: String = (0..dice.roll(12))
+            .map(|_| CELLS[dice.roll(CELLS.len())])
+            .collect();
+        let source = format!(r"\begin{{{name}}}{cells}\end{{{name}}}");
+        clean += usize::from(check(&mut engine, &none, &source) == State::Clean);
+        let formula = engine.formula(ask(&none, &source), &bare);
+        spread += usize::from(formula.pieces.len() > 2);
+        let is_one = !name.starts_with("multline") || formula.counted <= 1;
+        assert!(is_one, "{source}");
+    }
+    assert!(clean > 1_500 && spread > 800, "{clean} {spread}");
 }

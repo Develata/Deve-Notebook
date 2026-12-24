@@ -10,7 +10,7 @@ use super::*;
 const PLACES: &str = include_str!("places.txt");
 
 /// What our item is in the terms of the table, if the table has its like.
-fn place(item: &Item) -> Option<(char, Vec<f32>)> {
+pub(super) fn place(item: &Item) -> Option<(char, Vec<f32>)> {
     match item.shape {
         Shape::Glyph {
             face: Face::BuiltIn(_, c),
@@ -27,7 +27,7 @@ fn place(item: &Item) -> Option<(char, Vec<f32>)> {
     }
 }
 
-fn expected(entry: &str) -> (char, Vec<f32>) {
+pub(super) fn expected(entry: &str) -> (char, Vec<f32>) {
     let mut parts = entry.split(' ');
     let sign = parts.next().and_then(|sign| sign.chars().next());
     let numbers = parts.map(|number| number.parse().expect("a number"));
@@ -63,7 +63,11 @@ const DIFFERENT: &[(&str, &str)] = &[
 /// A baseline may be off by a hundredth of an em. So may a sign across, unless
 /// there are scripts: LaTeX sets them in a wider font of their own, where KaTeX
 /// makes the letters of the text smaller, and that moves what follows them.
-fn is_same(ours: &[(char, Vec<f32>)], latex: &[(char, Vec<f32>)], has_scripts: bool) -> bool {
+pub(super) fn is_same(
+    ours: &[(char, Vec<f32>)],
+    latex: &[(char, Vec<f32>)],
+    has_scripts: bool,
+) -> bool {
     let across = if has_scripts { 0.23 } else { 0.01 };
     let most = [across, 0.01, across, 0.01];
     let mut pairs = ours.iter().zip(latex);

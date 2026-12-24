@@ -747,25 +747,28 @@ The corpus is the 115 formulas of [the coverage study](../research/2026-12-21-ma
 
 | State | Corpus | Meaning |
 |---|---|---|
-| `Clean` | 106 | Drawn, no mark |
-| `Marked` | 7 | Drawn in part, or only near to LaTeX, with the error mark |
+| `Clean` | 109 | Drawn, no mark |
+| `Marked` | 4 | Drawn in part, or only near to LaTeX, with the error mark |
 | `Failed` | 2 | The source is shown |
 
-- **Marked:** 025 `multline` and 027 `flalign` (they need the width of the line; drawn as `gather` and `align`), 031 `\intertext` (a row of the display, not text at the margin), 041 `@{…}` (ignored), 042 `\cline` and `\multicolumn` (approximated), 073 (Chinese in `\text`; the test host has no font), 107 `\ce` (`mhchem` is off).
+- **Marked:** 041 `@{…}` (ignored), 042 `\cline` and `\multicolumn` (approximated), 073 (Chinese in `\text`; the test host has no font), 107 `\ce` (`mhchem` is off).
 - **Failed:** 034, a lone `\eqref`; 091, `tikzcd`.
 - The coverage study found 25 refused and 6 drawn wrongly by RaTeX 0.1.16 alone.
 
-**Three comparisons with LaTeX:**
+**Four comparisons with LaTeX:**
 
 - **By eye** (2026-12-24, by Claude alone): all 203 pictures side by side with pdflatex. No formula in state `Clean` was found to be wrong; the small differences are below. One was missed: `\pmb` was not bold (above). LaTeX gave no usable picture for 067, 073, 093, 095, 108, 114 and the two `\DeclareMathOperator` of the short ones, so those were judged without it.
 - **By the size of the box:** 187 formulas of which LaTeX can give one, measured by `scripts/latex-sizes.py` with pdflatex (TeX Live 2026). A test compares width, height and depth. Every length may differ by 0.2 em. Beyond that a width may be 2 % more or 12 % less, because LaTeX has a wider font for scripts and KaTeX makes the same letters smaller. The 20 that differ by more are listed in `tests/corpus.rs`, each with its reason, and the test fails if one of them comes near without leaving the list.
 - **By the place of each sign:** 151 letters, digits and rules of 37 formulas, from the DVI file that LaTeX makes (`scripts/latex-places.py`, `tests/places.txt`). Nothing in that table comes from this crate. Baselines agree to 0.01 em. Across, a sign agrees to 0.01 em in a formula without scripts and to 0.23 em in one with them, for the reason above. Five formulas differ by more and are listed in `tests/places.rs`.
+- **By the place in the line:** 32 displays that need its width, in lines of 34.5 and 20 em, from the same script (`tests/lines.txt`), to 0.01 em in both directions. Two differ and are listed in `tests/spread.rs`: LaTeX sets the number of a `multline` of one row beside that row and not at the edge, and RaTeX sets a row 0.1 em closer to a high one.
+
+**An empty last cell.** RaTeX drops the last row of an array if its last cell is empty, whatever stands in the others: `c&\end{matrix}` lost its `c`, without an error. `flalign` is often written like that, and so is every table that is being typed. `\begin` now puts an empty group into such a cell. A row that comes from a macro of the user and ends in `&` is still lost.
 
 **Small differences that stay:** arrows with text have a shortest and a longest form; `\dddot` has wider dots; `\sideset` puts the width of the right scripts on the left too; the two left scripts of `\prescript` begin at one line and do not end at one; a root sign and what `\left` stretches are not bold in `\boldsymbol`; `\mod` in a line of text has the space of a display; `\bra{a}\ket{b}` are two brackets, which `physics` joins; the index of a root stands 0.35 em further to the right, and the root 0.19 em; the sides of the frame of `\boxed` reach over its corners; what is below a brace stands 0.09 em closer to it; the rows of `smallmatrix` are 0.03 em further apart; a space in `\text` is 0.25 em wide and not 0.33 em.
 
 ### Tests of R2
 
-- **Recovery,** `tests/recovery.rs`: exact pictures and exact numbers of readings for what is unknown, open, missing or unreadable. Of the 7,375 beginnings of the corpus formulas, as they appear while one types, 6,165 put something on the page that is not red: 936 without a mark and 5,229 with one. 25 are right and draw nothing, and 1,185 are shown as source. No one takes more than 11 readings. The test asks for exactly these numbers. (The number given before, 6,195, counted those that draw nothing, and lines without a width.)
+- **Recovery,** `tests/recovery.rs`: exact pictures and exact numbers of readings for what is unknown, open, missing or unreadable. Of the 7,375 beginnings of the corpus formulas, as they appear while one types, 6,167 put something on the page that is not red: 936 without a mark and 5,231 with one. 25 are right and draw nothing, and 1,183 are shown as source. No one takes more than 11 readings. The test asks for exactly these numbers. (The number given before, 6,195, counted those that draw nothing, and lines without a width.)
 - **Fonts and numbers,** `tests/fonts.rs`, `tests/engine.rs`: a font reaches everything inside it, operators keep their space, colours are roles, equation numbers stand aside and are counted, a wrong text of definitions is not used and its error is kept, a formula defines nothing for the next.
 - **Meaning,** `tests/meaning.rs`: `\providecommand` leaves what is defined, in whatever way, and replaces each of the names that LaTeX lacks; all 361 pairs of 19 names of environments; wrong numbers of columns; both ends of a row; one `\tag`; the size of a paired delimiter.
 - **Links,** `tests/links.rs`: targets, classes and rectangles, these against sizes that the source states; a link changes no size; no written colour makes one.
@@ -853,7 +856,21 @@ This is O(n) for a unit of n bytes, with the levels of direction as a factor, at
 
 **The baseline** of a row comes from the first face of its type and not from the one that a sign was found in, so all lines of a text have one height. Only a formula makes a row higher.
 
-**`multline`, `flalign` and `\intertext`** are the only formulas that need the width of the line. It is not an input of their reading: the store keeps the rows of such a formula apart, and placing them in a line is a pass over these. So a new width reads no formula again.
+**`multline`, `flalign` and texts between rows** (`\intertext`, `\shortintertext`) need the width of the line. It is not an input of their reading. A formula is laid out once, to *pieces* that keep their shape: a row of `multline`, a pair of columns of `flalign`, the rows between two texts, a word of a text, the numbers of some rows. Any other formula is one piece, and its numbers are another. A piece names how it finds its place:
+
+| Piece | Its left edge in a line of width `w` |
+|---|---|
+| A whole formula, or rows beside a text | In the middle, or as near to it as the number leaves room |
+| A row of `multline`, a pair of columns | At a share of `w`, and a constant beyond it |
+| Numbers | At the right end |
+| A word | A blank behind the word before it, or at the left end, one row lower |
+
+One pass over the pieces, O(pieces), gives the places for a width. So a new width reads no formula again. The width of a formula is that of the narrowest line that has room for it; in a narrower one everything becomes smaller together.
+
+- The distances are those of amsmath and mathtools, and are compared with LaTeX.
+- **A text between rows is broken into rows** at its blanks and between Chinese signs, ragged at the right. A group or a formula in it is one word. What stands below moves down. Without this one long sentence would make its whole display small on a phone.
+- `multline` has one number, as in LaTeX: that of a `\tag` in any row, or the next one at the last row, or none if a row has `\notag`.
+- **Where LaTeX has no such display,** it is drawn as near as possible and carries the error mark: one that is not the whole formula, one in a line of text, a text between the rows of `multline` or `aligned`.
 
 ### Fonts
 
@@ -971,7 +988,8 @@ D127 (2026-12-25) answered the ten questions of this item, all but one as recomm
 
 **Gaps in math.** No fork of RaTeX and no patch to it is needed for the corpus. What is left:
 
-- **`multline`, `flalign`, `\intertext`** need the width of the line. They are drawn near to LaTeX and carry the error mark. The width comes in with R3 ("From a block to rows"), and the mark goes then.
+- **`align` with two or more pairs of columns** spreads over the line in LaTeX, with equal spaces at both ends and between the pairs. Here the pairs stand 1 em apart, as in KaTeX. The pieces above can do it as LaTeX does; that is a question to the owner.
+- **`\shoveleft` and `\shoveright`** are unknown commands, so they are red. `multlined` is drawn as `gathered`, with the mark.
 - **`@{…}`, `[t]` and `[b]` of arrays, `\cfrac[l]`, the thickness of `\overbracket`** are ignored, with the mark; `\cline`, `\multicolumn` and `\smashoperator` are approximated, with the mark. They stay so.
 - **The commands of `physics`** are built in with the meaning of that package: `\dv`, `\pdv`, `\dd`, `\qty`, `\abs`, `\norm`, `\order`, `\ev`, `\comm`, `\bra`, `\ket`, `\braket`, `\grad`. A definition of the user replaces them. Only what the owner uses is added.
 - **`tikzcd`** and a macro file for each repository are not in 6a. `Settings::macros` already takes such a file's text.

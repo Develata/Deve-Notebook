@@ -10,11 +10,13 @@ mod meaning;
 mod picture;
 mod places;
 mod recovery;
+mod spread;
 
 use std::sync::Arc;
 
 use super::{
     formula::{Face, Link, Segment, Shape},
+    spread::Way,
     *,
 };
 
@@ -67,6 +69,31 @@ fn signs(items: &[Item]) -> String {
         out.push('⟩');
     }
     out
+}
+
+/// The items of a formula, and then those of its numbers.
+fn aside(formula: &Formula) -> [Vec<Item>; 2] {
+    let of = |number| {
+        let parts = formula.parts();
+        let parts = parts.filter(|(piece, _)| (piece.way == Way::Number) == number);
+        parts.flat_map(|(_, items)| items.to_vec()).collect()
+    };
+    [of(false), of(true)]
+}
+
+/// The items where they are in a line of `line` em.
+fn placed(formula: &Formula, line: f32) -> Vec<Item> {
+    let mut places = Vec::new();
+    formula.place(line, &mut places);
+    let parts = formula.parts().zip(places);
+    let items = parts.flat_map(|((_, items), [x, y])| {
+        items.iter().map(move |item| Item {
+            x: item.x + x,
+            y: item.y + y,
+            ..item.clone()
+        })
+    });
+    items.collect()
 }
 
 /// The item that draws the sign `c`, which stands in the formula once.

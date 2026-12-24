@@ -103,7 +103,8 @@ fn corpus() -> Vec<Line<'static>> {
 }
 
 fn size(formula: &Formula) -> [f32; 3] {
-    [formula.width, formula.ascent, formula.descent]
+    let extent = formula.place(formula.width, &mut Vec::new());
+    [extent.right - extent.left, formula.ascent, formula.descent]
 }
 
 #[test]

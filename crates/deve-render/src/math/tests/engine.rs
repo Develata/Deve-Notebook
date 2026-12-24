@@ -203,9 +203,8 @@ fn numbers_stand_aside_and_are_counted() {
             ..ask(&none, source)
         };
         let formula = engine.formula(request, &bare);
-        let from = formula.numbers.map(|n| n.from as usize);
-        let (body, aside) = formula.items.split_at(from.unwrap_or(formula.items.len()));
-        (signs(body), signs(aside), formula.counted)
+        let [body, numbers] = aside(&formula);
+        (signs(&body), signs(&numbers), formula.counted)
     };
     let is = |body: &str, aside: &str, counted| (body.to_owned(), aside.to_owned(), counted);
     let align = r"\begin{align}a\\b\end{align}";
@@ -249,21 +248,21 @@ fn numbers_stand_aside_and_are_counted() {
 #[test]
 fn a_number_is_on_the_line_of_its_row() {
     let formula = draw(r"\begin{align}\frac{a}{x}&=b\\c&=d\tag{long}\end{align}");
-    let numbers = formula.numbers.expect("numbers");
-    let (body, aside) = formula.items.split_at(numbers.from as usize);
+    let [body, aside] = aside(&formula);
     let line = |items: &[Item], sign: char| {
         let is_it = |item: &&Item| signs(std::slice::from_ref(item)) == sign.to_string();
         items.iter().find(is_it).expect("the sign").y
     };
     let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
-    assert!(near(line(body, 'b'), line(aside, '1')));
-    assert!(near(line(body, 'd'), line(aside, 'o')));
+    assert!(near(line(&body, 'b'), line(&aside, '1')));
+    assert!(near(line(&body, 'd'), line(&aside, 'o')));
     let ends = aside
         .iter()
         .filter(|item| signs(std::slice::from_ref(*item)) == ")");
     let ends: Vec<_> = ends.map(|item| item.x).collect();
-    assert!(near(ends[0], ends[1]) && ends[0] < numbers.width);
-    assert!(body.iter().all(|item| item.x < formula.width));
+    let column = formula.pieces.last().expect("numbers").width;
+    assert!(near(ends[0], ends[1]) && ends[0] < column);
+    assert!(body.iter().all(|item| item.x < formula.pieces[0].width));
 }
 
 #[test]

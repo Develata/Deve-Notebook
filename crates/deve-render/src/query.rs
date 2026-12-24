@@ -703,17 +703,16 @@ impl<'a> Layout<'a> {
             };
             let baseline = length(row.top + laid.lines[row.row].baseline);
             out.extend(formula.links.iter().map(|link| {
-                let x = match link.in_numbers {
-                    true => set.numbers.unwrap_or(set.x),
-                    false => set.x,
-                };
-                let [left, top, right, bottom] = link.place.map(|place| place * set.size);
+                let [x, y] = laid.places[(set.places.start + link.piece) as usize];
+                let [left, top, right, bottom] = link.place;
+                let [left, right] = [left, right].map(|at| set.x + (x + at) * set.size);
+                let [top, bottom] = [top, bottom].map(|at| (y + at) * set.size);
                 Link {
                     range: self.source(block, &object.source),
                     class: link.class,
                     target: &link.target,
                     rect: Rect {
-                        x: self.view.left() + x + left,
+                        x: self.view.left() + left,
                         y: baseline + top,
                         width: right - left,
                         height: bottom - top,

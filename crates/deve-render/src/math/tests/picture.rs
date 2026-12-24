@@ -69,20 +69,15 @@ impl OutlinePen for Pen {
 
 /// The formula in black on white, `em` pixels to the em, as a PPM file.
 fn picture(formula: &Formula, em: f32) -> Vec<u8> {
-    let numbers = formula.numbers.map_or(0.0, |n| n.width + 2.0);
-    let width = ((formula.width + numbers + 1.0) * em).ceil() as u32;
-    let height = ((formula.ascent + formula.descent + 1.0) * em).ceil() as u32;
+    let line = formula.width + 2.0;
+    let down = formula.place(line, &mut Vec::new()).down;
+    let width = ((line + 1.0) * em).ceil() as u32;
+    let height = ((formula.ascent + formula.descent + down + 1.0) * em).ceil() as u32;
     let mut image = Pixmap::new(width.max(1), height.max(1)).expect("a size");
     image.fill(Color::WHITE);
     let baseline = (formula.ascent + 0.5) * em;
-    let from = formula.numbers.map_or(u32::MAX, |n| n.from) as usize;
-    for (index, item) in formula.items.iter().enumerate() {
-        let aside = if index >= from {
-            formula.width + 2.0
-        } else {
-            0.0
-        };
-        let (x, y) = ((item.x + aside + 0.5) * em, item.y * em + baseline);
+    for item in &placed(formula, line) {
+        let (x, y) = ((item.x + 0.5) * em, item.y * em + baseline);
         let mut paint = Paint::default();
         match item.ink {
             Ink::Text => paint.set_color_rgba8(0, 0, 0, 255),

@@ -9,6 +9,7 @@ mod cache;
 mod formula;
 mod macros;
 mod recover;
+mod spread;
 mod structure;
 #[cfg(test)]
 mod tests;
@@ -24,6 +25,7 @@ use ratex_parser::ParseNode;
 use cache::ByteLru;
 use formula::Item;
 pub(crate) use formula::{Formula, HostGlyph, Ink, State};
+use spread::Spread;
 
 /// A longer formula is shown as its source. RaTeX's own limits are on what a
 /// formula expands to.
@@ -223,16 +225,21 @@ impl Engine {
         let Some(mut reading) = reading else {
             return failed;
         };
+        let spread = Spread::take(&mut reading.nodes, reading.wide, display);
+        let is_misplaced = spread.is_none();
+        let mut spread = spread.unwrap_or_default();
         let counted = tree::number(&mut reading.nodes, taken);
-        let corrected = tree::correct(&mut reading.nodes);
+        let corrected = tree::correct(reading.nodes.iter_mut().chain(spread.nodes()));
         let (tag, several) = take_tag(&mut reading.nodes);
         self.work.layouts += 1;
         let (nodes, tag) = (&reading.nodes, tag.as_deref());
-        let Some(mut formula) = formula::draw(nodes, tag, &corrected.targets, display, host) else {
+        let targets = &corrected.targets;
+        let Some(mut formula) = formula::draw(nodes, &spread, tag, targets, display, host) else {
             return failed;
         };
         let is_red = |item: &Item| item.ink == Ink::Error;
-        if reading.marked || corrected.wrong || several || formula.items.iter().any(is_red) {
+        let is_wrong = is_misplaced || corrected.wrong || several;
+        if reading.marked || is_wrong || formula.items.iter().any(is_red) {
             // Red source alone is better shown as source.
             if formula.items.iter().all(is_red) {
                 return failed;

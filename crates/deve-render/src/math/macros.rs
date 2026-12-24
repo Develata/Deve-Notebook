@@ -10,7 +10,10 @@ use ratex_parser::{
     macro_expander::{MacroDefinition, MacroExpander},
 };
 
-use super::formula::ERROR;
+use super::{
+    formula::ERROR,
+    spread::{BETWEEN_ROWS, Wide},
+};
 
 type Expansion = ParseResult<Vec<Token>>;
 type Handler = fn(&mut MacroExpander<'_>) -> Expansion;
@@ -88,8 +91,8 @@ const HANDLERS: &[(&str, Handler)] = &[
     (r"\end", end),
     (r"\cline", cline),
     (r"\multicolumn", multicolumn),
-    (r"\intertext", intertext),
-    (r"\shortintertext", intertext),
+    (r"\intertext", between_rows),
+    (r"\shortintertext", close_between_rows),
     (r"\smashoperator", smash_operator),
     (r"\cfrac", continued_fraction),
     (r"\overbracket", over_bracket),
@@ -108,14 +111,17 @@ struct Alias {
     rows: Option<fn(&mut MacroExpander<'_>)>,
     /// Whether the result is only near to that of LaTeX.
     near: bool,
+    /// Whether it has to be the whole of a display, and is set over the line.
+    wide: Option<Wide>,
 }
 
-const fn near(name: &'static str, other: &'static str) -> Alias {
+const fn over_line(name: &'static str, other: &'static str, wide: Wide) -> Alias {
     Alias {
         name,
         other,
         rows: None,
-        near: true,
+        near: false,
+        wide: Some(wide),
     }
 }
 
@@ -125,19 +131,22 @@ const fn same(name: &'static str, other: &'static str, rows: fn(&mut MacroExpand
         other,
         rows: Some(rows),
         near: false,
+        wide: None,
     }
 }
 
 const ALIASES: &[Alias] = &[
-    // These need the width of the line, which is not known here.
+    over_line("multline", "gather", Wide::Multline),
+    over_line("multline*", "gather*", Wide::Multline),
+    over_line("flalign", "align", Wide::Flalign),
+    over_line("flalign*", "align*", Wide::Flalign),
     Alias {
-        rows: Some(number_last_row),
-        ..near("multline", "gather")
+        name: "multlined",
+        other: "gathered",
+        rows: None,
+        near: true,
+        wide: None,
     },
-    near("multline*", "gather*"),
-    near("multlined", "gathered"),
-    near("flalign", "align"),
-    near("flalign*", "align*"),
     same("eqnarray", "align", join_relation),
     same("eqnarray*", "align*", join_relation),
     same("cases*", "cases", second_is_text),
@@ -639,6 +648,7 @@ fn reference(me: &mut MacroExpander<'_>) -> Expansion {
 fn begin(me: &mut MacroExpander<'_>) -> Expansion {
     let name = argument(me)?;
     let text = plain(&name);
+    let is_outer = open_environments(me).is_empty();
     open_environment(me, &text);
     let is_array = matches!(text.as_str(), "array" | "darray");
     if is_array || matches!(text.as_str(), "aligned" | "alignedat" | "gathered") {
@@ -646,20 +656,26 @@ fn begin(me: &mut MacroExpander<'_>) -> Expansion {
     }
     let out = Out::default().native(r"\begin");
     if let Some(alias) = alias(&text) {
-        if alias.near {
+        if alias.near || (alias.wide.is_some() && !is_outer) {
             mark(me);
+        }
+        if alias.wide.is_some() {
+            me.set_macro_global(WIDE.to_owned(), MacroDefinition::Text(text));
         }
         if let Some(rows) = alias.rows {
             rows(me);
         }
+        keep_last_row(me);
         return Ok(out.text(&format!("{{{}}}", alias.other)).done());
     }
     let out = out.group(name);
     if !is_array {
+        keep_last_row(me);
         return Ok(out.done());
     }
     let columns = argument(me)?;
     let columns = columns_of(me, columns)?;
+    keep_last_row(me);
     Ok(out.group(columns).done())
 }
 
@@ -684,6 +700,18 @@ fn end(me: &mut MacroExpander<'_>) -> Expansion {
         None => out.group(name),
     };
     Ok(out.done())
+}
+
+/// The name of the last environment that is set over the line.
+const WIDE: &str = r"\deve@wide";
+
+/// What the last of these environments is. If it is not the whole formula, the
+/// formula is wrong in LaTeX.
+pub(super) fn wide(gullet: &MacroExpander<'_>) -> Option<Wide> {
+    match gullet.get_macro(WIDE)? {
+        MacroDefinition::Text(name) => alias(name)?.wide,
+        _ => None,
+    }
 }
 
 /// The names of the open environments as they were written, the innermost last,
@@ -798,13 +826,15 @@ fn is_row_end(token: &str) -> bool {
     matches!(token, r"\\" | r"\cr")
 }
 
-/// `multline` has one number, at its last row. RaTeX gives one to each.
-fn number_last_row(me: &mut MacroExpander<'_>) {
-    let own = [r"\tag", r"\notag", r"\nonumber"];
-    cells(me, |row, end| {
-        if is_row_end(&end.text) && !row.iter().any(|t| own.contains(&t.text.as_str())) {
-            row.push(Token::new(r"\nonumber", end.loc.start, end.loc.end));
+/// RaTeX drops a last row whose last cell is empty, whatever its other cells
+/// hold. So that cell gets a group without content.
+fn keep_last_row(me: &mut MacroExpander<'_>) {
+    let mut is_first = true;
+    cells(me, |cell, end| {
+        if !is_first && end.text == r"\end" && cell.iter().all(Token::is_space) {
+            cell.extend(Out::default().text("{}").0);
         }
+        is_first = is_row_end(&end.text);
     });
 }
 
@@ -911,15 +941,42 @@ fn multicolumn(me: &mut MacroExpander<'_>) -> Expansion {
     argument(me)?;
     let body = argument(me)?;
     mark(me);
-    let rest = "&".repeat(cells.saturating_sub(1));
+    // As `keep_last_row` does, which does not see these.
+    let rest = "&{}".repeat(cells.saturating_sub(1));
     Ok(Out::default().group(body).text(&rest).done())
 }
 
-/// A row of its own.
-fn intertext(me: &mut MacroExpander<'_>) -> Expansion {
+// In LaTeX the space around a text is `\belowdisplayskip`, 1 em, or for the short
+// one 0.3 em. The rows beside it are closer by `\jot`, 0.3 em, than others.
+
+/// The environments that may have a text between two rows, without their stars.
+const WITH_TEXTS: [&str; 4] = ["align", "alignat", "flalign", "gather"];
+
+fn between_rows(me: &mut MacroExpander<'_>) -> Expansion {
+    text_between_rows(me, 0.7)
+}
+
+fn close_between_rows(me: &mut MacroExpander<'_>) -> Expansion {
+    text_between_rows(me, 0.0)
+}
+
+/// A text at the end of a row, which `Spread::take` takes out of it. `gap` is
+/// the space above and below it.
+fn text_between_rows(me: &mut MacroExpander<'_>, gap: f64) -> Expansion {
+    let around = open_environments(me).pop();
+    if !around.is_some_and(|name| WITH_TEXTS.contains(&name.text.trim_end_matches('*'))) {
+        mark(me);
+    }
     let body = argument(me)?;
-    mark(me);
-    Ok(Out::default().text(r"\text").group(body).text(r"\\").done())
+    me.consume_spaces();
+    // LaTeX has an empty row after a text at the end, and a `[` begins the next
+    // row and is no distance.
+    let next = match me.future().text.as_str() {
+        r"\end" | "[" => "{}",
+        _ => "",
+    };
+    let out = Out::default().text(&format!(r"\htmlStyle{{{BETWEEN_ROWS}{gap}}}{{\text"));
+    Ok(out.group(body).text(r"}\\").text(next).done())
 }
 
 /// The limits keep their width.

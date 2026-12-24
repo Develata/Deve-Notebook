@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The places where LaTeX puts the letters of formulas, for src/math/tests/places.txt.
+"""The places where LaTeX puts the letters of formulas, for places.txt and lines.txt
+in src/math/tests.
 
     latex-places.py FORMULAS > PLACES
 
@@ -10,6 +11,10 @@ is measured from the left edge of the formula in display style and y down from
 its baseline, in em of 10 points. Signs that are no letters are left out, as
 their codes are not those of Unicode. A rule is `- x y width height`, where x, y
 is its upper left corner.
+
+In lines.txt a width in em and `|` stand before a formula. It is a display in a line
+of this width. x is measured from the left end of the line, and y from the baseline
+of an empty line before it.
 
 It needs latex and dvitype (TeX Live 2026 was used), and writes into a temporary
 folder only.
@@ -65,23 +70,28 @@ def places(page):
     return ";".join(found)
 
 
+def page(formula):
+    if line := re.match(r"([\d.]+)\|", formula):
+        sizes = r"\textwidth\hsize\columnwidth\hsize\linewidth\hsize"
+        before = rf"\hsize={line[1]}em{sizes}\noindent\special{{base}}\par"
+        display = f"{before} {formula[line.end() :]}"
+        return rf"\setcounter{{equation}}{{0}}\shipout\vbox{{{display}}}"
+    return rf"\shipout\hbox{{\special{{base}}$\displaystyle {formula}$}}"
+
+
 def main():
     lines = Path(sys.argv[1]).read_text().splitlines()
     formulas = [line.split("\t")[0] for line in lines]
-    pages = (
-        rf"\shipout\hbox{{\special{{base}}$\displaystyle {formula}$}}"
-        for formula in formulas
-    )
     with tempfile.TemporaryDirectory() as folder:
-        Path(folder, "f.tex").write_text(HEAD + "\n".join(pages) + "\n\\end{document}\n")
+        Path(folder, "f.tex").write_text(HEAD + "\n".join(map(page, formulas)) + "\n\\end{document}\n")
         command = ["latex", "-no-shell-escape", "-interaction=nonstopmode", "f.tex"]
         subprocess.run(command, cwd=folder, capture_output=True, check=True)
         command = ["dvitype", "-output-level=4", "f.dvi"]
         out = subprocess.run(command, cwd=folder, capture_output=True, check=True)
     read = out.stdout.decode("latin-1").split("beginning of page")[1:]
     assert len(read) == len(formulas), f"{len(read)} pages for {len(formulas)}"
-    for formula, page in zip(formulas, read, strict=True):
-        print(f"{formula}\t{places(page)}")
+    for formula, commands in zip(formulas, read, strict=True):
+        print(f"{formula}\t{places(commands)}")
 
 
 if __name__ == "__main__":

@@ -126,8 +126,8 @@ fn links_are_found_wherever_they_stand() {
     }
     // A number has a column of its own.
     let formula = draw(r"\href{u}{x}\tag{\href{v}{1}}");
-    let seen = formula.links.iter().map(|l| (&*l.target, l.in_numbers));
-    assert_eq!(seen.collect::<Vec<_>>(), [("u", false), ("v", true)]);
+    let seen = formula.links.iter().map(|l| (&*l.target, l.piece));
+    assert_eq!(seen.collect::<Vec<_>>(), [("u", 0), ("v", 1)]);
     // The place is that of all its copies.
     let formula = draw(r"\pmb{\href{u}{x}}");
     let [left, top, right, _] = formula.links[0].place;

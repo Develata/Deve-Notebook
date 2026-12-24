@@ -7,14 +7,15 @@ use std::{
 
 use ratex_font::{FontId, get_char_metrics, katex_ttf_glyph_char};
 use ratex_layout::{
-    FallbackGlyphMetrics, LayoutBox, LayoutOptions, layout_box::BoxContent,
-    layout_with_fallback_metrics, to_display_list, validate_layout,
+    FallbackGlyphMetrics, LayoutBox, LayoutOptions, layout_with_fallback_metrics, to_display_list,
+    validate_layout,
 };
 use ratex_parser::ParseNode;
 use ratex_types::{
     color::Color, display_item::DisplayItem, math_style::MathStyle, path_command::PathCommand,
 };
 
+use super::spread::{self, Extent, Piece, Spread};
 use crate::target::TargetClass;
 
 // RaTeX carries colours through a layout and nothing else, so what a thing is
@@ -130,39 +131,33 @@ pub(crate) enum Segment {
     Close,
 }
 
-/// The numbers at the side of a formula: `(1)`, or what `\tag` says.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Numbers {
-    /// Where their items begin. The x of these starts at the left edge of the
-    /// column of numbers, so whoever places the formula chooses the edge.
-    pub from: u32,
-    pub width: f32,
-}
-
 /// A link inside of a formula, by `\href` or `\url`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Link {
     pub target: Box<str>,
     pub class: TargetClass,
-    /// Left, top, right and bottom, in the coordinates of the items. If its
-    /// place is among the numbers, it is relative to their column, as they are.
+    /// The number of its piece.
+    pub piece: u32,
+    /// Left, top, right and bottom, in the coordinates of the items.
     pub place: [f32; 4],
-    pub in_numbers: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Formula {
     pub state: State,
-    /// Of the formula without its numbers. Not negative.
+    /// Of the narrowest line that has room for it, with its numbers. Not
+    /// negative.
     pub width: f32,
     /// Above and below the baseline, numbers included. The ink of a `\smash`
     /// reaches beyond.
     pub ascent: f32,
     pub descent: f32,
     pub items: Box<[Item]>,
-    pub numbers: Option<Numbers>,
-    /// In the order of the source, except that an inner one stands before the
-    /// one around it: the first that contains a point is the one that is hit.
+    /// Never empty if there are items. The x of an item counts from the left
+    /// edge of its piece.
+    pub pieces: Box<[Piece]>,
+    /// An inner one stands before the one around it: the first that contains a
+    /// point is the one that is hit.
     pub links: Box<[Link]>,
     /// How many equation numbers it took.
     pub counted: u32,
@@ -195,7 +190,7 @@ impl Formula {
             ascent: 0.0,
             descent: 0.0,
             items: Box::default(),
-            numbers: None,
+            pieces: Box::default(),
             links: Box::default(),
             counted: 0,
         }
@@ -210,13 +205,29 @@ impl Formula {
         let targets = self.links.iter().map(|link| link.target.len());
         size_of::<Self>()
             + size_of_val::<[Item]>(&self.items)
+            + size_of_val::<[Piece]>(&self.pieces)
             + size_of_val::<[Link]>(&self.links)
             + paths.chain(targets).sum::<usize>()
     }
+
+    /// Places its pieces in a line of `line` em, which is not narrower than it.
+    pub(crate) fn place(&self, line: f32, out: &mut Vec<[f32; 2]>) -> Extent {
+        spread::place(&self.pieces, line, out)
+    }
+
+    /// Its pieces with their items.
+    #[cfg(test)]
+    pub(crate) fn parts(&self) -> impl Iterator<Item = (&Piece, &[Item])> {
+        let ends = self.pieces.iter().skip(1).map(|piece| piece.from as usize);
+        let ends = ends.chain([self.items.len()]);
+        let pieces = self.pieces.iter().zip(ends);
+        pieces.map(|(piece, end)| (piece, &self.items[piece.from as usize..end]))
+    }
 }
 
-/// Lays out `nodes` and flattens them. `tag` is the content of a `\tag` outside
-/// of every environment, and `targets` those of the links by their number.
+/// Lays out `nodes` and flattens them. `spread` is what was taken out of them,
+/// `tag` the content of a `\tag` outside of every environment, and `targets`
+/// those of the links by their number.
 /// `None` if the result is too large or not finite.
 ///
 /// It lays out once, and a second time if there are characters that no built-in
@@ -224,6 +235,7 @@ impl Formula {
 /// well is drawn as a box.
 pub(crate) fn draw(
     nodes: &[ParseNode],
+    spread: &Spread,
     tag: Option<&[ParseNode]>,
     targets: &[String],
     display: bool,
@@ -245,32 +257,55 @@ pub(crate) fn draw(
     for _ in 0..2 {
         sheet.items.clear();
         sheet.places.clear();
-        sheet.size = [0.0; 3];
+        sheet.size = [0.0; 2];
         let sizes = Arc::new(sheet.host.clone());
-        let mut body = layout_with_fallback_metrics(nodes, &options, Arc::clone(&sizes));
-        let rows = take_numbers(&mut body);
-        let tag = tag.map(|tag| Numbered {
-            y: 0.0,
-            body: layout_with_fallback_metrics(tag, &aside, sizes),
+        let lay_out = |nodes: &[ParseNode], options| {
+            layout_with_fallback_metrics(nodes, options, Arc::clone(&sizes))
+        };
+        let words = spread.texts.iter().map(|text| {
+            let words = text.words.iter();
+            words
+                .map(|word| lay_out(std::slice::from_ref(&word.node), &aside))
+                .collect()
         });
-        sheet.add(&body, 0.0, 0.0)?;
-        let width = sheet.size[0];
-        let from = sheet.items.len();
-        let body_places = std::mem::take(&mut sheet.places);
-        let numbers: Vec<_> = rows.into_iter().chain(tag).collect();
-        let column = numbers.iter().map(|n| n.body.width).fold(0.0, f64::max);
-        for number in &numbers {
-            sheet.add(&number.body, column - number.body.width, number.y)?;
+        let (parts, width) = spread::take_apart(
+            lay_out(nodes, &options),
+            tag.map(|tag| lay_out(tag, &aside)),
+            spread,
+            words.collect(),
+        );
+        let mut pieces = Vec::with_capacity(parts.len());
+        let mut links = Vec::new();
+        for part in &parts {
+            let from = sheet.items.len();
+            for (body, [x, y]) in &part.boxes {
+                sheet.add(body, *x, *y)?;
+            }
+            let places = std::mem::take(&mut sheet.places);
+            let piece = u32::try_from(pieces.len()).ok()?;
+            links.extend(places.into_iter().filter_map(|(number, place)| {
+                let target = targets.get(number)?;
+                Some(Link {
+                    class: TargetClass::of(target),
+                    target: target.as_str().into(),
+                    piece,
+                    place,
+                })
+            }));
+            pieces.push(Piece {
+                from: u32::try_from(from).ok()?,
+                width: finite(part.width)?,
+                way: part.way,
+            });
         }
         if sheet.ask(host) {
             continue;
         }
-        let numbers = Numbers {
-            from: u32::try_from(from).ok()?,
-            width: column as f32,
-        };
-        let [_, ascent, descent] = sheet.size;
-        if sheet.size.iter().any(|size| size.abs() > LARGEST) {
+        let [ascent, descent] = sheet.size;
+        if [width, ascent, descent]
+            .iter()
+            .any(|size| size.abs() > LARGEST)
+        {
             return None;
         }
         return Some(Formula {
@@ -282,8 +317,8 @@ pub(crate) fn draw(
             width: finite(width)?,
             ascent: finite(ascent)?,
             descent: finite(descent)?,
-            numbers: (from < sheet.items.len()).then_some(numbers),
-            links: links(targets, [body_places, std::mem::take(&mut sheet.places)]),
+            pieces: pieces.into_boxed_slice(),
+            links: links.into_boxed_slice(),
             items: std::mem::take(&mut sheet.items).into_boxed_slice(),
             counted: 0,
         });
@@ -291,77 +326,12 @@ pub(crate) fn draw(
     None
 }
 
-/// The links with their targets, from the places in the body and in the numbers.
-fn links(targets: &[String], places: [BTreeMap<usize, [f32; 4]>; 2]) -> Box<[Link]> {
-    let links = places.into_iter().zip([false, true]);
-    let links = links.flat_map(|(places, in_numbers)| {
-        places.into_iter().filter_map(move |(number, place)| {
-            let target = targets.get(number)?;
-            Some(Link {
-                class: TargetClass::of(target),
-                target: target.as_str().into(),
-                place,
-                in_numbers,
-            })
-        })
-    });
-    links.collect()
-}
-
-/// The number of one row, with its baseline.
-struct Numbered {
-    y: f64,
-    body: LayoutBox,
-}
-
-/// Takes the numbers out of an environment that is the whole formula, so that
-/// they can be set at the edge of the page. Deeper ones stay where RaTeX puts
-/// them.
-fn take_numbers(body: &mut LayoutBox) -> Vec<Numbered> {
-    let array = match &mut body.content {
-        BoxContent::HBox(parts) => match parts.as_mut_slice() {
-            [array] => array,
-            _ => return Vec::new(),
-        },
-        _ => body,
-    };
-    let BoxContent::Array {
-        row_heights,
-        row_depths,
-        offset,
-        array_inner_width,
-        tag_gap_em,
-        tag_col_width,
-        row_tags,
-        tags_left: false,
-        ..
-    } = &mut array.content
-    else {
-        return Vec::new();
-    };
-    if *tag_col_width <= 0.0 {
-        return Vec::new();
-    }
-    let mut y = -*offset;
-    let mut numbers = Vec::new();
-    for (row, tag) in std::mem::take(row_tags).into_iter().enumerate() {
-        y += row_heights[row];
-        numbers.extend(tag.map(|body| Numbered { y, body }));
-        y += row_depths[row];
-    }
-    (*tag_gap_em, *tag_col_width) = (0.0, 0.0);
-    let width = *array_inner_width;
-    array.width = width;
-    body.width = width;
-    numbers
-}
-
 /// Collects the items of a formula.
 #[derive(Default)]
 struct Sheet {
     items: Vec<Item>,
-    /// Width, ascent, descent.
-    size: [f64; 3],
+    /// Ascent and descent.
+    size: [f64; 2],
     /// Sizes of characters that the built-in fonts lack.
     host: HashMap<char, FallbackGlyphMetrics>,
     /// Characters that the host lacks too.
@@ -382,9 +352,8 @@ impl Sheet {
         // The height of the list covers all its ink, and that of the box is the
         // one that the author wanted: `\smash` makes it smaller.
         self.size = [
-            self.size[0].max(x + list.width),
-            self.size[1].max(body.height - y),
-            self.size[2].max(body.depth + y),
+            self.size[0].max(body.height - y),
+            self.size[1].max(body.depth + y),
         ];
         for item in list.items {
             // RaTeX measures from the top of the box.

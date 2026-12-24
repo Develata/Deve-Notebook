@@ -203,3 +203,24 @@ fn the_ends_of_environments_are_found_in_macros_and_in_each_other() {
         "a=b",
     );
 }
+
+/// RaTeX drops a last row whose last cell is empty, with all its other cells.
+#[test]
+fn a_row_that_ends_in_an_empty_cell_is_drawn() {
+    for (rows, signs) in [
+        (r"a&", "a"),
+        (r"a&b\\c&", "abc"),
+        (r"a&b\\c& ", "abc"),
+        (r"a&b\\c&&&", "abc"),
+        (r"a&b\\&", "ab"),
+        (r"a&b\\", "ab"),
+        (r"a&b\\\multicolumn{1}{c}{c}&", "abc"),
+    ] {
+        for name in ["matrix", "align*", "flalign*", "cases*", "eqnarray*"] {
+            let source = format!(r"\begin{{{name}}}{rows}\end{{{name}}}+y");
+            let drawn = drawn(&source).1;
+            let drawn = drawn.trim_start_matches('{');
+            assert_eq!(drawn, format!("{signs}+y"), "{source}");
+        }
+    }
+}

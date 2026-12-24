@@ -13,6 +13,7 @@ use ratex_parser::{ParseError, ParseNode, Parser};
 
 use super::{
     macros,
+    spread::Wide,
     structure::{Edit, Role, Structure},
     tree,
 };
@@ -33,6 +34,8 @@ pub(crate) struct Reading {
     /// Whether something had to be repaired, or is only near to what LaTeX
     /// draws.
     pub marked: bool,
+    /// The environment that is set over the line, if there is one.
+    pub wide: Option<Wide>,
 }
 
 /// What a reading took.
@@ -143,6 +146,7 @@ impl Reader<'_> {
         Ok(Reading {
             nodes,
             marked: macros::marked(&parser.gullet),
+            wide: macros::wide(&parser.gullet),
         })
     }
 
