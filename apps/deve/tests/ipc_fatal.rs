@@ -334,6 +334,7 @@ fn ipc_corruption_stop() {
         });
         writer.error(Some("b"), stopped).await;
         writer.close(1011, "StoreCorrupt").await;
+        watch.told_before_answer(&[1, 2, 3], 1);
         let error = stopped_by(host);
         assert!(matches!(error, StoreError::StoreCorrupt(_)), "{error:?}");
         assert_eq!(recorded(&f, &write), RequestStatus::Unknown);
@@ -375,6 +376,7 @@ fn ipc_read_io_stop() {
         });
         writer.error(Some("b"), stopped).await;
         writer.close(1011, "StoreIo").await;
+        watch.told_before_answer(&[1, 2, 3], 1);
         let error = stopped_by(host);
         assert!(matches!(error, StoreError::Io(_)), "{error:?}");
 

@@ -27,7 +27,7 @@ use std::{
     os::unix::ffi::OsStringExt,
     rc::Rc,
     sync::{
-        Arc, OnceLock,
+        Arc,
         atomic::{AtomicUsize, Ordering},
         mpsc,
     },
@@ -99,9 +99,6 @@ pub(super) struct Queue {
     tx: mpsc::Sender<Job>,
     activity: Arc<Activity>,
     pub draining: Rc<Cell<bool>>,
-    /// The code of the store's first fatal cause. Set by the engine's thread
-    /// before it tells anyone else.
-    pub failed: Arc<OnceLock<ErrorCode>>,
     pub hooks: Arc<dyn Hooks>,
 }
 impl Queue {
@@ -186,11 +183,9 @@ impl Worker {
             tx,
             activity: Arc::default(),
             draining: Rc::default(),
-            failed: Arc::default(),
             hooks: hooks.clone(),
         };
         let activity = queue.activity.clone();
-        let failed = queue.failed.clone();
         let thread = thread::Builder::new()
             .name("deve-engine".into())
             .spawn(move || {
@@ -209,7 +204,6 @@ impl Worker {
                     rx,
                     ring: VecDeque::new(),
                     activity,
-                    failed,
                     hooks,
                     stop: Some(stop),
                     failure: None,
@@ -277,7 +271,7 @@ impl Client {
                 self.busy = true;
                 Point::Page(self.conn)
             }
-            Completion::Halt => Point::Halt(self.conn),
+            Completion::Halt(_) => Point::Halt(self.conn),
             Completion::Close => {
                 self.sent_close = true;
                 Point::Close(self.conn)
@@ -308,7 +302,6 @@ struct Writer {
     rx: mpsc::Receiver<Job>,
     ring: VecDeque<Client>,
     activity: Arc<Activity>,
-    failed: Arc<OnceLock<ErrorCode>>,
     hooks: Arc<dyn Hooks>,
     stop: Option<oneshot::Sender<&'static str>>,
     failure: Option<StoreError>,
@@ -328,6 +321,8 @@ pub(super) mod faults {
         pub(in crate::host) static ANSWER: Cell<bool> = const { Cell::new(false) };
         /// The read of the host key's session after a commit.
         pub(in crate::host) static REFRESH: Cell<bool> = const { Cell::new(false) };
+        /// The read that builds a run of pushes of a stream.
+        pub(in crate::host) static PULL: Cell<bool> = const { Cell::new(false) };
     }
 
     pub(in crate::host) fn fire(fault: &Cell<bool>) -> store::Result<()> {
@@ -351,9 +346,15 @@ impl Writer {
                 self.ring.rotate_left(i);
                 let mut client = self.ring.pop_front().unwrap();
                 let job = client.jobs.pop_front().unwrap();
+                let healthy = self.failure.is_none();
                 let reply = self.perform(&mut client, job);
                 self.ring.push_back(client);
                 self.publish();
+                // Every connection, the one just served included, has the cause
+                // before any answer that follows the failure.
+                if healthy && self.failure.is_some() {
+                    self.halt(Some(self.cause()));
+                }
                 // A stop or disconnect may have arrived during the store call.
                 // Observe it before handing the answer to the driver.
                 let id = self.ring.back().unwrap().conn;
@@ -403,6 +404,16 @@ impl Writer {
         }
     }
 
+    /// Tell every open connection to take no more calls: for a drain, or
+    /// with the store's fatal cause.
+    fn halt(&mut self, cause: Option<ErrorCode>) {
+        for c in &mut self.ring {
+            if !c.closed {
+                c.send(Completion::Halt(cause), &*self.hooks);
+            }
+        }
+    }
+
     fn client(&mut self, id: u64) -> &mut Client {
         self.ring
             .iter_mut()
@@ -432,11 +443,7 @@ impl Writer {
             Job::Drain(done) => {
                 self.closing = true;
                 self.drain = Some(done);
-                for c in &mut self.ring {
-                    if !c.closed {
-                        c.send(Completion::Halt, &*self.hooks);
-                    }
-                }
+                self.halt(None);
             }
             Job::Shutdown => return false,
             // No job of this connection can be ahead of it.
@@ -462,6 +469,7 @@ impl Writer {
     }
 
     fn retire(&mut self) {
+        let cause = self.failure.is_some().then(|| self.cause());
         self.ring.retain_mut(|c| {
             if c.jobs.is_empty() {
                 if c.closed {
@@ -471,6 +479,11 @@ impl Writer {
                     return false;
                 }
                 if self.closing && !c.sent_close {
+                    // A connection that came after the failure was in no
+                    // broadcast: its Close must name the cause too.
+                    if let Some(cause) = cause {
+                        c.send(Completion::Halt(Some(cause)), &*self.hooks);
+                    }
                     c.send(Completion::Close, &*self.hooks);
                 }
             }
@@ -496,7 +509,6 @@ impl Writer {
 
     fn fail(&mut self, error: StoreError) {
         self.failure = Some(error);
-        let _ = self.failed.set(self.cause());
         let _ = self.opening.send_replace(Err(self.cause()));
         let _ = self.stop.take().unwrap().send(self.cause().name());
     }
@@ -507,7 +519,10 @@ impl Writer {
             if self.failure.is_some() {
                 return None;
             }
-            return match self.streams().run(&pull) {
+            let run = self.streams().run(&pull);
+            #[cfg(feature = "testkit")]
+            let run = faults::PULL.with(faults::fire).and(run);
+            return match run {
                 Ok(pages) => Some(Completion::Pages(pull.subscription, pages)),
                 Err(error) => {
                     self.fail(error);

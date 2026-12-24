@@ -27,11 +27,12 @@ pub enum Completion {
     Resumed(Ticket, Result<Resumed, Box<Error<'static>>>),
     /// A stream's run of pushes. It counts as the one outstanding answer.
     Pages(u32, Vec<Page>),
-    /// Stop input but continue accepting answers.
-    Halt,
-    /// Drain both slots, then send Close. The frame carries what
-    /// [Host::failed] says when it is handed to the codec, so a cause that
-    /// comes after this message is still the one sent.
+    /// Stop input but continue accepting answers. With the store's fatal
+    /// cause, also drop the pushes that wait ([Session::fail]).
+    Halt(Option<ErrorCode>),
+    /// Drain both slots, then send Close: with the cause a `Halt` carried,
+    /// else 1001. A cause that comes after this message counts, as long as the
+    /// frame has not been handed to the codec.
     Close,
 }
 
@@ -57,11 +58,12 @@ impl Inbox {
     }
 }
 
-/// At most one suspended call (reads stop), one answer (until reply_free),
-/// one halt and one close can coexist, even before the first receiver poll.
-/// This includes a bind queued behind an ordinary call.
+/// At most one suspended call (reads stop), one answer or run of pushes
+/// (until reply_free), three halts (a drain's, and a fatal cause at the failure
+/// and again before the Close) and one Close can coexist, even before the first
+/// receiver poll. This includes a bind queued behind an ordinary call.
 pub fn channel() -> (Sender, Inbox) {
-    let (tx, rx) = mpsc::channel(4);
+    let (tx, rx) = mpsc::channel(6);
     (
         Sender(tx),
         Inbox {
@@ -166,10 +168,13 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin, H: Host>(
                 Box::pin(changed(rx))
             });
         }
-        // Consume pending control messages before allowing another read.
-        while !sent_close && !closing && invalid.is_none() && session.phase() != Phase::Closed {
+        // Consume pending control messages before allowing another read, up
+        // to the handover of the Close: the cause may still come after it.
+        while !sent_close && invalid.is_none() && session.phase() != Phase::Closed {
             match rx.poll_recv(cx) {
                 Poll::Pending => break,
+                // Nothing more is owed once the Close has been asked for.
+                Poll::Ready(None) if closing => break,
                 Poll::Ready(None) => return Poll::Ready(Err(transport::Error::Closed.into())),
                 Poll::Ready(Some(message)) => match message {
                     Completion::Opened(t, author) => session.opened(t, author)?,
@@ -179,8 +184,11 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin, H: Host>(
                     }
                     Completion::Resumed(t, result) => session.resumed(t, result)?,
                     Completion::Pages(subscription, pages) => session.pages(subscription, pages),
-                    Completion::Halt => {
-                        session.halt();
+                    Completion::Halt(cause) => {
+                        match cause {
+                            Some(cause) => session.fail(cause),
+                            None => session.halt(),
+                        }
                         hello = None;
                     }
                     Completion::Close => {
@@ -202,7 +210,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin, H: Host>(
                 socket.text(text)?;
                 progress = true;
             } else if let Some((code, reason)) = if std::mem::take(&mut closing) {
-                Some(match session.host_mut().failed() {
+                Some(match session.cause() {
                     Some(cause) => (fatal(cause), cause.name()),
                     None => (1001, ""),
                 })

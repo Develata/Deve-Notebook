@@ -26,15 +26,12 @@ struct Pair {
     jobs: mpsc::Receiver<Job>,
     task: JoinHandle<Result<(), DriverError>>,
     admission: Admission,
-    /// The host's fatal cause, unset until a test sets it.
-    cause: Cause,
 }
 fn pair(limits: HostLimits, size: usize) -> Pair {
     let (io, other) = io::duplex(size);
     let admission = Admission::new(limits).unwrap();
     let (tx, rx) = channel();
-    let cause = Cause::default();
-    let (h, jobs) = failing(cause.clone());
+    let (h, jobs) = host();
     let task = tokio::spawn(serve(other, admission.reserve().unwrap(), context(), h, rx));
     Pair {
         io,
@@ -42,7 +39,6 @@ fn pair(limits: HostLimits, size: usize) -> Pair {
         jobs,
         task,
         admission,
-        cause,
     }
 }
 impl Pair {
@@ -91,7 +87,7 @@ impl Pair {
         );
         self.task.await.unwrap().unwrap();
         assert!(self.io.read_u8().await.is_err());
-        assert_eq!(self.tx.send(Completion::Halt), Err(SendError::Closed));
+        assert_eq!(self.tx.send(Completion::Halt(None)), Err(SendError::Closed));
     }
     async fn timeout(mut self, kind: &str) {
         let r = self.task.await.unwrap();
@@ -103,7 +99,7 @@ impl Pair {
             "{r:?}"
         );
         assert!(matches!(self.jobs.recv().await, Some(Job::Closed)));
-        assert_eq!(self.tx.send(Completion::Halt), Err(SendError::Closed));
+        assert_eq!(self.tx.send(Completion::Halt(None)), Err(SendError::Closed));
     }
 }
 
@@ -415,42 +411,88 @@ fn suspended_error() {
             assert_eq!(p.json().await["error"]["message"], "StoreStopped");
             assert!(matches!(p.jobs.recv().await, Some(Job::Free)));
             assert!(p.jobs.try_recv().is_err());
-            p.cause.set(ErrorCode::CounterOverflow).unwrap();
+            p.tx.send(Completion::Halt(Some(ErrorCode::CounterOverflow)))
+                .unwrap();
             p.tx.send(Completion::Close).unwrap();
             p.close(1011, "CounterOverflow").await;
         }
     });
 }
 
+/// The most that can wait in the inbox before the driver polls it: a failure
+/// and then a drain, or a drain whose Close is already there when a write
+/// fails.
 #[test]
 fn bounded_channel() {
     run(async {
-        let mut p = pair(HostLimits::default(), 2048);
+        for drain_first in [false, true] {
+            let mut p = pair(HostLimits::default(), 2048);
+            p.ready().await;
+            p.text(STATUS).await;
+            p.text(&bind()).await;
+            let Some(Job::Call(call)) = p.jobs.recv().await else {
+                panic!()
+            };
+            assert!(matches!(p.jobs.recv().await, Some(Job::Proof(..))));
+            let Some(Job::Bind(t, _)) = p.jobs.recv().await else {
+                panic!()
+            };
+            let cause = || Completion::Halt(Some(ErrorCode::StoreIo));
+            let failed = answer(call, Error::StoreIo(FatalDetail { outcome: None }));
+            let bound = Completion::Bound(t);
+            let messages = if drain_first {
+                [
+                    Completion::Halt(None),
+                    Completion::Close,
+                    cause(),
+                    failed,
+                    bound,
+                ]
+            } else {
+                [cause(), failed, bound, Completion::Halt(None), cause()]
+            };
+            let last = (!drain_first).then_some(Completion::Close);
+            // No driver poll until every nonblocking send has returned.
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    for message in messages.into_iter().chain(last) {
+                        p.tx.send(message).unwrap();
+                    }
+                })
+                .join()
+                .unwrap();
+            });
+            assert_eq!(p.json().await["error"]["message"], "StoreIo");
+            assert_eq!(p.json().await["id"], "b");
+            p.close(1011, "StoreIo").await;
+        }
+    });
+}
+
+/// The reviewer's sequence: a call sent after the failure is not answered
+/// ahead of the failing one. It is not read at all.
+#[test]
+fn a_fatal_cause_stops_input_ahead_of_the_failing_answer() {
+    run(async {
+        let mut p = pair(HostLimits::default(), 4096);
         p.ready().await;
         p.text(STATUS).await;
-        p.text(&bind()).await;
-        let Some(Job::Call(call)) = p.jobs.recv().await else {
+        let Some(Job::Call(t)) = p.jobs.recv().await else {
             panic!()
         };
-        assert!(matches!(p.jobs.recv().await, Some(Job::Proof(..))));
-        let Some(Job::Bind(t, _)) = p.jobs.recv().await else {
-            panic!()
-        };
-        // No driver poll until all four nonblocking sends have returned.
-        std::thread::scope(|s| {
-            s.spawn(|| {
-                p.tx.send(Completion::Halt).unwrap();
-                p.tx.send(answer(call, Error::StoreIo(FatalDetail { outcome: None })))
-                    .unwrap();
-                p.tx.send(Completion::Bound(t)).unwrap();
-                p.cause.set(ErrorCode::StoreIo).unwrap();
-                p.tx.send(Completion::Close).unwrap();
-            })
-            .join()
+        p.tx.send(Completion::Halt(Some(ErrorCode::StoreIo)))
             .unwrap();
-        });
-        assert_eq!(p.json().await["error"]["message"], "StoreIo");
-        assert_eq!(p.json().await["id"], "b");
+        p.text(&STATUS.replace("\"s\"", "\"q\"")).await;
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        p.tx.send(answer(t, Error::StoreIo(FatalDetail { outcome: None })))
+            .unwrap();
+        assert_eq!(p.json().await["id"], "s");
+        // The answer was taken, and the next thing the host hears is the end
+        // of the connection: the second call never reached it.
+        assert!(matches!(p.jobs.recv().await, Some(Job::Free)));
+        p.tx.send(Completion::Close).unwrap();
         p.close(1011, "StoreIo").await;
     });
 }
@@ -468,7 +510,8 @@ fn halt_and_drain() {
         let Some(Job::Call(second)) = p.jobs.recv().await else {
             panic!()
         };
-        p.tx.send(Completion::Halt).unwrap();
+        p.tx.send(Completion::Halt(Some(ErrorCode::StoreCorrupt)))
+            .unwrap();
         p.text(STATUS).await;
         p.tx.send(answer(
             first,
@@ -484,7 +527,10 @@ fn halt_and_drain() {
             }),
         ))
         .unwrap();
-        p.cause.set(ErrorCode::StoreCorrupt).unwrap();
+        // The drain that follows, and the cause once more before its Close.
+        p.tx.send(Completion::Halt(None)).unwrap();
+        p.tx.send(Completion::Halt(Some(ErrorCode::StoreCorrupt)))
+            .unwrap();
         p.tx.send(Completion::Close).unwrap();
         assert_eq!(p.json().await["error"]["message"], "StoreStopped");
         assert!(matches!(p.jobs.recv().await, Some(Job::Free)));
@@ -515,7 +561,8 @@ fn the_close_carries_the_cause_known_when_it_is_sent() {
         // pipe. The store fails before the Close can be written.
         p.tx.send(Completion::Close).unwrap();
         tokio::task::yield_now().await;
-        p.cause.set(ErrorCode::StoreIo).unwrap();
+        p.tx.send(Completion::Halt(Some(ErrorCode::StoreIo)))
+            .unwrap();
         assert_eq!(p.json().await["id"], "s");
         p.close(1011, "StoreIo").await;
     });

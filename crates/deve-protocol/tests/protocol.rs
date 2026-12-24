@@ -36,8 +36,6 @@ struct Fake {
     pulls: Vec<Pull>,
     /// Cursors that are live ones of the subscription asked about.
     live: Vec<(Token, u64)>,
-    /// The store's fatal cause.
-    failed: Option<ErrorCode>,
 }
 
 impl Host for Fake {
@@ -73,9 +71,6 @@ impl Host for Fake {
     }
     fn closed(&mut self) {
         self.closed += 1;
-    }
-    fn failed(&self) -> Option<ErrorCode> {
-        self.failed
     }
 }
 type S = Session<Fake>;

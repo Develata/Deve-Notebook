@@ -601,9 +601,8 @@ fn a_close_or_a_halt_inside_a_run() {
     assert!(pulls(&mut s).is_empty());
 }
 
-/// From a fatal cause on, every call is answered `StoreStopped`, those the
-/// session answers itself among them. Nothing is asked for and nothing that
-/// was queued starts.
+/// From a fatal cause on, no message is taken, nothing is asked for and
+/// nothing that was queued starts.
 #[test]
 fn a_failure_stops_every_call_and_every_push() {
     let mut s = streams(4, 8000);
@@ -611,22 +610,14 @@ fn a_failure_stops_every_call_and_every_push() {
     pulled(&mut s);
     give(&mut s, 1, 100, snapshot(1), None);
     assert!(pulls(&mut s).is_empty());
-    s.host_mut().failed = Some(ErrorCode::CounterOverflow);
+    s.fail(ErrorCode::CounterOverflow);
+    assert_eq!(s.cause(), Some(ErrorCode::CounterOverflow));
     assert_eq!(s.take_push(), None);
-    let one = |method: &'static str, params: Value| (method, params);
-    for (method, params) in [
-        one("stream.open", opening(2048)),
-        one(
-            "stream.ack",
-            json!({"subscription":1,"consumed_message":"1"}),
-        ),
-        one("stream.close", json!({"subscription":1})),
-        one("repo.status", json!({})),
-    ] {
-        // The session goes on taking calls: the Close is the host's.
-        let detail = refused(&mut s, method, params, "StoreStopped");
-        assert_eq!(detail["cause"], "CounterOverflow", "{method}");
-    }
+    assert!(!s.can_read());
+    assert!(matches!(
+        s.receive(0, Input::Text("{}")),
+        Err(SessionError::Paused)
+    ));
     assert!(s.host_mut().jobs.is_empty() && s.take_close().is_none());
     // A commit wakes a stream that has credit, and asks for nothing now.
     s.tip(9);

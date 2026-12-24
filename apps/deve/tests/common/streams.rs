@@ -71,6 +71,20 @@ impl Watch {
         self.0.log.lock().unwrap().clone()
     }
 
+    /// Each of `conns` was told to stop before the last answer to `served`
+    /// was handed over: at a fatal stop, the failing one.
+    pub fn told_before_answer(&self, conns: &[u64], served: u64) {
+        let log = self.log();
+        let answer = log.iter().rposition(|p| *p == Point::Answer(served));
+        let answer = answer.expect("an answer");
+        for &conn in conns {
+            assert!(
+                log[..answer].contains(&Point::Halt(conn)),
+                "{conn}: {log:?}"
+            );
+        }
+    }
+
     pub async fn until(&self, point: Point, count: usize) {
         let deadline = Instant::now() + WAIT;
         while self.count(point) < count {

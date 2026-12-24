@@ -271,9 +271,10 @@ fn a_failed_session_refresh_keeps_the_settled_answer() {
         .unwrap();
         let host = db.context.host_key;
         let session = engine.open_session(host).unwrap();
+        let (events, mut reached) = tokio::sync::mpsc::unbounded_channel();
         let services = Services {
             clock: Arc::new(|| Some(1)),
-            hooks: Arc::new(()),
+            hooks: Arc::new(Events(events)),
             log: None,
             scope: Some(Box::new(|run| {
                 faults::REFRESH.set(true);
@@ -288,7 +289,71 @@ fn a_failed_session_refresh_keeps_the_settled_answer() {
         let write = a.write(&Call::EntrySubmit(grant)).await;
         assert_eq!(committed(&write).op_count, 1);
         (&mut worker.stopped).await.unwrap();
+        // The connection had the cause before the answer it asked for.
+        let sent: Vec<Point> = std::iter::from_fn(|| reached.try_recv().ok())
+            .filter(|p| matches!(p, Point::Halt(_) | Point::Answer(_)))
+            .collect();
+        assert_eq!(sent, [Point::Halt(1), Point::Answer(1)]);
         a.disconnect().await;
+        worker.queue.wait_idle().await;
+        assert!(worker.shutdown().is_err());
+    });
+}
+
+/// A failed run of pushes has no answer to come ahead of: every connection has
+/// the cause at once, without a drain.
+#[cfg(feature = "testkit")]
+#[test]
+fn a_failed_run_of_pushes_tells_every_connection() {
+    run(async {
+        let db = Db::new();
+        let engine = Engine::new(
+            db.store(),
+            db.dir.path(),
+            8 << 20,
+            Box::new(DeviceKey::open(&db.config.device_dir).unwrap()),
+            Box::new(|| Some(1)),
+        )
+        .unwrap();
+        let host = db.context.host_key;
+        let session = engine.open_session(host).unwrap();
+        let (events, mut reached) = tokio::sync::mpsc::unbounded_channel();
+        let services = Services {
+            clock: Arc::new(|| Some(1)),
+            hooks: Arc::new(Events(events)),
+            log: None,
+            scope: Some(Box::new(|run| {
+                faults::PULL.set(true);
+                run()
+            })),
+        };
+        let instance = &db.context.instance.0;
+        let mut worker =
+            Worker::start(engine, session, host, &db.config, instance, services).unwrap();
+        let mut idle = db.register(&worker, 1);
+        let mut subscriber = db.connect(&worker, 2).await;
+        let open = Call::StreamOpen(StreamOpen {
+            branch: BranchId::MAIN,
+            scope: Scope::Tree,
+            window_bytes: 2 << 20,
+        });
+        assert!(matches!(
+            subscriber.call(&open).await,
+            Response::Result(Reply::StreamOpen(_))
+        ));
+        (&mut worker.stopped).await.unwrap();
+        let mut told = vec![Point::Halt(1), Point::Halt(2)];
+        while !told.is_empty() {
+            let point = reached.recv().await.expect("the engine tells both");
+            told.retain(|wanted| *wanted != point);
+        }
+        assert!(matches!(
+            idle.try_recv(),
+            Some(server::Completion::Halt(Some(ErrorCode::StoreIo)))
+        ));
+        assert!(idle.try_recv().is_none());
+        worker.queue.send(Job::Closed(1));
+        subscriber.disconnect().await;
         worker.queue.wait_idle().await;
         assert!(worker.shutdown().is_err());
     });

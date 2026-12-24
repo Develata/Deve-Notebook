@@ -38,6 +38,26 @@ fn run(f: impl Future<Output = ()>) {
     });
 }
 
+/// A clock that holds the engine's thread in the first write that asks it:
+/// the clock, the word that it is asked, and the way to let it go.
+fn held_clock() -> (
+    HostClock,
+    oneshot::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+) {
+    let (started, running) = oneshot::channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    let held = Mutex::new(Some((started, gate)));
+    let clock: HostClock = Arc::new(move || {
+        if let Some((started, gate)) = held.lock().unwrap().take() {
+            started.send(()).unwrap();
+            gate.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+        Some(1)
+    });
+    (clock, running, release)
+}
+
 struct Db {
     dir: tempfile::TempDir,
     config: Config,
@@ -167,6 +187,21 @@ impl Db {
             Response::Result(Reply::Hello(_))
         ));
         peer
+    }
+
+    /// A connection whose inbox the test reads itself.
+    fn register(&self, worker: &Worker, conn: u64) -> server::Inbox {
+        let (tx, inbox) = server::channel();
+        let reservation = Admission::new(self.config.limits.clone())
+            .unwrap()
+            .reserve()
+            .unwrap();
+        worker.queue.send(Job::Register {
+            conn,
+            tx,
+            guard: reservation.codec_guard(),
+        });
+        inbox
     }
 
     /// A connection that has not said `hello` yet.
@@ -411,7 +446,6 @@ fn arrival_order_before_lookup() {
     let db = Db::new();
     let (tx, rx) = mpsc::channel();
     let queue = Queue {
-        failed: Default::default(),
         tx,
         repo: db.config.repo,
         activity: Arc::default(),
@@ -743,34 +777,95 @@ fn fatal_write_has_unknown_outcome_and_stops_the_queue() {
         let db = Db::new();
         let mut store = db.store();
         store.fail_settlement_at(SettlementFault::AfterCommit);
-        let mut worker = db.start(db.engine(store), Arc::new(|| Some(1)), Arc::new(()));
+        // The failing write is held in its clock until the other is queued.
+        let (clock, running, release) = held_clock();
+        let (events, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut worker = db.start(db.engine(store), clock, Arc::new(Events(events)));
         let mut a = db.connect(&worker, 1).await;
         let mut b = db.connect(&worker, 2).await;
+        let mut idle = db.register(&worker, 3);
         let entry = Call::EntrySubmit(db.entry(1, &db.grant(1, Frontier::root())));
-        assert!(matches!(
-            a.call(&entry).await,
-            Response::Error(Error::StoreIo(FatalDetail {
-                outcome: Some(FatalOutcome::Unknown)
-            }))
-        ));
+        let other = Call::EntrySubmit(db.entry(2, &db.grant(2, Frontier::root())));
+        let first = tokio::task::spawn_local(async move {
+            assert!(matches!(
+                a.call(&entry).await,
+                Response::Error(Error::StoreIo(FatalDetail {
+                    outcome: Some(FatalOutcome::Unknown)
+                }))
+            ));
+            a
+        });
+        running.await.unwrap();
+        while rx.try_recv().is_ok() {}
+        let second = tokio::task::spawn_local(async move {
+            assert!(matches!(
+                b.call(&other).await,
+                Response::Error(Error::StoreStopped(StopCause {
+                    cause: ErrorCode::StoreIo
+                }))
+            ));
+            b
+        });
+        assert_eq!(rx.recv().await, Some(Point::Queued));
+        release.send(()).unwrap();
+        let (a, mut b) = (first.await.unwrap(), second.await.unwrap());
         (&mut worker.stopped).await.unwrap();
-        assert!(matches!(
-            b.call(&entry).await,
-            Response::Error(Error::StoreStopped(StopCause {
-                cause: ErrorCode::StoreIo
-            }))
-        ));
+        // Each connection was told to stop before the failing answer was handed
+        // over, so neither takes a message after it.
+        let sent: Vec<Point> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|p| matches!(p, Point::Halt(_) | Point::Answer(_)))
+            .collect();
+        let at = |wanted| sent.iter().position(|p| *p == wanted);
+        for conn in [1, 2] {
+            assert!(
+                at(Point::Halt(conn)).is_some_and(|halt| Some(halt) < at(Point::Answer(1))),
+                "{sent:?}"
+            );
+        }
         // A connection that comes after the stop is told so at `hello`.
-        let mut late = db.dial(&worker, 3).await;
+        let mut late = db.dial(&worker, 4).await;
         assert!(matches!(
             late.call(&hello()).await,
             Response::Error(Error::StoreStopped(StopCause {
                 cause: ErrorCode::StoreIo
             }))
         ));
+        // A call made now is never read: the drain's Close ends the wait.
+        let unread = tokio::task::spawn_local(async move {
+            let ended = b.client.call(&Call::RepoStatus(Empty {})).await;
+            assert!(ended.is_err(), "{ended:?}");
+            b
+        });
+        let mut after = db.register(&worker, 5);
+        let (done, drained) = oneshot::channel();
+        worker.queue.send(Job::Drain(done));
+        let b = unread.await.unwrap();
+        let mut closing = vec![Point::Close(3), Point::Close(5)];
+        while !closing.is_empty() {
+            let point = rx.recv().await.expect("the engine closes every connection");
+            closing.retain(|wanted| *wanted != point);
+        }
+        // A Close the engine sends after the failure comes with the cause, to
+        // the connection that was open then and to the one that came later.
+        let told = |inbox: &mut server::Inbox| -> Vec<server::Completion> {
+            std::iter::from_fn(|| inbox.try_recv()).collect()
+        };
+        use server::Completion::{Close, Halt};
+        const CAUSE: Option<ErrorCode> = Some(ErrorCode::StoreIo);
+        assert!(matches!(
+            told(&mut idle)[..],
+            [Halt(CAUSE), Halt(None), Halt(CAUSE), Close]
+        ));
+        assert!(matches!(
+            told(&mut after)[..],
+            [Halt(None), Halt(CAUSE), Close]
+        ));
+        worker.queue.send(Job::Closed(3));
+        worker.queue.send(Job::Closed(5));
         late.disconnect().await;
         a.disconnect().await;
         b.disconnect().await;
+        drained.await.unwrap();
         worker.queue.wait_idle().await;
         assert!(matches!(
             worker.shutdown(),

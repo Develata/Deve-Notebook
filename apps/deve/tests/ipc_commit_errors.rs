@@ -212,7 +212,11 @@ fn ipc_view_update_failure() {
             let prepared = prepare(&f).await;
             let call = prepared.write(&f, "new ");
             let (id, digest) = request(&call);
-            let host = faulted(&f, move |run| with_view_update_fault(1, fault, run));
+            let watch = Watch::default();
+            let host = f.start_with(|_, env| {
+                env.hooks = Arc::new(watch.clone());
+                env.engine_scope = Some(Box::new(move |run| with_view_update_fault(1, fault, run)));
+            });
             let mut subscriber = watching(&host, prepared.scope()).await;
             let expected = match fault {
                 ViewUpdateFault::Io => Error::StoreIo(unknown()),
@@ -223,6 +227,7 @@ fn ipc_view_update_failure() {
             subscriber.close(1011, cause).await;
             writer.error(Some("w"), expected).await;
             writer.close(1011, cause).await;
+            watch.told_before_answer(&[1, 2], 2);
             let stopped = stopped_by(host);
             assert_eq!(
                 matches!(stopped, StoreError::StoreCorrupt(_)),

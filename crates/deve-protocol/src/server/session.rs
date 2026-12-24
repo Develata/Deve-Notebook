@@ -75,14 +75,6 @@ pub trait Host {
     }
     /// A message came while [Host::draining], and was dropped.
     fn refused(&mut self) {}
-    /// The code of the store's fatal cause, once there is one. It is asked
-    /// before a call is taken, a push starts, a run is asked for and the
-    /// Close is sent. From then on every call is `StoreStopped`, nothing more
-    /// is asked for, nothing that still waits may start, and the driver
-    /// closes with this code (P6, "Failures").
-    fn failed(&self) -> Option<ErrorCode> {
-        None
-    }
 }
 
 /// Transport framing verdict.
@@ -184,6 +176,8 @@ pub struct Session<H: Host> {
     author: Option<ActorId>,
     phase: Phase,
     halted: bool,
+    /// The store's fatal cause, as [Session::fail] was given it.
+    cause: Option<ErrorCode>,
     sent_bind: bool,
     wrote: bool,
     flights: Flights,
@@ -214,6 +208,7 @@ impl<H: Host> Session<H> {
             author: None,
             phase: Phase::AwaitHello,
             halted: false,
+            cause: None,
             sent_bind: false,
             wrote: false,
             flights: Flights::default(),
@@ -267,6 +262,19 @@ impl<H: Host> Session<H> {
     pub fn halt(&mut self) {
         self.halted = true;
     }
+    /// [halt](Self::halt) for the store's fatal cause: from here on no message
+    /// is taken and no run is asked for, and the pushes that wait never start.
+    /// Call it where the cause arrives among the engine's completions, so that
+    /// the connection sees a prefix of the engine's order (P6, "Failures").
+    pub fn fail(&mut self, cause: ErrorCode) {
+        self.halt();
+        self.streams.drop_queued();
+        self.cause = Some(cause);
+    }
+    /// The cause [fail](Self::fail) was given: the Close's code.
+    pub fn cause(&self) -> Option<ErrorCode> {
+        self.cause
+    }
     /// Next deadline, also while reads are paused.
     pub fn deadline(&self) -> Option<u64> {
         self.assembly.deadline()
@@ -295,10 +303,6 @@ impl<H: Host> Session<H> {
     /// Take the next push of a stream. Ask after both replies, so that the
     /// answer to `stream.open` or `stream.resume` precedes its first push.
     pub fn take_push(&mut self) -> Option<String> {
-        // What is queued, and what a run still brings, never starts.
-        if self.host.failed().is_some() {
-            self.streams.drop_queued();
-        }
         let push = self.streams.take();
         if push.is_some() {
             self.pump();
@@ -349,7 +353,6 @@ impl<H: Host> Session<H> {
     fn pump(&mut self) {
         if !self.halted
             && matches!(self.phase, Phase::Ready | Phase::Binding(_))
-            && self.host.failed().is_none()
             && let Some(pull) = self.streams.next_pull(self.reservation.limits())
         {
             self.host.pull(pull);
@@ -420,17 +423,6 @@ impl<H: Host> Session<H> {
         )
         .expect("bounded refusal");
         self.local = Some(Local { text, _ticket: t });
-    }
-    /// `StoreStopped`, which unlike a refusal leaves the connection to the
-    /// host's Close, as the host's own answers with that code do.
-    fn stopped(&mut self, t: Ticket, cause: ErrorCode) {
-        let error = Error::StoreStopped(StopCause { cause });
-        let text =
-            encode(Outgoing::Error(Some(t.id()), &error), self.max()).expect("bounded refusal");
-        self.local = Some(Local {
-            text,
-            _ticket: Some(t),
-        });
     }
     /// Complete the suspended hello. Input resumes only after handoff.
     pub fn opened(&mut self, t: Ticket, author: Option<ActorId>) -> Result<(), SessionError> {
@@ -515,11 +507,6 @@ impl<H: Host> Session<H> {
             text.len(),
             pending.as_ref().ok().map(|p| p.method),
         );
-        // After a fatal cause every call is answered alike, the calls this
-        // session answers itself among them. The host's Close follows.
-        if let Some(cause) = self.host.failed() {
-            return self.stopped(t, cause);
-        }
         let p = match pending {
             Ok(p) => p,
             Err(e) => return self.refuse(Some(t), e),
