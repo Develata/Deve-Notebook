@@ -16,8 +16,8 @@ use crate::read::Scope;
 use crate::version::{self, ViewTarget};
 use crate::{Engine, TextRun};
 use deve_ledger::store::{
-    DeliveryHeads, DeliveryPosition, LiveCutInvalid, Result, StoreError, TextView, TreeView,
-    frontier_heap_bytes,
+    DeliveryHeads, DeliveryPosition, ErrorClass, LiveCutInvalid, Result, StoreError, TextView,
+    TreeView, frontier_heap_bytes,
 };
 use deve_model::{BranchId, Frontier, Target};
 
@@ -463,7 +463,9 @@ impl Engine {
     ) -> Result<StreamStep> {
         let result = self.page(branch, scope, at, offset, limit, sink);
         // Some of it is found outside a read, which would have stopped.
-        if let Err(error @ StoreError::StoreCorrupt(_)) = &result {
+        if let Err(error) = &result
+            && error.class() == ErrorClass::Corrupt
+        {
             self.reader.stop_after_commit_error(error);
         }
         result

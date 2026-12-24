@@ -20,6 +20,8 @@ pub enum ViewUpdateFault {
     Io,
     /// Corruption discovered while reading the admitted log.
     Corrupt,
+    /// The same, found by redb.
+    RedbCorrupt,
 }
 
 /// Where a one-shot view fault fires on the writer thread.
@@ -65,6 +67,7 @@ fn fire_view_fault(fault: ViewUpdateFault) -> Result<()> {
     match fault {
         ViewUpdateFault::Io => Err(std::io::Error::other("view update test fault").into()),
         ViewUpdateFault::Corrupt => Err(StoreError::StoreCorrupt("view update test fault")),
+        ViewUpdateFault::RedbCorrupt => Err(redb_corrupt()),
     }
 }
 
@@ -477,6 +480,27 @@ pub enum LockFault {
     Unlock,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum RebuildFault {
+    BeforeCommit,
+    RedbCorrupt,
+}
+
+impl RebuildFault {
+    pub(super) fn error(self) -> StoreError {
+        match self {
+            Self::BeforeCommit => StoreError::InjectedRebuildFault,
+            Self::RedbCorrupt => redb_corrupt(),
+        }
+    }
+}
+
+/// What redb returns for a page it finds wrong, in an operation other than a
+/// commit.
+fn redb_corrupt() -> StoreError {
+    redb::StorageError::Corrupted("injected".into()).into()
+}
+
 /// One-shot error injection during settlement.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SettlementFault {
@@ -492,6 +516,8 @@ pub enum SettlementFault {
     PublishedCommit,
     /// After redb committed, before returning the answer.
     AfterCommit,
+    /// The commit fails as when redb finds a page wrong. Nothing is committed.
+    CorruptCommit,
 }
 
 #[derive(Default)]
@@ -500,6 +526,11 @@ pub(super) struct Fault(Option<SettlementFault>);
 impl Fault {
     pub(super) fn before_commit(&mut self, io: &super::backend::Counts) -> Result<()> {
         self.check(SettlementFault::BeforeCommit)?;
+        if self.0 == Some(SettlementFault::CorruptCommit) {
+            self.0 = None;
+            let found = redb::StorageError::Corrupted("injected".into());
+            return Err(StoreError::Commit(redb::CommitError::Storage(found)));
+        }
         if self.0 == Some(SettlementFault::PublishedCommit) {
             self.0 = None;
             io.fail_publication();
@@ -739,7 +770,12 @@ impl Store {
 
     /// Interrupts the next rebuild just before committing.
     pub fn fail_rebuild_before_commit(&mut self) {
-        self.rebuild_fault = true;
+        self.rebuild_fault = Some(RebuildFault::BeforeCommit);
+    }
+
+    /// Ends the next rebuild there with the corruption redb would report.
+    pub fn fail_rebuild_with_redb_corruption(&mut self) {
+        self.rebuild_fault = Some(RebuildFault::RedbCorrupt);
     }
 
     /// Schedules one error the next time this handle reaches the point.

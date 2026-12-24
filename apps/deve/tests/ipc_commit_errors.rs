@@ -13,7 +13,8 @@ use common::{
 };
 use deve_app::host::{self, Config, Env, Hooks, Point};
 use deve_ledger::store::{
-    RequestStatus, Store, StoreError, ViewUpdateFault, with_repair_observer, with_view_update_fault,
+    ErrorClass, RequestStatus, Store, StoreError, ViewUpdateFault, with_repair_observer,
+    with_view_update_fault,
 };
 use deve_model::wire::*;
 use deve_protocol::{client::Client, limits::HostLimits};
@@ -207,6 +208,7 @@ fn ipc_view_update_failure() {
         for (fault, cause) in [
             (ViewUpdateFault::Io, "StoreIo"),
             (ViewUpdateFault::Corrupt, "StoreCorrupt"),
+            (ViewUpdateFault::RedbCorrupt, "StoreCorrupt"),
         ] {
             let f = Fixture::initialized();
             let prepared = prepare(&f).await;
@@ -220,7 +222,9 @@ fn ipc_view_update_failure() {
             let mut subscriber = watching(&host, prepared.scope()).await;
             let expected = match fault {
                 ViewUpdateFault::Io => Error::StoreIo(unknown()),
-                ViewUpdateFault::Corrupt => Error::StoreCorrupt(unknown()),
+                ViewUpdateFault::Corrupt | ViewUpdateFault::RedbCorrupt => {
+                    Error::StoreCorrupt(unknown())
+                }
             };
             let (mut writer, _) = host.connected().await;
             writer.call("w", &call).await;
@@ -230,8 +234,8 @@ fn ipc_view_update_failure() {
             watch.told_before_answer(&[1, 2], 2);
             let stopped = stopped_by(host);
             assert_eq!(
-                matches!(stopped, StoreError::StoreCorrupt(_)),
-                matches!(fault, ViewUpdateFault::Corrupt),
+                stopped.class() == ErrorClass::Corrupt,
+                !matches!(fault, ViewUpdateFault::Io),
                 "{stopped:?}"
             );
 

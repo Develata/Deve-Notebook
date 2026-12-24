@@ -11,8 +11,8 @@ use deve_core::{
     TextRun, TreeChange, ViewDelta, WideScope,
 };
 use deve_ledger::store::{
-    DeliveryBudget, DeliveryPosition, LiveCutInvalid, StoreError, ViewUpdateFault, ViewUpdatePoint,
-    with_view_update_fault,
+    DeliveryBudget, DeliveryPosition, ErrorClass, LiveCutInvalid, StoreError, ViewUpdateFault,
+    ViewUpdatePoint, with_view_update_fault,
 };
 use deve_model::ActorId;
 use deve_model::IntentKey;
@@ -692,6 +692,7 @@ fn a_page_that_fails_ends_like_any_read() {
         (ViewUpdatePoint::Entry(1), ViewUpdateFault::Io),
         (ViewUpdatePoint::LiveCut, ViewUpdateFault::Io),
         (ViewUpdatePoint::Entry(1), ViewUpdateFault::Corrupt),
+        (ViewUpdatePoint::Entry(1), ViewUpdateFault::RedbCorrupt),
     ];
     for (point, fault) in faults {
         let (_dir, mut e, mut client) = behind();
@@ -708,8 +709,9 @@ fn a_page_that_fails_ends_like_any_read() {
                 assert!(client.commit(&mut e, 1, &mut |_| {}).is_some());
             }
             // Corruption found by any read stops the store.
-            ViewUpdateFault::Corrupt => {
-                assert!(matches!(result, Err(StoreError::StoreCorrupt(_))));
+            ViewUpdateFault::Corrupt | ViewUpdateFault::RedbCorrupt => {
+                let error = result.unwrap_err();
+                assert_eq!(error.class(), ErrorClass::Corrupt, "{error:?}");
                 assert!(matches!(
                     reader.initialized(),
                     Err(StoreError::StoreStopped)

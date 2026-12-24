@@ -11,7 +11,7 @@ use super::{
 };
 use deve_core::{Engine, Session};
 use deve_ledger::store::{
-    StoreError,
+    ErrorClass, StoreError,
     codec::{RequestKey, Section},
 };
 use deve_model::{RepoId, SignerKey, wire::*};
@@ -723,9 +723,9 @@ impl Writer {
 
     /// The code of the first cause, once there is one.
     fn cause(&self) -> ErrorCode {
-        match self.failure {
-            Some(StoreError::StoreCorrupt(_)) => ErrorCode::StoreCorrupt,
-            Some(StoreError::CounterOverflow) => ErrorCode::CounterOverflow,
+        match self.failure.as_ref().map(StoreError::class) {
+            Some(ErrorClass::Corrupt) => ErrorCode::StoreCorrupt,
+            Some(ErrorClass::CounterOverflow) => ErrorCode::CounterOverflow,
             _ => ErrorCode::StoreIo,
         }
     }

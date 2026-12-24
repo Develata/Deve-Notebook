@@ -11,7 +11,7 @@ use crate::{
     key_file::uid,
 };
 use deve_core::Engine;
-use deve_ledger::store::{Store, StoreError};
+use deve_ledger::store::{ErrorClass, Store, StoreError};
 use deve_model::{
     SignerKey,
     code::Code,
@@ -134,11 +134,15 @@ fn io_failure(step: &str, e: io::Error) -> RunError {
 
 pub(super) fn store_failure(e: StoreError) -> StartFailure {
     use StoreError::*;
+    match e.class() {
+        ErrorClass::Corrupt => return failure(Code::StoreCorrupt),
+        ErrorClass::CounterOverflow => return failure(Code::CounterOverflow),
+        ErrorClass::Other => {}
+    }
     failure(match e {
         StoreMissing => Code::StoreMissing,
         StoreLocked => Code::StoreLocked,
         LocksUnsupported(_) => Code::LocksUnsupported,
-        StoreCorrupt(_) | Descriptor(_) => Code::StoreCorrupt,
         DerivedMissing => Code::DerivedMissing,
         SchemaUnsupported(found) => {
             let mut error = failure(Code::SchemaUnsupported);
@@ -147,7 +151,6 @@ pub(super) fn store_failure(e: StoreError) -> StartFailure {
         }
         PinMismatch => Code::PinMismatch,
         LimitsLowered => Code::LimitsLowered,
-        CounterOverflow => Code::CounterOverflow,
         // No start code for a bad decoder configuration, stopped handle,
         // batch or feature-only faults. Never invent a stored schema number.
         NoDecoder(_) | StoreStopped | BatchTooLarge | Io(_) | Redb(_) | Commit(_) => Code::StoreIo,

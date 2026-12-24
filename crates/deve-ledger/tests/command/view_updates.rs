@@ -33,7 +33,11 @@ fn admit_fixture(store: &mut Store, world: &World) -> CommitInfo {
 #[test]
 fn command_view_update_errors_keep_class_and_leave_the_stop_to_the_caller() {
     for text in [false, true] {
-        for fault in [ViewUpdateFault::Io, ViewUpdateFault::Corrupt] {
+        for fault in [
+            ViewUpdateFault::Io,
+            ViewUpdateFault::Corrupt,
+            ViewUpdateFault::RedbCorrupt,
+        ] {
             let world = World::build();
             let (_db, mut store) = Database::create();
             let reader = store.reader();
@@ -67,10 +71,13 @@ fn command_view_update_errors_keep_class_and_leave_the_stop_to_the_caller() {
                     failure,
                     Err(StoreError::StoreCorrupt("view update test fault"))
                 )),
+                ViewUpdateFault::RedbCorrupt => {
+                    assert!(matches!(failure, Err(StoreError::Redb(_))))
+                }
             }
             // As any read: corruption stops the store, another error does
             // not. A caller acting for a durable commit stops it itself.
-            let corrupt = matches!(fault, ViewUpdateFault::Corrupt);
+            let corrupt = !matches!(fault, ViewUpdateFault::Io);
             assert_eq!(
                 matches!(reader.initialized(), Err(StoreError::StoreStopped)),
                 corrupt,

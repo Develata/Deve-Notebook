@@ -6,9 +6,9 @@ use super::support::{Signed, World, branch};
 use super::*;
 use deve_ledger::store::codec::{Detail, Failing};
 use deve_ledger::store::{
-    AdmittedKind, AliasChange, CommandSettlement, CrashEvent, DeviceSignError, FramePlan, Limits,
-    Prepared, Result, SettlementFault, StoreError, with_command_parked, with_commit_failure,
-    with_crash_observer,
+    AdmittedKind, AliasChange, CommandSettlement, CrashEvent, DeviceSignError, ErrorClass,
+    FramePlan, Limits, Prepared, Result, SettlementFault, StoreError, with_command_parked,
+    with_commit_failure, with_crash_observer,
 };
 use deve_ledger::{Hold, Response, State};
 use deve_model::{
@@ -1621,4 +1621,25 @@ fn a_failed_restoration_does_not_replace_the_storage_error_before_it() {
         );
         assert_eq!(reopened(&db, store), before, "{point:?}");
     }
+}
+
+/// Corruption that redb finds in a commit stops the store, as corruption this
+/// crate finds does. Nothing of the command is kept.
+#[test]
+fn corruption_redb_finds_stops_a_commit() {
+    let world = World::build();
+    let (db, mut store) = Database::create();
+    deliver(&mut store, &world, &["g1"]);
+    let before = tables(&store);
+    store.fail_settlement_at(SettlementFault::CorruptCommit);
+    let refused = Prepared::Refused {
+        code: Code::OutOfRange,
+        detail: Detail::None.into(),
+    };
+    let found = command(&mut store, 1, refused).unwrap_err();
+    assert!(matches!(found, StoreError::Commit(_)), "{found:?}");
+    assert_eq!(found.class(), ErrorClass::Corrupt);
+    let later = store.deliver(&frame(world.get("c0")), CLOCK);
+    assert!(matches!(later, Err(StoreError::StoreStopped)), "{later:?}");
+    assert_eq!(reopened(&db, store), before);
 }

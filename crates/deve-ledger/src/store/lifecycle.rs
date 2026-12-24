@@ -5,7 +5,8 @@ use super::Point;
 use super::bytes::{self, Reader};
 use super::disk::{ReadRows, Tab, WriteRows};
 use super::{
-    Clock, CommitInfo, Limits, Options, Result, Store, StoreError, commits, engine, immediate,
+    Clock, CommitInfo, ErrorClass, Limits, Options, Result, Store, StoreError, commits, engine,
+    immediate,
 };
 use crate::decode::{AdmittedRow, parse_admitted};
 use crate::{
@@ -190,7 +191,7 @@ fn open_locked(
         #[cfg(feature = "testkit")]
         observations,
         #[cfg(feature = "testkit")]
-        rebuild_fault: false,
+        rebuild_fault: None,
     };
     let info = if options.limits != old_limits {
         let (_, info) = store.run_delivery_with(
@@ -307,7 +308,7 @@ pub(super) fn recover(directory: &Path, pin: RepoId, options: Options<'_>) -> Re
         &versions,
         options.entropy,
         #[cfg(feature = "testkit")]
-        false,
+        None,
         #[cfg(feature = "testkit")]
         false,
     )?;
@@ -362,15 +363,10 @@ fn connect(
     let connect = || super::metrics_open::timed(|p| &mut p.redb, connect);
     connect().map_err(|e| match e {
         redb::DatabaseError::DatabaseAlreadyOpen => StoreError::StoreLocked,
-        redb::DatabaseError::Storage(redb::StorageError::Corrupted(_)) => {
-            StoreError::StoreCorrupt("redb")
-        }
-        redb::DatabaseError::Storage(redb::StorageError::Io(ref err))
-            if err.kind() == io::ErrorKind::InvalidData =>
-        {
-            StoreError::StoreCorrupt("redb")
-        }
-        other => other.into(),
+        other => match StoreError::from(other) {
+            error if error.class() == ErrorClass::Corrupt => StoreError::StoreCorrupt("redb"),
+            error => error,
+        },
     })
 }
 

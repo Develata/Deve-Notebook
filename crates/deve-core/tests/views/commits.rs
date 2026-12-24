@@ -364,6 +364,7 @@ fn update_failure(point: ViewUpdatePoint, fault: ViewUpdateFault) {
             result,
             Err(StoreError::StoreCorrupt("view update test fault"))
         )),
+        ViewUpdateFault::RedbCorrupt => assert!(matches!(result, Err(StoreError::Redb(_)))),
     }
     let completed = match point {
         ViewUpdatePoint::LiveCut => 0,
@@ -415,6 +416,11 @@ fn views_second_update_io_stops_without_partial_events() {
 #[test]
 fn views_second_update_corruption_stops_without_partial_events() {
     update_failure(ViewUpdatePoint::Entry(2), ViewUpdateFault::Corrupt);
+}
+
+#[test]
+fn views_second_update_redb_corruption_stops_without_partial_events() {
+    update_failure(ViewUpdatePoint::Entry(2), ViewUpdateFault::RedbCorrupt);
 }
 
 #[test]

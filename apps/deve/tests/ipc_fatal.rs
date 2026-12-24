@@ -348,6 +348,43 @@ fn ipc_corruption_stop() {
     });
 }
 
+/// Corruption that redb itself finds, in a read: the caller, the call queued
+/// behind it and both Closes name it as corruption this crate finds.
+#[test]
+fn ipc_redb_corruption_stop() {
+    run(async {
+        let f = Fixture::initialized();
+        let prepared = prepare(&f).await;
+        let watch = Watch::default();
+        let host = f.start_with(|_, env| {
+            env.hooks = Arc::new(watch.clone());
+            env.engine_scope = Some(Box::new(|run| {
+                let fault = ViewUpdateFault::RedbCorrupt;
+                with_view_update_fault(ViewUpdatePoint::LiveCut, fault, run)
+            }));
+        });
+        let read = resume(
+            prepared.scope(),
+            prepared.cursor.clone(),
+            prepared.fingerprint,
+        );
+        let write = prepared.write(&f, "new ");
+        let (mut reader, mut writer) = queued(&host, &watch, &read, &write).await;
+        let fatal = Error::StoreCorrupt(FatalDetail { outcome: None });
+        reader.error(Some("a"), fatal).await;
+        reader.close(1011, "StoreCorrupt").await;
+        let stopped = Error::StoreStopped(StopCause {
+            cause: ErrorCode::StoreCorrupt,
+        });
+        writer.error(Some("b"), stopped).await;
+        writer.close(1011, "StoreCorrupt").await;
+        watch.told_before_answer(&[1, 2], 1);
+        let error = stopped_by(host);
+        assert!(matches!(error, StoreError::Redb(_)), "{error:?}");
+        assert_eq!(recorded(&f, &write), RequestStatus::Unknown);
+    });
+}
+
 #[test]
 fn ipc_read_io_stop() {
     run(async {

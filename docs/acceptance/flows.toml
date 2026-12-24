@@ -5399,6 +5399,22 @@ lane = "linux+macos"
 tests = [{ binary = "deve::ipc_fatal", test = "ipc_corruption_stop" }]
 
 [[flows]]
+id = "store_redb_corruption"
+outcome = "Corruption that redb finds is named as corruption this crate finds is: the host reports StoreCorrupt to the caller, to the call queued behind it and in both Closes, and the store stops from a read, a rebuild and a commit."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Failures (part 8)"
+quote = "corruption that redb finds, in either of the errors redb wraps it in, is `StoreCorrupt` like this crate's own"
+covers = ["fatal", "StoreCorrupt"]
+state = "required"
+mode = "automated"
+lane = "linux+macos"
+features = ["deve-ledger/store", "deve-ledger/testkit"]
+tests = [{ binary = "deve::ipc_fatal", test = "ipc_redb_corruption_stop" }, { binary = "deve-ledger", test = "store::tests::errors_redb_finds_are_classed_as_its_own" }, { binary = "deve-ledger::command", test = "transaction::corruption_redb_finds_stops_a_commit" }, { binary = "deve-ledger::integrity", test = "checks::corruption_redb_finds_stops_a_rebuild" }]
+
+[[flows]]
 id = "ipc_stale_socket"
 outcome = "When a stale socket file exists, only the process holding the matching database lock can remove it and publish the endpoint, while a file, or a listener that holds no database lock, at the name gets EndpointRefused:NameInUse and stays."
 surface = "ipc"
