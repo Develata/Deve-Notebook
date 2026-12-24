@@ -79,7 +79,7 @@ What stays without a partner is gone, or new. **The names come first, then the t
 
 - **One transaction for all that the scan found about names:** a `Move` for each node that was renamed, moved, made or deleted, and the records with their files as they are now. It also ends the open publishes and renames of these documents.
 - **A record whose file has another text than it says gets no size and no times in it.** That says durably that the text is still to be read, and no scan skips such a file, whatever its size and times are. They are written by the transaction that takes the text in.
-- **The [bound of 100,000 ops](3-intake.md#a-text-that-cannot-be-entered) holds here too.** What is beyond it waits for the next scan, as if it had been done later. New files wait so without a question. More changes of names than that are [too much at once](#a-file-is-gone), and the user is asked first. After `resume` they go in by portions, one for each scan, and the stored yes holds until a scan leaves nothing for a later one, and has found no file missing for the first time. So nobody is asked twice, also not after a kill. Each portion has an intent of its own, so an undo takes back one.
+- **The [bound of 100,000 ops](3-intake.md#a-text-that-cannot-be-entered) holds here too.** What is beyond it waits for the next scan, as if it had been done later. New files wait so without a question. More changes of names than that are [too much at once](#a-file-is-gone), and the user is asked first. Either answer is a yes to the names, since they [go by the scan after both](3-publish.md#after-a-restore-or-a-copy); after `restore` a missing file is written again and not taken for a deletion. They go in by portions, one for each scan, and the stored yes holds until a scan leaves nothing for a later one, and has found no file missing for the first time. So nobody is asked twice, also not after a kill. Each portion has an intent of its own, so an undo takes back one.
 - **Then one transaction for each text** that is to be read: an ordinary [intake](3-intake.md#what-is-written). After a crash in between, the next scan goes on.
 
 | Outside | What comes out |
@@ -122,7 +122,7 @@ It becomes a document: a `Move` that creates the node, with a record of an empty
 **Too much at once is not taken for a deletion.** The folder is **halted** if:
 
 - the path of the folder leads to another directory than before, or to none, or its `folder.json` is missing or another;
-- or the changes of names of one scan, without the new files, would need more than 100,000 ops, and the user has not yet said yes to them;
+- or the changes of names of one scan, without the new files, would need more than 100,000 ops, and the user has not answered yet;
 - or, of the documents that had a file ten minutes ago, more than half and at least 10 are missing, or all of at least 2. A sync tool may take them away one by one;
 - or [another host was here](3-publish.md#one-host-in-the-folder), or something was put back.
 

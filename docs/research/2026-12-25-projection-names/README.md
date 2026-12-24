@@ -61,4 +61,5 @@ python3 -I names_model.py [random walks]     # three to five minutes on four cor
 - **A number that is given out again.** Where a folder has identity, it is taken as certain. [The trial](../../../experiments/projection-trials/RESULTS.md#which-file-it-is) says where it is.
 - **What the listing costs,** and the 10 seconds: "missing" means missing in two scans.
 - Hard links, links, names that differ in case only, ignored files, more than one level of directories, a folder that is halted for anything but too many names, the first scan.
+- **The answer that the notebook is right.** The user always says here that the files are.
 - **A rename that falls between the host's look and its swap.** The swap then takes the other document's file, whose text becomes an edit of this one, and that document goes to the trash with its history. Nothing is lost. The spec names it as a limit.
