@@ -2,8 +2,9 @@
 
   chars       diff v1 as signed (docs/work/2-p5.md, 6b): trim, Myers over characters, a budget, else
               the whole middle is replaced.
-  lines       If the two texts differ in line breaks alone: the smallest change of CR and LF, gap by gap
-              (within the budget, where neither of two runs of breaks lies in the other).
+  lines       If the two texts differ in line breaks alone: the smallest change of CR and LF, gap by gap.
+              Where neither of two runs of breaks lies in the other this is a search, which goes up to a
+              distance of 10,000 whatever its work (`exact`); beyond that the run is replaced as a whole.
               Else the same search over whole lines first. A line is known by its text without white
               space at its ends, and the whole run of CR and LF after it belongs to it. A line that
               stays, and what lies between two that stay, then goes through `chars`; a block of which
@@ -31,6 +32,7 @@ from collections import Counter
 
 D_MAX, W_MAX = 10**4, 10**7  # the pair proposed in 2-p5.md; not signed yet
 LINES_MAX = 2**20  # a text with more lines is compared by characters only
+BREAKS_MAX = 10**5  # breaks that this search may change in one save; more are too many changes
 CRUMB = 4  # kept runs shorter than this on average mean a block written anew
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -41,7 +43,11 @@ spec.loader.exec_module(v1)
 
 class Budget:
     def __init__(self, w=W_MAX, d=D_MAX):
-        self.w, self.d, self.used, self.fell = w, d, 0, 0
+        self.w, self.d, self.used, self.fell, self.breaks = w, d, 0, 0, 0
+
+
+class TooManyChanges(Exception):
+    pass
 
 
 def myers(a, b, budget):
@@ -122,6 +128,48 @@ def backtrack(n, m, rounds, d_end, k):
     return "".join(reversed(moves))
 
 
+def exact(a, b, d_max):
+    """The moves of `myers`, with no bound but the distance. For each point it keeps one bit, by which move it was
+    reached, and no number: the moves are read back along the diagonals, and the snakes come out again going forward."""
+    n, m = len(a), len(b)
+    off = n + m + 1
+    v, rounds = array("i", [-1]) * (2 * off + 1), []
+    for d in range(d_max + 1):
+        lo, hi = max(-d, -m), min(d, n)
+        lo += (lo + d) % 2
+        row = bytearray()
+        for k in range(lo, hi + 1, 2):
+            xr, xd = v[off + k - 1], v[off + k + 1]
+            right = 0 <= xr < n
+            down = xd >= 0 and xd - k - 1 < m
+            down = down and (not right or k == -d or (k != d and xr < xd))
+            row.append(down)
+            x = 0 if d == 0 else xd if down else xr + 1 if right else -1
+            if x >= 0:
+                while x < n and x - k < m and a[x] == b[x - k]:
+                    x += 1
+            v[off + k] = x
+            if x == n and x - k == m:
+                path = []
+                for row, first in [(row, lo), *reversed(rounds)][:-1]:
+                    path.append("D" if row[(k - first) // 2] else "R")
+                    k += 1 if path[-1] == "D" else -1
+                return forward(a, b, path[::-1])
+        rounds.append((row, lo))
+    return None
+
+
+def forward(a, b, path):
+    out, x, y = [], 0, 0
+    for move in [*path, ""]:
+        while x < len(a) and y < len(b) and a[x] == b[y]:
+            out.append("M")
+            x, y = x + 1, y + 1
+        out.append(move)
+        x, y = x + (move == "R"), y + (move == "D")
+    return "".join(out)
+
+
 def char_hunks(a, b, base, budget):
     """diff v1 without its slide: hunks (position, deleted, inserted) in the coordinates of a + base."""
     p, s = v1.trim(a, b)
@@ -161,21 +209,22 @@ def split(text):
     return [(m.start(), m[1].strip(" \t")) for m in LINE.finditer(text) if m[0]]
 
 
-def breaks_alone(a, b, budget):
+def breaks_alone(a, b, budget, whole):
     """The hunks if a and b differ in nothing but CR and LF, else None. Every other character stays, so the
-    smallest change is the smallest one in each gap between two of them."""
+    smallest change is the smallest one in each gap between two of them. `whole`: by the search that only the
+    distance bounds, else within the work of the save."""
     strip = str.maketrans("", "", "\r\n")
     if a.translate(strip) != b.translate(strip):
         return None
     out, at = [], 0
     for x, y in zip(re.split(r"[^\r\n]", a), re.split(r"[^\r\n]", b), strict=True):
         if x != y:
-            out += gap(x, y, at, budget)
+            out += gap(x, y, at, budget, whole)
         at += len(x) + 1
     return v1.slide(a, joined(out))[0]
 
 
-def gap(a, b, base, budget):
+def gap(a, b, base, budget, whole):
     if a in ("", b) or not b or not set(a) & set(b):
         return [(base, len(a), b)]
     for old, new, turned in ((a, b, False), (b, a, True)):  # one lies in the other, as in every plain conversion
@@ -189,11 +238,22 @@ def gap(a, b, base, budget):
             if start < len(new):
                 out.append((base + start, len(new) - start, "") if turned else (base + at, 0, new[start:]))
             return out
-    return char_hunks(a, b, base, budget)
+    if not whole:
+        return char_hunks(a, b, base, budget)
+    p, s = v1.trim(a, b)
+    a, b = a[p:len(a) - s], b[p:len(b) - s]
+    moves = exact(a, b, budget.d)
+    budget.breaks += budget.d if moves is None else len(moves) - moves.count("M")
+    if budget.breaks > BREAKS_MAX:
+        raise TooManyChanges
+    if moves is None:
+        budget.fell += 1
+        return [(base + p, len(a), b)]
+    return grouped(moves, b, base + p)
 
 
-def by_lines(a, b, budget, kept_lines):
-    alone = breaks_alone(a, b, budget)
+def by_lines(a, b, budget, kept_lines, whole=True):
+    alone = breaks_alone(a, b, budget, whole)
     if alone is not None:
         return alone
     la, lb = split(a), split(b)
@@ -236,7 +296,7 @@ def joined(hunks):
     return out
 
 
-def lines(a, b, budget):
+def lines(a, b, budget, whole=True):
     def kept(x, y, budget):
         p, s = v1.trim(x, y)
         mid_x, mid_y = x[p:len(x) - s], y[p:len(y) - s]
@@ -249,7 +309,7 @@ def lines(a, b, budget):
                 pairs.append((i, j))
             i, j = i + (move != "D"), j + (move != "R")
         return pairs + [(len(x) - s + k, len(y) - s + k) for k in range(s)]
-    return by_lines(a, b, budget, kept)
+    return by_lines(a, b, budget, kept, whole)
 
 
 def histogram(a, b, budget):
@@ -552,6 +612,7 @@ def check_reference(cases=3000):
         assert chars(a, b, budget) == hunks, (a, b, d, w)
         if trace["reason"] == "myers":
             assert budget.used == trace["w"]
+        assert exact(a, b, d) == myers(a, b, Budget(10**9, d)), (a, b, d)
         for way in (lines, histogram):
             judge(type("D", (), dict(old=a, text=b, ids=[]))(), way(a, b, Budget(w, d)))
 
@@ -584,11 +645,25 @@ def check_breaks():
             assert only(hunks, a) and size(hunks) == smallest_breaks(a, b), (a, b, hunks)
             n += 1
     LINES_MAX = bound
-    # The limit: in one gap neither run lies in the other, and more than D_MAX breaks change. Then the run is replaced.
-    for k, want in ((2_000, 4_000), (6_000, 24_000)):
-        a, b = "a" + "\r" * k + "\n" * k + "b", "a" + "\n" * k + "\r" * k + "b"
-        hunks = lines(a, b, Budget())
+    # In one gap neither run lies in the other: the smallest change up to a distance of D_MAX, however much work that
+    # is, and beyond it the run is replaced. Within the work of the save (`whole=False`, the rule before the third
+    # review) 3,000 of each are given up already.
+    turned = lambda k: ("a" + "\r" * k + "\n" * k + "b", "a" + "\n" * k + "\r" * k + "b")
+    for k, want, whole in ((3_000, 6_000, True), (5_000, 10_000, True), (5_001, 20_004, True), (3_000, 12_000, False)):
+        a, b = turned(k)
+        hunks = lines(a, b, Budget(), whole)
         assert only(hunks, a) and size(hunks) == want, size(hunks)
+    # One save changes at most BREAKS_MAX breaks in this way. With small bounds:
+    global BREAKS_MAX
+    BREAKS_MAX, bound = 100, BREAKS_MAX
+    ten = [turned(10) for _ in range(6)]
+    for many, d, over in ((5, 99, False), (6, 99, True), (5, 19, False), (6, 19, True)):
+        try:
+            lines("".join(a for a, _ in ten[:many]), "".join(b for _, b in ten[:many]), Budget(d=d))
+            assert not over
+        except TooManyChanges:
+            assert over
+    BREAKS_MAX = bound
     # The same while a line is changed elsewhere: the smallest change of the whole, by the full table.
     for _ in range(300):
         words = [w + str(i) for i, w in enumerate(r.sample(["alphabet", "boundary", "coupling", "diameter", "exponent"], 4))]

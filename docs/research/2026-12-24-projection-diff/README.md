@@ -4,16 +4,16 @@
 
 1. **The diff compares lines first, then the characters inside the lines that differ.** Diff v1 (`docs/work/2-p5.md`, 6b) gives up on two saves that people make: changing all line breaks of a long file, and indenting 2,000 lines. It then replaces the whole text, and every character loses its identity and its author. Lines first keeps all of them, with no second search algorithm: the same search runs over lines and then over characters.
 2. **Nothing in a saved file says which version its writer had loaded.** The rule takes the nearest of the versions that lay in the file. Taking always the last one undid the host's own edits in every such history. The rule undid one in 0.3 % and asked in 5 %.
-3. **Whatever a save takes back is marked.** In all 61,824 small histories, and in all random ones, a piece that came to the file and is gone after the save has a mark. Without a mark went only a deletion of the host's that came back in part, in 0.1 %.
+3. **Whatever a save takes back is marked.** In all 88,992 small histories, and in all random ones, a piece that came to the file and is gone from the document after the save has a mark. Without a mark went only a deletion of the host's that came back in part, in 0.1 %.
 4. **The host must notice when it no longer knows the old version,** and ask. Without that rule 94 % of such histories undo an edit, more than half of them with no mark.
 
-*Revised on 2026-12-25 after two reviews.* The first: `diffs.py` found more changes than needed where a line break was replaced by a longer run of them, and `bases.py` is new. The second: a version counts as the last one if only saves lie between them, and that comes before the question which is nearest, in the text as it always did in the script; a deletion that comes back is measured on the characters; [three more small cases](#small-cases); and the limit of the comparison of breaks has a check.
+*Revised on 2026-12-25 after three reviews.* The first: `diffs.py` found more changes than needed where a line break was replaced by a longer run of them, and `bases.py` is new. The second: a version counts as the last one if only saves lie between them, and that comes before the question which is nearest, in the text as it always did in the script; a deletion that comes back is measured on the characters; [three more small cases](#small-cases); and the limit of the comparison of breaks has a check. The third: a change of breaks alone is the smallest up to a distance of 10,000 in each gap, where before the work of the save cut in at about a third of that; and the marks are taken from the document after the save, not from the saved text alone.
 
 Both scripts are models in Python. Nothing here is product code, and no times are given (D68): work is counted in steps of the search.
 
 | File | What |
 |---|---|
-| `diffs.py` | Three ways to compare, on 21 cases whose true history is known. Run: `python3 -I diffs.py [case ...]`, half a minute |
+| `diffs.py` | Three ways to compare, on 21 cases whose true history is known. Run: `python3 -I diffs.py [case ...]`, a minute and a half |
 | [`diff_v1.py`](../2026-12-15-p5-diff/diff_v1.py) | Diff v1 as P5 defines it, in another folder. Both scripts use its search and its slide |
 | `bases.py` | The rule for the version to compare with: on five sequences with two possible writers, on every small history, and on random ones, with one part left out at a time. Run: `python3 -I bases.py [histories]`, seven minutes on four cores for the 1,500 below |
 
@@ -22,7 +22,7 @@ Both scripts are models in Python. Nothing here is product code, and no times ar
 Each case is built from characters that carry identities, so that the script can count what a diff gets wrong. **Lost** is a character that was kept and that the diff deletes and enters again: its identity and author change. The three ways:
 
 - **`chars`** is diff v1: Myers' search over characters, with the bounds `D_max = 10⁴` and `W_max = 10⁷` that 6b proposes. If a bound is reached, the middle is replaced whole. The script first checks this copy against the reference implementation on 3,000 random pairs.
-- **`lines`** runs the same search over lines. A line owns the whole run of line breaks after it, and two lines count as equal if they differ only in spaces, tabs or that run. Texts that differ in line breaks alone are compared break by break: without a bound where one run of breaks lies in the other, as in every conversion, and else within the budget. Inside each pair of such lines, and inside each block that has no partner, it runs `chars`. A block whose kept runs are shorter than 4 characters on average is replaced whole, because such runs are letters that two unrelated sentences share.
+- **`lines`** runs the same search over lines. A line owns the whole run of line breaks after it, and two lines count as equal if they differ only in spaces, tabs or that run. Texts that differ in line breaks alone are compared break by break: without a search where one run of breaks lies in the other, as in every conversion, and else by the same search with no bound but the distance of 10⁴ (`exact`). It needs one bit for each point that it visits. Inside each pair of such lines, and inside each block that has no partner, it runs `chars`. A block whose kept runs are shorter than 4 characters on average is replaced whole, because such runs are letters that two unrelated sentences share.
 - **`histogram`** is `lines` with git's rule for the lines: begin at the rarest line that both have.
 
 | Case (characters) | `chars`: lost, changes, work | `lines`: lost, changes, work |
@@ -41,7 +41,8 @@ Each case is built from characters that carry identities, so that the script can
 The other cases (one word, one paragraph, the last line break, an item in a list of equal items, both ends of 1 MB and so on) come out alike in all three. `python3 -I diffs.py` prints them all.
 
 - **ADR 0022 asks** that a change of line breaks changes nothing but line breaks. The script asserts this of `lines` in all five such cases, and that the change is the smallest there is: for every pair of runs of up to four breaks, and for 3,000 random texts. `chars` fails it for a long file.
-- **One limit, also with a check:** 6,000 CR and then 6,000 LF, in one gap between two letters, become 6,000 LF and then 6,000 CR. The smallest change is 12,000 characters and above the bound of 10,000, so the run is replaced whole. Nothing but breaks changes there either.
+- **One limit, also with a check:** 5,000 CR and then 5,000 LF, in one gap between two letters, become 5,000 LF and then 5,000 CR by the smallest change, which is 10,000 characters. With 5,001 of each it is above the bound, and the run is replaced whole. Nothing but breaks changes there either.
+- **The work of the save does not bound this search.** If it did, 3,000 of each would be replaced whole, 12,000 characters in place of 6,000: the search takes 1.8·10⁷ steps. The script keeps that rule as a control. What bounds it instead is the sum over all gaps of a save: at most 100,000 breaks changed, where a run that is replaced counts as 10,000. More are `TooManyChanges`. `exact` finds the same moves as diff v1's search on the 3,000 random pairs.
 - **`histogram` is not worth a second algorithm.** Its results are those of `lines` in every case, at half the work in some.
 - **A text written anew costs the most.** The bound on the work holds there: what is left when it is reached is replaced whole.
 
@@ -101,7 +102,11 @@ Each is a check in `bases.py`. `N` is the last version that the file held.
 | The same, and `Xabcdef1234` is on the list although it was never in the file | the same | the same | `abcdef123`, with marks: `X` and `4` are gone | Why a publish that did not get to its swap must not put its version on the list. **The random histories do not show this:** the shares were the same with and without it, so that kind was left out |
 | `ab`, then `ac` by the app | `ac` | `ad` | asked | Equally near to two versions |
 | `ab`, then `ac` by a save | `ac` | `ad` | `ad`, with a mark | Only a save lies between, so both answers are the same |
+| `a`, then `a`, 24 × `x`, `b` by the app | `ab` | `a`, 24 × `x` | `a`, with a mark | The save shows the piece, but the app has deleted the `x` meanwhile, and nothing of it is left |
+| `ab`; a program has read `abXY`, and a loss of power took that out of the file and off the list | `abXY` | `abXYc` | asked | `XY` would stand twice. Where the text differs more, the question can be missed |
 | `ab`, then `aXY` by the app | `aXY` | `abXY` | `abXY`, with a mark | A limit: a program that still has `ab` typed `XY` after `b`. The right text would be `aXYXY` or a question |
+
+**Every small history:** all histories of two edits, each by the app or by a save, with `MAIN` at the last version or one edit ahead of it, and then one edit by a program that had loaded any of the three versions. From `a` 10,500, from `aa` 51,324, and from `a` with an insertion of two characters, where one byte in a row already shows a piece, 27,168. In that last kind the control fails: if the marks go by the saved text alone, a piece is gone without one.
 
 ### Where the script differs from the spec
 

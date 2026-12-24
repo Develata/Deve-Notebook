@@ -19,6 +19,8 @@ The rule (`decide`), with one switch for each part, so that a part can be left o
 
 A mark names each piece that came to the file since the oldest version on the list and of which E shows
 nothing, neither the whole nor a run of 24 bytes; and each piece that went and is back, whole or 24 bytes of it.
+`merged`: the same is asked of the document after the save, as MAIN may have deleted what E still shows: a piece has a
+mark too if neither all that MAIN had of it nor 24 bytes in a row are left there.
 
 Each outcome is compared with the merge from the version that was truly loaded:
 
@@ -44,7 +46,7 @@ sys.modules["diffs"] = diffs
 spec.loader.exec_module(diffs)
 
 TRACE = 24  # bytes
-PARTS = frozenset("return evidence nearest saves touch slide twice cut".split())
+PARTS = frozenset("return evidence nearest saves touch slide twice cut merged".split())
 
 
 class Log:
@@ -133,19 +135,33 @@ def windows(text):
     return {text[i:i + TRACE] for i in range(len(text) - TRACE + 1)}
 
 
+def shows(left, kept):
+    """Do the characters `kept` have all of `left`, or 24 bytes in a row?"""
+    if all(i in kept for i, _ in left):
+        return True
+    best, at = 0, []
+    for i, c in left:
+        at = [*at, c] if i in kept else []
+        best = max(best, bytes_run(at))
+    return best >= TRACE
+
+
+def undone_after(log, pieces, base, hunks, main):
+    """The pieces that the merge undoes, whatever E shows."""
+    now = Log("")
+    now.seq = list(log.seq)
+    got = now.apply(base, hunks, main)
+    fresh = set().union(*(windows("".join(c for _, c in run)) for run in now.runs(got - main, got)))
+    return [p for p in pieces if p[2] and not shows([x for x in p[3] if x[0] in main], got)
+            or not p[2] and not fresh.isdisjoint(windows("".join(c for _, c in p[3])))]
+
+
 def undone(piece, n, kept, text_n, draft):
     """A piece that came: does E show nothing of it? `kept` are the characters of N that stay in E.
     A piece that went: has E the whole of it once more than N, or a run of 24 bytes that N has not?"""
     _, _, came, run = piece
     if came:
-        left = [x for x in run if x[0] in n]
-        if not left or all(i in kept for i, _ in left):
-            return False
-        best, at = 0, []
-        for i, c in left:
-            at = [*at, c] if i in kept else []
-            best = max(best, bytes_run(at))
-        return best < TRACE
+        return not shows([x for x in run if x[0] in n], kept)
     text = "".join(c for _, c in run)
     return draft.count(text) > text_n.count(text) or not (windows(text) & windows(draft)) <= windows(text_n)
 
@@ -168,7 +184,7 @@ def decide(log, versions, main, draft, cut=(), parts=PARTS, w=diffs.W_MAX):
         exact = [i for i, t in enumerate(texts) if t == draft]
         if not (exact and "return" in parts):
             for i in range(1, len(texts)):
-                edits[i] = diffs.lines(texts[i], draft, budget)
+                edits[i] = diffs.lines(texts[i], draft, budget, whole=False)
             possible = [i for i in edits if not i or "evidence" not in parts or not any(
                 share(t, "".join(c for _, c in run)) for _, _, t in edits[i] if t
                 for at, _, came, run in pieces if came and at < i)]
@@ -192,6 +208,9 @@ def decide(log, versions, main, draft, cut=(), parts=PARTS, w=diffs.W_MAX):
         older = news(log, [versions[-1], *cut])
         if any(who == "app" and undone(p, n, kept, texts[0], draft) for p in older for who in [p[1]]):
             return None, "old version unknown", ()
+    if "merged" in parts:
+        after = undone_after(log, pieces, base, edits[k], main)
+        lost = tuple(p for p in pieces if p in lost or p in after)
     return base, edits[k], lost
 
 
@@ -317,7 +336,7 @@ def outcome(log, versions, main, loaded, mine, forgotten, parts):
 
 
 RULES = {"always the last version": frozenset(), "the nearest, and nothing else": frozenset({"nearest"}), "the rule": PARTS} | {
-    f"without `{x}`": PARTS - {x} for x in ("return", "evidence", "saves", "touch", "cut")}
+    f"without `{x}`": PARTS - {x} for x in ("return", "evidence", "saves", "touch", "cut")}  # `merged` has a control of its own in `main`
 
 
 def measure(job):
@@ -369,6 +388,10 @@ def small_cases():
     # A long piece shows in part: its writer had it, however much of the rest is gone
     long = "the agent wrote this whole passage, and most of it is not wanted. "
     assert case([("ab" + long * 2, app), ("ab", app)], "ab" + long * 2, "ab" + long[:30]) == ("ab" + long[:30], 0)
+    # The same, but the app has deleted meanwhile what the save still shows: nothing of the piece is left, and it is marked
+    assert case([("a" + "x" * 24 + "b", app), ("a", app)], "ab", "a" + "x" * 24) == ("a", 1)
+    # A program had read XY, and a loss of power took that version out of the file and off the list: asked
+    assert case([("ab", app)], "abXY", "abXYc") == ("stands twice", 0)
 
 
 def one_edit(text, fresh):
@@ -379,13 +402,15 @@ def one_edit(text, fresh):
             yield [(p, 1, fresh)]
 
 
-def every_small_history(start):
+def every_small_history(start, x="x", trace=24, parts=PARTS):
     """All histories of two versions after `start`, each one edit, of the app or a save; MAIN at N or one edit ahead;
-    a program that had loaded any of the three makes one edit. The promise holds for each."""
-    seen, asked = 0, 0
+    a program that had loaded any of the three makes one edit. The promise holds for each. `x`: what the first edit
+    brings; `trace`: how many bytes in a row show a piece."""
+    global TRACE
+    seen, asked, TRACE = 0, 0, trace
     first = Log(start)
     v0 = frozenset(i for i, _ in first.seq)
-    for h1 in one_edit(start, "x"):
+    for h1 in one_edit(start, x):
         for h2, by1, by2 in ((h, a, b) for h in one_edit(diffs.v1.replay(start, h1), "y") for a in ("app", "save") for b in ("app", "save")):
             log = Log("")
             log.seq = list(first.seq)
@@ -401,21 +426,28 @@ def every_small_history(start):
                     for h in one_edit(text, "w"):
                         now = Log("")
                         now.seq = list(here.seq)
-                        base, hunks, marks = decide(now, versions, main, diffs.v1.replay(text, h))
+                        base, hunks, marks = decide(now, versions, main, diffs.v1.replay(text, h), parts=parts)
                         seen += 1
                         if base is None:
                             asked += 1
                         else:
                             promise(now, versions, main, now.apply(base, hunks, main), marks)
-    return f"all {seen:,} small histories from `{start}`: nothing is gone without a mark; {100 * asked / seen:.0f} % asked"
+    TRACE = 24
+    return f"all {seen:,} small histories from `{start}` with `{x}`, {trace} bytes: nothing is gone without a mark; {100 * asked / seen:.0f} % asked"
 
 
 def main():
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 1500
     small_cases()
     print("the sequences with two possible writers come out as the spec says")
-    for start in ("a", "aa"):
-        print(every_small_history(start))
+    for args in (("a",), ("aa",), ("a", "xy", 1)):
+        print(every_small_history(*args))
+    try:
+        every_small_history("a", "xy", 1, PARTS - {"merged"})
+        sys.exit("MISSED: the marks go by the save alone")
+    except AssertionError as e:
+        print(f"caught: the marks go by the save alone: {e}")
+        globals()["TRACE"] = 24
     print()
     print("| The writer had loaded | Rule | Right | Asked | Undone | without a mark | Kept | Other |\n|---|---|---|---|---|---|---|---|")
     table = {}
