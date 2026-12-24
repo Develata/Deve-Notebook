@@ -94,7 +94,6 @@ pub(crate) struct BlockId(pub u64);
 
 #[derive(Debug)]
 pub(crate) struct Block {
-    #[cfg_attr(not(test), expect(dead_code, reason = "R3 keeps layouts under it"))]
     pub id: BlockId,
     /// Where the block starts in the text.
     pub at: u32,
@@ -340,6 +339,21 @@ impl Document {
         block.at as usize..(block.at + block.body.len) as usize
     }
 
+    /// The text of a block.
+    pub(crate) fn source(&self, block: &Block) -> &str {
+        &self.text[self.range(block)]
+    }
+
+    /// Every byte of the text is in one of them. There is at least one.
+    pub(crate) fn blocks(&self) -> &[Block] {
+        &self.blocks
+    }
+
+    #[cfg(test)]
+    pub(crate) fn work(&self) -> Work {
+        self.work
+    }
+
     fn wrong(&self, given: TextRevision) -> DocumentError {
         DocumentError::Revision {
             have: self.revision,
@@ -408,17 +422,6 @@ impl Document {
         work.steps = read.steps;
         work.faults = read.faults;
         self.work = work;
-    }
-}
-
-#[cfg_attr(not(test), expect(dead_code, reason = "R3 reads the blocks"))]
-impl Document {
-    pub(crate) fn blocks(&self) -> &[Block] {
-        &self.blocks
-    }
-
-    pub(crate) fn work(&self) -> Work {
-        self.work
     }
 }
 

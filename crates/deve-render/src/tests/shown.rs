@@ -223,6 +223,8 @@ fn objects_and_links_know_their_source() {
     // One without text is not shown.
     assert_eq!(shown.links.len(), 1);
     let link = &shown.links[0];
+    // An address in the text of a link is no link of its own.
+    assert_eq!(super::shown::shown("[www.a.b](u)", Live)[0].links.len(), 1);
     assert_eq!(source(&link.source), "[a**b**](u)");
     assert_eq!(
         &shown.text[link.shown.start as usize..link.shown.end as usize],
@@ -250,6 +252,9 @@ fn check(source: &str, shown: &Shown) {
             Way::Whole => assert!(!displayed.is_empty()),
             Way::Nothing => assert_eq!(displayed, ""),
         }
+    }
+    for two in shown.links.windows(2) {
+        assert!(two[0].shown.end <= two[1].shown.start, "one in another");
     }
     let mut at = 0;
     for (i, unit) in shown.units.iter().enumerate() {

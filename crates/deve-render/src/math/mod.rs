@@ -191,10 +191,12 @@ impl Engine {
     }
 
     /// Forgets every result.
+    #[cfg(test)]
     pub(crate) fn clear(&mut self) {
         self.formulas.clear();
     }
 
+    #[cfg(test)]
     pub(crate) fn work(&self) -> Work {
         self.work
     }

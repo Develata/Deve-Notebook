@@ -21,23 +21,37 @@ impl Length {
     }
 }
 
-/// The size of a viewport or of an image.
+/// The size of a viewport, or of all that can be scrolled to.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Size {
-    /// From left to right.
-    pub width: Length,
-    /// From top to bottom.
-    pub height: Length,
+    width: f32,
+    height: f32,
 }
 
 impl Size {
-    /// A size, unless one of the numbers is no [`Length`].
+    /// A size, unless one of the numbers is no [`Length`]. One in an answer can
+    /// be larger.
     #[must_use]
     pub fn new(width: f32, height: f32) -> Option<Self> {
-        Some(Self {
-            width: Length::new(width)?,
-            height: Length::new(height)?,
-        })
+        let (width, height) = (Length::new(width)?, Length::new(height)?);
+        Some(Self::of(width.get(), height.get()))
+    }
+
+    /// The size of a content, which can be higher than any viewport.
+    pub(crate) fn of(width: f32, height: f32) -> Self {
+        Self { width, height }
+    }
+
+    /// From left to right.
+    #[must_use]
+    pub fn width(self) -> f32 {
+        self.width
+    }
+
+    /// From top to bottom.
+    #[must_use]
+    pub fn height(self) -> f32 {
+        self.height
     }
 }
 

@@ -1,0 +1,171 @@
+//! A document with a view of it, as a host has them, and texts to look at.
+
+use std::{cell::RefCell, rc::Rc};
+
+use proptest::prelude::*;
+
+use super::{document, font, settings};
+use crate::{
+    changes::{Affinity, Pos},
+    document::{Document, Edit, TextRevision},
+    geometry::{Delta, Point, Rect, Size},
+    query::Layout,
+    resources::{Limits, Resources},
+    settings::{Mode, Settings},
+    source::tests::any_text,
+    view::{Input, Report, Scroll, Selection, View},
+};
+
+pub(super) fn resources() -> Resources {
+    Resources::new(font::fonts(), Limits { formulas: 1 << 20 }).unwrap()
+}
+
+pub(super) fn before(offset: usize) -> Pos {
+    let affinity = Affinity::Before;
+    Pos { offset, affinity }
+}
+
+pub(super) fn after(offset: usize) -> Pos {
+    let affinity = Affinity::After;
+    Pos { offset, affinity }
+}
+
+pub(super) fn caret(head: Pos) -> Selection {
+    Selection { anchor: head, head }
+}
+
+pub(super) fn point(x: f32, y: f32) -> Point {
+    Point::new(x, y).unwrap()
+}
+
+/// Down, if it is positive.
+pub(super) fn by(y: f32) -> Scroll {
+    Scroll::By(Delta::new(0.0, y).unwrap())
+}
+
+/// The text area is 20 narrower than the viewport, and at most 400 wide.
+pub(super) struct Pane {
+    pub doc: Document,
+    pub res: Rc<RefCell<Resources>>,
+    pub view: View,
+    pub settings: Settings,
+    pub size: Size,
+    pub selections: Vec<Selection>,
+}
+
+impl Pane {
+    pub fn new(text: &str, mode: Mode, width: f32, height: f32) -> Self {
+        Self::with(
+            &Rc::new(RefCell::new(resources())),
+            text,
+            mode,
+            width,
+            height,
+        )
+    }
+
+    /// One that shares its resources with others.
+    pub fn with(
+        res: &Rc<RefCell<Resources>>,
+        text: &str,
+        mode: Mode,
+        width: f32,
+        height: f32,
+    ) -> Self {
+        let doc = document(text);
+        Self {
+            view: View::new(&doc),
+            doc,
+            res: Rc::clone(res),
+            settings: settings(mode),
+            size: Size::new(width, height).unwrap(),
+            selections: Vec::new(),
+        }
+    }
+
+    pub fn update(&mut self, scroll: Scroll) -> Report {
+        let input = Input {
+            revision: self.doc.revision(),
+            settings: &self.settings,
+            viewport: self.size,
+            scroll,
+            selections: &self.selections,
+        };
+        let res = &mut self.res.borrow_mut();
+        self.view.update(&self.doc, res, &input).unwrap()
+    }
+
+    pub fn show(&self) -> Layout<'_> {
+        let stamp = self.view.stamp().unwrap();
+        self.view.layout(&self.doc, stamp).unwrap()
+    }
+
+    /// Replaces `range`, and moves the selections along.
+    pub fn edit(&mut self, range: std::ops::Range<usize>, text: &str) {
+        let from = self.doc.revision();
+        let to = TextRevision(from.0 + 1);
+        self.doc.edit(from, to, &[Edit { range, text }]).unwrap();
+        for selection in &mut self.selections {
+            for at in [&mut selection.anchor, &mut selection.head] {
+                *at = self.doc.map(from, *at).unwrap();
+            }
+        }
+    }
+
+    /// Lays out everything, so that no height is an estimate.
+    pub fn finish(&mut self) {
+        let res = &mut self.res.borrow_mut();
+        let left = self.view.advance(&self.doc, res, usize::MAX).unwrap();
+        assert_eq!(left.remaining, 0);
+    }
+
+    /// The lines on screen: what they show, and where.
+    pub fn screen(&self) -> Vec<(String, Rect)> {
+        let lines = self.show().lines();
+        lines.map(|l| (l.text.to_owned(), l.rect)).collect()
+    }
+
+    /// The upper edge of the line that shows `text`.
+    pub fn y(&self, text: &str) -> f32 {
+        let lines = self.screen();
+        let line = lines.iter().find(|l| l.0 == text);
+        line.unwrap_or_else(|| panic!("{text:?} is not in {lines:?}"))
+            .1
+            .y
+    }
+}
+
+/// Texts of up to `pieces` pieces, with what layout can get wrong beside what
+/// reading can.
+pub(super) fn any_page(pieces: usize) -> impl Strategy<Value = String> {
+    let more = [
+        "word words wordless ",
+        "אבג",
+        "א ב, ",
+        "12 ",
+        "ffi",
+        "e\u{301}",
+        "\u{301}",
+        "&fjlig;",
+        "&NotEqualTilde;",
+        "$x^2$",
+        "$\\frac{a}{b}$",
+        "$\\href{u}{x}+\\href{v}{y}$",
+        "$$\\frac{a}{b}$$",
+        "\n\n$$\nx\n$$\n\n",
+        "[a **b** c](u)",
+        "[ab אבג cd](v)",
+        "[^n]",
+        "\n\n# H ",
+        "\n\n",
+        "\n\n",
+        "\n",
+        "- [x] ",
+        "\n\n***\n\n",
+        "\u{fffc}",
+        "一二三四五。",
+    ];
+    let more = prop::sample::select(more.to_vec()).prop_map(str::to_owned);
+    let piece = prop_oneof![3 => more, 1 => any_text()];
+    prop::collection::vec(piece, 0..pieces).prop_map(|v| v.concat())
+}

@@ -473,6 +473,7 @@ impl Fonts {
             .map_or(Stretch::Normal, |f| f.stretch)
     }
 
+    #[cfg(test)]
     pub(crate) fn work(&self) -> Work {
         self.work
     }

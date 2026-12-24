@@ -58,7 +58,7 @@ pub struct Metrics {
     pub indent: Length,
     /// Around code.
     pub padding: Length,
-    /// The least space above and below a formula that is higher than its line.
+    /// The least space between a formula and the upper and lower edge of its line.
     pub space: Length,
     /// The least space at the left and at the right.
     pub margin: Length,

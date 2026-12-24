@@ -82,6 +82,7 @@ impl<K: Clone + Eq + Hash, V: Clone> ByteLru<K, V> {
         });
     }
 
+    #[cfg(test)]
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
         self.order.clear();

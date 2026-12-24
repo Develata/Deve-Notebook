@@ -103,6 +103,7 @@ pub(crate) struct Shown {
     pub pieces: Vec<Piece>,
     pub looks: Vec<Look>,
     pub objects: Vec<Object>,
+    /// In the order of the text. None is inside of another one.
     pub links: Vec<Link>,
     /// None for a block that shows nothing.
     pub units: Vec<Unit>,

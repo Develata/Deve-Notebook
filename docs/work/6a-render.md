@@ -348,10 +348,10 @@ All of them read the same layout, in coordinates of the viewport and logical uni
 impl Layout<'_> {
     // About a place in the text, wherever it is:
     pub fn snap(&self, at: Pos) -> Result<Pos, QueryError>;                    // to a stop
-    pub fn caret(&self, at: Place) -> Result<Caret, QueryError>;
+    pub fn caret(&self, at: Pos) -> Result<Caret, QueryError>;                 // a Place, see "Open: composition"
     pub fn step(&self, from: Pos, step: Step) -> Result<Pos, QueryError>;
     pub fn line(&self, at: Pos) -> Result<Line<'_>, QueryError>;               // range, rectangle, displayed text
-    pub fn beside(&self, at: Pos, side: Side) -> Result<Option<Object>, QueryError>;
+    pub fn beside(&self, at: Pos, side: Affinity) -> Result<Option<Object>, QueryError>;
     pub fn page(&self, number: u32) -> Result<Page, QueryError>;               // Page { number, range, rect, exact }
     pub fn paint_page(&self, number: u32, out: &mut DisplayList) -> Result<(), QueryError>;
     // About the viewport, which is always laid out:
@@ -395,11 +395,14 @@ pub struct Link<'a> { pub range: Range<usize>, pub class: TargetClass, pub targe
 - **Hidden syntax makes one stop out of several offsets.** In `a**b**` between `a` and `b` it has two names: `{1, Before}`, the end of what precedes, and `{3, After}`, the start of what follows. `step` never goes from one name to the other; `hit` gives the one on the side of the character that was hit.
 - **`snap`** takes any position to a stop: `Before` to the nearest one at or before it, `After` to the nearest one at or after it, and to the only one left at the ends of the text. `caret`, `step` and `beside` do this themselves. The view never changes a selection.
 - `Step` is `Left`, `Right` (as seen on screen), `Previous`, `Next` (in the text), `Up { x }`, `Down { x }`, `LineStart`, `LineEnd`. Movement by words is the editor's, over the source text, with `snap` at its end.
+- **`Left` and `Right` cross what stands there on screen,** also where the direction changes. At the end of a row they cross the next character of the text, since both rows meet in one stop. Where a text ends on screen, they go on to the text below or above it, by its direction.
+- **`Up` in the first line goes to its start, `Down` in the last one to its end.** At the ends of the text every step stays where it is.
+- **A replacement that is longer than a row** is cut like a word, and has its stops in the first and the last of its rows. `Up` and `Down` pass over a row without a stop.
 
 **Objects and links.** `Hit` answers two questions. `object` is what lies there in place of text: `range` is its source, with its delimiters. `link` is what a gesture there would open: the innermost link at the point, whether Markdown or a formula made it (`\href`, `\url`).
 
 - **Links inside a formula** come with their target, class and rectangle, also in the companion preview. `\href{a.md}{x}+\href{b.md}{y}` has two. Their `range` is that of the formula, since RaTeX does not say where a part of a formula stands in its source.
-- **A link that runs over several lines** is listed by `links` once for each, with its rectangle there. The one in a `Hit` has the rectangle at the point.
+- **A link that runs over several lines** is listed by `links` once for each, with its rectangle there, and more often in a line where the direction changes inside of it. The order is that of the text, an inner link before the one around it. The one in a `Hit` has the rectangle at the point.
 - **One policy for all links** (ADR 0022 §5): the crate classifies, the host acts. Whether a relative target lies inside the repository is for the host to find out, on the object that it opens.
 - **A plain click edits, a gesture opens.** A plain click moves the caret to `hit.at`, for a formula its nearer edge, and that reveals the source (D66). The explicit gesture opens `hit.link` and moves no caret, so nothing is revealed. Which gesture it is, the platform decides; in `Preview` and in a read-only view it can be the plain click. A formula shown as source has no link to hit but the one in its companion.
 - **D66, Backspace:** `beside(caret, Before)` says whether a formula ends there. The editor then moves the caret to its range, which reveals the source. No key deletes a formula whole.
@@ -801,7 +804,7 @@ pub struct Metrics {
     pub gap: Length,            // Preview: in place of the blank lines between two blocks
     pub indent: Length,         // of a list item, a quote and a footnote
     pub padding: Length,        // around code
-    pub space: Length,          // least space above and below a formula that is higher than its line
+    pub space: Length,          // least space between a formula and the upper and lower edge of its line
     pub margin: Length,         // least space at the sides
     pub column: Length,         // the widest text; a wider viewport has it in the middle
 }
@@ -862,7 +865,7 @@ A face is refused, with its index, if it cannot be read, has no name, or has no 
 
 ### The places in a block
 
-A **stop** is a boundary of a grapheme in the displayed text that is not inside of a replacement. An object is always a grapheme of its own, also with an accent behind it. Each stop has two names: the end of the last visible piece before it, and the start of the first one after it. At the start and the end of a unit there is one, since hidden syntax there has nothing on its other side. A block that shows nothing has no row and no stop. `NoSuchPlace` is also the answer in a document that shows nothing at all, and `hit` gives offset 0 there.
+A **stop** is a boundary of a grapheme in the displayed text that is not inside of a replacement. An object is always a grapheme of its own, also with an accent behind it. Each stop has two names: the end of the last visible piece before it, and the start of the first one after it. At the start and the end of a unit there is one, since hidden syntax there has nothing on its other side. A place in that syntax belongs to its line for both affinities: in `a\n> b` the place before `>` goes to the start of `b` and not to the end of `a`. A block that shows nothing has no row and no stop. `NoSuchPlace` is also the answer in a document that shows nothing at all, and `hit` gives offset 0 there.
 
 **Blank lines** are rows in `Live` and in `Source`, and one `gap` without a stop in `Preview`. **Definitions and front matter** are source in `Live`, and nothing in `Preview`, as in HTML.
 
@@ -870,7 +873,7 @@ A **stop** is a boundary of a grapheme in the displayed text that is not inside 
 
 A Fenwick tree over the blocks, each node with a height and with the number of estimates below it. It answers "which block is at y", "where is block b", "how many estimates lie between" and "which is the next estimate" in O(log B), and takes a new height in O(log B). A new list of blocks builds it again in O(B), beside a parse that is O(text) anyway.
 
-**Heights are whole multiples of 1/64,** and the tree adds integers. With `f32` a tree that was updated would differ from a fresh one, and a long document would lose the last pixel. A block that shows nothing has the height 0 without being laid out, so a frame passes over 100,000 definitions in one step.
+**Heights are whole multiples of 1/64,** and the tree adds integers. With `f32` a tree that was updated would differ from a fresh one, and a long document would lose the last pixel. A block that shows nothing has the height 0 and is never laid out, so a frame passes over 100,000 definitions in one step.
 
 A layout is kept under the `BlockId`, for the settings and the width it was made with. The palette is not among these. What R5 and R8 add (revealed ranges, sizes of images, numbers and references) belongs to the key of the block that has them.
 
@@ -878,9 +881,11 @@ A layout is kept under the `BlockId`, for the settings and the width it was made
 
 1. Blocks that did not change keep their height and their layout.
 2. The line that stays is found in the layout before: the one with the head of the main selection if it was on screen, else the first visible one. If the text has changed since, the head is the earlier one, brought along by `Document::map`. A movement is applied to it.
-3. Its block is laid out, then the ones below up to one screen beyond the viewport, and the ones above likewise. Positions are measured from the line that stays, so a height that comes out differently moves the others.
+3. Its block is laid out, then the ones below up to one screen beyond the viewport, and the ones above likewise. Positions are measured from the line that stays, so a height that comes out differently moves the others. If a movement takes that line further away than one screen, the height index says what comes on screen, and what lies between is not laid out.
 4. At the ends of the document the position is cut, and step 3 fills what came into view.
-5. Layouts further away are dropped; their heights stay.
+5. Layouts further away are dropped; their heights stay. If no line is near, as between two long stretches without text, the next one is kept as well, so that every point has a nearest line.
+
+**What is laid out depends on what is where on the screen** and not on the block that the frame began with. So an update without news lays out nothing, drops nothing and keeps the stamp.
 
 **Counted, not timed:** the blocks that an `update` lays out, the words it shapes, and the faces of the host in use.
 
@@ -891,9 +896,10 @@ They need fonts that every machine has. A small builder in the test code makes t
 - The displayed text of random documents in all three modes: the pieces cover source and text, every stop has a name that leads back to it, nothing visible lies between the two names of a stop, and `Source` has the lines of the text.
 - The rows and frames of each kind of block, with their places. For random documents the height that is known without a layout is the one with it.
 - Rows against a plain second implementation that tries every break, on random words, blanks, objects, directions and widths. The order against UAX 9 on single clusters.
-- Every offset of a text has a caret. `Next` from the start meets every stop once, and `Previous` the same ones backwards. A `hit` on a caret gives its place.
-- After any edits, movements and changes of size, what is on screen and every height equal those of a new view.
-- A line that stays keeps its place to 1/64 while all else changes.
+- **Queries,** `tests/query.rs`, on random texts and widths: every offset of a text has a caret. `Next` from the start meets every stop once, and `Previous` the same ones backwards. A `hit` on a caret gives its place. `Left` and `Right` undo each other, and without a change of direction they are `Previous` and `Next`. `Up` and `Down` go to the next row that has a stop.
+- **The view,** `tests/view.rs`: after any edits, movements and changes of size and settings, what is on screen equals what a new view shows at that place, and every height that is known is the right one. One stamp has one set of answers, and an update without news keeps it.
+- A view without height gives the same answers as one that shows all, after one `prepare` for each question. Under its stamp no answer changes meanwhile.
+- A line that stays keeps its place to 1/64 while all else changes. The sequences B1, B2, B5 and B6.
 - The costs above, as numbers; a unit with 4 times the words and styles takes 4 times the steps.
 - No panic: no fonts, a width of 0, each of the seven characters that separate paragraphs in UAX 9 (compared with cosmic-text's own reading over the first 65,536 characters), a mark behind a formula.
 

@@ -19,8 +19,11 @@ use crate::{
 /// 1/64 of a logical unit.
 pub(crate) type Units = i64;
 
+/// A length beyond this one is cut, so that a few of them can be added.
+const LONGEST: f32 = (1_i64 << 52) as f32;
+
 pub(crate) fn units(length: f32) -> Units {
-    (length * 64.0).round() as Units
+    (length * 64.0).round().clamp(-LONGEST, LONGEST) as Units
 }
 
 pub(crate) fn length(units: Units) -> f32 {

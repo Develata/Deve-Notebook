@@ -4,28 +4,34 @@
 //! window system, and it reads no file, clock or environment. The work item is
 //! `docs/work/6a-render.md`.
 
-#[allow(dead_code)]
 mod block;
 mod changes;
 mod document;
-#[allow(dead_code)]
 mod fonts;
 mod geometry;
-#[allow(dead_code)]
+mod heights;
 mod math;
+mod query;
+mod resources;
 mod settings;
-#[allow(dead_code)]
 mod shown;
 mod source;
+mod stops;
 mod target;
 #[cfg(test)]
 mod tests;
-#[allow(dead_code)]
 mod text;
+mod view;
 
 pub use changes::{Affinity, Pos};
 pub use document::{Document, DocumentError, DocumentId, Edit, Heading, TextRevision};
 pub use fonts::{Font, FontData, FontError, FontFault};
 pub use geometry::{Delta, Length, Point, Rect, Size};
+pub use query::{Caret, Hit, Layout, Line, Link, Need, Object, ObjectKind, QueryError, Step};
+pub use resources::{Limits, Resources};
 pub use settings::{Metrics, Mode, Settings, Type};
 pub use target::TargetClass;
+pub use view::{
+    Align, Anchor, Input, Progress, Report, Scroll, ScrollState, Selection, Stale, Stamp,
+    UpdateError, View,
+};

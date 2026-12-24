@@ -3,7 +3,10 @@
 
 mod blocks;
 pub(crate) mod font;
+mod pane;
+mod query;
 mod shown;
+mod view;
 
 use std::sync::Arc;
 
