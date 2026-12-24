@@ -5080,6 +5080,22 @@ tests = [
 ]
 
 [[flows]]
+id = "store_trial_first_cause"
+outcome = "When a command's preparation or trial fails with a storage error and undoing the trial fails too, the store returns the first error, and reopening finds the rows unchanged."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Failures (part 8)"
+quote = "the store returns the first"
+covers = ["fatal"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-ledger/store", "deve-ledger/testkit"]
+tests = [{ binary = "deve-ledger::command", test = "transaction::a_failed_restoration_does_not_replace_the_storage_error_before_it" }]
+
+[[flows]]
 id = "store_open_refusals"
 outcome = "Following one store from an absent database through creation and successive opens, ordinary open and recovery report StoreMissing before creation and leave an empty directory empty; ordinary open reports PinMismatch for the wrong repository and SchemaUnsupported with the found version for an unsupported schema."
 surface = "library"
@@ -7419,6 +7435,51 @@ lane = "linux+macos"
 tests = [{ binary = "deve::ipc_fatal", test = "ipc_fatal_drops_queued_pushes" }, { binary = "deve-protocol::protocol", test = "streams::a_failure_stops_every_call_and_every_push" }, { binary = "deve-protocol::driver", test = "a_close_s_reason_is_the_one_known_when_it_was_issued" }, { binary = "deve-protocol::driver", test = "a_fatal_cause_stops_input_ahead_of_the_failing_answer" }, { binary = "deve-protocol::driver", test = "a_fatal_cause_drops_every_push_not_begun" }, { binary = "deve", test = "host::engine::tests::fatal_write_has_unknown_outcome_and_stops_the_queue" }]
 
 [[flows]]
+id = "ipc_fatal_greeting_order"
+outcome = "Wherever the store is found failed, every connection, one registered afterwards included, has the cause before any answer that follows, and a hello that the failure overtakes is answered StoreStopped behind it."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#7c, as built"
+quote = "only then does the watch the greeting reads say the cause and is the host told to stop"
+covers = ["fatal", "shutdown"]
+state = "required"
+mode = "automated"
+lane = "linux+macos"
+tests = [{ binary = "deve", test = "host::engine::tests::a_connection_registered_after_the_failure_is_told_before_its_answer" }, { binary = "deve", test = "host::engine::tests::a_greeting_does_not_tell_of_a_failure_ahead_of_the_engine" }, { binary = "deve", test = "host::engine::tests::a_greeting_that_tells_of_the_failure_comes_behind_the_cause" }, { binary = "deve", test = "host::engine::tests::a_connection_greeted_before_its_registration_is_answered_only_at_hello" }, { binary = "deve", test = "host::engine::tests::finish::every_failure_is_broadcast_before_it_is_said_elsewhere" }]
+
+[[flows]]
+id = "ipc_stop_close_reason"
+outcome = "A Close has the reason that was true when the host issued it, also when the store fails after that, and no answer of a settled write lies behind a Close."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#7c, as built"
+quote = "the driver takes nothing after it"
+covers = ["shutdown", "fatal"]
+state = "required"
+mode = "automated"
+lane = "linux+macos"
+tests = [{ binary = "deve-protocol::driver", test = "a_close_s_reason_is_the_one_known_when_it_was_issued" }, { binary = "deve", test = "host::engine::tests::a_drain_closes_behind_the_answer_of_every_write_it_found" }]
+
+[[flows]]
+id = "protocol_client_ack_order"
+outcome = "A client acknowledges nothing past a version or an event its application has not taken, sends what it owes below that before it gives the next event, one subscription after the other, and frees what a reset or a closed session held."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#7c, as built"
+quote = "an ack never passes what the application still owes"
+covers = ["stream.ack", "deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+tests = [{ binary = "deve-protocol::streams_io", test = "a_plain_ack_does_not_pass_a_version_that_is_not_installed" }, { binary = "deve-protocol::streams_io", test = "an_owed_ack_goes_out_before_the_next_event" }, { binary = "deve-protocol::streams_io", test = "an_owed_ack_goes_to_each_subscription_in_turn" }, { binary = "deve-protocol::streams_io", test = "an_owed_ack_does_not_pass_an_event_that_was_not_taken" }, { binary = "deve-protocol::terminal_memory", test = "a_reset_and_a_closed_session_free_what_they_held" }]
+
+[[flows]]
 id = "ipc_rebind_recovery"
 outcome = "After a lost reply to a write under another key, a client binds that key on a new connection before it asks for the status or resends, and gets the one receipt."
 surface = "ipc"
@@ -8730,6 +8791,7 @@ lane = "pr"
 control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Renew the deadline on each fragment and `read_clock` fails." }
 tests = [
     { binary = "deve-protocol::driver", test = "read_clock" },
+    { binary = "deve-protocol", test = "transport::tests::a_message_whose_last_read_ends_late_is_not_taken" },
 ]
 
 [[flows]]
