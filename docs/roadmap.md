@@ -141,7 +141,7 @@ D68：探针记录各平台输入法实际发来的调用，作为组字接口�
 - 界面参考稿（Penpot 导出与界面清单）：`docs/research/2026-11-ui-reference/`。
 - 实时渲染 spike（D59 起与主线并行，阶段 B 后结束，D66、D68；真机延迟不再补测）：在 10 万字文档上验证块级脏区、只排可见区、文档级高度索引与公式缓存（全量 comrak 解析约 1 ms，瓶颈在解析之后，见竞品调研 §2.1–2.2），光标所在元素显示源码、其余渲染；测光标移动、打字、组字时的 p99，并验证源码偏移与渲染位置之间的映射（光标、选区、组字区间、作者栏、diff 覆盖层）。【定 D20，ADR 0021】
 - 6a `deve-editor` + `deve-render`：组字协议、选区、撤销接线、Markdown 与 RaTeX 渲染（含 `\(…\)`、`\[…\]`，以及移植自 StickyMD 的一键转 `$` 命令【定 D21】；数学引擎与转换逻辑按 `docs/research/2026-11-19-stickymd-sharing.md` 移植）；编辑模式以实时渲染为默认和首要模式，源码、分屏、预览为次要模式；起点行为继承旧版 Hybrid Decoration（`docs/plan/10_rendering.md`）；表格默认只有光标所在单元格显示源码，可设为整表；伴随预览按极短间隔合并更新，间隔在 6a 定【定 D82，ADR 0021】。`deve-editor`、`deve-render` 可被外部宿主直接链接，依赖树里没有 `deve-core`、`deve-ledger`、`redb`【定 D57，ADR 0026】。多行多列分页视图：断页与页面几何在 `deve-render`【定 D60，ADR 0021】。
-- 6b 桌面壳：macOS → Windows（TSF 缺口）→ Linux（先 Wayland，X11 XIM 较脆弱）；目录树、审阅界面。
+- 6b 桌面壳：macOS → Windows（TSF 缺口）→ Linux（先 Wayland，X11 XIM 较脆弱）；目录树、文档的标题目录（D122）、审阅界面。
 - 仓库的显示名：只属于本机，不同步，可导入、导出（`docs/work/2-p8.md`，G1；ADR 0013）。【定 D117】
 - 从本机移除一个仓库的命令，不动用户的文件；在此之前由 host 指南说明该删哪些目录（G2）。【定 D117】
 - 复制文档（G3）。【定 D117】
