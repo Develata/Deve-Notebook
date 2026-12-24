@@ -541,9 +541,17 @@ fn a_new_generation_drops_the_recorded_steps() {
     let mut pair = Pair::new(&w, u64::MAX, 256);
     pair.deliver(&[w.get("c0"), w.get("t0")]);
     pair.follow_all();
-    pair.deliver(&[w.get("tm")]);
+    let admitted = vec![Response::New(State::Admitted)];
+    let first = prepends(&w, &mut pair.sides[0].engine, 1, 0).remove(0);
+    assert_eq!(pair.deliver(&[&first]), admitted);
+    let cuts = |e: &Engine| {
+        let entries = e.test_cache_charges().entries;
+        entries.iter().filter(|c| c.position.is_some()).count()
+    };
+    assert!(pair.sides[0].engine.test_marks() > 0 && cuts(&pair.sides[0].engine) > 0);
     for side in &mut pair.sides {
         side.engine.rebuild_derived().unwrap();
+        assert_eq!((side.engine.test_marks(), cuts(&side.engine)), (0, 0));
         for stream in &side.streams {
             let client = &stream.client;
             let step = side.engine.stream_page(
@@ -566,6 +574,53 @@ fn a_new_generation_drops_the_recorded_steps() {
             assert_eq!(stream.client.text.len(), 0);
         }
     }
+    // Followed again, an edit is recorded, and its page is the built one.
+    pair.follow_all();
+    let op = prepends(&w, &mut pair.sides[0].engine, 1, 1).remove(0);
+    assert_eq!(pair.deliver(&[&op]), admitted);
+    let before = pair.served;
+    for i in 0..STREAMS {
+        pair.drain(i);
+    }
+    assert!(pair.served[0] > before[0], "{:?}", pair.served);
+}
+
+/// A page past the first offer of a recorded insert, resumed when a later
+/// commit has deleted all of it, gives what a built step gives.
+#[test]
+fn a_long_insert_is_resumed_after_its_deletion() {
+    let w = World::build();
+    let mut pair = Pair::new(&w, u64::MAX, 256);
+    pair.deliver(&[w.get("c0")]);
+    pair.follow_all();
+    let mut long = prepends(&w, &mut pair.sides[0].engine, 1, 0).remove(0).op;
+    long.payload = Payload::Insert {
+        pos: 0,
+        text: "ab\u{e9}\u{1f40d}".repeat(2_500),
+    };
+    let long = signed(long, "D1");
+    pair.deliver(&[&long]);
+    let stopped = StreamOffset {
+        change: 0,
+        scalars: 4_097,
+    };
+    assert_eq!(pair.page(0, 4_097, NO_LIMIT), Did::Part(stopped));
+    let mut delete = w.get("tX").op.clone();
+    delete.intent = IntentId::from_u64(5100);
+    delete.parents = [long.id].into();
+    delete.auth_deps = f(&w, ["c0"]);
+    delete.payload = Payload::Delete {
+        pos: 0,
+        len: 10_000,
+    };
+    assert_eq!(
+        pair.deliver(&[&signed(delete, "D1")]),
+        vec![Response::New(State::Admitted)]
+    );
+    pair.drain(0);
+    // Both pages of the insert and the page of the delete found a record.
+    assert_eq!(pair.served[0], 3);
+    pair.finish();
 }
 
 /// A tree head of a proposal can be in the past of another by a causal
