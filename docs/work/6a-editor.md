@@ -1,6 +1,6 @@
 # Phase 6a: `deve-editor`, the model of editing one document
 
-- **Status:** part 0, for review. The host interface below is a public contract (ADR 0026): it goes to a cross-model review, then to the owner. Nothing is built on it before that.
+- **Status:** the interface is for review, `E0` is built ([record](#record-e0)). The host interface below is a public contract (ADR 0026): it goes to a cross-model review, then to the owner. Nothing is built on it before that.
 - **Phase:** 6a ([roadmap](../roadmap.md)). The sibling item for layout and rendering is `6a-render.md`.
 - **Base:** `main` at `4341751f6`.
 
@@ -360,12 +360,19 @@ For `6a-render.md`, "Interface". Until that is accepted, nothing is built on it.
 8. **Stability while dragging.** Active ranges follow the selection. If revealing source moves the layout under the pointer, the same point gives another position. Who freezes the layout until the button is released must be settled there.
 9. **Questions about an old version** are refused as such, not converted silently.
 
+**Checked against the proposal** in `6a-render.md` (its first version, commit `2b69b4289`): all nine are met. For 3, the wanted x of the first key comes from `caret`. For 6, a place outside the laid-out part needs `prepare` first. For 8, `pointer_down` freezes what is revealed. Four points for the acceptance of that interface:
+
+- **Two things are called `Revision`.** There it is a label of the text on screen, which the editor counts up at every step. Here it is the host's name for a confirmed text. One of them should get another name, for example `ViewRevision` there.
+- **`caret` and `Input.selections` must accept every scalar boundary,** not only legal stops. A foreign change can leave the caret on a place that hidden syntax merges with another, and the editor does not know that. It asks `step` only when the user moves.
+- **The text exists twice in a client:** as the editor's rope, whose two versions share nodes, and as the renderer's one string, which comrak needs. Neither can drop its copy: the rope is what makes a key and an answer cheap.
+- **`Plan`** (its R7) names the revision it was computed for. If the view has moved on since, the editor asks again and does not carry the plan over.
+
 ## Tests
 
 Each behaviour has a test and a negative control: a named change to the code that makes it fail. The controls are recorded with the part that lands.
 
 - **The algebra:** property tests against a plain model in which every character has an identity and each operation is a list walk. Generated text mixes ASCII, Han, emoji sequences, combining marks and CR LF. Checked: both orders of two concurrent changes give one text; composing equals applying in turn; the position map is monotone; no kept character changes order.
-- **The rule:** a session against a small definitional FugueMax written in the test from [1a-semantics](1a-semantics.md), with several writers, undo and redo, commits that wake others, answers that include later commits, and lost answers. Checked after every event: the view is `S∘P∘Q`; Claims 1 and 3; the caret is at a grapheme boundary; at the end the text is the model's, and no typed character is missing or doubled. The author of the editor writes this reference too, so both can share one misreading. `E5`'s test against the real host closes that gap.
+- **The rule:** a session against a small definitional FugueMax written in the test from [1a-semantics](1a-semantics.md), with several writers, undo and redo, commits that wake others, answers that include later commits, and lost answers. Checked after every event: the view is `S∘P∘Q`; Claims 1 and 3; the caret is at a grapheme boundary; at the end the text is the model's, and no typed character is missing or doubled. The author of the editor writes this reference too, so both can share one misreading. It was compared with the real engines once ([record](#record-e0)). `E5`'s test against the real host closes the gap for good.
 - **Two in-memory hosts replay one input stream,** and one of them refuses a write (ADR 0026, proof 1).
 - **Allocations** by count, at two document sizes.
 
@@ -417,7 +424,7 @@ Outside this item's files:
 
 ## Questions for the owner
 
-Each has a recommendation. The interface is the same whichever way 1, 4 and 5 are decided.
+Each has a recommendation. The interface is the same whichever way 1, 4, 5 and 7 are decided.
 
 1. **May the editor send `merge: true` with every edit a person types?** *Recommended: yes.* S2 allows it for a person on `doc.edit`, but the CLI guards it with a typed confirmation, so using it for every keystroke is a new use. The reasons are under ["Deve's adapter"](#deves-adapter). Otherwise the adapter answers an overlap with "rebase and send again".
 2. **Other people's changes wait while an edit of yours is in flight.** *Recommended: yes.* It costs one round trip of delay while typing, and in return no visible text ever changes its order.
@@ -425,9 +432,60 @@ Each has a recommendation. The interface is the same whichever way 1, 4 and 5 ar
 4. **The typing batch:** closed by a pause of 500 ms, a caret move, a change between inserting and deleting, any command, or an age of one second. An undo step ends at all of these except the age. *Recommended as a start*, to be revised once it can be tried.
 5. **Remote mode: text typed while an answer is outstanding is only in memory** until the next request is signed, so killing the app can lose about a second of typing plus one round trip. *Recommended: accept it for the first version, and decide again with the remote mode's gates.* The way out is known: in device-signed mode an edit can be built on the previous one without waiting, since its `OpId`s are known. Several edits could then be in flight in a row. Claim 1 covers them, but refusals and held changes become more complex.
 6. **Undo shows nothing until the ledger answers.** *Recommended: yes.* On a local host the answer takes one commit. A guess could be wrong whenever others edited the same place.
+7. **May the tests of `deve-editor` depend on `deve-crdt`?** *Recommended: no, leave it to `E5`.* The brief allows `deve-model` at most. The comparison with the real engines ran once ([record](#record-e0)), and `E5` tests the editor against the whole host, which covers more.
 
 ## Open, not blocking
 
 - **Words in Han text.** UAX #29 without a dictionary makes every Han character its own word. The systems' own editors segment with a dictionary. A shell could hand its segmentation in later. `E0` follows UAX #29.
 - **Reset without a path.** The comparison of a snapshot with the old text finds one replaced middle. A caret inside it loses its place. The adapter could do better from the snapshot's runs, which name every character.
 - **Showing a remote change early.** One that is not in a gap next to the edit in flight could be shown at once without a guess. It is left out until the delay is found to matter.
+
+## Record: `E0`
+
+**Commits:** `5234e6e85`, `f66404498`, `438ad0bd0`.
+
+**What there is.** `Text`, `Pos` and `Byte`, `Selection`, movement by clusters and words, `Changes` with its `Builder`, and three functions on them: `rebase` (carry the queue over a step), `correct` (the step after an answer), `replaced_middle` (the step to a snapshot). The crate offers no session and no host interface. The session of the replay is test code (`tests/replay/session.rs`), so that `E1` starts from the signed text and not from this model.
+
+**What the model leaves to `E1`:** batches (it joins the edits of a step more freely than ["Batches"](#batches) allows), `Settled`, `Access`, `Closed`, the size limit, the refusal of a gap, and the lists of undos and redos.
+
+**Tests, all with fixed seeds:** 32 pass.
+
+| Suite | Tests | Content |
+|---|---|---|
+| Unit tests | 6 | conversion of positions; clusters and words against the same rules on one string |
+| `tests/algebra.rs` | 18 | 10 properties with 3,000 cases each, 8 examples |
+| `tests/replay` | 5 | 1,500 random sessions of up to 70 events; 500 more, with a count that each case of the rule occurs at least 20 times; two hosts and one input stream, three tests |
+| `tests/allocations.rs` | 3 | a key, the algebra and the movements, in documents of 2,000 and 2,000,000 scalars |
+
+A key in the large document takes at most 12 allocations more than in the small one, and less than 64 KiB. `correct`, `rebase` and `then` allocate exactly the same in both.
+
+**Found by the tests while building:** a selection whose text was all deleted grew to cover foreign text; a queued replacement landed before foreign text that the ledger puts before it. Both are fixed and have an example.
+
+**Negative controls,** each a change in a throwaway copy, 2026-12-24:
+
+| Change | Caught by |
+|---|---|
+| Others' text first in a shared gap | algebra, two hosts |
+| A queued replacement before others' text | algebra, two hosts |
+| Own labels ignored | algebra, replay, two hosts |
+| A wrong label not reported | algebra |
+| An emptied selection grows to a cluster | algebra |
+| The caret stays inside a cluster | algebra, replay |
+| Text at the edge of a selection gets selected | algebra |
+| A caret behind a replaced word jumps before it | algebra |
+| A snapshot without labels | replay |
+| A snapshot replaces the whole text | algebra |
+| A refused edit leaves no draft | replay, two hosts |
+| An unanswered edit is sent again as a new one | replay |
+| Held changes stay hidden after a refusal | replay |
+| The queue is not carried over a change | replay |
+| The second host takes every write | two hosts |
+| A key copies the whole text; the correction reads it; a word is looked up in all of it | allocations |
+| A cluster ends with its chunk; a word window trusts its cut | unit tests |
+| The test ledger breaks sibling ties the other way | **not** by the replay, as expected: the rule holds for any one order. By the comparison below. |
+
+**The test ledger against the real engines, run once, not a standing test** (2026-12-24, seeds `0x6ae0050000` and up, on `main` at `4341751f6`): 4,000 random histories with 43,036 ops (30,458 inserts, 8,171 deletes, 2,918 undos, 1,489 redos). The texts of all 47,036 versions are equal to those of `ReferenceText` and of `EgWalkerText`, and 29,751 of them have hidden characters. Four wrong ledgers were each found: ties the other way, no right origins, an undo that hits what it had not seen, a redo that does nothing. It is not a standing test because the crate may not depend on `deve-crdt`, not even for tests, without a decision (owner question 7).
+
+**Ran:** the six [acceptance commands](#acceptance-commands), all without findings. The dependency tree names no other Deve crate and no `redb`.
+
+**Not run:** the workspace gates (the orchestrator's), Linux, and anything against a real host.
