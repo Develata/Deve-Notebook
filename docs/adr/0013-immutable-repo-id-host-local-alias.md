@@ -1,7 +1,12 @@
 # 0013. Immutable RepoId and host-local repo alias
 
-- Status: Accepted
+- Status: Accepted in part (D117): only "the ID never changes, the display name is local to the machine"
 - Date: 2026-07-18
+
+> **2026-12-24, D117.** Of this ADR one rule remains in force: a repository's ID
+> never changes, and its display name is local to the machine and is not
+> synchronized. The display name comes in Phase 6. Everything else here
+> describes the legacy system and is kept as history.
 
 > Decision item 7's unpublished F4/v4 target is superseded by ADR 0014 F4/v5.
 > RepoId and host-local alias decisions remain accepted.
