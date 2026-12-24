@@ -579,7 +579,7 @@ an image by https: never in wanted; Blocked, with a load action; on the gesture
 
 ### Limits that are known
 
-- **A frame costs what its blocks cost, each whole.** Layout is O(visible blocks + log of all blocks), and a block that is visible in part is laid out entirely. A paragraph of 100,000 characters is one block: a key in it reads and lays out all of it. Whether R3 can shape it by source lines, which `Live` keeps apart, is decided there, and whether that is needed, at 6a's measurement (D68). Equation numbers do not break this bound: beyond the blocks on screen, an `update` reads at most 64 formulas for them.
+- **A frame costs what its blocks cost, each whole.** Layout is O(visible blocks + log of all blocks), and a block that is visible in part is laid out entirely. A paragraph of 100,000 characters is one block: a key in it reads and lays out all of it, source line by source line ("R3: layout"). Whether the layouts of its other lines should be kept is decided at 6a's measurement (D68). Equation numbers do not break this bound: beyond the blocks on screen, an `update` reads at most 64 formulas for them.
 - **A key copies the text once inside this crate** and parses all of it: O(length), no matter how small the edit. No text crosses the boundary for it.
 - **Showing newer source while a parse or a formula is late** (D66) is *not offered,* and no such delay is reported. `edit` returns when the blocks are there, and `update` when every formula on screen is read and laid out; until then the old text is on screen. `Document` does not know `View` or `Resources`, so a host can run `edit` on another thread, but it cannot show the new text meanwhile.
 - **An edited diagram outside of its companion** has the size of a placeholder until its new picture is there, so the text below moves twice. This is what the other pane of split mode shows. Only the companion keeps the last picture.
@@ -773,11 +773,124 @@ The corpus is the 115 formulas of [the coverage study](../research/2026-12-21-ma
 - **Negative controls of the repairs of 2026-12-25:** 40 defects were planted by a script one at a time, in definitions, the store, macros, environments, bold, links, costs, target classes and places. The tests now catch all 40. Six passed at first and have a test each since then: the formulas of old definitions kept their text alive, the names of nested environments were not compared, a link had the place of the first layout, or of its last copy only (two defects), and one place could be filled without a bound. Two more were planted and dropped: one changed nothing, and the other showed that a group around every link was not needed, which is removed.
 - **Negative controls of the repairs after the second review:** 20 defects, planted in the same way on the same day, and all are caught. Three passed at first and have a case each since then: an address that ends at its first inner brace, a `\let` to another command that did not count as a definition, and a kept name of an environment with a place of its own.
 
-## R3 to R8
+## R3: layout
+
+Written before its code (2026-12-25).
+
+### What it makes real
+
+`Resources::new`, `Settings` with `mode`, `metrics`, `macros` and `alerts`, `View` with all its methods, and of `Layout` the queries about places, lines, links and objects. A field or a name of the interface that belongs to a later part is added by that part and does not exist before, so none is there without effect:
+
+| Part | Adds |
+|---|---|
+| R4 | `Settings::palette`, `Layout::paint` |
+| R8 | Equation numbers through the document, `unread`. Until then every formula counts from 1 |
+| R5 | `Settings::table`; `Input::pointer_down` and `reveal`; what the selections reveal; `companion`, `float`, `revealed`; `wanted`, images and diagrams as boxes; tables as tables |
+| R6 | `Settings::flow`, `Scroll::Page`, `page`, `pages`, `paint_page` |
+
+Until R5 a table is shown as its source and an image as its alternative text.
+
+```rust
+pub struct Font { pub data: Arc<dyn AsRef<[u8]> + Send + Sync>, pub index: u32 }
+impl Resources {
+    pub fn new(fonts: Vec<Font>, limits: Limits) -> Result<Self, FontError>;    // FontError { index, .. }
+}
+pub struct Settings { pub mode: Mode, pub metrics: Metrics, pub macros: Arc<str>, pub alerts: [Arc<str>; 5] }
+pub struct Metrics {
+    pub text: Type, pub code: Type, pub headings: [Type; 6],
+    pub gap: Length,            // Preview: in place of the blank lines between two blocks
+    pub indent: Length,         // of a list item, a quote and a footnote
+    pub padding: Length,        // around code
+    pub space: Length,          // least space above and below a formula that is higher than its line
+    pub margin: Length,         // least space at the sides
+    pub column: Length,         // the widest text; a wider viewport has it in the middle
+}
+impl Type { pub fn new(family: &str, size: f32, line: f32, weight: u16) -> Option<Self>; }
+```
+
+`Length` is finite, not negative and at most 65,536. `size` and `line` of a `Type` are at least 1, so every line has a height and every frame an end. `alerts` are the titles in place of `[!NOTE]` and the others, in the user's language (ADR 0023).
+
+### From a block to rows
+
+| Module | What it does |
+|---|---|
+| `shown.rs` | The displayed text of a block, and for each piece of it the source: the same bytes, a replacement, or nothing. Objects are U+FFFC. It cuts the text into *units*, each of which ends hard |
+| `fonts.rs` | The host's faces, and which one draws a character |
+| `text/` | One unit to clusters with widths (`shape.rs`), and these to rows (`rows.rs`) |
+| `block.rs` | A block to rows and frames: indentation, markers, bars, panels, formulas in the middle, numbers at the edge |
+| `heights.rs` | The height index |
+| `view.rs`, `query.rs` | One frame, and the answers |
+
+**The unit of shaping and of direction** is a source line in `Live` and in `Source`, and a paragraph in `Preview`, where a soft break is a space. So in `Live` a long paragraph is shaped line by line. Each unit has the direction of its first strong character, and one from right to left stands at the right edge. A display formula is a unit of its own.
+
+**cosmic-text gives levels, words and glyphs. The rows are ours.** Its own `layout` was tried on 2026-12-25, and does not keep what "Queries" promises:
+
+- `ab    cd` in a line for two letters gives a row with one blank, and two of the four blanks are in no row. So offsets of the source would have no place.
+- A row may end wherever the direction changes, also inside of a word.
+- To shape one line, it goes through all changes of style for each word: O(words × changes). A line with many formulas or bold words costs their square.
+
+So there is still one engine that breaks lines, for text and formulas alike:
+
+1. `ShapeLine` with `Shaping::Basic`, in one style, over the whole unit. It gives the levels (UAX 9) and the words between two places where a line may break (UAX 14). Its glyphs are dropped.
+2. Each word is shaped for itself, once for each stretch of one face. **A formula is not shaped:** it is a cluster with the width of its box. For the first step it is a letter without a direction, so no line breaks between a formula and a letter, a comma or a bracket beside it, as in TeX.
+3. Rows are filled from the start. A line may break between two words of one direction, and after a blank. It does not break between two signs of ASCII punctuation, so that `!=` in code stays one sign where the font has one. A word that is longer than a row begins a row and is cut between two clusters. Every row takes at least one. **Blanks at the end of a row belong to it and take no width.** So each cluster is in exactly one row.
+4. The clusters of a row are brought into visual order (UAX 9, L2), blanks at its end with the direction of the unit (L1).
+
+This is O(n) for a unit of n bytes, with the levels of direction as a factor, at most 126.
+
+**A formula** has the size of the text around it. One that is wider than its row is made smaller, together with its number. One without a picture is its source, in the type of code.
+
+**The baseline** of a row comes from the first face of its type and not from the one that a sign was found in, so all lines of a text have one height. Only a formula makes a row higher.
+
+**`multline`, `flalign` and `\intertext`** are the only formulas that need the width of the line. It is not an input of their reading: the store keeps the rows of such a formula apart, and placing them in a line is a pass over these. So a new width reads no formula again.
+
+### Fonts
+
+The host's list is grouped into families by the names in the fonts. A character is drawn by the family of its `Type` if that has it, else by the first family of the list that has it, and at last by the formula fonts, which have Latin and Greek. Then it is a box. Within a family the face nearest in slant and weight counts; a bold or slanted one that is missing is made from the other. A character with its marks is one piece and takes one face. One that asks for a picture (U+FE0F) takes a face with colours first.
+
+**cosmic-text never looks for a font.** Each face has a name of its own there, every text names its face, and its fallback is empty. Its own fallback cannot follow the order of the list, since it goes by weight and slant first and by lists for each system. And it loads one face after the other for a character that is in none.
+
+A face is refused, with its index, if it cannot be read, has no name, or has no units in an em. All are read once in `new`. The data stays the host's.
+
+### The places in a block
+
+A **stop** is a boundary of a grapheme in the displayed text that is not inside of a replacement. An object is always a grapheme of its own, also with an accent behind it. Each stop has two names: the end of the last visible piece before it, and the start of the first one after it. At the start and the end of a unit there is one, since hidden syntax there has nothing on its other side. A block that shows nothing has no row and no stop. `NoSuchPlace` is also the answer in a document that shows nothing at all, and `hit` gives offset 0 there.
+
+**Blank lines** are rows in `Live` and in `Source`, and one `gap` without a stop in `Preview`. **Definitions and front matter** are source in `Live`, and nothing in `Preview`, as in HTML.
+
+### Heights
+
+A Fenwick tree over the blocks, each node with a height and with the number of estimates below it. It answers "which block is at y", "where is block b", "how many estimates lie between" and "which is the next estimate" in O(log B), and takes a new height in O(log B). A new list of blocks builds it again in O(B), beside a parse that is O(text) anyway.
+
+**Heights are whole multiples of 1/64,** and the tree adds integers. With `f32` a tree that was updated would differ from a fresh one, and a long document would lose the last pixel. A block that shows nothing has the height 0 without being laid out, so a frame passes over 100,000 definitions in one step.
+
+A layout is kept under the `BlockId`, for the settings and the width it was made with. The palette is not among these. What R5 and R8 add (revealed ranges, sizes of images, numbers and references) belongs to the key of the block that has them.
+
+### The steps of an update
+
+1. Blocks that did not change keep their height and their layout.
+2. The line that stays is found in the layout before: the one with the head of the main selection if it was on screen, else the first visible one. If the text has changed since, the head is the earlier one, brought along by `Document::map`. A movement is applied to it.
+3. Its block is laid out, then the ones below up to one screen beyond the viewport, and the ones above likewise. Positions are measured from the line that stays, so a height that comes out differently moves the others.
+4. At the ends of the document the position is cut, and step 3 fills what came into view.
+5. Layouts further away are dropped; their heights stay.
+
+**Counted, not timed:** the blocks that an `update` lays out, the words it shapes, and the faces of the host in use.
+
+### Tests of R3
+
+They need fonts that every machine has. A small builder in the test code makes them, with known widths, letters of Latin, Hebrew and Chinese, a ligature, a mark, and defects. The formula fonts serve as real ones.
+
+- Rows against a plain second implementation that tries every break, on random words, blanks, objects, directions and widths. The order against UAX 9 on single clusters.
+- Every offset of a text has a caret. `Next` from the start meets every stop once, and `Previous` the same ones backwards. A `hit` on a caret gives its place.
+- After any edits, movements and changes of size, what is on screen and every height equal those of a new view.
+- A line that stays keeps its place to 1/64 while all else changes.
+- The costs above, as numbers; a unit with 4 times the words and styles takes 4 times the steps.
+- No panic: no fonts, a width of 0, each of the seven characters that separate paragraphs in UAX 9 (compared with cosmic-text's own reading over the first 65,536 characters), a mark behind a formula.
+
+## R4 to R8
 
 Each gets its section here before its code. What is fixed now:
 
-- **R3:** a formula is a box in the same shaping pass as the text (the spike's method); no second engine breaks lines. The height index answers "which block is at y" and "where is block b" in O(log B). Layout of the visible part is O(visible).
 - **R5:** a pure function of the inputs. The preview interval is one constant, set by trial.
 - **R6:** breaking is compared with a plain reference over random heights. Every page takes at least one line or object, so no input makes empty pages without end. Columns, zoom and scrolling are a map from page to screen and never reach the breaker.
 - **R7,** after R3: the gate cases of ADR 0022 ("Delimiter conversion", "Edits").
@@ -842,7 +955,7 @@ D127 (2026-12-25) answered the ten questions of this item, all but one as recomm
 
 **Gaps in math.** No fork of RaTeX and no patch to it is needed for the corpus. What is left:
 
-- **`multline`, `flalign`, `\intertext`** need the width of the line. They are drawn near to LaTeX and carry the error mark. The width comes in with R3, and the mark goes then.
+- **`multline`, `flalign`, `\intertext`** need the width of the line. They are drawn near to LaTeX and carry the error mark. The width comes in with R3 ("From a block to rows"), and the mark goes then.
 - **`@{…}`, `[t]` and `[b]` of arrays, `\cfrac[l]`, the thickness of `\overbracket`** are ignored, with the mark; `\cline`, `\multicolumn` and `\smashoperator` are approximated, with the mark. They stay so.
 - **The commands of `physics`** are built in with the meaning of that package: `\dv`, `\pdv`, `\dd`, `\qty`, `\abs`, `\norm`, `\order`, `\ev`, `\comm`, `\bra`, `\ket`, `\braket`, `\grad`. A definition of the user replaces them. Only what the owner uses is added.
 - **`tikzcd`** and a macro file for each repository are not in 6a. `Settings::macros` already takes such a file's text.
