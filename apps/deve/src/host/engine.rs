@@ -17,7 +17,7 @@ use deve_ledger::store::{
 use deve_model::{RepoId, SignerKey, wire::*};
 use deve_protocol::{
     parts::Payload,
-    server::{CodecGuard, Completion, Pull, SendError, Sender, Stop, Ticket},
+    server::{CodecGuard, Completion, Pull, SendError, Sender, Ticket},
 };
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -27,8 +27,8 @@ use std::{
     os::unix::ffi::OsStringExt,
     rc::Rc,
     sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, OnceLock,
+        atomic::{AtomicUsize, Ordering},
         mpsc,
     },
     thread,
@@ -99,9 +99,9 @@ pub(super) struct Queue {
     tx: mpsc::Sender<Job>,
     activity: Arc<Activity>,
     pub draining: Rc<Cell<bool>>,
-    /// The store has failed. Set by the engine's thread before it tells
-    /// anyone else.
-    pub failed: Arc<AtomicBool>,
+    /// The code of the store's first fatal cause. Set by the engine's thread
+    /// before it tells anyone else.
+    pub failed: Arc<OnceLock<ErrorCode>>,
     pub hooks: Arc<dyn Hooks>,
 }
 impl Queue {
@@ -278,7 +278,7 @@ impl Client {
                 Point::Page(self.conn)
             }
             Completion::Halt => Point::Halt(self.conn),
-            Completion::Close(_) => {
+            Completion::Close => {
                 self.sent_close = true;
                 Point::Close(self.conn)
             }
@@ -308,7 +308,7 @@ struct Writer {
     rx: mpsc::Receiver<Job>,
     ring: VecDeque<Client>,
     activity: Arc<Activity>,
-    failed: Arc<AtomicBool>,
+    failed: Arc<OnceLock<ErrorCode>>,
     hooks: Arc<dyn Hooks>,
     stop: Option<oneshot::Sender<&'static str>>,
     failure: Option<StoreError>,
@@ -437,7 +437,6 @@ impl Writer {
     }
 
     fn retire(&mut self) {
-        let reason = self.reason();
         self.ring.retain_mut(|c| {
             if c.jobs.is_empty() {
                 if c.closed {
@@ -447,7 +446,7 @@ impl Writer {
                     return false;
                 }
                 if self.closing && !c.sent_close {
-                    c.send(Completion::Close(reason), &*self.hooks);
+                    c.send(Completion::Close, &*self.hooks);
                 }
             }
             true
@@ -456,15 +455,6 @@ impl Writer {
             && let Some(done) = self.drain.take()
         {
             let _ = done.send(());
-        }
-    }
-
-    fn reason(&self) -> Stop {
-        match self.failure {
-            None => Stop::Clean,
-            Some(StoreError::StoreCorrupt(_)) => Stop::StoreCorrupt,
-            Some(StoreError::CounterOverflow) => Stop::CounterOverflow,
-            Some(_) => Stop::StoreIo,
         }
     }
 
@@ -481,7 +471,7 @@ impl Writer {
 
     fn fail(&mut self, error: StoreError) {
         self.failure = Some(error);
-        self.failed.store(true, Ordering::Release);
+        let _ = self.failed.set(self.cause());
         let _ = self.opening.send_replace(Err(self.cause()));
         let _ = self.stop.take().unwrap().send(self.cause().name());
     }
@@ -668,9 +658,9 @@ impl Writer {
         let detail = FatalDetail {
             outcome: write.then_some(FatalOutcome::Unknown),
         };
-        let error = match self.reason() {
-            Stop::StoreCorrupt => Error::StoreCorrupt(detail),
-            Stop::CounterOverflow => Error::CounterOverflow(detail),
+        let error = match self.cause() {
+            ErrorCode::StoreCorrupt => Error::StoreCorrupt(detail),
+            ErrorCode::CounterOverflow => Error::CounterOverflow(detail),
             _ => Error::StoreIo(detail),
         };
         answer(ticket, Err(&error))
@@ -678,9 +668,9 @@ impl Writer {
 
     /// The code of the first cause, once there is one.
     fn cause(&self) -> ErrorCode {
-        match self.reason() {
-            Stop::StoreCorrupt => ErrorCode::StoreCorrupt,
-            Stop::CounterOverflow => ErrorCode::CounterOverflow,
+        match self.failure {
+            Some(StoreError::StoreCorrupt(_)) => ErrorCode::StoreCorrupt,
+            Some(StoreError::CounterOverflow) => ErrorCode::CounterOverflow,
             _ => ErrorCode::StoreIo,
         }
     }

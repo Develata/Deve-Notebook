@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 use deve_model::{RepoId, SignerKey, wire::*};
 use deve_protocol::{parts::Payload, server::*};
+use std::sync::{Arc, OnceLock};
 use tokio::sync::mpsc;
 pub const HTTP: &str = "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: deve.v1\r\n\r\n";
 pub const HELLO: &str = r#"{"jsonrpc":"2.0","id":"h","method":"hello","params":{"version":1,"client":{"name":"","version":""},"required_capabilities":[]}}"#;
@@ -31,10 +32,16 @@ pub enum Job {
     Free,
     Closed,
 }
-pub struct Fake(mpsc::Sender<Job>);
+/// The store's fatal cause, as a test sets it.
+pub type Cause = Arc<OnceLock<ErrorCode>>;
+pub struct Fake(mpsc::Sender<Job>, Cause);
 pub fn host() -> (Fake, mpsc::Receiver<Job>) {
+    failing(Cause::default())
+}
+/// [host], whose store fails when the test sets `cause`.
+pub fn failing(cause: Cause) -> (Fake, mpsc::Receiver<Job>) {
     let (tx, rx) = mpsc::channel(32);
-    (Fake(tx), rx)
+    (Fake(tx, cause), rx)
 }
 impl Host for Fake {
     fn verify(&mut self, key: SignerKey, msg: &[u8; 99], sig: &Signature) -> bool {
@@ -70,6 +77,9 @@ impl Host for Fake {
     }
     fn closed(&mut self) {
         let _ = self.0.try_send(Job::Closed);
+    }
+    fn failed(&self) -> Option<ErrorCode> {
+        self.1.get().copied()
     }
 }
 pub fn masked(op: u8, body: &[u8]) -> Vec<u8> {

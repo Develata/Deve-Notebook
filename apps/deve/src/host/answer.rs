@@ -11,13 +11,12 @@ use super::{
 use deve_model::{
     BranchId, SignerKey,
     session::TAG_LOCAL_SESSION,
-    wire::{Call, Error, Signature, StopCause, Token},
+    wire::{Call, Error, ErrorCode, Signature, StopCause, Token},
 };
 use deve_protocol::{
     parts::{Identity, Payload},
     server::{Completion, Host, Pull, Sender, StreamScope, Ticket},
 };
-use std::sync::atomic::Ordering;
 use tokio::sync::watch;
 
 pub(super) struct Connection {
@@ -127,8 +126,8 @@ impl Host for Connection {
     fn draining(&self) -> bool {
         self.queue.draining.get()
     }
-    fn failed(&self) -> bool {
-        self.queue.failed.load(Ordering::Acquire)
+    fn failed(&self) -> Option<ErrorCode> {
+        self.queue.failed.get().copied()
     }
     fn refused(&mut self) {
         self.queue.hooks.reached(Point::Dropped);

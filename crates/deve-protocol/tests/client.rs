@@ -10,7 +10,7 @@ use deve_protocol::{
     client::{Client, Failure, Response, Session},
     limits::HostLimits,
     parts::{Identity, UploadPlan},
-    server::{self, Admission, Completion, Stop},
+    server::{self, Admission, Completion},
 };
 use io_support::*;
 
@@ -459,7 +459,7 @@ fn local_size() {
             ));
         };
         futures_util::future::join(host, peer).await;
-        tx.send(Completion::Close(Stop::Clean)).unwrap();
+        tx.send(Completion::Close).unwrap();
         task.await.unwrap().unwrap();
     });
 }
@@ -584,7 +584,7 @@ fn unix_bind_and_uploads() {
             });
             tx.send(Completion::Answer(t.answer(Ok(&reply)).ok().unwrap()))
                 .unwrap();
-            tx.send(Completion::Close(Stop::Clean)).unwrap();
+            tx.send(Completion::Close).unwrap();
         };
         let peer = async {
             assert!(matches!(

@@ -14,30 +14,6 @@ use tokio::{
     time::Instant,
 };
 
-/// Host-initiated termination after all outstanding answers.
-#[derive(Clone, Copy, Debug)]
-pub enum Stop {
-    /// No fatal cause.
-    Clean,
-    /// Fatal storage corruption.
-    StoreCorrupt,
-    /// Fatal storage I/O failure.
-    StoreIo,
-    /// Fatal counter overflow.
-    CounterOverflow,
-}
-impl Stop {
-    fn close(self) -> (u16, &'static str) {
-        let cause = match self {
-            Self::Clean => return (1001, ""),
-            Self::StoreCorrupt => ErrorCode::StoreCorrupt,
-            Self::StoreIo => ErrorCode::StoreIo,
-            Self::CounterOverflow => ErrorCode::CounterOverflow,
-        };
-        (1011, cause.name())
-    }
-}
-
 /// Completions are sent in order and Close last. A host may answer `hello`
 /// from another task; one producer sends everything after that answer.
 pub enum Completion {
@@ -53,8 +29,10 @@ pub enum Completion {
     Pages(u32, Vec<Page>),
     /// Stop input but continue accepting answers.
     Halt,
-    /// Drain both slots, then send Close.
-    Close(Stop),
+    /// Drain both slots, then send Close. The frame carries what
+    /// [Host::failed] says when it is handed to the codec, so a cause that
+    /// comes after this message is still the one sent.
+    Close,
 }
 
 /// Engine end of the bounded completion channel. A host that answers `hello`
@@ -126,6 +104,11 @@ pub enum DriverError {
     Session(#[from] SessionError),
 }
 
+/// The WebSocket code of a cause that closes the connection.
+fn fatal(cause: ErrorCode) -> u16 {
+    cause.disposition().close.expect("a code that closes")
+}
+
 async fn changed(mut tip: watch::Receiver<u64>) -> Option<(u64, watch::Receiver<u64>)> {
     tip.changed().await.ok()?;
     let number = *tip.borrow_and_update();
@@ -163,7 +146,9 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin, H: Host>(
     let mut socket = Socket::upgrade(io, &limits, true).await?;
     let start = Instant::now();
     let mut hello = Some(start + ms(limits.hello_ms));
-    let mut close = None;
+    // The host asked for the Close; a protocol fault found one.
+    let mut closing = false;
+    let mut invalid = None;
     let mut sent_close = false;
     poll_fn(|cx| {
         socket.check()?;
@@ -182,7 +167,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin, H: Host>(
             });
         }
         // Consume pending control messages before allowing another read.
-        while !sent_close && close.is_none() && session.phase() != Phase::Closed {
+        while !sent_close && !closing && invalid.is_none() && session.phase() != Phase::Closed {
             match rx.poll_recv(cx) {
                 Poll::Pending => break,
                 Poll::Ready(None) => return Poll::Ready(Err(transport::Error::Closed.into())),
@@ -198,10 +183,10 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin, H: Host>(
                         session.halt();
                         hello = None;
                     }
-                    Completion::Close(reason) => {
+                    Completion::Close => {
                         session.halt();
                         hello = None;
-                        close = Some(reason.close());
+                        closing = true;
                     }
                 },
             }
@@ -216,11 +201,17 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin, H: Host>(
             if let Some(text) = session.take_reply().or_else(|| session.take_push()) {
                 socket.text(text)?;
                 progress = true;
-            } else if let Some((code, reason)) = close.take().or_else(|| {
-                session
-                    .take_close()
-                    .map(|e| (e.disposition().close.expect("terminal refusal"), e.name()))
-            }) {
+            } else if let Some((code, reason)) = if std::mem::take(&mut closing) {
+                Some(match session.host_mut().failed() {
+                    Some(cause) => (fatal(cause), cause.name()),
+                    None => (1001, ""),
+                })
+            } else {
+                invalid
+                    .take()
+                    .map(|code| (code, ""))
+                    .or_else(|| session.take_close().map(|e| (fatal(e), e.name())))
+            } {
                 socket.close(code, reason)?;
                 sent_close = true;
                 progress = true;
@@ -237,7 +228,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin, H: Host>(
                 Event::TooLarge => session.receive(elapsed, Input::TooLarge)?,
                 Event::Invalid(code) => {
                     session.disconnect();
-                    close = Some((code, ""));
+                    invalid = Some(code);
                 }
                 Event::PeerClose => {
                     session.disconnect();
