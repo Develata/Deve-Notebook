@@ -2,6 +2,7 @@
 mod check;
 mod driver;
 mod stage;
+pub use check::fingerprint;
 pub use driver::Client;
 pub use stage::{Content, Event, Installable};
 
@@ -107,6 +108,15 @@ impl Session {
     /// Limits negotiated by hello.
     pub fn limits(&self) -> Option<&Limits> {
         self.peer.as_ref().map(|p| &p.limits)
+    }
+    /// The host's own key, which every session has until it is bound to another.
+    pub fn host_key(&self) -> Option<SignerKey> {
+        self.peer.as_ref().map(|p| p.host)
+    }
+    /// The author of this session's key. The host names its own key's only, at hello.
+    pub fn author(&self) -> Option<ActorId> {
+        let peer = self.peer.as_ref().filter(|p| p.key == p.host)?;
+        peer.author
     }
     fn message_limit(&self) -> usize {
         self.limits().map_or(self.local_max, |w| {

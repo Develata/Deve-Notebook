@@ -180,7 +180,8 @@ impl HostPlace {
                 .build()
                 .map_err(HostError::from)?;
             let client = runtime.block_on(async {
-                let mut client = session::start(place, deadline).await.map_err(started)?;
+                let started_client = session::start(place, deadline, &mut false).await;
+                let mut client = started_client.map_err(started)?;
                 let sign = |message: &[u8; 99]| {
                     let signed = device.sign(Domain::LocalSession, message);
                     signed.ok().map(Signature)

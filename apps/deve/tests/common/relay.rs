@@ -1,14 +1,20 @@
 //! A relay between the CLI and the product host: it stands at the CLI's socket, and the
 //! host serves in another runtime directory. The CLI is not changed for it.
 
-use super::Fixture;
+use super::{Fixture, WAIT, private, until};
+use deve_model::{json::Encode, wire::Error};
+use serde_json::Value;
 use std::{
     io::{Read, Write},
     net::Shutdown,
     os::unix::net::{UnixListener, UnixStream},
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
+    time::Instant,
 };
 
 /// What becomes of one message of the client.
@@ -17,8 +23,19 @@ pub enum Fate {
     Pass,
     /// Nobody gets it, and the client no answer.
     Hold,
+    /// The host gets it and answers. The client's connection ends in place of the answer.
+    Lose,
+    /// Nobody gets it, and the client's connection ends.
+    Cut,
     /// The client gets this text as the answer. The host gets nothing.
     Say(String),
+    /// The client gets a Close with this code and reason. The host gets nothing.
+    Close(u16, &'static str),
+}
+
+pub fn method(text: &str) -> String {
+    let call: Value = serde_json::from_str(text).unwrap();
+    call["method"].as_str().unwrap().to_owned()
 }
 
 /// The messages of every client so far.
@@ -28,11 +45,18 @@ pub struct Seen(Arc<Mutex<Vec<String>>>);
 impl Seen {
     pub fn methods(&self) -> Vec<String> {
         let seen = self.0.lock().unwrap();
-        let method = |text: &String| {
-            let call: serde_json::Value = serde_json::from_str(text).unwrap();
-            call["method"].as_str().unwrap().to_owned()
-        };
-        seen.iter().map(method).collect()
+        seen.iter().map(|text| method(text)).collect()
+    }
+
+    pub fn calls(&self) -> Vec<Value> {
+        let seen = self.0.lock().unwrap();
+        let call = |text: &String| serde_json::from_str(text).unwrap();
+        seen.iter().map(call).collect()
+    }
+
+    /// The whole messages.
+    pub fn messages(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
     }
 }
 
@@ -44,17 +68,36 @@ pub fn relay(f: &Fixture, run: &Path, fate: impl Fn(&str) -> Fate + Send + Sync 
     let messages = seen.clone();
     thread::spawn(move || {
         for client in listener.incoming() {
-            let (client, host) = (client.unwrap(), UnixStream::connect(&host).unwrap());
+            // The host may be the next one, which is not there yet.
+            let mut there = None;
+            until(Instant::now() + WAIT, || {
+                there = UnixStream::connect(&host).ok();
+                there.is_some()
+            });
+            let (client, host) = (client.unwrap(), there.unwrap());
             let (messages, fate) = (messages.clone(), fate.clone());
             let back = (host.try_clone().unwrap(), client.try_clone().unwrap());
+            // Set before the host gets the message, so whatever it says next is the answer.
+            let lost = Arc::new(AtomicBool::new(false));
+            let losing = lost.clone();
             thread::spawn(move || {
                 let (mut from, mut to) = back;
-                let _ = std::io::copy(&mut from, &mut to);
-                let _ = to.shutdown(Shutdown::Write);
+                let mut bytes = [0; 1 << 14];
+                let mut end = Shutdown::Write;
+                while let Ok(n @ 1..) = from.read(&mut bytes) {
+                    if losing.load(Ordering::SeqCst) {
+                        end = Shutdown::Both;
+                        break;
+                    }
+                    if to.write_all(&bytes[..n]).is_err() {
+                        break;
+                    }
+                }
+                let _ = to.shutdown(end);
             });
             // Its end is the client's, or the host's: neither is a failure of the relay.
             thread::spawn(move || {
-                let _ = forward(client, &host, &messages, &*fate);
+                let _ = forward(client, &host, &messages, &*fate, &lost);
                 let _ = host.shutdown(Shutdown::Write);
             });
         }
@@ -67,6 +110,7 @@ fn forward(
     mut host: &UnixStream,
     seen: &Seen,
     fate: &dyn Fn(&str) -> Fate,
+    lost: &AtomicBool,
 ) -> std::io::Result<()> {
     let mut upgrade = Vec::new();
     while !upgrade.ends_with(b"\r\n\r\n") {
@@ -76,7 +120,7 @@ fn forward(
     }
     host.write_all(&upgrade)?;
     loop {
-        let (raw, text) = frame(&mut client)?;
+        let (raw, text) = frame_of(&mut client)?;
         // A control frame.
         let Some(text) = text else {
             host.write_all(&raw)?;
@@ -86,19 +130,71 @@ fn forward(
         match fate(&text) {
             Fate::Pass => host.write_all(&raw)?,
             Fate::Hold => {}
+            Fate::Lose => {
+                lost.store(true, Ordering::SeqCst);
+                host.write_all(&raw)?;
+            }
+            Fate::Cut => return client.shutdown(Shutdown::Both),
             Fate::Say(answer) => {
-                let mut frame = vec![0x81, 126];
-                frame.extend_from_slice(&u16::try_from(answer.len()).unwrap().to_be_bytes());
-                assert!(answer.len() > 125, "the short form is not written here");
+                let length = u16::try_from(answer.len()).unwrap();
+                let mut frame = vec![0x81];
+                match length {
+                    ..126 => frame.push(length as u8),
+                    _ => {
+                        frame.push(126);
+                        frame.extend_from_slice(&length.to_be_bytes());
+                    }
+                }
                 frame.extend_from_slice(answer.as_bytes());
                 client.write_all(&frame)?;
+            }
+            Fate::Close(code, reason) => {
+                let mut frame = vec![0x88, u8::try_from(reason.len() + 2).unwrap()];
+                frame.extend_from_slice(&code.to_be_bytes());
+                frame.extend_from_slice(reason.as_bytes());
+                client.write_all(&frame)?;
+                // The client's own Close comes back, and then the end of its stream.
+                while frame_of(&mut client).is_ok() {}
+                return Ok(());
             }
         }
     }
 }
 
+/// An error of the host's, in answer to `call`.
+pub fn answered(call: &str, error: &Error<'_>) -> Fate {
+    let call: Value = serde_json::from_str(call).unwrap();
+    Fate::Say(format!(
+        r#"{{"jsonrpc":"2.0","id":{},"error":{}}}"#,
+        call["id"],
+        error.to_json()
+    ))
+}
+
+/// The CLI's side of a host that serves elsewhere from now on. A relay with this `fate`
+/// stands at its place.
+pub fn behind(
+    f: &mut Fixture,
+    fate: impl Fn(&str) -> Fate + Send + Sync + 'static,
+) -> (Fixture, Seen) {
+    let mut elsewhere = f.base.path().join("elsewhere");
+    while elsewhere.exists() {
+        elsewhere.as_mut_os_string().push("1");
+    }
+    private(&elsewhere);
+    let front = Fixture {
+        base: tempfile::tempdir().unwrap(),
+        repo: f.repo,
+        store: f.store.clone(),
+        device: f.device.clone(),
+        run: std::mem::replace(&mut f.run, elsewhere.clone()),
+    };
+    let seen = relay(&front, &elsewhere, fate);
+    (front, seen)
+}
+
 /// The client's next frame as it came, and its text if it holds one.
-fn frame(client: &mut UnixStream) -> std::io::Result<(Vec<u8>, Option<String>)> {
+fn frame_of(client: &mut UnixStream) -> std::io::Result<(Vec<u8>, Option<String>)> {
     let mut raw = vec![0; 2];
     client.read_exact(&mut raw)?;
     let more = |raw: &mut Vec<u8>, client: &mut UnixStream, count: usize| {

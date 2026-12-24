@@ -38,7 +38,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::AsyncReadExt,
+    io::{AsyncReadExt, AsyncWriteExt},
     net::UnixListener,
     runtime::{Builder, Runtime},
     sync::oneshot,
@@ -451,20 +451,91 @@ fn final_hello_errors() {
                     Err(StartError::Final(FinalError::Repository))
                 ));
             }
+            // With what the host said of it.
             let mut version = cfg.clone();
             version.hello.version = 2;
-            assert!(matches!(
-                launch::start(version, no_spawn()).await,
-                Err(StartError::Final(FinalError::Version))
-            ));
             let mut capability = cfg;
             capability.hello.required_capabilities = ["future"].into_iter().collect();
-            assert!(matches!(
-                launch::start(capability, no_spawn()).await,
-                Err(StartError::Final(FinalError::Capability))
-            ));
+            for (wrong, said) in [
+                (version, r#"{"reason":{"version":{"supported":[1]}}}"#),
+                (capability, r#"{"reason":{"capability":{"index":0}}}"#),
+            ] {
+                match launch::start(wrong, no_spawn()).await {
+                    Err(StartError::Incompatible(detail)) => assert_eq!(detail.to_json(), said),
+                    other => panic!("{:?}", other.err()),
+                }
+            }
         })
     });
+}
+
+/// A host that speaks another protocol is there all the same, and gets no rival. Any other
+/// refusal of the upgrade says nothing about that.
+#[test]
+fn only_a_refused_subprotocol_is_final() {
+    let refused = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    for (answer, fatal) in [
+        (refused.to_owned(), true),
+        (refused.replace("400", "404"), false),
+        (refused.replace("0\r\n", "2\r\n") + "no", false),
+    ] {
+        let (dir, mut cfg) = fixture();
+        cfg.deadline = ms(600);
+        runtime().block_on(async {
+            let listener = UnixListener::bind(path(&cfg)).unwrap();
+            let host = tokio::spawn(async move {
+                loop {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let mut upgrade = Vec::new();
+                    while !upgrade.ends_with(b"\r\n\r\n") {
+                        upgrade.push(stream.read_u8().await.unwrap());
+                    }
+                    stream.write_all(answer.as_bytes()).await.unwrap();
+                }
+            });
+            let spawned = Rc::new(Cell::new(0));
+            let count = spawned.clone();
+            let child = Box::new(move || {
+                count.set(count.get() + 1);
+                let mut child = Command::new("/bin/sleep");
+                child.arg("2");
+                child
+            });
+            let result = launch::start(cfg, Env { child }).await;
+            assert_eq!(spawned.get(), usize::from(!fatal));
+            assert_eq!(
+                matches!(result, Err(StartError::Final(FinalError::Version))),
+                fatal,
+                "{:?}",
+                result.err()
+            );
+            host.abort();
+        });
+        drop(dir);
+    }
+}
+
+/// The launcher looks at its clock and at the endpoint however much its child writes.
+#[test]
+fn a_child_that_never_stops_writing_holds_nobody() {
+    let (dir, mut cfg) = fixture();
+    cfg.deadline = ms(700);
+    runtime().block_on(async {
+        let started = Instant::now();
+        let child = Box::new(|| Command::new("/usr/bin/yes"));
+        let result = launch::start(cfg.clone(), Env { child }).await;
+        let took = started.elapsed();
+        assert!(
+            matches!(result, Err(StartError::HostStartTimeout { .. })),
+            "{:?}",
+            result.err()
+        );
+        assert!(
+            (cfg.deadline..cfg.deadline + ms(1000)).contains(&took),
+            "{took:?}"
+        );
+    });
+    drop(dir);
 }
 
 #[test]

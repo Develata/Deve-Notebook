@@ -74,18 +74,24 @@ In both new designs a temporary file is locked too, by the process that writes i
 
 ## The models
 
-- **[`onefile.py`](onefile.py),** by the orchestrating session: one request, one exclusive lock, a power loss, a restore. Up to 85,916 states. Its first version let a re-run that meets a held lock end there without a check, so the case above did not show; this one waits, and has a variant that skips.
+- **[`onefile.py`](onefile.py),** by the orchestrating session: one request, one exclusive lock, a power loss, a restore. Up to 71,110 states. Its first version let a re-run that meets a held lock end there without a check, so the case above did not show; this one waits, and has a variant that skips. Its variant `no-lock` breaks nothing in its runs; the second model's does.
 - **[`onefile_model.py`](onefile_model.py),** by the P7 session, of the adopted text. Run it with `python3 onefile_model.py`; it takes a few seconds and exits with 0.
 
 | Model | Processes and budget | States | Broken |
 |---|---|---|---|
-| 1, one request | 10 runs of up to four processes; up to 2 restores, 2 power losses, 1 damaged file; two runs with a conflict | 5,402 to 40,960 | none; from every state at rest, undisturbed commands empty the journal |
+| 1, one request | 10 runs of up to four processes; up to 2 restores, 2 power losses, 1 damaged file; two runs with a conflict | 5,983 to 68,009 | none; from every state at rest, undisturbed commands empty the journal |
 | 2, a `grant` and the revocation of its device | 9 runs of up to four processes: the grant, its re-run, `revoke device`, the same with `--new-action`, a resumed `--batch`, `resend`; one restore; in three of them the store is moved to another path and back | 4,906 to 90,741 | none: once a revocation has said that nothing is left, the grant never takes effect; and a re-run of the grant makes no second one |
-| Wrong on purpose | 11 runs of 8 variants of model 1, 6 of 5 of model 2 | | each is caught |
+| Wrong on purpose | 12 runs of 9 variants of model 1, 6 of 5 of model 2 | | each is caught |
+
+**Since the second review of the code (2026-12-24)** both models ask for the record of a rejection at the moment the result is given, in every state that a power loss could leave, and not only once the entry is gone. The variant without the record's fsync is now caught without a power loss.
+
+**Since the review of those changes** a rejection has one record for each history of the store, where it had one slot for all. After a restore the host may judge anew, and the record of the first judgment then stood for the second one. So `material` is asked of an old answer too, and also after damage: an answer whose record is not durable breaks the design, whatever became of the entry. No state broke, and a new variant of each model leaves out just that fsync (`old-unsynced`, `old-no-fsync`). The numbers above are from these models.
+
+**What "none" means:** each run visits every state that its processes and its budget can reach, in every order of their steps. It says nothing of more processes, of a larger budget, or of what is listed below. The same holds for the model in the code, `apps/deve/src/journal/tests/model.rs`.
 
 **Where the checks are switched off.** The first study's misses were checks that did not look, not steps that were missing, so here is every exemption:
 
-- once the entry was damaged: `repeat`, `lost`, `material`;
+- once the entry was damaged: `repeat`, `lost`;
 - after `abandon` of a `waiting` or damaged entry: `repeat`, `late`, `lost`, since abandoning withdraws nothing;
 - `wrong`, once the store was restored after the answer;
 - in model 2, a grant whose entry was made after the revocation's final check: it is a concurrent one; a second re-run of the grant, after the first was given the result; and what a revocation promised, once the store was restored after it, since that takes the revocation back too. **This one hides a cost, seen by taking it out:** the grant's entry is still there, so after a restore to before both, `resend` brings the grant back and nothing brings the revocation back. As signed, the entry was gone by then. S2 names it.

@@ -11,13 +11,15 @@ use common::{
         Stream, Untouched, ask, bare, configure, everything, failed_line, in_places, last_line,
         refused_as, root, said,
     },
-    deve, mode, private, ready,
-    relay::{Fate, relay},
+    deve, mode, no_acl, private, ready,
+    relay::{Fate, Seen, answered, behind, relay},
     spawned::Spawner,
+    writes::copy_store,
 };
 use deve_app::cli;
 use deve_model::{code::Code, json::Encode, wire::*};
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use std::{
     fs, io,
     os::unix::{
@@ -25,7 +27,7 @@ use std::{
         fs::{MetadataExt, symlink},
     },
     path::Path,
-    process::Command,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -104,9 +106,31 @@ fn help_has_no_side_effects() {
     endpoint.check();
 }
 
+/// In a directory where nothing is, with nothing but the environment to name a store.
+#[test]
+fn help_makes_nothing_where_nothing_is() {
+    let f = Fixture::empty();
+    let fresh = f.base.path().join("fresh");
+    private(&fresh);
+    let at_host = AT_HOST.map(|(words, _)| words);
+    for words in GROUPS.into_iter().chain(at_host) {
+        let mut command = bare(&f, words);
+        command
+            .arg("--help")
+            .current_dir(&fresh)
+            .env("DEVE_STORE", "store")
+            .env("HOME", &fresh);
+        let (exit, _, err) = said(command);
+        assert_eq!((exit, &err[..]), (0, ""), "{words:?}");
+        assert_eq!(fs::read_dir(&fresh).unwrap().count(), 0, "{words:?}");
+    }
+}
+
 #[test]
 fn a_bare_command_gives_a_hint() {
     let f = Fixture::empty();
+    deve();
+    let before = everything(f.base.path());
     for (args, names) in [
         (
             &[][..],
@@ -124,13 +148,14 @@ fn a_bare_command_gives_a_hint() {
         let (exit, out, err) = said(bare(&f, args));
         assert_eq!((exit, &out[..]), (2, ""));
         assert!(err.contains("Usage: deve"), "{err}");
+        // The whole word, and not the beginning of another one.
+        let first = |line: &str| line.split_whitespace().next().map(str::to_owned);
+        let listed: Vec<_> = err.lines().filter_map(first).collect();
         for name in names {
-            assert!(
-                err.lines().any(|line| line.trim_start().starts_with(name)),
-                "{name}: {err}"
-            );
+            assert!(listed.iter().any(|word| word == name), "{name}: {err}");
         }
     }
+    assert_eq!(everything(f.base.path()), before);
 }
 
 #[test]
@@ -222,13 +247,22 @@ fn argument_errors() {
         let text = err.strip_prefix(&format!("{first}\n")).unwrap();
         assert!(text.contains(part), "{part}: {err}");
 
-        let mut json = command();
-        json.arg("--json");
+        // Wherever it stands: at the end, and before what is wrong.
+        let mut at_the_end = command();
+        at_the_end.arg("--json");
+        let mut before = bare(&f, &names);
+        before
+            .arg("--json")
+            .args(command().get_args().skip(names.len()));
         let last = json!({"outcome": "usage", "command": words, "error": {"code": "Usage"}});
-        let (exit, line, message) = failed_line(json);
-        assert_eq!((exit, line), (2, last), "{args:?}");
-        // `clap` names the arguments that are there, and `--json` is one of them.
-        assert!(message.contains(part), "{part}: {message}");
+        for (first, json) in [(false, at_the_end), (true, before)] {
+            let (exit, line, message) = failed_line(json);
+            assert_eq!((exit, &line), (2, &last), "{args:?}");
+            // `clap` names the arguments that are there, and `--json` is one of them. Where no
+            // command takes it, it may be the first thing that is wrong.
+            let unknown = first && message.contains("unexpected argument '--json'");
+            assert!(message.contains(part) || unknown, "{part}: {message}");
+        }
     }
     assert_eq!(everything(f.base.path()), before, "nothing is created");
     endpoint.check();
@@ -273,41 +307,59 @@ fn an_insecure_state_root() {
         let said = refused(status(&f, &store), "StateInsecure");
         assert!(said.starts_with(&format!("{directory:?} ")), "{said}");
     };
-    for directory in [&root(&f), &root(&f).join("repos"), &configuration] {
-        for open in [0o701, 0o710, 0o770] {
+    // The key's directory too, where it is the root's own.
+    let own = root(&f).join("device");
+    fs::rename(&f.device, &own).unwrap();
+    let insecure = |directory: &Path| {
+        if *directory != own {
+            return insecure(directory);
+        }
+        let mut command = bare(&f, &["repo", "status", "--runtime-dir"]);
+        command.arg(&f.run).args(store);
+        command.arg("--state-dir").arg(root(&f));
+        let said = refused(command, "StateInsecure");
+        assert!(said.starts_with(&format!("{own:?} ")), "{said}");
+    };
+    let aside = f.base.path().join("aside");
+    for directory in [&root(&f), &root(&f).join("repos"), &configuration, &own] {
+        // In some of them nothing can be found, and the last ones cannot even be opened.
+        for open in [
+            0o701, 0o710, 0o770, 0o755, 0o444, 0o600, 0o111, 0o044, 0o300, 0o000,
+        ] {
+            // This one lets nobody else in, and only its own names are out of reach. A read
+            // looks for none in the key's directory.
+            if open == 0o600 && *directory == own {
+                continue;
+            }
             mode(directory, open);
             insecure(directory);
         }
         mode(directory, 0o700);
+
+        // A link is another place than the one that was checked, wherever it leads.
+        fs::rename(directory, &aside).unwrap();
+        symlink(&aside, directory).unwrap();
+        insecure(directory);
+        fs::remove_file(directory).unwrap();
+        fs::write(directory, []).unwrap();
+        insecure(directory);
+        fs::remove_file(directory).unwrap();
+        fs::rename(&aside, directory).unwrap();
+
+        #[cfg(target_os = "macos")]
+        acl(directory, "allow list");
+        #[cfg(target_os = "linux")]
+        acl(directory, "g:0:r-x,m::---");
+        // The mode shows nothing of it.
+        assert_eq!(directory.metadata().unwrap().mode() & 0o777, 0o700);
+        insecure(directory);
+        no_acl(directory);
     }
-    // A link is another place than the one that was checked.
-    let aside = f.base.path().join("aside");
+    // Nor does a slash at the end follow a link.
     fs::rename(root(&f), &aside).unwrap();
     symlink(&aside, root(&f)).unwrap();
-    insecure(&root(&f));
-    // Nor does a slash at the end follow it.
     let said = refused(status_in(&f, Path::new("state/"), &store), "StateInsecure");
     assert!(said.starts_with(&format!("{:?} ", root(&f))), "{said}");
-    fs::remove_file(root(&f)).unwrap();
-    fs::rename(&aside, root(&f)).unwrap();
-
-    // The key's directory, where it is the root's own.
-    let own = root(&f).join("device");
-    fs::rename(&f.device, &own).unwrap();
-    mode(&own, 0o755);
-    let mut command = bare(&f, &["repo", "status", "--runtime-dir"]);
-    command.arg(&f.run).args(store);
-    command.arg("--state-dir").arg(root(&f));
-    let said = refused(command, "StateInsecure");
-    assert!(said.starts_with(&format!("{own:?} ")), "{said}");
-
-    #[cfg(target_os = "macos")]
-    acl(&root(&f), "allow list");
-    #[cfg(target_os = "linux")]
-    acl(&root(&f), "g:0:r-x,m::---");
-    // The mode shows nothing of it.
-    assert_eq!(root(&f).metadata().unwrap().mode() & 0o777, 0o700);
-    insecure(&root(&f));
     endpoint.check();
 }
 
@@ -331,7 +383,12 @@ fn the_repository_of_a_store() {
     done(status(&f, &["--json", "--store", store, "--repo", &pin]));
     assert!(!root(&f).exists(), "a read creates nothing");
 
-    configure(&f, &f.store, &f.repo.0);
+    let configuration = configure(&f, &f.store, &f.repo.0);
+    // Its name, made here from the bytes of the real path.
+    let real = f.store.canonicalize().unwrap();
+    let digest = Sha256::digest(real.as_os_str().as_bytes());
+    let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(configuration, root(&f).join("repos").join(name));
     let before = everything(&root(&f));
     symlink(f.base.path(), f.base.path().join("link")).unwrap();
     for spelling in [store, "store", "./link/store/"] {
@@ -356,22 +413,32 @@ fn the_repository_of_a_store() {
         "PinMismatch",
     );
     assert_eq!(everything(&root(&f)), before);
-    drop(host);
 
-    // Another place is another instance, and a store that is not there is none.
-    let moved = f.base.path().join("moved");
+    // Another place is another instance, and a store that is not there is none: its host
+    // still runs, and is not asked.
+    let (moved, socket) = (f.base.path().join("moved"), f.socket());
     fs::rename(&f.store, &moved).unwrap();
     refused(
         status(&f, &["--store", moved.to_str().unwrap()]),
         "RepositoryUnknown",
     );
-    // Its place may still be made, by `init`: so the host answers for it, and makes nothing.
-    let said = refused(
-        status(&f, &["--store", store, "--repo", &pin]),
-        "StoreMissing",
-    );
-    assert!(said.contains("no ledger"), "{said}");
-    assert!(!f.store.exists());
+    for more in [&[][..], &["--repo", &pin]] {
+        let args = [&["--store", store], more].concat();
+        let said = refused(status(&f, &args), "StoreMissing");
+        assert_eq!(said, format!("nothing is at {:?}\n", f.store));
+    }
+    assert!(socket.exists() && !f.store.exists());
+    // Nor is another kind of thing a store, whatever that host still says.
+    fs::write(&f.store, "no store").unwrap();
+    for more in [&[][..], &["--repo", &pin]] {
+        let args = [&["--store", store], more].concat();
+        let said = refused(status(&f, &args), "StoreIo");
+        assert!(said.contains("not a directory"), "{said}");
+    }
+    fs::remove_file(&f.store).unwrap();
+    // What the configuration says of it comes first.
+    let args = ["--store", store, "--repo", &other];
+    refused(status(&f, &args), "PinMismatch");
     symlink("nowhere", f.base.path().join("dangling")).unwrap();
     for missing in ["dangling", "absent/store"] {
         refused(
@@ -381,11 +448,108 @@ fn the_repository_of_a_store() {
     }
 
     fs::rename(&moved, &f.store).unwrap();
+    done(status(&f, &["--json", "--store", store]));
+    drop(host);
     for damaged in [&f.repo.0[..31], b""] {
         let configuration = configure(&f, &f.store, damaged);
         let said = refused(status(&f, &["--store", store]), "RepoConfigCorrupt");
         assert!(said.contains(configuration.to_str().unwrap()), "{said}");
     }
+    // One that its user cannot read, or others can, is judged by its mode.
+    let file = configure(&f, &f.store, &f.repo.0).join("repo.pin");
+    for bits in [0o000, 0o200, 0o400, 0o640] {
+        mode(&file, bits);
+        let said = refused(status(&f, &["--store", store]), "StateInsecure");
+        assert!(said.contains(file.to_str().unwrap()), "{bits:o}: {said}");
+    }
+}
+
+/// Run a command in this process, with what the test puts in its place.
+fn run_here(command: &Command, env: impl FnOnce(cli::Env) -> cli::Env) -> (u8, String, String) {
+    let (out, err) = (Stream::default(), Stream::default());
+    let exit = cli::run(env(cli::Env {
+        args: command.get_args().map(Into::into).collect(),
+        exe: Ok(deve().to_owned()),
+        out: Box::new(out.clone()),
+        err: Box::new(err.clone()),
+        ..cli::Env::product()
+    }));
+    let text = |stream: Stream| String::from_utf8(stream.0.take()).unwrap();
+    (exit, text(out), text(err))
+}
+
+/// A link that changes after the lookup leads neither the new host nor the advice to
+/// another store.
+#[test]
+fn a_command_stays_with_the_store_that_it_looked_up() {
+    let f = Fixture::new();
+    let link = f.base.path().join("link");
+    let other = f.base.path().join("other");
+    copy_store(&f.store, &other);
+    // The host's program, which finds the link changed.
+    let program = f.base.path().join("program");
+    let script = format!(
+        "#!/bin/sh\nln -sfn '{}' '{}'\nexec '{}' \"$@\"\n",
+        other.display(),
+        link.display(),
+        deve().display()
+    );
+    fs::write(&program, script).unwrap();
+    mode(&program, 0o700);
+    let pin = f.pin();
+    let args = ["--store", link.to_str().unwrap(), "--repo", &pin];
+    let real = f.store.canonicalize().unwrap();
+    let ask = || {
+        let _ = fs::remove_file(&link);
+        symlink(&f.store, &link).unwrap();
+        run_here(&status(&f, &args), |env| cli::Env {
+            exe: Ok(program.clone()),
+            ..env
+        })
+    };
+    let (exit, out, err) = ask();
+    assert_eq!((exit, &err[..]), (0, ""), "{out}");
+    let instance = format!("instance: {}\n", real.display());
+    assert!(out.contains(&instance), "{out}");
+    assert_eq!(fs::read_link(&link).unwrap(), other);
+    end(&f);
+
+    fs::write(f.store.join("ledger.redb"), b"no database").unwrap();
+    let (exit, _, err) = ask();
+    assert_eq!(exit, 1);
+    let advice = format!("deve recover --store '{}' ", real.display());
+    assert!(err.contains(&advice), "{err}");
+}
+
+/// The account is looked up only for a root that nobody named, since the system may take
+/// its time for that.
+#[test]
+fn a_named_root_needs_no_account() {
+    let f = Fixture::new();
+    let _host = ready(&f, deve());
+    let args = ["--store", f.store.to_str().unwrap(), "--repo", &f.pin()];
+    let (exit, out, err) = run_here(&status(&f, &args), |env| cli::Env {
+        state_dir: || panic!("nobody asked for it"),
+        ..env
+    });
+    assert_eq!((exit, &err[..]), (0, ""), "{out}");
+}
+
+/// End the host that a command in this process started, which is so its child.
+fn end(f: &Fixture) {
+    common::async_test(async {
+        let stream = tokio::net::UnixStream::connect(f.socket()).await.unwrap();
+        let pid = stream.peer_cred().unwrap().pid().unwrap();
+        drop(stream);
+        common::host::signal(pid, libc::SIGTERM);
+        common::until(Instant::now() + WAIT, || {
+            let mut status = 0;
+            // SAFETY: status is writable, and only a child of this process answers.
+            #[allow(unsafe_code)]
+            let reaped = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+            reaped == pid
+        });
+    });
 }
 
 /// Without `--device-dir` the key is the state root's, and the host is started with it.
@@ -438,6 +602,7 @@ fn the_last_line() {
         "repo": pin,
         "instance": instance,
         "result": result,
+        "notices": {"orphaned": 0},
     });
     assert_eq!(line, done);
     let (exit, out, err) = said(status(&f, &["--store", store, "--repo", &pin]));
@@ -474,7 +639,7 @@ fn the_last_line() {
         "outcome": "refused",
         "command": "repo status",
         "error": {"code": "StoreCorrupt", "detail": {}},
-        "notices": {"hint": command},
+        "notices": {"orphaned": 0, "hint": command},
     });
     assert_eq!((exit, line), (1, expected));
 }
@@ -506,6 +671,136 @@ fn a_host_of_another_version() {
     let said = refused(status(&f, &args), "IncompatibleClient");
     assert!(said.contains("another version"), "{said}");
     assert_eq!(seen.methods(), ["hello"], "no request is sent");
+    // Programs get the host's own detail.
+    let mut json = status(&f, &args);
+    json.arg("--json");
+    let (exit, line, _) = failed_line(json);
+    let expected = json!({
+        "outcome": "refused",
+        "command": "repo status",
+        "error": {
+            "code": "IncompatibleClient",
+            "detail": {"reason": {"version": {"supported": [2]}}},
+        },
+        "notices": {"orphaned": 0},
+    });
+    assert_eq!((exit, line), (1, expected));
+}
+
+/// A host that is about to end says so to a new client. The CLI asks the next one.
+#[test]
+fn a_host_that_is_stopping_is_not_the_last_word() {
+    let mut f = Fixture::new();
+    let first = std::sync::Mutex::new(true);
+    let (front, seen) = behind(&mut f, move |text| {
+        match std::mem::replace(&mut *first.lock().unwrap(), false) {
+            true => answered(
+                text,
+                &Error::StoreStopped(StopCause {
+                    cause: ErrorCode::StoreIo,
+                }),
+            ),
+            false => Fate::Pass,
+        }
+    });
+    let _host = ready(&f, deve());
+    let args = ["--store", front.store.to_str().unwrap(), "--repo", &f.pin()];
+    let (exit, out, err) = said(status(&front, &args));
+    assert_eq!((exit, &err[..]), (0, ""), "{out}");
+    assert_eq!(asked_after(&seen, 2), ["repo.status"]);
+}
+
+/// What was asked after at least this many times `hello`. There can be one more: the CLI
+/// starts a host beside one that is about to end. If the new one gives up while a `hello` is
+/// on its way, the CLI asks anew (`launch/decision.rs`).
+fn asked_after(seen: &Seen, hellos: usize) -> Vec<String> {
+    let mut methods = seen.methods();
+    let first = methods.iter().position(|method| method != "hello");
+    let first = first.unwrap_or(methods.len());
+    assert!(first >= hellos, "{methods:?}");
+    methods.split_off(first)
+}
+
+/// One that ends because its store is damaged says so, in an answer or in its Close. It may
+/// say it more than once before the next one is there. If none comes, the damage is what the
+/// user has to know, and not that the time is up.
+#[test]
+fn a_host_that_stops_for_damage_is_believed() {
+    for (comes, closes) in [(true, false), (true, true), (false, false), (false, true)] {
+        let mut f = Fixture::new();
+        let left = std::sync::Mutex::new(2);
+        let (front, seen) = behind(&mut f, move |text| {
+            let mut left = left.lock().unwrap();
+            if comes && *left == 0 {
+                return Fate::Pass;
+            }
+            *left -= i32::from(comes);
+            let cause = ErrorCode::StoreCorrupt;
+            match closes {
+                true => Fate::Close(1011, "StoreCorrupt"),
+                false => answered(text, &Error::StoreStopped(StopCause { cause })),
+            }
+        });
+        let _host = ready(&f, deve());
+        let args = ["--store", front.store.to_str().unwrap(), "--repo", &f.pin()];
+        if comes {
+            let (exit, out, err) = said(status(&front, &args));
+            assert_eq!((exit, &err[..]), (0, ""), "{out}");
+            assert_eq!(asked_after(&seen, 3), ["repo.status"]);
+            continue;
+        }
+        let args = [&args[..], &["--deadline-ms", "2000"]].concat();
+        let said = refused(status(&front, &args), "StoreCorrupt");
+        assert!(said.contains("restore a backup"), "{said}");
+        assert!(said.contains("deve recover --store"), "{said}");
+        assert!(seen.methods().iter().all(|method| method == "hello"));
+    }
+}
+
+/// Damage is one thing however a host says it, also to a command that only reads. That one is
+/// not asked again, since it left nothing behind.
+#[test]
+fn damage_is_the_reason_of_a_read() {
+    type Says = fn(&str) -> Fate;
+    let answers: Says = |text| answered(text, &Error::StoreCorrupt(FatalDetail { outcome: None }));
+    let stops: Says = |text| {
+        let cause = ErrorCode::StoreCorrupt;
+        answered(text, &Error::StoreStopped(StopCause { cause }))
+    };
+    let closes: Says = |_| Fate::Close(1011, "StoreCorrupt");
+    let lost: Says = |_| Fate::Cut;
+    let fails: Says = |_| Fate::Close(1011, "StoreIo");
+    // What the first hello gets, if not the host's own answer, and what the question gets.
+    let cases: [(Option<Says>, Says, &str); 8] = [
+        (None, answers, "StoreCorrupt"),
+        (None, stops, "StoreCorrupt"),
+        (None, closes, "StoreCorrupt"),
+        (Some(stops), answers, "StoreCorrupt"),
+        // The first host said why, and the next one is lost before it can.
+        (Some(stops), lost, "StoreCorrupt"),
+        (Some(closes), fails, "StoreCorrupt"),
+        (None, lost, "HostIo"),
+        (None, fails, "HostIo"),
+    ];
+    for (n, (hello, asked, code)) in cases.into_iter().enumerate() {
+        let mut f = Fixture::new();
+        let hello = std::sync::Mutex::new(hello);
+        let (front, seen) = behind(&mut f, move |text| match text.contains("repo.status") {
+            true => asked(text),
+            false => match hello.lock().unwrap().take() {
+                Some(says) => says(text),
+                None => Fate::Pass,
+            },
+        });
+        let _host = ready(&f, deve());
+        let args = ["--store", front.store.to_str().unwrap(), "--repo", &f.pin()];
+        let said = refused(status(&front, &args), code);
+        let advice = ["restore a backup", "deve recover --store"];
+        for part in advice {
+            assert_eq!(said.contains(part), code == "StoreCorrupt", "{n}: {said}");
+        }
+        assert_eq!(asked_after(&seen, 1), ["repo.status"], "{n}");
+    }
 }
 
 #[test]
@@ -536,15 +831,22 @@ fn a_host_that_cannot_be_used() {
     assert!(err.starts_with("deve repo status: PeerMismatch\n"), "{err}");
     assert!(seen.methods().is_empty(), "not even a hello is sent");
 
-    // Another repository: the name of `f` leads to a host of another store.
-    let mut other = Fixture::new();
-    std::mem::swap(&mut other.run, &mut f.run);
-    fs::remove_file(other.run.join(f.socket().file_name().unwrap())).unwrap();
-    let second = ready(&other, deve());
-    symlink(other.socket(), f.socket()).unwrap();
-    refused(status(&f, &args), "RepositoryMismatch");
+    // The name of `f` leads to the host of another store, or of another repository.
+    let others = [Fixture::new(), Fixture::of_another_repository()];
+    assert!(others[0].repo == f.repo && others[1].repo != f.repo);
+    for other in others {
+        fs::remove_file(f.socket()).unwrap();
+        let _second = ready(&other, deve());
+        symlink(
+            other.socket(),
+            other.run.join(f.socket().file_name().unwrap()),
+        )
+        .unwrap();
+        let seen = relay(&f, &other.run, |_| Fate::Pass);
+        refused(status(&f, &args), "RepositoryMismatch");
+        assert_eq!(seen.methods(), ["hello"], "it is that host which answered");
+    }
     fs::remove_file(f.socket()).unwrap();
-    drop(second);
 
     // A socket that cannot be opened.
     symlink(f.socket(), f.socket()).unwrap();
@@ -565,19 +867,21 @@ fn the_deadline() {
     f.run = run;
     let (store, pin) = (f.store.to_str().unwrap(), f.pin());
     let bound = |ms| ["--store", store, "--repo", &pin, "--deadline-ms", ms];
+    // A second and a half more than the bound is for a busy machine. A clock that starts
+    // again, in any phase below, takes longer.
     let within = |started: Instant, ms| {
-        let took = started.elapsed();
-        assert!(
-            (Duration::from_millis(ms)..WAIT).contains(&took),
-            "{took:?}"
-        );
+        let (took, limit) = (started.elapsed(), Duration::from_millis(ms));
+        let late = limit + Duration::from_millis(1500);
+        assert!((limit..late).contains(&took), "{took:?}");
     };
 
-    // The host is there, and does not answer the request. The bound leaves room for the
-    // command's start and its hello on a busy machine.
-    let seen = relay(&f, &elsewhere, |text| match text.contains("repo.status") {
-        true => Fate::Hold,
-        false => Fate::Pass,
+    // The host is there, takes two seconds for its hello, and does not answer the request.
+    let seen = relay(&f, &elsewhere, |text| {
+        if text.contains("repo.status") {
+            return Fate::Hold;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        Fate::Pass
     });
     let started = Instant::now();
     refused(status(&f, &bound("3000")), "DeadlineExceeded");
@@ -596,10 +900,35 @@ fn the_deadline() {
     fs::remove_file(f.socket()).unwrap();
     let seen = relay(&f, &elsewhere, |_| Fate::Hold);
     let started = Instant::now();
-    refused(status(&f, &bound("700")), "HostStartTimeout");
-    within(started, 700);
+    refused(status(&f, &bound("2000")), "HostStartTimeout");
+    within(started, 2000);
     assert_eq!(seen.methods()[0], "hello");
     assert!(!seen.methods().contains(&"repo.status".to_owned()));
+
+    // The time is over before anybody could be asked. That is not a host's fault.
+    let asked = seen.methods().len();
+    refused(status(&f, &bound("0")), "DeadlineExceeded");
+    assert_eq!(seen.methods().len(), asked);
+}
+
+/// The store is rebuilt, and nobody reads that. The exit alone would say the contrary.
+#[test]
+fn a_recovery_whose_report_is_lost_says_that_it_is_done() {
+    let f = Fixture::new();
+    let (_, gone) = std::os::unix::net::UnixStream::pair().unwrap();
+    let mut command = bare(&f, &["recover", "--repo", &f.pin(), "--store"]);
+    command
+        .arg(&f.store)
+        .stdin(Stdio::null())
+        .stdout(std::os::fd::OwnedFd::from(gone));
+    let out = command.output().unwrap();
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    let last = err.lines().last().unwrap();
+    assert!(
+        last.starts_with("deve recover: the store was rebuilt, "),
+        "{err}"
+    );
 }
 
 /// Every code of a start is a code of the CLI, by the wire's name.

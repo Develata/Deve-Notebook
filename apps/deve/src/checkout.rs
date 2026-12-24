@@ -6,9 +6,9 @@ use crate::steps::reached;
 use deve_model::{DocId, Frontier, json::Encode, wire::ExportPart};
 use std::{
     ffi::CString,
-    fs::{File, Metadata},
+    fs::File,
     io::{self, BufWriter, Write},
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
@@ -68,7 +68,7 @@ impl Target {
             .ok_or_else(|| failed(io::ErrorKind::NotADirectory.into()))?;
         let place = parent_directory(path);
         let directory = Directory::open_followed(place).map_err(failed)?;
-        if inside(&directory, place, data).map_err(failed)? {
+        if directory.inside(data).map_err(failed)? {
             return Err(CheckoutError::InsideData(path.to_owned()));
         }
         Ok(Self {
@@ -101,33 +101,6 @@ impl Target {
     }
 }
 
-/// Whether the directory at `place` is one of `data`, or below one. Directories are compared
-/// by what they are, not by name, so no link, mount or letter case hides one. Looking at
-/// `..` takes no right to read a directory above, which a user may lack.
-fn inside(directory: &Directory, place: &Path, data: &[&Path]) -> io::Result<bool> {
-    let which = |meta: Metadata| (meta.dev(), meta.ino());
-    let mut known = Vec::with_capacity(data.len());
-    for path in data {
-        match path.metadata() {
-            Ok(meta) => known.push(which(meta)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-    }
-    let mut here = which(directory.file().metadata()?);
-    let mut path = place.to_owned();
-    while !known.contains(&here) {
-        path.push("..");
-        let above = which(path.metadata()?);
-        // Only the top is its own parent.
-        if above == here {
-            return Ok(false);
-        }
-        here = above;
-    }
-    Ok(true)
-}
-
 /// A checkout's file until it has its name. Dropped before that, it leaves nothing.
 #[derive(Debug)]
 pub struct Draft<'t> {
@@ -146,8 +119,12 @@ impl Draft<'_> {
     }
 
     /// Give the whole file its name, which nothing else may have by now. When this
-    /// returns, both are durable.
-    pub fn publish(mut self) -> Result<(), CheckoutError> {
+    /// returns, both are durable. `may` is asked at the last moment at which there need not
+    /// be a file.
+    pub fn publish<E: From<CheckoutError>>(
+        mut self,
+        may: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), E> {
         let target = self.target;
         let failed = |source| target.failed(source);
         self.file.flush().map_err(failed)?;
@@ -156,16 +133,15 @@ impl Draft<'_> {
         crate::test_support::synced(self.file.get_ref(), None);
         #[cfg(feature = "testkit")]
         reached("synced");
+        may()?;
         match target.directory.link(self.temp.name(), &target.name) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                return Err(CheckoutError::Exists(target.path.clone()));
+                return Err(CheckoutError::Exists(target.path.clone()).into());
             }
             Err(source) => {
-                return Err(CheckoutError::Link {
-                    path: target.path.clone(),
-                    source,
-                });
+                let path = target.path.clone();
+                return Err(CheckoutError::Link { path, source }.into());
             }
         }
         #[cfg(feature = "testkit")]
@@ -192,17 +168,22 @@ pub enum Export {
 
 impl Export {
     /// An export in lines, which starts with its version: every head, and no reference,
-    /// since that would mean nothing outside this host.
+    /// since that would mean nothing outside this host. There may be many, so they are
+    /// written one by one.
     pub fn lines<E>(
         heads: &Frontier,
         fingerprint: &impl Encode,
         put: &mut impl FnMut(&str) -> Result<(), E>,
     ) -> Result<Self, E> {
-        let (count, heads) = (heads.len(), heads.to_json());
-        let fingerprint = fingerprint.to_json();
+        let (count, fingerprint) = (heads.len(), fingerprint.to_json());
         put(&format!(
-            "{{\"version\":{{\"count\":{count},\"fingerprint\":{fingerprint},\"heads\":{heads}}}}}\n"
+            "{{\"version\":{{\"count\":{count},\"fingerprint\":{fingerprint},\"heads\":["
         ))?;
+        for (n, head) in heads.iter().enumerate() {
+            let comma = if n == 0 { "" } else { "," };
+            put(&format!("{comma}{}", head.to_json()))?;
+        }
+        put("]}}\n")?;
         Ok(Self::Lines { open: None })
     }
 
@@ -267,8 +248,12 @@ mod tests {
     use std::{
         convert::Infallible,
         fs,
-        os::unix::fs::{PermissionsExt, symlink},
+        os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     };
+
+    fn may() -> Result<(), CheckoutError> {
+        Ok(())
+    }
 
     fn refused(result: Result<Target, CheckoutError>) -> String {
         let text = result.unwrap_err().to_string();
@@ -327,6 +312,29 @@ mod tests {
         assert_eq!(refused(find("root/new")), "CheckoutRefused:InsideData");
     }
 
+    /// What counts is the open directory, which gets the file, and not what its path has come
+    /// to mean.
+    #[test]
+    fn a_directory_is_judged_by_where_it_is() {
+        let scratch = tempfile::tempdir().unwrap();
+        let [store, outside, way] = ["store", "outside", "way"].map(|to| scratch.path().join(to));
+        fs::create_dir_all(store.join("below")).unwrap();
+        fs::create_dir(&outside).unwrap();
+        for (first, then, inside) in [
+            (&store.join("below"), &outside, true),
+            (&outside, &store, false),
+        ] {
+            symlink(first, &way).unwrap();
+            let opened = Directory::open_followed(&way).unwrap();
+            fs::remove_file(&way).unwrap();
+            symlink(then, &way).unwrap();
+            assert_eq!(opened.inside(&[&store]).unwrap(), inside);
+            let now = Directory::open_followed(&way).unwrap();
+            assert_eq!(now.inside(&[&store]).unwrap(), !inside);
+            fs::remove_file(&way).unwrap();
+        }
+    }
+
     #[cfg(feature = "testkit")]
     #[test]
     fn the_text_is_durable_before_its_name_and_the_name_at_the_end() {
@@ -344,7 +352,7 @@ mod tests {
         let mut draft = target.begin().unwrap();
         draft.write("whole").unwrap();
         let temporary = draft.temp.name().to_str().unwrap().to_owned();
-        draft.publish().unwrap();
+        draft.publish(may).unwrap();
         assert!(is_durable(scratch.path(), &path, true));
         assert!(is_durably_gone(&scratch.path().join(temporary)));
     }
@@ -377,7 +385,7 @@ mod tests {
         let mut draft = target.begin().unwrap();
         draft.write("ours").unwrap();
         fs::write(&path, "theirs").unwrap();
-        assert!(matches!(draft.publish(), Err(CheckoutError::Exists(at)) if at == path));
+        assert!(matches!(draft.publish(may), Err(CheckoutError::Exists(at)) if at == path));
         assert_eq!(names(), ["new"]);
         assert_eq!(fs::read_to_string(&path).unwrap(), "theirs");
         fs::remove_file(&path).unwrap();
@@ -385,7 +393,7 @@ mod tests {
         let mut draft = target.begin().unwrap();
         draft.write("one ").unwrap();
         draft.write("two").unwrap();
-        draft.publish().unwrap();
+        draft.publish(may).unwrap();
         assert_eq!(names(), ["new"]);
         assert_eq!(fs::read_to_string(&path).unwrap(), "one two");
         assert_eq!(path.metadata().unwrap().mode() & 0o7777, 0o600);

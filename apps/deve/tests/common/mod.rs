@@ -2,11 +2,17 @@
 /// What the CLI's suites share.
 #[allow(dead_code)]
 pub mod cli;
+/// Hosts that are killed at a point of a commit.
+#[allow(dead_code)]
+pub mod doomed;
 /// Hosts that a fault stops.
 #[allow(dead_code)]
 pub mod faults;
 #[allow(dead_code)]
 pub mod host;
+/// The CLI, killed at a step.
+#[allow(dead_code)]
+pub mod killed;
 #[allow(dead_code)]
 pub mod pages;
 /// Helpers of the read suites.
@@ -26,6 +32,9 @@ pub mod spawned;
 pub mod streams;
 #[allow(dead_code)]
 pub mod upload;
+/// What the suites of the CLI's writes share.
+#[allow(dead_code)]
+pub mod writes;
 
 use deve_app::{device::DeviceKey, endpoint::SocketName};
 use deve_ledger::{
@@ -184,6 +193,23 @@ pub fn acl(path: &Path, rule: &str) {
     assert!(output.status.success(), "{cmd:?} {output:?}");
 }
 
+/// Take every ACL entry away again.
+#[allow(dead_code)]
+pub fn no_acl(path: &Path) {
+    #[cfg(target_os = "linux")]
+    let (tool, option) = ("setfacl", "-b");
+    #[cfg(target_os = "macos")]
+    let (tool, option) = ("chmod", "-N");
+    assert!(
+        Command::new(tool)
+            .arg(option)
+            .arg(path)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
 pub fn private(path: &Path) {
     fs::create_dir(path).unwrap();
     mode(path, 0o700);
@@ -209,6 +235,18 @@ impl Fixture {
 
     pub fn empty() -> Self {
         Self::empty_for(&descriptor())
+    }
+
+    /// Another repository, and another store.
+    #[allow(dead_code)]
+    pub fn of_another_repository() -> Self {
+        let descriptor = Descriptor {
+            nonce: [3; 16],
+            ..descriptor()
+        };
+        let f = Self::empty_for(&descriptor);
+        f.create_with(&descriptor, Options::default());
+        f
     }
 
     fn empty_for(desc: &Descriptor) -> Self {
@@ -319,9 +357,25 @@ impl Running {
         self.0.as_mut().unwrap()
     }
 
+    /// Its streams are read while it runs: a full pipe would stop it.
     pub fn output(mut self, end: Instant) -> Output {
+        fn all(stream: Option<impl io::Read + Send + 'static>) -> thread::JoinHandle<Vec<u8>> {
+            thread::spawn(move || {
+                let mut bytes = Vec::new();
+                if let Some(mut stream) = stream {
+                    stream.read_to_end(&mut bytes).unwrap();
+                }
+                bytes
+            })
+        }
+        let (out, err) = (self.child().stdout.take(), self.child().stderr.take());
+        let (out, err) = (all(out), all(err));
         until(end, || self.child().try_wait().unwrap().is_some());
-        self.0.take().unwrap().wait_with_output().unwrap()
+        Output {
+            status: self.0.take().unwrap().wait().unwrap(),
+            stdout: out.join().unwrap(),
+            stderr: err.join().unwrap(),
+        }
     }
 }
 

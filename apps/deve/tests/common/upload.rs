@@ -1,8 +1,47 @@
 //! Raw multipart calls. The typed client sends only well-formed uploads in
 //! order; the part 5 rows need each message built by hand, so every
 //! refusal and every recovery can be provoked and observed at the wire.
-use super::host::{Raw, result};
-use deve_model::{SignerKey, json::Encode, request::RequestV1, wire::*};
+use super::host::{
+    Raw,
+    grant::{grant_op, signed},
+    result,
+};
+use deve_model::{
+    ActorId, ActorKind, AuthorEntry, Frontier, Payload, RepoId, SignerKey, json::Encode,
+    request::RequestV1, wire::*,
+};
+
+/// The shortest messages that a host takes, with parts that fit them.
+pub fn short_messages(limits: &mut Limits) {
+    limits.message_bytes = 256 << 10;
+    limits.part_bytes = 128 << 10;
+    limits.request_bytes = limits.parts * limits.part_bytes;
+}
+
+/// The width of the smallest parts that a host takes.
+pub const SMALL_PART: usize = 4096;
+
+/// Parts so small that a request, which may be as long as a message, still has only 64.
+pub fn small_parts(limits: &mut Limits) {
+    limits.message_bytes = 256 << 10;
+    limits.part_bytes = SMALL_PART as u32;
+    limits.request_bytes = limits.parts * limits.part_bytes;
+}
+
+/// A grant with so many authors that it goes up in two of the smallest parts.
+pub fn two_parts(repo: RepoId, host_key: SignerKey, id: u8, parents: Frontier) -> Vec<u8> {
+    let mut op = grant_op(repo, host_key, id, parents);
+    let Payload::Grant(grant) = &mut op.payload else {
+        unreachable!()
+    };
+    let more = (1..=32).map(|n| AuthorEntry {
+        actor: ActorId::from_u64(n),
+        kind: ActorKind::Person,
+        label: "a".repeat(deve_ledger::MAX_LABEL_LEN),
+    });
+    grant.authors.splice(0..0, more);
+    signed(&op)
+}
 
 /// A write's identity and its canonical bytes. `digest` is the claim made at
 /// begin, part, finish and abort; tests may change any field to break it.

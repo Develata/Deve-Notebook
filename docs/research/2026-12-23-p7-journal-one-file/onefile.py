@@ -1,9 +1,11 @@
-"""Exhaustive check of a one-file journal.
+"""Every order of steps at a one-file journal, for a few processes.
 
 A request is one immutable file Q in journal/, there from before the first send
 until its own action was told the result. The outcome is the host's; the client
 keeps no copy, and asks. A rejected request leaves one record file R (material
-and receipt together) in rejected/, published before Q goes.
+and receipt together) in rejected/, published before Q goes. A rejection after a
+restore is another judgment, with a record of its own, so an answer carries the number
+of restores before it, and R has a bit for each.
 
 One procedure, for everybody:
   work  lock Q (only tried) - fsync journal/ - ask the status - send on
@@ -20,8 +22,10 @@ Checked in every reachable state:
   repeat    a re-run makes a second request only if the first was told, given up
             or never sent
   lost      a request that was sent does not leave the journal untold
-  material  a request told as rejected has a record as long as Q is gone
-  wrong     the told result is the one the host holds at that moment
+  material  a request is told as rejected only when no power loss can take its record
+            any more, and has one as long as Q is gone
+  wrong     the told result is the one the host holds at that moment, if the store was
+            not restored since the answer. Nothing else is excused by a restore
 and from every state at rest an undisturbed re-run or abandon ends the matter.
 """
 import sys
@@ -30,6 +34,10 @@ from collections import deque, namedtuple
 S = namedtuple("S", "host eff rest loss net q qd r rd sent told given lock procs")
 OWN = ("maker", "rerun", "abandon")
 DONE = ("dead", "end")
+
+
+def has(records, ans):
+    return records >> int(ans[1]) & 1
 
 
 def initial(kinds):
@@ -45,7 +53,7 @@ def steps(s, restores, losses, bug, fail, calm=False):
             fail("effect", s)
         if s.q and not t.q and t.sent and not t.told and not t.given:
             fail("lost", s)
-        if t.told == "R" and not t.q and not t.r:
+        if t.told[:1] == "R" and not t.q and not has(t.r, t.told):
             fail("material", s)
         out.append(t)
 
@@ -64,7 +72,7 @@ def steps(s, restores, losses, bug, fail, calm=False):
     if s.loss < losses and not calm:
         dead = tuple((k, pc if pc in DONE or pc == "start" else "dead", a) for k, pc, a in s.procs)
         for q in {s.q, s.qd}:
-            for r in {s.r, s.rd}:
+            for r in {s.rd | s.r & some for some in range(4)}:
                 add(s._replace(loss=s.loss + 1, net=(), q=q, qd=q, r=r, rd=r, lock=None, procs=dead))
     for i in sorted(set(s.net)):
         net = list(s.net)
@@ -74,7 +82,7 @@ def steps(s, restores, losses, bug, fail, calm=False):
         for h, e in answers:
             base = dict(host=h, eff=s.eff + e, net=tuple(net))
             if s.procs[i][1] == "wait":
-                add(proc(i, "answer", h + "s", **base))
+                add(proc(i, "answer", h + str(s.rest), **base))
                 if not calm:
                     add(proc(i, "end", **base))
             else:
@@ -109,11 +117,11 @@ def steps(s, restores, losses, bug, fail, calm=False):
             else:
                 add(proc(i, "send" if kind == "maker" else "ask", qd=s.q))
         elif pc == "ask":
-            add(proc(i, "answer" if s.host in "CR" else "nonfinal", s.host))
+            add(proc(i, "answer" if s.host in "CR" else "nonfinal", s.host + str(s.rest)))
             if not calm:
                 add(proc(i, "end"))  # no answer
         elif pc == "nonfinal":
-            if kind == "abandon" and ans == "W":
+            if kind == "abandon" and ans[0] == "W":
                 add(proc(i, "unsync", q=0, given=True))
             elif kind == "abandon":
                 add(proc(i, "end"))
@@ -129,14 +137,17 @@ def steps(s, restores, losses, bug, fail, calm=False):
             elif kind == "other":
                 add(proc(i, "end"))
             elif ans[0] == "R" and bug != "no-record":
-                add(proc(i, "recsync", ans[0], r=1))
+                add(proc(i, "recsync", ans, r=s.r | 1 << int(ans[1])))
             else:
-                add(proc(i, "drop" if bug == "drops-first" else "tell", ans[0]))
+                add(proc(i, "drop" if bug == "drops-first" else "tell", ans))
         elif pc == "recsync":
-            add(proc(i, "tell", ans, rd=s.rd if bug == "record-unsynced" else s.r))
+            unsynced = bug == "record-unsynced" or bug == "old-unsynced" and int(ans[1]) < s.rest
+            add(proc(i, "tell", ans, rd=s.rd if unsynced else s.r))
         elif pc == "tell":
-            if s.host != ans and not (s.host == "N" and s.rest):
+            if s.host != ans[0] and int(ans[1]) == s.rest:
                 fail("wrong", s)
+            if ans[0] == "R" and not has(s.r & s.rd, ans):
+                fail("material", s)
             add(proc(i, "drop", ans, told=ans))
         elif pc == "drop":
             add(proc(i, "tell" if bug == "drops-first" else "unsync", ans, q=0))
@@ -188,7 +199,7 @@ def main():
         for name, s in bad.items():
             print("     ", name, s)
     print("wrong on purpose:")
-    for bug in ("drops-first", "no-record", "record-unsynced", "sends-first", "other-consumes", "skips-held", "no-lock"):
+    for bug in ("drops-first", "no-record", "record-unsynced", "old-unsynced", "sends-first", "other-consumes", "skips-held", "no-lock"):
         found = set()
         for kinds in (("maker", "other", "rerun"), ("maker", "abandon", "rerun")):
             found |= set(run(kinds, 1, 1, bug)[1])

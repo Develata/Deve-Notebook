@@ -12,7 +12,7 @@ use std::{
 
 pub(crate) type Raw<'a> = &'a RawValue;
 
-pub(super) fn parse(text: &str) -> Option<Raw<'_>> {
+pub(crate) fn parse(text: &str) -> Option<Raw<'_>> {
     // serde_json imposes no depth limit on raw values, including skipped fields.
     let (mut depth, mut string, mut escape) = (0u8, false, false);
     for byte in text.bytes() {
