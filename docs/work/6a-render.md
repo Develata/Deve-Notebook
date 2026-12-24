@@ -1,10 +1,10 @@
 # Phase 6a: `deve-render`
 
 - **Phase:** 6a, the library half that D112 starts beside the main line. The other half is `deve-editor` (`6a-editor.md`).
-- **Status:** R1 and R2 are built. The interface below is a **proposal,** and the editor and R3 to R6 wait until it is accepted (D112, 5). Two reviews so far, both on 2026-12-25:
+- **Status:** R1 and R2 are built. The interface below is accepted, and the owner's questions are answered (D127, 2026-12-25; "Decided by the owner"). It gets no third review of its own: the review of 6a's final code covers it, and the repairs after the second review with it. "Numbers, labels and references" was written after D127 and before its code. Two reviews so far, both on 2026-12-25:
   - Codex on `ecb8b36c9`: 18 blockers, eight of them in the interface.
   - Two fresh Opus agents on `03e086ce5`, one for the interface and one for the code. The one for the interface found two blockers, the one for the code four (a panic, the end of a comment, `\providecommand`, unfinished definitions). Each of the four failed a new test first. All findings are taken in below, but for one that is a known limit now. **This was no cross-model review:** the agents are of the same model family as the author. Codex's safety filter had stopped its run after nine minutes, without a report.
-- **Decided before this spec,** and cited here, not restated: ADR 0020 (the stack), ADR 0021 with D82 to D84 (live rendering, tables, previews, partial math), ADR 0022 §4 to §6 (dialect, activation, edits), ADR 0023 (platform conventions), ADR 0026 (the boundary, one layout, batched calls), D21 (math delimiters), D60 (pages), D66 (clicks and Backspace on a formula, late results), D68 (no measurement before 6a's acceptance), D87 (LaTeX is the reference).
+- **Decided before this spec,** and cited here, not restated: ADR 0020 (the stack), ADR 0021 with D82 to D84 (live rendering, tables, previews, partial math), ADR 0022 §4 to §6 (dialect, activation, edits), ADR 0023 (platform conventions), ADR 0026 (the boundary, one layout, batched calls), D21 (math delimiters), D60 (pages), D66 (clicks and Backspace on a formula, late results), D68 (no measurement before 6a's acceptance), D87 (LaTeX is the reference), D127 (what this crate draws, and with what).
 - **Evidence it starts from:** [the live-render spike](../../experiments/live-render-spike/results/RESULTS.md) and [the math coverage check](../research/2026-12-21-math-coverage/README.md).
 
 ## Goal
@@ -24,6 +24,7 @@ Markdown and math become a laid-out, drawable, queryable page of text. The crate
 | R5 | The view: reveal, companion previews, tables, the inline float, external objects | R3 |
 | R6 | Pages: breaking, reflow, the arrangement of pages | R3 |
 | R7 | Syntax commands that need the parse: delimiter conversion, `set_checked`, list continuation | R1; built after R3 |
+| R8 | Equation numbers through the document, `\label`, `\ref` and `\eqref` (D127) | R2, R3; built after R3 and before R5 |
 
 R7 is in none of the parts of the brief. ADR 0022 puts it here ("Syntax-aware commands compute their edits in `deve-render` with comrak"), so it is named. It adds one output shape to the interface, an edit list against a revision. The Enter *primitive* of ADR 0022 §2 needs no parse and belongs to `deve-editor`.
 
@@ -38,7 +39,7 @@ Default features are off wherever that is possible. "Named" means that ADR 0020 
 | comrak | `=1.4.0`, no features | Named. The parser of the dialect. 1.4.0 rather than the spike's 1.2.0: 1.3.0 fixes quadratic inputs, one of them with every extension off, and 1.4.0 keeps link reference definitions with their positions | One arena per parse, freed at its end; 0.50 MB of code |
 | cosmic-text | `=0.19.0`, `std`, `swash` | Named. Shaping, bidirectional text, line breaking, glyph images | Fonts stay in the host's memory (below); 1.73 MB of code together with tiny-skia |
 | tiny-skia | `=0.12.0`, `std`, `simd` | Named. Fills paths into the host's pixel buffer | No memory at rest |
-| ratex-parser, ratex-layout | `=0.1.16`, without `mhchem` | Named (RaTeX). 0.1.16 rather than the spike's 0.1.14, because the coverage check ran on it | Caches with a byte budget (R2); 1.09 MB with the fonts. `mhchem` would add 1.80 MB (question 2) |
+| ratex-parser, ratex-layout | `=0.1.16`, without `mhchem` | Named (RaTeX). 0.1.16 rather than the spike's 0.1.14, because the coverage check ran on it | Caches with a byte budget (R2); 1.09 MB with the fonts. `mhchem` would add 1.80 MB and stays off (D127) |
 | ratex-types, ratex-font, ratex-lexer | `=0.1.16` | RaTeX's own types: the display list, the font names in it, and the tokens that a macro is made of. Already in the tree through ratex-parser and ratex-layout | none of their own |
 | ratex-katex-fonts | `=0.1.16` | The 20 KaTeX fonts, matched to the metrics that ratex-layout was built with. SIL OFL 1.1 | 0.55 MB of static data in the binary, nothing on the heap |
 | unicode-segmentation | `1` | Grapheme boundaries, the legal caret stops. Already in the tree through cosmic-text | static tables |
@@ -60,7 +61,7 @@ The set compiles for `wasm32-unknown-unknown` and `aarch64-apple-ios` with the p
 
 ## Interface
 
-This section is what `deve-editor` and other hosts build on. Signatures are Rust in outline. No type of comrak, cosmic-text, tiny-skia or RaTeX appears in one. `Document` with its positions and `TargetClass` exist; the rest is a proposal. "Sequences" shows for each blocker of the reviews which calls went wrong and what they give now.
+This section is what `deve-editor` and other hosts build on. Signatures are Rust in outline. No type of comrak, cosmic-text, tiny-skia or RaTeX appears in one. `Document` with its positions and `TargetClass` exist; the rest is accepted and not built. "Sequences" shows for each blocker of the reviews which calls went wrong and what they give now.
 
 ### Four objects, one authority each
 
@@ -165,7 +166,7 @@ pub struct Input<'a> {
     pub composition: Option<Composition<'a>>,   // OPEN, see below
 }
 
-pub struct Progress { pub remaining: usize, pub wanted: Vec<ExternalId> } // both as in Report
+pub struct Progress { pub remaining: usize, pub unread: usize, pub wanted: Vec<ExternalId> } // as in Report
 
 pub enum Scroll {
     Keep,
@@ -188,6 +189,7 @@ pub struct Report {
     pub scroll: ScrollState,
     pub next_update: Option<Millis>,      // wake the view then
     pub remaining: usize,                 // blocks that advance has not laid out yet
+    pub unread: usize,                    // formulas whose equation numbers are not counted yet
     pub wanted: Vec<ExternalId>,          // images and diagrams to load, those on screen first
 }
 ```
@@ -253,7 +255,7 @@ The view decides this, from the selections and the block structure. The editor n
 | Pointer | Its links and images can be hit. Another place in it is the place in the source that it shows | None. `hit` looks through it |
 | Composition | Stays | Hidden |
 
-**A preview is there while the main selection lies inside of its object.** That is how this item reads "while the caret is inside" (ADR 0021, question 10): a selection has its head there too, and selecting a letter of a formula with the keyboard must not take the preview away and move the text below. **One exception:** a selection that is not empty and not inside of one cell has no table preview (D84). A caret keeps it anywhere in the table, also where there is no cell, as in the line `|---|` or before the first `|`.
+**A preview is there while the main selection lies inside of its object.** That is how "while the caret is inside" (ADR 0021) is meant (D127): a selection has its head there too, and selecting a letter of a formula with the keyboard must not take the preview away and move the text below. **One exception:** a selection that is not empty and not inside of one cell has no table preview (D84). A caret keeps it anywhere in the table, also where there is no cell, as in the line `|---|` or before the first `|`.
 
 Both return `Option<Preview>` with the source range, the rectangle, and whether it is current, waiting, dimmed, or a short error. They are queries about the viewport: `None` means that no such preview is on screen.
 
@@ -261,11 +263,50 @@ Both return `Option<Preview>` with the source range, the rectangle, and whether 
 
 **While the pointer is down, nothing on screen moves but by scrolling.** That is one rule for all of it. From the first `update` with `pointer_down` to the first one without:
 
-- **Held** as it was at the last `update` before: what is revealed, whether there is a companion and a float, their contents, the sizes of images and diagrams, the page breaks, a jump that is pending, and with these every answer of `hit`. The pointer was pressed on that layout.
+- **Held** as it was at the last `update` before: what is revealed, whether there is a companion and a float, their contents, the sizes of images and diagrams, the equation numbers, the page breaks, a jump that is pending, and with these every answer of `hit`. The pointer was pressed on that layout.
 - **Still done:** scrolling, also by itself at an edge. Blocks that come into view are laid out under the held rules and are then held too. A height that turns out other than estimated moves what is off the screen. A page keeps its breaks, even if it turns out too full or too short.
 - **On release** everything that waited applies in one update, around the line of the selection's head.
 - **An edit by somebody else** cannot wait, since a held layout of another text would give wrong offsets. The blocks that it changes are laid out again, still by the held rules, whose ranges follow by `map`. The line of the selection's head stays. If the way is too long to follow, the hold ends with the `Reset`.
 - **Settings and the viewport** are the host's own and apply at once.
+
+### Numbers, labels and references
+
+Equation numbers run through the document, and `\ref` and `\eqref` name them (D127). Both come from **one table for a document and its `macros`.** It is part of the view, since the macros are a setting. What it is made of, the reading of each formula, lies in `Resources`, so a second pane reads nothing again.
+
+**What a formula says about itself,** wherever it stands: how many numbers it takes, and for each label the row that it names, as "the k-th number of this formula" or as the text of its `\tag`. This depends on its source and the macros and on nothing else. So an edit reads only the formulas of the blocks that it changed.
+
+**What the table adds:** the first number of each formula, which is one more than all numbers before it, and with it the number of each label. That is one pass over the formulas in the order of the text.
+
+- **It is filled from the top.** What stands before the first formula that is not read is final. A number is known if every formula before its own is read, and a label if its formula's number is. That a label does not exist is known only when every formula is read.
+- **Only a formula that can take part is read for it:** one with `\begin` or `\tag` in its source, or every one if the macros have such a command. The others have no number and no label.
+- **`update` reads the next 64** that are not read, in order, beside those on screen. So a document with few equations has all its numbers in the first frame, and an edit far away does not empty the numbers on screen for a moment. The rest is `advance`'s, which reads all formulas before it lays out a block, because heights depend on them. In its portions a block that is read counts like one that is laid out. The 64 is a constant that 6a's measurement checks.
+- **`unread`,** in the report and in the progress, is how many are left. While it is not 0, some numbers are missing.
+- **It counts what the text says, not what is on screen.** A formula that is shown as source keeps its numbers, and its companion shows them. `Source` draws no formula, reads none for this, and reports 0.
+
+| In the text | What is shown |
+|---|---|
+| A number that is not known yet | Nothing. The place at the margin is empty |
+| `\ref{a}`, `\eqref{a}` with a known label | `3` and `(3)`; for a row with `\tag{T}` or `\tag*{T}`, `T` and `(T)`. Upright, in any formula, also in a line of text |
+| The same, and it is not known yet whether or where `a` is | Nothing |
+| The same, and there is no `a` | `a` or `(a)` in red, with the error mark |
+| A label in a row without a number, or outside of every row | Nothing, and it names nothing. So a reference to it is one to a label that does not exist |
+| Two labels in one row | Both name its number, and the formula has the error mark, since `amsmath` reports an error |
+| **A label that is defined twice** | **The first one counts.** Every formula that defines it again has the error mark |
+| A number, a `\tag` or an environment with numbers in a line of text | It takes no number, and the formula has the error mark. LaTeX reports an error |
+
+LaTeX was asked for these cases (TeX Live 2026, 2026-12-25). It differs in two, and complains about both. Of two labels in one row it forgets the first. Of two equal labels it takes the last; here the first counts, as for link definitions and footnotes in Markdown. Then a reference is final as soon as the first label is read, and does not change when `advance` comes to another one. **A `\tag` takes no number from the count:** after (2) and (T) comes (3).
+
+**When a number changes,** an `update` lays out again:
+
+- the formulas whose own numbers read otherwise now. An equation that is inserted at the top changes all later ones;
+- the lines and formulas with a reference that reads otherwise now, wherever they stand;
+- nothing else. A formula with neither is found in the store.
+
+Those on screen are laid out in that `update`, around the line that stays. The others count in `remaining`, and their old heights are estimates until then. So `exact` is true only with every number in its place, and an export that waits for it has them all.
+
+Under one stamp the table does not change either: what `advance` and `prepare` read enters with the next `update`. While the pointer is down, the table is held like everything else. A formula that an edit by somebody else brings in or changes meanwhile has an empty number until the release.
+
+**Not offered:** `subequations`, `\numberwithin` and `\setcounter`; references in the text outside of formulas; and a reference is no link to its equation.
 
 ### Images and diagrams
 
@@ -514,6 +555,18 @@ plain click    → the caret at hit.at, the source is revealed
 gesture        → the host checks and opens a.md; the caret stays
 ```
 
+**An equation in front of others,** in a document whose second block is `$\eqref{b}$` and whose 200 equations follow, `b` being the label of the last.
+
+```text
+r = update(…)                       → unread: 136, remaining: …        64 are read; the reference is empty, not wrong
+p = advance(&d, …, 200)             → unread: 0                        the same stamp, so still the same picture
+r = update({scroll: Keep})          → unread: 0                        (200)
+d.edit(1, 2, [0..0 one more])       at the top, with a label `b`
+r = update({revision: 2})           → unread: 0                        one formula is read
+   the reference is (1): the first label counts. The last equation is (201) and has the error mark
+   the numbers on screen are new; the blocks below count in remaining, since their heights are estimates now
+```
+
 **Image B in the place of image A,** while A is loading, in two panes.
 
 ```text
@@ -526,14 +579,14 @@ an image by https: never in wanted; Blocked, with a load action; on the gesture
 
 ### Limits that are known
 
-- **A frame costs what its blocks cost, each whole.** Layout is O(visible blocks + log of all blocks), and a block that is visible in part is laid out entirely. A paragraph of 100,000 characters is one block: a key in it reads and lays out all of it. Whether R3 can shape it by source lines, which `Live` keeps apart, is decided there, and whether that is needed, at 6a's measurement (D68). Equation numbers can break this bound (question 6).
+- **A frame costs what its blocks cost, each whole.** Layout is O(visible blocks + log of all blocks), and a block that is visible in part is laid out entirely. A paragraph of 100,000 characters is one block: a key in it reads and lays out all of it. Whether R3 can shape it by source lines, which `Live` keeps apart, is decided there, and whether that is needed, at 6a's measurement (D68). Equation numbers do not break this bound: beyond the blocks on screen, an `update` reads at most 64 formulas for them.
 - **A key copies the text once inside this crate** and parses all of it: O(length), no matter how small the edit. No text crosses the boundary for it.
 - **Showing newer source while a parse or a formula is late** (D66) is *not offered,* and no such delay is reported. `edit` returns when the blocks are there, and `update` when every formula on screen is read and laid out; until then the old text is on screen. `Document` does not know `View` or `Resources`, so a host can run `edit` on another thread, but it cannot show the new text meanwhile.
 - **An edited diagram outside of its companion** has the size of a placeholder until its new picture is there, so the text below moves twice. This is what the other pane of split mode shows. Only the companion keeps the last picture.
 - **A link in a formula whose box is empty** has no rectangle, such as `\href{u}{\smash{x}}` and `\href{u}{\mathllap{x}}`: the sign is drawn and links to nothing. RaTeX's display list does not say which signs lie in which rectangle, so the ink cannot stand in for the box without a pass of its own.
 - **Glyph measurements from the host** (ADR 0026, "One layout") are *not offered.*
 
-Newer source and glyph measurements are promises of accepted decisions, so they are questions 8 and 9 for the owner. This item does not claim them.
+Newer source and glyph measurements are promises of accepted decisions. D127 has put them off: the first waits for 6a's measurement (it reads D66 so), the second for a host that needs it (it reads ADR 0026 so).
 
 ### Open: composition
 
@@ -720,7 +773,7 @@ The corpus is the 115 formulas of [the coverage study](../research/2026-12-21-ma
 - **Negative controls of the repairs of 2026-12-25:** 40 defects were planted by a script one at a time, in definitions, the store, macros, environments, bold, links, costs, target classes and places. The tests now catch all 40. Six passed at first and have a test each since then: the formulas of old definitions kept their text alive, the names of nested environments were not compared, a link had the place of the first layout, or of its last copy only (two defects), and one place could be filled without a bound. Two more were planted and dropped: one changed nothing, and the other showed that a group around every link was not needed, which is removed.
 - **Negative controls of the repairs after the second review:** 20 defects, planted in the same way on the same day, and all are caught. Three passed at first and have a case each since then: an address that ends at its first inner brace, a `\let` to another command that did not count as a definition, and a kept name of an environment with a place of its own.
 
-## R3 to R7
+## R3 to R8
 
 Each gets its section here before its code. What is fixed now:
 
@@ -728,6 +781,7 @@ Each gets its section here before its code. What is fixed now:
 - **R5:** a pure function of the inputs. The preview interval is one constant, set by trial.
 - **R6:** breaking is compared with a plain reference over random heights. Every page takes at least one line or object, so no input makes empty pages without end. Columns, zoom and scrolling are a map from page to screen and never reach the breaker.
 - **R7,** after R3: the gate cases of ADR 0022 ("Delimiter conversion", "Edits").
+- **R8,** after R3: "Numbers, labels and references". The parse of a formula does not depend on its first number, so one reading serves the table and the drawing. The table equals one that is filled at once, after any edits and in any portions.
 
 ## Boundaries
 
@@ -770,35 +824,26 @@ This file, in the same commit as the behaviour. What other documents need, for t
 - `rust-toolchain.toml` and CI: the iOS target, if its row should run there.
 - The product's notices: the licences under `crates/deve-render/licenses/` (StickyMD's and RaTeX's MIT, and the OFL of the KaTeX fonts with the notice that stands in each font file).
 
-## Questions for the owner
+## Decided by the owner
 
-Each has a recommendation, and the work goes on with it where it can be taken back.
+D127 (2026-12-25) answered the ten questions of this item, all but one as recommended here. In short, and where each stands above:
 
-1. **comrak 1.4.0** in place of the versions the ADR measured (0.59, 1.0.0-rc.1). *Recommended*, if the counts of ADR 0022 hold unchanged; a different set would be a change under its §7.
-2. **RaTeX 0.1.16, and `mhchem` left off.** *Recommended.* `mhchem` serves only `\ce{…}` and brings `regex` and `fancy-regex`, 1.80 MB in all, more than the rest of math. One formula of the corpus uses it and shows its source in red without it. The UI inventory plans chemistry as a plugin. Turning it on later is one word in the manifest.
-3. **Five direct dependencies that no ADR names:** `ratex-types`, `ratex-font`, `ratex-lexer`, `ratex-katex-fonts`, `unicode-segmentation`. *Recommended.* Only the fonts add to the build.
-4. **Two specifications in the repository.** The gate needs the 652 examples of CommonMark and 23 of GFM. Both texts are CC BY-SA 4.0 and this repository is MIT. *Recommended:* keep them under `crates/deve-render/tests/fixtures/`, each with its source and licence, for tests only. They are compiled into the test binaries and into no binary that ships. The first is the unchanged file of npm `commonmark-spec` 0.31.2, SHA-256 `257c41ad…4b80`; the second holds only the 23 examples, from github/cmark-gfm at tag 0.29.0.gfm.13. The licence of the first stands in the file itself. The licence of the second and the hash of the file it was taken from were not checked by a second reader yet.
-5. **Line breaks inside a paragraph** stay visible in live rendering and flow together in the preview ("What is revealed"). So the live paged view can have other page numbers than the export, which is laid out as a preview; the paged preview has the same ones. *Recommended,* with that.
-6. **Gaps in math** (D87 brings them here before 6a builds on them). After R2 no fork of RaTeX and no patch to it is needed for the corpus. What is left:
-   - **`multline`, `flalign`, `\intertext`** need the width of the line. They are drawn near to LaTeX and carry the error mark. *Recommended:* the width comes in with R3, and the mark goes then.
-   - **`@{…}`, `[t]` and `[b]` of arrays, `\cfrac[l]`, the thickness of `\overbracket`** are ignored, with the mark; `\cline`, `\multicolumn` and `\smashoperator` are approximated, with the mark. *Recommended:* leave them so.
-   - **The commands of `physics`** are built in with the meaning of that package: `\dv`, `\pdv`, `\dd`, `\qty`, `\abs`, `\norm`, `\order`, `\ev`, `\comm`, `\bra`, `\ket`, `\braket`, `\grad`. A definition of the user replaces them. *Recommended:* keep this list, and add to it only what the owner uses.
-   - **Equation numbers:** through the document as in LaTeX, or inside of one formula. *Recommended:* through the document. An equation inserted at the top then lays out the later numbered ones again. How many numbers a formula takes is known only when it has been read, so the number of an equation needs every numbered environment before it. For the first jump to a far heading there are two ways:
-     - *Read them all in that frame.* The numbers are right at once, and that frame costs the whole document, against "A frame costs what its blocks cost".
-     - *Let `advance` read them in portions.* Until then the place of the number is empty, and the report says that numbers are missing. The interface has no field for that yet. *Recommended,* since no frame is long and no number is wrong.
+| | Decided |
+|---|---|
+| Libraries | comrak 1.4.0, if the counts of ADR 0022 hold unchanged (they do, "Tests of R1"); RaTeX 0.1.16 without `mhchem`; the five direct dependencies under "Dependencies" that no ADR names |
+| Test texts | The specification of CommonMark 0.31.2 and 23 examples of GFM lie under `tests/fixtures/`, each with its source and licence (CC BY-SA 4.0), and are in no binary that ships. The first is the unchanged file of npm `commonmark-spec` 0.31.2, SHA-256 `257c41ad…4b80`. The examples are byte for byte those of `test/spec.txt` of github/cmark-gfm at tag 0.29.0.gfm.13 |
+| Line breaks inside a paragraph | Visible in `Live`, flowing together in `Preview` and in the export. So the live paged view can have other page numbers than the export; the paged preview has the same |
+| Equation numbers | Through the document, read in portions, empty until they are known, and the report says so |
+| **References between formulas** | **Part of 6a.** This item had proposed to leave them out ("Numbers, labels and references") |
+| Other gaps in math | As listed below |
+| Fonts | Only the formula fonts ship with the desktop and mobile clients (0.55 MB, OFL), and text uses the system's. So two devices can break pages differently. The browser's fonts are decided with O2 |
+| Not offered now | Newer source while a parse or a formula is late; measurements of glyphs from a host |
+| "While the caret is inside" | For previews: the whole main selection is inside. For tables D84 stays |
 
-     Numbers inside of one formula need neither. `\tag` stands at the margin. `\label` is accepted and draws nothing; `\ref` and `\eqref` show the name in red, since no number is known. *Recommended:* references between formulas are a separate decision, not in 6a.
-   - **`tikzcd`**, and a macro file for each repository: *recommended,* not in 6a. `Settings::macros` already takes such a file's text.
-   - **The hollow 1** of `\mathbb{1}`, `\mathbbm{1}` and `\mathds{1}` is an outline drawn for this crate, since no built-in font has it. *Recommended.*
-7. **Fonts for text.**
+**Gaps in math.** No fork of RaTeX and no patch to it is needed for the corpus. What is left:
 
-   | | What ships | For | Against |
-   |---|---|---|---|
-   | A | Only the formula fonts (0.55 MB, OFL) | Small; the text looks like the system | Looks and breaks differently on each platform; the browser has no fonts to hand over |
-   | B | A, plus Latin and monospaced text fonts (such as Inter and JetBrains Mono, both OFL) | Latin text and code look the same everywhere | Sizes to be checked; mixed with the system's CJK |
-   | C | B, plus a Simplified Chinese font (such as Source Han Sans SC, OFL) | The same everywhere, also page breaks | Several MB for each weight, and more memory |
-
-   *Recommended:* A for the desktop and mobile shells, and the decision for the browser with O2. The crate takes any of them. Two devices agree on page breaks only with C.
-8. **Newer source while a parse or a formula is late** (D66: "when parsing or a formula is not ready within a frame, the current source shows briefly, the delay to the complete rendering is reported separately"). `Document::edit` returns when the text is parsed and `View::update` when the formulas are laid out, so the interface has no moment at which newer text is there without them, and no field for the delay. *Recommended:* not offered now. 6a's measurement (D68) shows whether either ever takes longer than a frame at the sizes that the gates name. If so, `edit` gets two steps, first the text with the touched blocks as source, then the blocks; `update` leaves late formulas as source for one round; and the report names the delay.
-9. **Measurements of glyphs from a host** (ADR 0026: "A host that shapes glyphs natively hands its measurements back to the same layout pass"). The interface has no input for them, and since it has no callbacks, they would take a round trip: `update` reports the runs to measure, and the next input brings their sizes. So this is a change of the interface and not only of R3, where one function shapes a run. *Recommended:* not offered until a host needs it. The clients of Deve draw with this crate's own shaping (ADR 0020).
-10. **"While the caret is inside"** (ADR 0021), for previews: read here as "while the whole main selection is inside". *Recommended:* selecting a letter of a formula with the keyboard then moves nothing. The other reading, a caret and no selection, takes the preview away at the first Shift and arrow. For tables D84 stays as it is.
+- **`multline`, `flalign`, `\intertext`** need the width of the line. They are drawn near to LaTeX and carry the error mark. The width comes in with R3, and the mark goes then.
+- **`@{…}`, `[t]` and `[b]` of arrays, `\cfrac[l]`, the thickness of `\overbracket`** are ignored, with the mark; `\cline`, `\multicolumn` and `\smashoperator` are approximated, with the mark. They stay so.
+- **The commands of `physics`** are built in with the meaning of that package: `\dv`, `\pdv`, `\dd`, `\qty`, `\abs`, `\norm`, `\order`, `\ev`, `\comm`, `\bra`, `\ket`, `\braket`, `\grad`. A definition of the user replaces them. Only what the owner uses is added.
+- **`tikzcd`** and a macro file for each repository are not in 6a. `Settings::macros` already takes such a file's text.
+- **The hollow 1** of `\mathbb{1}`, `\mathbbm{1}` and `\mathds{1}` is an outline drawn for this crate, since no built-in font has it.
