@@ -29,8 +29,20 @@ pub const DIRECTORY: &str = "drafts";
 pub struct Draft {
     /// The file.
     pub path: PathBuf,
-    /// It is new, and does not say what its splices covered at the base.
-    pub without_old: bool,
+    /// What it holds.
+    pub holds: Holds,
+}
+
+/// What is known of the content of a [`Draft`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Holds {
+    /// The whole input, and what its splices covered at the base.
+    Input,
+    /// The same without what the splices covered: the base could not be read.
+    WithoutOld,
+    /// Nothing. It was there already, from an earlier run, and nobody reads it back. Its user
+    /// may have edited it, and that run may not have known what the splices covered.
+    Earlier,
 }
 
 /// An edit that the host rejected.
@@ -56,13 +68,13 @@ impl Rejected<'_> {
     ///
     /// Its name holds the request and the fingerprint, so a file of that name is this draft,
     /// perhaps edited since, and stays as it is (D101). `file` is where the command itself had
-    /// a whole text from: no copy is made while that still holds it.
+    /// a whole text from: no copy is made while that still holds it, and can be made durable.
     pub fn keep(&self, root: &StateRoot, file: Option<&Path>) -> Result<Draft, StateError> {
         let extension = match self.input {
             EditInput::Whole(text) => {
                 if let Some(path) = file.and_then(|file| holding(file, text)) {
-                    let without_old = false;
-                    return Ok(Draft { path, without_old });
+                    let holds = Holds::Input;
+                    return Ok(Draft { path, holds });
                 }
                 "txt"
             }
@@ -77,9 +89,12 @@ impl Rejected<'_> {
         let path = root.path(DIRECTORY).join(&name);
         let new = self.publish(&directory, &name);
         let new = new.map_err(StateError::io(path.clone()))?;
-        let without_old =
-            new && self.covered.is_none() && matches!(self.input, EditInput::Splices(_));
-        Ok(Draft { path, without_old })
+        let holds = match self.input {
+            _ if !new => Holds::Earlier,
+            EditInput::Splices(_) if self.covered.is_none() => Holds::WithoutOld,
+            _ => Holds::Input,
+        };
+        Ok(Draft { path, holds })
     }
 
     /// Whether there was no such file yet.
@@ -136,8 +151,8 @@ impl Rejected<'_> {
     }
 }
 
-/// The real path of the user's own file, while it holds exactly this text. A pipe, or a name
-/// such as `/dev/stdin`, holds nothing once it was read.
+/// The real path of the user's own file, if it holds exactly this text and is durable now. A
+/// pipe, or a name such as `/dev/stdin`, holds nothing once it was read.
 fn holding(file: &Path, text: &str) -> Option<PathBuf> {
     let path = file.canonicalize().ok()?;
     if ["/dev", "/proc"].iter().any(|at| path.starts_with(at)) {
@@ -155,12 +170,22 @@ fn holding(file: &Path, text: &str) -> Option<PathBuf> {
     loop {
         let read = file.fill_buf().ok()?;
         if read.is_empty() {
-            return left.is_empty().then_some(path);
+            let holds = left.is_empty() && durable(file.get_ref(), &path).is_ok();
+            return holds.then_some(path);
         }
         left = left.strip_prefix(read)?;
         let read = read.len();
         file.consume(read);
     }
+}
+
+/// Make a file of the user's durable, and the name that it has at this real path.
+fn durable(file: &File, path: &Path) -> io::Result<()> {
+    let directory = File::open(path.parent().expect("a file is in a directory"))?;
+    #[cfg(feature = "testkit")]
+    crate::steps::reached("own-file-read");
+    file.sync_all()?;
+    directory.sync_all()
 }
 
 /// Cuts what splices cover out of a text that comes in pieces. They are in order and share no

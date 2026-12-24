@@ -241,7 +241,7 @@ impl<'a> Output<'a> {
                 "an entry that was given and removed may be back after a power loss, with the same result"
             }
             false => {
-                "a request that was given up may be back after a power loss, and may still be carried out if the host held it"
+                "a request that was given up may be back after a power loss, and may still be carried out"
             }
         };
         self.unsynced = Some(format!("{what}: {error}"));

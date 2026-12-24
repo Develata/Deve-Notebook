@@ -9,7 +9,7 @@ use super::{
     write,
 };
 use crate::{
-    drafts::Draft,
+    drafts::{Draft, Holds},
     journal::{Entry, EntryId, Form, Head, Listed, Target, TargetKind},
     session::spelled,
 };
@@ -335,7 +335,10 @@ impl Settled<'_> {
     pub fn object(&self) -> Object {
         let record = self.record.map(file);
         let draft = self.draft.map(|draft| file(&draft.path));
-        let without_old = self.draft.is_some_and(|draft| draft.without_old);
+        let holds = |what| {
+            let is = self.draft.is_some_and(|draft| draft.holds == what);
+            is.then_some(true)
+        };
         Object::new()
             .put("method", self.entry.head.method.as_str())
             .put("request", &request(self.entry))
@@ -343,7 +346,8 @@ impl Settled<'_> {
             .put("detail", &self.detail().as_ref().and_then(detail::json))
             .put("next_base", &self.next_base)
             .put("draft", &draft.as_deref())
-            .put("draft_without_old", &without_old.then_some(true))
+            .put("draft_without_old", &holds(Holds::WithoutOld))
+            .put("draft_was_there", &holds(Holds::Earlier))
             .put("arguments", &self.arguments())
             .put("record", &record.as_deref())
             .put("recovered", &self.recovered)
@@ -380,12 +384,16 @@ impl Settled<'_> {
         );
         if let Some(draft) = self.draft {
             lines.push(format!("draft {}", line(&file(&draft.path))));
-            if draft.without_old {
-                lines.push(
-                    "the draft does not say what it was to replace: the base could not be read"
-                        .into(),
-                );
-            }
+            let more = match draft.holds {
+                Holds::Input => None,
+                Holds::WithoutOld => Some(
+                    "the draft does not say what it was to replace: the base could not be read",
+                ),
+                Holds::Earlier => {
+                    Some("the draft was there already, from an earlier run, and stayed as it was")
+                }
+            };
+            lines.extend(more.map(str::to_owned));
         }
         lines.extend(self.arguments_lines().into_iter().flatten());
         match self.next_base {

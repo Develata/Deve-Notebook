@@ -237,6 +237,18 @@ impl Failure {
         Self::new(code.name(), "the host rejected the request")
     }
 
+    /// Whether a resend can still settle an entry that stays. Where it never can,
+    /// [`open`](Self::open) says so and names `request abandon`.
+    pub fn may_settle(open: Open, worked: &Worked) -> bool {
+        match (open, &worked.heard) {
+            (Open::Unsendable(Unsendable::Corrupt), _) | (_, Some(Heard::Conflict)) => false,
+            (_, Some(Heard::Refused(refusal))) => {
+                refusal.code != wire::ErrorCode::CommandNeedsHostSession
+            }
+            _ => true,
+        }
+    }
+
     /// Why an entry stays without a result.
     pub fn open(open: Open, worked: &Worked) -> Self {
         match (open, &worked.heard) {
@@ -244,7 +256,7 @@ impl Failure {
                 let mut text = refusal.text.clone();
                 if refusal.code == wire::ErrorCode::CommandNeedsHostSession {
                     text.push_str(
-                        ": it was made under a key that is not the host's now, and `deve request abandon` clears it",
+                        ": it was made under a key that is not the host's now, and `deve request abandon` clears it, together with its input",
                     );
                 }
                 Self {
@@ -269,7 +281,7 @@ impl Failure {
             ),
             (Open::Unsendable(Unsendable::Corrupt), _) => Self::new(
                 "JournalCorrupt",
-                "the entry is damaged, and is never sent: `deve request abandon` clears it",
+                "the entry is damaged, and is never sent: `deve request abandon` clears it, together with its input",
             ),
             (Open::Unsendable(Unsendable::Instance), _) => Self::new(
                 "JournalInstanceMismatch",

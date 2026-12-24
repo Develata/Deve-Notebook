@@ -181,10 +181,13 @@ pub async fn write(
         step::End::Open(Open::NotGiven) => Err(output.not_given()),
         step::End::Open(open) => {
             let mut failure = Failure::open(open, &worked);
-            failure.text.push_str(&format!(
-                ". The request is in the journal: the same command again settles it, or `deve request resend {}`",
-                EntryId(key)
-            ));
+            let id = EntryId(key);
+            failure.text.push_str(&match Failure::may_settle(open, &worked) {
+                true => format!(
+                    ". The request is in the journal: the same command again settles it, or `deve request resend {id}`"
+                ),
+                false => format!(". The request is in the journal as {id}"),
+            });
             Err(failure.into())
         }
         end => unreachable!("the maker of an entry came to {end:?}"),
@@ -286,6 +289,7 @@ impl Own<'_> {
             return Ok(());
         }
         let (mut ends, mut left) = (Vec::new(), Vec::new());
+        let mut may_settle = false;
         // What ends the look before every entry was worked on.
         let mut stopped = None;
         for (id, role) in own {
@@ -305,7 +309,10 @@ impl Own<'_> {
             };
             match worked.end {
                 step::End::Open(Open::NotGiven) => return Err(output.not_given()),
-                step::End::Open(open) => left.push((id, Failure::open(open, &worked).text)),
+                step::End::Open(open) => {
+                    may_settle |= Failure::may_settle(open, &worked);
+                    left.push((id, Failure::open(open, &worked).text));
+                }
                 step::End::InFlight => left.push((id, "another command works on it".to_owned())),
                 _ => {}
             }
@@ -358,10 +365,16 @@ impl Own<'_> {
                 };
                 match answer {
                     Some(true) => Ok(()),
-                    _ => Err(Failure::needs_confirmation(&format!(
-                        "{open}. `deve request resend` settles it, and --new-action runs the command all the same"
-                    ))
-                    .into()),
+                    _ => {
+                        let resend = match may_settle {
+                            true => "`deve request resend` settles it, and ",
+                            false => "",
+                        };
+                        Err(Failure::needs_confirmation(&format!(
+                            "{open}. {resend}--new-action runs the command all the same"
+                        ))
+                        .into())
+                    }
                 }
             }
         }

@@ -18,7 +18,7 @@ use common::{
     recovery::{Resend, Unresolved, pages},
     relay::{Fate, answered, behind, method},
     writes::{
-        Gate, Lossy, about, action, base, commits, copy_store, create_left, created, entries,
+        Gate, Lossy, Told, about, action, base, commits, copy_store, create_left, created, entries,
         files, heard, in_list, inside, is, leave, leave_of, list, listing, request, request_of,
         sent, settled, status_of, table, tell, text, with_cli,
     },
@@ -72,6 +72,16 @@ fn lost(lossy: &Lossy, words: &[&str], args: &[&str]) -> (Value, String) {
     let number = request["request_id"].as_str().unwrap();
     assert_eq!(now[0], format!("{key}-{number}"));
     (request, now.remove(0))
+}
+
+/// What a command says that stopped at `entry`, which no resend can ever settle.
+fn only_new_action<'t>(told: &'t Told, entry: &str) -> &'t str {
+    let message = told.last["error"]["message"].as_str().unwrap();
+    assert!(message.contains(entry), "{message}");
+    assert!(!message.contains("resend"), "{message}");
+    let way = "). --new-action runs the command all the same";
+    assert!(message.ends_with(way), "{message}");
+    message
 }
 
 fn names(nodes: &[(String, NodeKind, NodeId)]) -> Vec<&str> {
@@ -187,7 +197,9 @@ fn cli_journal_rerun_guard() {
             assert!(told.last.get("request").is_none(), "nothing was made");
             assert_eq!(told.named(), entry, "it stays, and is named");
             let message = told.last["error"]["message"].as_str().unwrap();
-            assert!(message.contains(&entry[0]) && message.contains("--new-action"));
+            assert!(message.contains(&entry[0]), "{message}");
+            let way = "`deve request resend` settles it, and --new-action runs the command";
+            assert!(message.contains(way), "{message}");
         }
         assert_eq!(entries(&front), entry);
         assert_eq!(listing(&mut peer, NodeId::TRASH).await, []);
@@ -794,6 +806,9 @@ fn cli_journal_corrupt_entry() {
             for args in [&entry[..], "--all"] {
                 let told = tell(&front, &["request", "resend"], &[args]);
                 assert_eq!((told.exit, told.code()), (3, "JournalCorrupt"), "{damage}");
+                let message = told.last["error"]["message"].as_str().unwrap();
+                let way = "`deve request abandon` clears it, together with its input";
+                assert!(message.ends_with(way), "{message}");
                 assert_eq!(told.last["result"], table([is(&entry, "corrupt")]));
             }
             let other = tell(&front, &["doc", "create"], &["--path", "/dir/b"]);
@@ -809,7 +824,10 @@ fn cli_journal_corrupt_entry() {
             let same = tell(&front, &["doc", "create"], &["--path", "/a"]);
             match headless {
                 true => assert_eq!(same.exit, 0, "{same:?}"),
-                false => assert_eq!((same.exit, same.code()), (1, "NeedsConfirmation")),
+                false => {
+                    assert_eq!((same.exit, same.code()), (1, "NeedsConfirmation"));
+                    only_new_action(&same, &entry);
+                }
             }
             let gone = tell(&front, &["request", "abandon"], &[&entry]);
             if damage == "directory" {
@@ -1286,6 +1304,15 @@ fn cli_journal_abandon_unknown() {
     });
 }
 
+/// The device key of a second host of the store of `f`, which its first host lets write.
+async fn other_key(f: &Fixture, peer: &mut Peer) -> PathBuf {
+    let new = f.base.path().join("new");
+    let key = DeviceKey::open_or_create(&new).unwrap().public_key();
+    let granted = f.entry(2, &grant(f.repo, key, 2, [f.genesis()].into()));
+    committed(peer.call(&Call::EntrySubmit(granted)).await.unwrap());
+    new
+}
+
 /// D116: the host does not know the request, and signs with another key by now. A command is
 /// given up, since only a session under the host's own key sends one. A signed entry stays.
 #[test]
@@ -1295,10 +1322,7 @@ fn a_command_of_an_old_host_key_can_be_given_up() {
         let lossy = Lossy::new(&mut f, "doc.create", true);
         let host = f.start();
         let mut peer = host.client().await.0;
-        let new = f.base.path().join("new");
-        let key = DeviceKey::open_or_create(&new).unwrap().public_key();
-        let granted = f.entry(2, &grant(f.repo, key, 2, [f.genesis()].into()));
-        committed(peer.call(&Call::EntrySubmit(granted)).await.unwrap());
+        let new = other_key(&f, &mut peer).await;
         let (request, command) = lost(&lossy, &["doc", "create"], &["--path", "/a"]);
         lossy.back();
         // The CLI has the old key at hand all the time.
@@ -1326,7 +1350,12 @@ fn a_command_of_an_old_host_key_can_be_given_up() {
         assert_eq!((told.exit, told.code()), (3, "CommandNeedsHostSession"));
         assert_eq!(told.last["result"], table([is(&command, "kept")]));
         let message = told.last["error"]["message"].as_str().unwrap();
-        assert!(message.contains("deve request abandon"), "{message}");
+        let way = "`deve request abandon` clears it, together with its input";
+        assert!(message.contains(way), "{message}");
+        // So does the same command, and it names no other way that would lead here again.
+        let same = tell(front, &["doc", "create"], &["--path", "/a"]);
+        assert_eq!((same.exit, same.code()), (1, "NeedsConfirmation"));
+        assert!(only_new_action(&same, &command).contains(way), "{same:?}");
         let listed = result(ask(front, &["request", "list"], &["--status"]));
         let rows = listed["entries"].as_array().unwrap();
         assert!(
@@ -1369,6 +1398,128 @@ fn a_command_of_an_old_host_key_can_be_given_up() {
         assert_eq!(names(&listing(&mut peer, NodeId::ROOT).await), ["a"]);
         let told = tell(front, &["request", "resend"], &[&signed]);
         assert_eq!(told.exit, 0, "{told:?}");
+    });
+}
+
+/// One command meets two hosts, and the second one signs with another key. What it says of
+/// an entry counts under its own key, whatever the first one's was.
+#[test]
+fn an_answer_counts_under_the_key_of_the_host_that_gave_it() {
+    with_cli(async {
+        for first_is_old in [true, false] {
+            let mut f = Fixture::initialized();
+            let gate = Gate::new(&mut f, "request.status");
+            let host = f.start();
+            let mut peer = host.client().await.0;
+            let new = other_key(&f, &mut peer).await;
+            // Its key is the one that the store began with, and the CLI has it all the time.
+            let entry = create_left(&gate.front, 9, "a", None);
+            drop((peer, host));
+            let [first, second] = match first_is_old {
+                true => [f.device.clone(), new],
+                false => [new, f.device.clone()],
+            };
+            f.device = first;
+            let host = f.start();
+            let mut line = ask(&gate.front, &["request", "abandon"], &[&entry]);
+            line.arg("--json");
+            let abandon = Running::spawn(line);
+            gate.arrived();
+            drop(host);
+            f.device = second;
+            let _host = f.start();
+            gate.open();
+            let told = abandon.output(Instant::now() + WAIT);
+            let told = heard(
+                told.status.code().unwrap(),
+                &String::from_utf8(told.stdout).unwrap(),
+            );
+            let methods = gate.seen.methods();
+            let asked = methods.iter().filter(|method| *method == "request.status");
+            assert!(
+                asked.count() > 1,
+                "the second host was asked too: {methods:?}"
+            );
+            // Under the second key the old one's command goes nowhere, and with the old key
+            // it can still be sent.
+            let (ends, state, left) = match first_is_old {
+                true => ((0, ""), "removed", vec![]),
+                false => ((1, "NotAbandonable"), "kept", vec![entry.clone()]),
+            };
+            assert_eq!((told.exit, told.code()), ends, "{told:?}");
+            assert_eq!(told.last["result"], is(&entry, state));
+            assert_eq!(entries(&gate.front), left);
+        }
+    });
+}
+
+/// The host is another one, under another key, before it got the request. The command names
+/// the one way that is left, and the entry.
+#[test]
+fn a_command_whose_host_has_another_key_now_names_one_way() {
+    with_cli(async {
+        let mut f = Fixture::initialized();
+        let gate = Gate::new(&mut f, "doc.create");
+        let host = f.start();
+        let mut peer = host.client().await.0;
+        let new = other_key(&f, &mut peer).await;
+        let mut line = ask(&gate.front, &["doc", "create"], &["--path", "/a"]);
+        line.arg("--json");
+        let create = Running::spawn(line);
+        gate.arrived();
+        drop((peer, host));
+        f.device = new;
+        let host = f.start();
+        gate.open();
+        let told = create.output(Instant::now() + WAIT);
+        let told = heard(
+            told.status.code().unwrap(),
+            &String::from_utf8(told.stdout).unwrap(),
+        );
+        assert_eq!((told.exit, told.code()), (3, "CommandNeedsHostSession"));
+        let left = entries(&gate.front);
+        assert_eq!(left.len(), 1);
+        let message = told.last["error"]["message"].as_str().unwrap();
+        let way = format!(
+            "`deve request abandon` clears it, together with its input. The request is in the journal as {}",
+            left[0]
+        );
+        assert!(message.ends_with(&way), "{message}");
+        let mut peer = host.client().await.0;
+        assert_eq!(listing(&mut peer, NodeId::ROOT).await, []);
+    });
+}
+
+/// Of two earlier requests one can still be settled, so a resend is a way.
+#[test]
+fn a_resend_is_named_while_it_can_settle_one() {
+    with_cli(async {
+        for used in [8, 9] {
+            let mut f = Fixture::initialized();
+            let (front, _) = behind(&mut f, move |text| {
+                let call: Value = serde_json::from_str(text).unwrap();
+                match call["method"] == "doc.create" {
+                    true => answered(text, &Error::ClockUnavailable(Empty {})),
+                    false => Fate::Pass,
+                }
+            });
+            let host = f.start();
+            let mut peer = host.client().await.0;
+            let left = [8, 9].map(|number| create_left(&front, number, "a", None));
+            let other = Command::DirCreate {
+                parent: NodeId::ROOT,
+                base: base(used),
+                name: "other",
+            };
+            let other = Call::Command(command(&f, used, other));
+            committed(peer.call(&other).await.unwrap());
+            let same = tell(&front, &["doc", "create"], &["--path", "/a"]);
+            assert_eq!((same.exit, same.code()), (1, "NeedsConfirmation"));
+            let message = same.last["error"]["message"].as_str().unwrap();
+            for said in [&left[0], &left[1], "never settle", "resend` settles it"] {
+                assert!(message.contains(said), "{message}");
+            }
+        }
     });
 }
 
@@ -1641,6 +1792,7 @@ fn a_request_whose_id_was_used_is_only_given_up() {
         assert_eq!(listed, list([row]));
         let same = tell(&front, &["doc", "create"], &["--path", "/a"]);
         assert_eq!((same.exit, same.code()), (1, "NeedsConfirmation"));
+        only_new_action(&same, &entry);
         assert_eq!(sent(&seen), Vec::<String>::new());
 
         let published = fs::read(at(&front, &entry)).unwrap();
