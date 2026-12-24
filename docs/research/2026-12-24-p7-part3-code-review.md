@@ -48,7 +48,7 @@ Left as it is: if the host drops a version of more than 64 heads, which the user
 
 Codex, of another model family than the author, read-only, read the code of part 3 on `main` at `be8fd7c13`, after the two rounds above. The ordering session wrote its brief. **Thirteen blockers, two should-fixes, and a table of what the tests would miss.** The author checked each one against the source, and the ordering session decided what to do with it. It built and ran nothing.
 
-The assumption that decides B2 and B3 is stated once, in part 4's record in [`2-p7.md`](../work/2-p7.md): nobody defends against another process of the same user that renames our own directories or temporary files while a command runs, and a random name of 64 bits does not come twice.
+The assumption that decides B2 and B3 is stated once, in part 4's record in [`2-p7.md`](../work/2-p7.md): nobody defends against another process of the same user, or another user who may write the directory of `--output`, that renames our own directories or temporary files while a command runs; and a random name of 64 bits does not come twice, and is not the one given to `--output`.
 
 | # | Finding | Answer | Test |
 |---|---|---|---|

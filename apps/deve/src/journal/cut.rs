@@ -284,7 +284,7 @@ fn unread(folder: &Folder, name: &Name) -> impl FnOnce(ReadError) -> CutError {
         ReadError::Corrupt => CutError::Corrupt {
             path: folder.at(name),
         },
-        ReadError::Io(error) => folder.failed(name)(error).into(),
+        ReadError::Io(error) => folder.unread(name, error).into(),
     }
 }
 

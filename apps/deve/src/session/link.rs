@@ -2,15 +2,15 @@
 //! request that is in the journal (P7, "The order within one invocation"). The journal says
 //! what comes next, and the caller gets the results: here the questions go to the host.
 
-use super::{Client, Place, Refusal, start};
+use super::{CallError, Client, Place, Refusal, start};
 use crate::{
     device::{DeviceKey, DeviceKeyError, Domain, KeyStore},
     journal::{
         Entry, Form, Rejection, Reply, Status, Want, Work,
-        step::{End, Unsendable},
+        step::{End, Open, Unsendable},
     },
     launch::StartError,
-    state::StateError,
+    state::{self, LookupError, StateError},
 };
 use deve_model::{
     SignerKey,
@@ -43,12 +43,16 @@ pub enum Heard {
     Refused(Refusal),
 }
 
-/// Why the work on an entry stops before its end. The entry is as a kill would leave it.
+/// Why a command has no host any more, or no answer. An entry that was worked on is as a
+/// kill would leave it.
 #[derive(Debug, thiserror::Error)]
 pub enum Stopped {
     /// A file of the state root.
     #[error(transparent)]
     State(#[from] StateError),
+    /// The store is not where the command looks for it.
+    #[error(transparent)]
+    Store(#[from] LookupError),
     /// No host could be reached or started.
     #[error(transparent)]
     Start(#[from] StartError),
@@ -58,10 +62,13 @@ pub enum Stopped {
     /// The host does not take the proof of the entry's key.
     #[error("{}", .0.text)]
     Refused(Refusal),
-    /// A host found the store damaged, and the one after it was lost too (P6: a cause that
-    /// comes back is not retried).
+    /// A host found the store damaged. Whoever has a request to settle asks one more, and
+    /// that one was lost too (P6: a cause that comes back is not retried).
     #[error("{}", .0.text)]
     Damaged(Refusal),
+    /// A question that is no request's came to nothing.
+    #[error(transparent)]
+    Call(#[from] CallError),
     /// `--deadline-ms` ran out.
     #[error("the time of --deadline-ms ran out")]
     Deadline,
@@ -103,7 +110,8 @@ pub struct Link {
     /// The connection, and the key that its session is bound to.
     connected: Option<(Client, SignerKey)>,
     reached: bool,
-    /// What the first host said that found the store damaged. One more is asked then.
+    /// What the first host said that found the store damaged. One more is asked then. It is
+    /// forgotten once the work on an entry has an answer.
     damaged: Option<Refusal>,
 }
 
@@ -152,6 +160,7 @@ impl Link {
         if self.until.is_some_and(|until| Instant::now() >= until) {
             return Err(Stopped::Deadline);
         }
+        state::present(&self.place.store, self.place.real())?;
         let left = |until: Instant| until.saturating_duration_since(Instant::now());
         let limit = self.until.map_or(HOST_WAIT, left);
         let mut damaged = false;
@@ -241,23 +250,16 @@ impl Link {
         &mut self,
         answer: Result<Result<T, Refusal>, Failure>,
     ) -> Result<Result<T, Refusal>, Missed> {
-        use ErrorCode::{CounterOverflow, StoreCorrupt, StoreIo, StoreStopped};
-        let (why, damaged) = match answer {
-            Err(failure) => {
-                let damaged = matches!(&failure, Failure::Transport(Transport::PeerClosed { reason, .. })
-                    if reason == StoreCorrupt.name());
-                (failure.to_string(), damaged)
-            }
-            Ok(Err(refusal))
-                if matches!(
-                    refusal.code,
-                    StoreCorrupt | StoreIo | CounterOverflow | StoreStopped
-                ) =>
-            {
-                let damaged = [Some(refusal.code), refusal.cause].contains(&Some(StoreCorrupt));
-                (refusal.text, damaged)
-            }
-            Ok(answer) => return Ok(answer),
+        let ends = match &answer {
+            Err(failure) => ends(Err(failure)),
+            Ok(Err(refusal)) => ends(Ok(refusal)),
+            Ok(Ok(_)) => None,
+        };
+        let (why, damaged) = match (answer, ends) {
+            (Ok(answer), None) => return Ok(answer),
+            (Err(failure), damaged) => (failure.to_string(), damaged == Some(true)),
+            (Ok(Err(refusal)), Some(damaged)) => (refusal.text, damaged),
+            (Ok(Ok(_)), Some(_)) => unreachable!("a result ends nothing"),
         };
         self.connected = None;
         if let Some(known) = self.damaged.take() {
@@ -265,6 +267,21 @@ impl Link {
         }
         self.damaged = damaged.then(store_corrupt);
         Err(Missed::Lost(why))
+    }
+
+    /// Why a command has no answer. A read is not asked again, so damage that any host spoke
+    /// of is the reason at once.
+    pub fn reason(&mut self, stopped: Stopped) -> Stopped {
+        let ends = match &stopped {
+            Stopped::Call(CallError::Connection(failure)) => ends(Err(failure)),
+            Stopped::Call(CallError::Refused(refusal)) => ends(Ok(refusal)),
+            _ => None,
+        };
+        match (ends, self.damaged.take()) {
+            (Some(_), Some(known)) => Stopped::Damaged(known),
+            (Some(true), None) => Stopped::Damaged(store_corrupt()),
+            _ => stopped,
+        }
     }
 
     /// Do the whole work on an entry. `give` gets its result, once that is due, and says
@@ -288,7 +305,16 @@ impl Link {
                     let heard = heard.as_ref().expect("it is a result of the host");
                     Ok(Answered::Given(give(work, heard)))
                 }
-                Want::End(end) => return Ok(Worked { end, heard, missed }),
+                Want::End(End::Open(Open::Unanswered)) if self.damaged.is_some() => {
+                    let known = self.damaged.take().expect("just seen");
+                    return Err(Stopped::Damaged(known));
+                }
+                Want::End(end) => {
+                    if heard.is_some() {
+                        self.damaged = None;
+                    }
+                    return Ok(Worked { end, heard, missed });
+                }
             };
             let reply = match answer {
                 Ok(Answered::Heard(said)) => {
@@ -423,6 +449,23 @@ enum Answered {
     Page(Vec<u8>),
     /// Whether the result was given.
     Given(bool),
+}
+
+/// Whether the host ends with what it said here, and then whether over damage. There is no
+/// other place that decides it.
+fn ends(said: Result<&Refusal, &Failure>) -> Option<bool> {
+    use ErrorCode::{CounterOverflow, StoreCorrupt, StoreIo, StoreStopped};
+    match said {
+        Err(Failure::Transport(Transport::PeerClosed { reason, .. })) => {
+            Some(reason == StoreCorrupt.name())
+        }
+        Err(_) => Some(false),
+        Ok(refusal) => matches!(
+            refusal.code,
+            StoreCorrupt | StoreIo | CounterOverflow | StoreStopped
+        )
+        .then(|| [Some(refusal.code), refusal.cause].contains(&Some(StoreCorrupt))),
+    }
 }
 
 fn store_corrupt() -> Refusal {

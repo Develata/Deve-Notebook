@@ -8,6 +8,7 @@ use common::{
     host::{command, grant::AUTHOR, run},
     pages::{MOST_PAGES, Pages},
     reads::{Peer, forged, invalid, make, node, refused, resealed, splice},
+    upload::short_messages,
 };
 use deve_model::{
     ActorId, BranchId, Frontier, IntentId, NodeId, NodeKind, OpId,
@@ -394,7 +395,7 @@ fn a_history_page_larger_than_a_message_is_asked_again_with_fewer_units() {
         let f = Fixture::initialized();
         let host = f.start_with(|config, _| {
             config.reads.units.history = 1 << 20;
-            config.limits.wire.message_bytes = 256 << 10;
+            short_messages(&mut config.limits.wire);
         });
         let (mut c, _) = host.client().await;
         let doc = make(&f, &mut c, 2, NodeKind::Doc, NodeId::ROOT, "big", &[]).await;
@@ -683,7 +684,7 @@ fn an_anchor_page_larger_than_a_message_is_asked_again_with_fewer_rows() {
     run(async {
         let f = Fixture::initialized();
         // Twenty messages of 16 KiB do not fit 256 KiB; eight rows do.
-        let host = f.start_with(|config, _| config.limits.wire.message_bytes = 256 << 10);
+        let host = f.start_with(|config, _| short_messages(&mut config.limits.wire));
         let (mut c, _) = host.client().await;
         let doc = make(&f, &mut c, 2, NodeKind::Doc, NodeId::ROOT, "a", &[]).await;
         let message = text_of(16 << 10, 'm');
@@ -893,9 +894,7 @@ fn an_alias_name_longer_than_a_message_is_listed_in_fragments() {
             // A page that asks for everything: only the message can cut it.
             config.reads.units.aliases = 1 << 24;
             // The write of the name comes in parts, each inside a message.
-            config.limits.wire.part_bytes = 128 << 10;
-            config.limits.wire.request_bytes = 4 << 20;
-            config.limits.wire.message_bytes = 256 << 10;
+            short_messages(&mut config.limits.wire);
         });
         let (mut c, _) = host.client().await;
         put(&f, &mut c, 2, "zz", OTHER).await;

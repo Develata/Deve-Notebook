@@ -42,6 +42,9 @@ use step::{Answer, End, Event, Role, State, Step, Unsendable};
 const JOURNAL: &str = "journal";
 const REJECTED: &str = "rejected";
 
+/// The directories of the state root that have to survive the store.
+pub const DIRECTORIES: [&str; 2] = [JOURNAL, REJECTED];
+
 /// The method of a grant's entry.
 pub const GRANT: &str = "grant";
 /// The method of a device revocation's entry.
@@ -124,6 +127,11 @@ impl Folder {
         StateError::io(self.at(name))
     }
 
+    /// An error at one that was to be opened and read.
+    fn unread(&self, name: &Name, source: io::Error) -> StateError {
+        StateError::opening(&self.at(name), source)
+    }
+
     fn names(&self) -> Result<Vec<CString>, StateError> {
         let failed = StateError::io(self.path.clone());
         self.directory.names().map_err(failed)
@@ -202,7 +210,7 @@ impl<'r> Journal<'r> {
                         Err(ReadError::Corrupt) => None,
                         // It may be an entry of the same action, so nobody can go on.
                         Err(ReadError::Io(error)) => {
-                            return Err(self.entries.failed(&Name::Entry(id))(error));
+                            return Err(self.entries.unread(&Name::Entry(id), error));
                         }
                     };
                     look.entries.push(Listed { id, head });
@@ -232,7 +240,7 @@ impl<'r> Journal<'r> {
             Ok(None) => return Ok(None),
             // Nobody works on what is no file.
             Err(ReadError::Corrupt) => return Ok(Some(false)),
-            Err(ReadError::Io(error)) => return Err(self.entries.failed(&name)(error)),
+            Err(ReadError::Io(error)) => return Err(self.entries.unread(&name, error)),
         };
         let found = match files::try_lock(&file) {
             Ok(false) => Ok(Some(true)),
@@ -441,6 +449,12 @@ impl<'j> Work<'j> {
         self.entry.as_ref()
     }
 
+    /// Whether the entry that this work makes has its name. From then on another process
+    /// can have sent it, or finished it, whatever became of this work.
+    pub fn is_published(&self) -> bool {
+        self.file.is_some()
+    }
+
     /// Where the rejected record is that this work published.
     pub fn record(&self) -> Option<&Path> {
         self.recorded.as_deref()
@@ -451,8 +465,7 @@ impl<'j> Work<'j> {
         self.waited
     }
 
-    /// Why a power loss may bring an entry back that this work removed. Its result was
-    /// given, and is given again then.
+    /// Why a power loss may bring an entry back that this work removed.
     pub fn unsynced(&self) -> Option<&StateError> {
         self.unsynced.as_ref()
     }
@@ -546,7 +559,7 @@ impl<'j> Work<'j> {
                 Ok(None) => Event::Absent,
                 // It is no file, so there is nothing to lock or to read.
                 Err(ReadError::Corrupt) => Event::Unsendable(Unsendable::Corrupt),
-                Err(ReadError::Io(error)) => return Err(failed(error)),
+                Err(ReadError::Io(error)) => return Err(journal.entries.unread(&name, error)),
             },
             Step::TryLock => taken(files::try_lock(self.file()).map_err(failed)?),
             Step::WaitLock => {

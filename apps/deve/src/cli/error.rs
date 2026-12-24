@@ -75,6 +75,20 @@ impl Failure {
         }
     }
 
+    /// This failure, whose text tells of `cause` too. What to do about that one is still
+    /// said, and what its host wrote.
+    pub fn instead_of(self, cause: Self) -> Self {
+        let Some(start) = cause.start else {
+            return self;
+        };
+        let hint = start.hint.map(|hint| format!("{}. {hint}", self.text));
+        self.after(Start {
+            reason: None,
+            hint,
+            host_said: start.host_said,
+        })
+    }
+
     /// The arguments cannot be understood.
     pub fn usage(text: impl Into<String>) -> Self {
         Self {
@@ -270,14 +284,16 @@ impl Failure {
         }
     }
 
-    /// Why the work on an entry stopped.
+    /// Why a command has no answer, or stopped at an entry.
     pub fn stopped(stopped: Stopped, store: &Path, repo: RepoId) -> Self {
         let text = stopped.to_string();
         match stopped {
             Stopped::State(error) => error.into(),
+            Stopped::Store(error) => error.into(),
             Stopped::Start(error) => Self::start(error, store, repo),
             Stopped::Deadline => Self::deadline(),
-            Stopped::Refused(refusal) => CallError::Refused(refusal).into(),
+            Stopped::Refused(refusal) => Self::call(CallError::Refused(refusal)),
+            Stopped::Call(error) => Self::call(error),
             Stopped::Damaged(refusal) => {
                 let way = advice(Code::StoreCorrupt, store, repo).expect("it has one");
                 let failed = Self {
@@ -285,9 +301,7 @@ impl Failure {
                     ..Self::new(Code::StoreCorrupt.name(), text)
                 };
                 failed.after(Start {
-                    hint: Some(format!(
-                        "the store is damaged, and another host did not help: restore a backup, or {way}"
-                    )),
+                    hint: Some(format!("the store is damaged: restore a backup, or {way}")),
                     ..Start::default()
                 })
             }
@@ -302,6 +316,18 @@ impl Failure {
                 };
                 Self::new(code, text)
             }
+        }
+    }
+
+    fn call(error: CallError) -> Self {
+        let text = error.to_string();
+        match error {
+            CallError::Refused(refusal) => Self {
+                detail: Some(refusal.detail),
+                ..Self::new(refusal.code.name(), text)
+            },
+            CallError::NoBranch(_) => Self::new("BranchNotFound", text),
+            CallError::Connection(_) | CallError::Unexpected(_) => Self::host_io(text),
         }
     }
 
@@ -447,20 +473,6 @@ impl From<CheckoutError> for Failure {
                     at(&path, &source)
                 ),
             ),
-        }
-    }
-}
-
-impl From<CallError> for Failure {
-    fn from(error: CallError) -> Self {
-        let text = error.to_string();
-        match error {
-            CallError::Refused(refusal) => Self {
-                detail: Some(refusal.detail),
-                ..Self::new(refusal.code.name(), text)
-            },
-            CallError::NoBranch(_) => Self::new("BranchNotFound", text),
-            CallError::Connection(_) | CallError::Unexpected(_) => Self::host_io(text),
         }
     }
 }
@@ -618,10 +630,15 @@ mod tests {
             ),
             (LookupError::Unknown.into(), "RepositoryUnknown"),
             (LookupError::PinMismatch.into(), "PinMismatch"),
-            (CallError::NoBranch("b".to_owned()).into(), "BranchNotFound"),
-            (CallError::Unexpected("x").into(), "HostIo"),
             (
-                CallError::Connection(deve_protocol::client::Failure::Protocol).into(),
+                Failure::call(CallError::NoBranch("b".to_owned())),
+                "BranchNotFound",
+            ),
+            (Failure::call(CallError::Unexpected("x")), "HostIo"),
+            (
+                Failure::call(CallError::Connection(
+                    deve_protocol::client::Failure::Protocol,
+                )),
                 "HostIo",
             ),
             (start(StartError::Final(FinalError::Peer)), "PeerMismatch"),
@@ -741,7 +758,7 @@ mod tests {
             let Ok(Incoming::Error(_, error)) = json::incoming(&message) else {
                 panic!("{message}")
             };
-            let failure = Failure::from(CallError::Refused(error.into()));
+            let failure = Failure::call(CallError::Refused(error.into()));
             let value: serde_json::Value = serde_json::from_str(&message).unwrap();
             let code = &value["error"]["data"]["code"];
             assert_eq!(failure.code, *code);

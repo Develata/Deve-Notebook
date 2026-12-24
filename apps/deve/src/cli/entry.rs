@@ -221,6 +221,13 @@ pub struct Settled<'a> {
     pub record: Option<&'a Path>,
     /// Whether an earlier command made it.
     pub recovered: bool,
+    /// Whether the entry stays, for its own command.
+    pub stays: bool,
+}
+
+/// The command that clears an entry whose result was given.
+pub fn clears(id: EntryId) -> String {
+    format!("deve request abandon {id}")
 }
 
 impl Settled<'_> {
@@ -282,6 +289,12 @@ impl Settled<'_> {
                 lines.push("read the version again for a next base".into());
             }
             None => {}
+        }
+        if self.stays {
+            let clears = clears(EntryId(head.key));
+            lines.push(format!(
+                "it stays for its own command: `{clears}` clears it"
+            ));
         }
         lines
     }

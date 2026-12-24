@@ -53,7 +53,7 @@ Codex, of another model family than the author, read-only, read the code of part
 | B2 | A link that changed after the lookup led the new host, and D98's advice, to another store. | Both get the real path that was looked up | `a_command_stays_with_the_store_that_it_looked_up` |
 | B3 | Each directory of the state root was checked, and the next one then opened by its path. A new one was made by its path, and the fsync went to the directory opened before. | Each is opened, made and fsynced in the open one above it | `a_directory_is_made_in_the_root_that_was_opened` |
 | B4 | `repo.pin` was not checked as a private file. | Done with part 4's B13 | `every_directory_on_the_way_is_checked` |
-| B5 | A directory open to others that its user cannot open ended as `StateIo`. | `StateInsecure`, by its entry | `a_directory_that_cannot_be_opened_is_judged_by_its_entry` |
+| B5 | A directory open to others that its user cannot open ended as `StateIo`. | `StateInsecure`; since the review of the fixes, for whatever its user cannot open | `a_directory_that_its_user_cannot_open_is_refused` |
 | B6 | A host that runs is reached through a runtime directory that a start would refuse. | **Refuted,** below | |
 | B7 | `IncompatibleClient` lost its detail, and a `StoreStopped` in answer to `hello` became `HostIo`. | The detail is kept. The second was part 4's: the start goes on to the next host, and says if the store is damaged. | `a_host_of_another_version`, `a_host_that_stops_for_damage_is_believed` |
 | B8 | A host that refuses the subprotocol counted as a lost connection, and got a rival. | It is final | `only_a_refused_subprotocol_is_final`, `client_upgrade` |
@@ -63,7 +63,7 @@ Codex, of another model family than the author, read-only, read the code of part
 | S1 | An answer that could not be written was reported in the system's raw words. After `recover` nothing said that the store was rebuilt. | Spelled out, and said. There is no code, as the text has none for a receipt. | `a_part_of_an_answer_is_no_success`, `a_recovery_whose_report_is_lost_says_that_it_is_done` |
 | S2 | A tab in what a host wrote reached the terminal. | Only the lines are the CLI's | `what_a_host_wrote_is_shown_line_by_line` |
 | S3 | A child that never stops writing kept the launcher from its clock. | One piece each time | `a_look_at_a_child_takes_one_piece`, `a_child_that_never_stops_writing_holds_nobody` |
-| S4 | Two tokens in turn made a listing endless. | A token that comes back ends it, however long the round is. It takes the memory of one token. | `a_listing_of_ops_does_not_go_round` |
+| S4 | Two tokens in turn made a listing endless. | A token that comes back ends it, however long the round is, if the host answers the same token in the same way. It takes the memory of one token. | `a_listing_of_ops_does_not_go_round` |
 | V1 | A child that publishes its socket may wait for ever in `connect`. | It is the host's, and went to P6 | |
 
 **B6, by P6's text.** `2-p6.md`, "The endpoint", on the check of the runtime directory: "It runs before the store is reached, and again right before `bind`, since a repair can come between." That is the host's, which publishes. For the client it has: "The client checks the host's UID the same way, then that `hello.repo` and `hello.instance` are the ones it expects. A mismatch ends the connection, and nothing is sent." So the client owes the check of its peer, not of the directory.

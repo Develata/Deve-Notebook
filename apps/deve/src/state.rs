@@ -10,7 +10,7 @@ mod repository;
 
 pub use repository::{LookupError, configuration, instance, present, repository};
 
-use crate::key_file::{Directory, filename, is_for_others, parent_directory, placed, sync_parent};
+use crate::key_file::{Directory, filename, parent_directory, placed, sync_parent};
 #[cfg(test)]
 use crate::test_support::checkpoint;
 use std::{
@@ -27,10 +27,10 @@ pub enum StateError {
         /// The directory.
         path: PathBuf,
     },
-    /// The state root is in the store. It holds what has to survive the store.
+    /// What has to survive the store is in it, or is the store itself.
     #[error("StateInsecure: {} is inside the store", path.display())]
     InsideStore {
-        /// The state root.
+        /// The directory.
         path: PathBuf,
     },
     /// Another failure under the state root.
@@ -52,16 +52,18 @@ impl StateError {
         }
     }
 
-    fn opening(path: &Path, source: io::Error) -> Self {
-        let path = path.to_owned();
+    /// An error at a path that is to be this user's alone.
+    pub(crate) fn opening(path: &Path, source: io::Error) -> Self {
         match source.raw_os_error() {
-            // Something other than a directory.
-            Some(libc::ENOTDIR | libc::ELOOP) => Self::Insecure { path },
-            // It cannot be opened, and what its parent shows of it is enough to refuse it.
-            Some(libc::EACCES) if path.symlink_metadata().is_ok_and(|its| is_for_others(&its)) => {
+            // Something other than a directory, another user's, or one with a wrong mode. If
+            // nothing is to be seen at the path, that is what is above it.
+            Some(libc::ENOTDIR | libc::ELOOP | libc::EACCES) => {
+                let mut seen = path.ancestors();
+                let seen = seen.find(|path| path.symlink_metadata().is_ok());
+                let path = seen.unwrap_or(path).to_owned();
                 Self::Insecure { path }
             }
-            _ => Self::io(path)(source),
+            _ => Self::io(path.to_owned())(source),
         }
     }
 }
@@ -93,11 +95,11 @@ fn planned(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
-/// Refuse a state root inside the store at `instance`: the journal survives the loss, the
-/// move and the restore of a store because it is not in one (S2 §1.8). `root` is a path
-/// that [`root`] gave, and need not be there yet.
-pub fn outside(root: &Path, instance: &Path) -> Result<(), StateError> {
-    let mut there = root;
+/// Refuse a directory that is the store at `instance`, or is in it: the journal survives the
+/// loss, the move and the restore of a store because it is not in one (S2 §1.8). `path` is
+/// below one that [`root`] gave, and need not be there yet.
+pub fn outside(path: &Path, instance: &Path) -> Result<(), StateError> {
+    let mut there = path;
     let directory = loop {
         match Directory::open_followed(there) {
             Err(error) if error.kind() == io::ErrorKind::NotFound && there.parent().is_some() => {
@@ -109,9 +111,9 @@ pub fn outside(root: &Path, instance: &Path) -> Result<(), StateError> {
     match directory.inside(&[instance]) {
         Ok(false) => Ok(()),
         Ok(true) => Err(StateError::InsideStore {
-            path: root.to_owned(),
+            path: path.to_owned(),
         }),
-        Err(source) => Err(StateError::io(root.to_owned())(source)),
+        Err(source) => Err(StateError::opening(there, source)),
     }
 }
 
@@ -358,16 +360,15 @@ mod tests {
         assert_eq!(mode(&path), 0o750);
     }
 
-    /// One that its owner cannot open is refused for what another user could do there. What
-    /// the owner alone may not do is the system's answer.
+    /// What its user cannot open is not as it should be, whatever is wrong with it.
     #[test]
-    fn a_directory_that_cannot_be_opened_is_judged_by_its_entry() {
+    fn a_directory_that_its_user_cannot_open_is_refused() {
         let scratch = tempfile::tempdir().unwrap();
         let path = scratch.path().join("root");
         let root = StateRoot::open(&path).unwrap();
         root.directory("journal").unwrap();
         let journal = path.join("journal");
-        for (bits, insecure) in [(0o111, true), (0o311, true), (0o040, true), (0o300, false)] {
+        for bits in [0o111, 0o311, 0o040, 0o300] {
             fs::set_permissions(&journal, Permissions::from_mode(bits)).unwrap();
             for result in [
                 root.directory("journal").map(drop),
@@ -375,15 +376,16 @@ mod tests {
                 below(&path, &journal).map(drop),
             ] {
                 match result {
-                    Err(StateError::Insecure { path }) => assert!(insecure && path == journal),
-                    Err(StateError::Io { path, source }) => {
-                        assert!(!insecure && path == journal, "{bits:o}: {source}");
-                        assert_eq!(source.raw_os_error(), Some(libc::EACCES));
-                    }
+                    Err(StateError::Insecure { path }) => assert_eq!(path, journal),
                     other => panic!("{bits:o}: {other:?}"),
                 }
             }
         }
+        // One that cannot be seen is the fault of the one above it.
+        fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+        let error = outside(&journal, scratch.path()).unwrap_err();
+        assert!(matches!(error, StateError::Insecure { path: at } if at == path));
+        fs::set_permissions(&path, Permissions::from_mode(0o700)).unwrap();
         fs::set_permissions(&journal, Permissions::from_mode(0o700)).unwrap();
         // Another user's own, which nobody else may open.
         let theirs = ["/var/root", "/root"].map(Path::new);

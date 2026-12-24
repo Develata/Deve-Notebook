@@ -121,6 +121,33 @@ fn an_fsync_that_fails_stops_the_work() {
     }
 }
 
+/// An entry that has its name is one, also if its temporary name cannot be removed. That one
+/// is a leftover like any other: the next publisher takes it away.
+#[test]
+fn a_temporary_name_that_stays_is_no_failure() {
+    let setup = Setup::new();
+    setup.host.judges(Answer::Committed);
+    let journal = setup.root.path("journal");
+    let place = journal.clone();
+    let holds = move |stage: &str| {
+        let mode = match stage {
+            "linked" => 0o500,
+            "Link" => 0o700,
+            _ => return,
+        };
+        fs::set_permissions(&place, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let end = observed(holds, || setup.make(&edit(), id(1), command()));
+    assert_eq!(end, End::Dequeued(Answer::Committed));
+    assert_eq!(setup.host.sends().len(), 1);
+    let [left] = &names(&journal)[..] else {
+        panic!("only the temporary name stays");
+    };
+    assert!(left.ends_with(".tmp"), "{left}");
+    setup.make(&edit(), id(2), command());
+    assert_eq!(names(&journal), [""; 0]);
+}
+
 #[test]
 fn files_are_private_under_any_umask() {
     use crate::test_support::{Process, worker};

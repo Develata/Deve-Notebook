@@ -16,8 +16,12 @@ use common::{
     reads::{Peer, committed, make, node, splice},
     ready,
     relay::{Fate, behind},
+    writes::inside,
 };
-use deve_app::{cli, steps};
+use deve_app::{
+    cli,
+    steps::{self, break_writes},
+};
 use deve_model::{
     BranchId, IntentId, NodeId, NodeKind, OpId,
     json::Encode,
@@ -33,6 +37,10 @@ use std::{
     os::unix::fs::{MetadataExt, symlink},
     path::Path,
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     thread,
     time::Duration,
 };
@@ -439,6 +447,53 @@ fn a_target_that_appears_meanwhile_is_left_alone() {
     assert_eq!(last["error"]["code"], json!("CheckoutRefused:Exists"));
     assert_eq!(names(&out), ["new"]);
     assert_eq!(fs::read_to_string(&target).unwrap(), "theirs");
+}
+
+/// The disk takes no more in the middle of the file. Nothing is left, under no name.
+#[test]
+fn a_checkout_that_cannot_be_written_to_its_end_leaves_nothing() {
+    with_cli(async {
+        let f = Fixture::initialized();
+        // More than is kept in memory on each of several pages.
+        let host = f.start_with(|config, _| config.reads.units.view = 16 << 10);
+        let (mut peer, _) = host.client().await;
+        let doc = make(&f, &mut peer, 2, NodeKind::Doc, NodeId::ROOT, "doc", &[]).await;
+        let text: &str = "a".repeat(64 << 10).leak();
+        splice(&f, &mut peer, 3, node(doc), doc, (0, 0), text).await;
+        let out = f.base.path().join("out");
+        private(&out);
+        for fails in [false, true] {
+            let target = out.join("new");
+            let mut line = ask(&f, &["checkout"], &["--path", "/doc", "--json"]);
+            line.arg("--output").arg(&target);
+            let written = Arc::new(AtomicUsize::new(0));
+            let (times, place) = (written.clone(), out.clone());
+            let (exit, said) = inside(&line, move |step| {
+                if step == "written" && times.fetch_add(1, Ordering::SeqCst) == 1 && fails {
+                    let temporary = names(&place);
+                    assert_eq!(temporary.len(), 1);
+                    break_writes(&place.join(&temporary[0]));
+                }
+            })
+            .join()
+            .unwrap();
+            let last: Value = serde_json::from_str(said.lines().last().unwrap()).unwrap();
+            if !fails {
+                assert_eq!((exit, names(&out).len()), (0, 1), "{last}");
+                assert_eq!(fs::read_to_string(&target).unwrap(), text);
+                assert!(written.load(Ordering::SeqCst) > 3, "it takes several pages");
+                fs::remove_file(target).unwrap();
+                continue;
+            }
+            assert_eq!((exit, &last["error"]["code"]), (1, &json!("CheckoutIo")));
+            assert_eq!(
+                written.load(Ordering::SeqCst),
+                3,
+                "it ends at the first failure"
+            );
+            assert_eq!(names(&out), [""; 0]);
+        }
+    });
 }
 
 /// The disk is slow, and the time is up before the file has its name. The clock is read once

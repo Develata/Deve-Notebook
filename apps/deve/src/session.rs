@@ -268,6 +268,11 @@ async fn register(
     }
 }
 
+/// Whether two answers are of one version.
+fn same(one: &wire::Version, other: &wire::Version) -> bool {
+    (one.count, one.fingerprint) == (other.count, other.fingerprint)
+}
+
 /// Whether the version is the one with these heads.
 fn is(version: &wire::Version, heads: &Frontier) -> bool {
     heads.len() == version.count as usize
@@ -343,7 +348,7 @@ pub async fn resolve(
                 nodes: candidates(&found),
                 last: found.candidates.last().map(|node| node.id),
                 next: found.next.clone(),
-                at: again(&found.version),
+                version: found.version.clone(),
                 refusal: wire::Error::AmbiguousPath(found).into(),
             })),
             other => Err(unexpected(other)),
@@ -356,22 +361,28 @@ pub async fn resolve(
     // Each of them may be the one that the user means (S2 §7), so people get them all. The
     // refusal's detail stays the first one's, as the host gave it to a program.
     while let Some(page) = several.next.take() {
-        match client.call(&call(several.at.clone(), Some(page))).await? {
+        let call = call(again(&several.version), Some(page));
+        match client.call(&call).await? {
             Response::Error(wire::Error::AmbiguousPath(more)) => {
-                if more.candidates.first().map(|node| node.id) <= several.last {
+                if more.candidates.first().map(|node| node.id) <= several.last
+                    || !same(&more.version, &several.version)
+                {
                     return Err(CallError::Unexpected("pages that do not fit together"));
                 }
                 several.nodes.push_str(", ");
                 several.nodes.push_str(&candidates(&more));
                 several.last = more.candidates.last().map(|node| node.id);
-                several.at = again(&more.version);
+                several.version = more.version;
                 several.next = more.next;
             }
             // The host has dropped the version. What is known by now is of use all the same.
-            Response::Error(_) => several.nodes.push_str(" and more"),
+            Response::Error(wire::Error::FrontierRefExpired(_)) => {
+                several.nodes.push_str(" and more");
+            }
             Response::Result(_) => {
                 return Err(CallError::Unexpected("one node for an ambiguous path"));
             }
+            other => return Err(unexpected(other)),
         }
     }
     several.refusal.text = ambiguous(several.component, &several.nodes);
@@ -384,7 +395,7 @@ struct Several {
     nodes: String,
     last: Option<NodeId>,
     next: Option<Token>,
-    at: At,
+    version: wire::Version,
     refusal: Refusal,
 }
 

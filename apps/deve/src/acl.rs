@@ -335,7 +335,12 @@ mod tests {
             true => &[libc::ENOENT][..],
             false => &[libc::ENODATA, libc::EOPNOTSUPP],
         };
-        for errno in 1..=106 {
+        // The last one that the system has: `ENOTCAPABLE`, and `EHWPOISON`.
+        let last = match cfg!(target_os = "macos") {
+            true => 107,
+            false => 133,
+        };
+        for errno in 1..=last {
             match read(errno) {
                 Ok(found) => assert!(found.is_none() && none.contains(&errno), "{errno}"),
                 Err(error) => {

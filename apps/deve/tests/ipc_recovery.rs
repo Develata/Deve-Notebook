@@ -8,7 +8,7 @@ use common::{
     Fixture,
     host::{Host, Raw, grant::grant, lookup, run, status, untouched},
     recovery::large_rejection,
-    upload::Wire,
+    upload::{Wire, small_parts, two_parts},
 };
 use deve_ledger::State;
 use deve_model::{OpId, code::Code, request::RequestV1, wire::*};
@@ -287,14 +287,9 @@ struct OpenWrite<'a> {
 
 impl<'a> OpenWrite<'a> {
     async fn start(f: &'a Fixture) -> Self {
-        let frame = grant(f.repo, f.key(), 2, [f.genesis()].into());
+        let frame = two_parts(f.repo, f.key(), 2, [f.genesis()].into());
         let wire = signed_entry(f, &[&frame]);
-        // Split one real grant into two parts without padding the request.
-        let host = f.start_with(|config, _| {
-            let limits = &mut config.limits.wire;
-            limits.part_bytes = 256;
-            limits.request_bytes = limits.parts * limits.part_bytes;
-        });
+        let host = f.start_with(|config, _| small_parts(&mut config.limits.wire));
         let (mut raw, hello) = host.connected().await;
         let width = hello.limits.part_bytes as usize;
         assert_eq!(wire.parts(width), 2);
@@ -417,7 +412,7 @@ fn ipc_header_limit() {
             wire,
             ..
         } = OpenWrite::start(&f).await;
-        let limit = 2 << 20;
+        let limit = 256 << 10;
         assert_eq!(host.limits.wire.message_bytes, limit);
         // The zero-length array fixes the sent payload size at compile time.
         // Only reads follow on this socket, which remains writable until Close.

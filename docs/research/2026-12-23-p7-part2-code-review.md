@@ -28,7 +28,7 @@
 - **Result:** fourteen blockers and six smaller points. The author checked each one against the source, and none could be refuted. Six are also in [the review of part 4](2026-12-24-p7-part4-code-review.md), under the numbers in brackets.
 - **Not done by the reviewer:** it built and ran nothing. A real power loss is not covered.
 - **Nobody asked it about files that somebody edited by hand:** a FIFO, very long names, odd modes. The brief left that question out. So the author's tests of it had no review by another model.
-- The fixes are in `74b3ec11d` and `a05d22645`. **Nobody has reviewed them yet.**
+- The fixes are in `74b3ec11d` and `a05d22645`. Their own review is in [part 4's record](2026-12-24-p7-part4-code-review.md), A.
 
 | # | Finding | Answer |
 |---|---|---|
@@ -41,7 +41,7 @@
 | B10, its second half | For a key that is not the host's, one try could be two connections. | It is one. `an_entry_of_another_key_is_only_sent_under_that_key` |
 | B11 | A store that moved | With the owner since part 4's record |
 | B12 | Batch records with any `start` were written and read. | The first has none, and each other one starts where the one before it ended. `a_batch_starts_where_the_last_one_ended`, `a_damaged_or_foreign_file_is_refused` |
-| B14 | The models looked for a rejected record only once the entry was gone. A result given before the record's fsync passed. | They look at the moment the result is given, in every state that a power loss could leave: `model::one_request` and both Python models. The order of the steps was right, and no state broke. The variants without the fsync now fail without any power loss. |
+| B14 | The models looked for a rejected record only once the entry was gone. A result given before the record's fsync passed. | They look at the moment the result is given, in every state that a power loss could leave: `model::one_request` and both Python models. The order of the steps was right, and no state broke. The variants without the fsync now fail without any power loss. **Not enough,** by the review of the fixes: one record stood for two judgments across a restore ([part 4's record](2026-12-24-p7-part4-code-review.md), J-B14). |
 | S1 | A `CutRun` could be ended through another journal than the one it locked. | It keeps its own directory |
 | S2, S3 | Two comments promised more than there is. | They say what holds: one lock for each `Journal` object, the rest by the order of the callers; and a page of the right length is trusted as the host's under its fingerprint. |
 | S4 | A length in a damaged file led to an allocation of up to 4 GiB. | It is compared with its field's bound first. `a_length_over_its_bound_is_never_allocated` |
@@ -50,7 +50,7 @@
 
 **What the models cover** is the pure function `State::next` and the names in the directories. They do not cover what makes its events: two makers at once, the reading of a head, the order of several entries, pages, `--batch`, and the reuse of a name or an inode. Tests with real files are for those.
 
-**From the review's list of tests that would miss their fault:** all nine are repaired. The first, `cli_journal_commit_error_resend`, compares the order of the questions and the whole request that is sent again. **From its windows of a kill:** after a directory is made and before its parent's fsync, a file that is half written, and a last fsync that fails. Not taken: a kill after each page of a record, which leaves the same temporary file as the half-written one; and one between a send and its answer in the general client, since P6's crash points kill the CLI there with its host.
+**From the review's list of tests that would miss their fault:** eight of nine are repaired as it asks. For the reuse of a temporary name (B2) there is a test with two cleaners, and none in which a publisher draws a name that was used before: the test has no such publisher. That a name does not come twice is assumed, not shown. The first, `cli_journal_commit_error_resend`, compares the order of the questions and the whole request that is sent again. **From its windows of a kill:** after a directory is made and before its parent's fsync, a file that is half written, and a last fsync that fails. Not taken: a kill after each page of a record, which leaves the same temporary file as the half-written one; and one between a send and its answer in the general client, since P6's crash points kill the CLI there with its host.
 
 **Proposed for S2, not written into it:**
 

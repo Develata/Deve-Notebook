@@ -19,14 +19,13 @@ use self::{
     args::{Ask, Command, Common, Invocation, Stop},
     entry::Notices,
     error::Failure,
-    output::{Answer, Output},
+    output::{Answer, End, Output},
 };
 use crate::{
     checkout::Target,
-    journal::Journal,
-    key_file,
+    journal, key_file,
     session::{self, Link, within},
-    state::{self, StateRoot},
+    state,
 };
 use deve_model::wire::Bytes;
 use std::{
@@ -98,15 +97,19 @@ fn execute(env: Env, invocation: Invocation, began: Instant) -> Outcome {
     match invocation.command {
         Command::Host(config) => own_texts(env, host::serve(*config)),
         Command::Recover { store, repo } => own_texts(env, host::recover(&store, repo)),
-        Command::AtHost(common, ask) => at_host(env, form, *common, async |found, output| {
-            read_at(found, output, ask).await
+        Command::AtHost(common, ask) => at_host(env, form, *common, async |found, link, output| {
+            read_at(found, link, output, ask).await
         }),
-        Command::Write(common, write) => at_host(env, form, *common, async |found, output| {
-            write::write(found, output, *write).await
-        }),
-        Command::Request(common, request) => at_host(env, form, *common, async |found, output| {
-            request::run(found, output, request).await
-        }),
+        Command::Write(common, write) => {
+            at_host(env, form, *common, async |found, link, output| {
+                write::write(found, link, output, *write).await
+            })
+        }
+        Command::Request(common, request) => {
+            at_host(env, form, *common, async |found, link, output| {
+                request::run(found, link, output, request).await
+            })
+        }
     }
 }
 
@@ -128,7 +131,7 @@ fn at_host(
     mut env: Env,
     (json, words, began): (bool, String, Instant),
     common: Common,
-    command: impl AsyncFnOnce(&Found, &mut Output<'_>) -> Answer,
+    command: impl AsyncFnOnce(&Found, &mut Link, &mut Output<'_>) -> Answer,
 ) -> Outcome {
     let mut output = Output::new(json, words, env.terminal, &mut env.out, &mut env.err);
     let found = match find(common, env.state_dir, env.exe, env.uid, began) {
@@ -139,7 +142,14 @@ fn at_host(
         .enable_all()
         .build();
     let end = match runtime {
-        Ok(runtime) => runtime.block_on(command(&found, &mut output)),
+        Ok(runtime) => runtime.block_on(async {
+            let mut link = Link::new(found.place.clone(), found.until);
+            let end = command(&found, &mut link, &mut output).await;
+            end.map_err(|end| match end {
+                End::Stopped(stopped) => End::Stopped(link.reason(stopped)),
+                end => end,
+            })
+        }),
         Err(error) => Err(Failure::host_io(error).into()),
     };
     output.end(end, |stopped| found.why(stopped))
@@ -188,9 +198,10 @@ fn find(
     };
     let root = state::root(&root)?;
     let instance = state::instance(&common.store)?;
-    state::outside(&root, &instance)?;
+    for directory in journal::DIRECTORIES {
+        state::outside(&root.join(directory), &instance)?;
+    }
     let repo = state::repository(&root, &instance, common.repo)?;
-    state::present(&common.store, &instance)?;
     let device_dir = match common.device_dir {
         Some(directory) => directory,
         None => {
@@ -213,23 +224,17 @@ fn find(
 }
 
 /// Ask the store's host, and give its answer in the form asked for.
-async fn read_at(found: &Found, output: &mut Output<'_>, ask: Ask) -> Answer {
+async fn read_at(found: &Found, link: &mut Link, output: &mut Output<'_>, ask: Ask) -> Answer {
+    // They are told of however this ends.
+    output.notices(Notices::counted(write::open(found)?));
     let target = match &ask {
         Ask::Checkout(_, _, Some(file)) => {
             Some(Target::find(file, &[found.place.real(), &found.root])?)
         }
         _ => None,
     };
-    let mut link = Link::new(found.place.clone(), found.until);
     let client = link.client().await?;
     output.reached(found.place.repo, found.place.instance.clone());
-    let root = StateRoot::find(&found.root)?;
-    let journal = root.as_ref().map(Journal::find).transpose()?.flatten();
-    let orphaned = match journal {
-        Some(journal) => write::orphaned(&journal, found, &[])?,
-        None => Vec::new(),
-    };
-    output.notices(Notices::counted(orphaned));
     let answer = read::answer(client, output, ask, target, found);
     within(found.until, answer).await?
 }
@@ -240,9 +245,11 @@ mod tests {
     use std::{fs::DirBuilder, os::unix::fs::DirBuilderExt};
 
     /// D107: a command that only reads looks up the repository and the directory of the
-    /// key, and makes neither durable.
+    /// key, and makes neither durable. Only its look at the journal needs the root to be. The
+    /// account is asked for once, by the search for a host, where no `--runtime-dir` is
+    /// given.
     #[test]
-    fn a_read_fsyncs_nothing_on_its_way_to_the_host() {
+    fn a_read_does_no_more_than_it_needs_on_its_way_to_the_host() {
         let scratch = tempfile::tempdir().unwrap();
         let base = scratch.path().canonicalize().unwrap();
         for private in ["store", "root", "root/device", "run"] {
@@ -258,17 +265,23 @@ mod tests {
         ] {
             args.extend([option.into(), base.join(place).into()]);
         }
-        let stages = crate::test_support::traced(|| {
-            // The host that it starts ends at once.
-            let exit = run(Env {
-                args,
-                exe: Ok("/usr/bin/false".into()),
-                out: Box::new(io::sink()),
-                err: Box::new(io::sink()),
-                ..Env::product()
+        let named = args.len();
+        for (given, expected) in [
+            (named, &["parent-synced"][..]),
+            (named - 2, &["parent-synced", "account"]),
+        ] {
+            let stages = crate::test_support::traced(|| {
+                // The host that it starts ends at once.
+                let exit = run(Env {
+                    args: args[..given].to_vec(),
+                    exe: Ok("/usr/bin/false".into()),
+                    out: Box::new(io::sink()),
+                    err: Box::new(io::sink()),
+                    ..Env::product()
+                });
+                assert_eq!(exit, 1);
             });
-            assert_eq!(exit, 1);
-        });
-        assert!(stages.is_empty(), "{stages:?}");
+            assert_eq!(stages, expected);
+        }
     }
 }

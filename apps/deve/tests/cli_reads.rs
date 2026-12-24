@@ -29,7 +29,7 @@ use deve_model::{
     request::{Command, CommandBase, EditInput, Splice},
     wire::*,
 };
-use deve_protocol::client::Response;
+use deve_protocol::client::{Response, fingerprint};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -1297,11 +1297,20 @@ async fn holding(
 
 type Lie = Box<dyn Fn(&Value) -> Fate + Send>;
 
+/// This answer to one method, and the host's own to every other.
+fn instead_of(method: &'static str, lie: impl Fn(&Value) -> Fate + Send + 'static) -> Lie {
+    Box::new(move |call| match call["method"] == method {
+        true => lie(call),
+        false => Fate::Pass,
+    })
+}
+
 /// A command's words and options, what the host makes up, how many lines of the answer come
 /// before the page that is wrong, the code, and a part of what is said.
 type Wrong<'a> = (&'a [&'a str], &'a [&'a str], Lie, usize, &'a str, &'a str);
 
-/// The CLI takes no page of another version, and none that names itself as the next.
+/// The CLI takes no page of another version, none that names itself as the next, and none
+/// that was asked for and has nothing in it.
 #[test]
 fn a_host_that_pages_wrongly_is_not_followed() {
     with_cli(async {
@@ -1360,12 +1369,7 @@ fn a_host_that_pages_wrongly_is_not_followed() {
         nothing["parts"] = json!([]);
         let mut of_the_tree = text_of_b.clone();
         of_the_tree["parts"] = json!([{"tree": first["nodes"]}]);
-        let instead = |page: Value| -> Lie {
-            Box::new(move |call| match call["method"] == "view.checkout" {
-                true => replied(call, &page),
-                false => Fate::Pass,
-            })
-        };
+        let instead = |page: Value| instead_of("view.checkout", move |call| replied(call, &page));
         let a_text = ["--id", &id(a)];
         let changed = |_: &Value, call: &Value| {
             let error = Error::PageCursorInvalidAliasesChanged(Empty {});
@@ -1378,7 +1382,47 @@ fn a_host_that_pages_wrongly_is_not_followed() {
                 None => Fate::Pass,
             })
         };
-        let cases: [Wrong<'_>; 8] = [
+        // The next page: as many heads more, or no row.
+        let mut wider = now.clone();
+        wider["version"].as_object_mut().unwrap().remove("heads");
+        wider["version"]["count"] = json!(70);
+        let mut empty = now.clone();
+        empty["nodes"] = json!([]);
+        empty.as_object_mut().unwrap().remove("next");
+        // A file whose first page is good, and which the second one ends.
+        let mut start = text_of_b.clone();
+        start["next"] = first["next"].clone();
+        let mut end = text_of_b.clone();
+        end["parts"] = json!([]);
+        let two_pages = move |call: &Value| {
+            let later = call["params"].get("page").is_some();
+            replied(call, if later { &end } else { &start })
+        };
+        let file = f.base.path().join("file");
+        *lie.lock().unwrap() = Some(instead_of("view.checkout", two_pages));
+        let mut to_a_file = ask(&front, &["checkout"], &["--id", &id(b)]);
+        to_a_file.arg("--output").arg(&file);
+        let why = refused_as(to_a_file, "checkout", "HostIo");
+        assert!(why.contains("pages that do not fit together"), "{why}");
+        assert!(!file.exists());
+
+        let cases: [Wrong<'_>; 10] = [
+            (
+                &["tree", "list"],
+                &[],
+                later(|page, call| replied(call, page), wider),
+                1,
+                "HostIo",
+                "a page at another version",
+            ),
+            (
+                &["tree", "list"],
+                &[],
+                later(|page, call| replied(call, page), empty),
+                1,
+                "HostIo",
+                "pages that do not fit together",
+            ),
             (
                 &["checkout"],
                 &["--tree"],
@@ -1471,6 +1515,113 @@ fn a_host_that_pages_wrongly_is_not_followed() {
     });
 }
 
+/// The nodes that an ambiguous path can mean come in pages, and all of them are of one
+/// version. Without that version what is known is said, and any other error is the answer.
+#[test]
+fn a_host_that_pages_an_ambiguous_path_wrongly_is_not_followed() {
+    with_cli(async {
+        let mut f = Fixture::initialized();
+        let lie: Arc<Mutex<Option<Lie>>> = Arc::default();
+        let told = lie.clone();
+        let (front, _) = behind(&mut f, move |text| {
+            let call: Value = serde_json::from_str(text).unwrap();
+            match (&*told.lock().unwrap(), call["params"].get("page")) {
+                (Some(lie), Some(_)) => lie(&call),
+                _ => Fate::Pass,
+            }
+        });
+        let first = {
+            let host = f.start();
+            let (mut peer, _) = host.client().await;
+            make(&f, &mut peer, 2, NodeKind::Doc, NodeId::ROOT, "same", &[]).await
+        };
+        let entries = namesakes(&f, first, &[NodeKind::Doc, NodeKind::Doc], 20);
+        let host = f.start_with(|config, _| config.reads.units.nodes = 1);
+        let (mut peer, _) = host.client().await;
+        let mut found = vec![id(first)];
+        for entry in entries {
+            found.push(id(committed(
+                peer.call(&Call::EntrySubmit(entry)).await.unwrap(),
+            )));
+        }
+        found.sort();
+        // The second page as the host has it.
+        let (mut at, mut page) = (At::Tip, None);
+        let (mut honest, mut heads) = (String::new(), Vec::new());
+        for _ in 0..2 {
+            let call = Call::TreeResolve(TreeResolve {
+                branch: BranchId::MAIN,
+                at: at.clone(),
+                root: TreeRoot::Root,
+                components: ["same"].into_iter().collect(),
+                page: page.clone(),
+            });
+            let Response::Error(Error::AmbiguousPath(answer)) = peer.call(&call).await.unwrap()
+            else {
+                panic!("three nodes have the name")
+            };
+            heads = answer.version.heads.clone().unwrap();
+            at = At::Frontier(heads.iter().copied().collect());
+            page = answer.next.clone();
+            honest = Error::AmbiguousPath(answer).to_json();
+        }
+        let honest: Value = serde_json::from_str(&honest).unwrap();
+        let says = |change: fn(&mut Value)| {
+            let mut error = honest.clone();
+            change(&mut error["data"]["detail"]);
+            error.to_string()
+        };
+        // As many heads, and one of them is another.
+        heads[0] = OpId([0; 32]);
+        let count = heads.len() as u32;
+        let mut other: Value = serde_json::from_str(&honest.to_string()).unwrap();
+        let version = &mut other["data"]["detail"]["version"];
+        version["heads"][0] = json!(id(heads[0]));
+        version["fingerprint"] = json!(id(OpId(fingerprint(count, heads.iter()))));
+        let gone = Error::FrontierRefExpired(Empty {}).to_json();
+        let cursor = Error::PageCursorInvalidFrontierUnknown(Empty {}).to_json();
+        // What the second page is, the code, what is said, and how many nodes are named.
+        let cases = [
+            (says(|_| ()), "AmbiguousPath", ": go on with the ID", 3),
+            (gone, "AmbiguousPath", " and more: go on", 1),
+            (cursor, "PageCursorInvalid:FrontierUnknown", "", 0),
+            (
+                says(|page| {
+                    page["version"].as_object_mut().unwrap().remove("heads");
+                    page["version"]["count"] = json!(70);
+                }),
+                "HostIo",
+                "pages that do not fit together",
+                0,
+            ),
+            (
+                other.to_string(),
+                "HostIo",
+                "pages that do not fit together",
+                0,
+            ),
+        ];
+        for (n, (error, code, part, named)) in cases.into_iter().enumerate() {
+            let second = Mutex::new(Some(error));
+            *lie.lock().unwrap() = Some(Box::new(move |call| {
+                // Whatever comes after it is the host's own.
+                match second.lock().unwrap().take() {
+                    Some(error) => Fate::Say(format!(
+                        r#"{{"jsonrpc":"2.0","id":{},"error":{error}}}"#,
+                        call["id"]
+                    )),
+                    None => Fate::Pass,
+                }
+            }));
+            let resolve = ask(&front, &["tree", "resolve"], &["--path", "/same"]);
+            let said = refused_as(resolve, "tree resolve", code);
+            assert!(said.contains(part), "{n}: {said}");
+            let known = found.iter().filter(|id| said.contains(&id[..])).count();
+            assert_eq!(known, named, "{n}: {said}");
+        }
+    });
+}
+
 /// The heads of a wide version come apart from it. They are those of its fingerprint, or
 /// the file would name another version than its own.
 #[test]
@@ -1498,11 +1649,8 @@ fn a_host_that_names_other_heads_is_not_believed() {
         one_more.insert(0, other);
         let mut twice = heads.clone();
         twice[1] = twice[0].clone();
-        let answer = |method: &'static str, result: Value| -> Lie {
-            Box::new(move |call| match call["method"] == method {
-                true => replied(call, &result),
-                false => Fate::Pass,
-            })
+        let answer = |method: &'static str, result: Value| {
+            instead_of(method, move |call| replied(call, &result))
         };
         let count = |count: u32| {
             let version = json!({

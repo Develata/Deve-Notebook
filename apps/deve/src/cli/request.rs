@@ -4,7 +4,7 @@
 use super::{
     Found,
     args::Request,
-    entry::{file, made_by},
+    entry::{clears, file, made_by},
     error::Failure,
     output::{Answer, End, Json, Object, Outcome, Output, line},
     path::of_file,
@@ -16,7 +16,7 @@ use crate::{
         step::{self, Answer as Judged, Open, Role},
     },
     session::{Heard, Link, Stopped, Worked},
-    state::StateRoot,
+    state::{StateError, StateRoot},
 };
 use deve_model::wire::ReceiptState;
 use std::{ffi::CString, io::Write, time::Duration};
@@ -25,13 +25,17 @@ use std::{ffi::CString, io::Write, time::Duration};
 const AT_ONCE: Patience = Patience::For(Duration::ZERO);
 
 /// Do one of them.
-pub async fn run(found: &Found, output: &mut Output<'_>, request: Request) -> Answer {
+pub async fn run(
+    found: &Found,
+    link: &mut Link,
+    output: &mut Output<'_>,
+    request: Request,
+) -> Answer {
     let root = StateRoot::find(&found.root)?;
     let journal = root.as_ref().map(Journal::find).transpose()?.flatten();
-    let mut link = Link::new(found.place.clone(), found.until);
     let command = Work {
         found,
-        link: &mut link,
+        link,
         output,
     };
     match request {
@@ -75,11 +79,6 @@ fn status(heard: &Heard) -> Option<&'static str> {
     })
 }
 
-/// The command that clears an entry whose result was given.
-fn clears(id: EntryId) -> String {
-    format!("deve request abandon {id}")
-}
-
 /// What became of one entry, for the programs that asked for it.
 fn row(id: EntryId, state: &str) -> Object {
     Object::new().put("id", &id).put("state", state)
@@ -90,6 +89,26 @@ fn table(rows: &Vec<Json>) -> Json {
 }
 
 impl Work<'_, '_> {
+    /// Check an entry, before anything is said or done on the strength of its head, its
+    /// place included. Gives its head as far as it can be read, or `None` for an entry that
+    /// is gone or of another store. A damaged one can be of any, and `all` takes every one.
+    fn checked(
+        &self,
+        work: &mut journal::Work<'_>,
+        head: Option<Head>,
+        all: bool,
+    ) -> Result<Option<(State, Option<Head>)>, StateError> {
+        let (state, head) = match work.run()? {
+            Want::End(step::End::Gone) => return Ok(None),
+            Want::End(step::End::InFlight) => (State::InFlight, head),
+            Want::End(_) => (State::Corrupt, head),
+            Want::Status(entry) => (State::Orphaned, Some(entry.head.clone())),
+            want => unreachable!("a check came to {want:?}"),
+        };
+        let wanted = all || matches!(state, State::Corrupt) || self.found.has(head.as_ref());
+        Ok(wanted.then_some((state, head)))
+    }
+
     /// The whole work on an entry in one of these roles.
     async fn work(&mut self, work: &mut journal::Work<'_>) -> Result<Worked, Stopped> {
         let worked = settle(self.link, self.output, work, true).await;
@@ -116,19 +135,10 @@ impl Work<'_, '_> {
             unknown.extend(look.unknown.iter().map(|name| ("journal", name.clone())));
             for Listed { id, head } in look.entries {
                 let mut work = journal.work(id, Role::List, AT_ONCE);
-                // Its checks are made here, before anything is said on the strength of its
-                // head, its place included.
-                let (state, head) = match work.run()? {
-                    Want::End(step::End::Gone) => continue,
-                    Want::End(step::End::InFlight) => (State::InFlight, head),
-                    Want::End(_) => (State::Corrupt, head),
-                    Want::Status(entry) => (State::Orphaned, Some(entry.head.clone())),
-                    want => unreachable!("a listing came to {want:?}"),
+                let Some((state, head)) = self.checked(&mut work, head, all)? else {
+                    continue;
                 };
                 let here = self.found.has(head.as_ref());
-                if !all && !here && !matches!(state, State::Corrupt) {
-                    continue;
-                }
                 let (mut said, mut why) = (None, None);
                 if ask && here && failed.is_none() && matches!(state, State::Orphaned) {
                     match self.work(&mut work).await {
@@ -206,14 +216,16 @@ impl Work<'_, '_> {
                 None => Ok(Some(Box::new(table(&Vec::new())))),
             };
         };
-        let look = journal.look()?.entries.into_iter();
-        let asked: Vec<EntryId> = look
-            .filter(|listed| match id {
-                Some(id) => listed.id == id,
-                None => self.found.has(listed.head.as_ref()),
-            })
-            .map(|listed| listed.id)
-            .collect();
+        let mut asked = Vec::new();
+        for Listed { id: entry, head } in journal.look()?.entries {
+            let mut work = journal.work(entry, Role::List, AT_ONCE);
+            if match id {
+                Some(id) => entry == id,
+                None => self.checked(&mut work, head, false)?.is_some(),
+            } {
+                asked.push(entry);
+            }
+        }
         if let (Some(id), true) = (id, asked.is_empty()) {
             return Err(gone(id).into());
         }
@@ -233,7 +245,8 @@ impl Work<'_, '_> {
                             .chain(left)
                             .map(|id| row(id, "kept").value()),
                     );
-                    open.get_or_insert(stopped.into());
+                    // What ends the command is how it ended. The rows say the rest.
+                    open = Some(stopped.into());
                     break;
                 }
             };
@@ -245,29 +258,23 @@ impl Work<'_, '_> {
                 }
                 step::End::Gone => continue,
                 step::End::InFlight => {
-                    open.get_or_insert(Failure::in_flight(&id.to_string()).into());
+                    let failure = Failure::in_flight(&id.to_string());
+                    self.stays(&failure)?;
+                    open.get_or_insert(failure.into());
                     row(id, "in_flight").value()
                 }
                 step::End::Settled(_) => {
                     let heard = worked.heard.as_ref().expect("it has a receipt");
-                    if !give(self.output, &work, heard, true) {
+                    if !give(self.output, &work, heard, true, true) {
                         return Err(self.output.not_given());
                     }
-                    self.output.people(|out| {
-                        writeln!(
-                            out,
-                            "  it stays for its own command: `{}` clears it",
-                            clears(id)
-                        )
-                    })?;
                     refused = refused.or_else(|| rejected(heard));
                     row(id, "settled").put("clear", clears(id).as_str()).value()
                 }
                 step::End::Open(why) => {
                     let mut failure = Failure::open(why, &worked);
                     failure.text = format!("{id}: {}", failure.text);
-                    self.output
-                        .people(|out| writeln!(out, "not settled: {}", line(&failure.text)))?;
+                    self.stays(&failure)?;
                     open.get_or_insert(failure.into());
                     let waits = matches!(why, Open::Host(Judged::Waiting));
                     row(id, if waits { "waiting" } else { "kept" }).value()
@@ -294,12 +301,21 @@ impl Work<'_, '_> {
         }
     }
 
+    /// An entry is not settled, for people.
+    fn stays(&mut self, why: &Failure) -> Result<(), End> {
+        self.output
+            .people(|out| writeln!(out, "not settled: {}", line(&why.text)))
+    }
+
     async fn abandon(mut self, journal: Option<Journal<'_>>, id: EntryId) -> Answer {
         let Some(mut journal) = journal else {
             return Err(Failure::no_entry(id).into());
         };
         let mut work = journal.work(id, Role::Abandon, AT_ONCE);
-        let stays = |why: Failure| Failure::not_abandonable(&format!("{}: {}", why.code, why.text));
+        let stays = |why: Failure| {
+            let text = format!("{}: {}", why.code, why.text);
+            Failure::not_abandonable(&text).instead_of(why)
+        };
         let why: End = match self.work(&mut work).await {
             Err(Stopped::State(error)) => error.into(),
             // Nobody can say what became of it.

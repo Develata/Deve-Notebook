@@ -73,15 +73,24 @@ impl host::Hooks for Spawned {
 /// Serve a store until a signal, or until it is idle if it was spawned.
 pub(super) fn serve(config: host::Config) -> Result<(), Said> {
     let mut env = host::Env::product().map_err(|e| format!("deve host: runtime: {e}"))?;
-    let spawned = config.spawned;
-    if spawned {
+    if config.spawned {
         env.pipe = Some(Box::new(io::stdout()));
         env.hooks = Arc::new(Spawned);
     }
-    // The advice names what is opened now, and not where a link leads by then.
-    let real = config.store.canonicalize();
-    let (store, repo) = (real.unwrap_or_else(|_| config.store.clone()), config.repo);
-    host::run(config, env).map_err(|error| match error {
+    served(config, |config| host::run(config, env))
+}
+
+/// Run a host, and say what became of it. The host opens the store at the path that the
+/// advice names, whatever a link leads to by then.
+fn served(
+    mut config: host::Config,
+    run: impl FnOnce(host::Config) -> Result<(), host::RunError>,
+) -> Result<(), Said> {
+    if let Ok(real) = config.store.canonicalize() {
+        config.store = real;
+    }
+    let (store, repo, spawned) = (config.store.clone(), config.repo, config.spawned);
+    run(config).map_err(|error| match error {
         // Already reported through the pipe or the local diagnostic writer.
         host::RunError::Start { cause, .. } if spawned || cause.is_some() => Said::new(),
         host::RunError::Start { failure, .. } => {
@@ -94,4 +103,44 @@ pub(super) fn serve(config: host::Config) -> Result<(), Said> {
         }
         other => format!("deve host: {}", output::line(&other.to_string())),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deve_model::{code::Code, wire::StartDetail};
+    use std::{fs, os::unix::fs::symlink};
+
+    /// The link leads to another store by the time at which the host opens it. The one that
+    /// is opened is the one that the advice names.
+    #[test]
+    fn the_advice_names_the_store_that_was_opened() {
+        let scratch = tempfile::tempdir().unwrap();
+        let base = scratch.path().canonicalize().unwrap();
+        let [store, other, link] = ["store", "other", "link"].map(|name| base.join(name));
+        fs::create_dir(&store).unwrap();
+        fs::create_dir(&other).unwrap();
+        symlink(&store, &link).unwrap();
+        let config = host::Config::new(link.clone(), RepoId([7; 32]), base.clone());
+        let mut opened = None;
+        let said = served(config, |config| {
+            fs::remove_file(&link).unwrap();
+            symlink(&other, &link).unwrap();
+            opened = Some(config.store.canonicalize().unwrap());
+            let failure = StartFailure {
+                code: Code::StoreCorrupt,
+                detail: StartDetail {
+                    path: None,
+                    reason: None,
+                    errno: None,
+                    found: None,
+                },
+            };
+            Err(failure.into())
+        })
+        .unwrap_err();
+        assert_eq!(opened, Some(store.clone()));
+        let advice = format!("deve recover --store '{}' ", store.display());
+        assert!(said.contains(&advice), "{said}");
+    }
 }

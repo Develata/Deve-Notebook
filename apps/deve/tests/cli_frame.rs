@@ -322,8 +322,15 @@ fn an_insecure_state_root() {
     };
     let aside = f.base.path().join("aside");
     for directory in [&root(&f), &root(&f).join("repos"), &configuration, &own] {
-        // The last ones cannot even be opened by the user.
-        for open in [0o701, 0o710, 0o770, 0o755, 0o111, 0o044] {
+        // In some of them nothing can be found, and the last ones cannot even be opened.
+        for open in [
+            0o701, 0o710, 0o770, 0o755, 0o444, 0o600, 0o111, 0o044, 0o300, 0o000,
+        ] {
+            // This one lets nobody else in, and only its own names are out of reach. A read
+            // looks for none in the key's directory.
+            if open == 0o600 && *directory == own {
+                continue;
+            }
             mode(directory, open);
             insecure(directory);
         }
@@ -421,6 +428,14 @@ fn the_repository_of_a_store() {
         assert_eq!(said, format!("nothing is at {:?}\n", f.store));
     }
     assert!(socket.exists() && !f.store.exists());
+    // Nor is another kind of thing a store, whatever that host still says.
+    fs::write(&f.store, "no store").unwrap();
+    for more in [&[][..], &["--repo", &pin]] {
+        let args = [&["--store", store], more].concat();
+        let said = refused(status(&f, &args), "StoreIo");
+        assert!(said.contains("not a directory"), "{said}");
+    }
+    fs::remove_file(&f.store).unwrap();
     // What the configuration says of it comes first.
     let args = ["--store", store, "--repo", &other];
     refused(status(&f, &args), "PinMismatch");
@@ -439,6 +454,13 @@ fn the_repository_of_a_store() {
         let configuration = configure(&f, &f.store, damaged);
         let said = refused(status(&f, &["--store", store]), "RepoConfigCorrupt");
         assert!(said.contains(configuration.to_str().unwrap()), "{said}");
+    }
+    // One that its user cannot read, or others can, is judged by its mode.
+    let file = configure(&f, &f.store, &f.repo.0).join("repo.pin");
+    for bits in [0o000, 0o200, 0o400, 0o640] {
+        mode(&file, bits);
+        let said = refused(status(&f, &["--store", store]), "StateInsecure");
+        assert!(said.contains(file.to_str().unwrap()), "{bits:o}: {said}");
     }
 }
 
@@ -617,7 +639,7 @@ fn the_last_line() {
         "outcome": "refused",
         "command": "repo status",
         "error": {"code": "StoreCorrupt", "detail": {}},
-        "notices": {"hint": command},
+        "notices": {"orphaned": 0, "hint": command},
     });
     assert_eq!((exit, line), (1, expected));
 }
@@ -660,6 +682,7 @@ fn a_host_of_another_version() {
             "code": "IncompatibleClient",
             "detail": {"reason": {"version": {"supported": [2]}}},
         },
+        "notices": {"orphaned": 0},
     });
     assert_eq!((exit, line), (1, expected));
 }
@@ -721,6 +744,55 @@ fn a_host_that_stops_for_damage_is_believed() {
         assert!(said.contains("restore a backup"), "{said}");
         assert!(said.contains("deve recover --store"), "{said}");
         assert!(seen.methods().iter().all(|method| method == "hello"));
+    }
+}
+
+/// Damage is one thing however a host says it, also to a command that only reads. That one is
+/// not asked again, since it left nothing behind.
+#[test]
+fn damage_is_the_reason_of_a_read() {
+    type Says = fn(&str) -> Fate;
+    let answers: Says = |text| answered(text, &Error::StoreCorrupt(FatalDetail { outcome: None }));
+    let stops: Says = |text| {
+        let cause = ErrorCode::StoreCorrupt;
+        answered(text, &Error::StoreStopped(StopCause { cause }))
+    };
+    let closes: Says = |_| Fate::Close(1011, "StoreCorrupt");
+    let lost: Says = |_| Fate::Cut;
+    let fails: Says = |_| Fate::Close(1011, "StoreIo");
+    // What the first hello gets, if not the host's own answer, and what the question gets.
+    // How often the CLI greets a host meanwhile is for the search to know.
+    let cases: [(Option<Says>, Says, &str); 8] = [
+        (None, answers, "StoreCorrupt"),
+        (None, stops, "StoreCorrupt"),
+        (None, closes, "StoreCorrupt"),
+        (Some(stops), answers, "StoreCorrupt"),
+        // The first host said why, and the next one is lost before it can.
+        (Some(stops), lost, "StoreCorrupt"),
+        (Some(closes), fails, "StoreCorrupt"),
+        (None, lost, "HostIo"),
+        (None, fails, "HostIo"),
+    ];
+    for (n, (hello, asked, code)) in cases.into_iter().enumerate() {
+        let mut f = Fixture::new();
+        let hello = std::sync::Mutex::new(hello);
+        let (front, seen) = behind(&mut f, move |text| match text.contains("repo.status") {
+            true => asked(text),
+            false => match hello.lock().unwrap().take() {
+                Some(says) => says(text),
+                None => Fate::Pass,
+            },
+        });
+        let _host = ready(&f, deve());
+        let args = ["--store", front.store.to_str().unwrap(), "--repo", &f.pin()];
+        let said = refused(status(&front, &args), code);
+        let advice = ["restore a backup", "deve recover --store"];
+        for part in advice {
+            assert_eq!(said.contains(part), code == "StoreCorrupt", "{n}: {said}");
+        }
+        let mut asked = seen.methods();
+        asked.retain(|method| method != "hello");
+        assert_eq!(asked, ["repo.status"], "{n}");
     }
 }
 

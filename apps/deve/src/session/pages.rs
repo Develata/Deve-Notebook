@@ -1,7 +1,7 @@
 //! A read at one version: its calls name that version, also after the host has dropped it,
 //! and its pages fit together.
 
-use super::{CallError, Client, Refusal, Version, again, at, is, register};
+use super::{CallError, Client, Refusal, Version, again, at, is, register, same};
 use deve_model::{
     DocId, Frontier, NodeId,
     wire::{self, At, Call, ErrorCode, ExportPart, Reply, Token, ViewPart},
@@ -103,11 +103,11 @@ pub async fn pages<'c, E: From<CallError>>(
         let refusal = match client.call(&call).await.map_err(CallError::from)? {
             Response::Error(error) => Refusal::from(error),
             Response::Result(reply) => {
-                let (version, next) =
+                let (version, next, rows) =
                     place(&reply).ok_or(CallError::Unexpected("the reply of another method"))?;
                 if let Some(version) = version {
                     let fixed = start.fixed.get_or_insert_with(|| version.clone());
-                    if fixed.fingerprint == version.fingerprint {
+                    if same(fixed, version) {
                         // By the reference of this answer: the host may have dropped the
                         // first one's.
                         start.at = again(version);
@@ -119,9 +119,11 @@ pub async fn pages<'c, E: From<CallError>>(
                         return Err(CallError::Unexpected("a page at another version").into());
                     }
                 }
-                // All of it before anybody gets the page.
+                // All of it before anybody gets the page. Only the first can be empty, and then
+                // it is the only one.
                 let again = next.is_some() && next == page.as_ref();
-                if again || !listing.goes_on(&call, &reply, next) {
+                let empty = rows == 0 && page.is_some();
+                if again || empty || !listing.goes_on(&call, &reply, next) {
                     return Err(CallError::Unexpected("pages that do not fit together").into());
                 }
                 each(&reply)?;
@@ -140,18 +142,22 @@ pub async fn pages<'c, E: From<CallError>>(
     }
 }
 
-/// The version of a page, for a method that has one, and where the next page starts.
-fn place<'r>(reply: &'r Reply<'_>) -> Option<(Option<&'r wire::Version>, Option<&'r Token>)> {
-    Some(match reply {
-        Reply::TreeList(page) => (Some(&page.version), page.next.as_ref()),
-        Reply::ViewGet(page) => (Some(&page.version), page.next.as_ref()),
-        Reply::ViewCheckout(page) => (Some(&page.version), page.next.as_ref()),
-        Reply::HistoryList(page) => (Some(&page.version), page.next.as_ref()),
-        Reply::AnchorList(page) => (Some(&page.version), page.next.as_ref()),
-        Reply::IdentityGrants(page) => (Some(&page.version), page.next.as_ref()),
-        Reply::BranchAliasList(page) => (None, page.next.as_ref()),
+/// The version of a page, for a method that has one, where the next page starts, and how many
+/// rows or parts this one has.
+type Place<'r> = (Option<&'r wire::Version>, Option<&'r Token>, usize);
+
+fn place<'r>(reply: &'r Reply<'_>) -> Option<Place<'r>> {
+    let (version, next, rows) = match reply {
+        Reply::TreeList(page) => (Some(&page.version), &page.next, page.nodes.len()),
+        Reply::ViewGet(page) => (Some(&page.version), &page.next, page.parts.len()),
+        Reply::ViewCheckout(page) => (Some(&page.version), &page.next, page.parts.len()),
+        Reply::HistoryList(page) => (Some(&page.version), &page.next, page.rows.len()),
+        Reply::AnchorList(page) => (Some(&page.version), &page.next, page.anchors.len()),
+        Reply::IdentityGrants(page) => (Some(&page.version), &page.next, page.rows.len()),
+        Reply::BranchAliasList(page) => (None, &page.next, page.aliases.len()),
         _ => return None,
-    })
+    };
+    Some((version, next.as_ref(), rows))
 }
 
 /// What the pages of a listing have to agree on with each other and with the question. The
@@ -171,8 +177,9 @@ struct Listing {
     /// The last name that came in one piece.
     name: Option<String>,
     /// One of the tokens before, how many came since, and after how many the next one is
-    /// kept: twice as many each time (Brent's algorithm). So a listing that comes back to a
-    /// place where it was does end, whatever is in its pages.
+    /// kept: twice as many each time (Brent's algorithm). So a host that answers a token in
+    /// the same way each time is not followed round for ever. No more than that: one that
+    /// makes up another token each time is not found out.
     token: Option<Token>,
     since: u64,
     keeps: u64,

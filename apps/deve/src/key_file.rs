@@ -51,11 +51,6 @@ pub(crate) fn filename(path: &Path) -> io::Result<CString> {
     CString::new(name.as_bytes()).map_err(io::Error::other)
 }
 
-/// Whether a directory is another user's, or its mode lets another one in.
-pub(crate) fn is_for_others(metadata: &Metadata) -> bool {
-    metadata.uid() != uid() || metadata.mode() & 0o077 != 0
-}
-
 /// Whether a directory was made, or was there.
 fn made(result: io::Result<()>) -> io::Result<bool> {
     match result {
@@ -242,7 +237,11 @@ impl Directory {
     }
 
     fn private(self) -> io::Result<Self> {
-        if is_for_others(&self.0.metadata()?) || crate::acl::allows_others(&self.0)? {
+        let metadata = self.0.metadata()?;
+        if metadata.uid() != uid()
+            || metadata.mode() & 0o077 != 0
+            || crate::acl::allows_others(&self.0)?
+        {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "expected a private directory owned by the current UID",

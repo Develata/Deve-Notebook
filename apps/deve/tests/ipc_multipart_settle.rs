@@ -5,8 +5,8 @@
 mod common;
 use common::{
     Fixture, WAIT,
-    host::{Host, Raw, grant::grant, result, run, status, untouched},
-    upload::Wire,
+    host::{Host, Raw, result, run, status, untouched},
+    upload::{Wire, small_parts, two_parts},
 };
 use deve_app::host::{Hooks, Point};
 use deve_ledger::{
@@ -32,14 +32,8 @@ fn signed(f: &Fixture, n: u8, repo: RepoId, frame: &[u8]) -> Wire {
 }
 
 fn upload(f: &Fixture, n: u8) -> Wire {
-    let frame = grant(f.repo, f.key(), n, [f.genesis()].into());
+    let frame = two_parts(f.repo, f.key(), n, [f.genesis()].into());
     signed(f, n, f.repo, &frame)
-}
-
-// Split a small grant across real parts. Keep the advertised maximum within 64 parts.
-fn small_parts(limits: &mut Limits) {
-    limits.part_bytes = 256;
-    limits.request_bytes = limits.part_bytes * limits.parts;
 }
 
 async fn assemble(peer: &mut Raw, wire: &Wire, width: usize) -> u32 {
@@ -334,7 +328,7 @@ fn ipc_multipart_lost_reply() {
 fn ipc_multipart_damaged_frame() {
     run(async {
         let f = Fixture::initialized();
-        let mut frame = grant(f.repo, f.key(), 2, [f.genesis()].into());
+        let mut frame = two_parts(f.repo, f.key(), 2, [f.genesis()].into());
         let op = deve_ledger::op_id(deve_ledger::parse_frame(&frame).unwrap().body);
         *frame.last_mut().unwrap() ^= 1; // The signature is the final 64 bytes.
         let wire = signed(&f, 2, f.repo, &frame);
@@ -377,7 +371,7 @@ async fn mismatch(peer: &mut Raw, wire: &Wire, width: usize, repo: RepoId) {
 fn ipc_repository_mismatch_multipart() {
     run(async {
         let f = Fixture::initialized();
-        let frame = grant(f.repo, f.key(), 2, [f.genesis()].into());
+        let frame = two_parts(f.repo, f.key(), 2, [f.genesis()].into());
         let mut other = f.repo;
         other.0[0] ^= 1;
         let bad = signed(&f, 2, other, &frame);

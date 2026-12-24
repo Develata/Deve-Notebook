@@ -7,18 +7,21 @@ mod common;
 
 use common::{
     Fixture,
-    cli::{Untouched, ask, everything, in_places, result, root, said},
+    cli::{Untouched, ask, asked, everything, in_places, result, root, said},
     private,
     relay::{Fate, answered, behind, method},
     writes::{
         base, commits, create_left, created, entries, files, heard, in_list, inside, inside_to, is,
-        leave, list, listing, names, request, request_of, sent, table, tell, told, with_cli,
+        leave, list, listing, names, request, request_of, sent, settled, table, tell, told,
+        with_cli,
     },
 };
 use deve_app::{
-    journal::{Target, TargetKind},
+    journal::{EntryId, Journal, Target, TargetKind, Want},
+    state::{self, StateRoot},
     steps::break_syncs,
 };
+use deve_ledger::store::codec::RequestKey;
 use deve_model::{
     NodeId,
     request::{Command, EditInput, Splice},
@@ -39,9 +42,22 @@ use std::{
 };
 
 fn create(f: &Fixture, path: &str) -> Process {
-    let mut create = ask(f, &["doc", "create"], &["--path", path]);
+    let mut create = create_for_people(f, path);
     create.arg("--json");
     create
+}
+
+fn create_for_people(f: &Fixture, path: &str) -> Process {
+    ask(f, &["doc", "create"], &["--path", path])
+}
+
+/// Change the last byte of what an entry holds.
+fn damage(f: &Fixture, entry: &str) {
+    let path = root(f).join("journal").join(format!("{entry}.req"));
+    let mut bytes = fs::read(&path).unwrap();
+    let last = bytes.len() - 33;
+    bytes[last] ^= 1;
+    fs::write(&path, bytes).unwrap();
 }
 
 /// Standard output ends before the receipt is out, or after it. Only the first is a request
@@ -96,6 +112,19 @@ fn a_result_that_was_given_decides_the_exit() {
                 }
             }
         }
+        // People get the way to clear it with the receipt, and not after it.
+        for (name, exit) in [("people", 0), ("0x", 0), ("people", 1)] {
+            n += 1;
+            let entry = create_left(&f, n, name, None);
+            let line = ask(&f, &["request", "resend"], &[&entry]);
+            for (calls, exit) in [(1, 3), (2, exit), (usize::MAX, exit)] {
+                let (code, out) = inside_to(&line, calls, |_| {}).join().unwrap();
+                assert_eq!(code, exit, "{calls}: {out}");
+                let clear = format!("`deve request abandon {entry}`");
+                assert!(out.contains(&clear), "{calls}: {out}");
+            }
+            tell(&f, &["request", "abandon"], &[&entry]);
+        }
     });
 }
 
@@ -126,39 +155,73 @@ fn a_failed_fsync_after_the_end_is_a_notice() {
             assert_eq!(told.exit, exit, "{told:?}");
             assert_eq!(told.settled.len(), 1, "{told:?}");
             let why = told.last["notices"]["unsynced"].as_str().unwrap();
-            assert!(why.contains("StateIo") || why.contains("journal"), "{why}");
+            assert!(why.contains("with the same result: StateIo"), "{why}");
             assert!(entries(&f).is_empty());
         }
+        // One that is given up has no result, and could not have the same one.
+        let damaged = create_left(&f, 0x32, "d", None);
+        damage(&f, &damaged);
+        let mut abandon = ask(&f, &["request", "abandon"], &[&damaged]);
+        abandon.arg("--json");
+        let (code, out) = inside(&abandon, breaks()).join().unwrap();
+        let told = heard(code, &out);
+        assert_eq!((told.exit, told.settled.len()), (0, 0), "{told:?}");
+        let why = told.last["notices"]["unsynced"].as_str().unwrap();
+        assert!(!why.contains("result"), "{why}");
+        assert!(why.contains("may still be carried out"), "{why}");
         let told = tell(&f, &["doc", "create"], &["--path", "/c"]);
         assert_eq!(told.last["notices"], json!({"orphaned": 0}));
     });
 }
 
 /// The request has its name, and the fsync after that fails: it may be sent some day, so
-/// the answer says which one it is.
+/// the answer says which one it is. It does so also when another command was quicker, and
+/// took the entry, settled it and removed it: the user would make the request again.
 #[test]
 fn a_request_that_may_be_there_is_named() {
     with_cli(async {
-        let mut f = Fixture::initialized();
-        let (front, seen) = behind(&mut f, |_| Fate::Pass);
-        let _host = f.start();
-        let journal = root(&front).join("journal");
-        let breaks = move |step: &str| {
-            if step == "Link" {
-                break_syncs(&journal);
+        for taken in [false, true] {
+            let mut f = Fixture::initialized();
+            let (front, seen) = behind(&mut f, |_| Fate::Pass);
+            let _host = f.start();
+            let journal = root(&front).join("journal");
+            let aside = f.base.path().join("aside");
+            let (directory, to) = (journal.clone(), aside.clone());
+            let breaks = move |step: &str| {
+                if step == "Link" {
+                    break_syncs(&directory);
+                    let entry = fs::read_dir(&directory).unwrap().next();
+                    let entry = entry.unwrap().unwrap().path();
+                    if taken {
+                        fs::rename(&entry, &to).unwrap();
+                    }
+                }
+            };
+            let (exit, out) = inside(&create(&front, "/a"), breaks).join().unwrap();
+            let told = heard(exit, &out);
+            assert_eq!((told.exit, told.code()), (3, "StateIo"), "{told:?}");
+            let request = names(&told.last["request"]);
+            let id = ["creating_key", "request_id"].map(|name| request[name].as_str().unwrap());
+            let entry = id.join("-");
+            let file = journal.join(format!("{entry}.req"));
+            if taken {
+                assert!(!file.exists());
+                fs::rename(&aside, &file).unwrap();
             }
-        };
-        let (exit, out) = inside(&create(&front, "/a"), breaks).join().unwrap();
-        let told = heard(exit, &out);
-        assert_eq!((told.exit, told.code()), (3, "StateIo"), "{told:?}");
-        let left = entries(&front);
-        assert_eq!(left.len(), 1);
-        let request = names(&told.last["request"]);
-        assert_eq!(request, request_of(&front, &left[0]));
-        assert!(sent(&seen).is_empty());
-        let told = tell(&front, &["doc", "create"], &["--path", "/a"]);
-        assert_eq!(told.code(), "RecoveredPending");
-        assert_eq!(told.earlier()["receipt"]["state"], "committed");
+            assert_eq!(request, request_of(&front, &entry));
+            if taken {
+                fs::remove_file(&file).unwrap();
+            }
+            assert_eq!(entries(&front).len(), usize::from(!taken));
+            assert!(sent(&seen).is_empty());
+            let told = tell(&front, &["doc", "create"], &["--path", "/a"]);
+            if taken {
+                assert_eq!(told.exit, 0, "{told:?}");
+                continue;
+            }
+            assert_eq!(told.code(), "RecoveredPending");
+            assert_eq!(told.earlier()["receipt"]["state"], "committed");
+        }
     });
 }
 
@@ -199,7 +262,7 @@ fn a_deadline_that_passes_at_the_files() {
 /// store is worth one more host, and no more.
 #[test]
 fn a_damaged_store_is_reported_however_it_is_said() {
-    // What the first message about the request gets, what every later one gets, how often
+    // What the messages about the request get, the last for every later one too, how often
     // the CLI greets a host in all, and what it says in the end.
     type Says = fn(&str) -> Fate;
     let answers: Says = |text| {
@@ -210,28 +273,31 @@ fn a_damaged_store_is_reported_however_it_is_said() {
     let failed: Says = |_| Fate::Close(1011, "StoreIo");
     let lost: Says = |_| Fate::Cut;
     let well: Says = |_| Fate::Pass;
-    let cases: [(Says, Says, usize, &'static str); 7] = [
-        (damaged, damaged, 2, "StoreCorrupt"),
-        (damaged, answers, 2, "StoreCorrupt"),
-        (answers, damaged, 2, "StoreCorrupt"),
+    let cases: [(&[Says], usize, &'static str); 9] = [
+        (&[damaged], 2, "StoreCorrupt"),
+        (&[damaged, answers], 2, "StoreCorrupt"),
+        (&[answers, damaged], 2, "StoreCorrupt"),
         // The damage is known, so another loss is not one more reason to try.
-        (answers, lost, 2, "StoreCorrupt"),
-        (damaged, lost, 2, "StoreCorrupt"),
-        (damaged, well, 2, ""),
-        (failed, failed, 4, "RequestUnanswered"),
+        (&[answers, lost], 2, "StoreCorrupt"),
+        (&[damaged, lost], 2, "StoreCorrupt"),
+        (&[damaged, well], 2, ""),
+        (&[failed], 4, "RequestUnanswered"),
+        // It is found when the CLI does not try again anyway.
+        (&[lost, lost, lost, damaged], 4, "StoreCorrupt"),
+        (&[lost, failed, lost, answers], 4, "StoreCorrupt"),
     ];
+    let cases = cases.map(|(says, hosts, code)| (says.to_vec(), hosts, code));
     with_cli(async move {
-        for (n, (first, then, hosts, code)) in cases.into_iter().enumerate() {
+        for (n, (says, hosts, code)) in cases.into_iter().enumerate() {
             let mut f = Fixture::initialized();
-            let begun = Mutex::new(false);
+            let begun = Mutex::new(0);
             let (front, seen) = behind(&mut f, move |text| {
                 if !["doc.create", "request.status"].contains(&&method(text)[..]) {
                     return Fate::Pass;
                 }
-                match std::mem::replace(&mut *begun.lock().unwrap(), true) {
-                    false => first(text),
-                    true => then(text),
-                }
+                let mut begun = begun.lock().unwrap();
+                *begun += 1;
+                says[says.len().min(*begun) - 1](text)
             });
             let _host = f.start();
             let told = tell(&front, &["doc", "create"], &["--path", "/a"]);
@@ -250,16 +316,155 @@ fn a_damaged_store_is_reported_however_it_is_said() {
     });
 }
 
+/// The damage that a host found at one request is no reason for what happens to the next,
+/// once the first has its result.
+#[test]
+fn damage_is_forgotten_with_the_request_that_met_it() {
+    with_cli(async {
+        let mut f = Fixture::initialized();
+        let numbers = [0x31, 0x32].map(|n| format!("{n:02x}").repeat(16));
+        let met = Mutex::new([false; 2]);
+        let (front, _) = behind(&mut f, move |text| {
+            for (n, number) in numbers.iter().enumerate() {
+                if text.contains(number) && !std::mem::replace(&mut met.lock().unwrap()[n], true) {
+                    return match n {
+                        0 => Fate::Close(1011, "StoreCorrupt"),
+                        _ => Fate::Cut,
+                    };
+                }
+            }
+            Fate::Pass
+        });
+        let _host = f.start();
+        let left = [(0x31, "a"), (0x32, "b")].map(|(n, name)| create_left(&front, n, name, None));
+        let told = tell(&front, &["request", "resend"], &["--all"]);
+        assert_eq!((told.exit, told.settled.len()), (0, 2), "{told:?}");
+        assert_eq!(told.last["result"], table(left.map(|id| settled(&id))));
+    });
+}
+
+/// What a failure says to do is said also where another one is the end of the command: one
+/// that keeps an entry, and one that came after an entry in flight.
+#[test]
+fn what_to_do_is_said_however_the_command_ends() {
+    with_cli(async {
+        let f = Fixture::initialized();
+        let entry = create_left(&f, 0x32, "a", None);
+        fs::write(f.store.join("ledger.redb"), b"no database").unwrap();
+        let advice = "deve recover --store";
+        let told = tell(&f, &["request", "abandon"], &[&entry]);
+        assert_eq!((told.exit, told.code()), (1, "NotAbandonable"));
+        assert_eq!(told.last["result"], is(&entry, "kept"));
+        let message = told.last["error"]["message"].as_str().unwrap();
+        for part in ["the request stays: StoreCorrupt", advice] {
+            assert!(message.contains(part), "{part}: {message}");
+        }
+        let hint = told.last["notices"]["hint"].as_str().unwrap();
+        assert!(hint.contains(advice), "{hint}");
+
+        // This process works on an entry that comes first.
+        let root = StateRoot::open(&state::root(&root(&f)).unwrap()).unwrap();
+        let mut journal = Journal::open(&root).unwrap();
+        let parent = Target {
+            kind: TargetKind::Parent,
+            id: NodeId::ROOT.0.to_vec(),
+        };
+        let action = common::writes::action(&f, "doc.create", Some(parent), Some("/b"));
+        let key = RequestKey {
+            creating_key: f.key(),
+            request_id: [0x31; 16],
+        };
+        let make = Command::DocCreate {
+            parent: NodeId::ROOT,
+            base: base(0x31),
+            name: "b",
+        };
+        fs::remove_file(root.path("journal").join(format!("{entry}.req"))).unwrap();
+        let held = journal.publish(&action, key, None, request(&f, make));
+        let mut held = held.unwrap();
+        assert!(matches!(held.run().unwrap(), Want::Send(_)));
+        let entry = create_left(&f, 0x32, "a", None);
+        let told = tell(&f, &["request", "resend"], &["--all"]);
+        assert_eq!((told.exit, told.code()), (3, "StoreCorrupt"), "{told:?}");
+        let rows = [
+            is(&EntryId(key).to_string(), "in_flight"),
+            is(&entry, "kept"),
+        ];
+        assert_eq!(told.last["result"], table(rows));
+        let hint = told.last["notices"]["hint"].as_str().unwrap();
+        assert!(hint.contains(advice), "{hint}");
+    });
+}
+
+/// What the other end of a connection wrote is shown in one line, in a question too.
+#[test]
+fn a_reason_of_a_host_makes_no_lines_in_a_question() {
+    with_cli(async {
+        let mut f = Fixture::initialized();
+        let (front, _) = behind(&mut f, |text| match method(text) == "request.status" {
+            true => Fate::Close(1011, "gone\n\tNothing is left to do"),
+            false => Fate::Pass,
+        });
+        let _host = f.start();
+        let entry = create_left(&front, 0x31, "a", None);
+        let ((exit, out, _), shown) = asked(create_for_people(&front, "/a"), "no\n");
+        assert_eq!(exit, 1, "{out}");
+        assert!(shown.contains(&entry), "{shown}");
+        assert!(shown.contains("gone\\n\\tNothing is left to do"), "{shown}");
+        assert!(!shown.contains("\tNothing"), "{shown}");
+    });
+}
+
+/// What a command says of the journal it says whatever fails before a host answers. An
+/// entry in flight is not counted.
+#[test]
+fn the_open_requests_are_counted_before_anything_else_fails() {
+    with_cli(async {
+        let mut f = Fixture::initialized();
+        let (front, seen) = behind(&mut f, |text| match method(text) == "hello" {
+            true => answered(text, &incompatible()),
+            false => Fate::Pass,
+        });
+        let _host = f.start();
+        let entry = create_left(&front, 0x31, "a", None);
+        let there = f.base.path().join("there");
+        fs::write(&there, "mine").unwrap();
+        let checkout = |file: &str| {
+            let mut checkout = ask(&front, &["checkout"], &["--tree"]);
+            checkout.arg("--output").arg(f.base.path().join(file));
+            told(checkout)
+        };
+        for (file, code) in [
+            ("there", "CheckoutRefused:Exists"),
+            ("missing/new", "CheckoutIo"),
+            ("new", "IncompatibleClient"),
+        ] {
+            let told = checkout(file);
+            assert_eq!((told.exit, told.code()), (1, code));
+            assert_eq!(told.last["notices"], json!({"orphaned": 1}), "{code}");
+        }
+        let written = tell(&front, &["doc", "create"], &["--path", "/b"]);
+        assert_eq!((written.exit, written.code()), (1, "IncompatibleClient"));
+        assert_eq!(written.named(), from_ref(&entry));
+        assert!(seen.methods().iter().all(|method| method == "hello"));
+        assert_eq!(fs::read_to_string(&there).unwrap(), "mine");
+    });
+}
+
 /// A host may take less than the CLI makes. Such a request is not made there, and one of an
 /// earlier host is not tried again and again.
 #[test]
 fn a_request_over_the_limit_of_this_host() {
-    // Less than the CLI's own bound, and than one message.
+    // Less than the CLI's own bound, and than one message of its own.
     const LIMIT: u32 = 1 << 20;
     with_cli(async {
         let mut f = Fixture::initialized();
         let (front, seen) = behind(&mut f, |_| Fate::Pass);
-        let _host = f.start_with(|config, _| config.limits.wire.request_bytes = LIMIT);
+        let _host = f.start_with(|config, _| {
+            let limits = &mut config.limits.wire;
+            (limits.message_bytes, limits.request_bytes) = (LIMIT, LIMIT);
+            limits.part_bytes = LIMIT / 2;
+        });
         let doc = commits(&front, &["doc", "create"], &["--path", "/doc"]);
         let doc = created(&doc);
         let text: &'static str = "a".repeat(MESSAGE_BYTES).leak();
@@ -375,6 +580,40 @@ fn a_listing_says_what_it_can() {
     });
 }
 
+/// The journal outlives its store, so its entries are listed where that is gone.
+#[test]
+fn the_requests_of_a_store_that_is_gone_are_listed() {
+    let f = Fixture::initialized();
+    common::deve();
+    let entry = create_left(&f, 0x31, "a", None);
+    let untouched = Untouched::new(&f);
+    let gone = f.base.path().join("gone");
+    fs::rename(&f.store, &gone).unwrap();
+    let rows = || list([in_list(&entry, "orphaned", json!({}))]);
+    for file in [false, true] {
+        if file {
+            fs::write(&f.store, "no store").unwrap();
+        }
+        for all in [&[][..], &["--all"]] {
+            assert_eq!(result(ask(&f, &["request", "list"], all)), rows());
+        }
+        let code = if file { "StoreIo" } else { "StoreMissing" };
+        let told = tell(&f, &["request", "list"], &["--status"]);
+        assert_eq!((told.exit, told.code()), (1, code));
+        assert_eq!(told.last["result"], rows());
+        // Only the store could say what became of it.
+        let told = tell(&f, &["request", "resend"], &[&entry]);
+        assert_eq!((told.exit, told.code()), (3, code));
+        assert_eq!(told.last["result"], table([is(&entry, "kept")]));
+        let told = tell(&f, &["request", "abandon"], &[&entry]);
+        assert_eq!((told.exit, told.code()), (1, "NotAbandonable"));
+        let told = tell(&f, &["repo", "status"], &[]);
+        assert_eq!((told.exit, told.code()), (1, code));
+        assert_eq!(told.last["notices"], json!({"orphaned": 1}));
+    }
+    untouched.check();
+}
+
 /// A record stays when its entry goes, so a foreign file beside it is found without a
 /// journal, which the reading does not make.
 #[test]
@@ -424,6 +663,39 @@ fn a_state_root_inside_the_store_is_refused() {
         }
     }
     assert_eq!(everything(&f.store), before);
+    untouched.check();
+}
+
+/// Nor can the store be one of the directories that outlive it. It would take the entries, or
+/// the records, with it.
+#[test]
+fn a_store_in_the_place_of_the_journal_is_refused() {
+    let f = Fixture::initialized();
+    common::deve();
+    let untouched = Untouched::new(&f);
+    let place = f.base.path().join("place");
+    private(&place);
+    for directory in ["journal", "rejected"] {
+        let store = place.join(directory);
+        fs::rename(&f.store, &store).unwrap();
+        let before = everything(&place);
+        for (words, args) in [
+            (&["doc", "create"][..], &["--path", "/a"][..]),
+            (&["request", "list"], &[]),
+            (&["repo", "status"], &[]),
+        ] {
+            let mut command = in_places(&f, &place, words, args);
+            command
+                .arg("--store")
+                .arg(&store)
+                .arg("--repo")
+                .arg(f.pin());
+            let told = told(command);
+            assert_eq!((told.exit, told.code()), (1, "StateInsecure"), "{told:?}");
+        }
+        assert_eq!(everything(&place), before);
+        fs::rename(&store, &f.store).unwrap();
+    }
     untouched.check();
 }
 

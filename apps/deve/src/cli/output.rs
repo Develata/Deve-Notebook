@@ -2,7 +2,10 @@
 //! writes to standard output or standard error, `deve host` and `deve recover` apart.
 
 use super::{entry::Notices, error::Failure};
-use crate::{session::Stopped, state::StateError};
+use crate::{
+    session::{CallError, Stopped},
+    state::StateError,
+};
 use deve_model::{RepoId, json::Encode, wire::Bytes};
 use std::io::{self, Write};
 
@@ -58,6 +61,12 @@ pub type Answer = Result<Option<Box<dyn Encode>>, End>;
 impl From<Stopped> for End {
     fn from(stopped: Stopped) -> Self {
         Self::Stopped(stopped)
+    }
+}
+
+impl From<CallError> for End {
+    fn from(error: CallError) -> Self {
+        Self::Stopped(error.into())
     }
 }
 
@@ -224,11 +233,18 @@ impl<'a> Output<'a> {
         self.concluded = Some(outcome);
     }
 
-    /// An entry is gone, but perhaps not for good. It takes nothing from the result.
-    pub(super) fn unsynced(&mut self, error: &StateError) {
-        self.unsynced = Some(format!(
-            "an entry that was given and removed may be back after a power loss, with the same result: {error}"
-        ));
+    /// An entry is gone, but perhaps not for good. It takes nothing from the result, if one
+    /// was `given`.
+    pub(super) fn unsynced(&mut self, error: &StateError, given: bool) {
+        let what = match given {
+            true => {
+                "an entry that was given and removed may be back after a power loss, with the same result"
+            }
+            false => {
+                "a request that was given up may be back after a power loss, and may still be carried out if the host held it"
+            }
+        };
+        self.unsynced = Some(format!("{what}: {error}"));
     }
 
     /// What a command without a method found, although it fails.

@@ -3,7 +3,7 @@
 use super::super::{
     Action, GRANT, Head, Patience, REVOKE_DEVICE, TargetKind, Want,
     fixtures::{Setup, command, edit, entry, id, target, write_private},
-    step::{End, Open, Role, Unsendable},
+    step::{Answer, End, Open, Role, Unsendable},
 };
 use crate::state::StateError;
 use deve_model::RepoId;
@@ -266,6 +266,7 @@ fn an_entry_that_is_not_private_is_not_used() {
 }
 
 /// It may be an entry of the same action, so a command that cannot read it does not go on.
+/// Its user should be able to.
 #[test]
 fn an_entry_that_the_system_does_not_give_stops_the_look() {
     let setup = Setup::new();
@@ -280,8 +281,19 @@ fn an_entry_that_the_system_does_not_give_stops_the_look() {
             .map(drop)
             .unwrap_err(),
     ] {
-        assert!(matches!(error, StateError::Io { path: at, .. } if at == path));
+        assert!(matches!(error, StateError::Insecure { path: at } if at == path));
     }
+    assert_eq!(setup.files("journal").len(), 1);
+    // A whole one that cannot be removed is not blamed for it.
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    setup.host.holds(id(1), Answer::Committed);
+    let journal = setup.root.path("journal");
+    fs::set_permissions(&journal, fs::Permissions::from_mode(0o500)).unwrap();
+    let error = setup
+        .try_work(id(1), Role::Abandon, Duration::ZERO)
+        .unwrap_err();
+    assert!(matches!(error, StateError::Io { path: at, .. } if at == path));
+    fs::set_permissions(&journal, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(setup.files("journal").len(), 1);
 }
 

@@ -9,7 +9,11 @@ use common::{
     Fixture, Running, WAIT,
     cli::{ask, asked, last_line, result, root, said},
     faults::{COMMIT_ERRORS, CommitError, commit_failing, stopped_by},
-    host::{command, grant::grant, raw_to},
+    host::{
+        command,
+        grant::{grant, grant_op, signed},
+        raw_to,
+    },
     reads::{Peer, committed, make, node, splice},
     recovery::{Resend, Unresolved, pages},
     relay::{Fate, answered, behind, method},
@@ -25,12 +29,12 @@ use deve_app::{
     state::{self, StateRoot},
 };
 use deve_model::{
-    NodeId, NodeKind, SignerKey,
+    NodeId, NodeKind, Payload, Revocation, RevocationReason, SignerKey,
     json::Encode,
     request::{Command, CommandBase, RequestV1},
     wire::{
-        Call, Empty, Error, FatalDetail, FatalOutcome, InvalidParamsDetail, ParamRule,
-        StatusOutcome,
+        Call, Empty, Error, FatalDetail, FatalOutcome, InvalidParamsDetail, ParamRule, Receipt,
+        ReceiptState, StatusOutcome,
     },
 };
 use serde_json::{Value, json};
@@ -215,6 +219,79 @@ fn cli_journal_rerun_guard() {
     });
 }
 
+/// `cli_journal_rerun_guard`: `revoke grant` of the one grant that a device has, and `revoke
+/// device` of it, are the same signed bytes. What the user named keeps them apart. The
+/// commands themselves come later, so their entries are made here.
+#[test]
+fn equal_frames_of_two_commands_are_two_actions() {
+    with_cli(async {
+        let mut f = Fixture::initialized();
+        let (front, seen) = behind(&mut f, |_| Fate::Pass);
+        let host = f.start();
+        let mut peer = host.client().await.0;
+        let device = deve_ledger::public_key(&[5; 32]);
+        let granted = grant(f.repo, device, 2, [f.genesis()].into());
+        let granted = f.entry(2, &granted);
+        let granted = committed(peer.call(&Call::EntrySubmit(granted)).await.unwrap());
+        let mut revocation = grant_op(f.repo, f.key(), 3, [granted].into());
+        revocation.payload = Payload::Revocation(Revocation {
+            grant: granted,
+            reason: RevocationReason::Revoked,
+        });
+        let frame = signed(&revocation);
+        let frames = [&frame[..]];
+        let bytes = RequestV1::signed_entry(f.repo, &frames).unwrap().encode();
+        let target = |kind, id: &[u8]| {
+            let id = id.to_vec();
+            Some(Target { kind, id })
+        };
+        let of_the_grant = target(TargetKind::Grant, &granted.0);
+        let of_the_grant = action(&front, "revoke grant", of_the_grant, None);
+        let of_the_device = target(TargetKind::Device, &device.0);
+        let of_the_device = action(&front, "revoke device", of_the_device, None);
+        let left = [(&of_the_grant, 0x31), (&of_the_device, 0x32)]
+            .map(|(action, n)| leave(&front, action, n, None, bytes.clone()));
+
+        // The same request but for its number, and each is found by its own action only.
+        let [one, other] = [0, 1].map(|n| request_of(&front, &left[n]));
+        assert_eq!(one["digest"], other["digest"]);
+        let root = StateRoot::open(&state::root(&root(&front)).unwrap()).unwrap();
+        let journal = Journal::open(&root).unwrap();
+        for (n, action) in [&of_the_grant, &of_the_device].into_iter().enumerate() {
+            let look = journal.look().unwrap();
+            let own = look.entries.iter().filter(|entry| {
+                let role = action.role(entry.head.as_ref().unwrap());
+                role.inspect(|role| assert_eq!(*role, Role::Same)).is_some()
+            });
+            let own: Vec<_> = own.map(|entry| entry.id.to_string()).collect();
+            assert_eq!(own, left[n..=n]);
+        }
+        // Whoever reads of them is told which is which.
+        let told = tell(&front, &["doc", "create"], &["--path", "/a"]);
+        assert_eq!((told.exit, told.named()), (0, left.to_vec()));
+        let named = told.last["notices"]["entries"].as_array().unwrap();
+        let named: Vec<_> = named.iter().map(|entry| entry["target"].clone()).collect();
+        let expected = [
+            json!({"kind": "grant", "id": id(granted)}),
+            json!({"kind": "device", "id": id(device)}),
+        ];
+        assert_eq!(named, expected);
+
+        // One is settled and cleared, and the other stays: it has its own result to give.
+        for (entry, new) in left.iter().zip([true, false]) {
+            let told = tell(&front, &["request", "resend"], &[entry]);
+            assert_eq!(told.exit, 0, "{told:?}");
+            let receipt = &told.earlier()["receipt"];
+            assert_eq!(receipt["state"], "committed");
+            assert_eq!(receipt["ops"][0]["new"], new, "{receipt}");
+            assert_eq!(tell(&front, &["request", "abandon"], &[entry]).exit, 0);
+            assert_eq!(entries(&front).len(), usize::from(new));
+        }
+        let numbers = left.map(|entry| entry[65..].to_owned());
+        assert_eq!(sent(&seen)[1..], numbers);
+    });
+}
+
 /// An ID that a user gives is known, whatever it is and whether there is such a node.
 #[test]
 fn an_action_on_any_id_is_found_again() {
@@ -286,8 +363,8 @@ fn an_entry_that_was_made_meanwhile_is_found() {
     });
 }
 
-/// A damaged entry may say that it is of another store. It is listed here all the same, and
-/// nothing is done with it.
+/// A damaged entry may say that it is of another store. It is listed here all the same, no
+/// command sends it, and `resend --all` does not pass it over.
 #[test]
 fn a_damaged_entry_is_listed_whatever_store_it_names() {
     with_cli(async {
@@ -305,8 +382,25 @@ fn a_damaged_entry_is_listed_whatever_store_it_names() {
             let row = in_list(&entry, "corrupt", json!({}));
             assert_eq!(listed, list([row]), "{args:?}");
         }
-        let told = tell(&f, &["request", "resend"], &[&entry]);
-        assert_eq!((told.exit, told.code()), (3, "JournalCorrupt"));
+        for args in [&entry[..], "--all"] {
+            let told = tell(&f, &["request", "resend"], &[args]);
+            assert_eq!((told.exit, told.code()), (3, "JournalCorrupt"), "{args}");
+            assert_eq!(told.last["result"], table([is(&entry, "kept")]));
+        }
+        assert_eq!(entries(&f), from_ref(&entry));
+        // A whole one of another store is that store's.
+        let mut action = action(&f, "doc.create", None, Some("/b"));
+        action.instance = b"/elsewhere".to_vec();
+        let create = Command::DocCreate {
+            parent: NodeId::ROOT,
+            base: base(0x32),
+            name: "b",
+        };
+        let other = leave(&f, &action, 0x32, None, request(&f, create));
+        tell(&f, &["request", "abandon"], &[&entry]);
+        let told = tell(&f, &["request", "resend"], &["--all"]);
+        assert_eq!((told.exit, &told.last["result"]), (0, &table([])));
+        assert_eq!(entries(&f), [other]);
     });
 }
 
@@ -968,11 +1062,13 @@ fn cli_journal_rejected_record() {
             bytes: Resend::Call(&Call::RepoStatus(Empty {})),
         };
         let mut raw = raw_to(&f).await;
-        let (code, digest) = (settled["receipt"]["state"].clone(), receipt.digest);
+        let digest = receipt.digest;
+        let mut outcome = outcome_of(&receipt);
         let detail = pages(&mut raw, &write, *receipt).await.unwrap().detail;
+        outcome.extend_from_slice(&detail);
 
         let records = files(&front, "rejected");
-        assert_eq!(records.len(), 1, "{code}");
+        assert_eq!(records.len(), 1);
         let path = root(&front).join("rejected").join(&records[0]);
         assert_eq!(settled["record"], path.to_str().unwrap());
         let record = fs::read(&path).unwrap();
@@ -982,9 +1078,10 @@ fn cli_journal_rejected_record() {
         let key = settled["request"]["creating_key"].as_str().unwrap();
         let number = settled["request"]["request_id"].as_str().unwrap();
         assert_eq!(records[0], format!("{key}-{number}-{checksum}.rej"));
-        assert!(body.ends_with(&detail), "the whole detail");
-        let length = u32::from_be_bytes(body[2..6].try_into().unwrap()) as usize;
-        assert!(body[6..6 + length] == published, "the entry as it was");
+        assert!(
+            recorded_after(&front, &published) == outcome,
+            "the whole receipt"
+        );
         assert!(published.windows(32).any(|window| window == digest));
 
         assert!(entries(&front).is_empty());
@@ -999,6 +1096,81 @@ fn cli_journal_rejected_record() {
         assert!(
             out.contains("too long to show here: the record has it"),
             "{out}"
+        );
+    });
+}
+
+/// The one record of the rejected request of an entry: what follows the entry in it.
+fn recorded_after(f: &Fixture, entry: &[u8]) -> Vec<u8> {
+    let records = files(f, "rejected");
+    assert_eq!(records.len(), 1);
+    let record = fs::read(root(f).join("rejected").join(&records[0])).unwrap();
+    let body = &record[..record.len() - 32];
+    let length = u32::from_be_bytes(body[2..6].try_into().unwrap()) as usize;
+    assert!(body[6..6 + length] == *entry, "the entry as it was");
+    body[6 + length..].to_vec()
+}
+
+/// What a record says of a rejected receipt (P7, "Encodings"), without its detail.
+fn outcome_of(receipt: &Receipt) -> Vec<u8> {
+    let ReceiptState::Rejected(rejection) = &receipt.state else {
+        panic!("{receipt:?}")
+    };
+    let code = rejection.code.name();
+    let mut outcome = vec![1];
+    outcome.extend_from_slice(&receipt.fingerprint);
+    outcome.extend_from_slice(&(code.len() as u32).to_be_bytes());
+    outcome.extend_from_slice(code.as_bytes());
+    match &rejection.failing {
+        None => outcome.push(0),
+        Some(failing) => {
+            outcome.push(1);
+            outcome.extend_from_slice(&failing.index.to_be_bytes());
+            outcome.push(u8::from(failing.op.is_some()));
+            outcome.extend(failing.op.iter().flat_map(|op| op.0));
+        }
+    }
+    outcome.extend_from_slice(&receipt.detail_tag.to_be_bytes());
+    outcome.extend_from_slice(&receipt.detail_bytes.to_be_bytes());
+    outcome
+}
+
+/// The second op of a signed request is the one that is wrong, and the record names it.
+#[test]
+fn a_record_names_the_op_that_failed() {
+    with_cli(async {
+        let f = Fixture::initialized();
+        let good = grant(f.repo, f.key(), 3, [f.genesis()].into());
+        let mut bad = grant(f.repo, f.key(), 4, [f.genesis()].into());
+        let failed = deve_ledger::op_id(deve_ledger::parse_frame(&bad).unwrap().body);
+        *bad.last_mut().unwrap() ^= 1; // The signature is at the end.
+        let frames = [&good[..], &bad];
+        let bytes = RequestV1::signed_entry(f.repo, &frames).unwrap().encode();
+        let entry = leave(&f, &action(&f, "grant", None, None), 0x31, None, bytes);
+        let request = request_of(&f, &entry);
+        let published = root(&f).join("journal").join(format!("{entry}.req"));
+        let published = fs::read(published).unwrap();
+        let host = f.start();
+        let mut peer = host.client().await.0;
+        for (word, records) in [("resend", 0), ("abandon", 1)] {
+            tell(&f, &["request", word], &[&entry]);
+            assert_eq!(files(&f, "rejected").len(), records, "{word}");
+        }
+        assert!(entries(&f).is_empty());
+        let StatusOutcome::Receipt(receipt) = status_of(&f, &mut peer, &request).await else {
+            panic!("a rejection is a receipt")
+        };
+        let ReceiptState::Rejected(rejection) = &receipt.state else {
+            panic!("{receipt:?}")
+        };
+        let failing = rejection.failing.as_ref().unwrap();
+        assert_eq!((failing.index, failing.op), (1, Some(failed)));
+        let mut outcome = outcome_of(&receipt);
+        let detail = receipt.detail.as_ref().map(|detail| detail.0.to_vec());
+        outcome.extend(detail.unwrap_or_default());
+        assert!(
+            recorded_after(&f, &published) == outcome,
+            "the whole receipt"
         );
     });
 }
@@ -1110,6 +1282,14 @@ fn cli_journal_abandon_waiting() {
         assert_eq!((told.exit, told.code()), (3, "RequestWaiting"));
         assert_eq!(told.last["error"]["detail"]["count"], 1, "{told:?}");
         assert_eq!(told.last["result"], table([is(&entry, "waiting")]));
+        // The host has it by now, and says so before it is sent. It is sent all the same.
+        let before = seen.methods().len();
+        let told = tell(&front, &["request", "resend"], &[&entry]);
+        assert_eq!((told.exit, told.code()), (3, "RequestWaiting"));
+        assert_eq!(told.last["error"]["detail"]["count"], 1, "{told:?}");
+        assert_eq!(told.last["result"], table([is(&entry, "waiting")]));
+        let again = ["hello", "request.status", "entry.submit"];
+        assert_eq!(seen.methods()[before..], again);
         let listed = result(ask(&front, &["request", "list"], &["--status"]));
         let more = json!({"method": "grant", "created": "1800000000", "status": "waiting"});
         assert_eq!(listed, list([in_list(&entry, "orphaned", more)]));
@@ -1538,7 +1718,7 @@ fn a_journal_out_of_reach_stops_a_command() {
         let file = journal.join(format!("{entry}.req"));
         for (place, mode, code) in [
             (&journal, 0o755, "StateInsecure"),
-            (&file, 0o000, "StateIo"),
+            (&file, 0o000, "StateInsecure"),
             // Another user could read it, or could have written it.
             (&file, 0o640, "StateInsecure"),
             (&file, 0o620, "StateInsecure"),

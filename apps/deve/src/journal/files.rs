@@ -180,11 +180,11 @@ impl<'d> Publication<'d> {
             if !leads_to(directory, &temp, &file)? {
                 continue;
             }
-            #[cfg(test)]
-            checkpoint("temp-checked");
             file.set_permissions(Permissions::from_mode(0o600))?;
             // An entry of an access control list can come from the directory.
             check_private_file(&file)?;
+            #[cfg(test)]
+            checkpoint("temp-checked");
             return Ok(Self {
                 directory,
                 temp: Some(temp),
@@ -213,14 +213,13 @@ impl<'d> Publication<'d> {
         Ok(())
     }
 
-    /// Give it a name that must be free. The caller fsyncs the directory, and keeps the
-    /// lock by keeping the file.
+    /// Give it a name that must be free. An error says that it has none. The caller fsyncs
+    /// the directory, and keeps the lock by keeping the file.
     pub(super) fn link(mut self, name: &CStr) -> io::Result<Opened> {
         self.directory.link(self.temp(), name)?;
         #[cfg(test)]
         checkpoint("linked");
-        unlink(self.directory, self.temp())?;
-        self.temp = None;
+        // The temporary name goes with `self`. One that stays is a leftover.
         Ok(Opened(
             self.file.take().expect("open until it has its name"),
         ))
@@ -255,7 +254,7 @@ impl Write for Publication<'_> {
 
 impl Drop for Publication<'_> {
     fn drop(&mut self) {
-        // The lock is still held: the file closes after this.
+        // The lock is still held: the file closes after this, or is the caller's by now.
         if let Some(temp) = self.temp.take() {
             let _ = self.directory.unlink(&temp);
         }

@@ -12,6 +12,7 @@ use common::{
     },
     pages::{MOST_PAGES, Pages},
     reads::{Peer, committed, forged, invalid, make, namesakes, node, refused, splice},
+    upload::short_messages,
 };
 use deve_app::device::{DeviceKey, Domain, KeyStore};
 use deve_model::{
@@ -702,7 +703,7 @@ fn a_page_too_large_for_a_message_is_asked_again_with_fewer_units() {
         let host = f.start_with(|config, _| {
             config.reads.units.grants = 1 << 20;
             // The least a host accepts: the rows are more than this.
-            config.limits.wire.message_bytes = 256 << 10;
+            short_messages(&mut config.limits.wire);
         });
         let (mut c, hello) = host.client().await;
         let mut want = vec![f.genesis()];
@@ -1403,7 +1404,7 @@ fn a_listing_of_more_than_a_message_is_asked_again_with_fewer_nodes() {
         let host = f.start_with(|config, _| {
             config.reads.units.nodes = 1 << 20;
             // The least a host accepts: 700 names at their longest are more.
-            config.limits.wire.message_bytes = 256 << 10;
+            short_messages(&mut config.limits.wire);
         });
         let (mut c, _) = host.client().await;
         let mut last: Option<OpId> = None;
@@ -1850,7 +1851,7 @@ fn a_snapshot_of_more_than_a_message_is_asked_again_with_fewer_units() {
         // A page that asks for everything: only the message can cut it.
         let host = f.start_with(|config, _| {
             config.reads.units.view = 1 << 20;
-            config.limits.wire.message_bytes = 256 << 10;
+            short_messages(&mut config.limits.wire);
         });
         let (mut c, _) = host.client().await;
         let doc = make(&f, &mut c, 2, NodeKind::Doc, NodeId::ROOT, "big", &[]).await;

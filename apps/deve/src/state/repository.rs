@@ -72,13 +72,17 @@ pub fn instance(store: &Path) -> Result<PathBuf, LookupError> {
     }
 }
 
-/// Refuse an instance at which nothing is. Its host may still run after the store was moved
-/// away, and would answer for another place than its own. Only a command that creates the
-/// store goes on without it.
+/// Refuse an instance at which no directory is. Its host may still run after the store was
+/// moved away, and would answer for another place than its own. Only a command that creates
+/// the store goes on without it.
 pub fn present(store: &Path, instance: &Path) -> Result<(), LookupError> {
     let path = store.to_owned();
     match instance.symlink_metadata() {
-        Ok(_) => Ok(()),
+        Ok(there) if there.is_dir() => Ok(()),
+        Ok(_) => {
+            let source = io::ErrorKind::NotADirectory.into();
+            Err(LookupError::StoreIo { path, source })
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             Err(LookupError::StoreMissing { path })
         }

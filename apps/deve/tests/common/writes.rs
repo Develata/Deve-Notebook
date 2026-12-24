@@ -455,13 +455,14 @@ pub fn inside(
 }
 
 /// The same with a standard output that fails for good after this many calls. Each line of
-/// it is one write and one flush.
+/// it for programs is one write and one flush, and so is a receipt for people.
 pub fn inside_to(
     command: &Process,
     calls: usize,
     observer: impl Fn(&str) + Send + 'static,
 ) -> thread::JoinHandle<(i32, String)> {
     let args: Vec<_> = command.get_args().map(Into::into).collect();
+    let json = command.get_args().any(|arg| arg == "--json");
     thread::spawn(move || {
         steps::observe(observer);
         let (out, err) = (Stream::default(), Stream::default());
@@ -472,7 +473,8 @@ pub fn inside_to(
             err: Box::new(err.clone()),
             ..cli::Env::product()
         });
-        assert!(err.0.take().is_empty());
+        let err = err.0.take();
+        assert!(err.is_empty() || !json, "nothing goes to standard error");
         (exit.into(), String::from_utf8(out.0.take()).unwrap())
     })
 }

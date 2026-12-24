@@ -50,7 +50,12 @@ const LOCK_WAIT: Duration = Duration::from_secs(30);
 const TO_RESOLVE: NodeId = NodeId([0xfe; 32]);
 
 /// Make one write, up to its receipt.
-pub async fn write(found: &Found, output: &mut Output<'_>, write: Write) -> Answer {
+pub async fn write(
+    found: &Found,
+    link: &mut Link,
+    output: &mut Output<'_>,
+    write: Write,
+) -> Answer {
     let Write { change, new_action } = write;
     let (repo, until) = (found.place.repo, found.until);
     let instance = found.place.instance.clone();
@@ -66,8 +71,8 @@ pub async fn write(found: &Found, output: &mut Output<'_>, write: Write) -> Answ
     let mut command = drafted(&change, input, intent)?;
     command.fields(WHOLE_TEXT).map_err(Failure::field)?;
 
-    // 2. The host.
-    let mut link = Link::new(found.place.clone(), until);
+    // 2. The host. The open requests are told of also where there is none.
+    output.notices(Notices::named(open(found)?));
     link.client().await?;
     output.reached(repo, instance.clone());
 
@@ -90,7 +95,7 @@ pub async fn write(found: &Found, output: &mut Output<'_>, write: Write) -> Answ
         waited: Duration::ZERO,
         handled: Vec::new(),
     };
-    own.look(&mut link, output).await?;
+    own.look(link, output).await?;
 
     // 4. Everything the user named, at one cut. From here on there are IDs only.
     let client = link.client().await?;
@@ -112,7 +117,7 @@ pub async fn write(found: &Found, output: &mut Output<'_>, write: Write) -> Answ
     // 5. The same action again, now by what it writes to. Another command can have made one
     // since the first look, so this is done also where the target was known then.
     own.action.target = target(&command);
-    own.look(&mut link, output).await?;
+    own.look(link, output).await?;
     if let Command::DocEdit {
         merge: true,
         base,
@@ -151,20 +156,16 @@ pub async fn write(found: &Found, output: &mut Output<'_>, write: Write) -> Answ
     let made = entry::request(work.entry().expect("just made"));
     // It has no name yet. From the next step on it has, and is sent some day.
     found.in_time()?;
-    if let Err(error) = work.run().map(drop) {
-        drop(work);
-        // Its name can be there although a step after that failed.
-        if !matches!(own.journal.in_flight(EntryId(key)), Ok(None)) {
-            output.made(made);
-            output.unsettled(true);
-        }
-        return Err(error.into());
+    let ran = work.run().map(drop);
+    // Its name can be there although a step after that failed.
+    if work.is_published() {
+        output.made(made);
+        output.unsettled(true);
     }
-    output.made(made);
-    output.unsettled(true);
+    ran?;
 
     // 7 to 9. Send it, give its receipt, and take the entry out of the journal.
-    let worked = settle(&mut link, output, &mut work, false).await?;
+    let worked = settle(link, output, &mut work, false).await?;
     match worked.end {
         step::End::Dequeued(_) => match worked.heard.as_ref().and_then(rejected) {
             Some(rejected) => {
@@ -198,17 +199,25 @@ pub async fn settle(
     recovered: bool,
 ) -> Result<Worked, Stopped> {
     let worked = link
-        .work(work, |work, heard| give(output, work, heard, recovered))
+        .work(work, |work, heard| {
+            give(output, work, heard, recovered, false)
+        })
         .await?;
     if let Some(error) = work.unsynced() {
-        output.unsynced(error);
+        output.unsynced(error, worked.end != step::End::Removed);
     }
     Ok(worked)
 }
 
 /// Give a receipt, and say whether it was written and flushed. What the host answered
-/// otherwise is no receipt, and has nothing to flush.
-pub fn give(output: &mut Output<'_>, work: &Work<'_>, heard: &Heard, recovered: bool) -> bool {
+/// otherwise is no receipt, and has nothing to flush. `stays`: its entry is not removed.
+pub fn give(
+    output: &mut Output<'_>,
+    work: &Work<'_>,
+    heard: &Heard,
+    recovered: bool,
+    stays: bool,
+) -> bool {
     let Heard::Receipt(receipt, next_base) = heard else {
         return true;
     };
@@ -218,6 +227,7 @@ pub fn give(output: &mut Output<'_>, work: &Work<'_>, heard: &Heard, recovered: 
         next_base: next_base.as_ref(),
         record: work.record(),
         recovered,
+        stays,
     };
     output.settled(settled.object(), &settled.lines())
 }
@@ -289,11 +299,14 @@ impl Own<'_> {
         }
         // A result that was given is what the user has to know first, whatever came after.
         let recovered = After::all(ends.iter().copied(), self.stand) == After::Recovered;
+        let mut cause = None;
         if let Some((id, why)) = stopped {
             if !recovered {
                 return Err(why.into());
             }
-            left.push((id, self.found.why(why).text));
+            let why = self.found.why(why);
+            left.push((id, why.text.clone()));
+            cause = Some(why);
         }
         // What stays is one more thing that the user should know of.
         match orphaned(&self.journal, self.found, &[]) {
@@ -307,7 +320,14 @@ impl Own<'_> {
         };
         match After::all(ends, self.stand) {
             After::GoOn => Ok(()),
-            After::Recovered => Err(Failure::recovered(&left()).into()),
+            After::Recovered => {
+                let recovered = Failure::recovered(&left());
+                Err(match cause {
+                    Some(cause) => recovered.instead_of(cause),
+                    None => recovered,
+                }
+                .into())
+            }
             After::InFlight => Err(Failure::in_flight(&left()).into()),
             After::NotGiven => Err(output.not_given()),
             After::Confirm => {
@@ -333,9 +353,18 @@ impl Own<'_> {
     }
 }
 
+/// The same, for a command that did not look at the journal yet. It makes none.
+pub fn open(found: &Found) -> Result<Vec<Listed>, StateError> {
+    let root = StateRoot::find(&found.root)?;
+    match root.as_ref().map(Journal::find).transpose()?.flatten() {
+        Some(journal) => orphaned(&journal, found, &[]),
+        None => Ok(Vec::new()),
+    }
+}
+
 /// The entries of this store that nobody works on, but for `except`. One whose head cannot
 /// be read may be of any store.
-pub fn orphaned(
+fn orphaned(
     journal: &Journal<'_>,
     found: &Found,
     except: &[EntryId],
