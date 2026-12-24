@@ -846,9 +846,9 @@ This is O(n) for a unit of n bytes, with the levels of direction as a factor, at
 
 ### Fonts
 
-The host's list is grouped into families by the names in the fonts. A character is drawn by the family of its `Type` if that has it, else by the first family of the list that has it, and at last by the formula fonts, which have Latin and Greek. Then it is a box. Within a family the face nearest in slant and weight counts; a bold or slanted one that is missing is made from the other. A character with its marks is one piece and takes one face. One that asks for a picture (U+FE0F) takes a face with colours first.
+The host's list is grouped into families by the names in the fonts. A character is drawn by the family of its `Type` if that has it, else by the first family of the list that has it, and at last by the formula fonts, which have Latin letters and signs. Then it is a box. Within a family the face nearest in slant and weight counts; a bold or slanted one that is missing is made from the other. A character with its marks is one piece and takes one face. One that asks for a picture (U+FE0F) takes a face with colours first.
 
-**cosmic-text never looks for a font.** Each face has a name of its own there, every text names its face, and its fallback is empty. Its own fallback cannot follow the order of the list, since it goes by weight and slant first and by lists for each system. And it loads one face after the other for a character that is in none.
+**cosmic-text never looks for a font.** Each face has a name of its own there, every text names its face, and only characters that this face has are given to it. Its own fallback cannot follow the order of the list, since it goes by weight and slant first and by lists for each system. And it loads one face after the other for a character that is in none. One case is left where it looks: a mark that no face has together with its character.
 
 A face is refused, with its index, if it cannot be read, has no name, or has no units in an em. All are read once in `new`. The data stays the host's.
 

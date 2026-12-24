@@ -1,0 +1,437 @@
+//! Units of text against rows that are known, and against a plain second way to
+//! find them.
+
+use proptest::{prelude::*, test_runner::RngSeed};
+
+use super::{
+    rows::{Filled, fill, in_sight},
+    shape::{Kind, plain_text, shape},
+    *,
+};
+use crate::{fonts::Wanted, tests::font};
+
+/// Signs at a size of 10: a blank is 2.5 wide, a Latin letter 5, a Hebrew one 6,
+/// a Chinese one 10, punctuation 3.
+const SIZE: f32 = 10.0;
+
+fn fonts() -> Fonts {
+    Fonts::new(font::fonts()).unwrap()
+}
+
+fn text_type(fonts: &mut Fonts) -> WantedId {
+    fonts.wanted(&Wanted {
+        family: "Text".into(),
+        weight: 400,
+        slanted: false,
+    })
+}
+
+fn run(start: usize, wanted: WantedId) -> Run {
+    Run {
+        start: start as u32,
+        wanted,
+        size: SIZE,
+        raise: 0.0,
+        style: Style::default(),
+    }
+}
+
+/// The objects of a text: every U+FFFC, each `width` wide.
+fn objects(text: &str, width: f32) -> Vec<Extent> {
+    let at = |(at, _)| Extent {
+        at: at as u32,
+        width,
+    };
+    text.match_indices(OBJECT).map(at).collect()
+}
+
+fn sheet(fonts: &mut Fonts, text: &str, width: f32) -> Sheet {
+    let runs = [run(0, text_type(fonts))];
+    let objects = objects(text, 20.0);
+    let unit = Unit {
+        text,
+        runs: &runs,
+        objects: &objects,
+        tab: 10.0,
+    };
+    let mut out = Sheet::default();
+    lay_out(fonts, &unit, width, &mut out);
+    check(text, &out);
+    out
+}
+
+/// The invariants of a sheet with one unit.
+fn check(text: &str, sheet: &Sheet) {
+    let mut at = 0;
+    let mut cells = 0;
+    for (i, row) in sheet.rows.iter().enumerate() {
+        assert_eq!(row.text.start, at, "{text:?}: the rows follow each other");
+        at = row.text.end;
+        assert_eq!(row.cells.start, cells);
+        cells = row.cells.end;
+        let cells = &sheet.cells[row.cells.start as usize..row.cells.end as usize];
+        assert_eq!(cells.is_empty(), row.text.is_empty());
+        assert!(cells.first().is_none_or(|c| c.start == row.text.start));
+        assert!(cells.is_sorted_by(|a, b| a.start < b.start), "{text:?}");
+        assert!(cells.last().is_none_or(|c| c.start < row.text.end));
+        assert!(cells.iter().all(|c| c.left <= c.right));
+        assert_eq!(row.soft, i + 1 < sheet.rows.len());
+    }
+    assert_eq!(at as usize, text.len());
+}
+
+/// The text of each row, in the order of the text.
+fn rows(text: &str, width: f32) -> Vec<String> {
+    let sheet = sheet(&mut fonts(), text, width);
+    let row = |r: &Row| text[r.text.start as usize..r.text.end as usize].to_owned();
+    sheet.rows.iter().map(row).collect()
+}
+
+/// The text of each row as one sees it from left to right.
+fn seen(text: &str, width: f32) -> Vec<String> {
+    let sheet = sheet(&mut fonts(), text, width);
+    let row = |row: &Row| {
+        let cells = &sheet.cells[row.cells.start as usize..row.cells.end as usize];
+        let ends = cells.iter().skip(1).map(|c| c.start).chain([row.text.end]);
+        let mut cells: Vec<_> = cells.iter().zip(ends).collect();
+        cells.sort_by(|a, b| a.0.left.total_cmp(&b.0.left));
+        let cells = cells.into_iter();
+        cells
+            .map(|(c, end)| &text[c.start as usize..end as usize])
+            .collect()
+    };
+    sheet.rows.iter().map(row).collect()
+}
+
+#[test]
+fn a_row_ends_after_blanks_and_between_words() {
+    // Two letters are 10 wide.
+    assert_eq!(rows("ab cd", 12.0), ["ab ", "cd"]);
+    // cosmic-text gives a row with one blank here and loses two of them.
+    assert_eq!(rows("ab    cd", 12.0), ["ab    ", "cd"]);
+    assert_eq!(rows("ab cd", 22.5), ["ab cd"]);
+    assert_eq!(rows("ab cd", 22.4), ["ab ", "cd"]);
+    assert_eq!(rows("ab cd   ", 22.5), ["ab cd   "]);
+    assert_eq!(rows("", 12.0), [""]);
+    assert_eq!(rows("   ", 0.0), ["   "]);
+    // UAX 14: after a hyphen, between two Chinese characters, but not before
+    // punctuation and not at a blank that holds.
+    assert_eq!(rows("ab-cd", 14.0), ["ab-", "cd"]);
+    assert_eq!(rows("中文字", 20.0), ["中文", "字"]);
+    assert_eq!(rows("中文，字", 20.0), ["中", "文，", "字"]);
+    assert_eq!(rows("ab cd\u{a0}ef", 24.0), ["ab ", "cd\u{a0}ef"]);
+}
+
+#[test]
+fn a_long_word_begins_a_row_and_is_cut() {
+    assert_eq!(rows("a bcdefg", 16.0), ["a ", "bcd", "efg"]);
+    assert_eq!(rows("abcdefg h", 16.0), ["abc", "def", "g h"]);
+    assert_eq!(rows("abc", 0.0), ["a", "b", "c"]);
+    // Neither a ligature nor a letter with its mark is cut.
+    assert_eq!(rows("fifi", 10.0), ["fi", "fi"]);
+    assert_eq!(rows("e\u{301}e\u{301}", 5.0), ["e\u{301}", "e\u{301}"]);
+}
+
+#[test]
+fn no_row_ends_inside_of_a_word_of_two_directions() {
+    // cosmic-text ends a row between b and א.
+    assert_eq!(rows("x abאב", 25.0), ["x ", "abאב"]);
+    assert_eq!(rows("ab אב", 14.0), ["ab ", "אב"]);
+    // UAX 9 puts the blank with the row that it ends.
+    assert_eq!(rows("אב ab", 14.0), ["אב ", "ab"]);
+    assert_eq!(rows("ab\u{a0}אב cd", 25.0), ["ab\u{a0}אב ", "cd"]);
+}
+
+#[test]
+fn signs_of_code_stay_together() {
+    assert_eq!(rows("a?b", 9.0), ["a?", "b"]);
+    assert_eq!(rows("a?=b", 12.0), ["a?=", "b"]);
+}
+
+#[test]
+fn a_formula_is_a_letter_without_a_direction() {
+    // 20 wide.
+    let x = OBJECT.to_string();
+    let with = |s: &str| s.replace('$', &x);
+    let same = |text: &str, width: f32, want: &[&str]| {
+        let want: Vec<_> = want.iter().map(|w| with(w)).collect();
+        assert_eq!(rows(&with(text), width), want, "{text}");
+    };
+    same("a $, b", 26.0, &["a ", "$, ", "b"]);
+    same("a ($) b", 26.0, &["a ", "($) ", "b"]);
+    // After the hyphen a row may end, as in TeX.
+    same("a $-th b", 30.0, &["a ", "$-", "th b"]);
+    same("a $$ b", 40.0, &["a ", "$$ ", "b"]);
+    same("中$文", 30.0, &["中$", "文"]);
+    assert_eq!(seen(&with("אב $ גד"), 100.0), [with("דג $ בא")]);
+    assert_eq!(seen(&with("ab $ גד"), 100.0), [with("ab $ דג")]);
+    // A mark behind it is a grapheme of its own.
+    let text = with("$\u{301}a");
+    let sheet = sheet(&mut fonts(), &text, 100.0);
+    assert_eq!(sheet.cells.len(), 3);
+    assert_eq!(sheet.objects, [Placed { object: 0, x: 0.0 }]);
+    // One that somebody typed is no object.
+    let mut fonts = fonts();
+    let runs = [run(0, text_type(&mut fonts))];
+    let unit = Unit {
+        text: &x,
+        runs: &runs,
+        objects: &[],
+        tab: 10.0,
+    };
+    let mut out = Sheet::default();
+    lay_out(&mut fonts, &unit, 100.0, &mut out);
+    assert_eq!((out.objects.len(), out.glyphs[0].id), (0, 0));
+}
+
+#[test]
+fn a_row_is_seen_in_its_order() {
+    assert_eq!(seen("ab אבג cd", 100.0), ["ab גבא cd"]);
+    assert_eq!(seen("אבג ab דה", 100.0), ["הד ab גבא"]);
+    assert_eq!(seen("אבג 12 דה", 100.0), ["הד 12 גבא"]);
+    // Broken first, then ordered.
+    assert_eq!(seen("ab אב גד", 27.0), ["ab בא ", "דג"]);
+    // The blank at the end follows the unit and not the word.
+    let mut fonts = fonts();
+    let one = sheet(&mut fonts, "אב cd ef", 26.0);
+    let row = &one.rows[0];
+    assert_eq!((row.left, row.right, row.rtl), (1.5, 26.0, true));
+    let left: Vec<_> = one.cells[..6].iter().map(|c| (c.left, c.right)).collect();
+    // א at the right edge, ב, a blank, c and d from left to right. The blank at
+    // the end does not stand out of the text.
+    assert_eq!(left[0], (20.0, 26.0));
+    assert_eq!(left[1], (14.0, 20.0));
+    assert_eq!(left[2], (11.5, 14.0));
+    assert_eq!(left[3], (1.5, 6.5));
+    assert_eq!(left[4], (6.5, 11.5));
+    assert_eq!(left[5], (0.0, 1.5));
+}
+
+#[test]
+fn a_tab_goes_to_the_next_stop() {
+    let sheet = sheet(&mut fonts(), "a\tbcd\t\te", 200.0);
+    let lefts: Vec<_> = sheet.cells.iter().map(|c| c.left).collect();
+    assert_eq!(lefts, [0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 40.0]);
+    // In a row of its own it counts from there.
+    let sheet = super::tests::sheet(&mut fonts(), "abcdef a\tb", 31.0);
+    let last = sheet.cells.last().unwrap();
+    assert_eq!((sheet.rows.len(), last.left), (2, 10.0));
+}
+
+#[test]
+fn a_ligature_has_a_cell_for_each_letter() {
+    let sheet = sheet(&mut fonts(), "afi", 100.0);
+    assert_eq!(sheet.glyphs.len(), 2);
+    let cells: Vec<_> = sheet.cells.iter().map(|c| (c.left, c.right)).collect();
+    assert_eq!(cells, [(0.0, 5.0), (5.0, 9.0), (9.0, 13.0)]);
+    let sheet = super::tests::sheet(&mut fonts(), "e\u{301}a", 100.0);
+    assert_eq!(sheet.cells.len(), 2);
+}
+
+#[test]
+fn a_run_has_its_own_size_and_place() {
+    let mut fonts = fonts();
+    let wanted = text_type(&mut fonts);
+    let small = Run {
+        size: 5.0,
+        raise: 4.0,
+        style: Style::LINK,
+        ..run(1, wanted)
+    };
+    let runs = [run(0, wanted), small, run(2, wanted)];
+    let unit = Unit {
+        text: "a1b",
+        runs: &runs,
+        objects: &[],
+        tab: 10.0,
+    };
+    let mut out = Sheet::default();
+    lay_out(&mut fonts, &unit, 100.0, &mut out);
+    let glyphs = out.glyphs.iter().map(|g| (g.x, g.y, g.size, g.style.0));
+    let want = [(0.0, 0.0, 10.0, 0), (5.0, 4.0, 5.0, 4), (7.5, 0.0, 10.0, 0)];
+    assert_eq!(glyphs.collect::<Vec<_>>(), want);
+}
+
+/// cosmic-text panics if a character separates two paragraphs of different
+/// directions. It is given none, whatever the text.
+#[test]
+fn nothing_in_a_text_is_a_paragraph_for_cosmic_text() {
+    let mut fonts = fonts();
+    for c in '\0'..='\u{ffff}' {
+        let line = fonts.words(&plain_text(&format!("a{c}ב")));
+        assert!(!line.rtl, "{c:?}");
+    }
+    // The control: with these seven it would have.
+    for c in [
+        '\n', '\r', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2029}',
+    ] {
+        let text = format!("a{c}ב");
+        assert_eq!(rows(&text, 100.0).len(), 1);
+        let mut fonts = super::tests::fonts();
+        let read = std::panic::AssertUnwindSafe(move || fonts.words(&text).rtl);
+        assert!(std::panic::catch_unwind(read).is_err(), "{c:?}");
+    }
+}
+
+/// The order from left to right, by the nesting of the levels and not by
+/// reversing.
+fn nested(levels: &[u8], from: usize, level: u8, out: &mut Vec<usize>) {
+    let mut parts: Vec<Vec<usize>> = Vec::new();
+    let mut at = 0;
+    while at < levels.len() {
+        let deeper = levels[at..].iter().take_while(|l| **l > level).count();
+        let mut part = Vec::new();
+        if deeper == 0 {
+            part.push(from + at);
+            at += 1;
+        } else {
+            nested(&levels[at..at + deeper], from + at, level + 1, &mut part);
+            at += deeper;
+        }
+        parts.push(part);
+    }
+    if level % 2 == 1 {
+        parts.reverse();
+    }
+    out.extend(parts.into_iter().flatten());
+}
+
+/// The rows by trying every end, longest first.
+fn plainly(widths: &[f32], ends: &[usize], blanks: &[bool], width: f32) -> Vec<Filled> {
+    if widths.is_empty() {
+        let (clusters, blanks) = (0..0, 0);
+        return vec![Filled {
+            clusters,
+            blanks,
+            width: 0.0,
+        }];
+    }
+    let mut rows = Vec::new();
+    let mut from = 0;
+    loop {
+        let row = |end: usize| {
+            let blank = blanks[from..end].iter().rev().take_while(|b| **b).count();
+            let blanks = end - blank;
+            Filled {
+                clusters: from..end,
+                blanks,
+                width: widths[from..blanks].iter().sum(),
+            }
+        };
+        let fits = |row: &Filled| row.width <= width;
+        let whole = ends.iter().rev().filter(|e| **e > from).map(|e| row(*e));
+        let cut = (from + 1..=widths.len()).rev().map(row);
+        let row = whole
+            .into_iter()
+            .find(fits)
+            .or_else(|| cut.into_iter().find(fits));
+        // One cluster that is too wide, and the blanks behind it.
+        let row = row.unwrap_or_else(|| {
+            let blank = blanks[from + 1..].iter().take_while(|b| **b).count();
+            Filled {
+                clusters: from..from + 1 + blank,
+                blanks: from + 1,
+                width: widths[from],
+            }
+        });
+        from = row.clusters.end;
+        rows.push(row);
+        if from == widths.len() {
+            return rows;
+        }
+    }
+}
+
+fn config() -> ProptestConfig {
+    ProptestConfig {
+        cases: 600,
+        rng_seed: RngSeed::Fixed(0x6a03),
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    }
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    #[test]
+    fn rows_are_as_full_as_they_can_be(
+        text in "[ab  \u{5d0}\u{5d1}中，\\-!.\u{fffc}\u{a0}\u{301}fi]{0,24}",
+        width in 0u8..60,
+    ) {
+        let mut fonts = fonts();
+        let width = f32::from(width);
+        sheet(&mut fonts, &text, width);
+        let runs = [run(0, text_type(&mut fonts))];
+        let objects = objects(&text, 20.0);
+        let unit = Unit { text: &text, runs: &runs, objects: &objects, tab: 10.0 };
+        let mut shaped = shape(&mut fonts, &unit);
+        let filled = fill(&mut shaped, width, 10.0);
+        let widths: Vec<_> = shaped.clusters.iter().map(|c| c.width).collect();
+        let mut blanks = vec![false; widths.len()];
+        let mut ends = Vec::new();
+        let mut from = 0;
+        for word in &shaped.words {
+            if word.opens && !word.blank {
+                ends.push(from);
+            }
+            blanks[from..word.end as usize].fill(word.blank);
+            from = word.end as usize;
+        }
+        ends.push(widths.len());
+        prop_assert_eq!(filled, plainly(&widths, &ends, &blanks, width));
+        prop_assert_eq!(
+            shaped.clusters.iter().filter(|c| matches!(c.kind, Kind::Object(_))).count(),
+            objects.len()
+        );
+    }
+
+    #[test]
+    fn the_order_follows_the_levels(levels in prop::collection::vec(0u8..5, 0..12)) {
+        let (mut order, mut want) = (Vec::new(), Vec::new());
+        in_sight(&levels, &mut order);
+        nested(&levels, 0, 0, &mut want);
+        prop_assert_eq!(order, want);
+    }
+
+    /// Whatever the text, nothing panics, and the invariants hold.
+    #[test]
+    fn any_text_has_rows(text in "\\PC{0,20}|(?s).{0,20}", width in 0f32..100.0) {
+        let text = text.replace(['\n', '\0'], " ");
+        sheet(&mut fonts(), &text, width);
+    }
+}
+
+/// Four times the words, formulas and styles are four times the work. For
+/// cosmic-text alone it would be sixteen times.
+#[test]
+fn the_work_grows_with_the_text() {
+    let work = |n: usize| {
+        let mut fonts = fonts();
+        let wanted = text_type(&mut fonts);
+        let bold = fonts.wanted(&Wanted {
+            family: "Text".into(),
+            weight: 700,
+            slanted: false,
+        });
+        let text = format!("ab cd {OBJECT} ").repeat(n);
+        let part = text.len() / n;
+        let runs: Vec<_> = (0..n)
+            .flat_map(|i| [run(i * part, wanted), run(i * part + 3, bold)])
+            .collect();
+        let objects = objects(&text, 20.0);
+        let unit = Unit {
+            text: &text,
+            runs: &runs,
+            objects: &objects,
+            tab: 10.0,
+        };
+        let mut out = Sheet::default();
+        lay_out(&mut fonts, &unit, 100.0, &mut out);
+        let work = fonts.work();
+        (work.shaped, work.bytes)
+    };
+    // ab, cd and three blanks.
+    assert_eq!(work(100), (500, 700));
+    assert_eq!(work(400), (2000, 2800));
+}

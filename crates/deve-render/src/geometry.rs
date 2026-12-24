@@ -1,0 +1,126 @@
+//! Points and sizes. What a host passes in is checked when it is made.
+
+/// A length in logical units: finite, not negative, and at most 65,536.
+#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
+pub struct Length(f32);
+
+impl Length {
+    /// No length.
+    pub const ZERO: Self = Self(0.0);
+
+    /// A length, unless `value` is none.
+    #[must_use]
+    pub fn new(value: f32) -> Option<Self> {
+        (0.0..=65_536.0).contains(&value).then_some(Self(value))
+    }
+
+    /// The number of logical units.
+    #[must_use]
+    pub fn get(self) -> f32 {
+        self.0
+    }
+}
+
+/// The size of a viewport or of an image.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Size {
+    /// From left to right.
+    pub width: Length,
+    /// From top to bottom.
+    pub height: Length,
+}
+
+impl Size {
+    /// A size, unless one of the numbers is no [`Length`].
+    #[must_use]
+    pub fn new(width: f32, height: f32) -> Option<Self> {
+        Some(Self {
+            width: Length::new(width)?,
+            height: Length::new(height)?,
+        })
+    }
+}
+
+/// A point of the viewport. Its numbers are finite.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Point {
+    x: f32,
+    y: f32,
+}
+
+impl Point {
+    /// A point, unless one of the numbers is not finite.
+    #[must_use]
+    pub fn new(x: f32, y: f32) -> Option<Self> {
+        (x.is_finite() && y.is_finite()).then_some(Self { x, y })
+    }
+
+    /// From the left edge.
+    #[must_use]
+    pub fn x(self) -> f32 {
+        self.x
+    }
+
+    /// Down from the upper edge.
+    #[must_use]
+    pub fn y(self) -> f32 {
+        self.y
+    }
+}
+
+/// A movement. Its numbers are finite.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Delta {
+    x: f32,
+    y: f32,
+}
+
+impl Delta {
+    /// A movement, unless one of the numbers is not finite.
+    #[must_use]
+    pub fn new(x: f32, y: f32) -> Option<Self> {
+        (x.is_finite() && y.is_finite()).then_some(Self { x, y })
+    }
+
+    /// To the right.
+    #[must_use]
+    pub fn x(self) -> f32 {
+        self.x
+    }
+
+    /// Down.
+    #[must_use]
+    pub fn y(self) -> f32 {
+        self.y
+    }
+}
+
+/// A rectangle in an answer.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    /// Of the left edge.
+    pub x: f32,
+    /// Of the upper edge.
+    pub y: f32,
+    /// From left to right.
+    pub width: f32,
+    /// From top to bottom.
+    pub height: f32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_that_are_none_are_refused() {
+        for bad in [f32::NAN, f32::INFINITY, -1.0, 65_537.0] {
+            assert_eq!(Length::new(bad), None);
+            assert_eq!(Size::new(1.0, bad), None);
+        }
+        assert_eq!(Length::new(65_536.0).map(Length::get), Some(65_536.0));
+        assert_eq!(Point::new(f32::NAN, 0.0), None);
+        assert_eq!(Delta::new(0.0, f32::NEG_INFINITY), None);
+        assert_eq!(Delta::new(-3.0, 4.0).map(Delta::x), Some(-3.0));
+    }
+}
