@@ -83,6 +83,8 @@ In both new designs a temporary file is locked too, by the process that writes i
 | 2, a `grant` and the revocation of its device | 9 runs of up to four processes: the grant, its re-run, `revoke device`, the same with `--new-action`, a resumed `--batch`, `resend`; one restore; in three of them the store is moved to another path and back | 4,906 to 90,741 | none: once a revocation has said that nothing is left, the grant never takes effect; and a re-run of the grant makes no second one |
 | Wrong on purpose | 11 runs of 8 variants of model 1, 6 of 5 of model 2 | | each is caught |
 
+**Since the second review of the code (2026-12-24)** both models ask for the record of a rejection at the moment the result is given, in every state that a power loss could leave, and not only once the entry is gone. The numbers above did not change, and the variant without the record's fsync is now caught without a power loss.
+
 **Where the checks are switched off.** The first study's misses were checks that did not look, not steps that were missing, so here is every exemption:
 
 - once the entry was damaged: `repeat`, `lost`, `material`;

@@ -20,7 +20,8 @@ Checked in every reachable state:
   repeat    a re-run makes a second request only if the first was told, given up
             or never sent
   lost      a request that was sent does not leave the journal untold
-  material  a request told as rejected has a record as long as Q is gone
+  material  a request is told as rejected only when no power loss can take its record
+            any more, and has one as long as Q is gone
   wrong     the told result is the one the host holds at that moment
 and from every state at rest an undisturbed re-run or abandon ends the matter.
 """
@@ -137,6 +138,8 @@ def steps(s, restores, losses, bug, fail, calm=False):
         elif pc == "tell":
             if s.host != ans and not (s.host == "N" and s.rest):
                 fail("wrong", s)
+            if ans == "R" and not (s.r and s.rd):
+                fail("material", s)
             add(proc(i, "drop", ans, told=ans))
         elif pc == "drop":
             add(proc(i, "tell" if bug == "drops-first" else "unsync", ans, q=0))

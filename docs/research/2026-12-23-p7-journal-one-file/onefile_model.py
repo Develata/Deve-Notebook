@@ -26,7 +26,8 @@ Checked in every state ("told" is the result given last):
   late      r takes effect after a second request was made, though the user had
             been told that it did not commit
   lost      r was sent, nobody was told, and Q is gone
-  material  a rejection or a conflict was told, Q is gone, and there is no record
+  material  a rejection or a conflict is told while a power loss could still take its
+            record, or Q is gone after it and there is no record
   wrong     the told result is not the host's at that moment, unless the store was
             restored since the answer
 Then, from every state at rest, one undisturbed re-run, or abandon where the answer
@@ -190,6 +191,8 @@ def steps(s, bug, fail):
                 end()  # the reader is gone: nobody is told, and Q stays
             if host != ans and host != "N":  # N: restored since
                 fail("wrong", s)
+            if not hurt and ans in RECORD and 0 in fs[RECORD[ans]][1]:
+                fail("material", s)
             go("end" if bug == "drops-first" else "drop", told=ans,
                lk="" if bug == "drops-first" else lk)
         elif pc == "drop":
@@ -425,8 +428,8 @@ def main():
         ("resend-consumes", mo, (0, 0, 0), False),
         ("drops-first", mr, (0, 0, 0), False),
         ("no-record", mr, (0, 0, 0), False),
-        ("record-no-fsync", mr, (0, 1, 0), False),
-        ("record-no-fsync", ("maker", "abandon"), (0, 1, 0), True),
+        ("record-no-fsync", mr, (0, 0, 0), False),
+        ("record-no-fsync", ("maker", "abandon"), (0, 0, 0), True),
     ]
     ok = True
     with Pool(4) as pool:
