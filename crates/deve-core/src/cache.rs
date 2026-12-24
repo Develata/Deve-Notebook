@@ -542,6 +542,18 @@ impl Views {
         }
     }
 
+    /// Whether a stream's replica of the scope is kept at commit `number`.
+    pub(crate) fn cut_holds_view(&self, key: Key, number: u64) -> bool {
+        match self
+            .entries
+            .get(&At(key, number))
+            .map(|entry| &entry.replica)
+        {
+            Some(Replica::Cut(cut)) => cut.view.is_some(),
+            _ => false,
+        }
+    }
+
     /// The version of the step kept before `next`, if one is.
     pub(crate) fn step_version(&self, key: Key, next: DeliveryPosition) -> Option<&Frontier> {
         match &self

@@ -501,7 +501,12 @@ impl Engine {
         if here.view.is_some()
             && let Some(step) = &here.step
         {
-            if step.recorded && self.views.live_holds(key, step.next) {
+            // A tree's step holds its changes: the replica another follower
+            // left at its end is all this one needs beside it.
+            let tree = matches!(step.changes, Changes::Tree(_));
+            if step.recorded && self.views.live_holds(key, step.next)
+                || tree && self.views.cut_holds_view(key, step.next.number)
+            {
                 here.view = None;
             } else {
                 here.step = None;

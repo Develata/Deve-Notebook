@@ -1089,3 +1089,23 @@ fn a_stream_opens_at_one_read_of_the_log() {
         );
     }
 }
+
+/// A follower brings a replica to a position whose tree step another has
+/// built and passed: the replica at the step's end is the other's, so the
+/// step serves this one too and its changes are not built again.
+#[test]
+fn a_second_tree_follower_uses_the_kept_step() {
+    let w = World::build();
+    let (_dir, mut e) = engine(u64::MAX);
+    bootstrap(&mut e, &w);
+    let mut behind = Client::open(&mut e, MAIN, Scope::Tree);
+    admit_names(&mut e, &w, &["c0"]);
+    let mut ahead = Client::open(&mut e, MAIN, Scope::Tree);
+    admit_names(&mut e, &w, &["m1"]);
+    let built = ahead.commit(&mut e, 8, &mut |_| {}).unwrap();
+    behind.commit(&mut e, 8, &mut |_| {}).unwrap();
+    e.test_take_charged_changes();
+    assert_eq!(behind.commit(&mut e, 8, &mut |_| {}).unwrap(), built);
+    assert!(!built.tree.is_empty(), "{built:?}");
+    assert_eq!(e.test_take_charged_changes(), 0);
+}
