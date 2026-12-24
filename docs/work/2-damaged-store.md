@@ -1,8 +1,8 @@
 # What a damaged store may answer
 
-- **Phase:** 2. It would land as a part of its own after P6's step 1, and before P8's phase exit.
-- **Status:** a proposal of 2026-12-24, second version, reviewed twice, for the owner. Nothing of it is built in the product. The first version patched redb. Two cross-model reviews found that such a patch leaves ways past the check, and that the theorem was wrong as stated ([record](../research/2026-12-24-damaged-store/reviews.md)). This version has another mechanism. Two fresh Opus agents, the same model family as the author, reviewed it one after the other. Each found four blockers, none of the second four in the design; all are answered here, and the last answers have not been reviewed. Codex's safety filter stopped its three runs, so **no cross-model review of this version exists**.
-- **It would amend:** the error rule of D78 (`2-p5.md`, "Errors on a damaged store", accepted in D79) one sentence of S1 §9, and S1 §1 (`2-s1.md`): opening and closing gain a step, and a closed store has a second file. Making a store also removes an old table.
+- **Phase:** 2, a part of its own after P6's step 1 and before P8's phase exit.
+- **Status: accepted (D119, 2026-12-24),** all three decisions as recommended. Nothing of it is built in the product yet. This is the second version, reviewed twice. The first version patched redb. Two cross-model reviews found that such a patch leaves ways past the check, and that the theorem was wrong as stated ([record](../research/2026-12-24-damaged-store/reviews.md)). This version has another mechanism. Two fresh Opus agents, the same model family as the author, reviewed it one after the other. Each found four blockers, none of the second four in the design; all are answered here, and the last answers have not been reviewed. Codex's safety filter stopped its three runs, so **no cross-model review of this version exists**. The code gets one (D118).
+- **It amends,** with the code: the error rule of D78 (`2-p5.md`, "Errors on a damaged store", accepted in D79) one sentence of S1 §9, and S1 §1 (`2-s1.md`): opening and closing gain a step, and a closed store has a second file. Making a store also removes an old table.
 - **Evidence:** [the experiment](../research/2026-12-24-damaged-store/README.md), on `be8fd7c13` with redb 5.0.0.
 
 ## The result in short
@@ -130,13 +130,13 @@ So freshness needs a witness outside the file. After a clean close the table is 
 | **Row counts per group or per table** | A count stored beside the rows can be lost or stale with them. It covers one table at a time and needs a proof for each caller |
 | **A promise per call site** (P5's suggestion for R3-B1) | Keeps today's faults and the old implementations as oracles |
 
-## Decisions for the owner
+## Decisions of the owner (D119)
 
 1. **The rule.** Two answers for faults of the disk, with the three kinds of fault as above. It amends D78 and S1 §9. *Recommended.*
 2. **The mechanism.** The remembering disk, with `ledger.sums` beside the closed store, and an open that is refused when the two do not match. It amends S1 §1. *Recommended.* It replaces the fork of redb that the first version proposed; nothing public is needed.
 3. **Freshness after a crash.** *Recommended:* decide it together with D111's backup gate, since both need a witness outside the file. Until then it is a known limit.
 
-## If accepted
+## The work
 
 - **Code:** the disk as a module of `deve-ledger`, between redb and the wrapper that the tests use to inject faults, so that it sees them. What it finds itself is `StoreCorrupt` at every place where it comes out; an error of the file below keeps its class. `recover` uses it too. A store that is being made uses it without a table, and an old table is removed, durably, before the store gets its name.
 - **H3 in our code,** from the reviews: `rebuild.rs` drops an error when it reads the generation, `command.rs` can lose the first of two errors, and a membership question of the cut cannot be asked again after an error. Each is fixed or shown harmless.
@@ -146,4 +146,4 @@ So freshness needs a witness outside the file. After a clean close the table is 
 - **The guide** (`host.md`): the new file, a backup into an empty folder, and the way out above.
 - **Matrix:** a row for a damaged page under the host, which reports `StoreCorrupt` and stops.
 - **Measured once, at acceptance:** the memory of the table, a commit, an open and a close.
-- **Reviews:** cross-model, of the proofs before the code, and of the code.
+- **Review:** cross-model, of the code with the proofs beside it (D118).
