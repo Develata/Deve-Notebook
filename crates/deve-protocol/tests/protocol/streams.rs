@@ -397,6 +397,35 @@ fn a_resume_is_judged_by_the_host_and_then_waits_for_the_log() {
     error(reply(&mut s), "ResourceExhausted:Subscriptions");
 }
 
+/// What the engine judged before the cause comes ahead of it among the
+/// completions, so a resume succeeds, and none of its pushes starts: neither one
+/// the run already brought nor one that comes after the cause.
+#[test]
+fn a_resume_ahead_of_the_cause_succeeds_and_no_run_is_queued_after_it() {
+    let mut s = streams(4, 8000);
+    let resume = json!({
+        "branch":"00".repeat(16),"scope":"tree","cursor":serde_json::from_str::<Value>(&Bytes(vec![1]).to_json()).unwrap(),
+        "frontier_fingerprint":"00".repeat(32),"window_bytes":1500,
+    });
+    send(&mut s, &msg("r", "stream.resume", resume));
+    let t = s.host_mut().jobs.pop().expect("the host judges it");
+    let judged = Resumed {
+        branch: BranchId([0; 16]),
+        scope: Scope::Tree,
+        window_bytes: 1500,
+        from: at(3),
+    };
+    s.resumed(t, Ok(judged)).unwrap();
+    assert_eq!(reply(&mut s)["result"]["subscription"], 1);
+    pulled(&mut s);
+    s.fail(ErrorCode::StoreIo);
+    let free = s.host_mut().free;
+    give(&mut s, 1, 100, live(4), None);
+    assert_eq!(s.host_mut().free, free + 1);
+    assert_eq!(s.take_push(), None);
+    assert!(pulls(&mut s).is_empty());
+}
+
 /// A made-up host of one stream: its pushes by place, each with its length and
 /// whether it installs a commit, then the tip or a reset.
 #[derive(Debug)]

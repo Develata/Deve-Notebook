@@ -311,9 +311,9 @@ impl<H: Host> Session<H> {
     }
     /// The engine's run of pushes, or what else it found. Pages of a
     /// subscription that has ended are dropped, as is every page after one that
-    /// cannot be taken.
+    /// cannot be taken, and every page after [fail](Self::fail).
     pub fn pages(&mut self, subscription: u32, pages: impl IntoIterator<Item = Page>) {
-        if self.phase != Phase::Closed {
+        if self.phase != Phase::Closed && self.cause.is_none() {
             self.streams
                 .pages(subscription, pages, self.reservation.limits());
             self.pump();
