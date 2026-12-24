@@ -215,7 +215,7 @@ impl Cutter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use std::{fs, sync::mpsc, thread, time::Duration};
 
     fn splice(pos: u32, len: u32) -> Splice<'static> {
         Splice {
@@ -288,6 +288,9 @@ mod tests {
         #[allow(unsafe_code)]
         let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
         assert_eq!(made, 0);
-        assert_eq!(holding(&pipe, ""), None);
+        let (told, heard) = mpsc::channel();
+        thread::spawn(move || told.send(holding(&pipe, "")));
+        let limit = Duration::from_secs(60);
+        assert_eq!(heard.recv_timeout(limit), Ok(None), "it does not wait");
     }
 }

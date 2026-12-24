@@ -36,7 +36,10 @@ use std::{
     fs::{self, Permissions},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::Duration,
 };
@@ -537,7 +540,7 @@ fn a_draft_does_without_what_nobody_can_read() {
             let args = case.args();
             let args = refs(&args);
             if ends == "late" {
-                let timed = [&args[..], &["--deadline-ms", "1500"]].concat();
+                let timed = [&args[..], &["--deadline-ms", "8000"]].concat();
                 let told = tell(&front, &["doc", "edit"], &timed);
                 assert_eq!(
                     (told.exit, told.code()),
@@ -549,6 +552,8 @@ fn a_draft_does_without_what_nobody_can_read() {
                     (entries(&front).len(), files(&front, "drafts").len()),
                     (1, 0)
                 );
+                let asked = seen.methods().contains(&"view.get".to_owned());
+                assert!(asked, "the time ran out before the read");
                 // The next one has an answer.
                 let told = tell(&front, &["doc", "edit"], &args);
                 assert_eq!(told.code(), "RecoveredPending", "{told:?}");
@@ -785,7 +790,7 @@ fn an_entry_stays_until_its_draft_is_durable() {
 /// be asked for it.
 #[test]
 fn a_draft_is_not_made_out_of_time() {
-    const LIMIT: Duration = Duration::from_secs(4);
+    const LIMIT: Duration = Duration::from_secs(8);
     with_cli(async {
         let case = Case::new(true).await;
         let f = &case.f;
@@ -796,13 +801,18 @@ fn a_draft_is_not_made_out_of_time() {
         let limit = LIMIT.as_millis().to_string();
         let mut line = ask(f, &["doc", "edit"], &args);
         line.args(["--json", "--deadline-ms", &limit]);
-        let edit = inside(&line, |step| {
+        let reached = Arc::new(AtomicBool::new(false));
+        let mark = reached.clone();
+        let edit = inside(&line, move |step| {
             if step.starts_with("SyncRecords") {
+                mark.store(true, Ordering::SeqCst);
                 thread::sleep(LIMIT);
             }
         });
         let (exit, out) = edit.join().unwrap();
         let told = heard(exit, &out);
+        let reached = reached.load(Ordering::SeqCst);
+        assert!(reached, "the time ran out before the record: {told:?}");
         assert_eq!(
             (told.exit, told.code()),
             (3, "DeadlineExceeded"),
