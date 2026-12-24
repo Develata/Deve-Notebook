@@ -490,6 +490,19 @@ impl Views {
         }
     }
 
+    /// Takes the replica of the entry at `position`, which stays with what
+    /// else it has, and is charged for that alone. It does not trim.
+    fn take_replica(&mut self, key: Key, position: DeliveryPosition) -> Option<CutView> {
+        let cache_key = At(key, position.number);
+        let mut entry = self.remove(&cache_key)?;
+        let replica = match &mut entry.replica {
+            Replica::Cut(cut) if cut.position == position => cut.view.take(),
+            _ => None,
+        };
+        self.insert(cache_key, entry);
+        replica
+    }
+
     /// Keeps `cut`, with what is already kept of its position, if it fits.
     pub(crate) fn put_cut(&mut self, key: Key, mut cut: Cut) {
         if let Some(held) = self.take_cut(key, cut.position) {
@@ -920,6 +933,8 @@ impl Views {
 
         let mut deltas = BTreeMap::new();
         let mut followed = BTreeMap::new();
+        // Replicas of streams whose followed view is updated and kept.
+        let mut aside = Vec::new();
         touched.extend(missing);
         for key in touched {
             let mut entry = self
@@ -968,8 +983,25 @@ impl Views {
             if entry.set_interest(live, self.budget) {
                 self.insert(Live(key), entry);
             }
+            // The live view serves the step this commit records, so the
+            // replica a stream holds there goes before the budget is held:
+            // the view, the older of the two, would be the one to leave.
+            if followed.contains_key(&key)
+                && self.get(key).is_some()
+                && let Some(replica) = self.take_replica(key, previous)
+            {
+                aside.push((key, replica));
+            }
         }
         self.trim();
+        // Where the view left all the same, the replica is what the stream has.
+        for (key, replica) in aside {
+            if self.get(key).is_none() {
+                let mut cut = Cut::new(previous);
+                cut.view = Some(replica);
+                self.put_cut(key, cut);
+            }
+        }
         let mut recorded = Vec::with_capacity(followed.len());
         let next = self.tip;
         let views = reader.at_cut(|cut| {

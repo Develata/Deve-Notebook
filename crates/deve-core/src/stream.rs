@@ -195,7 +195,7 @@ pub(crate) struct Cut {
 }
 
 impl Cut {
-    fn new(position: DeliveryPosition) -> Self {
+    pub(crate) fn new(position: DeliveryPosition) -> Self {
         Self {
             position,
             heads: None,
@@ -559,13 +559,9 @@ impl Engine {
             changes,
             recorded: true,
         };
-        // The live view serves this step's characters. A replica a stream holds
-        // here goes now, so that its bytes do not push that view out.
-        let mut cut = self
-            .views
-            .take_cut(key, record.at)
-            .unwrap_or_else(|| Cut::new(record.at));
-        cut.view = None;
+        // The live view serves this step's characters. A replica a stream held
+        // here left in the commit's update, before its trim.
+        let mut cut = Cut::new(record.at);
         cut.step = Some(step);
         self.views.put_cut(key, cut);
         Ok(())

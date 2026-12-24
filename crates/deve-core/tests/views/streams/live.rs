@@ -1238,6 +1238,74 @@ fn a_recorded_step_drops_the_replica_held_at_its_position() {
     assert_eq!(e.take_view_work().loads, 0);
 }
 
+/// The replica goes before the commit holds the cache to its budget: the live
+/// view, the older of the two, would be the one to leave.
+#[test]
+fn a_recorded_step_drops_the_replica_before_the_budget_is_held() {
+    let w = World::build();
+    // The live view, then a stream that builds its own replica.
+    let prepare = |budget| {
+        let (directory, mut e, scope) = long_document(&w, budget);
+        read_tip(&mut e, scope);
+        let mut stream = Follower::open(&mut e, MAIN, scope);
+        let op = prepends(&w, &mut e, 1, 0).remove(0);
+        admit(&mut e, &[&op]);
+        assert_eq!(stream.drain(&mut e), 1);
+        (directory, e, scope, stream)
+    };
+    let (_directory, e, ..) = prepare(u64::MAX);
+    let held = u64::try_from(e.test_cache_charges().charged).unwrap();
+    let (_directory, mut e, scope, mut stream) = prepare(held);
+    // Past 8,192 stored characters the live view takes another block.
+    let mut long = prepends(&w, &mut e, 1, 1).remove(0).op;
+    long.payload = Payload::Insert {
+        pos: 0,
+        text: "y".repeat(512),
+    };
+    admit(&mut e, &[&signed(long, "D1")]);
+    assert!(
+        e.test_cache_state(MAIN, scope).is_some(),
+        "the live view stays"
+    );
+    e.take_view_work();
+    assert_eq!(stream.drain(&mut e), 1);
+    let loads = e.take_view_work().loads;
+    assert_eq!((loads, e.test_recorded_served()), (0, 1));
+}
+
+/// Where the commit's own trim sends the live view away all the same, the
+/// stream keeps its replica and goes on by it.
+#[test]
+fn a_replica_stays_where_the_live_view_leaves_all_the_same() {
+    let w = World::build();
+    let prepare = |budget| {
+        let (directory, mut e, scope) = long_document(&w, budget);
+        read_tip(&mut e, scope);
+        let mut stream = Follower::open(&mut e, MAIN, scope);
+        let op = prepends(&w, &mut e, 1, 0).remove(0);
+        admit(&mut e, &[&op]);
+        assert_eq!(stream.drain(&mut e), 1);
+        // A proposal's view of the document, newer than `MAIN`'s.
+        e.view_get(branch("B"), &At::Tip, scope, None, NonZeroUsize::MIN)
+            .unwrap();
+        (directory, e, scope, stream)
+    };
+    let (_directory, e, ..) = prepare(u64::MAX);
+    let held = u64::try_from(e.test_cache_charges().charged).unwrap();
+    let (_directory, mut e, scope, mut stream) = prepare(held);
+    // Both views grow by more than the replica holds.
+    let mut long = prepends(&w, &mut e, 1, 1).remove(0).op;
+    long.payload = Payload::Insert {
+        pos: 0,
+        text: "y".repeat(8_192),
+    };
+    admit(&mut e, &[&signed(long, "D1")]);
+    assert!(e.test_cache_state(MAIN, scope).is_none(), "the view left");
+    e.take_view_work();
+    assert_eq!(stream.drain(&mut e), 1);
+    assert_eq!(e.take_view_work().loads, 0);
+}
+
 /// A tree step is kept only beside the live tree it was made from.
 #[test]
 fn a_tree_step_is_not_kept_without_its_live_tree() {
