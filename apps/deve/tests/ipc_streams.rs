@@ -14,11 +14,13 @@ use deve_app::host::{Config, Env, Point};
 use deve_ledger::store::DeliveryBudget;
 use deve_model::{
     BranchId, IntentId, NodeId, NodeKind, OpId,
+    json::Encode,
     request::{Command, CommandBase, CommandV1, EditInput, RequestForm, RequestV1, Splice},
     wire::*,
 };
 use deve_protocol::{
     client::{Content, Response},
+    limits::HostLimits,
     parts::UploadPlan,
 };
 use std::{
@@ -309,20 +311,29 @@ fn ipc_stream_keeps_up() {
         let mut scene = Scene::new(&f, host.client().await.0).await;
         let (mut raw, _) = host.connected().await;
         let left = leave(&mut raw, scene.scope()).await;
+        // Each write's last op: the version of the commit it makes.
+        let mut ops = Vec::new();
         for _ in 0..BEHIND {
-            scene.prepend("x").await;
+            ops.push(scene.prepend("x").await);
         }
-        let ends = |pushes: &[Pushed]| pushes.iter().filter(|p| p.name == "commit.end").count();
+        let ends = |pushes: &[Pushed]| -> Vec<Vec<OpId>> {
+            let ended = pushes.iter().filter(|p| p.name == "commit.end");
+            ended
+                .map(|p| match p.push() {
+                    Push::CommitEnd(end) => end.version.heads.clone().expect("a narrow version"),
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        };
         // The stream comes back that far behind, while the writer goes on.
         let caught_up = Cell::new(false);
         let before = watch.count(Point::Page(0));
         let ((written, turns_at_stop), mut got) = both(
             async {
-                let mut written = 0;
+                let mut written = Vec::new();
                 while !caught_up.get() {
-                    assert!(written < MOST_WRITES, "the stream does not catch up");
-                    scene.prepend("y").await;
-                    written += 1;
+                    assert!(written.len() < MOST_WRITES, "the stream does not catch up");
+                    written.push(scene.prepend("y").await);
                 }
                 (written, watch.count(Point::Page(0)))
             },
@@ -331,8 +342,8 @@ fn ipc_stream_keeps_up() {
                 raw.call("resume", &call).await;
                 let (_, pushes) = answer(&mut raw, "resume").await;
                 let mut got = ends(&pushes);
-                while got < BEHIND {
-                    got += ends(&[push(&mut raw).await]);
+                while got.len() < BEHIND {
+                    got.extend(ends(&[push(&mut raw).await]));
                 }
                 // What it was behind came in a few turns, of up to 16 pushes
                 // each where a commit is a part and an end: far fewer than its
@@ -345,17 +356,20 @@ fn ipc_stream_keeps_up() {
         )
         .await;
         // The writer has stopped, and the tip is a few turns away.
+        ops.extend(written);
         for _ in 0..2 * (BEHIND + MOST_WRITES) {
-            if got == BEHIND + written {
+            if got.len() == ops.len() {
                 break;
             }
-            got += ends(&[push(&mut raw).await]);
+            got.extend(ends(&[push(&mut raw).await]));
         }
-        assert_eq!(got, BEHIND + written);
         let turns = watch.count(Point::Page(0)) - turns_at_stop;
+        let expected: Vec<_> = ops.iter().map(|&op| vec![op]).collect();
+        assert_eq!(got, expected);
+        let writes = ops.len() - BEHIND;
         assert!(
             turns <= 4,
-            "{turns} turns after the last of {written} writes"
+            "{turns} turns after the last of {writes} writes"
         );
     });
 }
@@ -372,7 +386,9 @@ fn ipc_snapshot_handover() {
             config.limits.run_pushes = 1;
         });
         let mut scene = Scene::new(&f, host.client().await.0).await;
-        scene.prepend("before").await;
+        // More than one part at this window.
+        let before = "before ".repeat(6_000);
+        let cut = scene.prepend(&before).await;
         let (mut sub, _) = host.client().await;
         // The engine stops once it has handed over snapshot.begin: the cut is
         // taken and no page is kept.
@@ -390,11 +406,15 @@ fn ipc_snapshot_handover() {
         let snapshot = installable(&mut sub).await;
         let mut held = HeldText::default();
         held.apply(&snapshot.content);
-        assert_eq!(held.string(), "before");
+        assert!(parts(&snapshot.content) > 1, "{}", parts(&snapshot.content));
+        assert_eq!(held.string(), before);
+        // At the version of the cut, not of the write that came between.
+        assert_eq!(snapshot.version.heads, Some(vec![cut]));
+        assert_installed(&mut scene, &snapshot, &held).await;
         install(&mut sub, &snapshot).await;
         let commit = installable(&mut sub).await;
         held.apply(&commit.content);
-        assert_eq!(held.string(), "after before");
+        assert_eq!(held.string(), format!("after {before}"));
         assert_eq!(held.scalars[0].1, op);
         assert_installed(&mut scene, &commit, &held).await;
         install(&mut sub, &commit).await;
@@ -404,6 +424,22 @@ fn ipc_snapshot_handover() {
         let write = log.iter().position(|p| matches!(p, Point::Answer(_)));
         let page = log.iter().position(|p| matches!(p, Point::Page(_)));
         assert!(write.unwrap() < page.unwrap(), "{log:?}");
+        // The snapshot's cursor gives that commit and nothing else.
+        let (mut again, _) = host.client().await;
+        let call = resume(
+            scene.scope(),
+            snapshot.cursor.clone(),
+            snapshot.version.fingerprint,
+        );
+        subscribe(&mut again, &call).await;
+        let resumed = installable(&mut again).await;
+        let mut other = HeldText::default();
+        other.apply(&snapshot.content);
+        other.apply(&resumed.content);
+        assert_eq!(other, held);
+        assert_eq!(resumed.version.fingerprint, commit.version.fingerprint);
+        install(&mut again, &resumed).await;
+        quiet(&mut again).await;
     });
 }
 
@@ -652,9 +688,11 @@ fn committed_many(response: Response<'_>) -> OpId {
 
 /// Twelve commits: edits of every size at any place, two places at once, an
 /// insert of several messages' length, and new nodes.
-async fn history(scene: &mut Scene<'_>, seed: u64) {
+async fn history(scene: &mut Scene<'_>, seed: u64) -> Vec<String> {
     let mut draws = Draws(seed);
     let mut len = 0;
+    // The fingerprint a read of the document gives after each commit.
+    let mut read = Vec::new();
     for step in 0..12u32 {
         match draws.below(5) {
             0 => {
@@ -690,7 +728,19 @@ async fn history(scene: &mut Scene<'_>, seed: u64) {
                 len = len - delete + text.len() as u32;
             }
         }
+        read.push(scene.read(At::Tip).await.1.fingerprint.to_json());
     }
+    read
+}
+
+/// The fingerprint of each `commit.end`, as it was sent.
+fn committed_at(pushes: &[String]) -> Vec<String> {
+    let ends = pushes.iter().filter_map(|text| {
+        let push: serde_json::Value = serde_json::from_str(text).unwrap();
+        (push["method"] == "commit.end")
+            .then(|| push["params"]["version"]["fingerprint"].to_string())
+    });
+    ends.collect()
 }
 
 /// The push without the one thing a restarted host does not repeat: the
@@ -764,7 +814,8 @@ async fn to_the_end(
         for (i, message) in last.into_iter().enumerate() {
             if message > 0 {
                 raw.call("ack", &ack(ids[i], message, None)).await;
-                let (_, before) = answer(raw, "ack").await;
+                let (text, before) = answer(raw, "ack").await;
+                common::host::result(&text, "ack", Method::StreamAck);
                 pushes.extend(before);
             }
         }
@@ -781,7 +832,7 @@ fn ipc_stream_run_differential() {
     run(async {
         for seed in [0x9e37_79b9, 0x1234_5678_9abc] {
             let f = Fixture::initialized();
-            let left = {
+            let (left, read) = {
                 let host = f.start();
                 let mut scene = Scene::new(&f, host.client().await.0).await;
                 let (mut raw, _) = host.connected().await;
@@ -789,8 +840,8 @@ fn ipc_stream_run_differential() {
                     leave(&mut raw, scene.scope()).await,
                     leave(&mut raw, Scope::Tree).await,
                 ];
-                history(&mut scene, seed).await;
-                left
+                let read = history(&mut scene, seed).await;
+                (left, read)
             };
             // The pushes after `left` through a host of this run length.
             let at = async |pushes, window, views: Option<u64>| {
@@ -821,7 +872,14 @@ fn ipc_stream_run_differential() {
                 for snapshot in &one[2..] {
                     assert!(snapshot.iter().any(|p| p.contains("\"snapshot.end\"")));
                 }
-                for (pushes, views) in [(2, Some(0)), (5, Some(64 << 10)), (64, None)] {
+                assert_eq!(committed_at(&one[0]), read);
+                let default = HostLimits::default().run_pushes;
+                for (pushes, views) in [
+                    (2, Some(0)),
+                    (5, Some(64 << 10)),
+                    (default, None),
+                    (64, None),
+                ] {
                     let got = at(pushes, window, views).await;
                     assert_eq!(one, got, "{pushes} a run, a window of {window}");
                 }
@@ -1011,6 +1069,6 @@ fn ipc_ack_behind_calls() {
 }
 
 fn json_call(id: &str, call: &Call<'_>) -> String {
-    use deve_model::json::{Encode, Outgoing};
+    use deve_model::json::Outgoing;
     Outgoing::Call(id, call).to_json()
 }

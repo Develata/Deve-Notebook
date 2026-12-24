@@ -354,7 +354,8 @@ fn a_run_stops_at_the_bound_of_its_pull() {
         units: 100,
         log: None,
     };
-    // The lengths of a run's pushes, from the push numbered `message`.
+    // The lengths of a run's pushes, from the push numbered `message`, and the
+    // number and the commit of each.
     let mut run = |message, pushes, bytes| {
         let pull = Pull {
             subscription: 1,
@@ -373,11 +374,28 @@ fn a_run_stops_at_the_bound_of_its_pull() {
             bytes,
         };
         let pages = streams.run(&pull).unwrap();
-        let lengths = pages.iter().filter_map(|page| match page {
-            Page::Push { text, .. } => Some(text.len()),
+        let pushes = pages.iter().filter_map(|page| match page {
+            Page::Push { text, installs, .. } => {
+                let push: serde_json::Value = serde_json::from_str(text).unwrap();
+                let number = push["params"]["message"].as_str().unwrap().to_owned();
+                Some((text.len(), number, *installs))
+            }
             _ => None,
         });
-        lengths.collect::<Vec<_>>()
+        pushes.collect::<Vec<_>>()
+    };
+    // Six commits one after another, each with its own number.
+    let numbered: Vec<_> = run(1, 16, 1 << 20)
+        .into_iter()
+        .map(|(_, number, installs)| (number, installs))
+        .collect();
+    let expected: Vec<_> = (1..=6)
+        .map(|n: u64| (n.to_string(), Some(before.number + n)))
+        .collect();
+    assert_eq!(numbered, expected);
+    let mut run = |message, pushes, bytes| -> Vec<usize> {
+        let pushed = run(message, pushes, bytes).into_iter();
+        pushed.map(|(len, ..)| len).collect()
     };
     let one = run(1, 1, 1)[0];
     assert_eq!(run(1, 16, 1 << 20), [one; 6]);
