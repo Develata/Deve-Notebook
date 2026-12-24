@@ -7,6 +7,7 @@ use deve_core::{CommandAnswer, Session};
 use deve_ledger::store::{RequestStatus, StoreError, ViewUpdateFault, with_view_update_fault};
 use deve_model::Target;
 use deve_model::request::{Command, CommandBase, EditInput, Splice};
+use std::path::Path;
 
 /// One change a page offered, whole.
 #[derive(Debug, Eq, PartialEq)]
@@ -1502,7 +1503,7 @@ fn a_replica_is_found_past_the_cuts_before_it() {
 fn a_later_scope_that_fails_leaves_no_step_and_no_mark() {
     for io in [true, false] {
         let w = World::build();
-        let (_dir, mut e, scope) = long_document(&w, u64::MAX);
+        let (directory, mut e, scope) = long_document(&w, u64::MAX);
         let mut tree = Follower::open(&mut e, MAIN, Scope::Tree);
         let mut text = Follower::open(&mut e, MAIN, scope);
         e.view_get(MAIN, &At::Tip, Scope::Tree, None, NonZeroUsize::MIN)
@@ -1522,6 +1523,7 @@ fn a_later_scope_that_fails_leaves_no_step_and_no_mark() {
         let ops = [&node, &op];
         let at = e.delivery_position();
         let reader = e.test_reader();
+        let events = [Scope::Tree, scope].map(|of| e.subscribe(MAIN, of).unwrap());
         let settle = |e: &mut Engine| {
             e.settle_command(request(1), repo("R1"), [1; 32], CLOCK, |_| {
                 Ok(plan(&ops, None))
@@ -1549,7 +1551,31 @@ fn a_later_scope_that_fails_leaves_no_step_and_no_mark() {
             reader.initialized(),
             Err(StoreError::StoreStopped)
         ));
+        for of in &events {
+            assert!(of.try_recv().is_err(), "an event of the commit");
+        }
+        e.close().unwrap();
+        the_commit_stands(directory.path(), &ops.map(|op| op.id));
     }
+}
+
+/// A reopened store has the receipt of the command whose commit answered an
+/// error, and a resend gets it without the command being prepared again.
+fn the_commit_stands(directory: &Path, ops: &[OpId]) {
+    let store = Store::open(directory, repo("R1"), Options::default(), CLOCK).unwrap();
+    let mut reopened = view_engine(store, directory, 0).unwrap();
+    let RequestStatus::Receipt(stored) = reopened.request_status(request(1), [1; 32]).unwrap()
+    else {
+        panic!("no receipt of the committed command")
+    };
+    let resent = reopened
+        .settle_command::<Plan<'_>>(request(1), repo("R1"), [1; 32], CLOCK, |_| {
+            panic!("a committed command was prepared again")
+        })
+        .unwrap();
+    assert_eq!(command_receipt(resent), stored);
+    let stored: Vec<_> = stored.inline_ops.iter().map(|o| o.id).collect();
+    assert_eq!(stored, ops);
 }
 
 #[test]
@@ -1603,22 +1629,7 @@ fn a_run_the_view_does_not_hold(spoil: fn(&mut Engine)) {
     assert!(matches!(step, Err(StoreError::StoreStopped)), "{step:?}");
     e.close().unwrap();
 
-    let store = Store::open(directory.path(), repo("R1"), Options::default(), CLOCK).unwrap();
-    let mut reopened = view_engine(store, directory.path(), 0).unwrap();
-    let RequestStatus::Receipt(stored) = reopened.request_status(request(1), [1; 32]).unwrap()
-    else {
-        panic!("no receipt of the committed command")
-    };
-    let resent = reopened
-        .settle_command::<Plan<'_>>(request(1), repo("R1"), [1; 32], CLOCK, |_| {
-            panic!("a committed command was prepared again")
-        })
-        .unwrap();
-    assert_eq!(command_receipt(resent), stored);
-    assert_eq!(
-        stored.inline_ops.iter().map(|o| o.id).collect::<Vec<_>>(),
-        [op.id]
-    );
+    the_commit_stands(directory.path(), &[op.id]);
 }
 
 /// The commits of a mark are those that admit to the document, the ones to

@@ -7416,7 +7416,7 @@ covers = ["C30", "fatal"]
 state = "required"
 mode = "automated"
 lane = "linux+macos"
-tests = [{ binary = "deve::ipc_fatal", test = "ipc_fatal_drops_queued_pushes" }, { binary = "deve-protocol::protocol", test = "streams::a_failure_stops_every_call_and_every_push" }, { binary = "deve-protocol::driver", test = "the_close_carries_the_cause_known_when_it_is_sent" }, { binary = "deve-protocol::driver", test = "a_fatal_cause_stops_input_ahead_of_the_failing_answer" }, { binary = "deve", test = "host::engine::tests::fatal_write_has_unknown_outcome_and_stops_the_queue" }]
+tests = [{ binary = "deve::ipc_fatal", test = "ipc_fatal_drops_queued_pushes" }, { binary = "deve-protocol::protocol", test = "streams::a_failure_stops_every_call_and_every_push" }, { binary = "deve-protocol::driver", test = "the_close_carries_the_cause_known_when_it_is_sent" }, { binary = "deve-protocol::driver", test = "a_fatal_cause_stops_input_ahead_of_the_failing_answer" }, { binary = "deve-protocol::driver", test = "a_fatal_cause_drops_every_push_not_begun" }, { binary = "deve", test = "host::engine::tests::fatal_write_has_unknown_outcome_and_stops_the_queue" }]
 
 [[flows]]
 id = "ipc_rebind_recovery"

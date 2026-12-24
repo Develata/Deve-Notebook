@@ -497,6 +497,70 @@ fn a_fatal_cause_stops_input_ahead_of_the_failing_answer() {
     });
 }
 
+/// The count at the codec: of a run of three pushes, the one being written when
+/// the cause comes is finished, and the two behind it are never handed over.
+#[test]
+fn a_fatal_cause_drops_every_push_not_begun() {
+    run(async {
+        let mut p = pair(HostLimits::default(), 512);
+        p.ready().await;
+        p.text(&format!(
+            r#"{{"jsonrpc":"2.0","id":"o","method":"stream.open","params":{{"branch":"{}","scope":"tree","window_bytes":{}}}}}"#,
+            "00".repeat(16),
+            2 << 20,
+        ))
+        .await;
+        assert_eq!(p.json().await["id"], "o");
+        let pull = loop {
+            match p.jobs.recv().await.unwrap() {
+                Job::Pull(pull) => break pull,
+                Job::Free => {}
+                _ => panic!("a job before the pull"),
+            }
+        };
+        let next = Cursor::Live {
+            at: Position {
+                generation: [1; 16],
+                number: 1,
+                prefix: [2; 32],
+            },
+            change: 0,
+            scalars: 0,
+            part: 0,
+            staged: 0,
+        };
+        // Each is far over the pipe, so the first is still being written.
+        let pages = (0..3)
+            .map(|i| Page::Push {
+                text: format!(r#""{}""#, i.to_string().repeat(4096)),
+                next,
+                installs: None,
+            })
+            .collect();
+        p.tx.send(Completion::Pages(pull.subscription, pages))
+            .unwrap();
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        p.tx.send(Completion::Halt(Some(ErrorCode::StoreIo)))
+            .unwrap();
+        p.tx.send(Completion::Close).unwrap();
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            p.frame(1).await,
+            format!(r#""{}""#, "0".repeat(4096)).into_bytes()
+        );
+        // The next frame on the wire is the Close.
+        assert_eq!(
+            p.frame(8).await,
+            [&1011_u16.to_be_bytes()[..], b"StoreIo"].concat()
+        );
+        p.task.await.unwrap().unwrap();
+    });
+}
+
 #[test]
 fn halt_and_drain() {
     run(async {
