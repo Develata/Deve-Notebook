@@ -43,3 +43,29 @@ Left as it is: if the host drops a version of more than 64 heads, which the user
 **What came after this round had no independent review:** the reads at `tip`, `Start` in `session.rs`, and the tests above. The ordering session read `document`, `find`, `newest`, `Start`, `pages` and the last test below at `a799b893f`, and found nothing to change. That is a check by a session of the same model family. **The cross-model review of part 3 is owed,** with that of part 1.
 
 **Found after it, by the author:** every page went by the first answer's reference. Had the host really dropped that one, the heads would have been given again before every later page. The tests did not see it, since the host in them only said so. `a_version_that_the_host_forgot_is_given_to_it_once` makes a host drop it.
+
+## The cross-model review
+
+Codex, of another model family than the author, read-only, read the code of part 3 on `main` at `be8fd7c13`, after the two rounds above. The ordering session wrote its brief. **Thirteen blockers, two should-fixes, and a table of what the tests would miss.** The author checked each one against the source, and the ordering session decided what to do with it. It built and ran nothing.
+
+The assumption that decides B2 and B3 is stated once, in part 4's record in [`2-p7.md`](../work/2-p7.md): nobody defends against another process of the same user that renames our own directories or temporary files while a command runs, and a random name of 64 bits does not come twice.
+
+| # | Finding | Answer | Test |
+|---|---|---|---|
+| B1 | The directory that was opened and the path whose ancestors were compared could be two. | The way up goes from each open directory to its own parent (`openat(fd, "..")`), since `74b3ec11d`. | `a_directory_is_judged_by_where_it_is` |
+| B2 | A name in the target's directory is linked and removed by its name, which another process can have given to another file. | **No change,** by the assumption. | |
+| B3 | The temporary name can be the one that the user asked for. | **No change,** by the assumption. | |
+| B4 | The text promises no file after a kill, and after the link there is one. | **An error in the signed text,** with the owner. The product and its test are right. | `a_killed_checkout_leaves_its_target_whole_or_absent` |
+| B5 | A slow disk could carry a checkout past its deadline, and it still published. | The clock is read right before the link. A call into the file system is not interrupted. | `a_checkout_that_is_late_at_the_disk_leaves_nothing` |
+| B6 | The reported version had the first page's reference, which the host may have dropped by then. | It has the last page's | `a_file_is_named_by_the_last_reference_to_its_version` |
+| B7 | Known heads were registered again between two pages only, not for the calls before them. | For each call, once. A listing goes on by the tree's own version, which is most often narrow. | `a_version_is_named_again_before_the_first_page`, `a_listing_goes_on_without_the_reference_that_led_to_it` |
+| B8 | Heads that are not the version's were given to the host, whose answer to that hid the first one. | Their number and fingerprint are compared first | `a_dropped_version_is_registered_again_if_its_heads_are_known` |
+| B9 | Another document's text, an answer with nothing in it, and a page that comes twice were taken for a success, and a page was printed before it was checked. | Each page is compared with the question and with the page before it, before anybody gets it. | `a_host_that_pages_wrongly_is_not_followed`, `session::pages::tests` |
+| B10 | The heads of a wide version were not compared with its fingerprint. | Number, order and fingerprint, by the protocol's own calculation; also those of a registration | `a_host_that_names_other_heads_is_not_believed` |
+| B11 | JSON lines on a terminal had `\u{202e}` in them, which is no JSON. A test asked for it. | `\u202e` | `a_terminal_gets_no_raw_control_character` |
+| B12 | A name that two nodes have was printed as a path, which leads to neither. | With its `--id` | `an_ambiguous_path_names_every_node_it_found` |
+| B13 | The test of a dropped version whose heads are not known had a narrow one, which a host never forgets. | A wide one, and a host that forgets it | `a_dropped_version_whose_heads_are_not_known_ends_the_read` |
+| S1 | People got the first candidates of an ambiguous path only. | All of them | `an_ambiguous_path_names_every_node_it_found` |
+| S2 | The first line of an export was made in memory, several times over. | It is written head by head, and not at all where a program gets the pages. | |
+
+**The tests of its table** are all taken, with two differences. A temporary file that another process exchanges is B2, so there is no test. That a checkout leaves the ledger alone is shown by what it asks: the relay in front of the host sees only calls that read.

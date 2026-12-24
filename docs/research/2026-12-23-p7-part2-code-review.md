@@ -24,7 +24,7 @@
 ## The second review, by another model family (2026-12-24)
 
 - **What was reviewed:** the journal at `d041a9d36`, with part 4's change to it, against S2 §1.8 and §6.2, D101 and `docs/work/2-p7.md`; its tests, and the two Python models.
-- **Reviewer:** Codex, read-only, with a brief that named no verdict. It is the cross-model review that the first one was not.
+- **Reviewer:** Codex, read-only, with a brief of the ordering session. It is the cross-model review that the first one was not.
 - **Result:** fourteen blockers and six smaller points. The author checked each one against the source, and none could be refuted. Six are also in [the review of part 4](2026-12-24-p7-part4-code-review.md), under the numbers in brackets.
 - **Not done by the reviewer:** it built and ran nothing. A real power loss is not covered.
 - **Nobody asked it about files that somebody edited by hand:** a FIFO, very long names, odd modes. The brief left that question out. So the author's tests of it had no review by another model.
