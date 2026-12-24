@@ -159,6 +159,8 @@ impl Changes {
     }
 
     fn charge(&self) -> u64 {
+        #[cfg(feature = "testkit")]
+        WALKED.set(WALKED.get() + self.len() as u64);
         let bytes = match self {
             Self::Text { runs, .. } => runs.capacity() * size_of::<RunEdit>(),
             Self::Tree(list) => {
@@ -171,6 +173,11 @@ impl Changes {
     }
 }
 
+#[cfg(feature = "testkit")]
+thread_local! {
+    static WALKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// The commit after a position.
 struct Step {
     next: DeliveryPosition,
@@ -181,6 +188,29 @@ struct Step {
     /// Whether a commit recorded it: only then does a stream that holds a
     /// replica drop it for this step.
     recorded: bool,
+    /// The bytes of its lists and sets, taken once: a page walks none of them.
+    held: u64,
+}
+
+impl Step {
+    fn new(
+        next: DeliveryPosition,
+        version: Frontier,
+        heads: Frontier,
+        changes: Changes,
+        recorded: bool,
+    ) -> Self {
+        let ids = |f: &Frontier| frontier_heap_bytes(f) as u64;
+        let held = ids(&version) + ids(&heads) + changes.charge();
+        Self {
+            next,
+            version,
+            heads,
+            changes,
+            recorded,
+            held,
+        }
+    }
 }
 
 /// What the cache keeps of one scope at one delivery position.
@@ -213,12 +243,8 @@ impl Cut {
 
     /// Estimated bytes, or `None` when the view cannot say.
     pub(crate) fn charge(&self) -> Option<u64> {
-        let ids = |f: &Frontier| frontier_heap_bytes(f) as u64;
         let heads = self.heads.as_ref().map_or(0, |h| h.heap_bytes() as u64);
-        let step = self
-            .step
-            .as_ref()
-            .map_or(0, |s| ids(&s.version) + ids(&s.heads) + s.changes.charge());
+        let step = self.step.as_ref().map_or(0, |s| s.held);
         let view = match &self.view {
             Some(view) => view.charge()?,
             None => 0,
@@ -552,13 +578,7 @@ impl Engine {
         };
         // The tree's tip is its heads as they are, and a stream's version is
         // their maximal members. A document's tip already is, and one head is.
-        let step = Step {
-            next: record.next,
-            version: record.version,
-            heads: record.heads,
-            changes,
-            recorded: true,
-        };
+        let step = Step::new(record.next, record.version, record.heads, changes, true);
         // The live view serves this step's characters. A replica a stream held
         // here left in the commit's update, before its trim.
         let mut cut = Cut::new(record.at);
@@ -609,6 +629,12 @@ impl Engine {
     #[cfg(feature = "testkit")]
     pub fn test_marks(&self) -> usize {
         self.views.marks()
+    }
+
+    /// Testkit: changes walked to charge steps since last taken.
+    #[cfg(feature = "testkit")]
+    pub fn test_take_charged_changes(&self) -> u64 {
+        WALKED.replace(0)
     }
 
     /// Testkit: pages that found a step a commit recorded.
@@ -727,13 +753,9 @@ impl Engine {
             ViewTarget::Tree => Changes::Tree(Vec::new()),
         };
         let next = commit.position();
-        here.step = Some(Step {
-            next,
-            version: self.version_of(scope, &heads)?,
-            heads: heads.heads()[0].clone(),
-            changes,
-            recorded: false,
-        });
+        let version = self.version_of(scope, &heads)?;
+        let own = heads.heads()[0].clone();
+        here.step = Some(Step::new(next, version, own, changes, false));
         Ok(Ok(Cut {
             position: next,
             heads: Some(heads),
@@ -760,14 +782,8 @@ mod tests {
         let one = Frontier::from([OpId([1; 32])]);
         let mut cut = Cut::new(position);
         let bare = cut.charge().unwrap();
-        cut.step = Some(Step {
-            next: position,
-            version: one.clone(),
-            heads: one,
-            changes: Changes::Tree(Vec::new()),
-            #[cfg(feature = "testkit")]
-            recorded: false,
-        });
+        let changes = Changes::Tree(Vec::new());
+        cut.step = Some(Step::new(position, one.clone(), one, changes, false));
         assert!(cut.charge().unwrap() >= bare + 2 * 11 * 32);
     }
 }

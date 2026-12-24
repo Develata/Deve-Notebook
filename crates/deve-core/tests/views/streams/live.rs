@@ -1338,6 +1338,49 @@ fn a_tree_step_is_not_kept_without_its_live_tree() {
     assert_eq!(stream.drain(&mut e), 1);
 }
 
+/// A step is charged from a size it was made with: a page walks no list.
+#[test]
+fn a_page_of_a_tree_step_does_not_walk_its_list() {
+    const NAMES: u64 = 16;
+    let w = World::build();
+    let (_dir, mut e) = engine(u64::MAX);
+    bootstrap(&mut e, &w);
+    admit_names(&mut e, &w, &["c0"]);
+    let mut stream = Follower::open(&mut e, MAIN, Scope::Tree);
+    e.view_get(MAIN, &At::Tip, Scope::Tree, None, NonZeroUsize::MIN)
+        .unwrap();
+    assert_eq!(stream.drain(&mut e), 0);
+    let mut tree: Frontier = [w.id("c0")].into();
+    let nodes: Vec<_> = (0..NAMES)
+        .map(|n| {
+            let mut node = w.get("c0").op.clone();
+            node.intent = IntentId::from_u64(9200 + n);
+            node.parents = tree.clone();
+            let Payload::Move(moved) = &mut node.payload else {
+                panic!("{:?}", node.payload)
+            };
+            moved.name = format!("n{n}.md");
+            let node = signed(node, "D1");
+            tree = [node.id].into();
+            node
+        })
+        .collect();
+    e.test_take_charged_changes();
+    admit(&mut e, &nodes.iter().collect::<Vec<_>>());
+    let mut pages = Pages::new(MOST_PAGES);
+    let mut count = 0;
+    loop {
+        count += 1;
+        match stream.page(&mut e, 1).1 {
+            Did::Part(next) => pages.follow(Some(&next)),
+            Did::Commit(..) => break,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(count, NAMES);
+    assert_eq!(e.test_take_charged_changes(), NAMES);
+}
+
 /// A recorded run the live view does not hold is corruption found after the
 /// commit: the call answers `StoreCorrupt`, no event of the commit is
 /// published, the handle stops, and the commit stands.
