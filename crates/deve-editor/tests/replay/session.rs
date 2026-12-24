@@ -354,9 +354,10 @@ impl Session {
 
     // Time.
 
-    /// The clock.
+    /// The clock. It never goes back.
     pub fn tick(&mut self, now: u64) {
-        self.now = now;
+        self.now = self.now.max(now);
+        let now = self.now;
         let late = |since| now - since >= SNAPSHOT_WITHIN;
         if self.gap.is_some_and(late) && self.access != Access::Paused {
             self.close();
@@ -539,6 +540,10 @@ impl Session {
         let answer = answer.filter(|answer| self.in_flight() == Some(answer.edit));
         let step = match (&self.flight, answer) {
             (Some(item), Some(answer)) => {
+                let end = Pos(report.len_after());
+                if answer.place.is_some_and(|place| place > end) {
+                    return Err(ChangeError::OutOfRange);
+                }
                 let (edit, step) = (joined(self.base().len(), [item]), item.step);
                 let shown = self.settle(&edit, &answer.names, &report)?;
                 self.steps.insert(step);

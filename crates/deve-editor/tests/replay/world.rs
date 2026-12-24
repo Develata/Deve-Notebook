@@ -623,12 +623,12 @@ impl World {
             (letter, Self::name(*char))
         });
         let answered = self.transit.as_ref().filter(|_| edit.is_some());
-        let what = match (draw % 4, first, answered) {
+        let what = match (draw % 5, first, answered) {
             // The first character twice.
             (0 | 1, Some((letter, name)), _) => {
                 report.delete(Pos(0), 1).unwrap();
                 report.insert(Pos(0), &letter, name).unwrap();
-                let at = Pos((visible.len() as u32).min(1 + u32::from(draw / 4) % 3));
+                let at = Pos((visible.len() as u32).min(1 + u32::from(draw / 5) % 3));
                 report.insert(at, &letter, name).unwrap();
                 "a name twice"
             }
@@ -644,6 +644,15 @@ impl World {
                 let place = None;
                 answer = Some(Answer { edit, names, place });
                 "an answer with wrong names"
+            }
+            // An answer that puts the caret behind the end.
+            (3, _, Some(transit)) => {
+                answer = Some(Answer {
+                    edit: transit.submission.edit,
+                    names: transit.names.clone(),
+                    place: Some(Pos(visible.len() as u32 + 1)),
+                });
+                "an answer with a wrong place"
             }
             _ => {
                 report = Builder::new(visible.len() as u32 + 1);

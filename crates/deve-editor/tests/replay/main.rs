@@ -83,6 +83,7 @@ fn the_cases_are_not_empty() {
         "a name twice",
         "a wrong length",
         "abandoned, and submitted",
+        "an answer with a wrong place",
         "an answer with wrong names",
         "answer with later commits",
         "answer without a commit",

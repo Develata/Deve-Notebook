@@ -486,6 +486,33 @@ fn a_held_report_can_be_wrong() {
     assert_eq!(drafts(&session), [("".into(), "hello".into())]);
 }
 
+/// An undo's answer can name a place that is not in the text.
+#[test]
+fn a_place_outside_the_text_does_not_fit() {
+    let mut session = Session::open(text(&[(1, "ab")]), 0);
+    session.undo(7);
+    let edit = session.submit().unwrap().edit;
+    let place = Some(Pos(3));
+    let mut outside = answer(edit, &[]).unwrap();
+    outside.place = place;
+    session.take(changed(0, Changes::identity(2), Some(outside)));
+    session.check();
+    let edit = Some(edit);
+    assert!(session.requests.contains(&Request::Resync { edit }));
+}
+
+/// A clock that goes back stands still.
+#[test]
+fn a_clock_that_goes_back_ends_nothing() {
+    let mut session = state(Life::Queued);
+    session.tick(5);
+    session.take(changed(7, report(2, 0, 0, "X", name(2, 0)), None));
+    session.tick(1);
+    assert!(!session.closed);
+    session.tick(5 + SNAPSHOT_WITHIN);
+    assert!(session.closed);
+}
+
 /// A call for a snapshot always ends. A pause does not count.
 #[test]
 fn a_snapshot_has_its_time() {
