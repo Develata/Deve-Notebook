@@ -509,6 +509,45 @@ fn decode_charge() {
     }
 }
 
+/// The records quote the default reservation and what it comes to; this keeps
+/// them as computed.
+#[test]
+fn the_documented_reservation_is_the_computed_one() {
+    fn grouped(n: u64) -> String {
+        let digits = n.to_string();
+        let mut out = String::new();
+        for (i, c) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i) % 3 == 0 {
+                out.push(',');
+            }
+            out.push(c);
+        }
+        out
+    }
+    let limits = HostLimits::default();
+    let (host, cost) = (limits.host_bytes(), limits.reservation_bytes());
+    let mib = |n: u64| (host + n * cost) as f64 / f64::from(1 << 20);
+    let part9 = include_str!("../../../../docs/work/2-p6-9.md");
+    for quoted in [
+        format!("A connection reserves {} bytes", grouped(cost)),
+        format!(
+            "is {} + n × {}: {:.1} MiB for 8, {:.1} MiB for 12.",
+            grouped(host),
+            grouped(cost),
+            mib(8),
+            mib(12)
+        ),
+        format!("{:.1} MiB at 12", mib(12)),
+    ] {
+        assert!(part9.contains(&quoted), "{quoted}");
+    }
+    let quoted = format!("{} bytes a connection by default", grouped(cost));
+    assert!(
+        include_str!("../../../../docs/work/2-p6.md").contains(&quoted),
+        "{quoted}"
+    );
+}
+
 #[test]
 fn reservations() {
     let cost = limits().reservation_bytes();

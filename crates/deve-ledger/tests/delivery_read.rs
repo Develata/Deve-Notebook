@@ -1,5 +1,7 @@
 //! P6 N1. Compare every prefix with raw cuts and with the signed input graph.
 #![cfg(all(feature = "store", feature = "testkit"))]
+#[path = "common/allocations.rs"]
+mod allocations;
 mod common;
 mod harness;
 mod support;
@@ -481,6 +483,28 @@ fn prefix_is_rechecked_even_at_tip() {
     );
     assert_eq!(state.position(), at);
     assert_eq!(state.heads(), &[Frontier::from([w.id("c0")])]);
+}
+
+/// What the delivery heads say they hold covers what dropping them frees.
+#[test]
+fn delivery_heads_say_what_they_hold() {
+    let w = World::build();
+    let (_dir, mut store) = create(DeliveryBudget::default());
+    let reader = store.reader();
+    let at = deliver(&mut store, &[w.get("g1"), w.get("c0")]).position();
+    let groups = [
+        (Target::Tree, branch("B")),
+        (Target::Tree, MAIN),
+        (w.get("t0").op.target, branch("B")),
+    ];
+    for some in 0..=groups.len() {
+        let state = open(&reader, at, &groups[..some]);
+        let said = state.heap_bytes();
+        let before = allocations::snapshot().live;
+        drop(state);
+        let freed = before.wrapping_sub(allocations::snapshot().live);
+        assert!(freed <= said, "{some} groups hold {freed}, over {said}");
+    }
 }
 
 #[test]

@@ -159,11 +159,11 @@ impl Changes {
 
     fn charge(&self) -> u64 {
         let bytes = match self {
-            Self::Text { runs, .. } => std::mem::size_of_val(runs.as_slice()),
+            Self::Text { runs, .. } => runs.capacity() * size_of::<RunEdit>(),
             Self::Tree(list) => {
                 let names = list.iter().flat_map(|c| [&c.before, &c.after]);
-                std::mem::size_of_val(list.as_slice())
-                    + names.flatten().map(|n| n.name.len()).sum::<usize>()
+                list.capacity() * size_of::<TreeChange>()
+                    + names.flatten().map(|n| n.name.capacity()).sum::<usize>()
             }
         };
         bytes as u64
@@ -212,11 +212,8 @@ impl Cut {
 
     /// Estimated bytes, or `None` when the view cannot say.
     pub(crate) fn charge(&self) -> Option<u64> {
-        let ids = |f: &Frontier| (f.len() * size_of::<OpId>()) as u64;
-        let heads = self
-            .heads
-            .as_ref()
-            .map_or(0, |h| h.heads().iter().map(ids).sum());
+        let ids = |f: &Frontier| f.heap_bytes() as u64;
+        let heads = self.heads.as_ref().map_or(0, |h| h.heap_bytes() as u64);
         let step = self
             .step
             .as_ref()
@@ -743,5 +740,34 @@ impl Engine {
             view,
             step: None,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deve_model::OpId;
+
+    /// What a stream's entry holds beside its view: each set of heads is a
+    /// tree of its own, with room for eleven names.
+    #[test]
+    fn a_cut_is_charged_for_the_nodes_its_sets_hold() {
+        let position = DeliveryPosition {
+            generation: [0; 16],
+            number: 0,
+            fingerprint: [0; 32],
+        };
+        let one = Frontier::from([OpId([1; 32])]);
+        let mut cut = Cut::new(position);
+        let bare = cut.charge().unwrap();
+        cut.step = Some(Step {
+            next: position,
+            version: one.clone(),
+            heads: one,
+            changes: Changes::Tree(Vec::new()),
+            #[cfg(feature = "testkit")]
+            recorded: false,
+        });
+        assert!(cut.charge().unwrap() >= bare + 2 * 11 * 32);
     }
 }

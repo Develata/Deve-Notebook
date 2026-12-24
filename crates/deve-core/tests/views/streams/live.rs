@@ -640,8 +640,9 @@ fn largest_stream_entry(e: &Engine) -> u64 {
         .unwrap_or(0)
 }
 
-/// A replica of `c0` after this insert is far over this.
-const NO_REPLICA: u64 = 1_024;
+/// A replica of `c0` after this insert is far over this, and an entry's sets
+/// of heads, each a tree of its own, are under it.
+const NO_REPLICA: u64 = 4_096;
 
 /// The document `c0` with 8,000 scalars, so that a replica of it shows.
 fn long_document(w: &World, budget: u64) -> (tempfile::TempDir, Engine, Scope) {

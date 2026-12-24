@@ -28,6 +28,23 @@ impl DeliveryHeads {
         self.position
     }
 
+    /// A bound on what this holds on the heap: the sets, their list and the
+    /// index of the groups they follow.
+    pub fn heap_bytes(&self) -> usize {
+        let sets: usize = self.heads.iter().map(Frontier::heap_bytes).sum();
+        // The index loses no entry: a table keeps one bucket in eight empty,
+        // one in the smallest.
+        let index = match self.affected.capacity() {
+            0 => 0,
+            n => {
+                let buckets = if n < 8 { n + 1 } else { n / 7 * 8 };
+                (buckets * size_of::<([u8; 49], Vec<usize>)>()).next_multiple_of(16) + buckets + 16
+            }
+        };
+        let slots: usize = self.affected.values().map(Vec::capacity).sum();
+        sets + index + slots * size_of::<usize>() + self.heads.capacity() * size_of::<Frontier>()
+    }
+
     /// One visible head set per requested (target, branch), in input order.
     pub fn heads(&self) -> &[Frontier] {
         &self.heads
