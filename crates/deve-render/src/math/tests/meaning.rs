@@ -118,6 +118,8 @@ fn both_ends_of_an_environment_have_one_name() {
 fn the_ends_of_environments_are_found_in_macros_and_in_each_other() {
     let other = r"\def\e{\end{cases}}\begin{cases*}1&a\e+y";
     assert_eq!(drawn(other).0, State::Marked);
+    let inner = r"\begin{matrix}\begin{cases*}1&a\end{cases}\end{matrix}";
+    assert_eq!(drawn(inner).0, State::Marked);
     is_clean(
         r"\begin{cases}\begin{cases*}1&a\end{cases*}&2\end{cases}",
         "{{1a2",

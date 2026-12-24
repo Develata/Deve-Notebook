@@ -103,5 +103,5 @@ fn signs_stand_where_latex_puts_them() {
         compared += latex.len();
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-    assert_eq!((PLACES.lines().count(), compared), (34, 136));
+    assert_eq!((PLACES.lines().count(), compared), (37, 151));
 }

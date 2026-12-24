@@ -142,8 +142,16 @@ fn the_formulas_of_old_definitions_go_with_them() {
     assert_eq!(first, all(0..8));
     // Used again, so the second one is the oldest.
     assert_eq!(layouts(&mut engine, 0), 0);
-    assert_eq!(layouts(&mut engine, 8), 1);
+    let [newest, second] = [0, 1].map(|n| Arc::downgrade(&engine.definitions(&text(n)).text.0));
+    assert_eq!(layouts(&mut engine, 0), 0);
+    (2..8).for_each(|n| assert_eq!(layouts(&mut engine, n), 0));
+    assert_eq!((layouts(&mut engine, 0), layouts(&mut engine, 8)), (0, 1));
     assert_eq!(engine.definitions.len(), 8);
+    // No key of a formula holds the text any more.
+    assert_eq!(
+        (newest.strong_count() > 0, second.strong_count()),
+        (true, 0)
+    );
     assert_eq!((layouts(&mut engine, 0), layouts(&mut engine, 1)), (0, 1));
 }
 

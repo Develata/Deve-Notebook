@@ -55,7 +55,7 @@ fn a_font_reaches_everything_inside_it() {
         // The inner font wins, and becomes bold where there is a bold one.
         (r"\boldsymbol{\mathrm{a}}", &[('a', MainBold)]),
         (r"\boldsymbol{\mathbb{R}}", &[('R', Ams)]),
-        (r"\boldsymbol{\mathcal{F}}", &[('F', Cal); 4]),
+        (r"\boldsymbol{\mathcal{F}}", &[('F', Cal); 3]),
         (
             r"\mathbf{a\mathrm{b}}",
             &[('a', MainBold), ('b', MainRegular)],
@@ -95,6 +95,17 @@ fn bold_twice_is_bold() {
             }
         }
     }
+    // Without a bold font, bold is three copies. So is `\pmb`, at any depth, and
+    // both together are nine at most.
+    let count = |source: &str| draw(source).items.len();
+    let counts = [
+        r"\pmb{x}",
+        r"\pmb{\pmb{x}}",
+        r"\pmb{\mathbf{\pmb{\text{\pmb{x}}}}}",
+        r"\pmb{\boldsymbol{\boldsymbol{\mathcal{F}}}}",
+        r"\boldsymbol{\boldsymbol{\pmb{\pmb{\mathcal{F}}}}}",
+    ];
+    assert_eq!(counts.map(count), [3, 3, 3, 9, 9]);
 }
 
 /// An operator in a font keeps the space around it.

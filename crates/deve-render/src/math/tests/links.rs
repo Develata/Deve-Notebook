@@ -119,8 +119,35 @@ fn links_are_found_wherever_they_stand() {
     let formula = draw(r"\href{u}{x}\tag{\href{v}{1}}");
     let seen = formula.links.iter().map(|l| (&*l.target, l.in_numbers));
     assert_eq!(seen.collect::<Vec<_>>(), [("u", false), ("v", true)]);
-    // The second layout, for a sign that the fonts lack, has them once as well.
-    assert_eq!(targets(&draw(r"中\href{u}{x}")).len(), 1);
+    // The place is that of all its copies.
+    let formula = draw(r"\pmb{\href{u}{x}}");
+    let [left, top, right, _] = formula.links[0].place;
+    let copies = formula.items.iter().map(|item| (item.x, item.y));
+    let copies: Vec<_> = copies.collect();
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
+    let (first, raised, last) = (copies[0], copies[1], copies[2]);
+    assert!(first.0 < raised.0 && raised.0 < last.0 && raised.1 < last.1);
+    let plain = draw("x");
+    assert!(near(left, first.0) && near(right, last.0 + plain.width));
+    assert!(near(top, raised.1 - plain.ascent));
+    // The second layout, for a sign that the fonts lack, has them once as well,
+    // and where they are then.
+    let host = |_| {
+        Some(HostGlyph {
+            width: 3.0,
+            ascent: 1.0,
+            descent: 0.0,
+        })
+    };
+    let mut engine = Engine::new(1 << 20);
+    let none = engine.definitions("");
+    let formula = engine.formula(ask(&none, r"中\href{u}{x}\tag*{中\href{v}{1}}"), &host);
+    let [body, number] = &*formula.links else {
+        panic!("two links");
+    };
+    for link in [body, number] {
+        assert!((link.place[0] - 3.0).abs() < 1e-5, "{:?}", link.place);
+    }
     // And what can be read of a formula with an error.
     let formula = draw(r"\foo+\href{u}{x}");
     assert_eq!((formula.state, formula.links.len()), (State::Marked, 1));

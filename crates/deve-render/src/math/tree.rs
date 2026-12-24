@@ -7,7 +7,7 @@
 use ratex_font::{FontId, get_char_metrics, get_symbol};
 use ratex_parser::{
     Mode, ParseNode,
-    parse_node::{ArrayTag, AtomFamily, ProofBranch},
+    parse_node::{ArrayTag, AtomFamily, Measurement, ProofBranch},
 };
 use ratex_types::color::Color;
 
@@ -28,16 +28,19 @@ pub(crate) struct Corrected {
 ///   keep their space. So does one alone in `\boldsymbol`.
 /// - A link is in the colour of links, and has a rectangle around it that names
 ///   its target. RaTeX would draw it blue and lose the target.
+/// - `\pmb` is bold, and one inside of another adds nothing. Otherwise every
+///   level would draw three times as much.
 pub(crate) fn correct(nodes: &mut [ParseNode]) -> Corrected {
     let (mut wrong, mut targets) = (false, Vec::new());
     for node in nodes {
-        wrong |= correct_node(node, &mut targets);
+        wrong |= correct_node(node, false, &mut targets);
     }
     Corrected { wrong, targets }
 }
 
-fn correct_node(node: &mut ParseNode, targets: &mut Vec<String>) -> bool {
+fn correct_node(node: &mut ParseNode, in_pmb: bool, targets: &mut Vec<String>) -> bool {
     let mut wrong = false;
+    let is_pmb = matches!(node, ParseNode::Pmb { .. });
     if let ParseNode::MClass { mclass, body, .. } = node
         && let [ParseNode::Font { font, body, .. }] = body.as_slice()
         && Font::named(font) == Some(Font::Bold)
@@ -46,7 +49,9 @@ fn correct_node(node: &mut ParseNode, targets: &mut Vec<String>) -> bool {
         class_of(family).clone_into(mclass);
     }
     // The inner nodes first: what a font adds is not to be corrected again.
-    children(node, &mut |child, _| wrong |= correct_node(child, targets));
+    children(node, &mut |child, _| {
+        wrong |= correct_node(child, in_pmb || is_pmb, targets);
+    });
     match node {
         ParseNode::Op {
             limits,
@@ -108,13 +113,20 @@ fn correct_node(node: &mut ParseNode, targets: &mut Vec<String>) -> bool {
                 body: std::mem::take(body),
                 loc: None,
             };
-            // In a group, so that it is an ordinary sign to its neighbours.
-            *node = group(vec![ParseNode::Html {
+            // The colour makes it an ordinary sign to its neighbours.
+            *node = ParseNode::Html {
                 mode: Mode::Math,
                 attributes: [("style".to_owned(), style)].into(),
                 body: vec![body],
                 loc: None,
-            }]);
+            };
+        }
+        ParseNode::Pmb { mclass, body, .. } => {
+            let body = group(std::mem::take(body));
+            *node = match in_pmb {
+                true => body,
+                false => thick(mclass, body),
+            };
         }
         ParseNode::Font { font, body, .. } => {
             if let Some(font) = Font::named(font).filter(|font| !is_word(body, *font == Font::Bold))
@@ -251,9 +263,9 @@ impl Font {
     fn push(self, node: &mut ParseNode) {
         match node {
             _ if is_sign(node) => self.push_sign(node),
-            // An inner `\boldsymbol` did it. Once more would draw it four times
+            // An inner `\boldsymbol` did it. Once more would draw it three times
             // as often at every level.
-            ParseNode::Pmb { body, .. } if self == Self::Bold && is_thick(body) => {}
+            ParseNode::MClass { body, .. } if self == Self::Bold && is_thick(body) => {}
             // The inner font wins, and is made bold if it can be.
             ParseNode::Font { font, body, .. } => {
                 if self == Self::Bold {
@@ -266,7 +278,7 @@ impl Font {
                                 body: std::mem::replace(body, Box::new(blank())),
                                 loc: None,
                             };
-                            *node = thick(inner);
+                            *node = thick("mord", inner);
                         }
                         _ => {}
                     }
@@ -355,20 +367,63 @@ fn font(name: &str, body: ParseNode) -> ParseNode {
     }
 }
 
-/// Drawn four times, a little apart: bold for want of a bold font.
-fn thick(body: ParseNode) -> ParseNode {
-    let twice = |body| ParseNode::Pmb {
-        mode: Mode::Math,
-        mclass: "mord".to_owned(),
-        body: vec![body],
+/// `body` three times, a little apart, in the width of one: bold for want of a
+/// bold font. The distances are those of `\pmb` in amsbsy.
+///
+/// RaTeX has a node for it, but draws its copies at one and the same place.
+fn thick(class: &str, body: ParseNode) -> ParseNode {
+    let mode = Mode::Math;
+    let mu = |number| Measurement {
+        number,
+        unit: "mu".to_owned(),
+    };
+    let kern = |number| ParseNode::Kern {
+        mode,
+        dimension: mu(number),
         loc: None,
     };
-    twice(twice(body))
+    let lap = |body| ParseNode::Lap {
+        mode,
+        alignment: "rlap".to_owned(),
+        body: Box::new(body),
+        loc: None,
+    };
+    let raised = ParseNode::RaiseBox {
+        mode,
+        dy: mu(0.5),
+        body: Box::new(lap(body.clone())),
+        loc: None,
+    };
+    ParseNode::MClass {
+        mode,
+        mclass: class.to_owned(),
+        body: vec![
+            kern(-0.8),
+            lap(body.clone()),
+            kern(0.4),
+            raised,
+            kern(0.4),
+            body,
+        ],
+        is_character_box: false,
+        loc: None,
+    }
 }
 
-/// Whether `body` is in the outer half of what [`thick`] makes.
+/// Whether `body` is that of what [`thick`] makes of a sign.
 fn is_thick(body: &[ParseNode]) -> bool {
-    matches!(body, [ParseNode::Pmb { body, .. }] if matches!(body.as_slice(), [ParseNode::Font { .. }]))
+    use ParseNode::{Font, Kern, Lap, RaiseBox};
+    matches!(
+        body,
+        [
+            Kern { .. },
+            Lap { .. },
+            Kern { .. },
+            RaiseBox { .. },
+            Kern { .. },
+            Font { .. }
+        ]
+    )
 }
 
 fn class_of(family: AtomFamily) -> &'static str {

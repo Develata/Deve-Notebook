@@ -20,7 +20,7 @@
 \boldsymbol{x_{n+1}}	Clean	2.237 0.444 0.243	xn+1	2.440 0.444 0.273
 \boldsymbol{\hat{\beta}}	Clean	0.694 0.958 0.194	β^	0.694 0.944 0.194
 \boldsymbol{\sin x}	Clean	2.238 0.694 0.000	sinx	2.238 0.694 0.000
-\boldsymbol{\mathcal{F}}	Clean	0.818 0.683 0.000	FFFF	0.916 0.686 0.000
+\boldsymbol{\mathcal{F}}	Clean	0.818 0.711 0.000	FFF	0.916 0.686 0.000
 \boldsymbol{\mathrm{ab}}	Clean	1.198 0.694 0.000	ab	1.198 0.694 0.000
 \boldsymbol{\mathbb{R}}	Clean	0.722 0.689 0.000	R	0.722 0.689 0.000
 \mathbb{1}	Clean	0.500 0.666 0.000	~	0.722 0.689 0.000

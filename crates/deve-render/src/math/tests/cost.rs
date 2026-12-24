@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 
-use super::{hostile::Dice, *};
+use super::{super::structure::Structure, hostile::Dice, *};
 
 /// How often a unit or a repair was looked at for each reading and each byte of
 /// the source.
@@ -80,4 +80,17 @@ fn the_host_is_asked_once_for_each_sign() {
     assert_eq!(asked(&"中".repeat(500)), 1);
     let different: String = ('\u{4E00}'..).take(500).collect();
     assert_eq!(asked(&different.repeat(2)), 500);
+}
+
+/// Without a bound a repair that does not help could be made for ever.
+#[test]
+fn one_place_is_filled_three_times_at_most() {
+    let mut cells = Structure::of(r"\frac&a").expect("a short text");
+    assert_eq!((0..10).filter(|_| cells.fill_cells()).count(), 3);
+    let mut end = Structure::of(r"\frac").expect("a short text");
+    let fills = (0..10).filter(|_| {
+        let place = end.after_ends(5);
+        end.fill((5, place), "{}")
+    });
+    assert_eq!(fills.count(), 3);
 }
