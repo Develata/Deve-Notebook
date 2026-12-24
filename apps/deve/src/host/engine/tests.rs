@@ -207,7 +207,6 @@ impl Db {
         inbox
     }
 
-    /// A connection that has not said `hello` yet.
     /// Registers a connection and serves one end of a pipe: the other end,
     /// and the driver.
     fn served(&self, worker: &Worker, conn: u64) -> (DuplexStream, Driver) {
@@ -241,6 +240,7 @@ impl Db {
         ));
         (io, driver)
     }
+    /// A connection that has not said `hello` yet.
     async fn dial(&self, worker: &Worker, conn: u64) -> Peer {
         let (io, driver) = self.served(worker, conn);
         Peer {
@@ -1122,6 +1122,91 @@ fn a_greeting_that_tells_of_the_failure_comes_behind_the_cause() {
         a.disconnect().await;
         worker.queue.wait_idle().await;
         assert!(worker.shutdown().is_err());
+    });
+}
+
+/// A connection accepted before the failure and registered after it: a `hello`
+/// that reads the failed watch is answered `StoreStopped` there, and no later
+/// call of it is answered at all.
+#[test]
+fn a_connection_greeted_before_its_registration_is_answered_only_at_hello() {
+    run(async {
+        let db = Db::new();
+        let mut store = db.store();
+        store.fail_settlement_at(SettlementFault::AfterCommit);
+        let (seen, mut points) = tokio::sync::mpsc::unbounded_channel();
+        let (reached, held) = tokio::sync::oneshot::channel();
+        let (release, gate) = std::sync::mpsc::channel();
+        // Held at the registration of connection 8, ahead of that of 9.
+        let hooks = HoldAt {
+            point: Point::Halt(8),
+            seen,
+            held: Mutex::new(Some((reached, gate))),
+        };
+        let mut worker = db.start(db.engine(store), Arc::new(|| Some(1)), Arc::new(hooks));
+        let mut a = db.connect(&worker, 1).await;
+        let entry = Call::EntrySubmit(db.entry(1, &db.grant(1, Frontier::root())));
+        let _ = a.call(&entry).await;
+        (&mut worker.stopped).await.unwrap();
+        let _held_up = db.register(&worker, 8);
+        held.await.unwrap();
+        let mut b = db.wire(&worker, 9).await;
+        while points.try_recv().is_ok() {}
+        b.say("h", &hello()).await;
+        while points.recv().await != Some(Point::Queued) {}
+        b.say("s", &Call::RepoStatus(Empty {})).await;
+        release.send(()).unwrap();
+        let answer = b.answer("h").await;
+        assert_eq!(answer["error"]["message"], "StoreStopped", "{answer}");
+        let (done, drained) = oneshot::channel();
+        worker.queue.send(Job::Drain(done));
+        // The next frame is the Close: the later call has no answer.
+        b.closed_for(ErrorCode::StoreIo).await;
+        a.disconnect().await;
+        b.disconnect().await;
+        worker.queue.send(Job::Closed(8));
+        drained.await.unwrap();
+        worker.queue.wait_idle().await;
+        assert!(worker.shutdown().is_err());
+    });
+}
+
+/// A drain that arrives while a write is on does not close ahead of its answer,
+/// nor ahead of the answer of one queued behind it.
+#[test]
+fn a_drain_closes_behind_the_answer_of_every_write_it_found() {
+    run(async {
+        let db = Db::new();
+        let (clock, running, release) = held_clock();
+        let (events, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let worker = db.start(db.engine(db.store()), clock, Arc::new(Events(events)));
+        let mut a = db.wire(&worker, 1).await;
+        let mut b = db.wire(&worker, 2).await;
+        for peer in [&mut a, &mut b] {
+            peer.say("h", &hello()).await;
+            assert!(peer.answer("h").await["result"].is_object());
+        }
+        let genesis = db.grant(1, Frontier::root());
+        let first = Call::EntrySubmit(db.entry(1, &genesis));
+        let second = Call::EntrySubmit(db.entry(2, &db.grant(2, [op_id(&genesis)].into())));
+        a.say("w", &first).await;
+        running.await.unwrap();
+        while rx.try_recv().is_ok() {}
+        b.say("w", &second).await;
+        assert_eq!(rx.recv().await, Some(Point::Queued));
+        let (done, drained) = oneshot::channel();
+        worker.queue.send(Job::Drain(done));
+        release.send(()).unwrap();
+        for peer in [&mut a, &mut b] {
+            let answer = peer.answer("w").await;
+            assert!(answer["result"].is_object(), "{answer}");
+            assert_eq!(peer.hear().await, (8, 1001_u16.to_be_bytes().to_vec()));
+        }
+        a.disconnect().await;
+        b.disconnect().await;
+        drained.await.unwrap();
+        worker.queue.wait_idle().await;
+        worker.shutdown().unwrap();
     });
 }
 

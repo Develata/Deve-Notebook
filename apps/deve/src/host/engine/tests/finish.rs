@@ -358,3 +358,84 @@ fn a_failed_run_of_pushes_tells_every_connection() {
         assert!(worker.shutdown().is_err());
     });
 }
+
+/// The three places that can find the store failed, and one order after each:
+/// every connection has the cause before the greeting's watch says it, before
+/// the host is told to stop and before the next answer.
+#[cfg(feature = "testkit")]
+#[test]
+fn every_failure_is_broadcast_before_it_is_said_elsewhere() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Site {
+        Write,
+        Refresh,
+        Run,
+    }
+    run(async {
+        for site in [Site::Write, Site::Refresh, Site::Run] {
+            let db = Db::new();
+            let mut store = db.store();
+            if site == Site::Write {
+                store.fail_settlement_at(SettlementFault::AfterCommit);
+            }
+            let engine = Engine::new(
+                store,
+                db.dir.path(),
+                8 << 20,
+                Box::new(DeviceKey::open(&db.config.device_dir).unwrap()),
+                Box::new(|| Some(1)),
+            )
+            .unwrap();
+            let host = db.context.host_key;
+            let session = engine.open_session(host).unwrap();
+            let (seen, mut points) = tokio::sync::mpsc::unbounded_channel();
+            let (reached, held) = tokio::sync::oneshot::channel();
+            let (release, gate) = std::sync::mpsc::channel();
+            // The connection that is served is the last the broadcast comes to.
+            let hooks = HoldAt {
+                point: Point::Halt(1),
+                seen,
+                held: Mutex::new(Some((reached, gate))),
+            };
+            let services = Services {
+                clock: Arc::new(|| Some(1)),
+                hooks: Arc::new(hooks),
+                log: None,
+                scope: Some(Box::new(move |run| {
+                    faults::REFRESH.set(site == Site::Refresh);
+                    faults::PULL.set(site == Site::Run);
+                    run()
+                })),
+            };
+            let instance = &db.context.instance.0;
+            let mut worker =
+                Worker::start(engine, session, host, &db.config, instance, services).unwrap();
+            let _idle = db.register(&worker, 2);
+            let mut a = db.connect(&worker, 1).await;
+            let call = match site {
+                Site::Run => Call::StreamOpen(StreamOpen {
+                    branch: BranchId::MAIN,
+                    scope: Scope::Tree,
+                    window_bytes: 2 << 20,
+                }),
+                _ => Call::EntrySubmit(db.entry(1, &db.grant(1, Frontier::root()))),
+            };
+            let failing = tokio::task::spawn_local(async move {
+                let _ = a.client.call(&call).await;
+                a
+            });
+            held.await.unwrap();
+            assert!(worker.hello.borrow().is_ok(), "{site:?}: the watch");
+            assert!(worker.stopped.try_recv().is_err(), "{site:?}: the stop");
+            let answered =
+                std::iter::from_fn(|| points.try_recv().ok()).any(|p| p == Point::Answer(1));
+            assert!(!answered, "{site:?}: the answer");
+            release.send(()).unwrap();
+            (&mut worker.stopped).await.unwrap();
+            failing.await.unwrap().disconnect().await;
+            worker.queue.send(Job::Closed(2));
+            worker.queue.wait_idle().await;
+            assert!(worker.shutdown().is_err());
+        }
+    });
+}

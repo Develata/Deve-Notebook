@@ -262,6 +262,11 @@ impl Client {
     }
 
     fn send(&mut self, completion: Completion, hooks: &dyn Hooks) {
+        // The driver reads nothing behind it, and nothing is owed there: a call
+        // read once the stop has begun is dropped, those read before are in the
+        // list ahead of the Drain, and a list is retired only when empty, never
+        // between a job and its answer.
+        debug_assert!(!self.sent_close, "nothing follows a Close");
         let point = match &completion {
             Completion::Answer(_) | Completion::Resumed(..) => {
                 self.busy = true;
