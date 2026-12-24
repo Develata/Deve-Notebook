@@ -190,7 +190,8 @@ fn ipc_fatal_drops_queued_pushes() {
         assert!(!cut);
         assert_eq!(opcodes.last(), Some(&8), "no Close");
         let pushes = opcodes.iter().filter(|o| **o == 1).count();
-        assert!((1..6).contains(&pushes), "{pushes} pushes");
+        // The begin, and the part the socket was taking.
+        assert!((1..=2).contains(&pushes), "{pushes} pushes");
         stopped_by(host);
     });
 }
