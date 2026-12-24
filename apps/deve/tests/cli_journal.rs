@@ -8,15 +8,15 @@ mod common;
 use common::{
     Fixture, Running, WAIT,
     cli::{ask, asked, last_line, result, root, said},
-    faults::{COMMIT_ERRORS, commit_failing, stopped_by},
+    faults::{COMMIT_ERRORS, CommitError, commit_failing, stopped_by},
     host::{command, grant::grant, raw_to},
     reads::{Peer, committed, make, node, splice},
     recovery::{Resend, Unresolved, pages},
     relay::{Fate, answered, behind, method},
     writes::{
-        Gate, Lossy, about, action, base, commits, copy_store, create_left, created, end_host,
-        entries, files, heard, in_list, inside, is, leave, leave_of, list, listing, request,
-        request_of, sent, settled, status_of, table, tell, text, with_cli,
+        Gate, Lossy, about, action, base, commits, copy_store, create_left, created, entries,
+        files, heard, in_list, inside, is, leave, leave_of, list, listing, request, request_of,
+        sent, settled, status_of, table, tell, text, with_cli,
     },
 };
 use deve_app::{
@@ -1257,15 +1257,36 @@ fn cli_journal_result_unprinted() {
 fn cli_journal_commit_error_resend() {
     with_cli(async {
         for error in COMMIT_ERRORS {
-            let f = Fixture::initialized();
+            let mut f = Fixture::initialized();
+            let (front, seen) = behind(&mut f, |_| Fate::Pass);
             let host = commit_failing(&f, error);
-            let told = tell(&f, &["doc", "create"], &["--path", "/a"]);
-            assert_eq!(told.exit, 0, "{error:?}: {told:?}");
-            let settled = told.own();
+            let mut line = ask(&front, &["doc", "create"], &["--path", "/a"]);
+            line.arg("--json");
+            let command = Running::spawn(line);
             let _ = stopped_by(host);
-            assert!(entries(&f).is_empty());
-            // The product host that the CLI started, and then a fresh one.
-            end_host(&f).await;
+            let host = f.start();
+            let out = command.output(Instant::now() + WAIT);
+            let told = heard(0, &String::from_utf8(out.stdout).unwrap());
+            let settled = told.own();
+            assert!(entries(&front).is_empty());
+
+            // It asks first, and then sends what it sent before, if the host has nothing.
+            let calls = seen.calls().into_iter();
+            let mut calls: Vec<_> = calls
+                .skip_while(|call| call["method"] != "doc.create")
+                .map(|call| (call["method"].clone(), call["params"].clone()))
+                .collect();
+            let (_, first) = calls.remove(0);
+            let status = json!({"request_id": first["request_id"], "digest": first["digest"]});
+            assert_eq!(calls[0].0, "hello", "{error:?}");
+            assert_eq!(calls[1], (json!("request.status"), status), "{error:?}");
+            let again = match error {
+                CommitError::Refused => vec![(json!("doc.create"), first)],
+                CommitError::Published | CommitError::Returned => Vec::new(),
+            };
+            assert_eq!(calls[2..], again, "{error:?}");
+
+            drop(host);
             let host = f.start();
             let mut peer = host.client().await.0;
             let nodes = listing(&mut peer, NodeId::ROOT).await;

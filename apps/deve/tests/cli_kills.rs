@@ -173,64 +173,69 @@ fn entry_left(f: &Fixture) -> String {
     name.expect("an entry")
 }
 
-/// The commands on the journal, killed at each step of their work on one entry.
 #[test]
-fn a_killed_command_on_the_journal_can_be_run_again() {
-    with_cli(async {
-        for command in ["resend", "abandon"] {
-            let f = Fixture::initialized();
-            let host = f.start();
-            let mut peer = host.client().await.0;
-            for stop in 1.. {
-                assert!(stop < 50);
-                let dir = format!("/{stop}");
-                let made = commits(&f, &["dir", "create"], &["--path", &dir]);
-                let path = format!("{dir}/a");
-                let line = ask(&f, &["doc", "create"], &["--path", &path]);
-                let mark = f.base.path().join(format!("mark{stop}"));
-                let out = f.base.path().join(format!("out{stop}"));
-                // An entry whose request committed, and whose result nobody was given.
-                let step = killed(&line, 4, &mark, &out);
-                assert_eq!(step.as_deref(), Ok("Send"));
-                let entry = entries(&f).remove(0);
-                fs::remove_file(&mark).unwrap();
-                let mut line = ask(&f, &["request", command], &[&entry]);
-                line.arg("--json");
-                let step = killed(&line, stop, &mark, &out);
-                let ended = step.is_err();
-                // Who gives the result, and who takes the entry then, does it in this order.
-                let told = match &step {
-                    Ok(step) => is_given(step),
-                    Err(exit) => *exit == 0,
-                };
-                assert_eq!(given(&out).len(), usize::from(told), "{command} {step:?}");
-                let gone = match &step {
-                    Ok(step) => step.starts_with("Unlink") || step.starts_with("SyncGone"),
-                    Err(_) => command == "abandon",
-                };
-                let left = !entries(&f).is_empty();
-                assert_eq!(left, !gone, "{command} {step:?}");
-                let again = tell(&f, &["request", command], &[&entry]);
-                match left {
-                    true => assert_eq!(again.exit, 0, "{again:?}"),
-                    false => assert_eq!(again.code(), "EntryNotFound"),
-                }
-                assert_eq!(listing(&mut peer, created(&made)).await.len(), 1);
-                let rerun = tell(&f, &["doc", "create"], &["--path", &path]);
-                let code = match command {
-                    "resend" => "RecoveredPending",
-                    _ => "NameExists",
-                };
-                assert_eq!(rerun.code(), code, "{rerun:?}");
-                assert_eq!(listing(&mut peer, created(&made)).await.len(), 1);
-                assert!(entries(&f).is_empty());
-                if ended {
-                    assert!(stop > 4, "{command} has more steps than {stop}");
-                    break;
-                }
-            }
+fn a_killed_resend_can_be_run_again() {
+    with_cli(killed_on_the_journal("resend"));
+}
+
+#[test]
+fn a_killed_abandon_can_be_run_again() {
+    with_cli(killed_on_the_journal("abandon"));
+}
+
+/// A command on the journal, killed at each step of its work on one entry.
+async fn killed_on_the_journal(command: &str) {
+    let f = Fixture::initialized();
+    let host = f.start();
+    let mut peer = host.client().await.0;
+    for stop in 1.. {
+        assert!(stop < 50);
+        let dir = format!("/{stop}");
+        let made = commits(&f, &["dir", "create"], &["--path", &dir]);
+        let path = format!("{dir}/a");
+        let line = ask(&f, &["doc", "create"], &["--path", &path]);
+        let mark = f.base.path().join(format!("mark{stop}"));
+        let out = f.base.path().join(format!("out{stop}"));
+        // An entry whose request committed, and whose result nobody was given.
+        let step = killed(&line, 4, &mark, &out);
+        assert_eq!(step.as_deref(), Ok("Send"));
+        let entry = entries(&f).remove(0);
+        fs::remove_file(&mark).unwrap();
+        let mut line = ask(&f, &["request", command], &[&entry]);
+        line.arg("--json");
+        let step = killed(&line, stop, &mark, &out);
+        let ended = step.is_err();
+        // Who gives the result, and who takes the entry then, does it in this order.
+        let told = match &step {
+            Ok(step) => is_given(step),
+            Err(exit) => *exit == 0,
+        };
+        assert_eq!(given(&out).len(), usize::from(told), "{command} {step:?}");
+        let gone = match &step {
+            Ok(step) => step.starts_with("Unlink") || step.starts_with("SyncGone"),
+            Err(_) => command == "abandon",
+        };
+        let left = !entries(&f).is_empty();
+        assert_eq!(left, !gone, "{command} {step:?}");
+        let again = tell(&f, &["request", command], &[&entry]);
+        match left {
+            true => assert_eq!(again.exit, 0, "{again:?}"),
+            false => assert_eq!(again.code(), "EntryNotFound"),
         }
-    });
+        assert_eq!(listing(&mut peer, created(&made)).await.len(), 1);
+        let rerun = tell(&f, &["doc", "create"], &["--path", &path]);
+        let code = match command {
+            "resend" => "RecoveredPending",
+            _ => "NameExists",
+        };
+        assert_eq!(rerun.code(), code, "{rerun:?}");
+        assert_eq!(listing(&mut peer, created(&made)).await.len(), 1);
+        assert!(entries(&f).is_empty());
+        if ended {
+            assert!(stop > 4, "{command} has more steps than {stop}");
+            break;
+        }
+    }
 }
 
 /// The document, its first version, and an edit of that one from a file.
