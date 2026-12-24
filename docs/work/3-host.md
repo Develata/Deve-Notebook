@@ -1,6 +1,6 @@
 # Phase 3 spec: the folder in the host, its commands, and iOS
 
-- **Status:** a proposal of 2026-12-24, for review. The plan is [3.md](3.md). Nothing of it is built.
+- **Status:** a proposal of 2026-12-24, revised on 2026-12-25 after a review. The plan is [3.md](3.md). Nothing of it is built.
 - **No number here has been measured.** They are measured once, at acceptance (D68).
 
 ## Who does what
@@ -25,7 +25,7 @@ One **folder thread** beside the engine thread of Phase 2. A host has one reposi
 ## Pace
 
 - **A document is published** when nothing has been entered for 2 seconds, and while somebody goes on typing at least every 30 seconds.
-- **Where it cannot be asked whether a file is open,** at most once in 30 seconds. That bounds the [old files](3-publish.md#the-old-file).
+- **Where it cannot be asked whether a file is open,** at most once in 30 seconds. That bounds the [old files](3-publish.md#the-disk-it-costs).
 - **Nothing is published while the file is unsettled:** it was changed less than 2 seconds ago, it is cut short and the 60 seconds are not over, or an old file waits to be taken in.
 
 ## Watcher and scan
@@ -37,17 +37,21 @@ One **folder thread** beside the engine thread of Phase 2. A host has one reposi
 - **What a scan misses:** on macOS a write through a mapping, until the program calls `msync` or ends. It is found then. On Windows there is no ctime of this kind; a change that keeps size and mtime is found there only by `deve folder scan --full`, which reads every file.
 - **The host's own changes** come back as events too. They cost a look at the file, and the record says that it is the same.
 - **inotify is asked for `EventKindMask::CORE`** only. Otherwise the scan wakes the watcher.
-- **Each scan begins at the folder itself:** its inode, and `folder.json`. On Linux a watcher follows a folder that was moved away and reports nothing of the one in its place.
+- **Each scan begins at the folder itself:** its inode, `folder.json`, the lock, and the [number of the run](3-publish.md#one-host-in-the-folder). On Linux a watcher follows a folder that was moved away and reports nothing of the one in its place.
 - **If the watcher cannot start** or runs out of watches (`max_user_watches`), scans run every 30 seconds instead, and `status` says `WatcherFailed`. Nothing else changes.
 
 ## When something fails
 
 | Fault | What stops | What `status` says | How it ends |
 |---|---|---|---|
-| Disk full, quota | This publish. `P` is unchanged, since `S` is written first | `FolderIo{ENOSPC}` and the document | Tried again |
-| Read-only folder or file, no permission | The same | `FolderIo{EACCES}` or `{EROFS}` | Tried again |
+| Disk full, quota, no permission, read-only, before the swap | This publish. The host has not touched `P` | `FolderIo` with the system's code, and the document | [Ends the publish](3-publish.md#after-a-crash-or-a-failed-call) and tries again |
+| The same, or a failed `fsync`, at the swap or after it | This document. `P` has the new text, or **is missing** if it failed between two renames | The same, and that the file is missing | The same function. The first thing that is tried again |
+| Little space left on the disk of the store | New publishes, and keeping bytes that are no text | `LowSpace` | By itself, when 256 MB are free |
+| Old files take 256 MB | New publishes | `OldFilesFull`, with the largest file and who has it open | When one goes. While a program holds them open there is no limit in time |
 | The store's disk is full | The host, as in Phase 2 (`StoreIo`) | – | Phase 2's rules. The folder is as after a kill |
 | The folder is gone, or another is in its place | Everything in the folder | `FolderHalted` | [3-names.md](3-names.md#a-file-is-gone) |
+| Another host has the lock | The folder is not opened | `FolderInUse` | Tried again |
+| The number of the run is a strange one | Everything in the folder | `FolderRestored` | `deve folder resume` ([3-publish.md](3-publish.md#after-a-restore-or-a-copy)) |
 | The watcher | Nothing | `WatcherFailed` | Started again at each full scan |
 | A path is blocked, a file is no text, the base is not representable | One document | `PathBlocked`, `NotUtf8`, `FileTooLarge`, `BaseNotRepresentable` | By itself or by command, as each section says |
 
@@ -57,19 +61,20 @@ One **folder thread** beside the engine thread of Phase 2. A host has one reposi
 ## Start and stop
 
 - **At the start** the host answers clients as soon as the store is open. The folder thread first settles the open publishes and old files, then scans. Until then `status` says `scanning`.
-- **At the stop** (`SIGTERM`, the drain of Phase 2) it finishes the step under way and begins no new one. What is left is found at the next start. It has no deadline of its own: killed at any point, the rules of a crash hold.
-- **A spawned host with a folder does not stop after ten minutes without a client.** Otherwise a save in the editor would be entered only when the next `deve` command runs. It costs one process that stays. After a reboot the first `deve` command starts it, until Phase 6 brings an app that does. **Proposed, for the owner;** it adds an exception to Q10 of Phase 2 (`2-p6.md`).
+- **At the stop** (`SIGTERM`, the drain of Phase 2) the folder thread begins no new step. The engine drains and closes the store as without a folder, and does not wait for it. The process then ends, at the latest 5 seconds later, in whatever step the folder thread is: the rules of a crash hold. A call into a file system that does not answer can keep the system from ending the process. The store is closed by then.
+- **A spawned host with a folder does not stop after ten minutes without a client.** Otherwise a save in the editor would be entered only when the next `deve` command runs. It costs one process that stays. After a reboot the first `deve` command starts it, until Phase 6 brings an app that does. **Proposed, for the owner (Q9);** it adds an exception to Q10 of Phase 2 (`2-p6.md`).
 
 ## Who signs
 
 - **The author** of an edit made in a file is an actor of kind external editor, one for each device. The device's key signs. The ledger says so for good, and undo by author can tell the files from the app.
+- **What this promises.** An edit that this host took from a file has that author, and no command that the host builds has it. It is no proof against somebody who has the device's key: a client may hand in entries that it has signed itself (S2), and the key's grant names the external editor too. The same is true today of every author in a grant.
 - **It needs a grant** with `MAIN`, any proposal, and the capabilities to edit text and tree. Only the root key signs grants.
   - **New repositories:** `init` puts the actor into the device's first grant. The first grant in B5's own vectors is of this form (`g1`).
   - **Repositories that exist:** `deve folder attach` asks for the root key once, as `deve grant` does. A host without root-key code, as on a server, answers `FolderAuthorMissing` and prints the `deve grant` command for a machine that has the key.
-- **S2 §1.2 has to change by one sentence.** The default binding takes the only author among the key's grants. With the second actor there would be two, and every command would answer `AuthorNotBound`. Proposed: actors of kind external editor do not count there. No other session can take that author, so no client can write in its name.
+- **S2 §1.2 has to change by one sentence.** The default binding takes the only author among the key's grants. With the second actor there would be two, and every command would answer `AuthorNotBound`. Proposed: actors of kind external editor do not count there, so no session is bound to one. The grant is checked in the transaction itself, at the writer's cut, like that of any request.
 - **If the grant is revoked or runs out,** nothing is taken in, and `status` says `FolderAuthorMissing`. The files stay as they are, and nothing is published over a changed one. Unchanged ones are still published.
 
-**Proposed, for the owner.** The alternative is to enter these edits in the person's name. It needs no grant, but gives up what architecture §6 says, and nobody could tell what was typed in the app from what a script wrote into the file.
+**Proposed, for the owner (Q1).** The alternative is to enter these edits in the person's name. It needs no grant, but gives up what architecture §6 says, and nobody could tell what was typed in the app from what a script wrote into the file.
 
 ## Commands
 
@@ -86,11 +91,11 @@ All are methods of the wire as well (`folder.*`), with the same codes, and take 
 | `deve folder restore [DOC]` | Writes files again: those that are missing, or one document under its best name. An existing file with other content is taken in first, as always, or kept if it is no text |
 | `deve folder kept`, `kept export`, `kept discard` | Bytes that are no text, and unknown files in `.deve/old/` |
 | `deve folder candidates [show]` | [Candidates](3-intake.md#asked-a-candidate), with the difference |
-| `deve folder marks [show\|clear]` | [Marks](3-intake.md#marks) |
+| `deve folder marks [show\|clear] [--saved-over]` | [Marks](3-intake.md#marks) |
 
 - **`repo.status` gets one line:** no folder, clean, how many documents wait or have a fault, or halted.
 - **The whole notebook as Markdown files** (`cli_export_inspect.d`) is `attach` on an empty directory and `detach`. A command of its own is not needed.
-- **New codes:** `FolderBoundElsewhere`, `FolderUnsettled`, `FolderUnsupported`, `FolderHalted`, `FolderIo`, `FolderAuthorMissing`, `OldFilesFull`, `PathBlocked`, `NotUtf8`, `FileTooLarge`, `KeptFull`, `Ignored`, `HardLinked`, `WatcherFailed`, `NoFolder`. They go into the one table of codes (S2, gate A4).
+- **New codes:** `FolderBoundElsewhere`, `FolderUnsettled`, `FolderUnsupported`, `FolderHalted`, `FolderInUse`, `FolderRestored`, `FolderIo`, `LowSpace`, `FolderAuthorMissing`, `OldFilesFull`, `PathBlocked`, `NotUtf8`, `FileTooLarge`, `KeptFull`, `Ignored`, `HardLinked`, `WatcherFailed`, `NoFolder`. They go into the one table of codes (S2, gate A4).
 
 ## Memory
 
