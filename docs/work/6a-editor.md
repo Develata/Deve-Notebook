@@ -162,7 +162,7 @@ pub enum Action {
 - **`Words`** is what a change took away and what it put there, piece by piece, in the letters of the text the user saw. It has no place: after a restart there is no revision to give it one.
 - **`Code`** is a string the editor does not interpret. It only hands it on to be shown (ADR 0023: errors stay codes).
 - **At the start** the host gives a snapshot, the access, the `Kept` that an earlier session left, whether it keeps backups, how long it may take for a snapshot, and two limits: the most bytes one edit may insert, and the most bytes that may be pending. At the second one the editor takes no more input and says so. It never drops text.
-- **Time** is a number of milliseconds that never goes back, passed with every call. The editor says when it next needs to be called, or never. It has no clock.
+- **Time** is a number of milliseconds that never goes back, passed with every call. If it does go back, the editor keeps the last one. The editor says when it next needs to be called, or never. It has no clock.
 - **Adding to it later.** A new `HostEvent`, or a new start value with a default, breaks no host, because hosts only make events. The states that a shell reads are `#[non_exhaustive]`. `Request` is not, on purpose: a host that does not know a request must find that out from the compiler.
 
 **What a host must do:**
@@ -260,7 +260,7 @@ An edit is **done** when an answer includes it, or when others have already done
 
 ### A gap
 
-It begins when a `Changed` does not start at the editor's head, or does not fit in its length or its names. The editor sends `Resync` once, naming the edit in flight, forgets what it held, ignores every `Changed` until the snapshot, and submits nothing. What was held can also turn out not to fit when it is about to show. That is a gap too.
+It begins when a `Changed` does not start at the editor's head, or does not fit in its length, its names or the place it gives the caret. The editor sends `Resync` once, naming the edit in flight, forgets what it held, ignores every `Changed` until the snapshot, and submits nothing. What was held can also turn out not to fit when it is about to show. That is a gap too.
 
 - **The snapshot says everything again,** also an answer that was in an ignored event: with an `answer`, the edit is in that text. Without one it is not, and its end is still to come. `Refused` and `Unknown` count as always. A snapshot can also come unasked, after a reset or a reconnect, with the same meaning.
 - **A gap ends.** If no snapshot comes within the time that the host gave, the session is over as after `Closed`: everything pending is in drafts, and the last screen can still be read. Time under `Paused` does not count, and the full time begins again after it.
@@ -415,7 +415,7 @@ They are ledger operations (D30): an undo is an op by its author, and takes back
 
 | Event | What the editor does | What the user sees |
 |---|---|---|
-| **A gap:** `from` is not the head, a length does not match, a position is out of range, names contradict each other | `Resync`, and waits for the snapshot. Typing goes on into the queue. | Nothing, or a short delay for others' changes |
+| **A gap:** `from` is not the head, a length does not match, a position or the caret's place is out of range, names contradict each other | `Resync`, and waits for the snapshot. Typing goes on into the queue. | Nothing, or a short delay for others' changes |
 | **A snapshot after a gap, a reset or a reconnect** | A report like any other, held like one while an edit is in flight. It keeps every character that stays. | Others' changes at once |
 | **No snapshot in time, or one that does not fit** | The session ends: everything pending becomes a draft. | The last screen, the draft, the reason, and a way to open the document again |
 | **The connection is lost, or the host cannot write now:** `Paused` | The open batch closes. What is pending stays in the view, marked. Nothing is submitted. | Read-only, with the text in place (ADR 0024) |
@@ -632,7 +632,7 @@ Outside this item's files:
 
 ## Questions for the owner
 
-Each has a recommendation. The interface is the same whichever way 1, 4, 5, 7, 8 and 9 are decided. Questions 5, 8 and 9 touch signed text.
+Each has a recommendation. The interface is the same whichever way 1, 4, 5, 7, 8 and 9 are decided. Questions 5, 8 and 9 touch signed text. Questions 10 to 12 are the three simplifications of this version. The text above is written as if the answer to them were yes.
 
 1. **May the editor send `merge: true` with every edit a person types?** *Recommended: yes.* S2 allows it for a person on `doc.edit`, but the CLI guards it with a typed confirmation, so using it for every keystroke is a new use. The reasons are under ["Deve's adapter"](#deves-adapter). Otherwise the adapter answers an overlap with "rebase and send again".
 2. **Other people's changes wait while an edit of yours is in flight.** *Recommended: yes.* It costs one round trip of delay while typing, and in return no visible text ever changes its order. If the host cannot write for an hour, they wait for an hour, unless you give the edit up.
@@ -640,13 +640,16 @@ Each has a recommendation. The interface is the same whichever way 1, 4, 5, 7, 8
 4. **The typing batch:** closed by a pause of 500 ms, a caret move, a change between inserting and deleting, any command, or an age of one second. An undo step ends at all of these except the age. *Recommended as a start*, to be revised once it can be tried.
 5. **What may be lost when the app is killed while the host answers slowly?** Edits go one at a time, so without more, everything typed since the last submission is lost, and that has no limit: on a slow link it can be a paragraph.
    - **(a) A journal and a backup file.** The loss is about one second. After a kill everything is settled by sending it again, so no draft says "may be in the document". The cost: each edit is written to the device's disk before it is sent, also on a local host, and the writes of (b) come on top.
-   - **(b) The backup file alone.** *Recommended.* The loss is the same. The cost: about one write a second at most while you type, and none for a short edit that the host answers within the second. After a kill, text of about the last second can come back marked "may be in the document", and you decide. It needs one reading of S2 §1.7 rule 2, that a client keeps a request's bytes "until a terminal receipt": here it keeps them only while it runs. (a) can come later, without a change to the interface.
-   - **(c) Accept the loss.** ADR 0024 would then have to say so.
+   - **(b) The backup file alone.** *Recommended.* The loss is the same. The cost: about one write a second at most while you type, and none for a short edit that the host answers within the second. After a kill, text of about the last second can come back marked "may be in the document", and you decide. **It does not meet S2 §1.7 rule 2 as that is written:** a client keeps a request's bytes until a terminal receipt, and here it keeps them only while it runs. So S2 needs a sentence for an editor's requests. (a) can come later, without a change to the interface.
+   - **(c) Accept the loss.** ADR 0024 would then have to say so, and S2 needs the same sentence as for (b).
    - In (a) and (b), text that is not signed yet lies on the device's disk, under the outbox's limits.
 6. **Undo shows nothing until the ledger answers.** *Recommended: yes.* On a local host the answer takes one commit. A guess could be wrong whenever others edited the same place.
 7. **May the tests of `deve-editor` depend on `deve-crdt`?** *Recommended: no, leave it to `E5`.* The brief allows `deve-model` at most. The comparison with the real engines ran once ([record](#record-e0)), and `E5` tests the editor against the whole host, which covers more.
 8. **ADR 0024 decision 6 says that a crash loses "only that window's last edit".** With one edit in flight and several short edits a second, the last second can be several edits. *Recommended: change it to "at most about the last second of typing"*, for (a) and (b) alike.
 9. **A request that can never be settled.** If the host refuses a request each time without a record, for example because its key is lost, S2 has no end for it: the client must keep the bytes, and `request abandon` refuses it as `unknown`. *Recommended: let the user discard it after being told what is not known*, as D51 did for three other cases. With 5 (b) the question arises only while the client runs.
+10. **Must every host give every character a name, always?** *Recommended: yes.* The editor then never guesses which character is which, and two blockers of the second review are gone with the guess. The cost falls on a host with a plain text. It needs an adapter that numbers its writes, and it can no longer say "I do not know". When another program changes its file, the adapter must decide what stayed, and if it decides badly, what the user typed last stays on screen beside text it does not belong to. The other way: names may be missing, and then the editor takes the unsent text out as a draft (["Which character is which"](#which-character-is-which)).
+11. **Is this interface for host-signed mode only, for now?** *Recommended: yes.* That mode never has an edit that waits for days, so `Waiting` is left out. The cost: the item for device-signed mode must add one event, one state and one duty, that the first report with anything of the edit carries its answer. Hosts written before that go on working. The other way: `Waiting` is signed now, before any host can try it (["Device-signed mode is open"](#device-signed-mode-is-open)).
+12. **Does an edit stay in flight when the host refuses it without a record,** for example because its clock is not available? *Recommended: yes.* The request is still open then, and S2 §1.7 does not let the same text go again under a new number. The cost: the document takes no input and others' changes wait, until the host succeeds or the user gives the edit up. `CommandNeedsHostSession` and `AuthorNotBound` do not go away in the same session, so there only a new session or giving up helps. The other way: the text leaves at once as a draft marked "may be in the document", also when the clock is back a second later.
 
 ## Open, not blocking
 
@@ -655,19 +658,19 @@ Each has a recommendation. The interface is the same whichever way 1, 4, 5, 7, 8
 
 ## Record: `E0`
 
-**Commits:** `5234e6e85`, `f66404498`, `438ad0bd0` (first version), `bd3e0eaa7` and `0f2e2ccba` (after the first review), `1a4801c92` (after the second).
+**Commits:** `5234e6e85`, `f66404498`, `438ad0bd0` (first version), `bd3e0eaa7` and `0f2e2ccba` (after the first review), `1a4801c92` and `072dbf693` (after the second).
 
 **What there is.** `Text`, `Pos` and `Byte`, `Selection`, movement by clusters and words, the names of characters (`Name`, `NameRun`, `Names`), `Changes` with its `Builder`, and two operations on them: `Confirmed::take` (the step to whatever the host reports) and `rebase` (carry the queue over a step). The crate offers no session and no host interface. The session of the replay is test code (`tests/replay/session.rs`), so that `E1` starts from the signed text and not from this model.
 
 **What the model leaves to `E1`:** batches (it joins the edits of a step more freely than ["Batches"](#batches) allows), the two limits, codes, and the lists of undos and redos.
 
-**Tests, all with fixed seeds:** 62 pass.
+**Tests, all with fixed seeds:** 64 pass.
 
 | Suite | Tests | Content |
 |---|---|---|
 | Unit tests | 7 | conversion of positions; clusters and words against the same rules on one string; the looks at chunks of names |
 | `tests/algebra.rs` | 27 | 11 properties, 16 examples |
-| `tests/replay` | 24 | 3,000 random sessions of up to 70 events; 1,200 more of 100 events, with a count that each case of the rule occurs at least 20 times; the life table and 16 named cases; two hosts, four tests; the client killed at every moment |
+| `tests/replay` | 26 | 3,000 random sessions of up to 70 events; 1,200 more of 100 events, with a count that each case of the rule occurs at least 20 times; the life table and 18 named cases; two hosts, four tests; the client killed at every moment |
 | `tests/allocations.rs` | 4 | a key, an answer and the movements, in documents of 2,000 and 2,000,000 scalars; the memory of the names |
 
 60,000 more random sessions with another seed ran once, without a finding.
@@ -687,11 +690,11 @@ Each has a recommendation. The interface is the same whichever way 1, 4, 5, 7, 8
 | Finding | What was wrong | What became of it |
 |---|---|---|
 | 1 | A host that renames a character loses a queued deletion in silence, and 16 bytes of an `OpId` prove no identity | **Limit stated:** duty 5 in both directions, and why it cannot be checked. Names have the whole 32 bytes. `another_name_is_another_character`, `a_renamed_letter_is_another_letter` |
-| 2 | A second copy of a name that was kept was not seen, and a deletion hit it | Every name that goes and comes is compared, also in the first snapshot. `a_name_is_there_once`, `names_that_contradict_are_refused` |
+| 2 | A second copy of a name that was kept was not seen, and a deletion hit it | Every name that goes and comes is compared, also in the first snapshot. `a_name_is_there_once`, `names_that_contradict_are_refused`. **Limit stated:** a second copy of a name in a part of the text that the report does not touch is found only by the next snapshot (["Which character is which"](#which-character-is-which)). |
 | 3 | An answer that named only a part of its text lost a deletion | An answer names everything or is refused. `every_character_has_a_name`, `a_deletion_follows_the_users_own_letter` |
 | 4 | The guess at unnamed text changed what typing deletes | There is no guess any more. `typing_replaces_what_was_selected` |
 | 5 | `Waiting` could show an edit twice | `Waiting` is gone. What must come with it is under ["Device-signed mode is open"](#device-signed-mode-is-open). |
-| 6 | A snapshot that never comes stopped the session for ever, and a change of a wrong length made the model panic | A time for the snapshot, and an end (["A gap"](#a-gap)). What does not fit is a gap or an end, never a panic. `a_snapshot_has_its_time`, `a_held_report_can_be_wrong` |
+| 6 | A snapshot that never comes stopped the session for ever, and a change of a wrong length made the model panic | A time for the snapshot, and an end (["A gap"](#a-gap)). What does not fit is a gap or an end, never a panic. `a_snapshot_has_its_time`, `a_held_report_can_be_wrong`. A last look found two more values of the host that made the model panic, a caret's place behind the text and a clock that goes back: `a_place_outside_the_text_does_not_fit`, `a_clock_that_goes_back_ends_nothing` |
 | 7 | An edit ended for a missing clock, and its text went again under a new number, against S2 §1.7 | Two ends, two owners. `Then::Wait` and the unsent state are gone. `a_pause_makes_no_new_edit`, `a_refused_edit_goes_again_as_a_new_one`, and the adapter's table |
 | 8 | One op of a duplicate edit was taken for all | The adapter asks for all ops (["Deve's adapter"](#deves-adapter)). The engine shows the case. |
 | 9 | "The same op is built again" is false after a restore | **Limit stated:** exactly once within the history that the ledger still has. The engine shows both sides. |
@@ -745,6 +748,8 @@ Each has a recommendation. The interface is the same whichever way 1, 4, 5, 7, 8
 | C6 | A snapshot has no time limit | replay, the life table, `a_snapshot_has_its_time` |
 | C6 | A pause counts as time for the snapshot | replay, `a_snapshot_has_its_time` |
 | C6 | The time goes on after a pause | replay, `a_snapshot_has_its_time` |
+| C6 | A caret's place outside the text is taken in | replay, `a_place_outside_the_text_does_not_fit` |
+| C6 | A clock can go back | `a_clock_that_goes_back_ends_nothing` |
 | C7 | A pause makes a new edit of an old one | replay, the life table, `a_pause_makes_no_new_edit` |
 | C7 | An edit without an answer goes again by itself | replay, the life table, `a_late_edit_is_there_once_with_its_rest` |
 | C10 | Drafts are carried over the raw report | replay, `a_snapshot_leaves_a_draft_its_place` |
@@ -768,4 +773,4 @@ Each has a recommendation. The interface is the same whichever way 1, 4, 5, 7, 8
 | none | A word is looked up in the whole text | allocations |
 | none | A word window trusts its cut | unit tests |
 
-57 of 58 are caught. C1, C5, C8 and C9 have no control: the first is a limit, the second is gone, and the other two concern the adapter, where the engine checks stand in. The changes for B5 to B9, B12, S2, C6, C7, C10 and C11 break the model session, which is test code. `E1` has to repeat them against the real one.
+59 of 60 are caught. C1, C5, C8 and C9 have no control: the first is a limit, the second is gone, and the other two concern the adapter, where the engine checks stand in. The changes for B5 to B9, B12, S2, C6, C7, C10 and C11 break the model session, which is test code. `E1` has to repeat them against the real one.
