@@ -637,6 +637,12 @@ impl Engine {
         WALKED.replace(0)
     }
 
+    /// Testkit: cache entries looked at for a stream's replica since last taken.
+    #[cfg(feature = "testkit")]
+    pub fn test_take_stream_visits(&self) -> u64 {
+        self.views.take_visits()
+    }
+
     /// Testkit: pages that found a step a commit recorded.
     #[cfg(feature = "testkit")]
     pub fn test_recorded_served(&self) -> u64 {

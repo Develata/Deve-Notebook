@@ -1381,6 +1381,47 @@ fn a_page_of_a_tree_step_does_not_walk_its_list() {
     assert_eq!(e.test_take_charged_changes(), NAMES);
 }
 
+/// A stream that reads its characters from another's replica finds it at
+/// once, however many cuts lie before it.
+#[test]
+fn a_replica_is_found_past_the_cuts_before_it() {
+    const BEHIND: u64 = 8;
+    let w = World::build();
+    let (_dir, mut e, scope) = long_document(&w, u64::MAX);
+    read_tip(&mut e, scope);
+    let mut leader = Follower::open(&mut e, MAIN, scope);
+    let mut follower = Follower::open(&mut e, MAIN, scope);
+    assert_eq!(leader.drain(&mut e), 0);
+    assert_eq!(follower.drain(&mut e), 0);
+    let mut long = prepends(&w, &mut e, 1, 0).remove(0).op;
+    long.payload = Payload::Insert {
+        pos: 0,
+        text: "y".repeat(16),
+    };
+    admit(&mut e, &[&signed(long, "D1")]);
+    assert_eq!(leader.drain(&mut e), 1);
+    e.evict_live_views();
+    for op in prepends(&w, &mut e, BEHIND, 1) {
+        admit(&mut e, &[&op]);
+        assert_eq!(leader.drain(&mut e), 1);
+    }
+    e.test_take_stream_visits();
+    e.take_view_work();
+    let mut pages = Pages::new(MOST_PAGES);
+    let mut count = 0;
+    loop {
+        count += 1;
+        match follower.page(&mut e, 1).1 {
+            Did::Part(next) => pages.follow(Some(&next)),
+            Did::Commit(..) => break,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(count, 16);
+    assert_eq!(e.take_view_work().loads, 0);
+    assert!(e.test_take_stream_visits() <= count);
+}
+
 /// A recorded run the live view does not hold is corruption found after the
 /// commit: the call answers `StoreCorrupt`, no event of the commit is
 /// published, the handle stops, and the commit stands.

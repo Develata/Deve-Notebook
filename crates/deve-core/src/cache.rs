@@ -106,6 +106,17 @@ impl Entry {
     }
 }
 
+/// The text replica of a stream's entry.
+fn text_of(entry: &Entry) -> Option<&TextView> {
+    match &entry.replica {
+        Replica::Cut(cut) => match &cut.view {
+            Some(CutView::Text(view)) => Some(view),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 #[cfg(feature = "testkit")]
 thread_local! {
     static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -239,6 +250,8 @@ pub(crate) struct Views {
     use_id: u128,
     by_use: BTreeSet<(u128, CacheKey)>,
     entries: BTreeMap<CacheKey, Entry>,
+    /// The entries at a delivery position that hold a text replica.
+    texts: BTreeSet<(Key, u64)>,
     main: Option<Entry>,
     applied: DeliveryPosition,
     tip: DeliveryPosition,
@@ -248,6 +261,8 @@ pub(crate) struct Views {
     marks: BTreeMap<Key, Mark>,
     mark_commits: u16,
     pub(crate) interest: Interest,
+    #[cfg(feature = "testkit")]
+    visits: std::cell::Cell<u64>,
 }
 
 impl Views {
@@ -259,6 +274,7 @@ impl Views {
             use_id: 0,
             by_use: BTreeSet::new(),
             entries: BTreeMap::new(),
+            texts: BTreeSet::new(),
             main: None,
             applied: position,
             tip: position,
@@ -266,6 +282,8 @@ impl Views {
             marks: BTreeMap::new(),
             mark_commits: MARK_COMMITS,
             interest: Interest::default(),
+            #[cfg(feature = "testkit")]
+            visits: std::cell::Cell::new(0),
         };
         reader.at_cut(|cut| {
             let heads = cut.heads(MAIN_TREE.0.target(), MAIN_TREE.1)?;
@@ -523,14 +541,26 @@ impl Views {
     /// A stream's view of a document at commit `number` or later: it holds
     /// every op admitted up to there.
     pub(crate) fn stream_text(&self, key: Key, number: u64) -> Option<&TextView> {
-        let mut streams = self.entries.range(At(key, number)..=At(key, u64::MAX));
-        streams.find_map(|(_, entry)| match &entry.replica {
-            Replica::Cut(cut) => match &cut.view {
-                Some(CutView::Text(view)) => Some(&**view),
-                _ => None,
-            },
-            _ => None,
-        })
+        let mut held = self.texts.range((key, number)..=(key, u64::MAX));
+        let found = held.next().and_then(|&(key, number)| {
+            #[cfg(feature = "testkit")]
+            self.visits.set(self.visits.get() + 1);
+            text_of(self.entries.get(&At(key, number))?)
+        });
+        #[cfg(feature = "testkit")]
+        {
+            let mut all = self.entries.range(At(key, number)..=At(key, u64::MAX));
+            let walked = all.find_map(|(_, entry)| text_of(entry));
+            let same = |a: &TextView, b: &TextView| std::ptr::eq(a, b);
+            assert_eq!(found.is_some(), walked.is_some(), "the index of text cuts");
+            assert!(found.zip(walked).is_none_or(|(a, b)| same(a, b)));
+        }
+        found
+    }
+
+    #[cfg(feature = "testkit")]
+    pub(crate) fn take_visits(&self) -> u64 {
+        self.visits.replace(0)
     }
 
     /// A stream's view of `key` at `heads`, counted as a load.
@@ -616,6 +646,7 @@ impl Views {
         self.bytes = 0;
         self.by_use.clear();
         self.entries.clear();
+        self.texts.clear();
         self.main = None;
         self.marks.clear();
     }
@@ -679,6 +710,9 @@ impl Views {
         }
         let entry = self.entries.remove(key)?;
         self.by_use.remove(&(entry.used, key.clone()));
+        if let At(key, number) = key {
+            self.texts.remove(&(*key, *number));
+        }
         self.bytes -= u128::from(entry.charge.expect("resident entry charge"));
         Some(entry)
     }
@@ -704,6 +738,11 @@ impl Views {
             entry.charge = Some(charge);
             self.bytes += u128::from(charge);
             self.by_use.insert((entry.used, key.clone()));
+            if let At(key, number) = &key
+                && text_of(&entry).is_some()
+            {
+                self.texts.insert((*key, *number));
+            }
             self.entries.insert(key, entry);
         }
     }
