@@ -12,7 +12,7 @@ use common::{
         refused_as, root, said,
     },
     deve, mode, no_acl, private, ready,
-    relay::{Fate, answered, behind, relay},
+    relay::{Fate, Seen, answered, behind, relay},
     spawned::Spawner,
     writes::copy_store,
 };
@@ -707,7 +707,18 @@ fn a_host_that_is_stopping_is_not_the_last_word() {
     let args = ["--store", front.store.to_str().unwrap(), "--repo", &f.pin()];
     let (exit, out, err) = said(status(&front, &args));
     assert_eq!((exit, &err[..]), (0, ""), "{out}");
-    assert_eq!(seen.methods(), ["hello", "hello", "repo.status"]);
+    assert_eq!(asked_after(&seen, 2), ["repo.status"]);
+}
+
+/// What was asked after at least this many times `hello`. There can be one more: the CLI
+/// starts a host beside one that is about to end. If the new one gives up while a `hello` is
+/// on its way, the CLI asks anew (`launch/decision.rs`).
+fn asked_after(seen: &Seen, hellos: usize) -> Vec<String> {
+    let mut methods = seen.methods();
+    let first = methods.iter().position(|method| method != "hello");
+    let first = first.unwrap_or(methods.len());
+    assert!(first >= hellos, "{methods:?}");
+    methods.split_off(first)
 }
 
 /// One that ends because its store is damaged says so, in an answer or in its Close. It may
@@ -735,8 +746,7 @@ fn a_host_that_stops_for_damage_is_believed() {
         if comes {
             let (exit, out, err) = said(status(&front, &args));
             assert_eq!((exit, &err[..]), (0, ""), "{out}");
-            let expected = ["hello", "hello", "hello", "repo.status"];
-            assert_eq!(seen.methods(), expected);
+            assert_eq!(asked_after(&seen, 3), ["repo.status"]);
             continue;
         }
         let args = [&args[..], &["--deadline-ms", "2000"]].concat();
@@ -761,7 +771,6 @@ fn damage_is_the_reason_of_a_read() {
     let lost: Says = |_| Fate::Cut;
     let fails: Says = |_| Fate::Close(1011, "StoreIo");
     // What the first hello gets, if not the host's own answer, and what the question gets.
-    // How often the CLI greets a host meanwhile is for the search to know.
     let cases: [(Option<Says>, Says, &str); 8] = [
         (None, answers, "StoreCorrupt"),
         (None, stops, "StoreCorrupt"),
@@ -790,9 +799,7 @@ fn damage_is_the_reason_of_a_read() {
         for part in advice {
             assert_eq!(said.contains(part), code == "StoreCorrupt", "{n}: {said}");
         }
-        let mut asked = seen.methods();
-        asked.retain(|method| method != "hello");
-        assert_eq!(asked, ["repo.status"], "{n}");
+        assert_eq!(asked_after(&seen, 1), ["repo.status"], "{n}");
     }
 }
 
