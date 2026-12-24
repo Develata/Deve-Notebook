@@ -148,3 +148,29 @@ This round supersedes, above: that the session asks its host whether the store h
 The fixes are commits `12b242c5e..c89002af6` on `p6-9-live-view`. **They have no independent review yet.** They touch `deve-core`, `deve-protocol` and the host.
 
 After the merge of `main` (`ecb08408f`, which also rewrites P7's `a_close_says_why` to send the cause by `Halt`), two commits more. `f7669b0fc` narrows the order check of `ipc_corruption_stop` and `ipc_read_io_stop` from three connections to two: the third only holds the engine and is dropped before the failure, so its disconnect can reach the engine first, as it did once in the run of the merge. `fe85cd49d` gives the row `ipc_drain_takes_no_call` the sentence `4656a6152` had rewritten, which only the acceptance check saw.
+
+## The last review
+
+- **What was reviewed:** the fixes of the third review, at `5c3873042`.
+- **Reviewer:** Codex, read-only, on the final tree and the difference. It built and ran nothing.
+- **Result:** seven blockers and three should-fixes. The owner decided that they are fixed and the part then lands, with no further round. Each blocker was reproduced by a failing test before its fix; none was refuted.
+
+| # | Finding | Answer |
+|---|---|---|
+| B1 | A connection registered after the failure was in no broadcast, and could be answered before it had the cause. | Real. The engine sends the `Halt` at registration, before anything else reaches that inbox (`a_connection_registered_after_the_failure_is_told_before_its_answer`). |
+| B2 | The greeting's watch said the failure before the inboxes did. | Real. A failure is only recorded where it is found; the broadcast comes first, then the watch and the host's stop (`a_greeting_does_not_tell_of_a_failure_ahead_of_the_engine`). Found while fixing it: a connection whose registration the engine had not come to read the failed watch and was answered with no `Halt` in its inbox. A `hello` that finds the failure is now answered by the engine, behind the registration (`a_greeting_that_tells_of_the_failure_comes_behind_the_cause`). |
+| B3 | A cause could follow a clean Close that the driver had taken, when it no longer read its inbox. | Real. `Completion::Close` carries its reason, decided when the engine issues it, and the driver takes nothing after it (`a_close_s_reason_is_the_one_known_when_it_was_issued`). The `Halt` before each Close and `Session::cause` are gone. A connection whose Close was issued before the failure is told 1001 (D121 (2)). |
+| B4 | A failed restoration replaced the storage error that stops the host. | Real. The first error is returned; after an ordinary judgment the restoration's is (`a_failed_restoration_does_not_replace_the_storage_error_before_it`: both fault points; an error of the preparation, one of a trial that has written, and an ordinary refusal; the rows unchanged after a reopening). |
+| B5 | A plain `stream.ack` passed a version without heads that was not installed. | Real. `Session` refuses it (`a_plain_ack_does_not_pass_a_version_that_is_not_installed`). The wire text already said so ("While it waits for the heads, it acknowledges nothing on that subscription past the corresponding `snapshot.end` or `commit.end`"). |
+| B6 | One subscription's events could keep another's owed ack waiting without end. | Real. Before an event is given, each subscription gets at most one ack, in order (`an_owed_ack_goes_out_before_the_next_event`, `an_owed_ack_goes_to_each_subscription_in_turn`, `an_owed_ack_does_not_pass_an_event_that_was_not_taken`). An event that is ready waits for at most one ack round trip for each open subscription: a count, not a time. |
+| B7 | A deadline that passed during the last read was cleared by the frame that read completed. | Real. The time of the read is compared with the deadline before the tracker moves, and late bytes are not given to the codec (`a_message_whose_last_read_ends_late_is_not_taken`). |
+
+**Should-fixes.** The unread call is now sent by a peer that writes its own frames, and the Close is the next frame it reads (`fatal_write_has_unknown_outcome_and_stops_the_queue`). A reset frees its events' room, and a session that closes drops what it had staged (`a_reset_and_a_closed_session_free_what_they_held`); a connection that fails in its transport keeps its staging until the `Client` is dropped. The promises on queued writes and late greetings are qualified in `2-p6.md` and, in commits of their own, in `2-p6-wire.md`, which is signed (D121 (2)).
+
+**Checked further**, at the request of the session that merges: the schedule of B1 and B2 together (`a_connection_greeted_before_its_registration_is_answered_only_at_hello`); one order after each of the three places that find the store failed (`every_failure_is_broadcast_before_it_is_said_elsewhere`); and that nothing is owed behind a Close, which the engine now asserts in debug builds (`a_drain_closes_behind_the_answer_of_every_write_it_found`).
+
+This round supersedes, above: 1 of the third review where it says that the `Halt` is sent again before each `Close` and that a `hello` read from the watch reorders nothing; and that review's first "Left" bullet.
+
+**Controls** of this round, fifteen, each failing its test: no `Halt` at registration; the watch before the broadcast; a failed `hello` answered on the I/O thread; a driver that takes a cause after a Close; a Close without its cause; the restoration's error first; an ack past a held end; an event before what is owed; what is owed always from the first subscription; an ack owed past an event not taken; late bytes taken; a reset that keeps its room; a closed session that keeps its staging; the host's stop said before the broadcast; a Close issued with work still in the list.
+
+**Review of these fixes.** The change to `deve-ledger` (B4, `471a34995`) gets one look of its own by Codex before the part lands (D121 (1)). The rest, in `deve-protocol` and the host, has no independent review.
