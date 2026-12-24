@@ -177,7 +177,7 @@ An edit shows at once. It goes through these states:
 2. Changes that arrive while it is in flight are composed into `H` and **not shown**.
 3. When it ends, everything known is applied at once. If it was accepted, the text becomes the host's text `T`, which includes it. If it was refused or unknown, the text becomes `S∘H`.
 4. The queue is carried over that step, and the next edit is submitted against the new revision.
-5. Where the queue and a foreign insertion meet in the same gap, **the queue's text goes first**. Text the queue deletes stays deleted, except for what others inserted inside it, which survives.
+5. Where the queue and a foreign insertion meet in the same gap, **the queue's text goes first**. A replacement keeps the place of what it replaces, on both sides: what others inserted directly before a word that the queue replaces stays before it, as in the ledger ([S2](2-s2.md) §2.2: `bc → Z` in `LXbcYR` gives `LXZYR`). Text the queue deletes stays deleted, except for what others inserted inside it, which survives.
 6. With nothing in flight, a change is shown when it arrives, by the same steps 4 and 5.
 
 **Why wait.** Suppose the text is `ab`, the user inserts `X` between the two, and someone else inserts `Y` in the same place. The ledger orders `X` and `Y` by its CRDT, and for concurrent inserts in one gap that can depend on their `OpId`s. In host-signed mode the client learns its own `OpId` only from the receipt. So nobody on the client can know whether `aXYb` or `aYXb` is right. An editor that shows `Y` at once must guess, and after a wrong guess the text moves under the caret. Waiting costs one round trip of delay for other people's changes, and only while the user is typing.

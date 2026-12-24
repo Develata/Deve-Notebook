@@ -367,6 +367,11 @@ impl<'a> Spans<'a> {
         (rest > 0).then_some(Span::Keep(rest))
     }
 
+    /// Whether the head is text that stands for a deleted stretch.
+    pub(crate) fn is_replacement(&self) -> bool {
+        matches!(self.head, Some(Span::Insert(_))) && self.changes.hunks[self.hunk].deleted > 0
+    }
+
     /// Takes the first `n` scalars off the head, and all of a shorter one.
     pub(crate) fn take(&mut self, n: u32) -> Option<Span<'a>> {
         let head = self.head?;

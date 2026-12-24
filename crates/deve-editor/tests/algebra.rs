@@ -119,19 +119,21 @@ fn both(before: &[Char], queued: &Changes, step: &Changes) -> Vec<(char, bool)> 
         for hunk in changes.hunks() {
             let (at, end) = (hunk.at.0, hunk.at.0 + hunk.deleted);
             gone[at as usize..end as usize].fill(true);
-            // In one gap: a replacement of what is before, then queued text,
-            // then a plain insertion, then the next character.
+            // In one gap: what replaces the stretch before it, then queued
+            // text, then a plain insertion, then what replaces the stretch
+            // behind it, then the next character.
             let key = match (mine, at < end) {
-                (true, _) => (at, 1),
                 (false, true) => (end, 0),
+                (true, false) => (at, 1),
                 (false, false) => (at, 2),
+                (true, true) => (at, 3),
             };
             items.extend(hunk.inserted.chars().map(|c| (key, c, mine)));
         }
     }
     for (index, char) in before.iter().enumerate() {
         if !gone[index] {
-            items.push(((index as u32, 3), char.2, false));
+            items.push(((index as u32, 4), char.2, false));
         }
     }
     items.sort_by_key(|item| item.0);
@@ -462,6 +464,17 @@ fn queued_text_goes_first_in_a_shared_gap() {
     assert_eq!(over.step.splices(), [splice(2, 0, "Y")]);
 }
 
+/// As the ledger places a replacement (S2 §2.2: `bc → Z` in `LXbcYR` gives
+/// `LXZYR`).
+#[test]
+fn a_queued_replacement_keeps_its_place() {
+    let queued = change(4, &[splice(1, 2, "Z")]);
+    let step = change(4, &[splice(1, 0, "X"), splice(3, 0, "Y")]);
+    let over = rebase(&queued, &step).unwrap();
+    assert_eq!(over.queued.splices(), [splice(2, 2, "Z")]);
+    assert_eq!(over.step.splices(), [splice(1, 0, "X"), splice(2, 0, "Y")]);
+}
+
 #[test]
 fn text_inside_a_queued_deletion_survives() {
     let queued = change(6, &[splice(1, 4, "Z")]);
@@ -499,6 +512,18 @@ fn a_position_inside_a_cluster_moves_out_of_it() {
     assert_eq!(carried(1, 0), (2, 0));
     // The accent is outside, but half a cluster cannot be selected.
     assert_eq!(carried(1, 2), (2, 3));
+}
+
+#[test]
+fn an_emptied_selection_selects_nothing() {
+    // What is left around it becomes one cluster.
+    let step = change(3, &[splice(1, 1, "")]);
+    let after = Text::try_from("\rb\n").unwrap().changed(&step).unwrap();
+    let selected = Selection {
+        anchor: Pos(1),
+        head: Pos(2),
+    };
+    assert_eq!(selected.carried(&step, &after), Selection::caret(Pos(2)));
 }
 
 #[test]

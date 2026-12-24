@@ -17,10 +17,13 @@ pub struct Rebased {
 /// `step'`.
 ///
 /// - What one of them deletes is gone. What the other inserted inside it stays.
-/// - Where both insert into one gap, the queued text comes first. The exception
-///   is queued text directly behind a stretch that the step replaced: it stays
-///   behind the replacement. [`Role::Caret`](crate::Role::Caret) follows the
-///   same rule, so the caret stays with the text it stands at.
+/// - Where both insert into one gap, the queued text comes first.
+/// - A replacement keeps the place of what it replaces. So queued text directly
+///   behind a stretch that the step replaced stays behind the replacement, and
+///   a queued replacement stays behind what the step inserted directly before.
+///
+/// [`Role::Caret`](crate::Role::Caret) follows the same rules, so the caret
+/// stays with the text it stands at.
 pub fn rebase(queued: &Changes, step: &Changes) -> Result<Rebased, ChangeError> {
     if queued.len_before() != step.len_before() {
         return Err(ChangeError::WrongLength {
@@ -35,16 +38,19 @@ pub fn rebase(queued: &Changes, step: &Changes) -> Result<Rebased, ChangeError> 
     // replaces: queued text at any place before that end goes first.
     let mut waiting = Vec::new();
     loop {
-        if let Some(Span::Insert(_)) = theirs.head {
-            while let Some(Span::Insert(piece)) = theirs.head {
-                waiting.push(piece);
-                theirs.advance();
-            }
+        while let Some(Span::Insert(piece)) = theirs.head {
+            waiting.push(piece);
+            theirs.advance();
         }
         let replaces = matches!(theirs.head, Some(Span::Delete(_)));
         if !replaces {
-            // Either a plain insertion, where queued text goes first, or the
-            // end of a replaced stretch, which was emptied below.
+            // A plain insertion of the step waits, or nothing does.
+            if mine.is_replacement() {
+                for piece in waiting.drain(..) {
+                    queued_out.keep(piece.len);
+                    step_out.insert(piece);
+                }
+            }
             while let Some(Span::Insert(piece)) = mine.head {
                 queued_out.insert(piece);
                 step_out.keep(piece.len);
