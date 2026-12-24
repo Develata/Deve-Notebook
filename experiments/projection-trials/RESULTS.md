@@ -31,6 +31,7 @@ python3 editors.py target/release/projection-trials out/editors       # editors 
 ./watcher-gaps.sh target/release/projection-trials EMPTY_DIRECTORY    # what the watcher does not say
 python3 mapped-mtime.py EMPTY_DIRECTORY
 target/release/projection-trials burst EMPTY_DIRECTORY 20000
+sh identity.sh                                                        # inode, birth time, locks; needs Docker
 ```
 
 In a container `in-container-fs.sh` does the first. `editors.py` needs `strace` there, and `TRIAL_DIR` set to a folder **outside `/tmp`**: Vim, Neovim and Emacs make no backup of a file in `/tmp` and save another way there. The first run had this fault, and all three settings of Vim came out alike.
@@ -79,6 +80,33 @@ Which pairs a file system takes for one name, found by renaming a second file to
 "Linux" is ext4, tmpfs and overlayfs. The shared folder behaves as the APFS below it. No two columns of macOS agree, so a rule of our own would be wrong somewhere: **the file system has to be asked.** HFS+, exFAT and FAT32 list the decomposed form of a name that was created composed.
 
 `a\b.md`, `CON.md`, `x:y.md`, `x?.md`, names that end in a dot or a space, a name with a newline and 255 bytes of Chinese were accepted everywhere. APFS refuses an unassigned character (U+0378) and bytes that are not UTF-8 (`EILSEQ`). HFS+ and FAT32 write such a byte as `%FF`, exFAT refuses it, Linux takes it. On exFAT and FAT32 a file `._NAME` appeared beside each file.
+
+## Which file it is
+
+Observed with `identity.sh` on 2026-12-25: what the inode number and the time of creation ("birth time") say.
+
+| | APFS | ext4 | tmpfs | overlayfs | macOS folder shared into a container |
+|---|---|---|---|---|---|
+| The birth time is there | yes | yes | yes | yes | yes |
+| Both go along with an exchange, a rename, a directory's rename, a write in place, a hard link | yes | yes | yes | yes | yes |
+| A file made after another was deleted gets its number | 0 of 100 | **299 of 300** | 0 of 300 | **299 of 300** | 0 of 300 |
+| ... and its birth time too | 0 | 0 | 0 | 0 | 0 |
+| A program sets an older mtime | **the birth time moves back** | nothing moves | nothing moves | nothing moves | nothing moves at once; in one run the birth time had changed a moment later |
+
+- **Neither is enough alone.** On ext4 the number comes again at once. On APFS the birth time follows an older mtime, as `cp -p`, `tar` or a sync tool sets it.
+- **So a file is the same** if the number is the same and the birth time is the same or, on APFS and a folder shared from it, earlier than it was.
+
+**A lock on a file** (`flock`, and `fcntl` with the same answers):
+
+| Held | Tried | |
+|---|---|---|
+| on the Mac | on the Mac | refused |
+| in the container, on ext4 | in the container | refused |
+| on the Mac, in the shared folder | in the container | **got it** |
+| in the container, in the shared folder | on the Mac | **got it** |
+| in the container, in the shared folder, on a file just made | in the container | **got it** in two runs. Refused in the one run where the file was there before |
+
+**A lock keeps a second host out within one system, and not across a shared folder.**
 
 ## A file that is open while it is replaced
 

@@ -1,35 +1,40 @@
-"""One document, its file, the host and the programs outside, in every order.
+"""A publish of one document, step by step as in docs/work/3-publish.md, against everything around it.
 
-The host publishes confirmed edits to the file P and takes in what others save there, by the steps of
-docs/work/3-publish.md. Between any two steps another program may act, the host may be killed, or the
-power may fail. All reachable states are visited; each rule can be broken on purpose (MUTANTS), and
-then a check has to fail.
+This model is about files: which one goes, when, and what a start makes of what it finds. A text is
+opaque here. ("h", events) is a text that the host wrote, from the edits and saves in `events`;
+("e", k) is the save number k of a program outside, and each save is a text of its own. Which version a
+save is an edit of is the matter of base_model.py. What joins the two: this model shows that every
+save is handed over once, or lies in a file, or was overwritten outside; that one starts from there.
 
-A text is a set of tokens: `b` at first, `x1`, `x2` typed in the app, `u0`, `u1` typed outside. An edit
-adds and removes tokens, so a wrong base shows: a token that is entered although it is there already is
-text that stands twice. CUT is a file that is empty or half written, as the host sees it.
+Every step of the text is an action of its own. Between any two of them the others may act: programs that
+save in place, by a rename, or as Vim does; one that holds the file open; one that goes through a second
+name; a kill, which is also what a failed call does; a loss of power; a restore of the store, alone or with
+the folder, copied or written in place; a second host with a restored copy of the store.
 
-What is checked
-  1  NOTHING LOST. A text that a program outside has saved whole is the text of a version in the ledger,
-     or lies in a file under P or an old file's name, or a program outside has overwritten it itself.
-     And an edit confirmed in the app leaves the main version only through an outside writer that had
-     seen it, or through a save that is exactly an older text that MAIN had. The spec marks that one, and
-     `strict` drops the exception, which shows that it is needed.
-  2  NOTHING TWICE. A save gives at most one op, on whatever branch. So the host's own output, which nobody
-     saved, gives none. And no op from a file adds to the main version a token that it has already.
-  3  AS SAVED. If one program alone writes, the main version ends as the text it saved last.
-  4  THE END. If everyone else stops, the host ends with P equal to the main version, no publish open,
-     and no old file left (where the system can say whether a file is open).
+What is checked after every step
+  LOST     A save that was whole, and that no program outside has overwritten or removed, is in a ledger or in a file.
+  TWICE    No save enters a ledger twice, and no text that the host wrote enters the ledger that knows it.
+  END      If all others stop, the host comes to rest: the file has the text of MAIN, no publish is open, and
+           nothing is left in .deve/old/, except what the spec says stays.
 
-Run: python3 -I publish_model.py [part of a name ... | mutants]. Exit 0: every run holds, every mutant is caught.
+Run: python3 -I publish_model.py [part of a name ... | controls] [-v: show the way to each control]. Exit 0: all runs hold, all controls are caught.
 """
+import multiprocessing
 import sys
 import time
-from collections import deque
+from collections import deque, namedtuple
 from itertools import product
 
-CUT = "cut"
-B = frozenset("b")
+EMPTY, PART = "empty", "part"  # a file just made or truncated, and one that a program has half written
+HALF = "the first half of S"
+BASE = ("h", frozenset())
+
+# One store: `main` the events in MAIN, `text` its text, `known` all texts it ever had or took, `taken` the saves it
+# entered, `rec` the text that the record says is in P, `held` the texts that P held, oldest first, `open` the open
+# publish (name of S, name of O, text of S; for the controls also which files S and P are), `old` {name: texts expected},
+# `runs` the numbers that .deve/run may have, `strange` whether it had another one and P has not been judged since,
+# `pc` where its host is, `mem` what only its memory has.
+Store = namedtuple("Store", "main text known taken rec held open old runs strange pc mem")
 
 
 class Broken(Exception):
@@ -37,622 +42,530 @@ class Broken(Exception):
 
 
 class State:
-    __slots__ = ("ino", "dur", "names", "dnames", "pend", "ops", "rec", "rows", "intent", "pc", "trash",
-                 "writers", "edits", "kills", "cuts", "live", "saw", "kept", "snap", "restored", "last")
+    __slots__ = ("ino", "dur", "names", "dnames", "pend", "st", "writers", "edits", "kills", "cuts", "live", "snap", "copies", "forked", "mark")
 
     def copy(self):
         s = State.__new__(State)
         for f in State.__slots__:
             v = getattr(self, f)
-            setattr(s, f, v.copy() if isinstance(v, (dict, set)) else v)
+            setattr(s, f, v.copy() if type(v) in (dict, set, list) else v)
         return s
 
     def key(self):
-        order = {}
-        def number(i):
-            return None if i is None else order.setdefault(i, len(order))
-        names = tuple((n, number(i)) for n, i in sorted(self.names.items()))
-        writers = tuple((w[0], w[1], w[2], w[3], number(w[4]), w[5]) for w in self.writers)
-        intent = self.intent and (self.intent[0], number(self.intent[1]))
-        dnames = tuple((n, number(i)) for n, i in sorted(self.dnames.items()))
-        pend = tuple((ours, tuple((n, number(i)) for n, i in sorted(p.items()))) for ours, p in self.pend)
-        ino = tuple((n, self.ino[i], self.dur.get(i)) for i, n in order.items())
-        return (names, writers, intent, dnames, pend, ino, self.ops, self.rec, tuple(sorted(self.rows.items())),
-                self.pc, self.trash, self.edits, self.kills, self.cuts, frozenset(self.live),
-                frozenset((x, self.saw.count(x)) for x in self.saw), self.kept, self.snap, self.restored, self.last)
+        """A number for the state. Files, names in old/ and runs are numbered as they come: only which is which counts."""
+        files, olds, marks = {None: None}, {None: None, "P": "P", "L": "L"}, {}
 
+        def file(i):
+            return files.setdefault(i, len(files))
 
-def text(ops, version):
-    """The tokens of a version: a set of ops, each (candidate?, version before, adds, removes,
-    from the app?, the text it was taken from)."""
-    out = B
-    for i in sorted(version):  # an op stands after all it knew, so what was removed can be typed once more
-        out = out - ops[i][3] | ops[i][2]
-    return out
+        def old(n):
+            return olds.setdefault(n, len(olds))
 
+        def mark(r):
+            return marks.setdefault(r, len(marks))
 
-def main_version(ops):
-    return frozenset(i for i, op in enumerate(ops) if not op[0])
+        def store(t):
+            o = t.open and (old(t.open[0]), old(t.open[1]), t.open[2], *map(file, t.open[3:]))
+            mem = t.mem and (old(t.mem[0]), *(file(x) if type(x) is int else x for x in t.mem[1:]))
+            rows = tuple(sorted((old(n), hash(e)) for n, e in sorted(t.old.items(), key=lambda x: (hash(x[1]), x[0]))))
+            return (*t[:6], o, rows, tuple(map(mark, t.runs)), t.strange, t.pc, mem)
+
+        def folder(names, content=None):
+            return tuple(sorted(((str(old(n)), i if content else file(i)) for n, i in sorted(names.items())), key=repr))
+        st = tuple(map(store, self.st))
+        names = folder(self.names)
+        writers = tuple((w[0], w[1], file(w[2]), w[3]) for w in self.writers)
+        rest = (folder(self.dnames), tuple((ours, folder(p)) for ours, p in self.pend),
+                self.snap and (store(self.snap[0]), folder(self.snap[1], True), mark(self.snap[2])))
+        ino = tuple((n, self.ino.get(i), self.dur.get(i)) for i, n in files.items() if i is not None)
+        return hash((st, names, writers, rest, ino, self.edits, self.kills, self.cuts, frozenset(self.live), self.copies,
+                     self.forked, mark(self.mark)))
 
 
 class Model:
-    def __init__(self, way="exchange", writers=(("place", "add"),), edits=1, kills=0, cuts=0, ask=True, same_place=False,
-                 impatient=False, restore=False, ordered=True, careful=False, bound=9, mutant=None, check_end=True, strict=False):
-        self.way, self.writers, self.n_edits, self.n_kills, self.n_cuts = way, writers, edits, kills, cuts
-        self.ask, self.same_place, self.impatient, self.restore = ask, same_place, impatient, restore
-        self.ordered, self.careful, self.bound = ordered, careful, bound
-        self.mutant, self.check_end, self.strict = mutant, check_end, strict
-
-    # --- the start
+    def __init__(self, way="exchange", writers=("place",), edits=1, kills=0, cuts=0, restores=(), stores=1, lock=True,
+                 ask=True, ordered=True, careful=False, broken=None, end=True):
+        self.way, self.writers, self.n = way, writers, (edits, kills, cuts)
+        self.restores, self.stores, self.lock, self.ask = restores, stores, lock, ask
+        self.ordered, self.careful, self.broken, self.end = ordered, careful, broken, end
 
     def start(self):
         s = State()
-        s.ino, s.dur, s.names, s.dnames, s.pend = {0: B}, {0: B}, {"P": 0}, {"P": 0}, ()
-        s.ops, s.rows, s.intent, s.pc, s.trash = (), {}, None, "run", False
-        v = frozenset()
-        s.rec = (v, B, (v,))  # the version last seen on disk, the bytes expected there, versions an editor may hold
-        s.writers = tuple((kind, mode, "idle", None, None, None) for kind, mode in self.writers)
-        s.edits, s.kills, s.cuts = self.n_edits, self.n_kills, self.n_cuts
-        s.live, s.saw, s.kept, s.snap, s.restored = set(), (), (), None, False
-        s.last = None
+        s.ino, s.dur, s.names, s.dnames, s.pend = {0: BASE}, {0: BASE}, {"P": 0}, {"P": 0}, ()
+        one = Store(frozenset(), BASE, frozenset({BASE}), (), BASE, (BASE,), None, {}, (0, 0), False, "run", None)
+        s.mark = 0
+        s.st = [one] + [one._replace(pc="down")] * (self.stores - 1)
+        s.writers = tuple((kind, "idle", None, 0) for kind in self.writers)
+        s.edits, s.kills, s.cuts = self.n
+        s.live, s.snap, s.copies, s.forked = set(), None, bool(self.restores), self.stores > 1
         return s
 
     # --- files
 
     def new(self, s, content):
-        i = max([*s.ino, -1]) + 1
+        i = max([*s.ino, *(o[k] for t in (*s.st, *(s.snap or ())[:1]) if (o := t.open) for k in (3, 4) if o[k] is not None),
+                 *(x for t in s.st if t.mem for x in t.mem if type(x) is int), -1]) + 1
         s.ino[i], s.dur[i] = content, None
         return i
 
     def put(self, s, ours=True, **change):
-        """One step in the names: they change together, and are durable after the next fsync of the folder."""
+        """One step in the names. It is durable after an fsync of the directories, as a whole."""
         for n, i in change.items():
-            if i is None:
-                s.names.pop(n, None)
-            else:
-                s.names[n] = i
-        s.pend += ((ours, dict(change)),)
+            s.names.pop(n, None) if i is None else s.names.__setitem__(n, i)
+        s.pend += ((ours, change),)
 
-    def sync_names(self, s):
-        for _, p in s.pend:
+    def sync_names(self, s, old_only=False):
+        rest = ()
+        for ours, p in s.pend:
+            if old_only and any(n in ("P", "L") for n in p):
+                rest += ((ours, p),)
+                continue
             for n, i in p.items():
-                if i is None:
-                    s.dnames.pop(n, None)
-                else:
-                    s.dnames[n] = i
-        s.pend = ()
+                s.dnames.pop(n, None) if i is None else s.dnames.__setitem__(n, i)
+        s.pend = rest
 
     def clean(self, s):
-        """Forgets inodes that nothing can reach, and durability where no power fails."""
         if not s.cuts:
             s.pend, s.dnames, s.dur = (), {}, {}
-        held = {*s.names.values(), *s.dnames.values(), *(w[4] for w in s.writers), *(i for _, p in s.pend for i in p.values())}
-        if s.intent:
-            held.add(s.intent[1])
+        held = {*s.names.values(), *s.dnames.values(), *(w[2] for w in s.writers), *(i for _, p in s.pend for i in p.values())}
         s.ino = {i: c for i, c in s.ino.items() if i in held}
         s.dur = {i: c for i, c in s.dur.items() if i in held}
-        for i in held - {None}:
-            s.ino.setdefault(i, None)
         return s
 
-    def relabel(self, s, old, new):
-        """The old file keeps its name; only what the model calls it changes."""
-        swap = lambda d: {(new if n == old else n): i for n, i in d.items()}
-        s.names, s.dnames, s.pend = swap(s.names), swap(s.dnames), tuple((ours, swap(p)) for ours, p in s.pend)
+    def free(self, s):
+        used = {*s.names, *s.dnames, *(n for _, p in s.pend for n in p), *(n for t in s.st for n in t.old),
+                *(n for t in s.st for n in (t.open or ())[:2])}
+        if s.snap:
+            used |= {*s.snap[1], *s.snap[0].old, *(s.snap[0].open or ())[:2]}
+        used |= {t.mem[0] for t in s.st if t.mem}
+        return (f"x{i}" for i in range(99) if f"x{i}" not in used)
 
-    def held_open(self, s, inode):
-        return any(w[4] == inode for w in s.writers)
+    def alone(self, s, i):
+        return sum(1 for x in s.names.values() if x == i) == 1
+
+    def is_open(self, s, i):
+        return any(w[2] == i for w in s.writers)
+
+    def writing(self, s, i):
+        return any(w[2] == i and w[1] == "open" for w in s.writers)
 
     # --- the ledger
 
-    def commit(self, s, candidate, base, adds, removes, saved):
-        """One op from a file, with the checks 1 (second half) and 2."""
-        main = text(s.ops, main_version(s.ops))
-        saves = sum(1 for t, _ in s.saw if t == saved)
-        if not s.restored and sum(1 for op in s.ops if op[5] == saved) >= saves:
-            raise Broken(f"one save gives two ops: {sorted(saved)}" if saves else
-                         f"the host takes its own output for an outside edit: {sorted(saved)}")
-        if not candidate:
-            if adds & main:
-                raise Broken(f"entered twice: {sorted(adds & main)}")
-            seen = [l for t, l in s.saw if t == saved != CUT]
-            older = saved in {text(s.ops, v) for v in s.rec[2] if v is not None and not self.asked(s, v)}
-            typed = {x for op in s.ops if op[4] for x in op[2]} | B  # after a restored store some x came by the file
-            for x in removes:
-                if x in typed and not any(x in l for l in seen) and not (older and seen and not self.strict):
-                    raise Broken(f"a confirmed edit is gone, and its writer never saw it: {x}")
-        s.ops += ((candidate, base, frozenset(adds), frozenset(removes), False, saved),)
-        self.count[candidate] += self.counting
-        return base | {len(s.ops) - 1}
+    def take(self, s, t, c, merged):
+        """The save c becomes an edit. `merged`: MAIN had something that was not in the file."""
+        if c[0] == "h":
+            if c in t.known:
+                raise Broken("the host takes its own text for an outside edit")
+            if not s.forked:
+                raise Broken("a text of the host that its ledger does not know")
+        if c in t.taken:
+            raise Broken("one save enters the ledger twice")
+        main = t.main | (c[1] if c[0] == "h" else {c[1]})
+        text = ("h", main) if merged else c
+        return t._replace(main=main, text=text, taken=(*t.taken, c), known=t.known | {c, text})
 
-    def take_in(self, s, c, version, known):
-        """The intake of the text c found where `version` was expected. Returns the version it gives, and
-        what that is: "ask" for a candidate, "same" if the notebook has the text already, else "edit"."""
-        main, gap = main_version(s.ops), None in known
-        texts = {v: text(s.ops, v) for v in {main, version, *known} - {None}}
-        newer = {t for v, t in texts.items() if v > version} | {texts[main]}
-        if c in newer and self.mutant != "no-adopt":
-            return (main if texts[main] == c else version), "same"
-        there = [v for v, t in texts.items() if t == c]
-        if there and all(self.asked(s, v) for v in there) and self.mutant != "a-candidate-is-a-return":
-            return min(there, key=sorted), "ask"  # that candidate is there already: no op, and P is published again
-        base, ask = version, False
-        saved = c
-        if c == CUT:
-            c, ask = frozenset(), self.mutant != "cut-is-an-edit"
-        elif self.mutant == "base-is-last":
-            pass
-        elif c not in texts.values():
-            least = min(len(t ^ c) for t in texts.values())
-            near = {v for v, t in texts.items() if len(t ^ c) == least}
-            if self.mutant != "own-saves-are-news":  # what only this file's own saves brought, its writer knows
-                near = {version if v < version and all(not s.ops[i][4] for i in version - v) else v for v in near}
-            if len({texts[v] for v in near}) > 1:
-                ask = True
-                base = version if version in near else min(near, key=sorted)
-            elif version not in near:
-                base = min(near, key=lambda v: (any(s.ops[i][0] for i in v), sorted(v)))
-                t = texts[base]
-                brought = texts[main] - t
-                clash = (c - t) & texts[main] or (t - c) - texts[main] or (self.same_place and brought and c - t)
-                if clash and brought and brought <= c:  # all that the host brought shows in it
-                    base = version
-                elif clash:
-                    ask = True
-        shown = frozenset().union(*(op[5] for op in s.ops if op[5] not in (None, CUT)))
-        if gap and self.mutant != "silent-when-cut" and any(op[4] and op[2] & texts[base] - c - shown for op in s.ops):
-            ask = True  # it lacks what the host brought and no save has shown, and the list does not go back that far
-        if self.asked(s, base):
-            ask = True  # it goes on from a candidate, so it stays there
-        t = text(s.ops, base)
-        if (c - t) & texts[main] and self.mutant != "enter-what-is-there":
-            ask = True  # at the same place the main version has gained the same text meanwhile (S2's overlap)
-        return self.commit(s, ask, base, c - t, t - c, saved), "ask" if ask else "edit"
+    # --- the host x, one step at a time
 
-    def asked(self, s, version):
-        return any(s.ops[i][0] for i in version)
+    def host(self, s, x):
+        t, out = s.st[x], []
 
-    def seen(self, version, known, c, v, how):
-        """The new record. A save from outside clears nothing: another program may hold an older version."""
-        if how == "edit" and self.mutant == "a-save-clears-the-list":
-            return v, c, (v,)
-        known = known if v in known else (*known, v)
-        return version if how == "ask" else v, c, self.cut(known)
-
-    def cut(self, known):
-        """The list has a bound. None in front says that it has been cut."""
-        whole = tuple(v for v in known if v is not None)
-        return known if len(whole) <= self.bound else (None, *whole[-self.bound:])
-
-    # --- the host, one step at a time
-
-    def host(self, s):
-        out = []
-
-        def step(label, f, *args):
+        def step(label, f):
             n = s.copy()
-            n = f(n, *args) or n
-            out.append((label, self.clean(n)))
+            r = f(n, n.st[x])
+            if isinstance(r, Store):
+                n.st[x] = r
+            out.append((label if x == 0 else f"[second host] {label}", self.clean(n)))
 
-        if s.pc == "down":
-            step("the host starts", self.recover)
-        elif s.pc == "run":
-            old = [n for n in s.rows if n != "open"]
-            first = [n for n in old if n in s.names and s.ino[s.names[n]] not in (s.rows[n][1], CUT)]
-            if first and self.mutant not in ("old-files-later", "old-file-not-read"):
-                return [m for n in first for m in self.old_file(s, n, step) or ()] or out
-            for name in old:
-                if name not in s.names:
-                    step(f"fsync the folder, forget {name}", self.forget, name)
-                else:
-                    self.old_file(s, name, step)
-            self.path(s, step)
-        elif s.pc == "create":
-            step("stage: write, fsync", self.stage)
-        elif s.pc == "staged":
-            step("tx: the publish is open", self.open_publish)
-        elif s.pc == "open":
-            if self.way == "exchange" and "P" in s.names:
-                step("exchange", self.exchange)
-            elif "P" in s.names:
-                step("move P away", self.move_away)
+        def go(pc, mem=None):
+            return lambda n, t: t._replace(pc=pc, mem=mem)
+
+        if t.pc == "down":
+            if not self.lock or all(o.pc == "down" for o in s.st):
+                def begin(n, t):
+                    used = {n.mark, *(r for o in (*n.st, *(n.snap or ())[:1]) for r in o.runs), *(n.snap or ())[2:]}
+                    strange = n.mark not in t.runs and self.broken != "nothing is noticed"
+                    return t._replace(runs=(max(used) + 1, n.mark), strange=t.strange or strange, pc="number")
+                step("starts, with the lock; tx: the number of this run, and whether the folder has a strange one", begin)
+        elif t.pc == "number":
+            step("writes the number into .deve/run", lambda n, t: (setattr(n, "mark", t.runs[0]), t._replace(pc="start"))[1])
+        elif t.pc == "start":
+            self.settle(s, t, step)
+        elif t.pc == "run":
+            self.rest(s, t, step)
+        elif t.pc in ("empty", "half written", "written", "ready", "half") and t.open[0] not in s.names:
+            step("S is not there: the call fails", go("start"))
+        elif t.pc == "made":  # S is there, empty
+            def begin(n, t):
+                S, i, j = t.mem
+                ids = (i, j) if self.broken in ("another file at S means that the swap happened", "the identity decides alone") else (None, None)
+                O = next(x for x in self.free(n) if x != S) if self.way == "two renames" else None
+                return t._replace(open=(S, O, t.text, *ids), pc="empty", mem=None)
+            step("tx: the publish is open", begin)
+        elif t.pc in ("empty", "half written"):
+            i = s.names.get(t.open[0])
+            step("writes S, half" if t.pc == "empty" else "writes the rest of S",
+                 lambda n, t: (n.ino.__setitem__(i, HALF if t.pc == "empty" else t.open[2]),
+                               t._replace(pc="half written" if t.pc == "empty" else "written"))[1])
+        elif t.pc == "written":
+            def sync(n, t):
+                i = n.names[t.open[0]]
+                n.dur[i] = n.ino[i]
+                self.sync_names(n, old_only=True)
+                return t._replace(pc="ready")
+            step("fsync S and old/", sync)
+        elif t.pc == "ready":
+            self.swap(s, t, step)
+        elif t.pc == "away":
+            step("fsync both directories", lambda n, t: (self.sync_names(n), t._replace(pc="half"))[1])
+        elif t.pc == "half":
+            self.move_in(s, t, step)
+        elif t.pc == "swapped":
+            step("fsync both directories", lambda n, t: (self.sync_names(n), t._replace(pc="durable"))[1])
+        elif t.pc == "durable":
+            step("tx: published", self.close)
+        elif t.pc == "took":  # P or an old file was read, and is made durable before the transaction
+            def sync(n, t):
+                if t.mem[1] in n.ino:
+                    n.dur[t.mem[1]] = n.ino[t.mem[1]]
+                self.sync_names(n)
+                return t._replace(pc="sure")
+            step("fsync what was read", sync if self.broken != "no fsync before the intake" else go("sure", t.mem))
+        elif t.pc == "sure":
+            step(f"tx: the text of {t.mem[0]} is taken in", self.entered)
+        elif t.pc == "alone":  # an old file on its way out: one name, then nobody has it open, then its bytes
+            name, i = t.mem
+            if s.names.get(name) != i or self.ask and self.is_open(s, i) and self.broken != "deleted while open":
+                step(f"{name} is open: it stays", go("run"))
             else:
-                step("P is missing: move in", self.move_in)
-        elif s.pc == "away":
-            step("fsync the folder", self.sync_half)
-        elif s.pc == "half":
-            step("move in", self.move_in)
-        elif s.pc == "in":
-            step("fsync the folder", self.sync_in)
-        elif s.pc == "synced":
-            step("tx: published", self.close_publish)
-        elif s.pc == "taken":
-            step("tx: the record", self.second_transaction)
+                step(f"nobody has {name} open", go("closed" if self.broken != "read before asked" else "expected", t.mem))
+        elif t.pc == "closed":
+            name, i = t.mem
+            if s.names.get(name) == i and s.ino[i] in t.old.get(name, ()) or self.broken == "deleted unread":
+                step(f"{name} has the bytes that its row expects", go("expected" if self.broken != "read before asked" else "alone", t.mem))
+            else:
+                step(f"{name} has other bytes: it stays", go("run"))
+        elif t.pc == "expected":
+            step(f"unlinks {t.mem[0]}", lambda n, t: (self.put(n, **{t.mem[0]: None}), t._replace(pc="gone"))[1])
+        elif t.pc == "gone":
+            step("fsync old/", lambda n, t: (self.sync_names(n, old_only=True), t._replace(pc="forget"))[1])
+        elif t.pc == "forget":
+            step(f"tx: the row of {t.mem[0]} goes", self.forget)
         return out
 
-    def writing(self, s, inode):
-        """Is a program in the middle of writing this file? The host waits for a quiet time instead."""
-        return any(w[2] == "open" and w[4] == inode for w in s.writers)
+    def forget(self, s, t):
+        old = {n: e for n, e in t.old.items() if n != t.mem[0]}
+        return t._replace(old=old, pc="run", mem=None)
 
-    def old_file(self, s, name, step):
-        inode = s.names[name]
-        c, (version, expected, known) = s.ino[inode], s.rows[name]
-        if self.mutant == "reads-then-asks" and (s.snap == name or c == expected):
-            if s.snap != name:
-                step(f"read {name}: as expected", lambda n: setattr(n, "snap", name))
-            elif not self.held_open(s, inode):
-                step(f"nobody has it open: delete {name}", lambda n: (setattr(n, "snap", None), self.put(n, **{name: None}))[1])
-        elif c == expected or self.mutant == "old-file-not-read":
-            if not self.held_open(s, inode) or not self.ask or self.mutant == "deleted-while-open":
-                step(f"delete {name}", lambda n: self.put(n, **{name: None}))
-        elif c != CUT or not self.writing(s, inode) or self.impatient:
-            def take(n):
-                n.dur[inode] = c
-                base = n.rec[0] if self.mutant == "old-file-at-new-version" else version
-                v, how = self.take_in(n, c, base, (base,) if base != version else known)
-                n.rows[name] = self.seen(version, known, c, v, how)
-                if n.rec and v not in n.rec[2]:
-                    n.rec = (*n.rec[:2], self.cut((*n.rec[2], v)))
-            step(f"take in {name}", take)
-
-    def path(self, s, step):
-        main = main_version(s.ops)
-        if s.trash:
-            if "P" in s.names:
-                step("P is back: out of the trash", lambda n: setattr(n, "trash", False))
+    def rest(self, s, t, step):
+        """Nothing is under way: whatever may come next, in any order, except that old files are read first."""
+        first = False
+        for name in t.old:
+            i = s.names.get(name)
+            c = s.ino.get(i)
+            if i is None:
+                step(f"{name} is gone: fsync, row", lambda n, t, m=(name, None): t._replace(pc="gone", mem=m))
+            elif c not in t.old[name] and not (c in (EMPTY, PART) and self.writing(s, i)) and self.broken != "deleted unread":
+                first = True
+                step(f"reads {name}", lambda n, t, m=(name, i, c): t._replace(pc="took", mem=m))
+        if first:
             return
-        version, expected, known = s.rec
+        for name in t.old:
+            i = s.names.get(name)
+            if i is not None and (s.ino[i] in t.old[name] or self.broken == "deleted unread") and (
+                    not self.ask or not self.is_open(s, i) or self.broken in ("deleted while open", "read before asked")):
+                if self.alone(s, i) or self.broken == "second name ignored":
+                    step(f"{name} has one name", lambda n, t, m=(name, i): t._replace(pc="alone" if self.broken != "read before asked" else "closed", mem=m))
+        known = {*t.old, *(t.open or ())[:2]}
+        for name, i in s.names.items():
+            if name not in ("P", "L") and name not in known and (s.ino[i] == EMPTY and self.alone(s, i) and not self.is_open(s, i)
+                                                                or self.broken == "a file without a row goes" or (
+                                                                    self.broken == "a file without a row goes, but not after a restore" and s.forked != "noticed")):
+                step(f"{name} has no row and is empty: unlinks it", lambda n, t, m=name: self.put(n, **{m: None}))
+        i = s.names.get("P")
+        c = s.ino.get(i)
+        if i is not None and c != t.rec:
+            if not (c in (EMPTY, PART) and self.writing(s, i)):
+                step("reads P", lambda n, t: t._replace(pc="took", mem=("P", i, c)))
+        elif t.strange and i is not None:
+            step("P is as the record says", lambda n, t: t._replace(strange=False))
+        elif t.text != t.rec or i is None:
+            if i is None or self.alone(s, i):  # a file with a second name is not published over
+                def create(n, t):
+                    name = next(self.free(n))
+                    j = self.new(n, t.text if self.broken == "row after the text" else EMPTY)
+                    self.put(n, **{name: j})
+                    return t._replace(pc="made", mem=(name, j, i))
+                step("creates S, empty", create)
+
+    def entered(self, s, t):
+        name, i, c = t.mem
+        strange, t = t.strange, t._replace(pc="run", mem=None, strange=t.strange and name != "P")
+        cut = c in (EMPTY, PART, HALF)
+        if name != "P":
+            if not cut and c not in t.known:
+                t = self.take(s, t, c, merged=True)
+            elif not cut and c[0] == "h":
+                pass  # a text that the ledger has
+            elif not cut and c in t.taken:
+                raise Broken("one save enters the ledger twice")
+            return t._replace(old=t.old | {name: frozenset({c})})
+        at = t.held.index(t.rec) if t.rec in t.held else -1
+        if cut or c == t.text or c in t.held[at + 1:]:  # short: a candidate has it, and P is published again
+            return t._replace(rec=c, held=t.held if cut or c in t.held else (*t.held, c))
+        if c in t.taken and c not in t.held:  # the same save, by way of another file
+            return t._replace(rec=c, held=(*t.held, c))
+        if strange and c in t.held:  # not an edit: the folder, or the store, was put back
+            return t._replace(rec=c)
+        if c in t.known and c in t.held:
+            raise Broken("an older text of the notebook is back, and nobody wrote it")
+        t = self.take(s, t, c, merged=t.text != t.rec)
+        return t._replace(rec=c, held=(*t.held, c))
+
+    def swap(self, s, t, step):
+        S, O = t.open[:2]
         if "P" not in s.names:
-            between = any(w[2] == "away" for w in s.writers)
-            if between and not self.impatient:
-                return
-            if text(s.ops, main) == text(s.ops, version) and expected != CUT or self.mutant == "missing-is-deleted":
-                step("P is gone: to the trash", self.to_trash)
-            else:
-                step("P is gone: publish", self.begin)
-            return
-        inode = s.names["P"]
-        c = s.ino[inode]
-        if c != expected:
-            if c == CUT and self.writing(s, inode) and not self.impatient:
-                return
-
-            def take(n):
-                if self.mutant != "no-fsync-before-intake":
-                    n.dur[inode] = c
-                    self.sync_names(n)
-                v, how = self.take_in(n, c, version, known)
-                rec = self.seen(version, known, c, v, how)
-                if self.mutant == "two-transactions":
-                    n.pc, n.snap = "taken", rec
-                else:
-                    n.rec = rec
-            step("take in P", take)
-        elif text(s.ops, main) != c:
-            step("stage: create", self.begin)
-
-    def forget(self, s, name):
-        if self.mutant != "forgotten-before-fsync":
-            self.sync_names(s)
-        s.rows.pop(name)
-
-    def drop_staged(self, s, version):
-        """The staged file goes, unless it was under P, was written to there, and a power failure took the
-        names back but not the bytes."""
-        i = s.names["G"]
-        if s.ino[i] == text(s.ops, version) or self.mutant == "staged-not-read":
-            self.put(s, G=None)
+            self.move_in(s, t, step)
+        elif self.way == "exchange":
+            step("exchanges S and P", lambda n, t: (self.put(n, P=n.names[S], **{S: n.names["P"]}), t._replace(pc="swapped"))[1])
+        elif self.broken == "a hard link, and a rename that replaces":
+            step("links P to O", lambda n, t: (self.put(n, **{O: n.names["P"]}), t._replace(pc="half"))[1])
         else:
-            self.to_old(s, "G", (version, text(s.ops, version), (*s.rec[2], version)))
+            step("moves P to O", lambda n, t: (self.put(n, P=None, **{O: n.names["P"]}),
+                                               t._replace(pc="away" if self.broken != "no fsync between the renames" else "half"))[1])
 
-    def to_trash(self, s):
-        if text(s.ops, main_version(s.ops)) != text(s.ops, s.rec[0]):
-            raise Broken("an edit was confirmed, was never in the file, and its document goes to the trash")
-        s.trash = True
+    def move_in(self, s, t, step):
+        S = t.open[0]
+        if "P" in s.names and self.broken not in ("a hard link, and a rename that replaces", "the second rename replaces"):
+            step("somebody made a new P: tx, the publish ends", self.end_open)
+        else:
+            step("moves S to P", lambda n, t: (self.put(n, P=n.names[S], **{S: None}), t._replace(pc="swapped"))[1])
 
-    def second_transaction(self, s):
-        s.rec, s.snap, s.pc = s.snap, None, "run"
+    def close(self, s, t):
+        """The swap happened. The record names the new text; what lay at P has a row that expects the old one."""
+        S, O, text = t.open[:3]
+        old = t.old | {name: frozenset({t.rec}) for name in (S, O) if name in s.names}
+        return t._replace(rec=text, held=(*(h for h in t.held if h != text), text), known=t.known | {text}, old=old, open=None, pc="run")
 
-    def begin(self, s):
-        self.put(s, G=self.new(s, CUT))
-        s.pc = "create"
+    def end_open(self, s, t):
+        """Whether the swap happened is not decided. Nothing goes here: S and O get rows, like any old file, that
+        expect either text; and P may have held the new one, unless both files are as they were before the swap."""
+        S, O, text = t.open[:3]
+        here = {n for n in (S, O) if n in s.names}
+        old = t.old | {n: frozenset({text, t.rec} | ({EMPTY, HALF} if n == S else set())) for n in here}
+        before = S in here and s.ino[s.names[S]] == text and "P" in s.names and s.ino[s.names["P"]] == t.rec
+        if S in here and self.broken == "S goes unread when a new P is there":
+            del old[S]
+            self.put(s, **{S: None})
+        return t._replace(old=old, held=t.held if before or text in t.held else (*t.held, text), open=None, pc="run")
 
-    def stage(self, s):
-        i = s.names["G"]
-        s.ino[i] = s.dur[i] = text(s.ops, main_version(s.ops))
-        self.sync_names(s)
-        s.pc, s.intent = "staged", (main_version(s.ops), i)  # kept in memory until the next step
-        return s
-
-    def open_publish(self, s):
-        s.rows["open"] = s.rec
-        s.pc = "open"
-        if self.mutant == "no-intent":
-            s.rows.pop("open")
-
-    def exchange(self, s):
-        self.put(s, P=s.names["G"], G=s.names["P"])
-        s.pc = "in"
-        if self.mutant == "record-before-fsync":
-            self.close_publish(s)
-
-    def move_away(self, s):
-        self.put(s, O=s.names["P"], **({} if self.mutant == "hard-link" else {"P": None}))
-        s.pc = "half" if self.mutant == "no-fsync-between" else "away"
-
-    def sync_half(self, s):
-        self.sync_names(s)
-        s.pc = "half"
-
-    def move_in(self, s):
-        if "P" in s.names and self.mutant not in ("second-rename-replaces", "hard-link"):  # EEXIST: someone made a new P
-            version, s.intent, s.pc = s.intent[0], None, "run"
-            row = s.rows.pop("open")
-            row = (*row[:2], (*row[2], version))
-            if "O" in s.names:
-                self.to_old(s, "O", row)
-            self.drop_staged(s, version)
-            return
-        self.put(s, P=s.names["G"], G=None)
-        s.pc = "in"
-
-    def to_old(self, s, name, row):
-        free = next(f"old{i}" for i in range(9) if f"old{i}" not in s.names and f"old{i}" not in s.rows)
-        self.relabel(s, name, free)
-        s.rows[free] = row
-
-    def sync_in(self, s):
-        self.sync_names(s)
-        s.pc = "synced"
-
-    def close_publish(self, s):
-        version = s.intent[0]
-        row = s.rows.pop("open", s.rec)
-        if version not in row[2] and self.mutant != "the-row-does-not-know-N":
-            row = (*row[:2], (*row[2], version))
-        for name in ("G", "O"):
-            if name in s.names:
-                self.to_old(s, name, row)
-        s.rec = (version, text(s.ops, version), self.cut((*s.rec[2], version)))
-        s.intent, s.pc = None, "run"
-
-    def recover(self, s):
-        """What the durable rows and the names say, and nothing else."""
-        s.pc = "run"
-        if "open" not in s.rows:  # no publish was open
-            s.intent = None
-            for name in [n for n in ("G", "O") if n in s.names]:
-                if s.restored:  # the rows are older than the folder: nothing here is known to be ours
-                    s.kept += (name,)
-                    self.relabel(s, name, f"kept{len(s.kept)}")
-                else:
-                    self.put(s, **{name: None})
-            return
-        version, staged = s.intent
-        if self.way == "exchange" and "G" in s.names:
-            moved = s.names["G"] != staged
-            if self.mutant == "bytes-decide":
-                moved = s.ino[s.names["G"]] != text(s.ops, version)
-            if moved:
-                s.pc = "in"
-                return
-        elif "O" in s.names:
-            s.pc = "away" if "G" in s.names else "in"
-            return
-        elif "G" not in s.names:
-            s.pc = "in"
-            return
-        s.intent = None
-        s.rows.pop("open")
-        self.drop_staged(s, version)
+    def settle(self, s, t, step):
+        """What a start, or a failed call, makes of the open publish."""
+        if t.open is None:
+            return step("nothing is open", lambda n, t: t._replace(pc="run"))
+        S, O, text, i, j = t.open
+        at, p = s.names.get(S), s.names.get("P")
+        if self.broken == "a staged file goes by its row alone" and at is not None:
+            return step("unlinks S", lambda n, t: (self.put(n, **{S: None}), t._replace(open=None, pc="run"))[1])
+        happened = {"the bytes decide": at is not None and s.ino[at] != text,
+                    "another file at S means that the swap happened": at != i,
+                    "the identity decides alone": p == i or at is not None and at == j}.get(self.broken)
+        if happened:
+            return step("the swap happened: goes on there", lambda n, t: t._replace(pc="swapped"))
+        step("tx: the publish ends, and both files are judged by their bytes", self.end_open)
 
     # --- everyone else
 
     def outside(self, s):
         out = []
-        for i, (kind, mode, at, loaded, fd, want) in enumerate(s.writers):
-            def step(label, f, i=i):
+        for k, (kind, at, fd, many) in enumerate(s.writers):
+            def step(label, f, k=k):
                 n = s.copy()
                 new = f(n)
-                n.writers = (*n.writers[:i], new, *n.writers[i + 1:])
-                out.append((f"writer {i} ({kind}): {label}", self.clean(n)))
+                n.writers = (*n.writers[:k], new, *n.writers[k + 1:])
+                out.append((f"program {k} ({kind}) {label}", self.clean(n)))
 
-            def over(n, inode):
-                """A program outside overwrites or removes this file's text itself."""
-                if inode is not None and sum(1 for x in n.names.values() if x == inode) <= 1:
-                    n.live.discard(n.ino[inode])
+            def over(n, i):
+                """A program outside overwrites this file, or removes its last name."""
+                if i is not None and type(n.ino.get(i)) is tuple and n.ino[i][0] == "e":
+                    n.live.discard(n.ino[i][1])
 
-            def removed(n, inode):
-                """The file went by a program outside: what others still write into it is not ours to keep."""
-                if inode not in n.names.values():
-                    n.writers = tuple((*w[:2], "done", None, None, None) if w[4] == inode and w[4] is not None else w
-                                      for w in n.writers)
-
-            def saved(n, t, inode):
-                if self.careful:  # this program calls fsync itself
-                    n.dur[inode] = t
+            def saved(n, i):
+                n.ino[i] = ("e", k)
+                if self.careful:
+                    n.dur[i] = n.ino[i]
                     self.sync_names(n)
-                n.live.add(t)
-                n.saw += ((t, loaded),)
-                n.last = t
+                if i in n.names.values():
+                    n.live.add(k)
 
-            def again(t):
-                """Done, or once more from what it has on the screen: its own text goes, another comes."""
-                if mode == "same":
-                    return (kind, "add", "loaded", loaded, None, t)
-                if mode != "twice":
-                    return (kind, mode, "done", None, None, None)
-                return (kind, "add", "loaded", t, None, (t - {f"u{i}"}) | {f"w{i}"})
-
-            here = s.names.get("P")
-            if at == "idle" and here is not None and s.ino[here] != CUT:
-                t = s.ino[here]
-                want_ = {"add": t | {f"u{i}"}, "twice": t | {f"u{i}"}, "same": t | {f"u{i}"},
-                         "none": t, "del": t - {x for x in t if x[0] == "x"},
-                         "both": (t | {f"u{i}"}) - {x for x in t if x[0] == "x"},
-                         "main": text(s.ops, main_version(s.ops)), "rm": None}[mode]
-                if want_ != t or mode == "none":
-                    step("loads", lambda n: (kind, mode, "loaded", t, here if kind == "late" else None, want_))
-            elif at == "loaded" and mode == "rm":
-                def remove(n):
-                    was = n.names.get("P")
-                    over(n, was)
-                    if "P" in n.names:
-                        self.put(n, False, P=None)
-                    removed(n, was)
-                    return (kind, mode, "done", None, None, None)
-                step("deletes P", remove)
-            elif at == "loaded" and kind == "rename":
-                def replace(n):
-                    was = n.names.get("P")
-                    over(n, was)
-                    self.put(n, False, P=self.new(n, want))
-                    saved(n, want, n.names["P"])
-                    removed(n, was)
-                    return again(want)
-                step("renames its file over P", replace)
-            elif at == "loaded" and kind == "vim":
-                def away(n):
-                    was = n.names.get("P")
-                    over(n, was)
-                    if "P" in n.names:
-                        self.put(n, False, P=None)
-                    removed(n, was)
-                    return (kind, mode, "away", loaded, None, want)
-                step("moves P to its backup", away)
-            elif at in ("loaded", "away"):
+            def unlink(n, name):
+                i = n.names.get(name)
+                if i is None:
+                    return
+                if self.alone(n, i):
+                    over(n, i)
+                self.put(n, False, **{name: None})
+            P = s.names.get("P")
+            if at == "idle":
+                if kind == "rename":
+                    def replace(n):
+                        unlink(n, "P")
+                        n.pend = n.pend[:-1] if P is not None else n.pend  # one step: the new file replaces the old one
+                        i = self.new(n, ("e", k))
+                        self.put(n, False, P=i)
+                        saved(n, i)
+                        return kind, "done", None, 0
+                    step("renames its file over P", replace)
+                elif kind == "vim" and P is not None:
+                    step("moves P to its backup", lambda n: (unlink(n, "P"), (kind, "away", None, 0))[1])
+                elif kind == "late" and P is not None:
+                    step("opens P, and holds it", lambda n: (kind, "holds", P, 0))
+                elif kind == "link" and P is not None:
+                    step("gives P a second name", lambda n: (self.put(n, False, L=P), (kind, "linked", None, 0))[1])
+                elif kind == "remove" and P is not None:
+                    step("deletes P", lambda n: (unlink(n, "P"), (kind, "done", None, 0))[1])
+            if at == "linked" and "L" in s.names:
+                step("opens the second name", lambda n: (kind, "through", n.names["L"], 0))
+            if at == "through":
+                def drop(n):
+                    if "L" in n.names:
+                        unlink(n, "L") if self.alone(n, n.names["L"]) else self.put(n, False, L=None)
+                    return kind, "holds", fd, 0
+                step("removes the second name", drop)
+            if at == "idle" and kind == "place" and P is not None or at in ("holds", "away"):
                 def truncate(n):
-                    f = fd if kind == "late" else n.names.get("P")
-                    if f is None:
-                        f = self.new(n, CUT)
-                        self.put(n, False, P=f)
-                    else:
-                        over(n, f)
-                    n.ino[f] = CUT
-                    n.saw += ((CUT, loaded),)
-                    n.last = None
-                    return (kind, mode, "open", loaded, f, want)
+                    i = fd if at == "holds" else n.names.get("P")
+                    if i is None:
+                        i = self.new(n, EMPTY)
+                        self.put(n, False, P=i)
+                    over(n, i)
+                    n.ino[i] = EMPTY
+                    return kind, "open", i, 0
                 step("opens and truncates", truncate)
-            elif at == "open":
-                def write(n):
-                    over(n, fd)
-                    n.ino[fd] = want
-                    saved(n, want, fd)
-                    return again(want)
-                step("writes all", write)
-                step("dies half way", lambda n: (kind, mode, "done", None, None, None))
-        if s.edits and not s.trash:
-            n = s.copy()
-            n.edits -= 1
-            n.ops += ((False, main_version(n.ops), frozenset({f"x{self.n_edits - n.edits}"}), frozenset(), True, None),)
-            out.append(("an edit is confirmed in the app", n))
+            if at == "open":
+                step("writes all and closes", lambda n: (over(n, fd), saved(n, fd), (kind, "done", None, 0))[2])
+                step("dies half way", lambda n: (over(n, fd), n.ino.__setitem__(fd, PART), (kind, "done", None, 0))[2])
+        if s.edits:
+            for x, t in enumerate(s.st):
+                n = s.copy()
+                n.edits -= 1
+                main = t.main | {f"x{x}{s.edits}"}
+                n.st[x] = t._replace(main=main, text=("h", main), known=t.known | {("h", main)})
+                out.append((f"an edit is confirmed in the app{' of the second store' if x else ''}", n))
         return out
 
     def faults(self, s):
         out = []
-        if s.kills and s.pc != "down":
+        if s.kills:
+            for x, t in enumerate(s.st):
+                if t.pc != "down":
+                    n = s.copy()
+                    n.kills -= 1
+                    n.st[x] = t._replace(pc="down", mem=None)
+                    out.append((f"the {'second ' if x else ''}host is killed, or a call fails", self.clean(n)))
+        if s.copies:
             n = s.copy()
-            n.kills -= 1
-            self.stop(n)
-            out.append(("the host is killed", self.clean(n)))
-        if self.restore and s.snap is None and not s.restored and s.pc == "run":
-            n = s.copy()
-            n.snap = (n.ops, n.rec, tuple(sorted(n.rows.items())))
-            out.append(("a backup of the store", n))
-        if self.restore and s.snap and not s.restored:
-            n = s.copy()
-            self.stop(n)
-            n.ops, n.rec, rows = n.snap
-            n.rows, n.snap, n.restored, n.trash, n.intent = dict(rows), None, True, False, None
-            for name in [x for x in n.names if x.startswith("old") and x not in n.rows]:
-                n.kept += (name,)
-                self.relabel(n, name, f"kept{len(n.kept)}")
-            n.live = {t for t in n.live if self.found(n, t)}
-            out.append(("the store is restored from it", self.clean(n)))
+            n.copies = False
+            n.snap = (s.st[0]._replace(pc="down", mem=None), {name: s.ino[i] for name, i in s.names.items()}, s.mark)
+            out.append(("a copy is made of the store and the folder", n))
+        elif s.snap:
+            out += [(f"it is restored: {how}", self.clean(self.restore(s.copy(), how))) for how in self.restores]
         if s.cuts:
-            sets = [range(len(s.pend) + 1)] if self.ordered else [(0, 1)] * len(s.pend)
-            for pick in product(*sets):
-                if not self.ordered and any(pick[j] and not pick[i] and not s.pend[j][0]
-                                            and s.pend[i][1].keys() & s.pend[j][1].keys()
-                                            for j in range(len(pick)) for i in range(j)):
-                    continue  # assumed: a program's change of a name does not overtake what happened to the name before
-                chosen = s.pend[:pick[0]] if self.ordered else [p for p, x in zip(s.pend, pick) if x]
-                base = s.copy()
-                base.names, base.pend = dict(s.dnames), tuple(chosen)
-                self.sync_names(base)
-                base.names = dict(base.dnames)
-                loose = [i for i in set(base.names.values()) if s.ino[i] != s.dur[i]]
-                for contents in product(*[{s.dur[i] if s.dur[i] is not None else CUT, s.ino[i], CUT} for i in loose]):
-                    n = base.copy()
-                    n.ino.update(zip(loose, contents))
-                    n.saw += tuple((CUT, None) for c in contents if c == CUT)
-                    n.dur = dict(n.ino)
-                    n.cuts -= 1
-                    n.last = None
-                    self.stop(n)
-                    n.writers = tuple((*w[:2], "done", None, None, None) if w[2] != "idle" else w for w in n.writers)
-                    durable = {s.dur[i] for i in s.dnames.values()}
-                    n.live = {t for t in n.live if self.found(n, t) or t in durable}
-                    out.append(("the power fails", self.clean(n)))
+            out += self.power(s)
         return out
 
-    def stop(self, s):
-        if "open" not in s.rows and self.mutant != "no-intent":
-            s.intent = None
-        s.pc = "down"
-        if self.mutant == "two-transactions":
-            s.snap = None
+    def restore(self, s, how):
+        store, files, mark = s.snap
+        s.st[0], s.snap, s.forked = store, None, True
+        if how != "the store alone":
+            s.mark = mark
+            before = {s.ino[i] for i in s.names.values()}
+            if how == "both, and what is newer is removed":
+                for name in [n for n in s.names if n not in files]:
+                    del s.names[name]
+            for name, c in files.items():
+                if how == "both, written in place" and name in s.names:
+                    s.ino[s.names[name]] = c
+                else:
+                    s.names[name] = self.new(s, c)
+            s.live -= {c[1] for c in before - {s.ino[i] for i in s.names.values()} if type(c) is tuple and c[0] == "e"}  # overwritten by the user
+            s.dnames, s.pend = dict(s.names), ()
+            s.dur = {i: s.ino[i] for i in s.names.values()}
+        s.live = {k for k in s.live if self.found(s, k)}  # what only the lost ledger had
+        return s
+
+    def power(self, s):
+        out = []
+        sets = [range(len(s.pend) + 1)] if self.ordered else [(0, 1)] * len(s.pend)
+        for pick in product(*sets):
+            if not self.ordered and any(pick[b] and not pick[a] and not s.pend[b][0] and s.pend[a][1].keys() & s.pend[b][1].keys()
+                                        for b in range(len(pick)) for a in range(b)):
+                continue  # assumed: a program's change of a name does not overtake what happened to the name before
+            base = s.copy()
+            base.pend = tuple(s.pend[:pick[0]] if self.ordered else (p for p, x in zip(s.pend, pick) if x))
+            self.sync_names(base)
+            base.names = dict(base.dnames)
+            loose = [i for i in set(base.names.values()) if s.ino[i] != s.dur.get(i)]
+            left = lambda i: {s.dur.get(i) or EMPTY, s.ino[i], EMPTY} | ({HALF if s.ino[i] == HALF or s.ino[i][0] == "h" else PART} if s.ino[i] != EMPTY else set())
+            for contents in product(*[sorted(left(i), key=str) for i in loose]):
+                n = base.copy()
+                n.ino.update(zip(loose, contents))
+                n.dur = dict(n.ino)
+                n.cuts -= 1
+                n.st = [t._replace(pc="down", mem=None) for t in n.st]
+                n.writers = tuple((w[0], "done", None, 0) if w[1] != "idle" else w for w in n.writers)
+                durable = {s.dur.get(i) for i in s.dnames.values()}
+                n.live = {k for k in n.live if self.found(n, k) or ("e", k) in durable}
+                out.append(("the power fails", self.clean(n)))
+        return out
 
     # --- the checks
 
-    def found(self, s, t):
-        if any(s.ino[i] == t for i in s.names.values()):
-            return True
-        return any(text(s.ops, frozenset(op[1] | {i})) == t for i, op in enumerate(s.ops)) or t == B \
-            or text(s.ops, main_version(s.ops)) == t or any(text(s.ops, v) == t for v in s.rec[2] if v is not None)
+    def found(self, s, k):
+        return any(s.ino[i] == ("e", k) for i in s.names.values()) or any(("e", k) in t.taken for t in s.st)
 
     def check(self, s):
-        for t in s.live:
-            if not self.found(s, t):
-                raise Broken(f"a saved text is gone: {sorted(t)}")
+        for k in s.live:
+            if not self.found(s, k):
+                raise Broken(f"the save of program {k} is gone")
 
-    def finishes(self, s):
-        """Checks 3 and 4: the others stop where they are, and the host goes on alone."""
+    def finishes(self, s, done):
         s = s.copy()
-        s.writers = tuple((*w[:2], "done", None, None, None) for w in s.writers)
+        s.writers = tuple((w[0], "done", None, 0) for w in s.writers)
         s.edits = s.kills = s.cuts = 0
+        s.snap, s.copies, seen = None, False, []
         s = self.clean(s)
-        for _ in range(90):
-            moves = self.host(s)
+        for _ in range(200):
+            k = s.key()
+            if k in done:
+                done.update(seen)
+                return
+            seen.append(k)
+            moves = self.host(s, 0)
             if not moves:
                 break
             s = moves[0][1]
             self.check(s)
         else:
-            raise Broken("the host does not come to an end")
-        main = text(s.ops, main_version(s.ops))
-        if s.last and not any(op[4] for op in s.ops) and len(s.writers) == 1 and main != s.last:
-            raise Broken(f"nobody else wrote, and the notebook has not what was saved last: {sorted(main)}")
-        if s.trash:
-            pass
-        elif "P" not in s.names or s.ino[s.names["P"]] != main:
-            raise Broken(f"P is not the main version in the end")
-        if s.intent or [n for n in s.names if n != "P" and not n.startswith("kept")]:
-            raise Broken(f"left over: {sorted(s.names)}")
+            raise Broken("the host does not come to rest")
+        t, P = s.st[0], s.names.get("P")
+        if (P is None or s.ino[P] != t.text) and not (P is not None and not self.alone(s, P)):
+            raise Broken("in the end the file does not have the text of MAIN")
+        left = [n for n, i in s.names.items() if n not in ("P", "L") and self.alone(s, i)]
+        if t.open or left and not s.forked:
+            raise Broken(f"left over: {left}, {t.open}")
+        done.update(seen)
 
-    def run(self, limit=3_000_000):
-        first, self.count, self.counting = self.clean(self.start()), [0, 0], 0
-        todo, seen = deque([first]), {first.key(): None}
+    def run(self, limit=6_000_000):
+        first = self.clean(self.start())
+        todo, seen, done = deque([first]), {first.key(): None}, set()
         while todo:
             s = todo.popleft()
             k = s.key()
             try:
                 self.check(s)
-                self.counting = 0
-                if self.check_end:
-                    self.finishes(s)
-                self.counting = 1
-                moves = self.host(s) + self.outside(s) + self.faults(s)
+                if self.end:
+                    self.finishes(s, done)
+                moves = [m for x in range(len(s.st)) for m in self.host(s, x)] + self.outside(s) + self.faults(s)
             except Broken as e:
                 path, at = [], k
                 while seen[at]:
@@ -669,98 +582,78 @@ class Model:
         return len(seen), None, []
 
 
-place, rename, vim, late = (("place", "add"),), (("rename", "add"),), (("vim", "add"),), (("late", "add"),)
-RUNS = {}
-for w in ("exchange", "two renames"):
-    RUNS |= {
-        f"{w}: saves in place twice, 2 edits": dict(way=w, writers=place * 2, edits=2),
-        f"{w}: an editor saves twice, alone": dict(way=w, writers=(("place", "twice"),), edits=0, kills=1),
-        f"{w}: an editor saves the same text twice, 2 edits": dict(way=w, writers=(("place", "same"),), edits=2),
-        f"{w}: the same, in the same place of the text": dict(way=w, writers=(("place", "same"),), edits=2, same_place=True),
-        f"{w}: an editor saves what it loaded, and one more, 2 edits": dict(way=w, writers=(("place", "none"), ("rename", "add")), edits=2),
-        f"{w}: an editor saves twice, 2 edits": dict(way=w, writers=(("place", "twice"),), edits=2),
-        f"{w}: saves in place, 3 edits, a list of one version": dict(way=w, writers=place, edits=3, bound=1),
-        f"{w}: saves in place, 2 edits, 2 kills": dict(way=w, writers=place, edits=2, kills=2),
-        f"{w}: one renames, one saves in place, 1 kill": dict(way=w, writers=rename + place, edits=1, kills=1),
-        f"{w}: Vim's way, 2 edits, 1 kill": dict(way=w, writers=vim, edits=2, kills=1),
-        f"{w}: holds the old file and writes late, 2 edits, 1 kill": dict(way=w, writers=late, edits=2, kills=1),
-        f"{w}: late and in place": dict(way=w, writers=late + place, edits=1),
-        f"{w}: deletes the app's text, stale or not, 1 kill": dict(way=w, writers=(("rename", "del"),), edits=2, kills=1),
-        f"{w}: deletes and adds, and one more": dict(way=w, writers=(("place", "both"), ("rename", "add")), edits=2),
-        f"{w}: writes the main version's text, and one more": dict(way=w, writers=(("rename", "main"), ("place", "add")), edits=2, kills=1),
-        f"{w}: the same place in the text": dict(way=w, writers=place + rename, edits=2, same_place=True),
-        f"{w}: a host that does not wait for the end of a write": dict(way=w, writers=place + vim, edits=1, impatient=True),
-        f"{w}: deletes the file, and one saves": dict(way=w, writers=(("place", "rm"), ("place", "add")), edits=1, kills=1),
-        f"{w}: the power fails, in place": dict(way=w, writers=place, edits=2, cuts=1),
-        f"{w}: the power fails, renames": dict(way=w, writers=rename, edits=2, cuts=1, ordered=False),
-        f"{w}: the power fails, writers that fsync": dict(way=w, writers=rename + place, edits=1, cuts=1, ordered=False, careful=True),
-        f"{w}: a restored store": dict(way=w, writers=place, edits=2, restore=True, check_end=False),
-    }
 E, T = "exchange", "two renames"
-MUTANTS = {
-    "the base is always the last version": dict(mutant="base-is-last", writers=place, edits=1),
-    "an old file is deleted unread": dict(mutant="old-file-not-read", writers=place, edits=1),
-    "an old file is deleted while it is open": dict(mutant="deleted-while-open", writers=late, edits=1),
-    "a candidate's text, saved again, counts as an older text": dict(mutant="a-candidate-is-a-return", writers=(("place", "same"),), edits=2, same_place=True),
-    "an old file is read first, and then the host asks": dict(mutant="reads-then-asks", writers=late, edits=1),
-    "an old file's text is an edit of the new version": dict(mutant="old-file-at-new-version", writers=place, edits=1),
-    "no durable note before the exchange": dict(mutant="no-intent", writers=(), edits=2, kills=1),
-    "after a power failure the bytes decide, not the inode": dict(mutant="bytes-decide", writers=place, edits=1, cuts=1),
-    "the record goes ahead before the fsync": dict(mutant="record-before-fsync", writers=(), edits=1, cuts=1),
-    "taken in without an fsync of the file": dict(mutant="no-fsync-before-intake", writers=rename, edits=1, cuts=1),
-    "op and record in two transactions": dict(mutant="two-transactions", writers=place, edits=2, kills=1),
-    "text that is there already is entered": dict(mutant="enter-what-is-there", writers=(("rename", "main"),), edits=3),
-    "what the file's own saves brought counts as news": dict(mutant="own-saves-are-news", writers=(("place", "twice"),), edits=0),
-    "no fsync between the renames": dict(way=T, mutant="no-fsync-between", writers=rename, edits=1, cuts=1, ordered=False, careful=True),
-    "the second rename replaces": dict(way=T, mutant="second-rename-replaces", writers=rename, edits=1),
-    "a hard link and a rename over P": dict(way=T, mutant="hard-link", writers=rename, edits=1),
-    "the staged file is dropped unread after a power failure": dict(mutant="staged-not-read", writers=place, edits=1, cuts=1),
-    "an old file is forgotten before the fsync": dict(mutant="forgotten-before-fsync", writers=(), edits=1, cuts=1),
-    "a save from outside clears the list of versions": dict(mutant="a-save-clears-the-list", writers=place * 2, edits=1),
-    "a short file is an edit": dict(mutant="cut-is-an-edit", writers=place, edits=0),
-    "a missing file is always a deletion": dict(mutant="missing-is-deleted", writers=(("place", "rm"),), edits=1),
-    "the list was cut, and nobody is asked": dict(mutant="silent-when-cut", writers=place, edits=2, bound=1),
-    "(limit) the list was cut, and another program's save showed the new text": dict(writers=place * 2, edits=2, bound=1),
-    "(limit) a program saves an old buffer unchanged": dict(strict=True, writers=(("place", "none"),), edits=1),
-    "(limit) a program saves its text once more after the host's edit": dict(strict=True, writers=(("place", "same"),), edits=1),
-    "(limit) nobody can be asked, and a writer outlasts the time": dict(ask=False, writers=late, edits=1),
+HOW = ("the store alone", "both, copied over", "both, written in place", "both, and what is newer is removed")
+RUNS = {}
+for w in (E, T):
+    RUNS |= {f"{w}: {name}": dict(way=w, **args) for name, args in {
+        "in place and by a rename, 1 kill": dict(writers=("place", "rename"), kills=1),
+        "in place and Vim's way, 1 kill": dict(writers=("place", "vim"), kills=1),
+        "one holds the file, one saves in place": dict(writers=("late", "place")),
+        "one holds the file, 2 edits, 1 kill": dict(writers=("late",), edits=2, kills=1),
+        "through a second name, 1 kill": dict(writers=("link",), kills=1),
+        "through a second name, and one saves in place": dict(writers=("link", "place")),
+        "in place, 2 edits, 2 kills": dict(writers=("place",), edits=2, kills=2),
+        "one removes the file, one saves by a rename": dict(writers=("remove", "rename"), kills=1),
+        "the power fails, in place and Vim's way": dict(writers=("place", "vim"), cuts=1),
+        "the power fails in any order, renames": dict(writers=("rename", "rename"), cuts=1, ordered=False),
+        "the power fails in any order, writers that fsync": dict(writers=("place", "rename"), cuts=1, ordered=False, careful=True),
+        "a restore, in place": dict(writers=("place",), restores=HOW),
+        "a restore, one holds the file": dict(writers=("late",), restores=HOW),
+        "a restore, and the power fails": dict(writers=("place",), restores=HOW, cuts=1),
+        "a second store with a host of its own": dict(writers=("place",), stores=2, kills=2, end=False),
+    }.items()}
+CONTROLS = {
+    # the reviewer's sequences against the rule as it stood
+    "B1: S goes unread when a new P is there": dict(way=T, broken="S goes unread when a new P is there", writers=("place", "vim"), cuts=1),
+    "B2: a file without a row goes": dict(broken="a file without a row goes", writers=("late",), restores=HOW[1:2]),
+    "B3: two hosts at once, and no lock": dict(broken="a file without a row goes, but not after a restore", writers=("late",), stores=2, lock=False, end=False),
+    "B4: another file at S means that the swap happened": dict(broken="another file at S means that the swap happened", writers=(), restores=HOW[1:2]),
+    "B6: a second name is ignored": dict(broken="second name ignored", writers=("link",)),
+    # one rule broken each
+    "a staged file has text before it has a row": dict(broken="row after the text", writers=(), kills=1),
+    "a staged file goes by its row alone, whatever it has": dict(broken="a staged file goes by its row alone", writers=("place",), restores=HOW[:1], cuts=1),
+    "an old file goes unread": dict(broken="deleted unread", writers=("place",)),
+    "an old file goes while it is open": dict(broken="deleted while open", writers=("late",)),
+    "it is read before anybody is asked": dict(broken="read before asked", writers=("late",)),
+    "after a loss of power the bytes decide, not the file": dict(broken="the bytes decide", writers=("place",), cuts=1),
+    "taken in without an fsync": dict(broken="no fsync before the intake", writers=("rename",), cuts=1),
+    "no fsync between the renames": dict(way=T, broken="no fsync between the renames", writers=("rename",), cuts=1, ordered=False, careful=True),
+    "the second rename replaces": dict(way=T, broken="the second rename replaces", writers=("vim",)),
+    "a hard link, and a rename that replaces": dict(way=T, broken="a hard link, and a rename that replaces", writers=("rename",)),
+    "after a restore the identity decides alone": dict(broken="the identity decides alone", writers=("place",), restores=HOW),
+    "a folder that another store has used is not noticed": dict(broken="nothing is noticed", writers=("place",), stores=2, kills=2, end=False),
+    # not a rule but the limit that D120 accepts
+    "(limit) it cannot be asked, and a program writes after the fixed time": dict(ask=False, writers=("late",)),
 }
 
-# Rules that keep nothing safe: without them the host only asks more often. Compared by what it asks.
-SPARING = {
-    "a text that the notebook has is no edit": ("no-adopt", dict(writers=(("rename", "main"),), edits=1)),
-    "the old files are read before P": ("old-files-later", dict(writers=place * 2, edits=1)),
-    "an old file's row knows what displaced it": ("the-row-does-not-know-N", dict(writers=(("rename", "main"),), edits=2)),
-}
+
+def work(job):
+    name, args = job
+    t = time.time()
+    n, broken, path = Model(**args).run()
+    return name, n, broken, path, time.time() - t
 
 
 def main():
-    wanted, bad = sys.argv[1:], 0
-    pick = lambda d: {k: v for k, v in d.items() if not wanted or any(w in k for w in wanted)}
-    if wanted != ["mutants"]:
-        print("| | Run | States | Steps that enter an edit | Steps that ask | Time |\n|---|---|---|---|---|---|")
-    for name, args in ({} if wanted == ["mutants"] else pick(RUNS)).items():
-        t = time.time()
-        model = Model(**args)
-        n, broken, path = model.run()
-        print(f"| {'**fails**' if broken else 'holds'} | {name} | {n:,} | {model.count[0]:,} | {model.count[1]:,} "
-              f"| {time.time() - t:.0f} s |", flush=True)
-        if broken:
-            bad += 1
-            print(f"       {broken}\n       " + "\n       ".join(path))
-    print()
-    for name, args in (MUTANTS if wanted == ["mutants"] else pick(MUTANTS)).items():
-        n, broken, path = Model(**args).run()
-        ok = broken and broken != "TOO LARGE"
-        bad += not ok
-        print(f"{'caught' if ok else 'MISSED'} {n:>9,}  {name}: {broken}; {len(path)} steps", flush=True)
-    if not wanted or wanted == ["mutants"]:
-        print()
-        for name, (mutant, args) in SPARING.items():
-            with_, without = Model(**args), Model(mutant=mutant, **args)
-            ends = with_.run()[1], without.run()[1]
-            bad += bool(ends[0] or ends[1] or with_.count[1] >= without.count[1])
-            print(f"spares  {name}: {with_.count[1]} steps that ask with it, {without.count[1]} without; {ends}", flush=True)
+    wanted, bad, show = [a for a in sys.argv[1:] if a != "-v"], 0, "-v" in sys.argv
+    pick = lambda d: [(k, v) for k, v in d.items() if not wanted or any(w in k for w in wanted)]
+    with multiprocessing.get_context("fork").Pool(4) as pool:
+        print("| | Run | States | Time |\n|---|---|---|---|", flush=True)
+        total = 0
+        for name, n, broken, path, t in pool.imap(work, [] if wanted == ["controls"] else pick(RUNS)):
+            total += n
+            print(f"| {'**fails**' if broken else 'holds'} | {name} | {n:,} | {t:.0f} s |", flush=True)
+            if broken:
+                bad += 1
+                print(f"       {broken}\n       " + "\n       ".join(path))
+        print(f"{total:,} states\n")
+        for name, n, broken, path, t in pool.imap(work, list(CONTROLS.items()) if wanted == ["controls"] else pick(CONTROLS)):
+            ok = broken and broken != "TOO LARGE"
+            bad += not ok
+            print(f"{'caught' if ok else 'MISSED'} {n:>9,}  {name}: {broken}; {len(path)} steps", flush=True)
+            if show:
+                print("       " + "\n       ".join(path))
     sys.exit(bool(bad))
 
 
