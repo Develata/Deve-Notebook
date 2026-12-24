@@ -1,6 +1,8 @@
 //! Tests of the source layer, on documents as the product reads them.
 
 mod conformance;
+mod counts;
+mod dialect;
 mod properties;
 
 use super::html::html;

@@ -5,19 +5,25 @@
 //! | `model` | What a block is. The only thing the rest of the crate sees |
 //! | `lines`, `front` | Source lines, and front matter |
 //! | `dialect` | How comrak is set up, and where the dialect overrules it |
-//! | `extract` | Blocks, spans and marks from comrak's tree |
+//! | `extract` | Containers and lines: which blocks there are |
+//! | `block`, `inline`, `verbatim` | The spans and marks of one block |
+//! | `map` | Between source offsets and displayed ones |
 //! | `align`, `entity` | Where a literal lies in the source |
 //!
 //! comrak's tree never leaves [`Parser::read`].
 
 mod align;
+mod block;
 mod dialect;
 mod entity;
 mod extract;
 mod front;
-pub(crate) mod map;
+mod inline;
 pub(crate) mod lines;
+#[cfg_attr(not(test), expect(dead_code, reason = "R3 shapes the displayed text"))]
+pub(crate) mod map;
 pub(crate) mod model;
+mod verbatim;
 
 #[cfg(test)]
 pub(crate) mod html;
@@ -42,7 +48,7 @@ pub(crate) struct Read {
 /// alone.
 #[derive(Default)]
 pub(crate) struct Parser {
-    scratch: extract::Scratch,
+    buffers: block::Buffers,
 }
 
 impl Parser {
@@ -72,7 +78,7 @@ impl Parser {
                 masks.clear();
             }
             if masks.is_empty() {
-                let faults = extract::blocks(root, source, &mut self.scratch, sink);
+                let faults = extract::blocks(root, source, &mut self.buffers, sink);
                 return Read { parses, faults };
             }
             let seen = masked.take().unwrap_or_else(|| text.to_owned());

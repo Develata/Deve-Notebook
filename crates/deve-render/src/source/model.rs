@@ -23,7 +23,7 @@ pub(crate) struct Str {
 ///    span has one style.
 ///
 /// Offsets are relative to the block, so a block that only moved is unchanged.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Body {
     pub kind: Kind,
     /// Length in bytes, with the line ending of the last line.
@@ -37,21 +37,30 @@ pub(crate) struct Body {
     pub text: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) enum Kind {
     /// Lines without content. `lines` counts them; the last one of a document
     /// may have no bytes at all, and is still a place for a caret.
-    Blank { lines: u32 },
+    Blank {
+        lines: u32,
+    },
     Paragraph,
-    Heading { level: u8 },
+    Heading {
+        level: u8,
+    },
     /// Code, line for line. `info` is the whole info string.
-    Code { fence: Fence, info: Str },
+    Code {
+        fence: Fence,
+        info: Str,
+    },
     /// A `math` fence. Its one object is the formula.
     Math,
     /// Raw HTML: literal source, except for its comments.
     Html,
     /// Rows and cells are marks.
-    Table { columns: u32 },
+    Table {
+        columns: u32,
+    },
     Rule,
     /// A link reference definition.
     Definition,
@@ -60,6 +69,7 @@ pub(crate) enum Kind {
     AlertMarker,
     /// Shown as it is written: a later duplicate of a footnote, or a block
     /// whose mapping failed its check.
+    #[default]
     Source,
 }
 
@@ -129,9 +139,15 @@ pub(crate) enum What {
     /// An HTML comment: nothing is displayed.
     Comment,
     Break(Break),
-    Math { display: bool, tex: Str },
+    Math {
+        display: bool,
+        tex: Str,
+    },
     /// A footnote reference: the label, and the number of the footnote.
-    Footnote { label: Str, number: u32 },
+    Footnote {
+        label: Str,
+        number: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,13 +179,23 @@ pub(crate) enum MarkKind {
     Code,
     /// Inline HTML without effect, shown as source.
     Html,
-    Link { url: Str, title: Str },
+    Link {
+        url: Str,
+        title: Str,
+    },
     /// The marks and spans inside are its alternative text.
-    Image { url: Str, title: Str },
+    Image {
+        url: Str,
+        title: Str,
+    },
     /// The brackets of a task item and what is between them.
     Task,
-    Row { header: bool },
-    Cell { align: Align },
+    Row {
+        header: bool,
+    },
+    Cell {
+        align: Align,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,17 +207,6 @@ pub(crate) enum Align {
 }
 
 impl Body {
-    pub fn new() -> Self {
-        Self {
-            kind: Kind::Source,
-            len: 0,
-            path: Vec::new(),
-            spans: Vec::new(),
-            marks: Vec::new(),
-            text: String::new(),
-        }
-    }
-
     /// Empties the body and keeps its memory.
     pub fn clear(&mut self) {
         self.kind = Kind::Source;
@@ -277,10 +292,11 @@ impl Body {
                 return Err(format!("{mark:?} cuts a character"));
             }
             open.push(*mark);
-            for (range, what) in self.spans() {
-                let cuts = |at: u32| range.start < at as usize && (at as usize) < range.end;
-                if what != What::Hidden && (cuts(mark.start) || cuts(mark.end)) {
-                    return Err(format!("{mark:?} cuts span {range:?}"));
+            for at in [mark.start, mark.end] {
+                let next = self.spans.partition_point(|s| s.start <= at);
+                let inside = next.checked_sub(1).map(|i| self.spans[i]);
+                if at < self.len && inside.is_some_and(|s| s.start < at && s.what != What::Hidden) {
+                    return Err(format!("{mark:?} cuts {inside:?}"));
                 }
             }
         }

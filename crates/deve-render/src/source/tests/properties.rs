@@ -19,20 +19,107 @@ use crate::{
 
 /// Pieces that open, close or interrupt something.
 const PIECES: &[&str] = &[
-    "a", "b c", "1", "é", "中", "😀", " ", "  ", "\t", "\n", "\n\n", "\r", "\r\n", "  \n", "\\\n",
-    "> ", ">", "- ", "+ ", "1. ", "3) ", "    ", "# ", "## ", " ##", "===\n", "---\n", "...\n",
-    "***\n", "`", "``", "\n```\n", "\n```math\n", "\n~~~ mermaid\n", "*", "**", "_", "__", "~", "~~",
-    "[", "]", "](u)", "](<v w> 't')", "![", "[r]", "\n[r]: /u 't'\n", "[r][]", "|", "\\|",
-    "\n|a|b|\n|-|:-:|\n", "\n|-|-|\n", "\\", "\\*", "&amp;", "&copy;", "&ngE;", "&#0;", "&x", "$",
-    "$$", "$x$", "\\(", "\\)", "\\[", "\\]", "$`", "`$", "<b>", "</b>", "<b\nc='d'>", "<!-- ",
-    " -->", "<!-->", "<br>", "\n<div>\n", "\0", "[x] ", "- [ ] ", "- [X] y", "[^n]", "\n[^n]: ",
-    "> [!NOTE]\n", "\u{feff}",
+    "a",
+    "b c",
+    "1",
+    "é",
+    "中",
+    "😀",
+    " ",
+    "  ",
+    "\t",
+    "\n",
+    "\n\n",
+    "\r",
+    "\r\n",
+    "  \n",
+    "\\\n",
+    "> ",
+    ">",
+    "- ",
+    "+ ",
+    "1. ",
+    "3) ",
+    "    ",
+    "# ",
+    "## ",
+    " ##",
+    "===\n",
+    "---\n",
+    "...\n",
+    "***\n",
+    "`",
+    "``",
+    "\n```\n",
+    "\n```math\n",
+    "\n~~~ mermaid\n",
+    "*",
+    "**",
+    "_",
+    "__",
+    "~",
+    "~~",
+    "[",
+    "]",
+    "](u)",
+    "](<v w> 't')",
+    "![",
+    "[r]",
+    "\n[r]: /u 't'\n",
+    "[r][]",
+    "|",
+    "\\|",
+    "\n|a|b|\n|-|:-:|\n",
+    "\n|-|-|\n",
+    "\\",
+    "\\*",
+    "&amp;",
+    "&copy;",
+    "&ngE;",
+    "&#0;",
+    "&x",
+    "$",
+    "$$",
+    "$x$",
+    "\\(",
+    "\\)",
+    "\\[",
+    "\\]",
+    "$`",
+    "`$",
+    "<b>",
+    "</b>",
+    "<b\nc='d'>",
+    "<!-- ",
+    " -->",
+    "<!-->",
+    "<br>",
+    "\n<div>\n",
+    "\0",
+    "[x] ",
+    "- [ ] ",
+    "- [X] y",
+    "[^n]",
+    "\n[^n]: ",
+    "> [!NOTE]\n",
+    "\u{feff}",
 ];
 
 /// Pieces about which the adapter overrules comrak.
 const OVERRULED: &[&str] = &[
-    "\u{a0}", "\u{3000}", "$\u{a0}", "\u{3000}$", "\u{b}", "http://a.b/c", "https://a.b/*c*",
-    "www.a.b", "[www.a.b/$c$", "x@y.zz", ":x@y.zz", ".", "(",
+    "\u{a0}",
+    "\u{3000}",
+    "$\u{a0}",
+    "\u{3000}$",
+    "\u{b}",
+    "http://a.b/c",
+    "https://a.b/*c*",
+    "www.a.b",
+    "[www.a.b/$c$",
+    "x@y.zz",
+    ":x@y.zz",
+    ".",
+    "(",
 ];
 
 fn text(pieces: &'static [&'static str]) -> impl Strategy<Value = String> {
@@ -157,12 +244,21 @@ fn blocks_say_what_comrak_says(seed: u64, cases: u32) {
             Ok(())
         })
         .unwrap();
-    assert!(compared.get() > cases / 4, "only {} compared", compared.get());
+    assert!(
+        compared.get() > cases / 4,
+        "only {} compared",
+        compared.get()
+    );
 }
 
 /// Edits of `text`: ascending ranges and what replaces them.
 fn edits() -> impl Strategy<Value = Vec<(f64, f64, String)>> {
-    let all: Vec<&str> = PIECES.iter().chain(OVERRULED).copied().chain([""]).collect();
+    let all: Vec<&str> = PIECES
+        .iter()
+        .chain(OVERRULED)
+        .copied()
+        .chain([""])
+        .collect();
     prop::collection::vec(
         (
             0.0..1.0f64,
@@ -201,7 +297,10 @@ fn place(text: &str, drawn: &[(f64, f64, String)]) -> Vec<(Range<usize>, String)
 /// Whether two documents have the same blocks at the same places.
 fn same_blocks(a: &Document, b: &Document) -> Result<(), String> {
     let of = |d: &Document| -> Vec<(u32, Body)> {
-        d.blocks().iter().map(|b| (b.at, (*b.body).clone())).collect()
+        d.blocks()
+            .iter()
+            .map(|b| (b.at, (*b.body).clone()))
+            .collect()
     };
     let (a, b) = (of(a), of(b));
     if a == b {
@@ -222,12 +321,21 @@ fn incremental_equals_fresh_and_keeps_identities(seed: u64, cases: u32) {
                     let old: Vec<_> = document
                         .blocks()
                         .iter()
-                        .map(|b| (b.id, before[b.at as usize..][..b.body.len as usize].to_owned(), (*b.body).clone()))
+                        .map(|b| {
+                            (
+                                b.id,
+                                before[b.at as usize..][..b.body.len as usize].to_owned(),
+                                (*b.body).clone(),
+                            )
+                        })
                         .collect();
                     let placed = place(&before, drawn);
                     let list: Vec<_> = placed
                         .iter()
-                        .map(|(range, text)| Edit { range: range.clone(), text })
+                        .map(|(range, text)| Edit {
+                            range: range.clone(),
+                            text,
+                        })
                         .collect();
                     let (from, to) = (Revision(n as u64), Revision(n as u64 + 1));
                     document.edit(from, to, &list).unwrap();
@@ -348,7 +456,10 @@ fn the_mapping_check_rejects_a_shifted_span() {
     let mut body = (*document.blocks()[0].body).clone();
     let s = body.intern("xy");
     body.spans[2].what = What::Decoded(s);
-    assert!(mapping(text, &body).is_ok(), "a replacement is a legal mapping");
+    assert!(
+        mapping(text, &body).is_ok(),
+        "a replacement is a legal mapping"
+    );
     // Text that lies before the text in front of it is not.
     body.spans.swap(0, 2);
     assert!(std::panic::catch_unwind(|| mapping(text, &body)).is_ok_and(|r| r.is_err()));
@@ -359,7 +470,10 @@ fn the_comparison_rejects_a_stale_block() {
     // Nobody touches the first paragraph, and still it changes.
     let mut edited = checked("[r]\n\nx\n\n[r]: /u\n");
     let stale = checked("[r]\n\nx\n\n[r]: /u\n");
-    let edit = Edit { range: 14..15, text: "v" };
+    let edit = Edit {
+        range: 14..15,
+        text: "v",
+    };
     edited.edit(Revision(0), Revision(1), &[edit]).unwrap();
     let fresh = checked("[r]\n\nx\n\n[r]: /v\n");
     assert_eq!(same_blocks(&edited, &fresh), Ok(()));

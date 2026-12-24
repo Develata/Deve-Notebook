@@ -5,29 +5,19 @@ use comrak::Options;
 
 const SPEC: &str = include_str!("../../../tests/fixtures/commonmark-0.31.2/spec.txt");
 
-struct Example {
-    number: usize,
-    markdown: String,
-    html: String,
-}
-
-/// The examples of the specification. A `→` stands for a tab.
-fn examples() -> Vec<Example> {
+/// The examples of a specification: Markdown and HTML. A `→` stands for a tab.
+pub(super) fn examples(spec: &str) -> Vec<(String, String)> {
     let fence = "`".repeat(32);
     let open = format!("{fence} example");
-    let mut lines = SPEC.lines();
+    let mut lines = spec.lines();
     let mut out = Vec::new();
-    while lines.by_ref().any(|l| l == open) {
+    while lines.by_ref().any(|l| l.starts_with(&open)) {
         let mut until = |end: &str| {
             let part = lines.by_ref().take_while(|l| *l != end);
             part.map(|l| l.replace('→', "\t") + "\n")
                 .collect::<String>()
         };
-        out.push(Example {
-            number: out.len() + 1,
-            markdown: until("."),
-            html: until(&fence),
-        });
+        out.push((until("."), until(&fence)));
     }
     out
 }
@@ -36,11 +26,11 @@ fn examples() -> Vec<Example> {
 fn base_configuration_matches_all_652_examples() {
     let mut options = Options::default();
     options.render.r#unsafe = true;
-    let examples = examples();
+    let examples = examples(SPEC);
     assert_eq!(examples.len(), 652);
-    for e in &examples {
-        let html = comrak::markdown_to_html(&e.markdown, &options);
-        assert_eq!(html, e.html, "example {}", e.number);
+    for (n, (markdown, html)) in examples.iter().enumerate() {
+        let ours = comrak::markdown_to_html(markdown, &options);
+        assert_eq!(ours, *html, "example {}", n + 1);
     }
 }
 
@@ -76,25 +66,30 @@ const OVERRIDES: [(usize, &str); 6] = [
 fn product_configuration_matches_646_examples_and_six_overrides() {
     let mut official = 0;
     let mut wrong = Vec::new();
-    for e in examples() {
-        let expected = match OVERRIDES.iter().find(|(n, _)| *n == e.number) {
-            Some((_, html)) => {
-                assert_ne!(*html, e.html, "example {} needs no override", e.number);
-                (*html).to_owned()
+    for (n, (markdown, html)) in examples(SPEC).into_iter().enumerate() {
+        let number = n + 1;
+        let expected = match OVERRIDES.iter().find(|(n, _)| *n == number) {
+            Some((_, ours)) => {
+                assert_ne!(*ours, html, "example {number} needs no override");
+                (*ours).to_owned()
             }
             None => {
                 official += 1;
-                e.html
+                html
             }
         };
-        let html = rendered(&e.markdown);
-        if html != expected {
+        let ours = rendered(&markdown);
+        if ours != expected {
             wrong.push(format!(
-                "example {}\n{:?}\n{html:?}\n{expected:?}",
-                e.number, e.markdown
+                "example {number}\n{markdown:?}\n{ours:?}\n{expected:?}"
             ));
         }
     }
-    assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
     assert_eq!(official, 646);
 }
