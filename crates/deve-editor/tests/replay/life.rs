@@ -370,6 +370,22 @@ fn a_gap_can_swallow_the_answer() {
     assert_eq!(session.life(), Life::Queued);
 }
 
+/// The call for a snapshot named no edit, so the snapshot could not tell about
+/// one that goes out after the call.
+#[test]
+fn nothing_goes_out_inside_a_gap() {
+    let mut session = state(Life::Queued);
+    session.take(changed(1, report(5, 0, 0, "X", name(2, 0)), None));
+    assert_eq!(session.requests, [Request::Resync { edit: None }]);
+    assert!(session.submit().is_none());
+    session.take(Event::Snapshot {
+        revision: 2,
+        text: text(&[(2, "X"), (1, "ab")]),
+        answer: None,
+    });
+    assert_eq!(session.submit().map(|sent| sent.base), Some(2));
+}
+
 /// Refused for now: the text stays, others go on, and it goes when it can.
 #[test]
 fn unsent_text_stays_on_screen() {

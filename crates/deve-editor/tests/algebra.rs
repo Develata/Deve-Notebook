@@ -801,6 +801,21 @@ fn a_name_has_one_letter() {
     assert_eq!(found.unsure, [Pos(0)..Pos(1)]);
 }
 
+/// Two equal letters with two names are two letters, also where a neighbour has
+/// no name and the step has to guess.
+#[test]
+fn a_guess_never_overrules_names() {
+    let mixed = |text: &str, offset| {
+        let names = [mine(offset), None].map(|name| NameRun::new(name, 1).unwrap());
+        Confirmed::new(Text::try_from(text).unwrap(), Names::new(names).unwrap()).unwrap()
+    };
+    let mut confirmed = mixed("xy", 0);
+    let report = Changes::replace_all(2, &mixed("xz", 1)).unwrap();
+    let found = confirmed.take(&Changes::identity(2), &[], &report).unwrap();
+    assert_eq!(found.step.splices(), [splice(0, 2, "xz")]);
+    assert_eq!(found.unsure, [Pos(0)..Pos(2)]);
+}
+
 #[test]
 fn a_run_of_names_ends_with_the_numbers() {
     let mut report = Builder::new(0);
