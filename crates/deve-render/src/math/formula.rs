@@ -640,3 +640,21 @@ fn hollow_one(scale: f32) -> Box<[Segment]> {
     });
     parts.collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_place_of_a_link_holds_all_its_copies() {
+        let mut sheet = Sheet::default();
+        for copy in [
+            [1.0, 0.0, 3.0, 1.0],
+            [0.0, 1.0, 2.0, 1.0],
+            [2.0, -1.0, 1.0, 1.0],
+        ] {
+            sheet.place(7, copy);
+        }
+        assert_eq!(sheet.places, [(7, [0.0, -1.0, 4.0, 2.0])].into());
+    }
+}
