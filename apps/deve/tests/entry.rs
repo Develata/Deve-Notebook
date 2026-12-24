@@ -545,11 +545,12 @@ fn entry_arguments() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
+    // The time is over before there is a host to wait for.
     let mut cmd = f.command(&["repo", "status"]);
     cmd.args(["--deadline-ms", "0"]);
     assert_eq!(
         failed(cmd).0,
-        "deve repo status: HostStartTimeout\nno host answered in time: NoProgress\n"
+        "deve repo status: DeadlineExceeded\nthe time of --deadline-ms ran out\n"
     );
 }
 

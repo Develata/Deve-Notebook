@@ -38,6 +38,8 @@ impl UnlockLock {
 // The OS account record, so that repository paths and changes to HOME or
 // XDG_STATE_HOME cannot split the lock (P7, "The state root and the places").
 pub(crate) fn account_home() -> io::Result<PathBuf> {
+    #[cfg(test)]
+    crate::test_support::checkpoint("account");
     let mut buffer = vec![0_u8; 1024];
     loop {
         let mut account = MaybeUninit::<libc::passwd>::uninit();

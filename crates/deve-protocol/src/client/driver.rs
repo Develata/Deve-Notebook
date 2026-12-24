@@ -37,6 +37,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             text: None,
         })
     }
+    /// The host's own key, known since hello.
+    pub fn host_key(&self) -> Option<SignerKey> {
+        self.session.host_key()
+    }
+    /// The author of this session's key, as far as the host has named it.
+    pub fn author(&self) -> Option<ActorId> {
+        self.session.author()
+    }
+    /// The limits negotiated by hello.
+    pub fn limits(&self) -> Option<&Limits> {
+        self.session.limits()
+    }
     /// Send one typed request. A `stream.open` or `stream.resume` is
     /// [Failure::State], and not sent, while there are as many subscriptions
     /// as the `subscriptions` given to [Client::connect]. One that ended

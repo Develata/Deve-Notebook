@@ -4,9 +4,9 @@
 //! action ends, and its lock is held by the one run that continues it.
 
 use super::{
-    Journal,
+    Folder, Journal,
     files::{self, Opened, Publication},
-    format::{Fields, Hashed, Name, ReadError},
+    format::{Fields, Hashed, Name, ReadError, most},
 };
 use crate::state::StateError;
 #[cfg(test)]
@@ -89,7 +89,7 @@ fn action(repo: RepoId, instance: &[u8], device: SignerKey) -> [u8; 32] {
 }
 
 fn ops<R: Read>(fields: &mut Fields<R>) -> Result<Vec<OpId>, ReadError> {
-    let count = fields.length(32)?;
+    let count = fields.length(32, most::OPS)?;
     (0..count).map(|_| Ok(OpId(fields.fixed()?))).collect()
 }
 
@@ -115,7 +115,7 @@ impl Cut {
         let mut fields = Fields::new(from, length);
         fields.version()?;
         let repo = RepoId(fields.fixed()?);
-        let instance = fields.blob()?;
+        let instance = fields.blob(most::INSTANCE)?;
         let device = SignerKey(fields.fixed()?);
         let creating_key = SignerKey(fields.fixed()?);
         let heads = ops(&mut fields)?;
@@ -176,6 +176,8 @@ impl Batch {
 /// leaves the action to be resumed.
 #[derive(Debug)]
 pub struct CutRun {
+    /// The directory in which it holds the lock. Every record goes there.
+    folder: Folder,
     cut: Cut,
     action: [u8; 32],
     checksum: [u8; 32],
@@ -189,7 +191,7 @@ impl Journal<'_> {
         let action = action(cut.repo, &cut.instance, cut.device);
         let name = Name::Cut(action);
         let write = || -> io::Result<_> {
-            let out = BufWriter::new(Publication::create(&self.entries)?);
+            let out = BufWriter::new(Publication::create(&self.entries.directory)?);
             let (out, checksum) = cut.write(out)?;
             let mut publication = out.into_inner()?;
             publication.sync()?;
@@ -198,12 +200,13 @@ impl Journal<'_> {
         let (lock, checksum) = write().map_err(|error| match error.kind() {
             // Another run began the same action since this one looked for it.
             io::ErrorKind::AlreadyExists => CutError::InFlight {
-                path: self.path(&name),
+                path: self.entries.at(&name),
             },
-            _ => self.failed(&name)(error).into(),
+            _ => self.entries.failed(&name)(error).into(),
         })?;
-        self.sync()?;
+        self.entries.sync()?;
         let run = CutRun {
+            folder: self.entries.again()?,
             cut,
             action,
             checksum,
@@ -211,7 +214,7 @@ impl Journal<'_> {
             _lock: lock,
         };
         // It has none yet, so whatever is there is another's that ended.
-        run.remove_batches(self, |_| true)?;
+        run.remove_batches(|_| true)?;
         Ok(run)
     }
 
@@ -226,23 +229,25 @@ impl Journal<'_> {
     ) -> Result<Option<CutRun>, CutError> {
         let action = action(repo, instance, device);
         let name = Name::Cut(action);
-        let path = || self.path(&name);
-        let opened =
-            files::open_to_lock(&self.entries, &name.file()).map_err(self.failed(&name))?;
-        let Some(file) = opened else {
+        let folder = self.entries.again()?;
+        let path = || folder.at(&name);
+        let opened = files::open_to_lock(&folder.directory, &name.file());
+        let Some(file) = opened.map_err(unread(&folder, &name))? else {
             return Ok(None);
         };
-        if !files::try_lock(&file).map_err(self.failed(&name))? {
+        if !files::try_lock(&file).map_err(folder.failed(&name))? {
             return Err(CutError::InFlight { path: path() });
         }
-        let there = files::leads_to(&self.entries, &name.file(), &file);
-        if !there.map_err(self.failed(&name))? {
+        let there = files::leads_to(&folder.directory, &name.file(), &file);
+        if !there.map_err(folder.failed(&name))? {
             // Its run ended the action meanwhile.
             return Ok(None);
         }
         // Whoever published it may have died before this.
-        self.sync()?;
-        let (cut, checksum) = self.checked(&name, &file, |from, length| Cut::read(from, length))?;
+        folder.sync()?;
+        let (cut, checksum) = checked(&folder, &name, &file, |from, length| {
+            Cut::read(from, length)
+        })?;
         if cut.repo != repo
             || cut.instance != instance
             || cut.device != device
@@ -251,34 +256,35 @@ impl Journal<'_> {
             return Err(CutError::Corrupt { path: path() });
         }
         let mut run = CutRun {
+            folder,
             cut,
             action,
             checksum,
             batches: Vec::new(),
             _lock: file,
         };
-        run.remove_batches(self, |cut| cut != checksum)?;
-        run.read_batches(self)?;
+        run.remove_batches(|cut| cut != checksum)?;
+        run.read_batches()?;
         Ok(Some(run))
     }
+}
 
-    fn checked<T>(
-        &self,
-        name: &Name,
-        file: &File,
-        read: impl FnOnce(BufReader<&File>, u64) -> Result<T, ReadError>,
-    ) -> Result<T, CutError> {
-        let metadata = file.metadata().map_err(self.failed(name))?;
-        let result = match metadata.is_file() {
-            true => read(BufReader::new(file), metadata.len()),
-            false => Err(ReadError::Corrupt),
-        };
-        result.map_err(|error| match error {
-            ReadError::Corrupt => CutError::Corrupt {
-                path: self.path(name),
-            },
-            ReadError::Io(error) => self.failed(name)(error).into(),
-        })
+fn checked<T>(
+    folder: &Folder,
+    name: &Name,
+    file: &File,
+    read: impl FnOnce(BufReader<&File>, u64) -> Result<T, ReadError>,
+) -> Result<T, CutError> {
+    let length = file.metadata().map_err(folder.failed(name))?.len();
+    read(BufReader::new(file), length).map_err(unread(folder, name))
+}
+
+fn unread(folder: &Folder, name: &Name) -> impl FnOnce(ReadError) -> CutError {
+    move |error| match error {
+        ReadError::Corrupt => CutError::Corrupt {
+            path: folder.at(name),
+        },
+        ReadError::Io(error) => folder.unread(name, error).into(),
     }
 }
 
@@ -297,43 +303,50 @@ impl CutRun {
         Name::Batch(self.action, self.checksum, k)
     }
 
+    /// Whether a batch goes on where the last one ended. The first has no start: it chains
+    /// on the cut's heads.
+    fn follows(&self, batch: &Batch) -> bool {
+        batch.start == self.batches.last().map(|last| last.end)
+    }
+
     /// Record the next batch, before it is sent.
-    pub fn record(&mut self, journal: &Journal<'_>, batch: Batch) -> Result<(), CutError> {
+    ///
+    /// # Panics
+    /// If it does not start where the last one ended. Nobody could resume the action then.
+    pub fn record(&mut self, batch: Batch) -> Result<(), CutError> {
+        assert!(self.follows(&batch), "not the next batch");
+        let folder = &self.folder;
         let k = u32::try_from(self.batches.len() + 1).expect("each batch revokes a grant");
         let name = self.name(k);
         let write = || -> io::Result<_> {
-            let out = BufWriter::new(Publication::create(&journal.entries)?);
+            let out = BufWriter::new(Publication::create(&folder.directory)?);
             let mut publication = batch.write(k, out)?.into_inner()?;
             publication.sync()?;
             publication.link(&name.file())
         };
-        write().map_err(journal.failed(&name))?;
-        journal.sync()?;
+        write().map_err(folder.failed(&name))?;
+        folder.sync()?;
         self.batches.push(batch);
         Ok(())
     }
 
     /// End the action, after its last batch or a rejected one. The cut file goes first:
     /// a record without it is a leftover, never a state to resume.
-    pub fn end(self, journal: &Journal<'_>) -> Result<(), CutError> {
-        let name = Name::Cut(self.action);
-        files::unlink(&journal.entries, &name.file()).map_err(journal.failed(&name))?;
+    pub fn end(self) -> Result<(), CutError> {
+        let (folder, name) = (&self.folder, Name::Cut(self.action));
+        files::unlink(&folder.directory, &name.file()).map_err(folder.failed(&name))?;
         #[cfg(test)]
         checkpoint("cut-removed");
-        journal.sync()?;
+        folder.sync()?;
         #[cfg(test)]
         checkpoint("cut-gone");
         // By now another run may have begun a new action, whose records these are not.
-        self.remove_batches(journal, |cut| cut == self.checksum)
+        self.remove_batches(|cut| cut == self.checksum)
     }
 
     /// The names of the action's batch records that `which` picks by their cut.
-    fn records(
-        &self,
-        journal: &Journal<'_>,
-        which: impl Fn([u8; 32]) -> bool,
-    ) -> Result<Vec<Name>, StateError> {
-        let names = journal.names()?;
+    fn records(&self, which: impl Fn([u8; 32]) -> bool) -> Result<Vec<Name>, StateError> {
+        let names = self.folder.names()?;
         let ours = |name: &Name| matches!(*name, Name::Batch(action, cut, _) if action == self.action && which(cut));
         Ok(names
             .iter()
@@ -342,33 +355,34 @@ impl CutRun {
             .collect())
     }
 
-    fn remove_batches(
-        &self,
-        journal: &Journal<'_>,
-        which: impl Fn([u8; 32]) -> bool,
-    ) -> Result<(), CutError> {
-        for name in self.records(journal, which)? {
-            files::unlink(&journal.entries, &name.file()).map_err(journal.failed(&name))?;
+    fn remove_batches(&self, which: impl Fn([u8; 32]) -> bool) -> Result<(), CutError> {
+        let folder = &self.folder;
+        for name in self.records(which)? {
+            files::unlink(&folder.directory, &name.file()).map_err(folder.failed(&name))?;
             #[cfg(test)]
             checkpoint("batch-removed");
         }
         Ok(())
     }
 
-    fn read_batches(&mut self, journal: &Journal<'_>) -> Result<(), CutError> {
-        let count = self.records(journal, |cut| cut == self.checksum)?.len();
+    fn read_batches(&mut self) -> Result<(), CutError> {
+        let count = self.records(|cut| cut == self.checksum)?.len();
         let count = u32::try_from(count).expect("their numbers are distinct");
         // As many records as there are, numbered from 1, leave no gap.
         for k in 1..=count {
             let name = self.name(k);
-            let file =
-                files::open(&journal.entries, &name.file()).map_err(journal.failed(&name))?;
-            let Some(file) = file else {
-                let path = journal.path(&name);
-                return Err(CutError::Corrupt { path });
+            let folder = &self.folder;
+            let corrupt = || CutError::Corrupt {
+                path: folder.at(&name),
             };
-            let batch =
-                journal.checked(&name, &file, |from, length| Batch::read(from, length, k))?;
+            let file = files::open(&folder.directory, &name.file());
+            let file = file.map_err(unread(folder, &name))?.ok_or_else(corrupt)?;
+            let batch = checked(folder, &name, &file, |from, length| {
+                Batch::read(from, length, k)
+            })?;
+            if !self.follows(&batch) {
+                return Err(corrupt());
+            }
             self.batches.push(batch);
         }
         Ok(())
@@ -430,8 +444,8 @@ mod tests {
         let setup = Setup::new();
         let journal = setup.journal();
         let mut run = journal.begin_cut(cut()).unwrap();
-        run.record(&journal, batch(1)).unwrap();
-        run.record(&journal, batch(2)).unwrap();
+        run.record(batch(1)).unwrap();
+        run.record(batch(2)).unwrap();
         let sealed = |fields: Vec<u8>| {
             let checksum = Sha256::digest(&fields);
             (
@@ -486,7 +500,7 @@ mod tests {
         assert!(resume(&journal).unwrap().is_none());
         let mut run = journal.begin_cut(cut()).unwrap();
         for k in 1..=12 {
-            run.record(&journal, batch(k)).unwrap();
+            run.record(batch(k)).unwrap();
         }
         let in_flight = |result: Result<(), CutError>| {
             assert!(
@@ -502,7 +516,7 @@ mod tests {
         let batches: Vec<_> = (1..=12).map(batch).collect();
         assert_eq!(run.batches(), batches, "in the order of their numbers");
         in_flight(resume(&journal).map(drop));
-        run.end(&journal).unwrap();
+        run.end().unwrap();
         assert_eq!(setup.files("journal"), [""; 0]);
         assert!(resume(&journal).unwrap().is_none());
     }
@@ -515,7 +529,7 @@ mod tests {
         let journal = setup.journal();
         let mut run = journal.begin_cut(cut()).unwrap();
         assert!(is_durable(&setup, &cut_name(&cut()), true));
-        run.record(&journal, batch(1)).unwrap();
+        run.record(batch(1)).unwrap();
         let record = setup.files("journal")[0].clone();
         assert!(record.ends_with(".cut-1") && is_durable(&setup, &record, true));
         drop(run);
@@ -531,7 +545,7 @@ mod tests {
                 assert!(is_durably_gone(&path));
             }
         };
-        observed(ends, || run.end(&journal)).unwrap();
+        observed(ends, || run.end()).unwrap();
         assert_eq!(setup.files("journal"), [""; 0]);
     }
 
@@ -542,23 +556,29 @@ mod tests {
             let setup = Setup::new();
             let journal = setup.journal();
             let mut run = journal.begin_cut(cut()).unwrap();
-            run.record(&journal, batch(1)).unwrap();
+            run.record(batch(1)).unwrap();
             let next = Cut {
                 intent: IntentId([6; 16]),
                 ..cut()
             };
+            // Its first batch chains on nothing.
+            let first = Batch {
+                start: None,
+                ..batch(3)
+            };
             let (scratch, new) = (setup.path.clone(), next.clone());
+            let new_batch = first.clone();
             let begins = move |stage: &str| {
                 if stage == at {
                     let setup = Setup::at(&scratch);
                     let journal = setup.journal();
                     let mut run = journal.begin_cut(new.clone()).unwrap();
-                    run.record(&journal, batch(3)).unwrap();
+                    run.record(new_batch.clone()).unwrap();
                 }
             };
-            observed(begins, || run.end(&journal)).unwrap();
+            observed(begins, || run.end()).unwrap();
             let run = resume(&journal).unwrap().unwrap();
-            assert_eq!((run.cut(), run.batches()), (&next, &[batch(3)][..]), "{at}");
+            assert_eq!((run.cut(), run.batches()), (&next, &[first][..]), "{at}");
         }
     }
 
@@ -574,14 +594,14 @@ mod tests {
         write(&old);
         write(&others);
         let mut run = journal.begin_cut(cut()).unwrap();
-        run.record(&journal, batch(1)).unwrap();
+        run.record(batch(1)).unwrap();
         assert!(!setup.files("journal").contains(&old));
         drop(run);
         write(&old);
         let run = resume(&journal).unwrap().unwrap();
         assert_eq!(run.batches(), [batch(1)]);
         assert!(!setup.files("journal").contains(&old));
-        run.end(&journal).unwrap();
+        run.end().unwrap();
         assert_eq!(setup.files("journal"), [others]);
     }
 
@@ -592,7 +612,7 @@ mod tests {
         let path = |name: &str| setup.root.path("journal").join(name);
         let mut run = journal.begin_cut(cut()).unwrap();
         for k in 1..=3 {
-            run.record(&journal, batch(k)).unwrap();
+            run.record(batch(k)).unwrap();
         }
         drop(run);
         let corrupt = |name: &str| match resume(&journal) {
@@ -637,9 +657,69 @@ mod tests {
         corrupt(cut_file);
         fs::write(path(cut_file), bytes).unwrap();
 
+        // A whole record that does not start where the one before it ended, or a first one
+        // that starts somewhere.
+        for (k, name, start) in [
+            (1, first, Some(OpId([200; 32]))),
+            (2, second, None),
+            (2, second, Some(OpId([202; 32]))),
+        ] {
+            let bytes = fs::read(path(name)).unwrap();
+            let other = Batch { start, ..batch(k) };
+            fs::write(path(name), other.write(k.into(), Vec::new()).unwrap()).unwrap();
+            corrupt(name);
+            fs::write(path(name), bytes).unwrap();
+        }
+        assert_eq!(resume(&journal).unwrap().unwrap().batches().len(), 3);
+
         // A gap in the numbers. The missing one is named.
         fs::remove_file(path(second)).unwrap();
         corrupt(second);
+    }
+
+    /// A record that nobody could go on from is not written.
+    #[test]
+    fn a_batch_starts_where_the_last_one_ended() {
+        for (recorded, start) in [
+            (0, Some(OpId([200; 32]))),
+            (1, None),
+            (1, Some(OpId([202; 32]))),
+        ] {
+            let setup = Setup::new();
+            let journal = setup.journal();
+            let mut run = journal.begin_cut(cut()).unwrap();
+            for k in 1..=recorded {
+                run.record(batch(k)).unwrap();
+            }
+            let files = setup.files("journal");
+            let next = Batch {
+                start,
+                ..batch(recorded + 1)
+            };
+            let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run.record(next).map(drop)
+            }));
+            assert!(refused.is_err());
+            assert_eq!(setup.files("journal"), files);
+        }
+    }
+
+    /// The lock is on a file of one directory, and the records go there too, wherever the
+    /// path leads by then.
+    #[test]
+    fn a_run_keeps_the_directory_that_it_locked() {
+        let setup = Setup::new();
+        let journal = setup.journal();
+        let mut run = journal.begin_cut(cut()).unwrap();
+        let (here, there) = (setup.root.path("journal"), setup.root.path("moved"));
+        fs::rename(&here, &there).unwrap();
+        let other = setup.journal();
+        run.record(batch(1)).unwrap();
+        assert_eq!(setup.files("journal"), [""; 0]);
+        assert_eq!(setup.files("moved").len(), 2);
+        drop(other);
+        run.end().unwrap();
+        assert_eq!(setup.files("moved"), [""; 0]);
     }
 
     fn act(scratch: &Path) {
@@ -650,9 +730,9 @@ mod tests {
             None => journal.begin_cut(cut()).unwrap(),
         };
         for k in run.batches().len() as u8 + 1..=2 {
-            run.record(&journal, batch(k)).unwrap();
+            run.record(batch(k)).unwrap();
         }
-        run.end(&journal).unwrap();
+        run.end().unwrap();
     }
 
     /// Wherever a run dies, the next one finds the whole action or none of it.

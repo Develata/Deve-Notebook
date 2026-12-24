@@ -58,8 +58,8 @@ documents say.
 | [0010](./0010-sealed-pre-tag-release-candidate.md) | Sealed pre-tag release candidate promotion | Accepted |
 | [0011](./0011-immutable-ledger-first-remote-import.md) | Immutable ledger-first Remote Import | Superseded by 0016 |
 | [0012](./0012-repo-local-redb-projection-fault-store.md) | Repo-local Redb Projection Fault store | Superseded by 0016 |
-| [0013](./0013-immutable-repo-id-host-local-alias.md) | Immutable RepoId and host-local repo alias | Accepted |
-| [0014](./0014-ownership-aware-local-repo-removal.md) | Ownership-aware local repository removal | Accepted; wire-epoch portion amended by 0015 |
+| [0013](./0013-immutable-repo-id-host-local-alias.md) | Immutable RepoId and host-local repo alias | Accepted in part (D117): the ID never changes, the display name is local to the machine |
+| [0014](./0014-ownership-aware-local-repo-removal.md) | Ownership-aware local repository removal | Deprecated (D117): void |
 | [0015](./0015-typed-idempotent-document-create.md) | Typed idempotent Document Create | Accepted |
 | [0016](./0016-rebuild-on-a-new-core.md) | Rebuild on a new core; replace the legacy implementation | Accepted |
 | [0017](./0017-signed-op-dag-ledger-with-published-crdts.md) | Signed op-DAG ledger with published CRDT algorithms | Accepted |

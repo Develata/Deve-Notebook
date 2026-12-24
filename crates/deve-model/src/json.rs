@@ -8,7 +8,7 @@ pub(crate) mod encode;
 mod message;
 pub(crate) mod parse;
 
-pub use crate::wire::command::Scratch;
+pub use crate::wire::command::{Scratch, read_splices as splices};
 pub(crate) use decode::{Decode, Failure, Result};
 pub use encode::{Encode, Outgoing};
 pub use message::{

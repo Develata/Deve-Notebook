@@ -1,6 +1,10 @@
 //! The command line to one typed command (P7, "The commands"). It reads no file, and asks
 //! nobody.
 
+mod write;
+
+pub use write::{Act, Change, Input, New, Request, Write};
+
 use super::{
     error::Failure,
     path::{self, PathError},
@@ -28,6 +32,10 @@ pub enum Command {
     },
     /// Ask the store's host.
     AtHost(Box<Common>, Ask),
+    /// Have the store's host write.
+    Write(Box<Common>, Box<Write>),
+    /// Work on the journal.
+    Request(Box<Common>, Request),
 }
 
 /// What a command asks its host.
@@ -187,6 +195,16 @@ fn command(matches: &ArgMatches, store: Option<OsString>) -> Result<Command, Fai
         (group, args) => {
             let (name, args) = args.subcommand().unwrap_or(("", args));
             // What stands in the line comes first: an `InvalidPath` needs no store.
+            if group == "request" {
+                let request = write::request(name, args);
+                return Ok(Command::Request(Box::new(common(args, store)?), request));
+            }
+            if let Some(write) = write::write(group, name, args)? {
+                return Ok(Command::Write(
+                    Box::new(common(args, store)?),
+                    Box::new(write),
+                ));
+            }
             let ask = ask(group, name, args)?;
             Command::AtHost(Box::new(common(args, store)?), ask)
         }
@@ -228,15 +246,20 @@ fn at(args: &ArgMatches) -> Version {
     args.get_one("at").cloned().unwrap_or(Version::Tip)
 }
 
-fn cut(args: &ArgMatches) -> Cut {
+fn branch(args: &ArgMatches) -> Branch {
     let id = args.get_one("branch-id").copied().map(BranchId);
-    let branch = match args.get_one::<String>("branch") {
+    match args.get_one::<String>("branch") {
         Some(name) => Branch::Alias(name.clone()),
         // Its alias is fixed, so nothing has to be looked up.
         None => Branch::Id(id.unwrap_or(BranchId::MAIN)),
-    };
-    let at = at(args);
-    Cut { branch, at }
+    }
+}
+
+fn cut(args: &ArgMatches) -> Cut {
+    Cut {
+        branch: branch(args),
+        at: at(args),
+    }
 }
 
 fn start(args: &ArgMatches) -> TreeRoot {
@@ -246,18 +269,27 @@ fn start(args: &ArgMatches) -> TreeRoot {
     }
 }
 
+/// The names of a path in one of its two spellings, if the line has one.
+fn encoded_or_literal(
+    args: &ArgMatches,
+    literal: &str,
+    encoded: &str,
+) -> Result<Option<Vec<String>>, PathError> {
+    let given = |name| args.try_get_one::<OsString>(name).ok().flatten();
+    Ok(match (given(literal), given(encoded)) {
+        (Some(text), _) => Some(path::literal(path::text(text)?)?),
+        (_, Some(text)) => Some(path::encoded(path::text(text)?)?),
+        _ => None,
+    })
+}
+
 /// The node that the line names, if it names one.
 fn node(args: &ArgMatches) -> Result<Option<Node>, PathError> {
-    let given = |name| args.try_get_one::<OsString>(name).ok().flatten();
-    let names = match (given("path"), given("path-encoded")) {
-        (Some(literal), _) => path::literal(path::text(literal)?)?,
-        (_, Some(encoded)) => path::encoded(path::text(encoded)?)?,
-        _ => {
-            let id = args.try_get_one::<[u8; 32]>("id").ok().flatten();
-            return Ok(id.copied().map(NodeId).map(Node::Id));
-        }
-    };
-    Ok(Some(Node::Path(start(args), names)))
+    if let Some(names) = encoded_or_literal(args, "path", "path-encoded")? {
+        return Ok(Some(Node::Path(start(args), names)));
+    }
+    let id = args.try_get_one::<[u8; 32]>("id").ok().flatten();
+    Ok(id.copied().map(NodeId).map(Node::Id))
 }
 
 fn scope(args: &ArgMatches) -> Result<Scope, PathError> {
@@ -368,8 +400,8 @@ fn version_at() -> Arg {
         .help("tip, heads:ID,ID,…, anchor:ID or ref:HEX. The newest by default")
 }
 
-/// `--branch`, `--branch-id` and `--at`.
-fn with_cut(command: Clap) -> Clap {
+/// `--branch` and `--branch-id`.
+fn with_branch(command: Clap) -> Clap {
     command
         .arg(
             Arg::new("branch")
@@ -382,17 +414,23 @@ fn with_cut(command: Clap) -> Clap {
                 .conflicts_with("branch")
                 .help("A branch by its ID"),
         )
-        .arg(version_at())
+}
+
+/// The same and `--at`.
+fn with_cut(command: Clap) -> Clap {
+    with_branch(command).arg(version_at())
+}
+
+/// A path, whose own rules judge it.
+fn spelled(name: &'static str) -> Arg {
+    Arg::new(name)
+        .long(name)
+        .value_name("PATH")
+        .value_parser(value_parser!(OsString))
 }
 
 /// Two spellings of a path, and `--trash`.
 fn with_path(command: Clap) -> Clap {
-    let spelled = |name| {
-        Arg::new(name)
-            .long(name)
-            .value_name("PATH")
-            .value_parser(value_parser!(OsString))
-    };
     command
         .arg(spelled("path").help("A node by its names, each as it is: /notes/a b"))
         .arg(spelled("path-encoded").help("The same with %HH for a byte: /notes/a%20b"))
@@ -511,8 +549,10 @@ fn tree() -> Clap {
                 .subcommand(
                     with_path(with_cut(at_host("resolve").about("The node of a path")))
                         .mut_group("node", |group| group.required(true)),
-                ),
+                )
+                .subcommands(write::tree()),
         )
+        .subcommands(write::nodes())
         .subcommand(with_scope(with_cut(at_host("view").about(
             "A document, the tree or everything, with the version it is at",
         ))))
@@ -537,15 +577,18 @@ fn tree() -> Clap {
             .mut_group("node", |group| group.required(true)),
         )
         .subcommand(
-            group("anchor", "Versions with a name").subcommand(
-                with_cut(at_host("list").about("Every anchor, or those of one name")).arg(
-                    Arg::new("name")
-                        .long("name")
-                        .value_name("NAME")
-                        .help("Only those of this name"),
-                ),
-            ),
+            group("anchor", "Versions with a name")
+                .subcommand(
+                    with_cut(at_host("list").about("Every anchor, or those of one name")).arg(
+                        Arg::new("name")
+                            .long("name")
+                            .value_name("NAME")
+                            .help("Only those of this name"),
+                    ),
+                )
+                .subcommand(write::anchor()),
         )
+        .subcommands(write::controls())
         .subcommand(
             group("branch", "Names of branches on this host")
                 .subcommand(at_host("list").about("Every name, with its branch"))
@@ -553,8 +596,10 @@ fn tree() -> Clap {
                     at_host("resolve")
                         .about("The branch of a name")
                         .arg(Arg::new("name").value_name("NAME").required(true)),
-                ),
+                )
+                .subcommands(write::branches()),
         )
+        .subcommand(write::requests())
         .subcommand(
             group("identity", "Who may write").subcommand(
                 at_host("grants")

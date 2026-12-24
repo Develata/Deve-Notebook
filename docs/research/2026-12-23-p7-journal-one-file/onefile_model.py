@@ -1,8 +1,9 @@
 """The journal as one file for each request: S2 1.8 as a transition function,
-explored exhaustively. It covers what onefile.py leaves out.
+in every order of steps of a few processes. It covers what onefile.py leaves out.
 
 Model 1, one request r. Its entry Q is in journal/ or not; a rejection and a
-conflict have a record each in rejected/. Each name has the values that a power
+conflict have a record each in rejected/. A rejection after a restore is another
+judgment, with a record of its own: the answer R carries the restores that are left. Each name has the values that a power
 loss may leave on disk: any subset of the directory's changes since its last fsync.
 
   maker    publishes Q, sends it, and is r's own action
@@ -26,12 +27,13 @@ Checked in every state ("told" is the result given last):
   late      r takes effect after a second request was made, though the user had
             been told that it did not commit
   lost      r was sent, nobody was told, and Q is gone
-  material  a rejection or a conflict was told, Q is gone, and there is no record
+  material  a rejection or a conflict is told while a power loss could still take its
+            record, or Q is gone after it and there is no record
   wrong     the told result is not the host's at that moment, unless the store was
             restored since the answer
 Then, from every state at rest, one undisturbed re-run, or abandon where the answer
 is not terminal, empties journal/ and tells what the store holds.
-Switched off once Q was damaged: repeat, lost, material, since it can never be sent.
+Switched off once Q was damaged: repeat and lost, since it can never be sent.
 
 Model 2, two actions: `grant` to a device K, and `revoke device` K (below).
 """
@@ -40,8 +42,9 @@ from collections import deque
 from itertools import product
 from multiprocessing import Pool
 
-Q, R, K = range(3)
-RECORD = {"R": R, "K": K}
+Q, K = range(2)
+RECORD = {"K": K, "R0": 2, "R1": 3, "R2": 4}
+NAMES = 5
 
 
 def fresh(v):
@@ -65,7 +68,7 @@ def sync(fs, *names):
 # proc: (kind, pc, answer, lock)
 def initial(kinds, budget, conflict):
     rest, loss, dmg = budget
-    return ("K" if conflict else "N", 0, False, "-", False, (), (fresh(0),) * 3,
+    return ("K" if conflict else "N", 0, False, "-", False, (), (fresh(0),) * NAMES,
             rest, loss, dmg, False,
             tuple((k, "link" if k == "maker" else "look", None, "X" if k == "maker" else "")
                   for k in kinds))
@@ -86,12 +89,15 @@ def steps(s, bug, fail):
         f = d["fs"]
         if d["eff"] > eff and d["second"] and d["told"] not in "CA":
             fail("late", s)
-        if not d["hurt"] and not f[Q][0]:
-            if d["sent"] and d["told"] == "-":
+        if not f[Q][0]:
+            if not d["hurt"] and d["sent"] and d["told"] == "-":
                 fail("lost", s)
             if d["told"] in RECORD and not f[RECORD[d["told"]]][0]:
                 fail("material", s)
         out.append(tuple(d.values()))
+
+    def said(host):
+        return host + str(rest) if host == "R" else host
 
     def lost(p):
         kind, pc, ans, lk = p
@@ -107,7 +113,7 @@ def steps(s, bug, fail):
         for disk in product(*(n[1] for n in fs)):
             mk(fs=tuple(map(fresh, disk)), net=(), loss=loss - 1, procs=gone)
     if dmg:
-        for n in (Q, R, K):
+        for n in range(NAMES):
             if fs[n][0] == 1:
                 m = list(fs)
                 m[n] = tuple([("D" if fs[n][0] else 0), frozenset("D" if v else 0 for v in fs[n][1])])
@@ -122,7 +128,7 @@ def steps(s, bug, fail):
             kind, pc, _, lk = procs[i]
             base = dict(host=h, eff=eff + e, net=tuple(left))
             if pc == "wait":
-                mk(i, (kind, "got", h, lk), **base)
+                mk(i, (kind, "got", said(h), lk), **base)
                 mk(i, lost(procs[i]), **base)
             else:
                 mk(**base)
@@ -163,7 +169,7 @@ def steps(s, bug, fail):
             go("ask", fs=sync(fs, Q))
         elif pc == "ask":
             if host in "CR":
-                go("got", host)
+                go("got", said(host))
             elif host == "K":
                 go("record", "K") if kind == "abandon" else end()
             elif kind == "abandon":
@@ -178,24 +184,27 @@ def steps(s, bug, fail):
             elif kind == "resend":
                 go("drop")
             else:
-                go("record" if ans == "R" and bug != "no-record" else
+                go("record" if ans[0] == "R" and bug != "no-record" else
                    "drop" if bug == "drops-first" else "tell")
         elif pc == "record":
             # by rename: a file of this name says the same, or is damaged
             go("tell" if bug == "record-no-fsync" else "rsync", fs=setn(fs, RECORD[ans], 1))
         elif pc == "rsync":
-            go("tell", fs=sync(fs, R, K))
+            old = bug == "old-no-fsync" and ans[0] == "R" and ans != said("R")
+            go("tell", fs=fs if old else sync(fs, *RECORD.values()))
         elif pc == "tell":
             if bug != "drops-first":
                 end()  # the reader is gone: nobody is told, and Q stays
-            if host != ans and host != "N":  # N: restored since
+            if host != ans[0] and host != "N":  # N: restored since
                 fail("wrong", s)
+            if ans in RECORD and 0 in fs[RECORD[ans]][1]:
+                fail("material", s)
             go("end" if bug == "drops-first" else "drop", told=ans,
                lk="" if bug == "drops-first" else lk)
         elif pc == "drop":
             go("unsync", fs=setn(fs, Q, 0))
         elif pc == "unsync":
-            if bug == "drops-first" and ans in "CR":
+            if bug == "drops-first" and ans[0] in "CR":
                 go("tell", fs=sync(fs, Q))
             else:
                 end(fs=sync(fs, Q))
@@ -234,7 +243,7 @@ def stuck(seen, bug=None):
                     if not nxt:
                         break
                     t = nxt[0]
-                if not t[6][Q][0] and not r[10] and (t[3], t[0]) != ("A", "W") and t[3] != t[0]:
+                if not t[6][Q][0] and not r[10] and (t[3], t[0]) != ("A", "W") and t[3][0] != t[0]:
                     bad.append(("misinformed", r, h, t))
                 cur = t[:11]
             if cur[6][Q][0]:
@@ -425,8 +434,9 @@ def main():
         ("resend-consumes", mo, (0, 0, 0), False),
         ("drops-first", mr, (0, 0, 0), False),
         ("no-record", mr, (0, 0, 0), False),
-        ("record-no-fsync", mr, (0, 1, 0), False),
-        ("record-no-fsync", ("maker", "abandon"), (0, 1, 0), True),
+        ("record-no-fsync", mr, (0, 0, 0), False),
+        ("record-no-fsync", ("maker", "abandon"), (0, 0, 0), True),
+        ("old-no-fsync", ("maker",), (1, 0, 0), False),
     ]
     ok = True
     with Pool(4) as pool:

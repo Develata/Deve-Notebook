@@ -317,14 +317,14 @@ impl Expected {
 fn progress<T>(items: &[T], next: &Option<Token>) -> bool {
     next.is_none() || !items.is_empty()
 }
+/// The fingerprint of a version with these heads, which are in increasing order (S2 §5.6).
+pub fn fingerprint<'a>(count: u32, heads: impl Iterator<Item = &'a deve_model::OpId>) -> [u8; 32] {
+    deve_model::request::record_checksum(&crate::parts::frontier_bytes(count, heads))
+}
 pub(super) fn version(v: &Version) -> bool {
     (v.count <= 64) == v.heads.is_some()
         && v.heads.as_ref().is_none_or(|heads| {
-            heads.len() == v.count as usize
-                && deve_model::request::record_checksum(&crate::parts::frontier_bytes(
-                    v.count,
-                    heads.iter(),
-                )) == v.fingerprint
+            heads.len() == v.count as usize && fingerprint(v.count, heads.iter()) == v.fingerprint
         })
 }
 fn nodes_ordered(nodes: &[Node<'_>]) -> bool {

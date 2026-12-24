@@ -77,64 +77,105 @@ With one intent for all ops the last input has 245,886,468 bytes.
 - **The pairs and the questions are quadratic, and the work of the tree is more.** Beside its question, each pair costs the tree a lookup of the move in an ordered map and a fresh insertion of the undo into the ordered set of that move. For `n` moves and `n` undos that is `n² log n`. In a line of ops the text kernel answers from its critical prefix and asks nothing. One old branch that nobody merged takes that prefix away: one more write to the 2,000 × 2,000 document then asked the index 4,000,000 questions and took 7.5 s, against 0.05 s without the branch. The tree asks for each pair at each start (read, not counted there; 2,000 questions counted for one more undo).
 - By scaling the pairs alone, 12,000 × 12,000 would take minutes for each write to that text, and for each start with that tree. A repair of the memory alone does not change this.
 
-## N3: proposal (nothing is built)
+## N3: the proposal (nothing is built)
 
-### Why sharing alone is not enough
+Three forms were compared: a short list with a pass, ends on chains, and **a cover known by its size**, which an independent Codex study (`gpt-6.3-astra`, max) proposed. The third is recommended, with two changes to it: the order in the tree, and what stands behind it when the sizes differ.
 
-The first idea was that covers of one intent share their storage: a reference to an earlier cover, and the rest. Entries stored for 400 ops and 400 undos, counted on a model, all in one intent but for the second row:
+### The form
 
-| History | Whole lists | The newest earlier undo in its past, and the rest | The best earlier subset, and the rest |
-|---|---:|---:|---:|
-| one line | 160,000 | 400 | 400 |
-| ten intents in turn | 16,000 | 400 | 400 |
-| undo, revert, undo again | 160,000 | 400 | 400 |
-| two branches, never merged | 80,000 | 400 | 400 |
-| 400 undos, all forked from one op | 160,000 | **160,000** | 400 |
-| two branches of 400, undos with parents `(aᵢ, bₙ₋ᵢ)` | 160,400 | **160,400** | **160,400** |
+- The counts stay as they are in text. In the tree the set of undos of each move becomes their number. `undone()` and `control()` then compute the lists: tests, the reference ledger and the bench call them, no path of the product.
+- A cover of at most K ops is stored as today: K = 64 in text, 8 in the tree.
+- **A longer cover C stores two things: its newest op `x`, and its length.** Let B be the ops of the intent up to `x`. C is a subset of B. So if B has as many ops as C, then C = B, and B can be read from the list that the kernel keeps anyway.
+- **"Newest" and "up to" need an order.** In text it is the order of arrival, which `intent_prev` follows: after |C| steps down from `x` the list must be at its end. No op ever enters B later. In the tree it is (Lamport number, ID), and `by_intent` is kept in that order instead of by ID. A move that is newer than the last one goes to the end after one comparison; any other is placed by a binary search, with one lookup of a Lamport number for each step. Then what is stored is a function of the graph, and `==` holds. A late concurrent move that sorts before `x` makes the sizes differ, and they never become equal again.
+- **If the sizes differ,** one pass goes from the undo's parents down to `low` and finds the cover again. It must have the stored length, or the replica is broken.
+- **A new undo asks about the newest undo of its intent first.** If that one is in its past, so is all it covers, and only the other ops are asked about. If it is the only parent, nothing is asked for it.
+- **A load of the tree counts once, at its end:** the controls backwards, and the complete covers of one intent together in one sweep of its list.
 
-In the last row no cover contains another. So sharing is linear for what people do, and still a square for a writer who wants one.
+The study compared C with all ops of the intent in the tree. That fails as soon as the intent goes on after the undo: in 97 of 98 long covers of the row "edits go on" below, where the order gives 0.
 
-### Step 1: do not store what the graph says
+**Unchanged:** op v1, the rows, every result, the public surface of `deve-crdt`. **Changed in the tree:** its invariants 1 and 3, and the order in which an undo asks its questions.
 
-A cover is a function of the graph: the ops of the intent that are in the undo's past. So it can be computed again.
+### Does it hold
 
-- **Text.** A cover of at most K ops is stored as today. A longer one stores only its newest op, where the list of the intent's ops is entered; its length is in the event's record already, and so is `low`, which no covered op lies below. When the list is needed, one pass goes down from the undo's own parents to `low`, with one bit for each event, and picks the ops of the intent that it meets.
-- **Tree.** The same: a short cover is stored, a longer one is found again by the walk that exists (`MoveTree::cover`). The set of undos of each move becomes their number. `undone()` and `control()` compute the lists; tests, the reference ledger and the bench call them, no path of the product.
-- Whether a cover is stored depends on the undo alone, not on the order of arrival. So two trees of the same ops still compare equal.
+It was not refuted. The argument above needs only that C is a subset of B, which the choice of `x` gives. A model of both kernels was held against the definition: 14,000 random histories of 30 events, each in two orders of arrival, for K = 0, 1 and 2, with forks, deletes and nested `Revert`s. It compared every cover again after each arrival, the live version, the prepare version from each admissible base (1.7 million for each K), the tree's load, and the tree's state between the two orders. Three faults put in on purpose fail: no test of the size, a size that is off by one, and taking over a cover without the question.
 
-**The bound: 4 K bytes for each undo in text, 32 K in the tree, and a constant for each op, for every history.** Proposed: K = 64 in text and 8 in the tree, 256 bytes in both. The load model takes 50 ops for an intent in a document, and a move in the tree is one op, so what people do stays as it is. The covers of 12,000 × 12,000 go from 576 MB to 48 KB.
+### What it costs
 
-- **Unchanged:** op v1, the rows, every result, the public surface of `deve-crdt`.
-- **Changed:** in `deve-ledger` the tree's charge for an undo, today 144 bytes for each covered move.
-- **The cost:** a longer list is computed when its undo is reverted, or when a concurrent op makes the kernel go back over it. In text that takes one step for each event between `low` and the undo, where today it takes one for each covered op. A rebuild from a critical prefix never leaves the part it replays.
-- **It touches A3.** The gate says that a judgment walks no past, and counts "every op an exact past walk visits". A new undo still walks nothing, since its questions have just been answered. But a `Revert` of an undo of more than K ops walks that undo's past, and P2d-1 took such walks out of the judgments. So step 1 needs a reading of A3 first.
-- **The tests it needs:** both kernels against the reference interpreters, on random histories with intents of more than K ops, undos of undone intents, reverts of those, forks and the two-branch case above, with K at 0, 1 and its value; the number of stored entries as an assertion; `heap_bytes` and the tree's charge against the allocator; a cross-model review.
+Counted on models with 400 ops and 400 undos of one intent (of ten in the second row), without a critical prefix. *Today* is also the number of entries that today's lists store, but for the rows that say otherwise. *Ends* is the text's form with K = 64, *size* the tree's with K = 8.
 
-### Step 2: the work
+| History | Today: questions | Ends: questions | Size: stored | Size: questions | Size: long covers that need the pass |
+|---|---:|---:|---:|---:|---:|
+| one line, also beside an old branch | 160,000 | 399 | 400 | 399 | 0 |
+| ten intents in turn | 16,000 | 790 | 400 | 790 | 0 |
+| undo, revert, undo again | 80,000 | 199 | 200 | 598 | 0 |
+| forked and merged 200 times | 160,000 | 799 | 400 | 398 | 0 |
+| 400 ops side by side, then undos in a line | 160,000 | 1,590 | 400 | 0 | 0 |
+| edits go on, an undo after each 4 | 20,200 | – | 110 | 399 | 0 |
+| one line, another event between any two | 160,000 | 799 | 400 | 799 | 0 |
+| 20 edits on one read, one undo, 20 times | 400 | 1,400 | 20 | 0 | 0 |
+| 400 undos, all forked from one op | 160,000 | **0** | 400 | 159,999 | 0 |
+| two branches, never merged | 160,000 (80,000 stored) | **1,199** | 400 | 160,397 | 400 |
+| eight branches in turn | 160,000 (20,000 stored) | **6,014** | 400 | 160,391 | 400 |
+| two branches, undos with parents `(aᵢ, bₙ₋ᵢ)` | 320,000 (160,400 stored) | **11,845** | 400 | 319,599 | 399 |
 
-**Step 1 alone does not make the tree safe.** A host needs 4 s to open at 2,000 × 2,000, and much of that work stays. Scaled, a start passes the CLI's 30 s at about 5,500 × 5,500, which is 4 MB of ops.
+"Edits go on" was not run for ends. In text the ten intents and the eight branches have covers of 40 and 50 ops, which stay short lists: 16,000 and 20,000 entries, and no pass.
 
-- **Fewer questions.** When an undo has more candidates than the pass of step 1 has steps to make, a replay uses that pass and not the index.
-- **A cheaper count.** While a tree is loaded its moves have numbers, so that a count is one increment in an array and not a lookup in a map.
+- **Memory.** At most 256 bytes for an undo, for every history. Added: the newest undo of each intent, 4 bytes in text and one optional ID in the tree. A long cover in text is one index, since the event's record has the length already.
+- **Work of an undo that is turned on or off:** one step for each covered op, as today. With the pass it is one step for each event down to `low`.
+- **Work of a load of the tree:** 800 steps in place of 160,000 for the line. For two branches 80,400, and 240,000 visits of the pass.
+- **Code, estimated, product only:** 130 lines in text and 170 in the tree. The first form with its second step was put at 440, ends at 550.
+- **The ledger's charge of the tree changes** in all three: it counts 144 bytes for each question of an undo answered with yes.
+- **One answer of the index now stands for many.** A wrong yes about the earlier undo gives a wrong cover, and later undos can take it over. Today a wrong yes adds one op. It lasts until the replica is built again. Rows that are no longer asked for are no longer found missing by a load.
 
-For 12,000 × 12,000 that is about 3 × 10⁸ steps and 1.4 × 10⁸ increments, in place of as many questions to the index and as many lookups. That should be seconds, but it is an estimate. It is still a square, and it changes a rule of P2c and P2d (a replay asks only the index), so it is a decision of its own.
+### How often the pass is needed
 
-### The alternatives
+Only when an undo of **more than K ops** misses an op of its intent that came before the last one it covers, and then only when its list is read again: a `Revert` turns it off or on, the text crosses it or rebuilds a state that holds it, or the tree is loaded. By design the undo's own arrival does not need it, since its questions have just been answered.
 
-| | Bound | Against it |
+- **Several edits on one stale base, then an undo: never.** The undo covers all of them. 100 edits on one read are one complete cover.
+- **An undo from an old base: not on one line.** `undo.intent` covers what its base saw, so later edits stay. They came after `x`. A read gives the branch's heads, and what they hold is a prefix of the order of arrival. 100 edits, 50 more and an undo from the version after 100 need no pass; a comparison with the whole intent would.
+- **One intent on two lines at once, undone from one of them: yes,** beyond 64 ops in a text. Two agents that share an author and an intent, and each go on from the `next_base` of their own edits, can do this (read, not run). So can an intent that is used on `MAIN` and in a proposal of the same document, in the proposal's replica. In the tree it takes 9 moves, and commands use the tree's current heads, so only a proposal or another host's entries get there.
+
+### The pass or the index
+
+| | The pass | The reachability index |
 |---|---|---|
-| **Steps 1 and 2** (recommended) | linear memory for every history; the work a square with a small constant | A3 and the replay's rule each need a decision |
-| A bit for each pair, no walk | 32 times less than text today: 18 MB for 12,000 × 12,000 | still a square |
-| Sharing | linear for a line | a square for the last row above |
-| A limit on covered pairs, beside ops, characters and links | memory and work | it is the smallest change, but an op over a limit holds its whole target until somebody raises it. For a document that is so today. The tree has no limit today, and one hostile writer could then stop every change of it |
-| The command refuses an undo that changes nothing | none | signed entries and other peers still bring them; it changes a signed answer |
+| Size | one function in each kernel; the tree has its own (`past_from`) | a source of answers about **any** admitted undo, handed down through `move_to`, `rebuild` and `diff_since` |
+| Interface | none | `IndexedReplayPast` answers for the current op only. `TextView::diff_since` holds no transaction, and it moves the walker. So the public surface of `deve-ledger` changes |
+| Failure | reads the replica's own parents and has nothing to look up; the length checks the result | a read of the store can fail while a version is half moved, and a stale read can fail too; the length checks the result as well |
+| Cost | every event down to `low` | one question for each op in B, at most 1.9 µs (a whole write of 7.5 s asked 4,000,000) |
+| A3 | needs a reading | as signed |
+
+**The pass is smaller and fails more safely.** A3's hard fail names "any op visited by an exact past walk on an admitted op, on any path", and the pass is such a walk. Its cost can be high: 100 edits spread over 10⁶ events with a hole among them take 10⁶ steps each time the text crosses the undo, where today it is 100. A third choice needs no decision: store the whole list, as today, when the sizes differ. Then the rows with branches keep their square in memory. In the tree a list would have to be written when a late move makes a complete cover incomplete; that was not modelled.
+
+### Alternatives considered
+
+- **Sharing** the storage of covers: linear for a line, still a square for the last row.
+- **A short list and the pass** (the first proposal). Correct, but the pass costs the span and not the cover, for ordinary histories too: 100 edits in a line over 10⁶ events are 10⁶ steps for one crossing, against 100. An event can cross an undo each time it arrives from the other side; two branches in turn did so 1,999 times in 2,000 events (counted). And its second step never fires on the line it was made for: undo `j` has `n` candidates, and the pass at least `n + j − 1` steps. So 12,000 × 12,000 would still ask 144 million questions.
+- **Ends on chains** (the second proposal). Correct on its models, and the only form that asks few questions for forked histories. But a replacement is a delete and an insert side by side, so 33 replacements on one read already make more than 64 chains. An ordinary op has to ask the index for its link, and a wrong answer lasts. The counters change their meaning, and text and tree need different links.
+- **A bit for each pair:** 32 times less than text today, 18 MB for 12,000 × 12,000, still a square.
+- **The command refuses an undo that changes nothing:** signed entries still bring them, and it changes a signed answer.
+
+### The tests it needs
+
+Both kernels against the reference interpreters, on random histories with undos of undone intents, their `Revert`s, stale bases, forks and late concurrent moves, with K at 0, 1 and its value. The number of stored entries and of visits of the pass as assertions. A failed op, and going on after it. `heap_bytes` and the tree's charge against the allocator.
+
+A cross-model review before it lands, with two questions among its own: the tree's order when moves arrive late, and a cover taken over from the newest undo, also when an answer of the index is wrong.
+
+### Left
+
+- **Forked histories still ask for each pair.** At up to 1.9 µs a question, two branches or undos forked from one op at 12,000 × 12,000 take up to 4.5 minutes for each start with such a tree (scaled). Nothing here bounds a start against the CLI's 30 s.
+- **Nested `Revert`s with branches in turn make a replay a high power of the number of events,** today and in every form (derived by the study, not run). Before the server takes ops from others, a bound on the work of a load has to be decided and measured.
 
 ### For the owner
 
-1. **Step 1,** as a change of the kernel. Recommended, and before the server takes ops from anybody else: the tree's case comes back at each start.
-2. **The reading of A3,** which step 1 needs: finding an old undo's cover again is not re-validation. Recommended.
-3. **Step 2 with it,** or a limit, or neither. Recommended: step 2, then a run at 12,000 × 12,000 in the container. A limit only if a start still takes longer than its deadline, since it can hold the tree.
+1. **The form:** a cover known by its size, first in the tree and then in text. Recommended.
+2. **When the sizes differ:** the pass, with the reading of A3 that a kernel which finds a stored undo's cover again in its own graph does not re-validate. Recommended. The index needs no reading, but an interface. The whole list needs neither, but it was not modelled for the tree, and it leaves the memory open to a hostile writer.
+3. **A bound on the work of a load,** a limit on covered pairs among the choices: undecided. It waits for a start at 12,000 × 12,000 on the built form, in a line and forked, in the container (D68). It has to be settled before the server takes ops from others. Against a limit: an op over it holds its whole target, and the tree is one target.
 
 ### Not checked
 
-The figures for 12,000 are scaled, not run. The bounds of step 1 and the times of step 2 are derived, not built. Proposal branches were not run. The programs that gave the numbers are not committed.
+- No Rust was written. Sizes in lines and bytes are estimates. Times at 12,000 × 12,000 are scaled.
+- The models have no proposal branches; that an intent on `MAIN` and in a proposal needs the pass is read from the code.
+- That a replacement makes two ops side by side is read from the code and its tests. 33 of them were not run.
+- The study is independent of this record's author. The changes made to its form here (the order in the tree, the question about the newest undo) had no independent review.
+- The programs that gave the numbers are not committed.
