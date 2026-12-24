@@ -4,6 +4,7 @@
 //!   lost answers, against a small ledger.
 //! - `life`: every state of an edit against every event, and single cases.
 //! - `crash`: the client dies at every moment, and starts again from its disk.
+//! - `typing`: batches, steps, limits and the clock.
 //! - `two_hosts`: one input stream, and a second host that refuses a write
 //!   (ADR 0026, proof 1).
 
@@ -12,6 +13,7 @@ mod ledger;
 mod life;
 mod session;
 mod two_hosts;
+mod typing;
 mod world;
 
 use proptest::prelude::*;

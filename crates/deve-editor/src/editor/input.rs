@@ -1,0 +1,348 @@
+//! What the user does, and how it becomes edits.
+
+use super::{Draft, Editor, Reason};
+use crate::edit::{Edit, FITS, Work};
+use crate::host::{Access, StepId};
+use crate::{ChangeError, Changes, Pos, Selection, Splice};
+
+/// Why the editor does not take an input. Nothing has changed then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum InputError {
+    /// The host cannot write any more.
+    #[error("the document cannot be written")]
+    ReadOnly,
+    /// The session is over.
+    #[error("the session is over")]
+    Closed,
+    /// The text is longer than the host takes in one edit.
+    #[error("the text is too long for one edit")]
+    TooLarge,
+    /// Too much text waits for the host already.
+    #[error("too much text waits for the host")]
+    Full,
+    /// The draft or its part is not there any more.
+    #[error("the draft is not there any more")]
+    NoDraft,
+    /// The places are not in the text, or not in order.
+    #[error(transparent)]
+    Change(#[from] ChangeError),
+}
+
+/// Two kinds of typing that are never one edit, so that the history has every
+/// character that was typed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    Insert,
+    Delete,
+}
+
+/// Where the user's text comes from.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum How {
+    Typed(Kind),
+    /// One command, and one step.
+    Command,
+    /// A text of an earlier session, with its mark.
+    Earlier {
+        perhaps: bool,
+    },
+}
+
+/// The user types without a stop. The last edit of the queue is the open batch,
+/// if it is not closed.
+#[derive(Debug)]
+pub(super) struct Typing {
+    kind: Kind,
+    pub(super) step: StepId,
+    /// When the open batch began.
+    began: u64,
+    last: u64,
+}
+
+impl Editor {
+    /// Sets the selection. Ends that are not allowed move: a caret inside a
+    /// grapheme cluster goes behind it, a selection grows to whole clusters,
+    /// and what is behind the text goes to its end.
+    pub fn select(&mut self, now: u64, selection: Selection) {
+        self.pass(now);
+        let selection = self.allowed(selection);
+        if selection != self.selection {
+            self.end_typing();
+            self.selection = selection;
+        }
+        self.follow = None;
+        self.settle_down();
+    }
+
+    /// The user types or pastes a text over the selection.
+    pub fn insert(&mut self, now: u64, text: &str) -> Result<Changes, InputError> {
+        self.pass(now);
+        let kind = match text.is_empty() {
+            true => Kind::Delete,
+            false => Kind::Insert,
+        };
+        self.write_over_selection(How::Typed(kind), text)
+    }
+
+    /// The user deletes the text between two places, mostly a cluster beside
+    /// the caret or the selection.
+    pub fn delete(&mut self, now: u64, from: Pos, to: Pos) -> Result<Changes, InputError> {
+        self.pass(now);
+        let splice = Splice {
+            at: from,
+            len: to.0.checked_sub(from.0).ok_or(ChangeError::OutOfOrder)?,
+            text: String::new(),
+        };
+        let how = How::Typed(Kind::Delete);
+        self.write(how, &[splice], |_| Selection::caret(from))
+    }
+
+    /// A command changes the text, as one step and one edit. The selection is
+    /// for the text after it.
+    pub fn edit(
+        &mut self,
+        now: u64,
+        splices: &[Splice],
+        selection: Selection,
+    ) -> Result<Changes, InputError> {
+        self.pass(now);
+        self.write(How::Command, splices, |_| selection)
+    }
+
+    /// The user stops: the window has lost the focus, or a command begins that
+    /// changes no text. The next text is a new step.
+    pub fn end_step(&mut self, now: u64) {
+        self.pass(now);
+        self.end_typing();
+        self.settle_down();
+    }
+
+    /// Whether [`undo`](Self::undo) would do something now.
+    pub fn can_undo(&self) -> bool {
+        self.can_write().is_ok() && self.steps.to_undo().is_some()
+    }
+
+    /// Whether [`redo`](Self::redo) would do something now.
+    pub fn can_redo(&self) -> bool {
+        self.can_write().is_ok() && self.steps.to_redo().is_some()
+    }
+
+    /// Undoes the last step that is not undone. Nothing shows before the host
+    /// has done it. Returns false if there is no such step.
+    pub fn undo(&mut self, now: u64) -> Result<bool, InputError> {
+        self.pass(now);
+        self.can_write()?;
+        let Some(step) = self.steps.to_undo() else {
+            return Ok(false);
+        };
+        let own = self.new_step();
+        self.steps.set(step, Some(own));
+        self.command(own, Work::Undo(step));
+        Ok(true)
+    }
+
+    /// Takes back the last undo, if no text was written since. Returns false if
+    /// there is none.
+    pub fn redo(&mut self, now: u64) -> Result<bool, InputError> {
+        self.pass(now);
+        self.can_write()?;
+        let Some((step, undo)) = self.steps.to_redo() else {
+            return Ok(false);
+        };
+        let own = self.new_step();
+        self.steps.set(step, None);
+        self.command(own, Work::Redo { step, undo });
+        Ok(true)
+    }
+
+    /// Why undos and redos are gone since the last call: the host refused them,
+    /// or nobody can say whether it did them. They left no trace on screen, so
+    /// the shell has to tell the user.
+    pub fn lost_undos(&mut self) -> Vec<Reason> {
+        std::mem::take(&mut self.lost_undos)
+    }
+
+    fn command(&mut self, step: StepId, work: Work) {
+        self.end_typing();
+        self.queue(step, work, true);
+        self.follow = Some(step);
+        self.settle_down();
+    }
+
+    pub(super) fn can_write(&self) -> Result<(), InputError> {
+        if self.closed.is_some() {
+            return Err(InputError::Closed);
+        }
+        match self.access {
+            Access::ReadOnly(_) => Err(InputError::ReadOnly),
+            Access::ReadWrite | Access::Paused(_) => Ok(()),
+        }
+    }
+
+    pub(super) fn write_over_selection(
+        &mut self,
+        how: How,
+        text: &str,
+    ) -> Result<Changes, InputError> {
+        let (at, end) = (self.selection.start(), self.selection.end());
+        let splice = Splice {
+            at,
+            len: end.0 - at.0,
+            text: text.to_owned(),
+        };
+        self.write(how, &[splice], |changes| {
+            Selection::caret(Pos(at.0 + changes.inserted_len()))
+        })
+    }
+
+    /// The user changes the text. `then` gives the selection after it.
+    fn write(
+        &mut self,
+        how: How,
+        splices: &[Splice],
+        then: impl FnOnce(&Changes) -> Selection,
+    ) -> Result<Changes, InputError> {
+        self.can_write()?;
+        let bytes: usize = splices.iter().map(|splice| splice.text.len()).sum();
+        if bytes > self.max_edit {
+            return Err(InputError::TooLarge);
+        }
+        if bytes > 0 && self.own_bytes() + bytes > self.max_pending {
+            return Err(InputError::Full);
+        }
+        let changes = Changes::from_splices(self.view.len(), splices)?;
+        if !self.has_room(self.base().len(), changes.inserted_len()) {
+            return Err(ChangeError::TooLong.into());
+        }
+        if changes.is_identity() {
+            return Ok(changes);
+        }
+        self.view.apply(&changes).expect(FITS);
+        self.version += 1;
+        self.selection = self.allowed(then(&changes));
+        self.follow = None;
+        self.join_or_queue(how, &changes);
+        self.backups.differs(self.now);
+        self.settle_down();
+        Ok(changes)
+    }
+
+    /// The change goes on with the open batch, or it is a new edit. If the user
+    /// did not type it, it is a step of its own.
+    fn join_or_queue(&mut self, how: How, changes: &Changes) {
+        let kind = match how {
+            How::Typed(kind) => Some(kind),
+            How::Command | How::Earlier { .. } => None,
+        };
+        let typing = self.typing.as_mut();
+        let typing = typing.filter(|typing| Some(typing.kind) == kind);
+        let step = typing.as_ref().map(|typing| typing.step);
+        if let Some(typing) = typing
+            && let Some(last) = self.queue.back_mut()
+            && let (Work::Text(batch), false) = (&mut last.work, last.closed)
+            && batch.inserted_bytes() + changes.inserted_bytes() <= self.max_edit
+            && batch.grow(changes)
+        {
+            typing.last = self.now;
+            return;
+        }
+        self.close_batch();
+        let step = step.unwrap_or_else(|| {
+            let step = self.new_step();
+            self.steps.begin(step);
+            step
+        });
+        self.queue(step, Work::Text(changes.clone()), kind.is_none());
+        if let (How::Earlier { perhaps }, Some(edit)) = (how, self.queue.back_mut()) {
+            edit.perhaps = perhaps;
+            // The new edit has the text now, also on the disk.
+            self.backups.hurry();
+        }
+        self.typing = kind.map(|kind| Typing {
+            kind,
+            step,
+            began: self.now,
+            last: self.now,
+        });
+    }
+
+    fn queue(&mut self, step: StepId, work: Work, closed: bool) {
+        let id = self.new_edit();
+        self.queue.push_back(Edit {
+            id,
+            step,
+            work,
+            closed,
+            sent: false,
+            perhaps: false,
+            words: Vec::new(),
+        });
+    }
+
+    /// The bytes of the user's text that is not known to be in the document.
+    fn own_bytes(&self) -> usize {
+        let drafts = self.drafts.iter().flat_map(Draft::edits);
+        let edits = self.edits().chain(drafts).filter_map(Edit::changes);
+        let earlier = self.earlier.iter().flat_map(|kept| &kept.words);
+        let earlier: usize = earlier.map(|swap| swap.come.len()).sum();
+        edits.map(Changes::inserted_bytes).sum::<usize>() + earlier
+    }
+
+    /// The selection with both ends at boundaries of clusters.
+    fn allowed(&self, selection: Selection) -> Selection {
+        if selection.is_empty() {
+            return Selection::caret(self.view.ceil_grapheme(selection.head));
+        }
+        let start = self.view.floor_grapheme(selection.start());
+        let end = self.view.ceil_grapheme(selection.end());
+        match selection.anchor < selection.head {
+            true => Selection {
+                anchor: start,
+                head: end,
+            },
+            false => Selection {
+                anchor: end,
+                head: start,
+            },
+        }
+    }
+
+    // Batches.
+
+    fn close_batch(&mut self) {
+        if let Some(last) = self.queue.back_mut() {
+            last.closed = true;
+        }
+    }
+
+    /// The batch and the step are over.
+    pub(super) fn end_typing(&mut self) {
+        self.close_batch();
+        self.typing = None;
+    }
+
+    /// When the open batch closes if the user types nothing more.
+    pub(super) fn batch_ends(&self) -> Option<u64> {
+        let typing = self.typing.as_ref()?;
+        self.queue.back().filter(|last| !last.closed)?;
+        let pause = typing.last.saturating_add(self.timing.pause);
+        // Behind an edit in flight it can only wait, so it goes on growing.
+        Some(match self.can_submit() {
+            true => pause.min(typing.began.saturating_add(self.timing.age)),
+            false => pause,
+        })
+    }
+
+    /// Closes what is over by now. The step goes on over the age of a batch.
+    pub(super) fn end_batch_in_time(&mut self) {
+        let Some(typing) = &self.typing else {
+            return;
+        };
+        if self.now >= typing.last.saturating_add(self.timing.pause) {
+            self.end_typing();
+        } else if self.batch_ends().is_some_and(|end| self.now >= end) {
+            self.close_batch();
+        }
+    }
+}

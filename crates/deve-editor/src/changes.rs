@@ -269,6 +269,49 @@ impl Changes {
         self.hunks.is_empty()
     }
 
+    /// How many scalars come.
+    pub fn inserted_len(&self) -> u32 {
+        self.pieces.iter().map(|piece| piece.len).sum()
+    }
+
+    /// How many bytes come.
+    pub(crate) fn inserted_bytes(&self) -> usize {
+        self.text.len()
+    }
+
+    /// How many scalars go.
+    pub fn deleted_len(&self) -> u32 {
+        self.hunks.iter().map(|hunk| hunk.deleted).sum()
+    }
+
+    /// Joins `next` if it goes on in the one gap of these changes, and says
+    /// whether it did. Text right behind the last one costs only its own
+    /// length.
+    pub(crate) fn grow(&mut self, next: &Self) -> bool {
+        let ([hunk], [new]) = (&self.hunks[..], &next.hunks[..]) else {
+            return false;
+        };
+        let end = self.after - (self.before - hunk.at - hunk.deleted);
+        if new.at == end
+            && new.deleted == 0
+            && let ([piece], [more]) = (&mut self.pieces[..], &next.pieces[..])
+            && (piece.name, more.name) == (None, None)
+        {
+            self.text.push_str(&next.text);
+            piece.len += more.len;
+            piece.text_end = self.text.len();
+            self.after = next.after;
+            return true;
+        }
+        match self.then(next) {
+            Ok(joined) if joined.hunks.len() == 1 => {
+                *self = joined;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The hunks, in the order of the text.
     pub fn hunks(&self) -> impl DoubleEndedIterator<Item = Hunk<'_>> + ExactSizeIterator {
         self.hunks_with_pieces().map(|(hunk, _)| hunk)

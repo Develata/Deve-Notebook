@@ -5,8 +5,8 @@
 #![allow(unsafe_code)]
 
 use deve_editor::{
-    Builder, Changes, Confirmed, First, Name, NameRun, Names, Pos, Role, RunId, Splice, Text,
-    rebase,
+    Answer, Builder, Changes, Confirmed, Editor, First, HostEvent, Name, NameRun, Names, Pos,
+    Request, Revision, Role, RunId, Selection, Splice, Start, Text, rebase,
 };
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -160,6 +160,55 @@ fn a_step_does_not_see_the_length() {
     assert!(large.0 <= small.0 + 24, "allocations {small:?}, {large:?}");
     // 2,000,000 scalars in 200,000 runs are 8 MB of names.
     assert!(large.1 <= 256 * 1024, "bytes {small:?}, {large:?}");
+}
+
+/// What the editor does with a key that goes on in the open batch, with one
+/// that begins an edit, and with the answer to an edit.
+#[test]
+fn the_editor_does_not_see_the_length() {
+    let costs = [SMALL, LARGE].map(|len| {
+        let text = document(len);
+        let len = text.len();
+        let start = Start::new(Revision(0), text, named(len, 10));
+        let mut editor = Editor::open(start, 0).unwrap();
+        editor.select(0, Selection::caret(Pos(100)));
+        let (first, _) = cost(|| editor.insert(0, "字").unwrap());
+        for _ in 0..200 {
+            editor.insert(0, "字").unwrap();
+        }
+        let (next, _) = cost(|| editor.insert(0, "字").unwrap());
+        let (idle, _) = cost(|| (editor.next_call(), editor.selection()));
+        assert_eq!(idle, (0, 0));
+        editor.end_step(0);
+        let requests = editor.requests();
+        let [Request::Submit { edit, .. }] = requests[..] else {
+            panic!("one edit");
+        };
+        editor.insert(0, "x").unwrap();
+        let mut report = Builder::new(len);
+        let own = "字".repeat(202);
+        report.insert(Pos(100), &own, name(u32::MAX, 0)).unwrap();
+        let event = HostEvent::Changed {
+            from: Revision(0),
+            to: Revision(1),
+            changes: report.finish().unwrap(),
+            answer: Some(Answer {
+                edit,
+                names: vec![NameRun::new(name(u32::MAX, 0), 202).unwrap()],
+                place: None,
+            }),
+        };
+        let (answer, step) = cost(|| editor.take(0, event));
+        assert!(step.is_identity());
+        [first, next, answer]
+    });
+    let [small, large] = costs;
+    println!("a first key, a next one, an answer: {small:?}, {large:?}");
+    for (small, large) in small.into_iter().zip(large) {
+        assert!(large.0 <= small.0 + 24, "allocations {small:?}, {large:?}");
+        // The document has more than 3 MB, and 8 MB of names.
+        assert!(large.1 <= 256 * 1024, "bytes {small:?}, {large:?}");
+    }
 }
 
 #[test]

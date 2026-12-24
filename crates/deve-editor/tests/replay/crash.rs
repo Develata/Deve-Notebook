@@ -2,8 +2,9 @@
 //! moment, and a new session starts from its disk. A write to the disk takes
 //! time, and a request can still be on its way when the client dies.
 
-use crate::session::{BACKUP_AFTER, Draft, Event, Kept, Request, Session, Submission, Then};
+use crate::session::{BACKUP_AFTER, Session, Submission};
 use crate::two_hosts::Memory;
+use deve_editor::{Code, Draft, EditId, Editor, Half, HostEvent, Kept, Request, Swap, Then};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// A number that no other request ever has.
@@ -46,12 +47,12 @@ struct Host {
 
 impl Host {
     /// Everything sent until `then` arrives. Returns the answers.
-    fn arrive(&mut self, then: u64) -> Vec<(u64, Event)> {
+    fn arrive(&mut self, then: u64) -> Vec<(u64, HostEvent)> {
         let mut answers = Vec::new();
         while self.wire.front().is_some_and(|next| next.0 <= then) {
             let (at, id, submission) = self.wire.pop_front().unwrap();
             let event = self.memory.write(&submission);
-            let done = matches!(event, Event::Changed { .. });
+            let done = matches!(event, HostEvent::Changed { .. });
             self.records.insert(id, done);
             answers.push((at, event));
         }
@@ -65,7 +66,7 @@ struct World {
     session: Session,
     now: u64,
     /// The request of each edit, in the client's memory.
-    ids: BTreeMap<u64, RequestId>,
+    ids: BTreeMap<EditId, RequestId>,
     last_id: RequestId,
     /// When a request was sent.
     sent: BTreeMap<RequestId, u64>,
@@ -76,7 +77,7 @@ struct World {
     /// The write that goes on, and when it is done.
     writing: Option<(u64, File)>,
     disk: File,
-    answers: VecDeque<(u64, Event)>,
+    answers: VecDeque<(u64, HostEvent)>,
     host: Host,
     /// When the user typed what. No letter comes twice.
     typed: BTreeMap<char, u64>,
@@ -89,7 +90,7 @@ impl World {
         let memory = Memory::new("", setting.refuses);
         Self {
             setting,
-            session: Session::open(memory.file.clone(), 0),
+            session: Session::open(&memory.file, 0),
             now: 0,
             ids: BTreeMap::new(),
             last_id: 0,
@@ -123,7 +124,7 @@ impl World {
             self.session.take(event);
         }
         if self.now.is_multiple_of(5) {
-            self.session.submit();
+            self.session.call(Editor::end_step);
         } else {
             self.write(self.now % 5 != 1);
         }
@@ -131,7 +132,7 @@ impl World {
             self.use_drafts();
         }
         if self.setting.back.is_none() && self.now.is_multiple_of(37) {
-            self.session.abandon();
+            self.session.give_up();
         }
         self.session.check();
         self.work();
@@ -146,30 +147,30 @@ impl World {
     /// The user puts back what surely is not in the document. For the other
     /// text they look first, and nothing of it is on its way.
     fn use_drafts(&mut self) {
-        let is_out = |words: &[(String, String)]| {
+        let is_out = |words: &[Swap]| {
             let wire = self.host.wire.iter().map(|sent| format!("{:?}", sent.2));
             let there = self.host.memory.text() + &wire.collect::<String>();
-            let mut letters = words.iter().flat_map(|(_, come)| come.chars());
+            let mut letters = words.iter().flat_map(|swap| swap.come.chars());
             letters.any(|letter| there.contains(letter))
         };
-        let drafts = self.session.drafts.iter().enumerate();
+        let drafts = self.session.drafts().iter().enumerate();
         let part = drafts.fold(None, |found, (index, draft): (_, &Draft)| {
-            let perhaps = draft.perhaps.as_ref();
-            let perhaps = perhaps.filter(|part| !is_out(&part.words));
-            let rest = draft.rest.as_ref().map(|_| (index, false));
-            found.or(perhaps.map(|_| (index, true))).or(rest)
+            let perhaps = draft.perhaps();
+            let perhaps = perhaps.filter(|part| !is_out(part.words()));
+            let rest = draft.rest().map(|_| (index, Half::Rest));
+            found.or(perhaps.map(|_| (index, Half::Perhaps))).or(rest)
         });
         let sure = |kept: &Kept| !kept.perhaps || !is_out(&kept.words);
-        let earlier = self.session.earlier.iter().position(sure);
-        if let Some((draft, perhaps)) = part {
-            self.session.put_back(draft, perhaps);
+        let earlier = self.session.editor.earlier().iter().position(sure);
+        if let Some((draft, half)) = part {
+            self.session.put_back(draft, half);
         }
         if let Some(earlier) = earlier {
             self.session.put_in(earlier);
         }
     }
 
-    fn id(&mut self, edit: u64) -> RequestId {
+    fn id(&mut self, edit: EditId) -> RequestId {
         *self.ids.entry(edit).or_insert_with(|| {
             self.last_id += 1;
             self.last_id
@@ -205,7 +206,8 @@ impl World {
                     let file = file.collect();
                     self.writing = Some((self.now + self.setting.write, file));
                 }
-                Some(Request::Submit(submission)) => {
+                Some(Request::Submit { .. }) => {
+                    let submission = self.session.sent.pop_front().unwrap();
                     let id = self.id(submission.edit);
                     self.sent.insert(id, self.now);
                     let letters = format!("{:?}", submission.action);
@@ -286,7 +288,7 @@ impl World {
         self.typed.retain(|letter, _| left.contains(letter));
         let late = host.records.len() - self.host.records.len();
         let unsent = |kept: &&Kept| {
-            let mut letters = kept.words.iter().flat_map(|(_, come)| come.chars());
+            let mut letters = kept.words.iter().flat_map(|swap| swap.come.chars());
             kept.perhaps && !letters.any(|letter| self.out.contains(&letter))
         };
         self.vague = earlier.iter().filter(unsent).count();
@@ -300,8 +302,8 @@ impl World {
         });
         self.disk = entries.collect();
         let file = self.host.memory.file.clone();
-        self.session = Session::resume(file, self.host.memory.revision, earlier);
-        self.session.tick(self.now);
+        let revision = self.host.memory.revision;
+        self.session = Session::resume(&file, revision, earlier, self.now);
         self.ids.clear();
         self.line.clear();
         self.answers.clear();
@@ -319,7 +321,7 @@ impl World {
         let mut saved = BTreeSet::new();
         let mut unsent = 0;
         for kept in kept {
-            let letters = kept.words.iter().flat_map(|(_, come)| come.chars());
+            let letters = kept.words.iter().flat_map(|swap| swap.come.chars());
             let letters: Vec<_> = letters.collect();
             for letter in &letters {
                 let is_in = there.contains(letter);
@@ -406,14 +408,15 @@ fn a_mark_survives_a_refusal_and_a_crash() {
             arrives: true,
         });
         world.write(false);
-        world.session.submit().unwrap();
-        world.session.abandon();
-        world.session.put_back(0, true);
-        let edit = world.session.submit().unwrap().edit;
-        let then = Then::Draft;
-        world.session.take(Event::Refused { edit, then });
+        world.session.call(Editor::end_step);
+        world.session.give_up();
+        world.session.put_back(0, Half::Perhaps);
+        let edit = world.session.in_flight().unwrap();
+        let (code, then) = (Code::from("no"), Then::Draft);
+        let refused = HostEvent::Refused { edit, code, then };
+        world.session.take(refused);
         if put_back_again {
-            world.session.put_back(0, true);
+            world.session.put_back(0, Half::Perhaps);
         }
         world.work();
         world.now += 2 * write;

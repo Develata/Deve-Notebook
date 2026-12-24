@@ -6,10 +6,12 @@
 
 use crate::ledger::{CharId, Kind, Ledger, OpId, Version};
 use crate::session::{
-    Access, Action, Answer, BACKUP_AFTER, Event, Kept, Life, Request, SNAPSHOT_WITHIN, Session,
-    Submission, Then, Words,
+    BACKUP_AFTER, Life, SNAPSHOT_WITHIN, Session, Submission, paused, read_only, read_write,
 };
-use deve_editor::{Builder, Changes, Confirmed, Name, NameRun, Names, Pos, Role, RunId, Selection};
+use deve_editor::{
+    Action, Answer, Builder, Changes, Code, Confirmed, Draft, EditId, Editor, Half, HostEvent,
+    Kept, Name, NameRun, Names, Pos, Request, Revision, Role, RunId, Selection, StepId, Swap, Then,
+};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// One event and the numbers it draws from.
@@ -57,7 +59,8 @@ struct Transit {
 /// An edit as the user made it on screen.
 #[derive(Clone, Debug, Default)]
 struct Typed {
-    undo: bool,
+    /// For an undo or a redo: what it asks for, and the step with the text.
+    control: Option<(Action, StepId)>,
     /// The scalars it inserts, in order.
     ids: Vec<Ident>,
     /// The scalars it deletes, as far as they are in the text before it.
@@ -89,19 +92,27 @@ impl Typed {
     }
 }
 
+/// A step of the user with text, and the undo that took it back.
+#[derive(Clone, Copy, Debug)]
+struct Mine {
+    step: StepId,
+    undone: Option<StepId>,
+}
+
 /// What becomes of the edit in flight.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Goes {
     Stays,
     InDocument,
-    Queued,
+    /// Refused, and it goes again.
+    Again,
+    /// Refused, and it leaves the text.
+    Refused,
     Perhaps,
-    /// An undo without a trace on screen.
-    Dropped,
 }
 
 /// An entry of a backup: its edit, its mark and its scalars.
-type Saved = (Option<u64>, bool, Vec<Ident>);
+type Saved = (Option<EditId>, bool, Vec<Ident>);
 
 #[derive(Debug)]
 pub struct World {
@@ -123,25 +134,32 @@ pub struct World {
     typed: BTreeMap<Ident, u64>,
     /// What the user typed and deleted before it was submitted.
     given_up: BTreeSet<Ident>,
-    /// The steps with text, and the undos.
-    steps: Vec<u64>,
-    undos: BTreeMap<u64, OpId>,
+    /// The steps with text, and what the ledger has of each undo.
+    steps: Vec<Mine>,
+    last_step: StepId,
+    undos: BTreeMap<StepId, OpId>,
+    /// The steps with an edit in the document, or perhaps in it.
+    may: BTreeSet<StepId>,
+    /// Undos that are gone without a trace.
+    lost_undos: usize,
     /// The next text can belong to the last step.
     same_step: bool,
     /// The last undo, if the user has done nothing since.
-    follow: Option<u64>,
+    follow: Option<StepId>,
     now: u64,
-    submitted: BTreeSet<u64>,
+    submitted: BTreeSet<EditId>,
     /// The edits in the document.
-    done: BTreeSet<u64>,
+    done: BTreeSet<EditId>,
     /// The last backup, also as edits and scalars.
     written: Vec<Kept>,
     disk: Vec<Saved>,
-    /// The last call for a snapshot.
-    resync: Option<Request>,
+    /// The edit that the last call for a snapshot named.
+    resync: Option<Option<EditId>>,
+    /// How long the editor waits for a snapshot, without the pauses.
+    gap: Option<u64>,
     /// What is held cannot be right, and nobody has seen it yet.
     poisoned: bool,
-    /// The queue leaves the view, wherever it was.
+    /// The queue leaves the view.
     leaves: bool,
     /// The next answer places the caret.
     placed: bool,
@@ -156,7 +174,7 @@ impl World {
         let mut world = Self {
             ledger: Ledger::default(),
             commits: vec![Version::new()],
-            session: Session::open(empty, 0),
+            session: Session::open(&empty, 0),
             transit: None,
             letters: Vec::new(),
             idents: BTreeMap::new(),
@@ -167,7 +185,10 @@ impl World {
             typed: BTreeMap::new(),
             given_up: BTreeSet::new(),
             steps: Vec::new(),
+            last_step: StepId(0),
             undos: BTreeMap::new(),
+            may: BTreeSet::new(),
+            lost_undos: 0,
             same_step: false,
             follow: None,
             now: 0,
@@ -176,6 +197,7 @@ impl World {
             written: Vec::new(),
             disk: Vec::new(),
             resync: None,
+            gap: None,
             poisoned: false,
             leaves: false,
             placed: false,
@@ -187,7 +209,7 @@ impl World {
             let op = world.next_op();
             world.insert(op, 2, 0, &Version::new(), 0, &ids);
             world.commits.push([op].into());
-            world.session = Session::open(world.confirmed(1), 1);
+            world.session = Session::open(&world.confirmed(1), 1);
             world.view = world.visible(1);
         }
         world
@@ -252,13 +274,13 @@ impl World {
     }
 
     pub fn run(&mut self, (kind, a, b): Draw) {
-        let can_type = self.session.access != Access::ReadOnly;
+        let can_type = self.session.can_write();
         match kind % 20 {
             0 | 1 if can_type => self.type_text(1 + u32::from(b) % 2, a),
             2 => self.select(a, b),
             3 if can_type => self.delete(a),
-            4 | 19 if can_type => self.control(a, b),
-            5 | 6 => self.submit(),
+            4 | 19 if can_type => self.control(a),
+            5 | 6 => self.rest(),
             7 | 8 => self.host(a, b),
             9 | 10 => self.answer(usize::from(a % 3)),
             11..=13 => self.other_writer(a, b),
@@ -281,60 +303,68 @@ impl World {
     // The user.
 
     fn select(&mut self, a: u16, b: u16) {
-        let view = &self.session.view;
-        let place =
-            |share: u16| view.floor_grapheme(Pos(u32::from(share) * (view.len() + 1) / 65536));
+        let view = self.session.editor.view();
+        let place = |share: u16| {
+            let at = u32::from(share) * (view.len() + 1) / 65536;
+            view.floor_grapheme(Pos(at))
+        };
         let (anchor, head) = (place(a), place(b));
-        self.session.select(match b % 2 {
+        let selection = match b % 2 {
             0 => Selection::caret(anchor),
             _ => Selection { anchor, head },
-        });
+        };
         self.follow = None;
+        self.session.select(selection);
+        self.settle();
+        assert_eq!(self.session.editor.selection(), selection);
+    }
+
+    /// The user stops typing.
+    fn rest(&mut self) {
+        self.session.call(Editor::end_step);
+        self.same_step = false;
+        self.settle();
     }
 
     fn type_text(&mut self, count: u32, draw: u16) {
         let ids = self.fresh(count, draw);
         self.typed.extend(ids.iter().map(|id| (*id, self.now)));
-        self.replace(ids, !draw.is_multiple_of(4));
+        let text = self.string(&ids);
+        self.write(draw, ids, |editor, now| editor.insert(now, &text).unwrap());
     }
 
     fn delete(&mut self, draw: u16) {
-        let mut selection = self.session.selection;
-        if selection.is_empty() {
-            selection.anchor = self.session.view.prev_grapheme(selection.head);
-            self.session.select(selection);
-            self.follow = None;
+        let selection = self.session.editor.selection();
+        let (mut from, to) = (selection.start(), selection.end());
+        if from == to {
+            from = self.session.editor.view().prev_grapheme(to);
         }
-        if !selection.is_empty() {
-            self.replace(Vec::new(), !draw.is_multiple_of(4));
+        if from < to {
+            self.write(draw, Vec::new(), |editor, now| {
+                editor.delete(now, from, to).unwrap()
+            });
         }
     }
 
-    fn replace(&mut self, ids: Vec<Ident>, same_step: bool) {
-        let text = self.string(&ids);
-        let same_step = same_step && self.same_step;
-        let (changes, step) = self.session.replace(&text, same_step);
-        self.made(&changes, ids, step);
-    }
-
-    /// The user has made a change on screen.
-    fn made(&mut self, changes: &Changes, ids: Vec<Ident>, step: u64) {
-        let (view, mut gone) = apply(&self.view, changes, &ids);
+    /// The user changes the text, now and then as a new step.
+    fn write(&mut self, draw: u16, ids: Vec<Ident>, act: impl FnOnce(&mut Editor, u64) -> Changes) {
+        if draw.is_multiple_of(4) || !self.same_step {
+            self.rest();
+        }
+        let last = |world: &Self| world.session.editor.pending().last().map(|edit| edit.edit);
+        let before = last(self);
+        let changes = self.session.call(act);
+        let (view, mut gone) = apply(&self.view, &changes, &ids);
         self.view = view;
-        let queued = self.session.pending().count() - usize::from(self.flight.is_some());
-        if queued == self.queue.len() {
+        if last(self) == before {
             // It went into the last edit.
             let last = self.queue.back_mut().unwrap();
             let own: BTreeSet<_> = last.ids.iter().chain(&ids).copied().collect();
             self.given_up.extend(own.intersection(&gone));
             gone.retain(|id| !own.contains(id));
             last.gone.extend(gone);
-            last.ids = self
-                .view
-                .iter()
-                .filter(|id| own.contains(id))
-                .copied()
-                .collect();
+            let there = self.view.iter().filter(|id| own.contains(id));
+            last.ids = there.copied().collect();
         } else {
             self.queue.push_back(Typed {
                 ids,
@@ -342,60 +372,107 @@ impl World {
                 ..Typed::default()
             });
         }
-        if self.steps.last() != Some(&step) {
-            self.steps.push(step);
-        }
+        self.begin_step();
         self.same_step = true;
-        self.follow = None;
-        self.check();
+        self.settle();
     }
 
-    fn control(&mut self, a: u16, b: u16) {
-        let base = &self.commits[self.session.revision as usize];
-        let undos = self.undos.iter().filter(|undo| base.contains(undo.1));
-        let undos: Vec<_> = undos.map(|undo| *undo.0).collect();
+    /// The last edit has the user's new text.
+    fn begin_step(&mut self) {
+        self.follow = None;
+        self.steps.retain(|mine| mine.undone.is_none());
+        // Others may have done all of it already. Then it is not there.
+        let last = self.session.editor.pending().last().map(|edit| edit.step);
+        if let Some(step) = last.filter(|step| *step > self.last_step) {
+            self.last_step = step;
+            self.steps.push(Mine { step, undone: None });
+        }
+    }
+
+    /// The steps of which something is in the document, or may be, or is on its
+    /// way.
+    fn steps(&self) -> impl DoubleEndedIterator<Item = Mine> {
+        let pending = self.session.editor.pending();
+        let has_text = |changes: &Changes| !changes.is_identity();
+        let pending = pending.filter(|edit| edit.changes.is_some_and(has_text));
+        let mut there: BTreeSet<_> = pending.map(|edit| edit.step).collect();
+        there.extend(&self.may);
         let steps = self.steps.iter().copied();
-        let steps: Vec<_> = steps.filter(|step| self.session.can_undo(*step)).collect();
-        self.follow = Some(if !a.is_multiple_of(4) && !undos.is_empty() {
-            self.session.redo(*pick(&undos, b).unwrap())
-        } else if let Some(step) = pick(&steps, b) {
-            self.session.undo(*step)
-        } else {
-            return;
-        });
+        steps.filter(move |mine| there.contains(&mine.step))
+    }
+
+    /// The step that an undo must take: the last one that is not undone.
+    fn to_undo(&self) -> Option<StepId> {
+        let step = self.steps().rev().find(|mine| mine.undone.is_none());
+        step.map(|mine| mine.step)
+    }
+
+    /// The step that a redo must take: the one that was undone last.
+    fn to_redo(&self) -> Option<Mine> {
+        self.steps().find(|mine| mine.undone.is_some())
+    }
+
+    fn control(&mut self, a: u16) {
+        let undo = self.to_undo().filter(|_| a.is_multiple_of(4));
+        let redo = self.to_redo().filter(|_| undo.is_none());
+        let control = match (redo, self.to_undo()) {
+            (Some(mine), _) => {
+                assert!(self.session.redo());
+                (Action::Redo(mine.undone.unwrap()), mine.step)
+            }
+            (None, Some(step)) => {
+                assert!(self.session.undo());
+                (Action::Undo(step), step)
+            }
+            (None, None) => {
+                assert!(!self.session.undo() && !self.session.redo());
+                self.same_step = false;
+                return self.settle();
+            }
+        };
+        let own = self.session.editor.pending().last().unwrap().step;
+        self.last_step = own;
+        self.set_undone(control.1, redo.is_none().then_some(own));
         self.queue.push_back(Typed {
-            undo: true,
+            control: Some(control),
             ..Typed::default()
         });
-        self.same_step = false;
-        self.check();
+        (self.same_step, self.follow) = (false, Some(own));
+        self.settle();
+    }
+
+    fn set_undone(&mut self, step: StepId, undone: Option<StepId>) {
+        for mine in self.steps.iter_mut().filter(|mine| mine.step == step) {
+            mine.undone = undone;
+        }
     }
 
     /// The user looks first whether text that may be in the document is there.
     fn put_back(&mut self, draw: u16) {
         let stored: BTreeSet<_> = self.idents.values().copied().collect();
         let mut parts = Vec::new();
-        for (index, draft) in self.session.drafts.iter().enumerate() {
+        for (index, draft) in self.session.drafts().iter().enumerate() {
             let mut ids = self.drafts[index][0].iter().flat_map(|typed| &typed.ids);
-            if draft.perhaps.is_some() && ids.all(|id| !stored.contains(id)) {
+            if draft.perhaps().is_some() && ids.all(|id| !stored.contains(id)) {
                 parts.push((index, true));
             }
-            if draft.rest.is_some() {
+            if draft.rest().is_some() {
                 parts.push((index, false));
             }
         }
         let Some(&(index, perhaps)) = pick(&parts, draw) else {
             return;
         };
-        let on = self.session.drafts[index].on;
-        let (_, step) = self.session.put_back(index, perhaps);
+        let on = self.session.drafts()[index].on();
+        self.session.put_back(index, half(perhaps));
         for mut typed in self.take_part(index, perhaps, !perhaps) {
             typed.perhaps |= typed.sent;
             typed.sent = false;
             self.queue.push_back(typed);
         }
-        self.steps.push(step);
-        (self.same_step, self.follow) = (false, None);
+        self.begin_step();
+        self.same_step = false;
+        self.sync();
         self.view = self.chain().pop().unwrap();
         self.check();
         self.note(match (on, perhaps) {
@@ -406,19 +483,21 @@ impl World {
     }
 
     fn discard(&mut self, draw: u16) {
-        let drafts = self.session.drafts.iter().enumerate();
+        let drafts = self.session.drafts().iter().enumerate();
         let parts = drafts.flat_map(|(index, draft)| {
-            let perhaps = draft.perhaps.iter().map(move |_| (index, true));
-            perhaps.chain(draft.rest.iter().map(move |_| (index, false)))
+            let perhaps = draft.perhaps().map(|_| (index, true));
+            perhaps
+                .into_iter()
+                .chain(draft.rest().map(|_| (index, false)))
         });
         let Some(&(index, perhaps)) = pick(&parts.collect::<Vec<_>>(), draw) else {
             return;
         };
-        self.session.discard(index, perhaps);
+        self.session.discard(index, half(perhaps));
         for typed in self.take_part(index, perhaps, perhaps) {
             self.given_up.extend(typed.ids);
         }
-        self.check();
+        self.settle();
         self.note("discarded");
     }
 
@@ -453,45 +532,40 @@ impl World {
             }
             (None, _) => Goes::Stays,
         };
-        self.follow = None;
-        self.leaves = true;
-        self.play(goes, Session::abandon);
+        (self.same_step, self.follow) = (false, None);
+        self.leaves = self.flight.is_none();
+        self.play(goes, Session::give_up);
         self.leaves = false;
     }
 
     // The way to the host and back.
 
-    fn submit(&mut self) {
-        // What others have done already does not go.
-        let sent = usize::from(self.flight.is_some());
-        let queued = self.session.pending().skip(sent);
-        let done = queued.take_while(|item| item.1.is_some_and(Changes::is_identity));
-        for typed in self.queue.drain(..done.count()) {
-            assert!(typed.ids.is_empty(), "typed text goes");
-            *self.seen.entry("nothing left to submit").or_default() += 1;
-        }
-        let Some(submission) = self.session.submit() else {
-            return self.check();
-        };
+    /// An edit has gone out.
+    fn sent(&mut self, submission: Submission) {
         assert!(self.transit.is_none(), "one edit in flight");
         assert!(self.submitted.insert(submission.edit), "a new number");
-        assert_eq!(submission.base, self.session.revision);
-        self.flight = self.queue.pop_front();
-        self.flight.as_mut().unwrap().sent = true;
-        let shown = match &submission.action {
-            Action::Edit(changes) => {
-                assert!(!changes.is_identity());
-                self.session.base().changed(changes).unwrap().to_string()
+        assert_eq!(submission.base, self.session.editor.revisions().0);
+        assert!(!self.session.is_paused() && self.gap.is_none());
+        let mut typed = self.queue.pop_front().unwrap();
+        typed.sent = true;
+        let mut shown = self.session.editor.confirmed().text().clone();
+        match &typed.control {
+            Some((action, _)) => assert_eq!(submission.action, *action),
+            None => {
+                let first = self.session.editor.pending().next().unwrap();
+                let changes = first.changes.unwrap();
+                assert!(first.in_flight && !changes.is_identity());
+                assert_eq!(submission.action, Action::Splices(changes.splices()));
+                shown.apply(changes).unwrap();
             }
-            _ => self.session.base().to_string(),
-        };
+        }
+        self.flight = Some(typed);
         self.transit = Some(Transit {
             submission,
-            shown,
+            shown: shown.to_string(),
             fate: Fate::Sent,
             names: Vec::new(),
         });
-        self.check();
     }
 
     fn host(&mut self, a: u16, b: u16) {
@@ -515,15 +589,14 @@ impl World {
         let Transit {
             submission, shown, ..
         } = transit;
-        let base = self.commits[submission.base as usize].clone();
+        let base = self.commits[submission.base.0 as usize].clone();
         let mut past = base.clone();
-        let step = submission.step;
+        let step = submission.step.0;
         let mut names = Vec::new();
         match &submission.action {
-            Action::Edit(changes) => {
+            Action::Splices(splices) => {
                 let ids = self.flight.as_ref().unwrap().ids.clone();
                 let mut chars = vec![(0, 0); ids.len()];
-                let splices = changes.splices();
                 let mut end = ids.len();
                 for splice in splices.iter().rev() {
                     let mut heads = past.clone();
@@ -556,27 +629,26 @@ impl World {
                 // Assumption A3: the base with the edit is what is on screen.
                 assert_eq!(self.ledger.text(&past), shown);
             }
-            Action::Undo { step: target } => {
+            Action::Undo(target) => {
                 let there = |op| base.contains(&op);
-                if self.ledger.ops_of(USER, *target).any(there) {
+                if self.ledger.ops_of(USER, target.0).any(there) {
                     let op = self.next_op();
-                    let (author, target) = (USER, *target);
-                    let kind = Kind::Undo {
-                        author,
-                        step: target,
-                    };
-                    self.ledger.add(op, USER, step, &base, kind);
-                    self.undos.insert(step, op);
+                    let (author, step) = (USER, target.0);
+                    let kind = Kind::Undo { author, step };
+                    self.ledger.add(op, USER, submission.step.0, &base, kind);
+                    self.undos.insert(submission.step, op);
                     past.insert(op);
                     self.note("undo");
                 }
             }
-            Action::Redo { undo } => {
-                let op = self.next_op();
-                let undo = self.undos[undo];
-                self.ledger.add(op, USER, step, &base, Kind::Redo { undo });
-                past.insert(op);
-                self.note("redo");
+            Action::Redo(undo) => {
+                // An undo that had nothing to do has no op.
+                if let Some(undo) = self.undos.get(undo).copied() {
+                    let op = self.next_op();
+                    self.ledger.add(op, USER, step, &base, Kind::Redo { undo });
+                    past.insert(op);
+                    self.note("redo");
+                }
             }
         }
         let mut fate = Fate::Achieved;
@@ -614,14 +686,14 @@ impl World {
     }
 
     fn deliver(&mut self, more: usize) {
-        let from = self.session.head as usize;
+        let from = self.seen_up_to();
         let to = (from + 1 + more).min(self.limit());
         if from < to {
-            let held = self.session.life() == Life::InFlight || self.session.gap.is_some();
-            let before = self.session.view.clone();
+            let held = self.session.life() == Life::InFlight || self.gap.is_some();
+            let before = self.session.view();
             self.take_in(from, to, None);
             if held {
-                assert_eq!(self.session.view, before, "nothing shows yet");
+                assert_eq!(self.session.view(), before, "nothing shows yet");
                 self.note("change while in flight");
             }
         }
@@ -629,8 +701,8 @@ impl World {
 
     /// The next change gets lost, and the editor sees the one behind it.
     fn lose(&mut self) {
-        let from = self.session.head as usize + 1;
-        if from > self.head() || self.session.gap.is_some() {
+        let from = self.seen_up_to() + 1;
+        if from > self.head() || self.gap.is_some() {
             return;
         }
         let (changes, _) = self.report(from, self.head(), None);
@@ -649,9 +721,9 @@ impl World {
             Some(_) => "gap with the answer",
             None => "gap",
         });
-        let event = Event::Changed {
-            from: from as u64,
-            to: self.head() as u64,
+        let event = HostEvent::Changed {
+            from: Revision(from as u64),
+            to: Revision(self.head() as u64),
             changes,
             answer,
         };
@@ -661,15 +733,15 @@ impl World {
 
     /// The editor has asked for a snapshot.
     #[track_caller]
-    fn asked(&mut self, edit: Option<u64>) {
-        assert!(self.session.gap.is_some());
-        assert_eq!(self.resync.take(), Some(Request::Resync { edit }));
+    fn asked(&mut self, edit: Option<EditId>) {
+        assert!(self.session.editor.waits_for_snapshot());
+        assert_eq!(self.resync.take(), Some(edit));
     }
 
     /// A report that cannot be right. The editor forgets it, and asks.
     fn nonsense(&mut self, draw: u16) {
-        let base = self.session.head as usize;
-        if self.session.gap.is_some() || self.poisoned {
+        let base = self.seen_up_to();
+        if self.gap.is_some() || self.poisoned {
             return;
         }
         let edit = self.session.in_flight();
@@ -694,8 +766,10 @@ impl World {
             (2, _, Some(transit)) => {
                 let edit = transit.submission.edit;
                 let len = match &transit.submission.action {
-                    Action::Edit(changes) => changes.hunks().map(|hunk| hunk.inserted.len()).sum(),
-                    Action::Undo { .. } | Action::Redo { .. } => 0,
+                    Action::Splices(splices) => {
+                        splices.iter().map(|splice| splice.text.len()).sum()
+                    }
+                    Action::Undo(_) | Action::Redo(_) => 0,
                 };
                 let name = Self::name((u64::MAX, 0));
                 let names = vec![NameRun::new(name, len as u32 + 1).unwrap()];
@@ -717,9 +791,9 @@ impl World {
                 "a wrong length"
             }
         };
-        let event = Event::Changed {
-            from: base as u64,
-            to: base as u64,
+        let event = HostEvent::Changed {
+            from: Revision(base as u64),
+            to: Revision(base as u64),
             changes: report.finish().unwrap(),
             answer,
         };
@@ -727,7 +801,7 @@ impl World {
         self.play(Goes::Stays, |session| session.take(event));
         if what == "a name twice" && edit.is_some() {
             // It is held, and nobody has looked at it.
-            assert!(self.session.gap.is_none());
+            assert!(self.gap.is_none());
             self.poisoned = true;
         } else {
             self.asked(edit);
@@ -738,7 +812,7 @@ impl World {
     fn answered(&self) -> Option<usize> {
         match self.transit.as_ref()?.fate {
             Fate::Committed(commit) => Some(commit),
-            Fate::Achieved => Some(self.session.head as usize),
+            Fate::Achieved => Some(self.seen_up_to()),
             Fate::Sent | Fate::Refused(_) | Fate::Unknown => None,
         }
     }
@@ -755,10 +829,10 @@ impl World {
             Fate::Committed(_) if self.ops.is_multiple_of(11) => {
                 self.transit = None;
                 self.note("unknown, but committed");
-                self.play(Goes::Perhaps, |s| s.take(Event::Unknown { edit }));
+                self.play(Goes::Perhaps, |session| session.take(unknown(edit)));
             }
             Fate::Committed(_) | Fate::Achieved => {
-                let from = self.session.head as usize;
+                let from = self.seen_up_to();
                 let first = self.answered().unwrap();
                 let to = (first + more).min(self.head());
                 if fate == Fate::Achieved {
@@ -774,18 +848,20 @@ impl World {
                     Then::Again => "refused, goes again",
                     Then::Draft => "refused",
                 });
-                let undo = self.flight.as_ref().unwrap().undo;
-                let leaves = then == Then::Draft || self.session.access == Access::ReadOnly;
-                let goes = match undo && leaves {
-                    true => Goes::Dropped,
-                    false => Goes::Queued,
+                let leaves = then == Then::Draft || !self.session.can_write();
+                let goes = match leaves {
+                    true => Goes::Refused,
+                    false => Goes::Again,
                 };
-                self.play(goes, |s| s.take(Event::Refused { edit, then }));
+                let code = Code::from("refused");
+                self.play(goes, |session| {
+                    session.take(HostEvent::Refused { edit, code, then })
+                });
             }
             Fate::Unknown => {
                 self.transit = None;
                 self.note("unknown, not committed");
-                self.play(Goes::Perhaps, |s| s.take(Event::Unknown { edit }));
+                self.play(Goes::Perhaps, |session| session.take(unknown(edit)));
             }
         }
     }
@@ -796,7 +872,7 @@ impl World {
         let (changes, place) = self.report(from, to, first);
         let answer = first.map(|_| {
             let transit = self.transit.as_ref().unwrap();
-            let undo = !matches!(transit.submission.action, Action::Edit(_));
+            let undo = !matches!(transit.submission.action, Action::Splices(_));
             Answer {
                 edit: transit.submission.edit,
                 names: transit.names.clone(),
@@ -805,7 +881,7 @@ impl World {
         });
         let step = self.transit.as_ref().map(|transit| transit.submission.step);
         let place = answer.as_ref().and_then(|answer| answer.place);
-        let counts = self.session.gap.is_none() && !self.poisoned;
+        let counts = self.gap.is_none() && !self.poisoned;
         let place = place.filter(|_| self.follow == step && counts);
         self.placed = place.is_some();
         let goes = match answer {
@@ -815,16 +891,16 @@ impl World {
         if goes == Goes::InDocument {
             self.transit = None;
         }
-        let event = Event::Changed {
-            from: from as u64,
-            to: to as u64,
+        let event = HostEvent::Changed {
+            from: Revision(from as u64),
+            to: Revision(to as u64),
             changes,
             answer,
         };
         self.play(goes, |session| session.take(event));
         if let Some(place) = place {
-            let place = self.session.view.ceil_grapheme(place);
-            assert_eq!(self.session.selection, Selection::caret(place));
+            let place = self.session.editor.view().ceil_grapheme(place);
+            assert_eq!(self.session.editor.selection(), Selection::caret(place));
             (self.follow, self.placed) = (None, false);
             self.note("caret goes to the undone text");
         }
@@ -882,24 +958,21 @@ impl World {
             Some(_) => Goes::InDocument,
             None => Goes::Stays,
         };
-        let event = Event::Snapshot {
-            revision: to as u64,
-            text: self.confirmed(to),
-            answer,
-        };
+        let event = snapshot(to as u64, &self.confirmed(to), answer);
         self.note("snapshot");
-        self.poisoned = false;
+        (self.poisoned, self.gap) = (false, None);
         self.play(goes, |session| session.take(event));
-        assert!(self.session.gap.is_none() && !self.session.closed);
+        assert!(!self.session.editor.waits_for_snapshot() && !self.session.is_closed());
     }
 
     fn access(&mut self, draw: u16) {
-        let access = match (self.session.access, draw % 4) {
-            (Access::ReadWrite, 0) => Access::ReadOnly,
-            (Access::ReadWrite, _) => Access::Paused,
-            _ => Access::ReadWrite,
+        let access = match (self.session.can_write(), self.session.is_paused(), draw % 4) {
+            (true, false, 0) => read_only(),
+            (true, false, _) => paused(),
+            _ => read_write(),
         };
-        self.play(Goes::Stays, |session| session.take(Event::Access(access)));
+        self.same_step = false;
+        self.play(Goes::Stays, |session| session.take(access));
     }
 
     // Other writers.
@@ -932,7 +1005,7 @@ impl World {
             }
             5 => {
                 // The user, on another device.
-                let step = *pick(&self.steps, b)?;
+                let step = pick(&self.steps, b)?.step.0;
                 let mut ops = self.ledger.ops_of(USER, step);
                 ops.find(|op| past.contains(op))
                     .map(|_| Kind::Undo { author: USER, step })?
@@ -962,13 +1035,13 @@ impl World {
     /// The idents of the host's text at the editor's revision, and then with
     /// each pending edit.
     fn chain(&mut self) -> Vec<Vec<Ident>> {
-        let mut chain = vec![self.visible(self.session.revision as usize)];
+        let mut chain = vec![self.visible(self.taken_in())];
         let mut typed = self.flight.iter_mut().chain(&mut self.queue);
-        for (_, changes) in self.session.pending() {
+        for edit in self.session.editor.pending() {
             let typed = typed.next().expect("the world knows the edit");
-            assert_eq!(typed.undo, changes.is_none());
+            assert_eq!(typed.control.is_some(), edit.changes.is_none());
             let before = chain.last().unwrap();
-            let after = match changes {
+            let after = match edit.changes {
                 Some(changes) => typed.on(before, changes),
                 None => before.clone(),
             };
@@ -981,43 +1054,112 @@ impl World {
     /// The same for the drafts, each on the text that it is on. What a draft
     /// deletes and is still in the view, it finds there.
     fn check_drafts(&mut self, chain: &[Vec<Ident>]) {
-        assert_eq!(self.session.drafts.len(), self.drafts.len());
+        assert_eq!(self.session.drafts().len(), self.drafts.len());
         let shown: BTreeSet<_> = chain.last().unwrap().iter().collect();
-        for (draft, left) in self.session.drafts.iter().zip(&mut self.drafts) {
-            let on = draft.on.map_or(0, |on| {
-                let mut view = self.session.pending();
-                1 + view.position(|item| item.0 == on).expect("it is there")
+        for (draft, left) in self.session.drafts().iter().zip(&mut self.drafts) {
+            let on = draft.on().map_or(0, |on| {
+                let mut view = self.session.editor.pending();
+                1 + view.position(|edit| edit.edit == on).expect("it is there")
             });
             let mut text = chain[on].clone();
-            for (part, left) in [&draft.perhaps, &draft.rest].into_iter().zip(left) {
-                let items = part.iter().flat_map(|part| part.items());
+            for (part, left) in [draft.perhaps(), draft.rest()].into_iter().zip(left) {
+                let edits = part.iter().flat_map(|part| part.edits());
                 let mut left = left.iter_mut();
-                for (_, changes) in items {
+                for (_, changes) in edits {
                     let typed = left.next().expect("the world knows the edit");
                     let mut lost = typed.gone.iter().filter(|id| !text.contains(id));
                     assert!(lost.all(|id| !shown.contains(id)), "it is on its edit");
-                    text = typed.on(&text, changes.unwrap());
+                    text = typed.on(&text, changes);
                 }
                 assert!(left.next().is_none(), "the draft has the edit");
             }
         }
     }
 
-    /// One call of the session that is not the user's own change of the text.
+    /// The revision that the view is made of, and the last one that the editor
+    /// has taken in. Both are commits.
+    fn taken_in(&self) -> usize {
+        self.session.editor.revisions().0.0 as usize
+    }
+
+    fn seen_up_to(&self) -> usize {
+        self.session.editor.revisions().1.0 as usize
+    }
+
+    /// What the last call asked for, in its order.
+    fn sync(&mut self) {
+        // What others or the edit in flight have done already does not go.
+        let mut there: BTreeSet<_> = self.visible(self.taken_in()).into_iter().collect();
+        if let Some(flight) = &self.flight {
+            there.retain(|id| !flight.gone.contains(id));
+        }
+        let pending = self.session.editor.pending().count();
+        while usize::from(self.flight.is_some()) + self.queue.len() > pending {
+            let typed = self.queue.pop_front().unwrap();
+            assert!(typed.control.is_none() && typed.ids.is_empty(), "it goes");
+            assert!(typed.gone.is_disjoint(&there), "something is left of it");
+            self.note("nothing left to submit");
+        }
+        for request in std::mem::take(&mut self.session.requests) {
+            match request {
+                Request::Backup(kept) => self.written = kept,
+                Request::Resync { edit } => {
+                    (self.resync, self.gap) = (Some(edit), Some(0));
+                }
+                Request::Submit {
+                    edit,
+                    base,
+                    step,
+                    action,
+                } => self.sent(Submission {
+                    edit,
+                    base,
+                    step,
+                    action,
+                }),
+                Request::Abandon { .. } => {}
+            }
+        }
+        if self.written == self.session.editor.backup() {
+            // Also if the user typed a deleted letter again.
+            self.disk = self.unsure();
+            let kept = self.written.iter();
+            let kept = kept.map(|kept| (kept.edit, kept.perhaps, flat(&kept.words)[1].clone()));
+            let disk = self.disk.iter();
+            let disk = disk.map(|(edit, perhaps, ids)| (*edit, *perhaps, self.string(ids)));
+            assert!(kept.eq(disk));
+        }
+    }
+
+    /// After a call that moves nothing on screen but what the world has moved.
+    fn settle(&mut self) {
+        self.sync();
+        self.check();
+    }
+
+    /// One call of the editor that is not the user's own change of the text.
     fn play(&mut self, goes: Goes, act: impl FnOnce(&mut Session) -> Changes) {
         let old = self.view.clone();
         let chain = self.chain();
-        let caret = self.session.selection;
-        let numbers: Vec<_> = self.session.pending().map(|item| item.0).collect();
-        let on: Vec<_> = self.session.drafts.iter().map(|draft| draft.on).collect();
+        let caret = self.session.editor.selection();
+        let numbers: Vec<_> = self
+            .session
+            .editor
+            .pending()
+            .map(|edit| edit.edit)
+            .collect();
+        let on: Vec<_> = self.session.drafts().iter().map(Draft::on).collect();
+        let first = self.session.editor.pending().next();
+        let flight_step = first.filter(|edit| edit.in_flight).map(|edit| edit.step);
         let step = act(&mut self.session);
+        let waits = self.session.editor.waits_for_snapshot();
         if self.poisoned && self.session.in_flight().is_none() {
             // The edit has ended, and what was held did not fit.
             self.poisoned = false;
-            assert!(self.session.closed || self.session.gap.is_some());
+            assert!(self.session.is_closed() || waits);
             self.note("found when it shows");
         }
-        self.poisoned &= self.session.gap.is_none();
+        self.poisoned &= !waits;
 
         // What left the view: the edit in flight, and the queue.
         let mut left = Vec::new();
@@ -1025,29 +1167,51 @@ impl World {
             Goes::Stays => None,
             _ => self.flight.take(),
         };
+        let mut leaves = self.leaves || !self.session.can_write();
         if let Some(mut flight) = flight {
-            match goes {
-                Goes::Queued => {
+            let steps = flight_step;
+            match (goes, flight.control.clone()) {
+                (Goes::Again, _) => {
                     flight.sent = false;
                     self.queue.push_front(flight);
                 }
-                Goes::Perhaps if !flight.undo => left.push(flight),
-                _ => {}
+                (Goes::Refused, Some((_, step))) => {
+                    self.steps.retain(|mine| mine.step != step);
+                    self.lost_undos += 1;
+                }
+                (Goes::Perhaps, Some((_, step))) => {
+                    self.set_undone(step, None);
+                    self.lost_undos += 1;
+                }
+                (Goes::Refused, None) => {
+                    flight.sent = false;
+                    left.push(flight);
+                    leaves = true;
+                }
+                (Goes::Perhaps, None) => {
+                    self.may.extend(steps);
+                    left.push(flight);
+                    leaves = true;
+                }
+                (Goes::InDocument | Goes::Stays, _) => self.may.extend(steps),
             }
         }
-        let queued = self.session.pending().count() - usize::from(self.flight.is_some());
-        if queued < self.queue.len() {
-            assert_eq!(queued, 0, "all of it or nothing");
+        if leaves {
             left.extend(self.queue.drain(..));
-            let asked = matches!(goes, Goes::Queued | Goes::Perhaps) || self.leaves;
-            assert!(
-                asked || self.session.access == Access::ReadOnly,
-                "every place is known"
-            );
+        }
+        // The last undo is taken back first.
+        for typed in left.iter().rev() {
+            match typed.control {
+                Some((Action::Redo(undo), step)) => self.set_undone(step, Some(undo)),
+                Some((_, step)) => self.set_undone(step, None),
+                None => continue,
+            }
+            self.lost_undos += 1;
         }
         self.left(&chain, &numbers, &on, left);
 
-        if !self.session.closed {
+        self.sync();
+        if !self.session.is_closed() {
             self.view = self.chain().pop().unwrap();
         }
         let sure = match goes {
@@ -1066,12 +1230,13 @@ impl World {
     fn left(
         &mut self,
         chain: &[Vec<Ident>],
-        numbers: &[u64],
-        on: &[Option<u64>],
+        numbers: &[EditId],
+        on: &[Option<EditId>],
         mut left: Vec<Typed>,
     ) {
         let start = numbers.len() - left.len();
-        let marked = |typed: &Typed| !typed.undo && !typed.is_empty() && typed.may_be_there();
+        let marked =
+            |typed: &Typed| typed.control.is_none() && !typed.is_empty() && typed.may_be_there();
         let split = left.iter().rposition(marked).map_or(0, |last| last + 1);
         let texts = [start, start + split, numbers.len()].map(|at| &chain[at]);
         // What a draft deletes that joins can be gone behind its place.
@@ -1088,7 +1253,7 @@ impl World {
                 joins += 1;
             }
         }
-        left.retain(|typed| !typed.undo && !typed.is_empty());
+        left.retain(|typed| typed.control.is_none() && !typed.is_empty());
         let split = left.iter().rposition(marked).map_or(0, |last| last + 1);
         let rest = left.split_off(split);
 
@@ -1106,8 +1271,8 @@ impl World {
             Vec::new()
         });
         if words.iter().any(Option::is_some) {
-            let draft = self.session.drafts.last().expect("a draft");
-            let found = [&draft.perhaps, &draft.rest].map(|part| Some(flat(&part.as_ref()?.words)));
+            let draft = self.session.drafts().last().expect("a draft");
+            let found = [draft.perhaps(), draft.rest()].map(|part| Some(flat(part?.words())));
             if joins == 0 {
                 // In the order of the text.
                 for (index, words) in words.iter_mut().enumerate() {
@@ -1128,7 +1293,7 @@ impl World {
             }
             self.drafts.push(parts);
         }
-        assert_eq!(self.session.drafts.len(), self.drafts.len(), "a draft");
+        assert_eq!(self.session.drafts().len(), self.drafts.len(), "a draft");
     }
 
     /// Claims 1 and 3 for one step.
@@ -1155,12 +1320,13 @@ impl World {
             assert_eq!(kept, stays, "what stays is kept, and nothing else");
         }
         if caret.is_empty() {
-            let head = self.session.selection.head;
-            assert!(self.session.selection.is_empty());
+            let selection = self.session.editor.selection();
+            let head = selection.head;
+            assert!(selection.is_empty());
             if self.placed {
                 return;
             }
-            let left = self.session.view.prev_grapheme(head);
+            let left = self.session.editor.view().prev_grapheme(head);
             for (from, to) in kept {
                 if (from as u32) < caret.head.0 {
                     assert!((to as u32) < head.0, "it was before the caret");
@@ -1169,8 +1335,8 @@ impl World {
                         to as u32 >= left.0,
                         "it was behind the caret: {:?} {caret:?} {step:?} {:?} {:?}",
                         self.string(old),
-                        self.session.view.to_string(),
-                        self.session.selection
+                        self.session.view(),
+                        selection
                     );
                 }
             }
@@ -1181,32 +1347,22 @@ impl World {
     fn check(&mut self) {
         self.session.check();
         let chain = self.chain();
-        if !self.session.closed {
+        if !self.session.is_closed() {
             assert_eq!(chain.last(), Some(&self.view));
         }
-        assert_eq!(self.session.view.to_string(), self.string(&self.view));
+        assert_eq!(self.session.view(), self.string(&self.view));
         self.check_drafts(&chain);
         // A step can be undone as long as something of it is in the document.
-        for step in &self.steps {
-            let stored = self.ledger.ops_of(USER, *step).next().is_some();
-            assert!(!stored || self.session.can_undo(*step), "a step is lost");
-        }
-        for request in std::mem::take(&mut self.session.requests) {
-            match request {
-                Request::Backup(kept) => self.written = kept,
-                Request::Resync { .. } => self.resync = Some(request),
-                Request::Submit(_) | Request::Abandon { .. } => {}
-            }
-        }
-        if self.written == self.session.backup() {
-            // Also if the user typed a deleted letter again.
-            self.disk = self.unsure();
-            let kept = self.written.iter();
-            let kept = kept.map(|kept| (kept.edit, kept.perhaps, flat(&kept.words)[1].clone()));
-            let disk = self.disk.iter();
-            let disk = disk.map(|(edit, perhaps, ids)| (*edit, *perhaps, self.string(ids)));
-            assert!(kept.eq(disk));
-        }
+        let editor = &self.session.editor;
+        let can = |step: bool| self.session.can_write() && step;
+        assert_eq!(editor.can_undo(), can(self.to_undo().is_some()));
+        assert_eq!(editor.can_redo(), can(self.to_redo().is_some()));
+        let lost = self.session.editor.lost_undos().len();
+        assert_eq!(
+            lost,
+            std::mem::take(&mut self.lost_undos),
+            "the user is told"
+        );
         self.after_a_crash();
     }
 
@@ -1214,14 +1370,14 @@ impl World {
     /// edits that have it.
     fn unsure(&self) -> Vec<Saved> {
         let typed = self.flight.iter().chain(&self.queue);
-        let view = self.session.pending().zip(typed);
-        let view = view.filter(|(item, _)| item.1.is_some_and(|c| !c.is_identity()));
-        let view = view.map(|(item, typed)| (Some(item.0), typed));
-        let parts = self.session.drafts.iter();
-        let parts = parts.flat_map(|draft| draft.perhaps.iter().chain(&draft.rest));
-        let items = parts.flat_map(|part| part.items());
-        let drafts = items.zip(self.drafts.iter().flatten().flatten());
-        let drafts = drafts.map(|(item, typed)| (typed.sent.then_some(item.0), typed));
+        let view = self.session.editor.pending().zip(typed);
+        let view = view.filter(|(edit, _)| edit.changes.is_some_and(|c| !c.is_identity()));
+        let view = view.map(|(edit, typed)| (Some(edit.edit), typed));
+        let parts = self.session.drafts().iter();
+        let parts = parts.flat_map(|draft| draft.perhaps().into_iter().chain(draft.rest()));
+        let edits = parts.flat_map(|part| part.edits());
+        let drafts = edits.zip(self.drafts.iter().flatten().flatten());
+        let drafts = drafts.map(|((edit, _), typed)| (typed.sent.then_some(edit), typed));
         let all = view.chain(drafts);
         all.map(|(edit, typed)| (edit, typed.perhaps, typed.ids.clone()))
             .collect()
@@ -1250,14 +1406,19 @@ impl World {
 
     /// Time passes.
     fn pass(&mut self, time: u64) {
-        let late = |taken| taken + time >= SNAPSHOT_WITHIN;
-        if self.session.gap.is_some_and(late) && self.session.access != Access::Paused {
-            self.snapshot();
+        if !self.session.is_paused() {
+            if self
+                .gap
+                .is_some_and(|taken| taken + time >= SNAPSHOT_WITHIN)
+            {
+                self.snapshot();
+            }
+            self.gap = self.gap.map(|taken| taken + time);
         }
         self.now += time;
-        self.session.tick(self.now);
-        assert!(!self.session.closed);
-        self.check();
+        let now = self.now;
+        self.play(Goes::Stays, |session| tick(session, now));
+        assert!(!self.session.is_closed());
     }
 
     /// Lets everything arrive, or closes the document, and counts.
@@ -1271,9 +1432,8 @@ impl World {
                 Some(_) => Goes::Perhaps,
                 None => Goes::Stays,
             };
-            self.leaves = true;
             self.close(end, goes);
-            assert!(self.session.closed && self.queue.is_empty());
+            assert!(self.session.is_closed() && self.queue.is_empty());
         }
         // Every scalar that the user typed is in the document, or was, or is in
         // a draft, or was deleted before it was submitted.
@@ -1289,73 +1449,65 @@ impl World {
     }
 
     fn close(&mut self, end: End, goes: Goes) {
-        let base = self.visible(self.session.revision as usize).len();
+        let base = self.visible(self.taken_in()).len();
         match end {
             End::BadSnapshot if base >= 2 => {
                 // The host's text, back to front.
-                let base = &self.commits[self.session.revision as usize];
+                let base = &self.commits[self.taken_in()];
                 let mut chars = self.ledger.visible(base);
                 chars.reverse();
                 let runs = chars.iter().map(|char| NameRun::new(Self::name(*char), 1));
                 let names = Names::new(runs.map(Result::unwrap)).unwrap();
                 let text: String = chars.iter().map(|char| self.ledger.value(*char)).collect();
-                let event = Event::Snapshot {
-                    revision: self.session.revision,
-                    text: Confirmed::new(text.as_str().try_into().unwrap(), names).unwrap(),
-                    answer: None,
-                };
+                let text = Confirmed::new(text.as_str().try_into().unwrap(), names).unwrap();
+                let event = snapshot(self.taken_in() as u64, &text, None);
                 self.note("closed by a bad snapshot");
                 self.play(goes, |session| session.take(event));
             }
             End::NoSnapshot => {
-                if self.session.gap.is_none() {
-                    let event = Event::Changed {
-                        from: u64::MAX,
-                        to: 0,
+                if self.gap.is_none() {
+                    let event = HostEvent::Changed {
+                        from: Revision(u64::MAX),
+                        to: Revision(0),
                         changes: Changes::identity(0),
                         answer: None,
                     };
                     self.play(Goes::Stays, |session| session.take(event));
                 }
-                let paused = Event::Access(Access::Paused);
-                self.play(Goes::Stays, |session| session.take(paused));
-                let taken = self.session.gap.unwrap();
+                self.play(Goes::Stays, |session| session.take(paused()));
                 self.now += 10 * SNAPSHOT_WITHIN;
-                self.session.tick(self.now);
-                assert!(!self.session.closed, "a pause does not count");
-                let back = Event::Access(Access::ReadWrite);
-                self.play(Goes::Stays, |session| session.take(back));
-                self.now += SNAPSHOT_WITHIN - 1 - taken;
-                self.session.tick(self.now);
-                assert!(!self.session.closed, "there is time left");
-                self.now += 1;
-                self.note("closed without a snapshot");
                 let now = self.now;
-                self.play(goes, |session| {
-                    session.tick(now);
-                    Changes::identity(session.view.len())
-                });
+                self.play(Goes::Stays, |session| tick(session, now));
+                assert!(!self.session.is_closed(), "a pause does not count");
+                self.play(Goes::Stays, |session| session.take(read_write()));
+                self.now += SNAPSHOT_WITHIN - 1 - self.gap.unwrap();
+                let now = self.now;
+                self.play(Goes::Stays, |session| tick(session, now));
+                assert!(!self.session.is_closed(), "there is time left");
+                self.note("closed without a snapshot");
+                self.now += 1;
+                let now = self.now;
+                self.play(goes, |session| tick(session, now));
             }
             _ => {
                 self.note("closed");
-                self.play(goes, |session| session.take(Event::Closed));
+                let code = Code::from("closed");
+                self.play(goes, |session| session.take(HostEvent::Closed { code }));
             }
         }
     }
 
     fn drain(&mut self) {
         for _ in 0..1000 {
-            let arrived = self.session.head as usize == self.head();
-            if self.session.is_idle() && arrived && self.session.gap.is_none() {
+            let arrived = self.seen_up_to() == self.head();
+            if self.session.life() == Life::Idle && arrived && self.gap.is_none() {
                 return;
             }
-            self.play(Goes::Stays, |session| {
-                session.take(Event::Access(Access::ReadWrite))
-            });
-            if self.session.gap.is_some() || self.poisoned {
+            self.play(Goes::Stays, |session| session.take(read_write()));
+            if self.gap.is_some() || self.poisoned {
                 self.snapshot();
             }
-            self.submit();
+            self.rest();
             self.deliver(9);
             self.host(6, 1);
             self.answer(1);
@@ -1422,9 +1574,36 @@ fn kept(step: &Changes) -> Vec<(usize, usize)> {
 }
 
 /// Everything deleted, and everything inserted.
-fn flat(words: &Words) -> [String; 2] {
-    let (gone, come) = words.iter().cloned().unzip();
+fn flat(words: &[Swap]) -> [String; 2] {
+    let words = words.iter().cloned().map(|swap| (swap.gone, swap.come));
+    let (gone, come) = words.unzip();
     [gone, come]
+}
+
+fn half(perhaps: bool) -> Half {
+    match perhaps {
+        true => Half::Perhaps,
+        false => Half::Rest,
+    }
+}
+
+fn tick(session: &mut Session, now: u64) -> Changes {
+    session.tick(now);
+    Changes::identity(session.editor.view().len())
+}
+
+fn unknown(edit: EditId) -> HostEvent {
+    let code = Code::from("unknown");
+    HostEvent::Unknown { edit, code }
+}
+
+fn snapshot(revision: u64, text: &Confirmed, answer: Option<Answer>) -> HostEvent {
+    HostEvent::Snapshot {
+        revision: Revision(revision),
+        text: text.text().clone(),
+        names: text.names().clone(),
+        answer,
+    }
 }
 
 fn pick<T>(all: &[T], draw: u16) -> Option<&T> {

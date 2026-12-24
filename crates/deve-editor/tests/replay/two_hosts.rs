@@ -2,8 +2,11 @@
 //! refuses one (ADR 0026, "Consequences", proof 1). A host that only ever says
 //! yes would prove nothing.
 
-use crate::session::{Action, Answer, Event, Session, Submission, Then};
-use deve_editor::{Builder, Changes, Confirmed, Name, NameRun, Names, Pos, RunId, Selection};
+use crate::session::{Life, Session, Submission};
+use deve_editor::{
+    Action, Answer, Builder, Changes, Code, Confirmed, Editor, Half, HostEvent, Name, NameRun,
+    Names, Pos, Revision, RunId, Selection, Swap, Then,
+};
 
 /// Input as a shell would send it.
 #[derive(Clone, Copy, Debug)]
@@ -12,7 +15,7 @@ enum Input {
     /// Selects from the first position to the second.
     Select(u32, u32),
     Backspace,
-    /// The batch is closed and may leave.
+    /// The user stops typing, so the batch may leave.
     Pause,
     /// Another writer inserts text at a position of the host's text.
     Other(u32, &'static str),
@@ -64,27 +67,25 @@ impl Memory {
         self.file.text().to_string()
     }
 
-    pub fn write(&mut self, submission: &Submission) -> Event {
+    pub fn write(&mut self, submission: &Submission) -> HostEvent {
         let edit = submission.edit;
-        let refused = |then| Event::Refused { edit, then };
-        let Action::Edit(changes) = &submission.action else {
+        let code = Code::from("no");
+        let refused = |then| HostEvent::Refused { edit, code, then };
+        let Action::Splices(splices) = &submission.action else {
             return refused(Then::Draft);
         };
-        if submission.base != self.revision {
+        if submission.base != Revision(self.revision) {
             return refused(Then::Again);
         }
         self.writes += 1;
         if self.refuses == Some(self.writes) {
             return refused(Then::Draft);
         }
-        let mut report = Builder::new(changes.len_before());
-        let mut own: usize = changes
-            .splices()
-            .iter()
-            .map(|splice| splice.text.chars().count())
-            .sum();
+        let mut report = Builder::new(self.file.text().len());
+        let lens = splices.iter().map(|splice| splice.text.chars().count());
+        let mut own: usize = lens.sum();
         let all = own;
-        for splice in changes.splices().iter().rev() {
+        for splice in splices.iter().rev() {
             own -= splice.text.chars().count();
             let name = name(self.revision + 1, own as u32);
             report.delete(splice.at, splice.len).unwrap();
@@ -99,7 +100,7 @@ impl Memory {
         self.commit(report.finish().unwrap(), Some(answer))
     }
 
-    fn other(&mut self, at: u32, text: &str) -> Event {
+    pub fn other(&mut self, at: u32, text: &str) -> HostEvent {
         let mut report = Builder::new(self.file.text().len());
         let name = name(self.revision + 1, 0);
         report.insert(Pos(at), text, name).unwrap();
@@ -108,7 +109,7 @@ impl Memory {
 
     /// A plain text does not say what stayed. So the host decides: what is
     /// equal at both ends.
-    fn file(&mut self, new: &str) -> Event {
+    fn file(&mut self, new: &str) -> HostEvent {
         let old: Vec<char> = self.file.text().to_string().chars().collect();
         let new: Vec<char> = new.chars().collect();
         let equal = |(a, b): &(&char, &char)| a == b;
@@ -124,13 +125,13 @@ impl Memory {
         self.commit(report.finish().unwrap(), None)
     }
 
-    fn commit(&mut self, changes: Changes, answer: Option<Answer>) -> Event {
+    fn commit(&mut self, changes: Changes, answer: Option<Answer>) -> HostEvent {
         let nothing = Changes::identity(self.file.text().len());
         self.file.take(&nothing, &[], &changes).unwrap();
         self.revision += 1;
-        Event::Changed {
-            from: self.revision - 1,
-            to: self.revision,
+        HostEvent::Changed {
+            from: Revision(self.revision - 1),
+            to: Revision(self.revision),
             changes,
             answer,
         }
@@ -149,7 +150,7 @@ impl Run {
     fn new(text: &str, refuses: Option<u32>) -> Self {
         let host = Memory::new(text, refuses);
         Self {
-            session: Session::open(host.file.clone(), 0),
+            session: Session::open(&host.file, 0),
             host,
             sent: None,
             views: Vec::new(),
@@ -168,16 +169,12 @@ impl Run {
                 });
             }
             Input::Backspace => {
-                let head = self.session.selection.head;
-                let anchor = self.session.view.prev_grapheme(head);
-                self.session.select(Selection { anchor, head });
-                self.session.replace("", false);
+                let head = self.session.editor.selection().head;
+                let from = self.session.editor.view().prev_grapheme(head);
+                let delete = |editor: &mut Editor, now| editor.delete(now, from, head);
+                self.session.call(delete).unwrap();
             }
-            Input::Pause => {
-                if let Some(submission) = self.session.submit() {
-                    self.sent = Some(submission);
-                }
-            }
+            Input::Pause => self.session.call(Editor::end_step),
             Input::Other(at, text) => {
                 let event = self.host.other(at, text);
                 self.session.take(event);
@@ -188,15 +185,20 @@ impl Run {
             }
             Input::Answer => self.answer(),
             Input::Snapshot => {
-                self.session.take(Event::Snapshot {
-                    revision: self.host.revision,
-                    text: self.host.file.clone(),
+                let file = &self.host.file;
+                self.session.take(HostEvent::Snapshot {
+                    revision: Revision(self.host.revision),
+                    text: file.text().clone(),
+                    names: file.names().clone(),
                     answer: None,
                 });
             }
         }
         self.session.check();
-        self.views.push(self.session.view.to_string());
+        if let Some(submission) = self.session.sent.pop_front() {
+            assert!(self.sent.replace(submission).is_none(), "one in flight");
+        }
+        self.views.push(self.session.view());
     }
 
     fn answer(&mut self) {
@@ -210,7 +212,7 @@ impl Run {
         for input in stream {
             self.input(*input);
         }
-        while !self.session.is_idle() {
+        while self.session.life() != Life::Idle {
             self.input(Input::Pause);
             self.input(Input::Answer);
         }
@@ -246,19 +248,19 @@ fn both_hosts_replay_one_stream() {
     let refuses = Run::new("Hello", Some(2)).all(STREAM);
 
     assert_eq!(takes.host.text(), "«# Hi!，世界");
-    assert_eq!(takes.session.view, *takes.host.file.text());
-    assert!(takes.session.drafts.is_empty());
+    assert_eq!(takes.session.view(), takes.host.text());
+    assert!(takes.session.drafts().is_empty());
 
     // The refused replacement is out of the text, with what was typed behind
     // it, and not lost.
     assert_eq!(refuses.host.text(), "«# Hello，世界");
-    assert_eq!(refuses.session.view, *refuses.host.file.text());
-    let [draft] = refuses.session.drafts.as_slice() else {
+    assert_eq!(refuses.session.view(), refuses.host.text());
+    let [draft] = refuses.session.drafts() else {
         panic!("one draft");
     };
-    assert!(draft.perhaps.is_none());
-    let rest = draft.rest.as_ref().unwrap();
-    assert_eq!(rest.words, [("Hello".into(), "Hi!".into())]);
+    assert!(draft.perhaps().is_none());
+    let (gone, come) = ("Hello".into(), "Hi!".into());
+    assert_eq!(*draft.rest().unwrap().words(), [Swap { gone, come }]);
 
     // Until the refusal, the screens are the same.
     let refusal = STREAM.iter().take(9).count();
@@ -272,18 +274,18 @@ fn a_replay_gives_the_same_screens() {
         let first = Run::new("Hello", refuses).all(STREAM);
         let second = Run::new("Hello", refuses).all(STREAM);
         assert_eq!(first.views, second.views);
-        assert_eq!(first.session.view, *first.host.file.text());
-        assert_eq!(first.session.drafts.len(), usize::from(refuses.is_some()));
+        assert_eq!(first.session.view(), first.host.text());
+        assert_eq!(first.session.drafts().len(), usize::from(refuses.is_some()));
     }
 }
 
 #[test]
 fn a_draft_goes_back_where_it_was() {
     let mut run = Run::new("Hello", Some(2)).all(STREAM);
-    run.session.put_back(0, false);
+    run.session.put_back(0, Half::Rest);
     let run = run.all(&[]);
     assert_eq!(run.host.text(), "«# Hi!，世界");
-    assert!(run.session.drafts.is_empty());
+    assert!(run.session.drafts().is_empty());
 }
 
 /// What an application with a plain text gets. Another program changes the
@@ -301,7 +303,7 @@ fn a_host_with_a_plain_text() {
         Input::Snapshot,
     ];
     before.into_iter().for_each(|input| run.input(input));
-    assert_eq!(run.session.view.to_string(), "One 2! three");
+    assert_eq!(run.session.view(), "One 2! three");
     // Now the ends differ, so this host says that every character is new. The
     // edit has lost its place, and nothing that the user typed.
     run.input(Input::File("A one, two and three."));
