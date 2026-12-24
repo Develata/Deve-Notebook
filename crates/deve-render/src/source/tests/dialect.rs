@@ -73,11 +73,32 @@ fn the_text_after_a_wrong_formula_is_read_again() {
             "$\u{a0}<a href=\"u$v\">a</a>".to_owned(),
             2,
         ),
+        // A `$` in an address before it, which is masked with the others.
+        (
+            "http://a.b/$\u{a0}> $\u{a0}x$",
+            "<a href=\"http://a.b/$%C2%A0%3E\">http://a.b/$\u{a0}&gt;</a> $\u{a0}x$".to_owned(),
+            2,
+        ),
+        (
+            "http://a.b/$ $\u{a0}x$",
+            "<a href=\"http://a.b/$\">http://a.b/$</a> $\u{a0}x$".to_owned(),
+            2,
+        ),
         ("a $x$ b", format!("a {} b", math("x")), 1),
     ] {
         assert_eq!(rendered(text), p(&want), "{text:?}");
         assert_eq!(document(text).work().parses, parses, "{text:?}");
     }
+}
+
+#[test]
+fn a_label_keeps_its_link() {
+    // The label is `x $y`. Taking its `$` away would lose the link, so the
+    // wrong formula after it becomes text where it stands.
+    let text = "[x $y] $\u{a0}z$\n\n[x $y]: /u\n";
+    assert_eq!(rendered(text), p("<a href=\"/u\">x $y</a> $\u{a0}z$"));
+    let text = "[x $\u{a0}y$]\n\n[x $\u{a0}y$]: /u\n";
+    assert_eq!(rendered(text), p("<a href=\"/u\">x $\u{a0}y$</a>"));
 }
 
 #[test]

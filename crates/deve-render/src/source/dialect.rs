@@ -156,17 +156,14 @@ pub(crate) fn wrong(root: Node<'_>, source: Source<'_>, masks: &mut Vec<usize>) 
     // Nothing after a construct to undo is certain.
     let mut settled = false;
     let mut labels = 0;
-    // Inside an address, where no `$` is read.
-    let mut address = false;
     for edge in root.traverse() {
         let node = match edge {
             NodeEdge::Start(node) => node,
             NodeEdge::End(node) => {
-                if let NodeValue::Link(l) | NodeValue::Image(l) = &node.data().value {
-                    address = false;
-                    if labelled(l) {
-                        labels -= 1;
-                    }
+                if let NodeValue::Link(l) | NodeValue::Image(l) = &node.data().value
+                    && labelled(l)
+                {
+                    labels -= 1;
                 }
                 continue;
             }
@@ -184,9 +181,6 @@ pub(crate) fn wrong(root: Node<'_>, source: Source<'_>, masks: &mut Vec<usize>) 
         }
         match (&data.value, range) {
             (NodeValue::Link(l) | NodeValue::Image(l), range) => {
-                address = range
-                    .as_ref()
-                    .is_some_and(|r| !text[r.clone()].starts_with(['[', '!']));
                 if labelled(l) {
                     labels += 1;
                 } else if labels == 0
@@ -198,9 +192,13 @@ pub(crate) fn wrong(root: Node<'_>, source: Source<'_>, masks: &mut Vec<usize>) 
                     settled = true;
                 }
             }
-            (NodeValue::Text(_), Some(range)) if !settled && !address => {
+            (NodeValue::Text(_), Some(range)) if !settled => {
                 let dollars = source.seen[range.clone()].match_indices('$');
+                let known = failed.len();
                 failed.extend(dollars.map(|(i, _)| range.start + i));
+                // A label cannot be masked, and without that nothing after it
+                // can be read again. What is wrong there is undone in place.
+                settled = labels > 0 && failed.len() > known;
             }
             (NodeValue::Math(_), Some(range))
                 if !settled && labels == 0 && wrong_math(text, &range) =>

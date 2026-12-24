@@ -223,17 +223,18 @@ Nothing else depends on this section.
 2. **Front matter** is recognised here by ADR 0022 §4, not by comrak, whose delimiter lines may end in spaces. The rest is parsed with its offset.
 3. **comrak parses the whole rest, once.** A partial parse is not safe: the budget for expanded references depends on the length of the whole text (joint record of the spike).
 4. **Blocks.** Every source line belongs to exactly one block, and the blocks are in order. A block is a leaf (paragraph, heading, code, display math, HTML, table, rule, reference definition, front matter, the marker line of an alert, blank lines) with the path of its containers.
-5. **Spans.** Inside a block, spans partition its *bytes*. A leaf of comrak's inline tree gives a span. A byte that no leaf covers is syntax, so it is hidden: delimiters, link targets, the `> ` in the middle of an emphasis, a cell beyond the header. Nothing is lost silently, because the partition is checked.
+5. **Spans and marks.** Inside a block, spans partition its *bytes*. A leaf of comrak's inline tree gives a span. A byte that no leaf covers is syntax, so it is hidden: delimiters, link targets, the `> ` in the middle of an emphasis, a cell beyond the header. Nothing is lost silently, because the partition is checked. Marks are nested ranges over the spans: emphasis, code, links, images, rows, cells, the box of a task.
 
 | Span | Displayed as |
 |---|---|
 | Text | The source bytes themselves |
-| Decoded | A replacement: an entity, `\|` in a table, NUL |
-| Hidden | Nothing |
-| Object | One replaced thing: a formula, an image, a footnote mark |
-| Break | A soft or a hard line break |
+| Decoded | A replacement: an entity, a line ending in a code span, the rest of a tab |
+| NUL | U+FFFD, and still distinct from a real one |
+| Hidden, Comment | Nothing |
+| Break | A soft break, a hard one, `<br>`, or the end of a line of code |
+| Math, Footnote | One object, U+FFFC in the displayed text |
 
-**The mapping is checked, not trusted.** The displayed text of every text node is rebuilt from the source and compared with what comrak says. If a block fails, it is shown as source and counted. The tests require the count to be zero on all their inputs.
+**The mapping is checked, not trusted.** The displayed text of every text node, code span, formula and code block is rebuilt from the source and compared with what comrak says. If a block fails, it is shown as source and counted. The tests require the count to be zero on all their inputs.
 
 ### Where the product differs from comrak
 
@@ -245,9 +246,19 @@ Nothing else depends on this section.
 | Front matter | Allows trailing blanks | Recognised here |
 | The first word of a fence's info is exactly `math` | Leaves it to the reader | Read here |
 
-**Undoing an acceptance needs a second look.** After a wrongly accepted `$…$` or link, the rest of the line has to be read again: in ``$`` U+00A0 `x$y$`, the formula is `y`. comrak pairs an opening `$` only with the next unescaped one, and gives up if that one fails. So it is enough to show comrak a whitespace it knows: the adapter replaces the Unicode whitespace beside the wrong pair by form feeds of the same byte length, and parses once more. Offsets do not move, and the displayed text always comes from the real source. A link without inline syntax in it is turned back in place. The number of parses per edit has a fixed bound; past it, wrong pairs are turned into text in place.
+**Undoing an acceptance needs a second look.** After a wrongly accepted `$…$` or link, the rest of the paragraph has to be read again: in ``$`` U+00A0 `x$y$`, the formula is `y`. The adapter shows comrak a copy in which the byte that opened the wrong construct is `%`, which means nothing in any place, and parses once more. Offsets do not move, and the displayed text always comes from the real source.
 
-**Known limit:** if the same paragraph also has a link target with such a whitespace beside a `$`, that link is read as text.
+- **The failed `$` before it are masked too.** comrak pairs a `$` only with the next unescaped one, and gives up if that pair fails. If only the wrong one were masked, an earlier one that has already failed would find a partner behind it.
+- **A form feed in place of the whitespace does not work,** although it looks simpler: comrak 1.4.0 does not count U+000C as a blank beside a `$`, and before a `$` it would turn `-` U+00A0 into a list marker.
+- **The number of parses is bounded** by 8. Each one settles at least the first wrong construct of every paragraph at once. What is still wrong after the last becomes text where it stands. A wrong link without inline syntax in it is undone in place at once, and so are e-mail addresses.
+
+**Known limits:**
+
+- If the label of a reference link contains a `$` that is text, a wrong formula later in the same paragraph is undone in place, and what follows it is not read again. Masking the label would lose the link.
+- After more than seven wrong pairs in one paragraph, the same.
+- `mailto:a@b.c` and `xmpp:a@b.c` stay text, because a `:` stands before the address (ADR 0022 §4, example 602's rule). The specification at tag 0.29.0.gfm.13 has no such example.
+
+**An alert is read as GitHub reads it,** from the finished paragraph: the first line of the first paragraph of a top-level quote is the marker, blanks after it aside. So `> [!NOTE]` followed by an indented line gives a paragraph, not code.
 
 ### Incremental, and equal to fresh
 
@@ -255,20 +266,21 @@ New spans are written to one reused buffer and compared with the old block found
 
 | Per edit, for `n` bytes, `B` blocks, `S` spans | Time | Memory allocated |
 |---|---|---|
-| Splice, line starts | O(n) | none, once the buffers have grown |
-| Parse | O(n), one pass, or a small fixed number | comrak's arena, freed at the end |
-| Extract and compare | O(S + B) | none, once the buffers have grown |
-| A changed block | O(its size) | two boxes |
+| New text, line starts | O(n) | the new text; the line table only grows |
+| Parse | O(n), one pass, or up to 8 where the dialect overrules comrak | comrak's arena, freed at the end; a masked copy of the text if there is a second pass |
+| Extract and compare | O(n + S + B), times the depth of the containers | none, once the buffers have grown |
+| A changed block | O(its size) | one box and at most five lists |
 
 **Invariant:** after any sequence of edits, the blocks equal those of a new document with the same text.
 
 ### Tests of R1
 
-- **Conformance** (ADR 0022 §4). The base configuration gives the specification's HTML for all 652 examples. For the product configuration, a writer that exists only in the tests makes HTML from *our* blocks and spans, not from comrak's tree: 646 examples give the official HTML and 6 their fixed expectation. So the counts test what the product uses. The named GFM examples run separately.
-- **Properties,** over random documents made of difficult pieces: spans partition the bytes; positions are on character boundaries; order and round trip of the mapping; incremental equals fresh; identity is kept outside the edits.
-- **Counts:** blocks parsed, compared and projected, for one key in a long document.
-- **`$` rules** against a small reference scanner.
-- **Negative controls:** each checker is shown to reject a wrong mapping, a stale block, a wrong acceptance.
+- **Conformance** (ADR 0022 §4), `source/tests/conformance.rs`. The base configuration gives the specification's HTML for all 652 examples. For the product configuration, a writer that exists only in the tests makes HTML from *our* blocks, spans and marks, not from comrak's tree: 646 examples give the official HTML and 6 their fixed expectation. So the counts test what the product uses. Example 12 is one paragraph of escaped characters, in which only `\[\\\]` is a formula; its fixed expectation has the rest as well.
+- **The dialect,** `source/tests/dialect.rs`: all 23 GFM examples of tables, task items, strikethrough and extended autolinks, copied from the specification; front matter; alerts; footnotes; comments and `<br>`; every delimiter of a formula. Every case that overrules comrak also shows that comrak alone gets it wrong.
+- **`$` against a small reference scanner** written from the text of the ADR: all 55,987 strings of up to six letters over `$`, `a`, `1`, space, U+00A0 and `\`.
+- **Properties,** `source/tests/properties.rs`, over random documents made of 84 difficult pieces, with fixed seeds: the spans partition the bytes and no block falls back to its source; the mapping is ordered, stays on character boundaries and round-trips; where the adapter does not overrule comrak, our HTML equals comrak's; after every edit the blocks equal those of a new document, and a kept identity means the same source and the same block. A heavy run (`--ignored`, in release) has a hundred times the cases.
+- **Counts,** `source/tests/counts.rs`: one key in 1,000 paragraphs builds 1 block, compares 1,999 and parses once. Changing a definition builds the blocks that use it. 24 hostile texts of up to 240,000 characters are read.
+- **Negative controls:** the partition check, the mapping check and the comparison are each shown to reject a wrong input. In addition, 13 defects were planted by hand one at a time on 2026-12-24 (a rule left out, a stale block kept, a line counted wrongly). The tests caught 12. The thirteenth showed that a rule was not needed, and it was removed. The next heavy run then found a fault in the code that the rule had hidden: an address that ends in `>`. It is fixed and has its own case.
 
 ## R2: math
 
@@ -338,7 +350,7 @@ Each has a recommendation, and the work goes on with it where it can be taken ba
 1. **comrak 1.4.0** in place of the versions the ADR measured (0.59, 1.0.0-rc.1). *Recommended*, if the counts of ADR 0022 hold unchanged; a different set would be a change under its §7.
 2. **RaTeX 0.1.16, and `mhchem` left off.** *Recommended.* `mhchem` serves only `\ce{…}` and brings `regex` and `fancy-regex`, 1.80 MB in all, more than the rest of math. One formula of the corpus uses it and is `unsupported` without it. The UI inventory plans chemistry as a plugin. Turning it on later is one word in the manifest.
 3. **Four direct dependencies that no ADR names:** `ratex-types`, `ratex-font`, `ratex-katex-fonts`, `unicode-segmentation`. *Recommended.* Only the fonts add to the build.
-4. **The CommonMark specification in the repository.** The gate needs its 652 examples. The text is CC BY-SA 4.0 and this repository is MIT. *Recommended:* keep the file unchanged with its licence beside it, for tests only, never in a binary. Source: npm `commonmark-spec` 0.31.2, SHA-256 `257c41ad…4b80`.
+4. **Two specifications in the repository.** The gate needs the 652 examples of CommonMark and 23 of GFM. Both texts are CC BY-SA 4.0 and this repository is MIT. *Recommended:* keep them under `crates/deve-render/tests/fixtures/`, each with its source and licence, for tests only, never in a binary. The first is the unchanged file of npm `commonmark-spec` 0.31.2, SHA-256 `257c41ad…4b80`; the second holds only the 23 examples, from github/cmark-gfm at tag 0.29.0.gfm.13.
 5. **Line breaks inside a paragraph** stay visible in live rendering and flow together in the preview ("What is revealed"). *Recommended.*
 6. **Gaps in math** (D87 brings them here before 6a builds on them):
    - Macros for what macros can do: a built-in table. *Recommended*, and started in R2.

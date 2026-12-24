@@ -16,7 +16,7 @@ use super::{
     model::{Align, Break, MarkKind, Str, What},
 };
 
-impl Writer<'_> {
+impl<'a> Writer<'a> {
     pub fn table(&mut self, node: Node<'_>, alignments: &[TableAlignment]) -> Checked {
         for row in node.children() {
             let data = row.data();
@@ -275,8 +275,9 @@ impl Writer<'_> {
         let seen = &self.src.seen[range.clone()];
         if !real.starts_with(['[', '!']) {
             // The address is the text itself, perhaps with a scheme before it.
-            let address = |s: &'_ str| s.trim_start_matches('<').trim_end_matches('>').to_owned();
-            let scheme = link.url.strip_suffix(&address(seen)).ok_or(Fault)?;
+            // Without a `<` in front, a `>` at the end is a part of it.
+            let address = |s: &'a str| s.strip_prefix('<').map_or(s, |s| &s[..s.len() - 1]);
+            let scheme = link.url.strip_suffix(address(seen)).ok_or(Fault)?;
             let url = format!("{scheme}{}", address(real));
             return Ok((self.body.intern(&url), self.body.intern("")));
         }
