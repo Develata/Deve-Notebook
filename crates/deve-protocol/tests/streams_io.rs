@@ -1057,6 +1057,57 @@ fn a_subscription_counts_until_its_reset_is_taken() {
     assert_eq!(offered, ended.collect::<Vec<_>>());
 }
 
+/// A caller of the bare session cannot acknowledge past what it has not taken,
+/// so the host cannot be drawn past a window of it.
+#[test]
+fn an_ack_does_not_pass_an_event_that_was_not_taken() {
+    let ack = |message| {
+        Call::StreamAck(StreamAck {
+            subscription: 1,
+            consumed_message: message,
+            applied_cursor: None,
+        })
+    };
+    let answer = |s: &mut Session, id: &str| {
+        let answered = Outgoing::Result(id, &Reply::StreamAck(Empty {})).to_json();
+        assert!(s.receive(&answered).unwrap().is_some());
+    };
+    let mut s = subscribed();
+    // An empty snapshot, messages 1 and 2, and one commit of one part.
+    let begin = Push::SnapshotBegin(SnapshotBegin {
+        subscription: 1,
+        message: 1,
+        version: version(1, false),
+    });
+    let snapshot = Push::SnapshotEnd(SnapshotEnd {
+        subscription: 1,
+        message: 2,
+        parts: 0,
+        bytes: begin.staged_bytes(),
+        cursor: Bytes(vec![1]),
+        fingerprint: version(1, false).fingerprint,
+    });
+    feed(&mut s, &begin).unwrap();
+    // What is still being staged is acknowledged as before.
+    s.start(&ack(1)).unwrap();
+    answer(&mut s, "3");
+    for push in [snapshot, insert(1, 3, 0, "a"), end(4, 1)] {
+        feed(&mut s, &push).unwrap();
+    }
+    // The end that was not taken may be acknowledged, nothing after it.
+    for message in [3, 4] {
+        let refused = s.start(&ack(message));
+        assert!(matches!(refused, Err(Failure::State)), "{refused:?}");
+    }
+    s.start(&ack(2)).unwrap();
+    answer(&mut s, "4");
+    // Taking it moves the limit to the next end.
+    assert!(matches!(s.event(), Some(Event::Installable(done)) if done.message == 2));
+    assert!(matches!(s.start(&ack(5)), Err(Failure::State)));
+    s.start(&ack(4)).unwrap();
+    answer(&mut s, "5");
+}
+
 /// A session that is closed offers nothing that was staged.
 #[test]
 fn a_closed_session_offers_nothing() {

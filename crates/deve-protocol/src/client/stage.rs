@@ -147,6 +147,15 @@ impl Streams {
         Some(event)
     }
 
+    /// The end of the first snapshot or commit of `id` that is ready and not
+    /// taken, which an acknowledgement may not pass.
+    pub(super) fn untaken(&self, id: u32) -> Option<u64> {
+        self.events.iter().find_map(|e| match e {
+            Event::Installable(i) if i.subscription == id => Some(i.message),
+            _ => None,
+        })
+    }
+
     /// The subscriptions that count against the limit: those open, and those
     /// ended whose reset has not been taken.
     pub(super) fn count(&self) -> usize {
