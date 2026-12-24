@@ -14,7 +14,7 @@ Each part enters its rows in the change that builds the flow. All have `phase = 
 | ID | Outcome | Gate | Due | Surface | Section |
 |---|---|---|---|---|---|
 | `folder_missed_event` | With a watcher that reports nothing, a save is entered by the next scan, once, by the external editor. | A1 | M6 | `cli` | host, Watcher and scan |
-| `folder_cut_short` | A program that dies after 4,096 of 10,000 bytes leaves the document as it was. After a minute the file is whole again, and the short bytes can be exported. | A1 | M5 | `cli` | intake, When a text is taken |
+| `folder_cut_short` | A program that dies after 4,096 of 10,000 bytes leaves the document as it was. After a minute the file is whole again, and a candidate has the short text. | A1 | M3 | `cli` | intake, When a text is taken |
 | `folder_stale_buffer` | A program that loaded a version before the last publish adds a line and saves: the document has its line and the edit published meanwhile, and `marks` shows `Kept`. If both changed the same words, `MAIN` is unchanged and a candidate has the saved text. | A1 | M3 | `cli` | intake, Which version |
 | `folder_exact_old_text` | A save that is exactly an older text takes the later edit back in one edit by the external editor, `marks` shows `TakenBack`, and the history still gives the text that went. | A1 | M3 | `cli` | intake, A save that is exactly |
 | `folder_kill_after_confirm` | The host is killed right after an edit was confirmed, with a save outside not yet read: after a restart both texts are in the document or its candidate, and the file has the document's text. | A1 | M2 | `cli` | publish, After a crash |
@@ -37,12 +37,12 @@ Each part enters its rows in the change that builds the flow. All have `phase = 
 | `folder_not_utf8_new` | A new `.md` file that is no UTF-8 is untouched, `status` names it with `NotUtf8`, and no document is made. | M5 | `cli` | publish, Bytes that are not a text |
 | `folder_not_utf8_tracked` | A tracked file becomes invalid at the first scan or while the host runs, with and without an edit waiting: no op, `NotUtf8` for this document only, nothing written over it. | M5 | `cli` | the same |
 | `folder_not_utf8_resumes` | When it is a text again, that text is entered once by the external editor, as an edit of the version last written if its writer had that one. | M5 | `cli` | the same |
-| `folder_not_utf8_old_file` | Invalid bytes found in the old file, after a kill that followed the swap or by a write through an open descriptor: the document pauses, and only `resume` ends that. The record does not move by it. | M5 | `cli` | the same |
+| `folder_not_utf8_old_file` | Invalid bytes found in the old file, after a kill that followed the swap or by a write through an open descriptor: the document pauses, and only `resume` ends that, once. The record does not move by it. | M5 | `cli` | the same |
 | `folder_kept` | Each version of such bytes that the host has read is exported byte for byte, after a restart and from a copied store too, until it is discarded. | M5 | `cli` | the same |
 | `folder_pause_kill` | Killed at every step of a pause and of a resume, the host has the bytes and the pause, or finds the file as it was. | M5 | `cli` | the same |
 | `folder_recovery_states` | A kill after the swap, and then `P` holds the new version, the old one, a new text, invalid bytes, or nothing, each with and without a still newer edit: files, record, base and authors are as the table says. | M5 | `cli` | publish, After a crash |
 | `folder_path_taken` | Before a document's first publish its path holds the same text, another text, or invalid bytes: bound without an op; two documents in two files; the file untouched and the document beside it. | M4 | `cli` | publish, A path that is taken |
-| `folder_lost_candidacy` | `a.md` renamed to `a.txt`, then a new `a.md`: the first document is in the trash with its history, `a.txt` is untouched, and `a.md` is a new document. | M4 | `cli` | names, Which files |
+| `folder_lost_candidacy` | `a.md` renamed to `a.txt`, then a new `a.md`. After the 10 seconds: the first document is in the trash with its history, and `a.md` is a new one. Within them: `a.md` is an edit of the first document. In both, `a.txt` is untouched and no document. In the first case, renaming it to `b.md` takes the first document out of the trash. | M4 | `cli` | names, Which files |
 
 ### What this spec adds
 
@@ -51,14 +51,15 @@ Each part enters its rows in the change that builds the flow. All have `phase = 
 | `folder_attach_refused` | A folder on exFAT (`FolderUnsupported`) and a copy of a folder that another store has (`FolderBoundElsewhere`) are refused, and nothing is left in them. The first in lane `macos`. | M1 | `cli` | publish, The folder |
 | `folder_open_file` | A program holds the file open during a publish and writes afterwards, also through a mapping: its text is entered as an edit of the version it had. | M2 | `cli` | publish, The old file |
 | `folder_old_files` | Where it cannot be asked whether a file is open, an old file goes after its time, at most 21 of a document exist, and beyond the bound the next publish waits and `status` says so. With an injected clock. | M2 | `cli` | the same |
-| `folder_restored_store` | After an older copy of the store is put back, no file in the folder is deleted unread, and newer texts are entered once. | M2 | `cli` | publish, A file that nobody knows |
+| `folder_restored_store` | After an older copy of the store is put back, no file in `.deve/old/` that the copy does not know is deleted, also not at the second start, and newer texts are entered once. | M2 | `cli` | publish, A file that nobody knows |
 | `folder_candidates` | A candidate is listed after a restart with document, reason and difference, and the same text saved again makes no second. | M3 | `cli` | intake, Asked |
-| `folder_large_save` | A save of more than 1,024 hunks, killed between two parts, ends as one intent with the file's text, and another document is edited meanwhile. | M3 | `cli` | intake, What is written |
 | `folder_names` | `Plan.md` and `plan.md`, `é` in both forms, `a.txt`, and a name that the file system refuses: each document has its own file, the ledger's names are unchanged, and a rename of such a file outside renames the node. | M4 | `cli` | names, From a node to a file |
 | `folder_inside` | With a symbolic link in place of a directory or of a file, nothing is read or written through it, and the documents below it are `PathBlocked`. | M4 | `cli` | names, A path stays inside |
 | `folder_renamed_outside` | A file renamed, moved, or moved and edited, and a directory renamed, keep their `DocId`s. | M4 | `cli` | names, What a scan finds |
 | `folder_deleted_outside` | A deleted file or directory puts its documents into the trash with one intent. One with an edit that was never in the file comes back. A file that is put back takes its document out. | M4 | `cli` | names, A file is gone |
-| `folder_halted` | The folder is emptied, unmounted or replaced: no document goes to the trash until `resume`. | M4 | `cli` | the same |
+| `folder_halted` | The folder is unmounted, replaced, or emptied at once: no document goes to the trash until `resume`. Emptied file by file, it halts at half, and `restore` brings all back. | M4 | `cli` | names, A file is gone |
+| `folder_other_folder` | Detached and attached to an empty folder, five documents are written there and none goes to the trash. | M4 | `cli` | names, The first scan |
+| `folder_deleted_unread` | A program saves over `a.md`, the CLI deletes the document before the save is read, and the host is killed at every step: the saved text is in the history of the document. | M4 | `cli` | names, What the ledger does |
 | `folder_moved_by_ledger` | A directory renamed or put into the trash through the CLI, killed at every step: its images are still there, and no document is deleted or made twice. | M4 | `cli` | names, What the ledger does |
 | `folder_ignore` | A file that `.deveignore` or a dot covers is not read. A document that becomes covered is frozen, and goes on when the rule goes. | M4 | `cli` | names, Which files |
 | `folder_watcher_failed` | With a watcher that cannot start, every read and edit works, saves are entered by scans, and `status` says `WatcherFailed`. | M6 | `cli` | host, Watcher and scan |
@@ -83,15 +84,15 @@ The 21 parts that `2-p8.md` gives to Phase 3, and what other texts left to it.
 | STORE-006b | Bytes of the files round-trip | `folder_bytes` |
 | STORE-007 | The watcher | host, Watcher and scan |
 | STORE-008 | The folder is rebuilt from the ledger | `deve folder restore` (`folder_restore`) |
-| STORE-013a | What a broken folder or watcher blocks, and must leave alone | host, When something fails. **Changed:** it blocks nothing in the ledger |
+| STORE-013a | What a broken folder or watcher blocks, and must leave alone | host, When something fails. **Changed:** it blocks nothing in the ledger (Q12) |
 | STORE-014A.e, REPO-FEAT-05a | The watcher cannot start for a new repository | A repository has no folder at first. `attach` succeeds, and scans replace the watcher (`folder_watcher_failed`) |
 | STORE-015a, doc_edit_confirmed_op.d | An edit stays confirmed when its file cannot be written; the fault lasts until repaired | `folder_write_fails` |
 | STORE-016 | The watcher's bounded capture and rescan | host, Watcher and scan: events are hints in a bounded queue, and full means scan |
 | STORE-024 | A path stays inside the folder | `folder_inside` |
 | STORAGE-FEAT-04 | Ignored files do not come in | `folder_ignore` |
 | STORAGE-FEAT-05 | A directory deleted outside shows as a change | `folder_deleted_outside` |
-| STORAGE-FEAT-06a | A failed watcher stops the writes that need the folder, and no read | `folder_watcher_failed`. **Changed:** no write of the ledger needs the folder |
-| repo_file_operations.f | A broken folder stops file operations | **Not carried over.** Operations on documents go to the ledger, and the folder follows when it can. Refusing them protected the files when they held the state |
+| STORAGE-FEAT-06a | A failed watcher stops the writes that need the folder, and no read | `folder_watcher_failed`. **Changed:** no write of the ledger needs the folder (Q12) |
+| repo_file_operations.f | A broken folder stops file operations | **Not carried over (Q12).** Operations on documents go to the ledger, and the folder follows when it can. Refusing them protected the files when they held the state |
 | cli_export_inspect.d | The whole notebook as Markdown files | `attach` on an empty folder (`folder_restore`) |
 | cli_projection_workspace_indexing | Choose the folder, scan it, watch it | `attach`, `scan`, `status` |
 | cli_repair_admin.c | Restore the files | `deve folder restore` |

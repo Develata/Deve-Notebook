@@ -13,7 +13,7 @@ What is checked
   1  NOTHING LOST. A text that a program outside has saved whole is the text of a version in the ledger,
      or lies in a file under P or an old file's name, or a program outside has overwritten it itself.
      And an edit confirmed in the app leaves the main version only through an outside writer that had
-     seen it, or through a save that is exactly an older text of this file. The spec marks that one, and
+     seen it, or through a save that is exactly an older text that MAIN had. The spec marks that one, and
      `strict` drops the exception, which shows that it is needed.
   2  NOTHING TWICE. A save gives at most one op, on whatever branch. So the host's own output, which nobody
      saved, gives none. And no op from a file adds to the main version a token that it has already.
@@ -156,7 +156,7 @@ class Model:
             if adds & main:
                 raise Broken(f"entered twice: {sorted(adds & main)}")
             seen = [l for t, l in s.saw if t == saved != CUT]
-            older = saved in {text(s.ops, v) for v in s.rec[2] if v is not None}
+            older = saved in {text(s.ops, v) for v in s.rec[2] if v is not None and not self.asked(s, v)}
             typed = {x for op in s.ops if op[4] for x in op[2]} | B  # after a restored store some x came by the file
             for x in removes:
                 if x in typed and not any(x in l for l in seen) and not (older and seen and not self.strict):
@@ -173,6 +173,9 @@ class Model:
         newer = {t for v, t in texts.items() if v > version} | {texts[main]}
         if c in newer and self.mutant != "no-adopt":
             return (main if texts[main] == c else version), "same"
+        there = [v for v, t in texts.items() if t == c]
+        if there and all(self.asked(s, v) for v in there) and self.mutant != "a-candidate-is-a-return":
+            return min(there, key=sorted), "ask"  # that candidate is there already: no op, and P is published again
         base, ask = version, False
         saved = c
         if c == CUT:
@@ -199,12 +202,15 @@ class Model:
         shown = frozenset().union(*(op[5] for op in s.ops if op[5] not in (None, CUT)))
         if gap and self.mutant != "silent-when-cut" and any(op[4] and op[2] & texts[base] - c - shown for op in s.ops):
             ask = True  # it lacks what the host brought and no save has shown, and the list does not go back that far
-        if any(s.ops[i][0] for i in base):
+        if self.asked(s, base):
             ask = True  # it goes on from a candidate, so it stays there
         t = text(s.ops, base)
         if (c - t) & texts[main] and self.mutant != "enter-what-is-there":
             ask = True  # at the same place the main version has gained the same text meanwhile (S2's overlap)
         return self.commit(s, ask, base, c - t, t - c, saved), "ask" if ask else "edit"
+
+    def asked(self, s, version):
+        return any(s.ops[i][0] for i in version)
 
     def seen(self, version, known, c, v, how):
         """The new record. A save from outside clears nothing: another program may hold an older version."""
@@ -271,7 +277,12 @@ class Model:
     def old_file(self, s, name, step):
         inode = s.names[name]
         c, (version, expected, known) = s.ino[inode], s.rows[name]
-        if c == expected or self.mutant == "old-file-not-read":
+        if self.mutant == "reads-then-asks" and (s.snap == name or c == expected):
+            if s.snap != name:
+                step(f"read {name}: as expected", lambda n: setattr(n, "snap", name))
+            elif not self.held_open(s, inode):
+                step(f"nobody has it open: delete {name}", lambda n: (setattr(n, "snap", None), self.put(n, **{name: None}))[1])
+        elif c == expected or self.mutant == "old-file-not-read":
             if not self.held_open(s, inode) or not self.ask or self.mutant == "deleted-while-open":
                 step(f"delete {name}", lambda n: self.put(n, **{name: None}))
         elif c != CUT or not self.writing(s, inode) or self.impatient:
@@ -665,6 +676,7 @@ for w in ("exchange", "two renames"):
         f"{w}: saves in place twice, 2 edits": dict(way=w, writers=place * 2, edits=2),
         f"{w}: an editor saves twice, alone": dict(way=w, writers=(("place", "twice"),), edits=0, kills=1),
         f"{w}: an editor saves the same text twice, 2 edits": dict(way=w, writers=(("place", "same"),), edits=2),
+        f"{w}: the same, in the same place of the text": dict(way=w, writers=(("place", "same"),), edits=2, same_place=True),
         f"{w}: an editor saves what it loaded, and one more, 2 edits": dict(way=w, writers=(("place", "none"), ("rename", "add")), edits=2),
         f"{w}: an editor saves twice, 2 edits": dict(way=w, writers=(("place", "twice"),), edits=2),
         f"{w}: saves in place, 3 edits, a list of one version": dict(way=w, writers=place, edits=3, bound=1),
@@ -689,6 +701,8 @@ MUTANTS = {
     "the base is always the last version": dict(mutant="base-is-last", writers=place, edits=1),
     "an old file is deleted unread": dict(mutant="old-file-not-read", writers=place, edits=1),
     "an old file is deleted while it is open": dict(mutant="deleted-while-open", writers=late, edits=1),
+    "a candidate's text, saved again, counts as an older text": dict(mutant="a-candidate-is-a-return", writers=(("place", "same"),), edits=2, same_place=True),
+    "an old file is read first, and then the host asks": dict(mutant="reads-then-asks", writers=late, edits=1),
     "an old file's text is an edit of the new version": dict(mutant="old-file-at-new-version", writers=place, edits=1),
     "no durable note before the exchange": dict(mutant="no-intent", writers=(), edits=2, kills=1),
     "after a power failure the bytes decide, not the inode": dict(mutant="bytes-decide", writers=place, edits=1, cuts=1),

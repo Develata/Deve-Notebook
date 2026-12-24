@@ -13,7 +13,7 @@
 | Question | Answer | Kind |
 |---|---|---|
 | What does the document say? | The ops in the ledger | primary |
-| What is to be written to the file? | `MAIN`, whenever it differs from the record. The `heads` rows change in the transaction of each op, so an edit that is confirmed is pending in the same transaction | derived; no row of its own |
+| What is to be written to the file? | The text of `MAIN`, whenever it is not what the record says is in the file. The `heads` rows change in the transaction of each op, so an edit that is confirmed is pending in the same transaction | derived; no row of its own |
 | What did the host last see in the file? | The file's **record** | primary, of this device only |
 | What does the file hold now? | The file | outside our control |
 
@@ -24,14 +24,16 @@ The tables lie in the store's file, so that an op taken from a file and the chan
 | Table | Key | Holds |
 |---|---|---|
 | `folder` | one row | Folder ID (16 random bytes), path, how it replaces a file (`exchange`, `two_renames` or, on Windows, `replace_file`), whether "is it open elsewhere?" can be asked there, the external editor's `ActorId`, whether the folder is attached, and the number of the last run ([below](#a-file-that-nobody-knows)) |
-| `folder_files` | `NodeId` | The **record**: the name and parent that the ledger gave the node, and the file's name as the file system gives it back; the version, hash and length of the last text seen or written; size, mtime, ctime and inode; the list of versions (see [3-intake.md](3-intake.md#which-version-it-is-an-edit-of)); why it is paused, if it is. A directory has a record too, with its names and inode only |
-| `folder_publish` | `NodeId` | The **open publish**: the version and hash of `S`, its name and inode; or, for a move, the name before and after |
+| `folder_files` | `NodeId` | The **record**: the name and parent that the ledger gave the node, and the file's name as the file system gives it back; the version, hash and length of the last text seen or written, and whether that text is the version's (it is not after a [candidate](3-intake.md#asked-a-candidate)); size, mtime, ctime, inode and time of creation; the list of versions (see [3-intake.md](3-intake.md#which-version-it-is-an-edit-of)); why it is paused, if it is. A directory has a record too, with its names and inode only |
+| `folder_publish` | `NodeId` | The **open publish**: the version and hash of `S`, its name and inode; the name that the old file will get, and the version and hash expected in it. For a [move](3-names.md#what-the-ledger-does-to-the-folder): the names before, between and after |
 | `folder_old` | the old file's name | The document, the version and hash expected in it, the list of versions of that time and the version that displaced it, and when |
 | `folder_marks` | document, number | The [marks](3-intake.md#marks), the newest 1,000 of each document |
-| `folder_kept` | document or path, hash | Bytes that did not become an edit, with the reason ([below](#bytes-that-are-not-a-text)) |
+| `folder_kept` | document, hash | Bytes that are no text ([below](#bytes-that-are-not-a-text)) |
 
-- **The name `projection_pending`,** which S1 reserves for a row in the op's transaction, stays unused: that row would be a second copy of `heads ≠ record`.
-- **What is pending after a restart** is found by one pass over `heads` and the records. While the host runs, each commit says which documents it touched.
+- **`attach` creates the tables,** and S1's schema version stays 1: a store without them has no folder. A program of Phase 2 that opens a store with them does not look at them and goes on writing documents. The next program that knows them finds these documents pending, as after any commit.
+- **The name `projection_pending`,** which S1 reserves for a row in the op's transaction, stays unused: that row would be a second copy of a comparison.
+- **What is pending after a restart** is found by one pass over `heads` and the records: a document whose heads are not the record's version, or whose record says that the file has another text. No text is loaded for that. While the host runs, each commit says which documents it touched.
+- **No file goes into `.deve/old/` before a row names it,** with one exception: `S` itself, until step 3. So what lies there without a row has never been under a document's path.
 - **Equal text is no write.** If `MAIN` has the bytes that the record names, only the record's version moves.
 - **A restored store** has old records. A newer file is then an outside edit like any other, and an equal one moves the record. The records name versions and hashes, never commit numbers, which a restored store gives out again (D98).
 
@@ -62,7 +64,7 @@ notes/                 the folder
 | Tool | What the user or the host does |
 |---|---|
 | git | `.deve/.gitignore` says `*` |
-| Dropbox | It has a mark for a folder that it is not to sync: an extended attribute, whose name on macOS depends on the version ([Dropbox](https://help.dropbox.com/sync/ignored-files), read). The host sets both on `.deve/` and goes on if it cannot |
+| Dropbox | It has a mark for a folder that it is not to sync: an extended attribute, whose name on macOS depends on the version, and which team accounts do not have ([Dropbox](https://help.dropbox.com/sync/ignored-files), read). The host sets both on `.deve/` and goes on if it cannot |
 | Syncthing | A line `/.deve` in `.stignore`, in the root of its folder ([Syncthing](https://docs.syncthing.net/users/ignoring.html), read). That file is the user's; `attach` prints the line |
 | Others | They copy old files for ten minutes or so. This costs traffic and harms nothing, since only names in `folder_old` are ours |
 
@@ -96,32 +98,32 @@ The host may be killed, the power may fail, or iOS may stop the app between any 
 | What is there | What happened | What it does |
 |---|---|---|
 | No open publish, a file in `old/` without a row | Killed between 2 and 3 | Deletes it: it was staged and never swapped. Not so [after a restore](#a-file-that-nobody-knows) |
-| `S` has its own inode, `P` is there | Step 4 did not happen | Ends the publish. Deletes `S` **only if it still holds the text that was staged**; otherwise it is an old file whose version is the staged one |
+| `S` has its own inode, and there is no old file | Step 4 did not happen | Ends the publish. Deletes `S` **only if it still holds the text that was staged**; otherwise it is an old file whose version is the staged one |
 | The name of `S` holds another inode | The exchange happened | Goes on at 5 |
 | `P` missing, the old file and `S` there | Between 4a and 4c | Goes on at 4b |
-| The old file there, `S` gone | 4c happened | Goes on at 5 |
+| `S` gone | 4c happened. In a first publish there is no old file | Goes on at 5 |
 | `P` and the old file and `S` there | A new `P` was made in between | As `EEXIST` above |
 | The open publish is gone, the old file has a row | After 6 | Step 7 |
 
 - **The inode decides, not the bytes.** An outside program may have saved the very text that was staged. After a power failure the names may be back while the bytes are not.
 - **The second row's condition** came out of the model: a program saves into the new `P` before step 5, and the power fails. The exchange is undone, and the saved text lies in `S`.
 - **On Windows** the old file's presence decides instead, until a trial shows what identity a file has after `ReplaceFileW`.
-- **What `P` holds then does not matter to this table.** After it, `P` is read as always: the record's bytes; the new version; a new valid text; bytes that are no text; or nothing. The last three are [3-intake.md](3-intake.md), [below](#bytes-that-are-not-a-text) and [3-names.md](3-names.md#a-file-is-gone). A still newer version is pending by itself, since `heads ≠ record`.
+- **What `P` holds then does not matter to this table.** After it, `P` is read as always: the record's bytes; the new version; a new valid text; bytes that are no text; or nothing. The last three are [3-intake.md](3-intake.md), [below](#bytes-that-are-not-a-text) and [3-names.md](3-names.md#a-file-is-gone). A still newer version is pending by itself.
 
 ### A file that nobody knows
 
 After a store is restored from a backup, `old/` may hold files that the restored rows do not know. Such a file may be the only copy of an outside edit, and it looks like a staged one.
 
 - **The host has to notice the restore.** At each start it draws a random number and writes it into its `folder` row and then into `.deve/run`. A backup is taken while no host runs, so a store restored after a later start has another number than the folder.
-- **If the numbers differ,** no file in `old/` without a row is deleted. `deve folder kept` lists it, and `deve folder kept discard` removes it when the user says so. A crash between the two writes looks the same and costs no more than such a list.
+- **If the numbers differ, or `.deve/run` is missing,** each file in `old/` without a row gets one in the transaction that writes the new number: a row without a document. So it is known as unknown at every later start too, and is not deleted. `deve folder kept` lists it, and `deve folder kept discard` removes it when the user says so. A crash between the two writes looks the same and costs no more than such a list.
 
 ## The old file
 
-A program that had `P` open goes on writing into the old file. So it is read again, and:
+A program that had `P` open goes on writing into the old file. So the host **first asks whether somebody has it open, and then reads it.** In the other order a program can write and close in between, and its text goes unread. After the answer "nobody" none can come back, since the name is random and hidden.
 
 - **Its bytes differ from what its row expects:** an outside edit of the version in the row. It is taken in, and the row then expects the new bytes.
-- **They are equal, and nobody has the file open:** it is deleted, the directory is made durable, and then the row goes. In the other order a power failure brings the file back without its row.
-- **They are equal, and it is open or cannot be asked:** it stays, and is read again.
+- **They are equal, and nobody has it open:** it is deleted, the directory is made durable, and then the row goes. In the other order a power failure brings the file back without its row.
+- **They are equal, and it is open or cannot be asked:** it stays, and is looked at again.
 
 | Folder | The old file goes |
 |---|---|
@@ -143,12 +145,13 @@ ADR 0022 §3 fixes the properties. A tracked file, or an old file, that is not v
 |---|---|---|
 | A new file | Nothing; `status` lists it with `NotUtf8` | When it is a text, it is a new document |
 | At `P`, with or without a pending version | One transaction keeps the bytes and pauses the document. Nothing is published over them | By itself, when `P` is a text again: taken in once, [like any saved text](3-intake.md) |
-| In an old file, after a swap or by a late write | The same transaction for the old file. The record stays as step 6 left it | Only by `deve folder resume DOC`. That ends the pause and does nothing else. What `P` holds is taken in after it |
+| In an old file, after a swap or by a late write | The same transaction for the old file, whose row then expects these bytes. The record stays as step 6 left it | Only by `deve folder resume DOC`. That ends the pause and does nothing else. What `P` holds is taken in after it |
 
 - **The pause is durable with the bytes,** in one transaction. Before it the record does not move and nothing is published. A crash before it finds the file as it was.
+- **Two more ways out for bytes at `P`,** since they are kept. If the user deletes the file, the pause ends and the rule for a [missing file](3-names.md#a-file-is-gone) applies. `deve folder restore DOC` moves the file away as an old file and writes the document's text.
 - **While a document is paused** no op comes from its file and nothing is written to it. Edits in the app go on. Other documents are not affected.
-- **Every version of the bytes that the host has read stays** in `folder_kept`, also a later one through an old descriptor, until `deve folder kept discard`. `deve folder kept export` writes one out byte for byte. They lie in the store, so a backup has them. A file over 16 MiB is not read and not copied: it stays where it is, since nothing is written over it, and an old one is not deleted.
-- **A cut in the middle of a character** at the very end of the file is not this case but an [unfinished save](3-intake.md#when-a-text-is-taken).
+- **Every version of the bytes that the host has read stays** in `folder_kept`, also a later one through an old descriptor, until `deve folder kept discard`. `deve folder kept export` writes one out byte for byte. They lie in the store, so a backup has them.
+- **What is not read is not copied, and is not written over either.** That goes for a file over 16 MiB, and for every further version once 64 of them or 256 MB are kept (`KeptFull`). The file stays where it is, and an old one is not deleted, until the user discards something.
 
 ### A path that is taken before the first publish
 
@@ -162,7 +165,7 @@ There is no record yet, so there is no version to compare with, and none is made
 
 The model walks through every order of the steps above, with kills and power failures between any two, against programs that save in place, rename over `P`, save as Vim does, hold the old file open, or save from an old buffer. It checks, in terms of the ledger and the files that remain:
 
-1. **Nothing is lost.** A text that a program saved whole is the text of a version in the ledger, or lies in a file, or a program outside has overwritten it itself. An edit confirmed in the app leaves `MAIN` only through a writer that had seen it.
+1. **Nothing is lost.** A text that a program saved whole is the text of a version in the ledger, or lies in a file, or a program outside has overwritten it itself. An edit confirmed in the app leaves `MAIN` only through a writer that had seen it, or through a save that is [exactly an older text](3-intake.md#a-save-that-is-exactly-an-older-text).
 2. **Nothing is entered twice.** A save gives at most one op, on whatever branch. The host's own output gives none.
 3. **What one program alone saves last** is what the document says.
 4. **The end.** When everyone else stops, `P` equals `MAIN`, no publish is open and no old file is left.

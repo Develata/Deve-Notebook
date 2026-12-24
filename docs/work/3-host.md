@@ -14,7 +14,7 @@ One **folder thread** beside the engine thread of Phase 2. A host has one reposi
 | Watcher (of `notify`) | Tells the folder thread which paths to look at | Anything else |
 
 - **A job names what it was decided on:** the record, and the heads of the document. If either has changed, the engine refuses it, and the folder thread looks again. So nothing needs a lock across the two threads.
-- **Longest job:** one part of an intake, 1,024 hunks. The comparison of texts runs on the folder thread. The check for overlaps, which needs the ledger, is part of the job.
+- **Longest job:** the intake of one save, which is one transaction like a request. The comparison of texts runs on the folder thread before it. The check for overlaps, which needs the ledger, is part of the job.
 - **The engine tells the folder thread** after a commit which documents it touched. The message may be lost, since what is pending is derived. The queue between them is bounded, and when it is full it becomes "look at all".
 - **One text comparison at a time.** This bounds the memory below.
 
@@ -26,7 +26,7 @@ One **folder thread** beside the engine thread of Phase 2. A host has one reposi
 
 - **A document is published** when nothing has been entered for 2 seconds, and while somebody goes on typing at least every 30 seconds.
 - **Where it cannot be asked whether a file is open,** at most once in 30 seconds. That bounds the [old files](3-publish.md#the-old-file).
-- **Nothing is published while the file is unsettled:** it was changed less than 2 seconds ago, it is cut short, or an old file waits to be taken in.
+- **Nothing is published while the file is unsettled:** it was changed less than 2 seconds ago, it is cut short and the 60 seconds are not over, or an old file waits to be taken in.
 
 ## Watcher and scan
 
@@ -52,7 +52,7 @@ One **folder thread** beside the engine thread of Phase 2. A host has one reposi
 | A path is blocked, a file is no text, the base is not representable | One document | `PathBlocked`, `NotUtf8`, `FileTooLarge`, `BaseNotRepresentable` | By itself or by command, as each section says |
 
 - **No fault of the folder touches the ledger.** Every read, every edit through the CLI and every confirmation goes on as without a folder. The old system refused edits when its folder or watcher was broken, because the files held the state. Here only the commands on the folder itself answer with its fault.
-- **The fault is as durable as it needs to be:** what was not published is still `MAIN ≠ record` after a restart, and is tried and reported again. No row holds an error.
+- **The fault is as durable as it needs to be:** what was not published is still pending after a restart, and is tried and reported again. No row holds an error.
 
 ## Start and stop
 
@@ -83,14 +83,14 @@ All are methods of the wire as well (`folder.*`), with the same codes, and take 
 | `deve folder detach` | Stops, and leaves files and records. If `.deve/old/` holds something, it says so |
 | `deve folder move DIR` | The folder was moved by the user: checks `folder.json` there and goes on |
 | `deve folder resume [DOC]` | Ends a pause or a halt, as described where they occur |
-| `deve folder restore [DOC]` | Writes files again: those that are missing, or one document under its best name. An existing file with other content is taken in first, as always |
-| `deve folder kept`, `kept export`, `kept discard` | Bytes that are no text, unfinished saves, and unknown files |
+| `deve folder restore [DOC]` | Writes files again: those that are missing, or one document under its best name. An existing file with other content is taken in first, as always, or kept if it is no text |
+| `deve folder kept`, `kept export`, `kept discard` | Bytes that are no text, and unknown files in `.deve/old/` |
 | `deve folder candidates [show]` | [Candidates](3-intake.md#asked-a-candidate), with the difference |
 | `deve folder marks [show\|clear]` | [Marks](3-intake.md#marks) |
 
 - **`repo.status` gets one line:** no folder, clean, how many documents wait or have a fault, or halted.
 - **The whole notebook as Markdown files** (`cli_export_inspect.d`) is `attach` on an empty directory and `detach`. A command of its own is not needed.
-- **New codes:** `FolderBoundElsewhere`, `FolderUnsupported`, `FolderHalted`, `FolderIo`, `FolderAuthorMissing`, `OldFilesFull`, `PathBlocked`, `NotUtf8`, `FileTooLarge`, `CutShort`, `Ignored`, `HardLinked`, `WatcherFailed`, `NoFolder`. They go into the one table of codes (S2, gate A4).
+- **New codes:** `FolderBoundElsewhere`, `FolderUnsettled`, `FolderUnsupported`, `FolderHalted`, `FolderIo`, `FolderAuthorMissing`, `OldFilesFull`, `PathBlocked`, `NotUtf8`, `FileTooLarge`, `KeptFull`, `Ignored`, `HardLinked`, `WatcherFailed`, `NoFolder`. They go into the one table of codes (S2, gate A4).
 
 ## Memory
 

@@ -24,8 +24,9 @@ ADR 0022 §3: a regular file whose name ends in `.md`, in any case of the letter
 | What happens | Result |
 |---|---|
 | An ignore rule starts to cover it, or its name in the ledger begins with a dot | The record is **frozen**: nothing is read and nothing is published. The document lives on in the ledger. `status` lists it as `Ignored`. When the rule goes, the file is looked at as after a restart, with the record's version as the base |
-| Outside, `a.md` is renamed to `a.txt` | For the notebook the file is gone: the document goes to the [trash](#a-file-is-gone). `a.txt` is an untracked file and stays. A new `a.md` is a new document |
-| `a.txt` is renamed back to `a.md`, and nothing else has the name | A file that comes back: the document leaves the trash, and changes in the file are an edit of the record's version |
+| Outside, `a.md` is renamed to `a.txt` | For the notebook the file is gone: after 10 seconds the document goes to the [trash](#a-file-is-gone). `a.txt` is an untracked file and stays |
+| Then a new `a.md` is made | A new document. If it is made within the 10 seconds, it is an edit of the old one: Vim's saves look the same, with `a.md~` in the place of `a.txt` |
+| `a.txt` is renamed back to `a.md`, or to `b.md` | The same file is back: the document leaves the trash, and changes in the file are an edit |
 | In the ledger, `a.md` is renamed to `a.txt` | It stays a document (B5 §A.8). Its file is `a.txt.md`, by the rule for names below |
 
 ## From a node to a file
@@ -37,7 +38,7 @@ A node's file has the node's name in its directory's directory. It gets a **chan
 | A document's name does not end in `.md` | `a.txt` becomes `a.txt.md` |
 | The name is taken by another node or a file that is not ours | [below](#two-nodes-for-one-name) |
 | The file system refuses the name, or gives back another that is not the same to it | U+0378 on APFS; a last dot on Windows |
-| Windows would take it for something else: `\ / : * ? " < > |`, control characters, `CON` and its like, a dot or a space at the end | `a\b.md`, `CON.md` |
+| Windows would take it for something else: `\ / : * ? " < > \|`, control characters, `CON` and its like, a dot or a space at the end | `a\b.md`, `CON.md` |
 
 - **The changed name** is `STEM (xxxxxxxx).md`: the characters in question become `_`, and the first 8 hex digits of the `NodeId` follow. More digits are used if that is taken too, and the stem is cut if it gets too long. A name that only lacks `.md` gets that and no digits.
 - **It stays** as long as the ledger's name stays, also when the reason goes. `deve folder restore DOC` writes the file anew under the best name.
@@ -57,22 +58,24 @@ Two devices each make a `计划.md`; or the ledger has `Plan.md` and `plan.md`, 
 - **Each directory is opened from the one above,** beginning at the folder, without following a link (`openat` with `O_NOFOLLOW`). A path is never put together as a string and opened at once.
 - **If a component is a link or a file,** the documents below it are blocked with `PathBlocked`, which names it. Nothing is written there, others go on, and it is tried again at each scan.
 - **A name cannot leave the folder:** G9 refuses `/`, NUL, `.` and `..`. On Windows the other separators are replaced as above.
+- **A directory that is another mount** is not entered. A file cannot be exchanged across it. Nothing there is read, and documents that belong there are `PathBlocked`.
 - **What lies at `P` is no regular file:** the same, `PathBlocked`. If a link or a directory comes out of the exchange, it is put back.
 
 ## What a scan finds
 
 A scan lists the folder and compares the list with the records. The watcher only says where to look first ([3-host.md](3-host.md#watcher-and-scan)).
 
-**The path comes first.** If a record's file is there, it is the document's file, whatever its inode is: Vim, Emacs and git put a new file there at a save.
+**Which file is which document,** in this order:
 
-**Then files that are missing are paired with files that are new:**
+1. **The document's own file is at another path** that is a document's path and has no record, and no longer at its old one: it was renamed or moved there. What lies at the old path, if anything, is another document's.
+2. **There is a file at the record's path:** that is the document's file, whatever its inode is. Vim, Emacs and git put a new file there at a save. Vim and Emacs move the old one to `a.md~`, which is no document's name, so the first rule does not see it.
+3. **The file is missing, and a new file has the content of the record:** it was renamed or moved, if this is the only pair possible on both sides.
 
-1. The same inode and the same time of creation. The time is needed because ext4 gives the number of a deleted file to the next one.
-2. Otherwise the same content as the record.
+What stays without a partner is gone, or new. A rename or a move is one `Move` of the node, and then, if the text differs, an ordinary intake.
 
-A pair counts only if it is the only one possible on both sides. It is a rename or a move: one `Move` of the node, and then, if the text differs, an ordinary intake. What stays without a partner is gone, or new. *Time of creation was not part of the trials. M4 tries it first, and without it the second rule stands alone.*
+**"The document's own file"** is one with the record's inode and time of creation. The time is needed because ext4 gives the number of a deleted file to the next one. Where the system does not say it, the inode counts only together with the content of the record. *The time of creation was not part of the trials. M4 tries it first.*
 
-- **A directory** is paired by the first rule. Then one `Move` of the directory is entered, and none for what is below it.
+- **A directory** is found by the first rule. Then one `Move` of the directory is entered, and none for what is below it.
 - **If the ledger has renamed the node too,** and the folder does not have that yet, the ledger's name wins. The file gets it, and the document a mark.
 - **Two nodes swapped their names between two scans:** both paths are there, so this is two edits, not two renames. Each text is in the history of both.
 
@@ -89,14 +92,14 @@ It becomes a document: a `Move` that creates the node, then an ordinary intake o
 1. **It has to be missing for 10 seconds,** over at least two scans, and all old files of the document are settled. Vim, Emacs and git take the file away for a moment at each save.
 2. **If the ledger has something that was never in the file,** the file is published again, and the document gets the mark `Kept`. Whoever deleted it had not seen that.
 3. **Otherwise the node goes to `TRASH`,** entered by the external editor. All deletions of one scan have one intent, so one undo brings them back. A directory goes when it is missing and all of its documents went.
-4. **The record stays** as long as the node is in the trash. If the file comes back, the node leaves the trash.
+4. **The record stays** as long as the node is in the trash, and the rules 1 and 3 above go on for it. So the node leaves the trash if its own file, or one with its content, appears at a document's path. Any other file at the old path is a new document. A node that was put into the trash in the app has no record any more.
 
 **Too much at once is not taken for a deletion.** The folder is **halted** if:
 
 - the path of the folder leads to another directory than before, or to none, or its `folder.json` is missing or another;
-- or more than half of the documents, and at least 10, went in one scan.
+- or more than half of the documents, and at least 10, went within 10 minutes. A sync tool may take them away one by one.
 
-A folder that is halted takes nothing in and publishes nothing (`FolderHalted`). Unmounted disks and sync tools that empty a folder look like this. `deve folder resume` says that the deletions are meant, `deve folder restore` writes the files again, and `deve folder move` says where the folder is now.
+A folder that is halted takes nothing in and publishes nothing (`FolderHalted`). Unmounted disks and sync tools that empty a folder look like this. `deve folder resume` says that the deletions are meant. `deve folder restore` writes the files again, and takes out of the trash what went there in those 10 minutes, and `deve folder move` says where the folder is now.
 
 **Proposed, for the owner:** an outside deletion moves the document to the trash. The alternative, to publish the file again and ask, makes it impossible to delete a document in the file manager.
 
@@ -110,17 +113,17 @@ A folder that is halted takes nothing in and publishes nothing (`FolderHalted`).
 | A directory goes to the trash | Its documents as above, then the directory, if it is empty then |
 | A node leaves the trash | A first publish |
 
-**A crash.** Each of these is an open publish with the name before and the name after. At the start the host looks at the two names:
+**A crash.** Each of these is an open publish with the names before and after, written before the rename. At the start the host looks at the names:
 
-- the new one is there, with the inode of the record: the rename happened. It makes the directories durable, and writes the record;
-- the old one is there: it did not. The row goes, and the rename is due again;
-- both or none: the row goes, and the scan above decides. The row's document is not taken for deleted in that scan.
+- **The name after lies in `.deve/old/`,** or a rename goes through one there: these names are random and used once. If the file is there, that rename happened, whatever is in it. After a deletion it becomes an old file with the version and hash of the record. After a change of case the second rename is still due, and if somebody has made a new file there meanwhile, it becomes an old file too.
+- **Both names are in the folder's tree.** Only the one after exists: it happened. Only the one before: it did not, and is due again. Both: it happened if the one after has the document's own file. The other is then a new file.
+- **None:** the row goes, and the scan above decides. The document is not taken for deleted in that scan.
 
 Without this row a file that was renamed by the host and changed by somebody before the restart would look like a deletion and a new document.
 
 ## The first scan
 
-After `attach`, and only then, files and nodes meet that have no record.
+After `attach`, all files and nodes meet without a record.
 
 - **A file where a document has to go, with its text:** the record is written, and nothing else.
 - **Another text:** [two nodes for one name](#two-nodes-for-one-name).
@@ -129,7 +132,9 @@ After `attach`, and only then, files and nodes meet that have no record.
 
 It goes document by document, each with its own transaction. A crash leaves some with a record and some without, and the scan goes on from there. `attach` first counts and shows what will come in and what will be written, and asks.
 
-**A folder that was detached** keeps its records. Attached again, it goes on as after a restart, so changes made meanwhile have their base. A folder that is new to the store has none, and none is made up.
+**A folder that was detached** keeps its records. Attached again, it goes on as after a restart, so changes made meanwhile have their base.
+
+**Another folder begins without records.** The transaction of `attach` deletes those of the former one, which its folder ID tells apart. Otherwise every document would look deleted in the new folder. If the former folder still has an open publish or old files, `attach` names them and stops with `FolderUnsettled`: attach that one once more, or say `--forget`, which leaves the files where they are.
 
 ## Files that are not documents
 

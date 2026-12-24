@@ -1,6 +1,6 @@
 # A model of a publish: the host, a crash and the programs outside, in every order
 
-**Result.** The steps of `docs/work/3-publish.md` and the rule of `docs/work/3-intake.md` hold in all 42 runs, 21 for each way to replace a file: the exchange and the two renames. Every one of the 24 controls is caught: 20 break a rule on purpose, and 4 show a limit that the spec states.
+**Result.** The steps of `docs/work/3-publish.md` and the rule of `docs/work/3-intake.md` hold in all 44 runs, 22 for each way to replace a file: the exchange and the two renames. Every one of the 26 controls is caught: 22 break a rule on purpose, and 4 show a limit that the spec states.
 
 `publish_model.py` is a model in Python, not product code. It visits every reachable state of one document, its file and its old files, the host's durable rows, up to two programs outside, and a bounded number of edits in the app, kills and power failures.
 
@@ -18,7 +18,7 @@ In terms of the ledger and the files that remain, after every step:
 
 1. **Nothing is lost.**
    - A text that a program outside has saved whole is the text of a version in the ledger, or lies in a file under `P` or an old file's name, or a program outside has overwritten it itself.
-   - An edit confirmed in the app leaves the main version only through a writer that had seen it. The one exception is a save that is exactly an older text of this file.
+   - An edit confirmed in the app leaves the main version only through a writer that had seen it. The one exception is a save that is exactly an older text that the main version had.
 2. **Nothing is entered twice.** A save gives at most one op, on whatever branch, so the host's own output gives none. No op from a file adds to the main version a text that it has already.
 3. **As saved.** If one program alone writes, the main version ends as the text that it saved last.
 4. **The end.** From every state, if everyone else stops, the host comes to rest with `P` equal to the main version, no publish open and no old file left.
@@ -32,6 +32,7 @@ A text is a set of tokens. Each token was typed by one party, so a wrong base sh
 | Saves in place twice, 2 edits | 414,499 / 14,180 / 9,883 | 970,442 / 26,898 / 16,715 |
 | An editor saves twice, alone | 120 / 6 / 6 | 135 / 6 / 6 |
 | An editor saves the same text twice, 2 edits | 22,981 / 678 / 1,057 | 53,175 / 1,009 / 2,038 |
+| The same, in the same place of the text | 24,185 / 374 / 1,087 | 54,565 / 618 / 2,034 |
 | An editor saves what it loaded, and one more, 2 edits | 139,852 / 5,614 / 3,879 | 296,799 / 9,694 / 7,004 |
 | An editor saves twice, 2 edits | 35,372 / 967 / 920 | 75,668 / 1,830 / 1,753 |
 | Saves in place, 3 edits, a list of one version | 23,981 / 173 / 741 | 38,161 / 247 / 1,007 |
@@ -51,7 +52,7 @@ A text is a set of tokens. Each token was typed by one party, so a wrong base sh
 | The power fails, writers that fsync | 62,267 / 2,894 / 1,056 | 108,136 / 4,554 / 1,354 |
 | A restored store | 71,312 / 3,827 / 1,685 | 113,542 / 4,619 / 2,286 |
 
-Together 6,329,687 states.
+Together 6,408,437 states.
 
 "Steps that enter an edit" and "steps that ask" count transitions over all states. They show that a run reaches both. They are not frequencies.
 
@@ -64,6 +65,8 @@ Each breaks one rule and must make a check fail. The last column is the length o
 | The base is not always the last version | An edit confirmed in the app is gone, and its writer never saw it | 8 |
 | An old file is read before it is deleted | A saved text is gone | 5 |
 | It is not deleted while it is open | A saved text is gone | 11 |
+| A candidate's text, saved again, is no return to an older text | A confirmed edit is gone | 17 |
+| The host asks whether it is open, and then reads it | A saved text is gone | 11 |
 | Its text is an edit of the version in its row, not of the new one | A confirmed edit is gone | 5 |
 | A durable note comes before the exchange | The host takes its own output for an outside edit | 7 |
 | After a power failure the inode decides, not the bytes | The same | 8 |
@@ -118,7 +121,8 @@ Each of these was a run that failed first:
 
 - **Positions.** A token has no place in the text. One run treats every edit since a version as an edit of the same place. Characters, slides and the 24 bytes of the rule are in [the study of the bases](../2026-12-24-projection-diff/README.md).
 - **Time.** There is no clock: not the ten minutes, not the 60 seconds, not the pace.
-- **More than one document,** names that collide, directories, a move by the app, files that are no text, a disk that is full.
-- **An intake in parts** of a very large save.
+- **Steps that it takes as one.** "Nobody has it open, it is as expected, delete it" is one step, since nobody can open the old file anew. The control shows that the order counts.
+- **More than one document,** names that collide, directories, a move or a deletion by the app, a folder that is detached, files that are no text, a disk that is full.
+- **Which file has come back.** The model takes every file under `P` for the document's. The spec tells the document's own file from a new one.
 - **After a restored store** the end is not checked, since files that nobody knows stay on purpose. Nor is it checked there that a save gives only one op: the restored ledger may lack it, and then it is rightly entered again.
 - **Bounds:** at most three edits in the app, two programs, two kills and one power failure in a run.
