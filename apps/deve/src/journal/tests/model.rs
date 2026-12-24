@@ -1,4 +1,4 @@
-//! The transition function of the journal, explored exhaustively (S2 §1.11; D101).
+//! The transition function of the journal, in every order of steps (S2 §1.11; D101).
 //!
 //! The function is the product's own, [`State::next`], and so is what a command does
 //! after its look ([`After`]) and which entries it looks at ([`Action::role`]). Here are
@@ -24,7 +24,9 @@
 //! - `late`: the first does not take effect after a second was made, unless the user knew;
 //! - `lost`: a request that was sent has its entry until its result was given;
 //! - `material`: a rejection or a conflict is told only when no power loss can take its
-//!   record any more. Nothing here removes a record, so it is there from then on;
+//!   own record any more, also if the store was restored since. A rejection after a restore
+//!   is another judgment, whose record has a name of its own. Nothing here removes a
+//!   record, so it is there from then on;
 //! - `wrong`: what is told is what the host has;
 //! - `escaped`: a device gets no rights from a grant whose entry was there when a
 //!   revocation of the device said that nothing was left.
@@ -36,10 +38,13 @@
 //! 1. At rest, the truth about a damaged entry: it can only be abandoned.
 //! 2. An abandoned request counts as told in `repeat` and `late`: abandoning withdraws
 //!    nothing, and says so.
-//! 3. `wrong`, when the store was restored after the command had this answer.
+//! 3. `wrong`, when the store was restored after the command had this answer. Only the
+//!    truth of the answer: the record of it is still asked for, and so is the entry.
 //! 4. `escaped`, when the store was restored since: it can take back the revocation too.
 //! 5. A re-run at another store path finds nothing there, as S2 §1.8 has it ("The limits").
 //! 6. `material`, when the record was damaged after it was made.
+//!
+//! It is exhaustive for these processes and budgets, and says nothing of others.
 //!
 //! What produces the events of [`State::next`] is no part of this: that a file is read, sent
 //! and written as the event says is for the tests of the work, and what two commands do that
@@ -181,10 +186,22 @@ impl Name {
     }
 }
 
-/// The entry in `journal/`, and the two records in `rejected/`.
+/// The entry in `journal/`, and the records in `rejected/`: of a conflict, and of a
+/// rejection in each history of the store. A history is known by the restores that are left
+/// in it.
 const ENTRY: usize = 0;
-const REJECTION: usize = 1;
-const CONFLICT: usize = 2;
+const CONFLICT: usize = 1;
+const REJECTION: usize = 2;
+const NAMES: usize = REJECTION + 3;
+
+/// The record that this answer needs, if the host gave it in this history.
+fn record(answer: Answer, history: u8) -> Option<usize> {
+    match answer {
+        Answer::Rejected => Some(REJECTION + usize::from(history)),
+        Answer::Conflict => Some(CONFLICT),
+        _ => None,
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum At {
@@ -197,8 +214,8 @@ enum At {
         locks: bool,
         /// It sent the entry, and waits for the answer.
         waits: bool,
-        /// The store was restored since it had its answer.
-        stale: bool,
+        /// The history of the store in which it had its answer. 0 if it has none.
+        history: u8,
         /// In the final check: whether there had been an entry when that began.
         check: Option<bool>,
     },
@@ -247,7 +264,7 @@ struct World {
     second: bool,
     /// A revocation said that nothing of the device is left.
     clean: bool,
-    names: [Name; 3],
+    names: [Name; NAMES],
     hurt: bool,
     /// The store is at another path than the entry's.
     away: bool,
@@ -259,6 +276,19 @@ struct World {
 
 type Skip = fn(State) -> bool;
 
+/// What a command does wrong that is no step left out of [`State::next`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Wrong {
+    Nothing,
+    /// The final check of a revocation takes a missing entry for one that stays away,
+    /// without an fsync of `journal/`.
+    TrustsAbsence,
+    /// The record of an answer from before a restore is not fsynced any more.
+    ForgetsTheOld,
+    /// Any record of a rejection is taken for its own.
+    TakesAnyRecord,
+}
+
 /// The first state found from which a step breaks this promise.
 type Broken = HashMap<&'static str, World>;
 
@@ -266,9 +296,7 @@ type Broken = HashMap<&'static str, World>;
 struct Model {
     heads: [Head; 2],
     skip: Skip,
-    /// The final check of a revocation takes a missing entry for one that stays away,
-    /// without an fsync of `journal/`.
-    trusts_absence: bool,
+    wrong: Wrong,
 }
 
 impl Model {
@@ -283,7 +311,7 @@ impl Model {
         Self {
             heads: [grant(b"/store"), grant(b"/moved")],
             skip,
-            trusts_absence: false,
+            wrong: Wrong::Nothing,
         }
     }
 
@@ -326,7 +354,7 @@ impl Model {
                 state: State::new(kind.0).with_reconnections(1),
                 locks: kind.0 == Role::Maker,
                 waits: false,
-                stale: false,
+                history: 0,
                 check: None,
             },
         }
@@ -346,7 +374,7 @@ fn explore(model: &Model, kinds: &[Kind], host: Host, budget: Budget) -> Explore
         told: Told::Nothing,
         second: false,
         clean: false,
-        names: [Name::durable(File::Absent); 3],
+        names: [Name::durable(File::Absent); NAMES],
         hurt: false,
         away: false,
         budget,
@@ -449,8 +477,6 @@ impl World {
             // Whether it had a claim matters only to the next restore.
             next.claimed &= next.budget.restores > 0;
             next.host = Host::Nothing;
-            // Its next rejection is another judgment, whose record has a name of its own.
-            next.names[REJECTION] = Name::durable(File::Absent);
             out.push(next);
             if self.host.committed() {
                 next.host = LIVE;
@@ -466,17 +492,21 @@ impl World {
             next.budget.losses -= 1;
             next.net = [0; 4];
             next.stop_all();
-            for entry in self.names[ENTRY].after_power_loss() {
-                for rejection in self.names[REJECTION].after_power_loss() {
-                    for conflict in self.names[CONFLICT].after_power_loss() {
-                        next.names = [entry, rejection, conflict].map(Name::durable);
-                        out.push(next);
-                    }
-                }
+            let mut left = vec![next];
+            for (n, name) in self.names.iter().enumerate() {
+                let with = |file| {
+                    left.iter().map(move |world| {
+                        let mut world = *world;
+                        world.names[n] = Name::durable(file);
+                        world
+                    })
+                };
+                left = name.after_power_loss().flat_map(with).collect();
             }
+            out.extend(left);
         }
         if self.budget.damages > 0 {
-            for name in [ENTRY, REJECTION, CONFLICT] {
+            for name in 0..NAMES {
                 if self.names[name].now == File::Whole {
                     let mut next = *self;
                     next.budget.damages -= 1;
@@ -546,25 +576,16 @@ impl World {
                 state,
                 locks,
                 waits,
-                stale,
+                history,
                 check,
             } => {
-                if let Step::Give(answer) = state.step()
-                    && answer != self.host.answer()
-                    && !stale
-                {
-                    broken.entry("wrong").or_insert(*self);
-                }
-                if let Step::Give(answer) = state.step()
-                    && !stale
-                {
-                    let record = match answer {
-                        Answer::Rejected => Some(REJECTION),
-                        Answer::Conflict => Some(CONFLICT),
-                        _ => None,
-                    };
+                let old = history != self.budget.restores;
+                if let Step::Give(answer) = state.step() {
+                    if answer != self.host.answer() && !old {
+                        broken.entry("wrong").or_insert(*self);
+                    }
                     let lasts = |name: usize| !self.names[name].may[File::Absent as usize];
-                    if !record.is_none_or(lasts) {
+                    if !record(answer, history).is_none_or(lasts) {
                         broken.entry("material").or_insert(*self);
                     }
                 }
@@ -633,26 +654,29 @@ impl World {
                             state,
                             locks,
                             waits: true,
-                            stale,
+                            history,
                             check,
                         };
                         out.push(next);
                     }
                     Step::Record(answer) => {
                         let mut published = next;
-                        let record = match answer {
-                            Answer::Conflict => CONFLICT,
-                            _ => REJECTION,
-                        };
-                        published.names[record].set(File::Whole);
+                        let there = self.names[REJECTION..]
+                            .iter()
+                            .any(|name| name.now != File::Absent);
+                        if !(model.wrong == Wrong::TakesAnyRecord && there) {
+                            let record = record(answer, history).expect("it has a record");
+                            published.names[record].set(File::Whole);
+                        }
                         to(&published, Event::Done, locks);
                         to(&next, Event::Lost, locks);
                         // One of its pages is refused.
                         to(&next, Event::Host(Answer::Refused), locks);
                     }
                     Step::SyncRecords(_) => {
-                        next.names[REJECTION].sync();
-                        next.names[CONFLICT].sync();
+                        if !(model.wrong == Wrong::ForgetsTheOld && old) {
+                            next.names[CONFLICT..].iter_mut().for_each(Name::sync);
+                        }
                         to(&next, Event::Done, locks);
                     }
                     Step::Give(answer) => {
@@ -715,7 +739,7 @@ impl World {
             at:
                 At::Work {
                     state,
-                    stale,
+                    history,
                     check,
                     ..
                 },
@@ -723,9 +747,13 @@ impl World {
         else {
             unreachable!()
         };
-        let stale = stale && !matches!(event, Event::Host(_));
+        let history = match event {
+            Event::Host(_) => self.budget.restores,
+            _ => history,
+        };
         let state = model.next(state, event);
-        if state.step() == Step::End(End::Gone) && check.is_some() && !model.trusts_absence {
+        let trusts = model.wrong == Wrong::TrustsAbsence;
+        if state.step() == Step::End(End::Gone) && check.is_some() && !trusts {
             // An unlink that is not durable is no absence: after a power loss the entry
             // is back.
             self.names[ENTRY].sync();
@@ -740,7 +768,10 @@ impl World {
                 state,
                 locks,
                 waits: false,
-                stale,
+                history: match state.step() {
+                    Step::Record(_) | Step::SyncRecords(_) | Step::Give(_) => history,
+                    _ => 0,
+                },
                 check,
             },
         };
@@ -782,15 +813,6 @@ impl World {
             }
             At::Work { state, locks, .. } if state.step() == Step::Send => {
                 self.moves_on(model, i, Event::Lost, locks, broken);
-            }
-            At::Work { state, .. } => {
-                let answered = matches!(
-                    state.step(),
-                    Step::Record(_) | Step::SyncRecords(_) | Step::Give(_)
-                );
-                if let At::Work { stale, .. } = &mut self.processes[i].at {
-                    *stale = answered;
-                }
             }
             _ => {}
         }
@@ -866,7 +888,7 @@ impl Process {
             state,
             locks,
             waits,
-            stale,
+            history,
             ..
         } = model.start(LIST).at
         else {
@@ -876,7 +898,7 @@ impl Process {
             state,
             locks,
             waits,
-            stale,
+            history,
             check: Some(made),
         };
     }
@@ -939,10 +961,28 @@ fn a_grant_and_the_revocation_of_its_device() {
 #[test]
 fn a_final_check_that_trusts_an_unlink_that_is_not_durable() {
     let mut model = Model::new(|_| false);
-    model.trusts_absence = true;
+    model.wrong = Wrong::TrustsAbsence;
     let kinds = [MAKER, REVOKE, RERUN];
     let explored = explore(&model, &kinds, Host::Nothing, budget(1, 1, 0));
     assert_eq!(explored.broken(), BTreeSet::from(["escaped"]));
+}
+
+/// A restore between a rejection and its telling takes nothing from what the user needs: the
+/// record of that judgment, and not of another one.
+#[test]
+fn an_answer_from_before_a_restore_needs_its_own_record() {
+    for (wrong, kinds) in [
+        (Wrong::ForgetsTheOld, &[MAKER][..]),
+        (Wrong::TakesAnyRecord, &[MAKER, RERUN]),
+    ] {
+        let mut model = Model::new(|_| false);
+        model.wrong = wrong;
+        let explored = explore(&model, kinds, Host::Nothing, budget(1, 0, 0));
+        assert_eq!(explored.broken(), BTreeSet::from(["material"]), "{wrong:?}");
+        // Neither shows without a restore.
+        let explored = explore(&model, kinds, Host::Nothing, budget(0, 1, 0));
+        assert!(explored.broken.is_empty(), "{wrong:?}");
+    }
 }
 
 /// Each step that is left out breaks a promise. (The last fsync of `journal/` is none of
