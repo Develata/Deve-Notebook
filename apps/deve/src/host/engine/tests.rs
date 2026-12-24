@@ -1049,7 +1049,9 @@ fn a_greeting_does_not_tell_of_a_failure_ahead_of_the_engine() {
             waiting.call(&hello()).await,
             Response::Result(Reply::Hello(_))
         );
-        release.send(()).unwrap();
+        // A greeting told of the failure waits for the held engine, until the
+        // hold gives up: the assertion is then what fails.
+        let _ = release.send(());
         assert!(greeted, "the failure was told ahead of the Halt");
         let a = first.await.unwrap();
         for peer in [a, idle, waiting] {
