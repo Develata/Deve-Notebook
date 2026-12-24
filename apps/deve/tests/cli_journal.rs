@@ -1504,9 +1504,15 @@ fn a_rerun_waits_half_a_minute_in_all() {
         let nobody = id(nobody);
         let args = ["--id", &nobody, "--json", "--deadline-ms", "36000"];
         let one = Running::spawn(ask(&f, &["tree", "delete"], &args));
-        for (waits, seconds) in [(short, 30), (long, 36), (one, 36)] {
-            let out = waits.output(started + Duration::from_secs(55));
-            let took = started.elapsed();
+        // Each with a clock of its own, so that one which ends early is seen.
+        let ends = [(short, 30), (long, 36), (one, 36)].map(|(waits, seconds)| {
+            std::thread::spawn(move || {
+                let out = waits.output(started + Duration::from_secs(55));
+                (out, started.elapsed(), seconds)
+            })
+        });
+        for end in ends {
+            let (out, took, seconds) = end.join().unwrap();
             assert_eq!(out.status.code(), Some(1), "{out:?}");
             let out = String::from_utf8(out.stdout).unwrap();
             assert!(out.contains("RequestInFlight"), "{out}");
