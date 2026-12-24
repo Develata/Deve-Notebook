@@ -727,6 +727,90 @@ fn an_owed_ack_goes_out_before_the_next_event() {
     });
 }
 
+/// Nor does a subscription whose parts keep coming keep the others' credit
+/// back: each has one acknowledgement in turn.
+#[test]
+fn an_owed_ack_goes_to_each_subscription_in_turn() {
+    run(async {
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let seen = said.clone();
+        let (near, far) = tokio::io::duplex(64 * 1024);
+        let (mut resumed, mut parts) = (0, 1);
+        let answers = move |call: &str| {
+            let value: serde_json::Value = serde_json::from_str(call).unwrap();
+            let id = value["id"].as_str().unwrap().to_string();
+            let result = |reply: &Reply<'_>| Outgoing::Result(&id, reply).to_json();
+            match value["method"].as_str().unwrap() {
+                "hello" => vec![result(&greeting())],
+                "stream.resume" => {
+                    resumed += 1;
+                    vec![result(&Reply::StreamResume(Subscription {
+                        subscription: resumed,
+                        window_bytes: WINDOW,
+                    }))]
+                }
+                "repo.status" => {
+                    let status = RepoStatusResult {
+                        repo: REPO,
+                        instance: instance(),
+                        state: RepoState::Initialized,
+                        readable_versions: vec![1],
+                    };
+                    vec![
+                        Outgoing::Push(&insert(1, 1, 0, "ab")).to_json(),
+                        Outgoing::Push(&insert(2, 1, 0, "ab")).to_json(),
+                        Outgoing::Push(&Push::CommitEnd(CommitEnd {
+                            subscription: 3,
+                            message: 1,
+                            parts: 0,
+                            cursor: Bytes(vec![1]),
+                            version: version(1, false),
+                        }))
+                        .to_json(),
+                        result(&Reply::RepoStatus(status)),
+                    ]
+                }
+                "stream.ack" => {
+                    let subscription = value["params"]["subscription"].as_u64().unwrap() as u32;
+                    let message = consumed(&value);
+                    seen.lock().unwrap().push((message, subscription));
+                    let answer = result(&Reply::StreamAck(Empty {}));
+                    // The first's next part is there before the answer, so it
+                    // is owed again at once: forty times, then no more.
+                    if subscription == 1 && parts < 40 {
+                        parts += 1;
+                        let next = insert(1, parts, parts as u32 - 1, "ab");
+                        vec![Outgoing::Push(&next).to_json(), answer]
+                    } else {
+                        vec![answer]
+                    }
+                }
+                other => panic!("{other}"),
+            }
+        };
+        let server = tokio::spawn(scripted(far, answers));
+        let limits = HostLimits::default();
+        let mut client = Client::connect(near, &limits, REPO, instance())
+            .await
+            .unwrap();
+        client.call(&hello()).await.unwrap();
+        let resume = Call::StreamResume(StreamResume {
+            branch: BRANCH,
+            scope: Scope::Doc(DOC),
+            cursor: Bytes(vec![1]),
+            frontier_fingerprint: version(1, false).fingerprint,
+            window_bytes: WINDOW,
+        });
+        for _ in 0..3 {
+            client.call(&resume).await.unwrap();
+        }
+        client.call(&Call::RepoStatus(Empty {})).await.unwrap();
+        assert_eq!(installable(&mut client).await.subscription, 3);
+        assert_eq!(*said.lock().unwrap(), [(1, 1), (1, 2)]);
+        server.abort();
+    });
+}
+
 /// Credit past an event that was not taken is not owed yet: the event is given,
 /// and the part after it is acknowledged when it has been.
 #[test]
