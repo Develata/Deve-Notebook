@@ -33,6 +33,9 @@ const HOST_WAIT: Duration = Duration::from_secs(30);
 pub enum Heard {
     /// It has no record of it.
     Unknown,
+    /// The same, and it takes it from no session: a command that was made under a key which
+    /// is not the host's now.
+    Stranded,
     /// It waits for a dependency. Only the answer to a send says more.
     Waiting(Option<wire::Waiting>),
     /// The result. Only the answer to a send has the next base (S2 §2.7).
@@ -348,9 +351,17 @@ impl Link {
         });
         let until = self.until;
         let client = self.session(key.creating_key).await?;
+        let foreign = client.host_key() != Some(key.creating_key);
         let answer = within(until, client.call(&call)).await?.map(heard);
-        self.answered(answer)
-            .map(|answer| answer.unwrap_or_else(Heard::Refused))
+        Ok(
+            match self.answered(answer)?.unwrap_or_else(Heard::Refused) {
+                // A signed entry any session may bring, and a command only the host's own.
+                Heard::Unknown if foreign && matches!(entry.form(), Form::Command(_)) => {
+                    Heard::Stranded
+                }
+                heard => heard,
+            },
+        )
     }
 
     /// The entry's own bytes, as the typed call, or in parts when that is over a message.
@@ -476,6 +487,7 @@ fn store_corrupt() -> Refusal {
 fn status(heard: &Heard) -> Status {
     match heard {
         Heard::Unknown => Status::Unknown,
+        Heard::Stranded => Status::Stranded,
         Heard::Waiting(_) => Status::Waiting,
         Heard::Conflict => Status::Conflict,
         Heard::Refused(_) => Status::Refused,

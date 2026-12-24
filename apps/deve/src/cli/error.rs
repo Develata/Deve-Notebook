@@ -240,10 +240,18 @@ impl Failure {
     /// Why an entry stays without a result.
     pub fn open(open: Open, worked: &Worked) -> Self {
         match (open, &worked.heard) {
-            (Open::Host(_), Some(Heard::Refused(refusal))) => Self {
-                detail: Some(refusal.detail.clone()),
-                ..Self::new(refusal.code.name(), refusal.text.clone())
-            },
+            (Open::Host(_), Some(Heard::Refused(refusal))) => {
+                let mut text = refusal.text.clone();
+                if refusal.code == wire::ErrorCode::CommandNeedsHostSession {
+                    text.push_str(
+                        ": it was made under a key that is not the host's now, and `deve request abandon` clears it",
+                    );
+                }
+                Self {
+                    detail: Some(refusal.detail.clone()),
+                    ..Self::new(refusal.code.name(), text)
+                }
+            }
             (Open::Host(_), Some(Heard::Waiting(waiting))) => {
                 let mut text =
                     "the request waits for operations that this store does not have".to_owned();

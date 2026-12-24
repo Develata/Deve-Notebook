@@ -6,7 +6,7 @@ use super::super::{
     format::Hex,
     step::{After, Answer, End, Open, Role, Stand, Unsendable},
 };
-use deve_model::request::request_digest;
+use deve_model::{SignerKey, request::request_digest};
 use sha2::{Digest, Sha256};
 use std::{fs, time::Duration};
 
@@ -205,6 +205,41 @@ fn abandon() {
     );
     assert_eq!(setup.host.sends(), [""; 0]);
     assert_eq!(setup.work(id(1), Role::Abandon), End::Gone);
+}
+
+/// The host has another key now and does not know the request. A command goes to it from no
+/// session any more, so it can be given up. A signed entry still goes.
+#[test]
+fn a_command_under_an_old_host_key_can_be_given_up() {
+    let mut setup = Setup::new();
+    let (own, other) = (setup.host.own, SignerKey([9; 32]));
+    let unknown = End::Open(Open::Host(Answer::Unknown));
+    let stranded = End::Open(Open::Host(Answer::Stranded));
+    let refused = End::Open(Open::Host(Answer::Refused));
+    setup.leave(&edit(), id(1), command());
+    setup.host.own = other;
+    assert_eq!(setup.work(id(1), Role::List), stranded);
+    for role in [Role::Same, Role::Resend] {
+        assert_eq!(setup.work(id(1), role), refused, "it is sent as any other");
+    }
+    // The key is back, and with it a resend could settle it.
+    setup.host.own = own;
+    assert_eq!(setup.work(id(1), Role::Abandon), unknown);
+    assert_eq!(setup.files("journal"), [entry_name(id(1))]);
+
+    setup.host.own = other;
+    assert_eq!(setup.work(id(1), Role::Abandon), End::Removed);
+    assert_eq!(setup.files("journal"), [""; 0]);
+    setup.host.own = own;
+    assert_eq!(setup.work(id(1), Role::Same), End::Gone);
+    assert_eq!(setup.host.effects(), [""; 0], "it never takes effect");
+    assert_eq!(setup.given(), [""; 0]);
+
+    setup.host.own = other;
+    setup.leave(&edit(), id(2), signed());
+    assert_eq!(setup.work(id(2), Role::Abandon), unknown);
+    let settled = End::Dequeued(Answer::Committed);
+    assert_eq!(setup.work(id(2), Role::Same), settled);
 }
 
 /// The bytes of a rejected record, put together by hand from P7's table.

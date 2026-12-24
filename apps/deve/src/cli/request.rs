@@ -13,7 +13,7 @@ use super::{
 use crate::{
     journal::{
         self, EntryId, Head, Journal, Listed, Patience, Want,
-        step::{self, Answer as Judged, Open, Role},
+        step::{self, Answer as Judged, Open, Role, Unsendable},
     },
     session::{Heard, Link, Stopped, Worked},
     state::{StateError, StateRoot},
@@ -68,7 +68,7 @@ enum State {
 /// The name of a host's answer, if it is one about the request.
 fn status(heard: &Heard) -> Option<&'static str> {
     Some(match heard {
-        Heard::Unknown => "unknown",
+        Heard::Unknown | Heard::Stranded => "unknown",
         Heard::Waiting(_) => "waiting",
         Heard::Conflict => "conflict",
         Heard::Receipt(receipt, _) => match receipt.state {
@@ -219,12 +219,16 @@ impl Work<'_, '_> {
         let mut asked = Vec::new();
         for Listed { id: entry, head } in journal.look()?.entries {
             let mut work = journal.work(entry, Role::List, AT_ONCE);
-            if match id {
-                Some(id) => entry == id,
-                None => self.checked(&mut work, head, false)?.is_some(),
-            } {
-                asked.push(entry);
-            }
+            let state = match id {
+                // It is worked on at once, and checked then.
+                Some(id) if entry == id => State::Orphaned,
+                Some(_) => continue,
+                None => match self.checked(&mut work, head, false)? {
+                    Some((state, _)) => state,
+                    None => continue,
+                },
+            };
+            asked.push((entry, state));
         }
         if let (Some(id), true) = (id, asked.is_empty()) {
             return Err(gone(id).into());
@@ -234,17 +238,14 @@ impl Work<'_, '_> {
         let (mut rows, mut open, mut refused) = (Vec::new(), None::<End>, None);
         let only = id;
         let mut left = asked.into_iter();
-        while let Some(id) = left.next() {
+        while let Some((id, state)) = left.next() {
             let mut work = journal.work(id, Role::Resend, AT_ONCE);
             let worked = match self.work(&mut work).await {
                 Ok(worked) => worked,
                 Err(stopped) => {
                     // Nobody worked on the rest, so they are as they were.
-                    rows.extend(
-                        [id].into_iter()
-                            .chain(left)
-                            .map(|id| row(id, "kept").value()),
-                    );
+                    let rest = [(id, state)].into_iter().chain(left);
+                    rows.extend(rest.map(|(id, state)| row(id, kept(&state)).value()));
                     // What ends the command is how it ended. The rows say the rest.
                     open = Some(stopped.into());
                     break;
@@ -276,8 +277,12 @@ impl Work<'_, '_> {
                     failure.text = format!("{id}: {}", failure.text);
                     self.stays(&failure)?;
                     open.get_or_insert(failure.into());
-                    let waits = matches!(why, Open::Host(Judged::Waiting));
-                    row(id, if waits { "waiting" } else { "kept" }).value()
+                    let state = match why {
+                        Open::Host(Judged::Waiting) => "waiting",
+                        Open::Unsendable(Unsendable::Corrupt) => "corrupt",
+                        _ => "kept",
+                    };
+                    row(id, state).value()
                 }
                 end => unreachable!("a resend came to {end:?}"),
             });
@@ -352,6 +357,14 @@ impl Work<'_, '_> {
             }
         })?;
         Ok(Some(Box::new(row(id, "removed").value())))
+    }
+}
+
+/// What a resend says of an entry that it did not come to.
+fn kept(state: &State) -> &'static str {
+    match state {
+        State::Corrupt => name(state),
+        State::InFlight | State::Orphaned => "kept",
     }
 }
 

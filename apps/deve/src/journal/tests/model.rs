@@ -15,7 +15,9 @@
 //! - a power loss, after which each name has any value it had since the directory's last
 //!   fsync. A file is whole once it was fsynced before its name;
 //! - a damaged file;
-//! - a move of the store to another path, and back.
+//! - a move of the store to another path, and back;
+//! - another device key of the host, and the old one again. It stops the host. The request is
+//!   then a command, which only a session under the host's own key can send.
 //!
 //! In every state:
 //!
@@ -28,6 +30,8 @@
 //!   is another judgment, whose record has a name of its own. Nothing here removes a
 //!   record, so it is there from then on;
 //! - `wrong`: what is told is what the host has;
+//! - `dropped`: a request that was given up because the host did not know it never takes
+//!   effect, also when its key comes back;
 //! - `escaped`: a device gets no rights from a grant whose entry was there when a
 //!   revocation of the device said that nothing was left.
 //!
@@ -117,9 +121,11 @@ impl Host {
         }
     }
 
-    /// Every judgment of a request that arrives.
-    fn judgments(self) -> &'static [Self] {
+    /// Every judgment of a request that arrives. `foreign`: it is a command, and not of the
+    /// host's own key.
+    fn judgments(self, foreign: bool) -> &'static [Self] {
         match self {
+            Self::Nothing if foreign => &[Self::Nothing],
             // The last is a refusal that is not recorded.
             Self::Nothing => &[LIVE, Self::Rejected, Self::Claim, Self::Nothing],
             Self::Claim => &[LIVE, Self::Rejected, Self::Claim],
@@ -140,6 +146,8 @@ enum Told {
     Nothing,
     Result(Answer),
     Abandoned,
+    /// Given up without an effect, and for good: the host did not know it.
+    Dropped,
 }
 
 /// What a name leads to.
@@ -216,6 +224,8 @@ enum At {
         waits: bool,
         /// The history of the store in which it had its answer. 0 if it has none.
         history: u8,
+        /// It gives up what the host said it does not know.
+        unknown: bool,
         /// In the final check: whether there had been an entry when that began.
         check: Option<bool>,
     },
@@ -240,6 +250,7 @@ struct Budget {
     losses: u8,
     damages: u8,
     moves: u8,
+    keys: u8,
 }
 
 const fn budget(restores: u8, losses: u8, damages: u8) -> Budget {
@@ -248,6 +259,7 @@ const fn budget(restores: u8, losses: u8, damages: u8) -> Budget {
         losses,
         damages,
         moves: 0,
+        keys: 0,
     }
 }
 
@@ -268,6 +280,8 @@ struct World {
     hurt: bool,
     /// The store is at another path than the entry's.
     away: bool,
+    /// The host has another key than the one the request was made under.
+    foreign: bool,
     budget: Budget,
     /// The messages of each process that are under way.
     net: [u8; 4],
@@ -287,6 +301,10 @@ enum Wrong {
     ForgetsTheOld,
     /// Any record of a rejection is taken for its own.
     TakesAnyRecord,
+    /// What the host does not know is given up whatever key the host has.
+    DropsTheUnknown,
+    /// Or it is never given up, as before D116.
+    KeepsTheStranded,
 }
 
 /// The first state found from which a step breaks this promise.
@@ -355,6 +373,7 @@ impl Model {
                 locks: kind.0 == Role::Maker,
                 waits: false,
                 history: 0,
+                unknown: false,
                 check: None,
             },
         }
@@ -377,6 +396,7 @@ fn explore(model: &Model, kinds: &[Kind], host: Host, budget: Budget) -> Explore
         names: [Name::durable(File::Absent); NAMES],
         hurt: false,
         away: false,
+        foreign: false,
         budget,
         net: [0; 4],
         processes: [gone; 4],
@@ -399,8 +419,8 @@ fn explore(model: &Model, kinds: &[Kind], host: Host, budget: Budget) -> Explore
     let rests: HashSet<_> = seen.iter().filter_map(World::at_rest).collect();
     for rest in rests {
         explored.rests += 1;
-        for &judgment in rest.host.judgments() {
-            if judgment != Host::Nothing
+        for &judgment in rest.host.judgments(rest.foreign) {
+            if (judgment != Host::Nothing || rest.foreign)
                 && let Err(end) = rest.settles(model, kinds, judgment)
             {
                 explored.broken.entry("stuck").or_insert(end);
@@ -429,7 +449,7 @@ impl World {
         self.surroundings(model, broken, &mut out);
         for i in 0..4 {
             if self.net[i] > 0 {
-                for &judgment in self.host.judgments() {
+                for &judgment in self.host.judgments(self.foreign) {
                     self.arrives(model, i, judgment, broken, &mut out);
                 }
             }
@@ -451,10 +471,12 @@ impl World {
     /// The promises that the step from here to `next` breaks.
     fn breaks(&self, next: &World) -> impl Iterator<Item = &'static str> {
         let knew = matches!(next.told, Told::Result(Answer::Committed) | Told::Abandoned);
+        let dropped = next.told == Told::Dropped;
         let gone = next.names[ENTRY].now == File::Absent;
         let takes_effect = next.host.committed() && !self.host.committed();
         [
             ("late", takes_effect && next.second && !knew),
+            ("dropped", takes_effect && dropped),
             ("lost", gone && next.sent && next.told == Told::Nothing),
             (
                 "escaped",
@@ -524,6 +546,35 @@ impl World {
             next.stop_all();
             out.push(next);
         }
+        if self.budget.keys > 0 {
+            let mut next = *self;
+            next.budget.keys -= 1;
+            next.foreign = !self.foreign;
+            next.net = [0; 4];
+            for i in 0..4 {
+                next.loses_the_connection(model, i, broken);
+            }
+            out.push(next);
+        }
+    }
+
+    /// What the host says of the request when it is asked.
+    fn answer(&self, model: &Model) -> Answer {
+        match self.host.answer() {
+            Answer::Unknown => {
+                let stranded = match model.wrong {
+                    Wrong::DropsTheUnknown => true,
+                    Wrong::KeepsTheStranded => false,
+                    _ => self.foreign,
+                };
+                if stranded {
+                    Answer::Stranded
+                } else {
+                    Answer::Unknown
+                }
+            }
+            answer => answer,
+        }
     }
 
     /// End every process but those that did nothing yet, which may as well start later.
@@ -577,6 +628,7 @@ impl World {
                 locks,
                 waits,
                 history,
+                unknown,
                 check,
             } => {
                 let old = history != self.budget.restores;
@@ -634,6 +686,10 @@ impl World {
                     Step::CheckName => to(&next, Event::Done, locks),
                     Step::Sync | Step::SyncGone(_) => {
                         next.names[ENTRY].sync();
+                        // Said only now: until then a power loss could bring it back.
+                        if unknown {
+                            next.told = Told::Dropped;
+                        }
                         to(&next, Event::Done, locks);
                     }
                     Step::Check if entry == File::Damaged => {
@@ -644,7 +700,7 @@ impl World {
                         to(&next, Event::Unsendable(Unsendable::Instance), locks);
                     }
                     Step::Ask => {
-                        to(&next, Event::Host(self.host.answer()), locks);
+                        to(&next, Event::Host(self.answer(model)), locks);
                         to(&next, Event::Lost, locks);
                     }
                     Step::Send => {
@@ -655,6 +711,7 @@ impl World {
                             locks,
                             waits: true,
                             history,
+                            unknown,
                             check,
                         };
                         out.push(next);
@@ -740,6 +797,7 @@ impl World {
                 At::Work {
                     state,
                     history,
+                    unknown,
                     check,
                     ..
                 },
@@ -750,6 +808,12 @@ impl World {
         let history = match event {
             Event::Host(_) => self.budget.restores,
             _ => history,
+        };
+        let unknown = match event {
+            // Whatever the step makes of it: a request that the host does not know can still
+            // arrive.
+            Event::Host(answer) => matches!(answer, Answer::Unknown | Answer::Stranded),
+            _ => unknown,
         };
         let state = model.next(state, event);
         let trusts = model.wrong == Wrong::TrustsAbsence;
@@ -772,6 +836,8 @@ impl World {
                     Step::Record(_) | Step::SyncRecords(_) | Step::Give(_) => history,
                     _ => 0,
                 },
+                unknown: unknown
+                    && matches!(state.step(), Step::Unlink(None) | Step::SyncGone(None)),
                 check,
             },
         };
@@ -791,6 +857,7 @@ impl World {
                     Told::Nothing => self.sent || self.host.committed(),
                     Told::Result(answer) => answer != Answer::Committed && self.host.committed(),
                     Told::Abandoned => false,
+                    Told::Dropped => self.host.committed(),
                 };
                 if untold {
                     broken.entry("repeat").or_insert(*self);
@@ -862,6 +929,7 @@ impl World {
         let truth = match self.told {
             Told::Result(answer) => answer == self.host.answer(),
             Told::Abandoned => self.host == Host::Claim,
+            Told::Dropped => self.host == Host::Nothing && self.foreign,
             Told::Nothing => false,
         };
         let cleared = self.processes[0].at == At::Gone && self.names[ENTRY].now == File::Absent;
@@ -889,6 +957,7 @@ impl Process {
             locks,
             waits,
             history,
+            unknown,
             ..
         } = model.start(LIST).at
         else {
@@ -899,6 +968,7 @@ impl Process {
             locks,
             waits,
             history,
+            unknown,
             check: Some(made),
         };
     }
@@ -952,6 +1022,45 @@ fn a_grant_and_the_revocation_of_its_device() {
     for revocation in [REVOKE, FORCE, RESUME] {
         holds(&[MAKER, revocation, RESEND], new, moves);
         holds(&[MAKER, revocation, RERUN], new, moves);
+    }
+}
+
+/// The host has another key for a while, or for good (D116).
+#[test]
+fn a_command_and_the_key_of_the_host() {
+    let new = Host::Nothing;
+    let keys = Budget {
+        keys: 2,
+        ..budget(1, 0, 0)
+    };
+    holds(&[MAKER, ABANDON, RERUN], new, keys);
+    holds(&[MAKER, RESEND, ABANDON], new, keys);
+    let power = Budget {
+        losses: 1,
+        restores: 0,
+        ..keys
+    };
+    holds(&[MAKER, ABANDON, RERUN], new, power);
+    holds(
+        &[MAKER, RESEND, RERUN, ABANDON],
+        new,
+        Budget {
+            restores: 0,
+            ..keys
+        },
+    );
+
+    let kinds = [MAKER, ABANDON];
+    for (wrong, promise) in [
+        // The send that was lost arrives after it.
+        (Wrong::DropsTheUnknown, "dropped"),
+        // Nothing clears the entry.
+        (Wrong::KeepsTheStranded, "stuck"),
+    ] {
+        let mut model = Model::new(|_| false);
+        model.wrong = wrong;
+        let broken = explore(&model, &kinds, new, keys).broken();
+        assert!(broken.contains(promise), "{wrong:?}: {broken:?}");
     }
 }
 
