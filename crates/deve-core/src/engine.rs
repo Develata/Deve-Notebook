@@ -96,6 +96,7 @@ impl Engine {
         }
         #[cfg(feature = "testkit")]
         let _events = crate::Point::EventsBegin.enter();
+        let tip = self.views.tip();
         let events = match self.update_views(commit) {
             Ok(events) => events,
             Err(error) => {
@@ -104,6 +105,8 @@ impl Engine {
                 // the steps kept from it.
                 self.reader.stop_after_commit_error(&error);
                 self.views.clear();
+                // No view holds the failed commit: the tip stays before it.
+                self.views.restore_tip(tip);
                 return Err(error);
             }
         };

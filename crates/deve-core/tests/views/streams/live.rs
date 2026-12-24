@@ -4,7 +4,7 @@
 
 use super::*;
 use deve_core::{CommandAnswer, Session};
-use deve_ledger::store::{RequestStatus, StoreError};
+use deve_ledger::store::{RequestStatus, StoreError, ViewUpdateFault, with_view_update_fault};
 use deve_model::Target;
 use deve_model::request::{Command, CommandBase, EditInput, Splice};
 
@@ -1422,6 +1422,62 @@ fn a_replica_is_found_past_the_cuts_before_it() {
     assert!(e.test_take_stream_visits() <= count);
 }
 
+/// Where the maintenance of a later scope fails, after the tree was done, no
+/// step and no mark stay, with either class of error.
+#[test]
+fn a_later_scope_that_fails_leaves_no_step_and_no_mark() {
+    for io in [true, false] {
+        let w = World::build();
+        let (_dir, mut e, scope) = long_document(&w, u64::MAX);
+        let mut tree = Follower::open(&mut e, MAIN, Scope::Tree);
+        let mut text = Follower::open(&mut e, MAIN, scope);
+        e.view_get(MAIN, &At::Tip, Scope::Tree, None, NonZeroUsize::MIN)
+            .unwrap();
+        read_tip(&mut e, scope);
+        assert_eq!((tree.drain(&mut e), text.drain(&mut e)), (0, 0));
+        assert_eq!(e.test_marks(), 2);
+        let mut node = w.get("c0").op.clone();
+        node.intent = IntentId::from_u64(9300);
+        node.parents = [w.id("c0")].into();
+        let Payload::Move(moved) = &mut node.payload else {
+            panic!("{:?}", node.payload)
+        };
+        moved.name = "other.md".into();
+        let node = signed(node, "D1");
+        let op = prepends(&w, &mut e, 1, 0).remove(0);
+        let ops = [&node, &op];
+        let at = e.delivery_position();
+        let reader = e.test_reader();
+        let settle = |e: &mut Engine| {
+            e.settle_command(request(1), repo("R1"), [1; 32], CLOCK, |_| {
+                Ok(plan(&ops, None))
+            })
+            .map(|_| ())
+        };
+        // The tree is the first scope: its update is done and its record kept
+        // before the document's update, the second entry, and record.
+        if io {
+            let fault = ViewUpdateFault::Io;
+            let settled = with_view_update_fault(2, fault, || settle(&mut e));
+            assert!(matches!(settled, Err(StoreError::Io(_))), "{settled:?}");
+        } else {
+            e.test_spoil_next_record();
+            let settled = settle(&mut e);
+            assert!(
+                matches!(settled, Err(StoreError::StoreCorrupt("stream run"))),
+                "{settled:?}"
+            );
+        }
+        assert_eq!(e.test_marks(), 0);
+        assert!(e.test_cache_charges().entries.is_empty());
+        assert_eq!(e.delivery_position(), at);
+        assert!(matches!(
+            reader.initialized(),
+            Err(StoreError::StoreStopped)
+        ));
+    }
+}
+
 #[test]
 fn a_reported_run_the_view_does_not_hold_fails_the_commit() {
     a_run_the_view_does_not_hold(Engine::test_spoil_next_update);
@@ -1446,6 +1502,7 @@ fn a_run_the_view_does_not_hold(spoil: fn(&mut Engine)) {
     let reader = e.test_reader();
     let op = prepends(&w, &mut e, 1, 0).remove(0);
     let ops = [&op];
+    let at = e.delivery_position();
     spoil(&mut e);
     let settled = e.settle_command(request(1), repo("R1"), [1; 32], CLOCK, |_| {
         Ok(plan(&ops, None))
@@ -1456,6 +1513,7 @@ fn a_run_the_view_does_not_hold(spoil: fn(&mut Engine)) {
         settled.map(|_| ())
     );
     assert!(events.try_recv().is_err(), "an event of the commit");
+    assert_eq!(e.delivery_position(), at, "a position no view holds");
     assert!(matches!(
         reader.initialized(),
         Err(StoreError::StoreStopped)

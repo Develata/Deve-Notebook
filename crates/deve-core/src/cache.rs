@@ -504,6 +504,12 @@ impl Views {
         self.tip
     }
 
+    /// Takes the tip back to `position`, after a commit whose maintenance
+    /// failed. The engine has stopped.
+    pub(crate) fn restore_tip(&mut self, position: DeliveryPosition) {
+        self.tip = position;
+    }
+
     /// Takes what is kept of `key` at `position`.
     pub(crate) fn take_cut(&mut self, key: Key, position: DeliveryPosition) -> Option<Cut> {
         match self.remove(&At(key, position.number))?.replica {
