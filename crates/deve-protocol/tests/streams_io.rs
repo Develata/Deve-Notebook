@@ -1027,19 +1027,43 @@ fn a_subscription_counts_until_its_reset_is_taken() {
             feed(&mut s, &push).unwrap();
         }
     }
-    let refused = s.start(&open());
-    assert!(matches!(refused, Err(Failure::State)), "{refused:?}");
-    // The snapshot before the reset is kept, and taking it frees nothing.
-    assert!(matches!(s.event(), Some(Event::Installable(_))));
-    assert!(s.start(&open()).is_err());
-    assert!(matches!(
-        s.event(),
-        Some(Event::Reset {
-            subscription: 1,
-            ..
-        })
-    ));
+    let resume = Call::StreamResume(StreamResume {
+        branch: BRANCH,
+        scope: Scope::Doc(DOC),
+        cursor: Bytes(vec![1]),
+        frontier_fingerprint: version(1, false).fingerprint,
+        window_bytes: WINDOW,
+    });
+    for call in [open(), resume] {
+        let refused = s.start(&call);
+        assert!(matches!(refused, Err(Failure::State)), "{refused:?}");
+    }
+    // Closing an ended subscription gives it up: its reset and its place go.
+    let close = Call::StreamClose(StreamClose { subscription: 2 });
+    s.start(&close).unwrap();
+    let closed = Reply::StreamClose(Empty {});
+    let call = (limit + 2).to_string();
+    s.receive(&Outgoing::Result(&call, &closed).to_json())
+        .unwrap();
     s.start(&open()).unwrap();
+    // Each reset is all that is left of its subscription.
+    let offered: Vec<(bool, u32)> = std::iter::from_fn(|| s.event())
+        .map(|event| match event {
+            Event::Installable(done) => (false, done.subscription),
+            Event::Reset { subscription, .. } => (true, subscription),
+        })
+        .collect();
+    let ended = (1..=limit).filter(|&id| id != 2).map(|id| (true, id));
+    assert_eq!(offered, ended.collect::<Vec<_>>());
+}
+
+/// A session that is closed offers nothing that was staged.
+#[test]
+fn a_closed_session_offers_nothing() {
+    let mut s = wide_snapshot();
+    // Messages 1 and 2 are a whole snapshot; 3 is missing.
+    assert!(feed(&mut s, &insert(1, 4, 0, "ab")).is_err() && s.closed());
+    assert!(s.event().is_none());
 }
 
 /// What follows a version without heads is kept as it came, up to the window:

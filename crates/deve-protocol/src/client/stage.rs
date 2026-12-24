@@ -16,7 +16,8 @@ pub enum Event {
     /// A whole snapshot or commit. Install it with its version's heads, then
     /// acknowledge it with [Client::installed](super::Client::installed).
     Installable(Installable),
-    /// The subscription has ended, and what was staged for it is gone.
+    /// The subscription has ended: what was staged for it, ready and not taken
+    /// included, is gone.
     Reset {
         /// Which subscription.
         subscription: u32,
@@ -207,6 +208,8 @@ impl Streams {
             s.wide = None;
             // No credit is owed for a subscription that is over.
             s.part = s.acked;
+            self.events
+                .retain(|e| !matches!(e, Event::Installable(i) if i.subscription == id));
             self.events.push_back(Event::Reset {
                 subscription: id,
                 code: r.code,

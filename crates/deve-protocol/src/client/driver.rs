@@ -40,8 +40,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     /// Send one typed request. A `stream.open` or `stream.resume` is
     /// [Failure::State], and not sent, while there are as many subscriptions
     /// as the `subscriptions` given to [Client::connect]. One that ended
-    /// counts until its reset has been taken, so what is kept of ended
-    /// subscriptions stays within the limit times a window.
+    /// counts until its reset has been taken or it is closed. A reset keeps
+    /// nothing else of it, so at most that many resets wait.
     pub async fn call(&mut self, call: &Call<'_>) -> Result<Response<'_>, Failure> {
         let payload = self.session.start(call)?;
         self.round(payload).await

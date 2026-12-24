@@ -103,8 +103,12 @@ impl Session {
             streams: stage::Streams::default(),
         }
     }
-    /// The next snapshot, commit or reset that is complete.
+    /// The next snapshot, commit or reset that is complete. A closed session
+    /// offers none.
     pub fn event(&mut self) -> Option<Event> {
+        if self.closed {
+            return None;
+        }
         self.streams.event()
     }
     /// Limits negotiated by hello.
