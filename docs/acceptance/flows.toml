@@ -7856,7 +7856,7 @@ external = { artifact = "target/acceptance/{source_sha}/p8/build_model_wasm.json
 
 [[flows]]
 id = "phase2_legacy_mapping"
-outcome = "An audit of Phase 2 legacy cases finds exactly one documented disposition per case: a replacement test, a later phase or an owner-approved retirement."
+outcome = "An audit of Phase 2 legacy cases finds exactly one documented disposition per case: a replacement test, a named part of Phase 2, a later phase or an owner-approved retirement."
 surface = "external"
 audience = "both"
 phase = "2"
