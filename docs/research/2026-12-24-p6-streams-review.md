@@ -173,4 +173,19 @@ This round supersedes, above: 1 of the third review where it says that the `Halt
 
 **Controls** of this round, fifteen, each failing its test: no `Halt` at registration; the watch before the broadcast; a failed `hello` answered on the I/O thread; a driver that takes a cause after a Close; a Close without its cause; the restoration's error first; an ack past a held end; an event before what is owed; what is owed always from the first subscription; an ack owed past an event not taken; late bytes taken; a reset that keeps its room; a closed session that keeps its staging; the host's stop said before the broadcast; a Close issued with work still in the list.
 
-**Review of these fixes.** The change to `deve-ledger` (B4, `471a34995`) gets one look of its own by Codex before the part lands (D121 (1)). The rest, in `deve-protocol` and the host, has no independent review.
+**Review of these fixes.** The change to `deve-ledger` (B4, `471a34995`) got one look of its own by Codex (D121 (1)), below. The rest, in `deve-protocol` and the host, has no independent review; the session that merges read the host's change (`f9f297b87`).
+
+## A look at the ledger change
+
+- **What was reviewed:** `471a34995`, B4's change. **Reviewer:** Codex, read-only. **Result:** the change holds (the order of the cleanup, the resident state, the stop, which error comes first). One defect that was there before, and two faults of tests.
+
+| # | Finding | Answer |
+|---|---|---|
+| 1 | Corruption that redb itself finds, in an operation's error or in a commit's, was reported as `StoreIo`, though O5 keeps that code for a storage error that is not corruption, and opening a store already named it `StoreCorrupt`. | Real. `StoreError::class` is the one sorting, and the host's codes, the stops and the stream page ask it. The error keeps what was found. A rebuild that found it left the store open, and so did a read; both stop now (`errors_redb_finds_are_classed_as_its_own`, `corruption_redb_finds_stops_a_commit`, `corruption_redb_finds_stops_a_rebuild`, `ipc_redb_corruption_stop`). |
+| 2 | B4's test passed with the judgment returned before the restoration was tried. | Real. It now counts the fault points passed and the trial's applies, finds the handle stopped before it is dropped, uses a first error of a second kind and fails the restoration after a signer's failure. |
+| 3 | The testkit's injected engine faults replaced a real error. | Real. They take the place of a success only. |
+
+**Controls,** six, each failing its test: redb's error without its class; a commit's without it; a read stopping on this crate's corruption only; a rebuild doing so; the host naming by variant; the judgment returned before the restoration.
+
+The repair of 1 is new ledger code and gets the same look before the part lands.
+
