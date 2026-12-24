@@ -22,8 +22,9 @@ pub struct Rebased {
 ///   behind a stretch that the step replaced stays behind the replacement, and
 ///   a queued replacement stays behind what the step inserted directly before.
 ///
-/// [`Role::Caret`](crate::Role::Caret) follows the same rules, so the caret
-/// stays with the text it stands at.
+/// [`Role::Caret`](crate::Role::Caret) is where a queued insertion goes, not
+/// where a queued replacement does. A caret behind either is behind text of
+/// `queued`, so it is carried by `Rebased::step` and stays with that text.
 pub fn rebase(queued: &Changes, step: &Changes) -> Result<Rebased, ChangeError> {
     if queued.len_before() != step.len_before() {
         return Err(ChangeError::WrongLength {

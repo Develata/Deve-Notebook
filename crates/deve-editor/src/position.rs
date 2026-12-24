@@ -20,8 +20,9 @@ pub struct Byte(pub usize);
 /// else inserts at that place the position ends up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
-    /// A caret, or text of the user that waits there. It stays before inserted
-    /// text, but after text that replaced what was directly before it.
+    /// A caret, or a plain insertion of the user that waits there. It stays
+    /// before inserted text, but after text that replaced what was directly
+    /// before it.
     Caret,
     /// The start of a selection. It stays after, so the inserted text is not
     /// selected.

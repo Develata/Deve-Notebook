@@ -74,7 +74,6 @@ fn the_cases_are_not_empty() {
         "unknown, not committed",
     ] {
         let count = seen.get(what).copied().unwrap_or_default();
-        println!("{what}: {count}");
         assert!(count >= 20, "{what}: {count}");
     }
 }

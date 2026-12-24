@@ -218,7 +218,8 @@ A gap is the place between two kept characters. In a step, a gap can lose a dele
 
 | Position | Side |
 |---|---|
-| The caret (an empty selection), and pending own text | before it; but after it when `a < b` and `p = b`, so a caret behind a replaced word stays behind the new word |
+| The caret (an empty selection), and a pending plain insertion | before it; but after it when `a < b` and `p = b`, so a caret behind a replaced word stays behind the new word |
+| A pending replacement, by the start of what it replaces | after it (rule 5) |
 | The start of a selection | after it |
 | The end of a selection | before it |
 
@@ -467,12 +468,14 @@ A key in the large document takes at most 12 allocations more than in the small 
 |---|---|
 | Others' text first in a shared gap | algebra, two hosts |
 | A queued replacement before others' text | algebra, two hosts |
-| Own labels ignored | algebra, replay, two hosts |
+| Own labels ignored | algebra, two hosts, and replay by the assertion of Claim 1 |
 | A wrong label not reported | algebra |
 | An emptied selection grows to a cluster | algebra |
 | The caret stays inside a cluster | algebra, replay |
 | Text at the edge of a selection gets selected | algebra |
 | A caret behind a replaced word jumps before it | algebra |
+| The caret is carried over the host's change and not over the step; the caret keeps its number | replay, by the assertions of Claim 3 |
+| The caret goes behind text inserted at it | algebra. Not by the replay: Claim 3 allows both sides. |
 | A snapshot without labels | replay |
 | A snapshot replaces the whole text | algebra |
 | A refused edit leaves no draft | replay, two hosts |
@@ -484,8 +487,8 @@ A key in the large document takes at most 12 allocations more than in the small 
 | A cluster ends with its chunk; a word window trusts its cut | unit tests |
 | The test ledger breaks sibling ties the other way | **not** by the replay, as expected: the rule holds for any one order. By the comparison below. |
 
-**The test ledger against the real engines, run once, not a standing test** (2026-12-24, seeds `0x6ae0050000` and up, on `main` at `4341751f6`): 4,000 random histories with 43,036 ops (30,458 inserts, 8,171 deletes, 2,918 undos, 1,489 redos). The texts of all 47,036 versions are equal to those of `ReferenceText` and of `EgWalkerText`, and 29,751 of them have hidden characters. Four wrong ledgers were each found: ties the other way, no right origins, an undo that hits what it had not seen, a redo that does nothing. It is not a standing test because the crate may not depend on `deve-crdt`, not even for tests, without a decision (owner question 7).
+**The test ledger against the real engines, run once, not a standing test** (2026-12-24, seeds `0x6ae0050000` and up, with `deve-crdt` as in this branch's base `4341751f6`): 4,000 random histories with 43,036 ops (30,458 inserts, 8,171 deletes, 2,918 undos, 1,489 redos). The texts of all 47,036 versions are equal to those of `ReferenceText` and of `EgWalkerText`, and 29,751 of them have hidden characters. Four wrong ledgers were each found: ties the other way, no right origins, an undo that hits what it had not seen, a redo that does nothing. It is not a standing test because the crate may not depend on `deve-crdt`, not even for tests, without a decision (owner question 7).
 
 **Ran:** the six [acceptance commands](#acceptance-commands), all without findings. The dependency tree names no other Deve crate and no `redb`.
 
-**Not run:** the workspace gates (the orchestrator's), Linux, and anything against a real host.
+**Not run:** the workspace gates (the orchestrator's) with their Linux clippy, the tests on Linux, wasm or iOS (the last two were only checked by the compiler), and anything against a real host.
