@@ -534,14 +534,17 @@ impl Engine {
     /// does not hold is corruption.
     pub(crate) fn keep_step(&mut self, record: Recorded) -> Result<()> {
         let key = (record.scope.target(), record.branch);
+        // The cache may have dropped the view the commit updated: then there
+        // is nothing to read the step from, and the cut stays as it is.
+        if !self.views.live_holds(key, record.next) {
+            return Ok(());
+        }
         let changes = match record.delta {
             RecordedDelta::Text(runs) => {
                 let runs = join(runs);
                 #[cfg(feature = "testkit")]
                 let runs = self.test_spoiled(runs);
-                let Some(view) = self.views.live_text(key, record.next) else {
-                    return Ok(());
-                };
+                let view = self.views.live_text(key, record.next).ok_or_else(missing)?;
                 let bytes = text_bytes(view, &runs)?;
                 Changes::Text { runs, bytes }
             }

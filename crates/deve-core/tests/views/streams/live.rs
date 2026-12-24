@@ -1238,6 +1238,38 @@ fn a_recorded_step_drops_the_replica_held_at_its_position() {
     assert_eq!(e.take_view_work().loads, 0);
 }
 
+/// A tree step is kept only beside the live tree it was made from.
+#[test]
+fn a_tree_step_is_not_kept_without_its_live_tree() {
+    let w = World::build();
+    let (proposal, tree) = (branch("B"), Scope::Tree);
+    let prepare = |budget| {
+        let (directory, mut e) = engine(budget);
+        bootstrap(&mut e, &w);
+        let mut stream = Follower::open(&mut e, proposal, tree);
+        e.view_get(proposal, &At::Tip, tree, None, NonZeroUsize::MIN)
+            .unwrap();
+        assert_eq!(stream.drain(&mut e), 0);
+        (directory, e, stream)
+    };
+    let of_the_proposal = |e: &Engine| {
+        let entries = e.test_cache_charges().entries;
+        let of_it = entries.iter().filter(|c| c.branch == proposal);
+        of_it
+            .map(|c| (c.position, c.bytes.unwrap()))
+            .collect::<Vec<_>>()
+    };
+    let (_directory, e, _) = prepare(u64::MAX);
+    let [(None, empty)] = of_the_proposal(&e)[..] else {
+        panic!("{:?}", of_the_proposal(&e))
+    };
+    // Room for the empty tree and not for it with a node.
+    let (_directory, mut e, mut stream) = prepare(empty);
+    admit_names(&mut e, &w, &["c0"]);
+    assert_eq!(of_the_proposal(&e), []);
+    assert_eq!(stream.drain(&mut e), 1);
+}
+
 /// A recorded run the live view does not hold is corruption found after the
 /// commit: the call answers `StoreCorrupt`, no event of the commit is
 /// published, the handle stops, and the commit stands.
