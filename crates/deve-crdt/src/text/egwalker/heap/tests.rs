@@ -333,6 +333,7 @@ fn heap_of_a_chunked_list_is_exact() {
                         list = list.clone();
                     }
                     (0..more as u32).for_each(|i| list.push(i));
+                    list.check().unwrap();
                     let want = list.heap();
                     assert_eq!(freed(list), want, "{grown}, {kept}, {clone}, {more}");
                 }

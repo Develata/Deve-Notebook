@@ -22,7 +22,8 @@
 //! std. The tests hold them against the allocator, on their own. One thing
 //! under the first is not promised either: that `Vec::reserve_exact` and
 //! `with_capacity` give no more than was asked, so that a full chunk of a
-//! `Chunked` has exactly its size. The tests and a debug assertion hold it.
+//! `Chunked` has exactly its size. `push` asserts it in debug builds for
+//! each chunk it has filled, and `Chunked::check` for all.
 
 use std::collections::{BTreeMap, HashMap};
 

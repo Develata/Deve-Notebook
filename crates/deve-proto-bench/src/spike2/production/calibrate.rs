@@ -17,6 +17,10 @@ const COLD_SAMPLES: usize = 20;
 const CONTROL_ROUNDS: u64 = 2048;
 const FIT_SHAPE: [u64; 4] = [95, 4, 35, 4096];
 const PLACEHOLDER: [u64; 4] = [600, 8, 32, 4096];
+/// The store's charge at P2d: bytes for each event, inserted scalar and
+/// parent link, and a fixed part. The store charges the heap itself now
+/// (D106); this repeats P2d's record.
+const P2D: [u64; 4] = [108, 5, 40, 4644];
 
 #[derive(Serialize)]
 struct Sample {
@@ -32,6 +36,7 @@ struct Sample {
     resident_heap_bytes: Option<u64>,
     heap_bytes_per_op: f64,
     placeholder_charge: u64,
+    /// By [`P2D`], as the store charged then.
     store_charge: u64,
     store_charge_over_heap: f64,
     cold_to_judging: Percentiles,
@@ -148,7 +153,7 @@ pub(in crate::spike2) fn cmd(args: &Args) -> Result<()> {
         "cold_to_judging": percentiles(&to_judging),
         "cold_to_visible": percentiles(&to_visible),
         "placeholder_coefficients": PLACEHOLDER,
-        "store_coefficients": JudgingReplica::COEFFICIENTS,
+        "store_coefficients": P2D,
         "fit": {
             "shape": FIT_SHAPE, "largest_heap_over_shape_charge": heap as f64 / base as f64,
             "coefficients_rounded_up": fitted, "charge_over_heap_by_input": ratios,
@@ -188,25 +193,22 @@ fn sample(
             .load_judging(id)?
             .context("nonempty calibration document")?;
         let reading = measure_drop(replica)?;
-        if let Some((totals, _, _)) = heap {
+        if let Some((totals, _)) = heap {
             ensure!(totals == reading.0, "cold load changed history");
         }
         // A map's internal placement may vary between replays. Keep the largest
         // released heap seen on this input.
-        if heap.is_none_or(|(_, _, bytes)| bytes < reading.2) {
+        if heap.is_none_or(|(_, bytes)| bytes < reading.1) {
             heap = Some(reading);
         }
         judging.push(loaded.as_nanos().try_into()?);
         visible.push(materialized.as_nanos().try_into()?);
     }
-    let (totals, charge, cold_heap_max_bytes) = heap.context("cold samples")?;
+    let (totals, cold_heap_max_bytes) = heap.context("cold samples")?;
     let resident_heap_bytes = if let Some(warm) = store.metrics_take_replica(id)? {
         let reading = measure_drop(warm)?;
-        ensure!(
-            reading.0 == totals && reading.1 == charge,
-            "warm and cold charge disagree"
-        );
-        Some(reading.2)
+        ensure!(reading.0 == totals, "warm and cold totals disagree");
+        Some(reading.1)
     } else {
         None
     };
@@ -219,6 +221,7 @@ fn sample(
     all_judging.extend(&judging);
     all_visible.extend(&visible);
     let [events, chars, parent_links] = totals;
+    let charge = estimate(P2D, totals);
     Ok(Sample {
         cut: cut.into(),
         label: label.into(),
@@ -239,9 +242,8 @@ fn sample(
     })
 }
 
-fn measure_drop(replica: JudgingReplica) -> Result<([u64; 3], u64, u64)> {
+fn measure_drop(replica: JudgingReplica) -> Result<([u64; 3], u64)> {
     let totals = replica.totals();
-    let charge = replica.charge().context("charge overflow")?;
     // No transaction, iterator, output or cache operation shares this window.
     let before = alloc_count::live_bytes();
     drop(replica);
@@ -249,7 +251,7 @@ fn measure_drop(replica: JudgingReplica) -> Result<([u64; 3], u64, u64)> {
         .checked_sub(alloc_count::live_bytes())
         .context("heap grew during drop")?;
     ensure!(freed > 0, "replica freed no heap");
-    Ok((totals, charge, freed as u64))
+    Ok((totals, freed as u64))
 }
 
 pub(super) fn agent(meta: &SetupMeta) -> Result<Writer> {
