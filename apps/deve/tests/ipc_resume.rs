@@ -7,7 +7,7 @@ mod common;
 use common::{
     Fixture, Running, WAIT,
     faults::damage_delivery,
-    host::{Host, command, run, status},
+    host::{Host, command, hello, run, status},
     reads::{Peer, committed, invalid, make, node, refused},
     streams::*,
 };
@@ -565,6 +565,20 @@ fn ipc_snapshot_too_large() {
     });
 }
 
+/// A peer whose own number of subscriptions is `most`.
+async fn holding(f: &Fixture, host: &Host<'_>, most: u32) -> Peer {
+    let limits = HostLimits {
+        subscriptions: most,
+        ..host.limits.clone()
+    };
+    let io = host.stream().await;
+    let mut c = Client::connect(io, &limits, f.repo, f.instance())
+        .await
+        .unwrap();
+    accepted(&mut c, &hello()).await;
+    c
+}
+
 #[test]
 fn ipc_subscription_limits() {
     let full = Error::ResourceExhaustedSubscriptions(Empty {});
@@ -580,7 +594,9 @@ fn ipc_subscription_limits() {
             let mut scene = scene(&f, &host).await;
             let follower = follow(&host, scene.scope()).await;
             let (cursor, fingerprint) = (follower.cursor, follower.fingerprint);
-            let mut sub = peer(&host).await;
+            // A peer that would hold more than the host admits, so that the
+            // refusal is the host's.
+            let mut sub = holding(&f, &host, 8).await;
             let first = subscribe(&mut sub, &open(Scope::Tree, SMALL)).await;
             let second = subscribe(&mut sub, &open(scene.scope(), SMALL)).await;
             for _ in 0..2 {

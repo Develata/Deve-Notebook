@@ -7330,7 +7330,7 @@ tests = [{ binary = "deve::ipc_streams", test = "ipc_ack_behind_calls" }]
 
 [[flows]]
 id = "ipc_subscription_limits"
-outcome = "Opening or resuming a stream past the number of streams or the total window is refused with ResourceExhausted:Subscriptions, the open ones go on, and after one closes the same call succeeds."
+outcome = "Opening or resuming a stream past the number of streams or the total window is refused with ResourceExhausted:Subscriptions, the open ones go on, and after one closes the same call succeeds. The client library refuses the call itself at its own number of streams, ended ones not yet taken included."
 surface = "ipc"
 audience = "both"
 phase = "2"
@@ -7341,7 +7341,7 @@ covers = ["O10", "stream.open", "ResourceExhausted:Subscriptions"]
 state = "required"
 mode = "automated"
 lane = "linux+macos"
-tests = [{ binary = "deve::ipc_resume", test = "ipc_subscription_limits" }]
+tests = [{ binary = "deve::ipc_resume", test = "ipc_subscription_limits" }, { binary = "deve-protocol::streams_io", test = "a_subscription_counts_until_its_reset_is_taken" }]
 
 [[flows]]
 id = "ipc_view_update_failure"
