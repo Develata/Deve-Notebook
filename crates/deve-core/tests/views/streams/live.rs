@@ -1014,6 +1014,8 @@ fn a_stream_read_renews_the_live_view() {
     let (_dir, mut e, _, [a, b, c]) = three_documents(0);
     let mut stream = Follower::open(&mut e, MAIN, Scope::Document(a));
     assert_eq!(stream.drain(&mut e), 0);
+    // The other view is used since the stream's page at the tip.
+    read_tip(&mut e, Scope::Document(b));
     // A signed entry: no command reads the view.
     let version = e.stream_open(MAIN, Scope::Document(a)).unwrap().1;
     let heads = e
@@ -1029,7 +1031,8 @@ fn a_stream_read_renews_the_live_view() {
     op.auth_deps = [OpId(a.0)].into();
     op.intent = IntentId::from_u64(8000);
     admit(&mut e, &[&signed(op, "D1")]);
-    assert_eq!(stream.drain(&mut e), 1);
+    // The commit's one page and none at the tip, which renews the view too.
+    assert!(matches!(stream.page(&mut e, u32::MAX).1, Did::Commit(..)));
     assert_eq!(e.test_recorded_served(), 1);
     read_tip(&mut e, Scope::Document(c));
     assert!(resident(&e, a), "the document being streamed stays");
@@ -1065,6 +1068,10 @@ fn a_tree_stream_renews_the_live_tree_of_a_proposal() {
         read_tip(&mut e, Scope::Document(doc));
     }
     assert_eq!(stream.drain(&mut e), 0);
+    // The documents are used since the stream's page at the tip.
+    for doc in [a, b] {
+        read_tip(&mut e, Scope::Document(doc));
+    }
     let mut op = w.get("c0").op.clone();
     let k = &w.get("k1").op;
     (op.branch, op.signer, op.author, op.grant) = (proposal, k.signer, k.author, k.grant);
@@ -1076,7 +1083,7 @@ fn a_tree_stream_renews_the_live_tree_of_a_proposal() {
     };
     moved.name = "proposal.md".into();
     admit(&mut e, &[&signed(op, "K")]);
-    assert_eq!(stream.drain(&mut e), 1);
+    assert!(matches!(stream.page(&mut e, u32::MAX).1, Did::Commit(..)));
     assert_eq!(e.test_recorded_served(), 1);
     read_tip(&mut e, Scope::Document(c));
     assert!(e.test_cache_state(proposal, tree).is_some());

@@ -96,6 +96,7 @@ Controls for the four strengthened ones, each failing at its assertion: every co
 | the pre-trim test renewed the live view by a page at the tip | it takes the commit's one page; the old form did not fail without what it tests |
 | the differential compared version fingerprints over repetitive text | the text and the tree a client builds from the pushes are what a snapshot shows, and every step writes its own text |
 | the catch-up test required no write while it caught up | at least three. This holds the test, not a line of the product: with both bounds of a run taken off the host it still passes, since the session takes no more than `run_pushes` of a run |
+| the two tests of the renewal on a stream's read passed without it, since a page at the tip renews the view too (step 1's controls, run again, found it) | they use the other views again after that page, and take the commit's one page |
 | V1: no test races two creators | `crash_create_racing_create`: without the publication lock the second clears the first one's temporary file away |
 | V2: no failure is injected into the session refresh after a write | `a_failed_session_refresh_keeps_the_settled_answer` |
 | V3: what runs of pushes hold and peak at | goes to part 9 |
