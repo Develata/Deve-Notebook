@@ -958,6 +958,33 @@ fn installables(s: &mut Session) -> Vec<u64> {
         .collect()
 }
 
+/// A caller without [Client] installs through the session, and only the held
+/// end releases what follows it.
+#[test]
+fn a_session_releases_a_held_end_once_installed() {
+    let mut s = wide_snapshot();
+    feed(&mut s, &end(3, 0)).unwrap();
+    let Some(Event::Installable(snapshot)) = s.event() else {
+        panic!("the held snapshot")
+    };
+    assert!(s.event().is_none());
+    // An earlier end, installed again, releases nothing.
+    let older = Installable {
+        subscription: 1,
+        message: 1,
+        version: version(1, false),
+        cursor: Bytes(vec![1]),
+        content: Content::Snapshot(Vec::new()),
+    };
+    for (id, done, released) in [("3", &older, vec![]), ("4", &snapshot, vec![3])] {
+        let sent = s.installed(done).unwrap();
+        assert!(sent.contains("stream.ack"), "{sent}");
+        let answered = Outgoing::Result(id, &Reply::StreamAck(Empty {})).to_json();
+        assert!(s.receive(&answered).unwrap().is_some());
+        assert_eq!(installables(&mut s), released, "{id}");
+    }
+}
+
 /// What follows a version without heads is kept as it came, up to the window:
 /// more is the host's fault, and a reset needs no install.
 #[test]

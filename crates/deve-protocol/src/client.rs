@@ -67,8 +67,8 @@ struct Pending {
     tree: bool,
     /// A `stream.ack`: its subscription and message.
     acks: Option<(u32, u64)>,
-    /// The end that this `stream.ack` installs, when `Client::installed`
-    /// sent it.
+    /// The end that this `stream.ack` installs, when [Session::installed]
+    /// made it.
     installs: Option<u64>,
 }
 
@@ -118,11 +118,19 @@ impl Session {
         self.closed
     }
 
-    /// The outstanding `stream.ack` installs the end `message`.
-    fn installing(&mut self, message: u64) {
+    /// The `stream.ack` that says `done` is installed. Once the host answers
+    /// it, what was kept past a version without heads is staged. A plain
+    /// `stream.ack` made with [Session::start] releases nothing.
+    pub fn installed(&mut self, done: &Installable) -> Result<String, Failure> {
+        let payload = self.start(&Call::StreamAck(StreamAck {
+            subscription: done.subscription,
+            consumed_message: done.message,
+            applied_cursor: Some(done.cursor.clone()),
+        }))?;
         if let Some(pending) = &mut self.pending {
-            pending.installs = Some(message);
+            pending.installs = Some(done.message);
         }
+        Ok(payload)
     }
 
     /// Encode a single call. Use bind for proofs and the upload helpers

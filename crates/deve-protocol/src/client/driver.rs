@@ -136,13 +136,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
 
     /// Acknowledge a snapshot or commit as installed.
     pub async fn installed(&mut self, done: &Installable) -> Result<Response<'_>, Failure> {
-        let ack = Call::StreamAck(StreamAck {
-            subscription: done.subscription,
-            consumed_message: done.message,
-            applied_cursor: Some(done.cursor.clone()),
-        });
-        let payload = self.session.start(&ack)?;
-        self.session.installing(done.message);
+        let payload = self.session.installed(done)?;
         self.round(payload).await
     }
 
