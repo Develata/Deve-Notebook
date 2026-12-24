@@ -19,7 +19,7 @@ use deve_ledger::store::{
     DeliveryHeads, DeliveryPosition, LiveCutInvalid, Result, StoreError, TextView, TreeView,
     frontier_heap_bytes,
 };
-use deve_model::{BranchId, Frontier, OpId, Target};
+use deve_model::{BranchId, Frontier, Target};
 
 /// Where a stream has got to in the commit after its position: a change of
 /// that commit's list, and the scalars already taken of it.
@@ -597,7 +597,7 @@ impl Engine {
         if std::mem::take(&mut self.spoil_record) {
             runs.push(RunEdit::Insert {
                 pos: 0,
-                op: OpId([0xff; 32]),
+                op: deve_model::OpId([0xff; 32]),
                 offset: 0,
                 len: 1,
             });
