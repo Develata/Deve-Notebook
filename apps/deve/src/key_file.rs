@@ -1,7 +1,7 @@
 //! Descriptor-relative Unix key-file publication.
 
 use std::ffi::{CStr, CString};
-use std::fs::{DirBuilder, File, OpenOptions, Permissions};
+use std::fs::{DirBuilder, File, Metadata, OpenOptions, Permissions};
 use std::io::{self, Seek};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -44,12 +44,36 @@ pub(crate) fn sync_parent(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "owner")]
 pub(crate) fn filename(path: &Path) -> io::Result<CString> {
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "expected a key filename"))?;
     CString::new(name.as_bytes()).map_err(io::Error::other)
+}
+
+/// Whether a directory was made, or was there.
+fn made(result: io::Result<()>) -> io::Result<bool> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Refuse an open file that is not a regular one of this user alone, mode 0600.
+pub(crate) fn check_private_file(file: &File) -> io::Result<()> {
+    let metadata = file.metadata()?;
+    if !metadata.is_file()
+        || metadata.uid() != uid()
+        || metadata.mode() & 0o7777 != 0o600
+        || crate::acl::allows_others(file)?
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "expected a private regular file owned by the current UID",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn check_path(path: &Path) -> io::Result<()> {
@@ -146,35 +170,97 @@ impl Directory {
         &self.0
     }
 
+    /// The directory above. Looking takes no right to read it, which a user may lack.
+    fn above(&self) -> io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        let look = libc::O_PATH | libc::O_DIRECTORY;
+        #[cfg(not(target_os = "linux"))]
+        let look = libc::O_SEARCH;
+        self.open_at(c"..", look).map(Self)
+    }
+
+    /// Whether it is one of `data`, or below one. Directories are compared by what they are,
+    /// not by name, so no link, mount or letter case hides one. The way up is from each open
+    /// directory to its own parent: nobody who moves one meanwhile leads it elsewhere.
+    pub(crate) fn inside(&self, data: &[&Path]) -> io::Result<bool> {
+        let which = |meta: Metadata| (meta.dev(), meta.ino());
+        let mut known = Vec::with_capacity(data.len());
+        for path in data {
+            match path.metadata() {
+                Ok(meta) => known.push(which(meta)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let mut here = self.again()?;
+        loop {
+            let this = which(here.0.metadata()?);
+            if known.contains(&this) {
+                return Ok(true);
+            }
+            let above = here.above()?;
+            // Only the top is its own parent.
+            if which(above.0.metadata()?) == this {
+                return Ok(false);
+            }
+            here = above;
+        }
+    }
+
+    /// The same open directory once more.
+    pub(crate) fn again(&self) -> io::Result<Self> {
+        self.0.try_clone().map(Self)
+    }
+
     pub(crate) fn open_or_create_private(path: &Path) -> io::Result<Self> {
         check_path(path)?;
-        let created = match DirBuilder::new().mode(0o700).create(path) {
-            Ok(()) => true,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
-            Err(error) => return Err(error),
-        };
-        let directory = Self::open_private(path)?;
-        if created {
-            directory.0.set_permissions(Permissions::from_mode(0o700))?;
-        }
-        Ok(directory)
+        let made = made(DirBuilder::new().mode(0o700).create(path))?;
+        Self::open_private(path)?.whole(made)
     }
 
     pub(crate) fn open_private(path: &Path) -> io::Result<Self> {
-        let directory = Self::open(path)?;
-        let metadata = directory.0.metadata()?;
+        Self::open(path)?.private()
+    }
+
+    /// A private directory in this one. No path is looked up for it.
+    pub(crate) fn private_child(&self, name: &CStr) -> io::Result<Self> {
+        self.child(name)?.private()
+    }
+
+    /// The same, made if it is missing. It is durable once this directory is.
+    pub(crate) fn open_or_create_private_child(&self, name: &CStr) -> io::Result<Self> {
+        // SAFETY: the directory and NUL-terminated name are valid for the call.
+        #[allow(unsafe_code)]
+        let status = unsafe { libc::mkdirat(self.0.as_raw_fd(), name.as_ptr(), 0o700) };
+        let made = made(status_ok(status))?;
+        self.private_child(name)?.whole(made)
+    }
+
+    fn private(self) -> io::Result<Self> {
+        let metadata = self.0.metadata()?;
         if metadata.uid() != uid()
             || metadata.mode() & 0o077 != 0
-            || crate::acl::allows_others(&directory.0)?
+            || crate::acl::allows_others(&self.0)?
         {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "expected a private directory owned by the current UID",
             ));
         }
-        Ok(directory)
+        Ok(self)
     }
 
+    /// Give one that was just made the rights that the umask took.
+    fn whole(self, made: bool) -> io::Result<Self> {
+        if made {
+            self.0.set_permissions(Permissions::from_mode(0o700))?;
+        }
+        Ok(self)
+    }
+
+    /// Make the names in it durable. Here, as wherever this crate writes "fsync", the call is
+    /// `File::sync_all`: `fcntl(F_FULLFSYNC)` on macOS, which also empties the drive's own
+    /// cache, and `fsync` on Linux (Rust 1.97, `std/src/sys/fs/unix.rs`).
     pub(crate) fn sync(&self) -> io::Result<()> {
         self.0.sync_all()?;
         #[cfg(test)]
@@ -254,17 +340,7 @@ impl Directory {
             }
             Err(error) => return Err(error),
         };
-        let metadata = file.metadata()?;
-        if !metadata.is_file()
-            || metadata.uid() != uid()
-            || metadata.mode() & 0o7777 != 0o600
-            || crate::acl::allows_others(&file)?
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "expected a private regular lock file owned by the current UID",
-            ));
-        }
+        check_private_file(&file)?;
         #[cfg(test)]
         crate::test_support::observe_contention(name, &file);
         file.lock()?;

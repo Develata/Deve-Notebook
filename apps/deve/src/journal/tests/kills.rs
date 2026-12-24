@@ -5,8 +5,9 @@ use super::super::{
     fixtures::{Setup, command, edit, id},
     step::{Answer, End, Role},
 };
+use super::work::{record, rejected};
 use crate::test_support::{killed_at_every_checkpoint, worker};
-use std::path::Path;
+use std::{fs, path::Path};
 
 /// What must hold whenever a process died, before anybody else does anything. Returns
 /// whether the entry is there.
@@ -22,6 +23,25 @@ fn holds(setup: &Setup, stage: &str) -> bool {
         assert_eq!(records_of_the_first(setup), usize::from(records), "{stage}");
     }
     assert!(setup.host.effects().len() <= 1, "{stage}");
+    // A record that has its name is whole, and holds the entry as it was.
+    let records = setup.files("rejected").into_iter();
+    for name in records.filter(|name| name.starts_with(&id(1).to_string())) {
+        let bytes = fs::read(setup.root.path("rejected").join(&name)).unwrap();
+        let kept = usize::try_from(u32::from_be_bytes(bytes[2..6].try_into().unwrap())).unwrap();
+        let file = setup.root.path("journal").join(format!("{}.req", id(1)));
+        if entry {
+            assert_eq!(bytes[6..6 + kept], fs::read(file).unwrap(), "{stage}");
+        }
+        let outcome = match setup.host.holding(id(1)) {
+            Answer::Conflict => vec![2],
+            _ => rejected(setup),
+        };
+        assert_eq!(
+            (name, bytes.clone()),
+            record(&bytes[6..6 + kept], &outcome),
+            "{stage}"
+        );
+    }
     // The lock died with its holder.
     let in_flight = setup.journal().in_flight(id(1)).unwrap();
     assert_eq!(in_flight, entry.then_some(false), "{stage}");

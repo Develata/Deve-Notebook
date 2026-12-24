@@ -251,10 +251,13 @@ fn cli_recover_derived() {
     stop(host);
     fs::rename(&f.store, f.base.path().join("aside")).unwrap();
     refused_recovery(recover(&f), "StoreMissing");
-    // Another code of a refused start names no command.
-    let (line, _) = failed(f.command(&["repo", "status"]));
-    assert_eq!(
-        line,
-        "deve repo status: StoreMissing\nthere is no ledger at this path\n"
-    );
+    // Where nothing is, no host is asked. Another code of a refused start names no command.
+    let refused = |why: &str| {
+        let (line, _) = failed(f.command(&["repo", "status"]));
+        assert_eq!(line, format!("deve repo status: StoreMissing\n{why}\n"));
+    };
+    refused(&format!("nothing is at {:?}", f.store));
+    fs::create_dir(&f.store).unwrap();
+    refused("there is no ledger at this path");
+    assert_eq!(fs::read_dir(&f.store).unwrap().count(), 0);
 }

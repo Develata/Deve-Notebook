@@ -1,14 +1,14 @@
 //! The work on one entry, on real files and with a host made of files.
 
 use super::super::{
-    EntryId, Reply, Status, Want,
+    EntryId, Patience, Reply, Status, Want,
     fixtures::{REPO, Setup, command, edit, id, signed},
     format::Hex,
     step::{After, Answer, End, Open, Role, Stand, Unsendable},
 };
 use deve_model::request::request_digest;
 use sha2::{Digest, Sha256};
-use std::{fs, time::Instant};
+use std::{fs, time::Duration};
 
 const ALL: [Role; 6] = [
     Role::Same,
@@ -208,7 +208,7 @@ fn abandon() {
 }
 
 /// The bytes of a rejected record, put together by hand from P7's table.
-fn record(entry: &[u8], outcome: &[u8]) -> (String, Vec<u8>) {
+pub(super) fn record(entry: &[u8], outcome: &[u8]) -> (String, Vec<u8>) {
     let mut bytes = vec![0, 1];
     bytes.extend((entry.len() as u32).to_be_bytes());
     bytes.extend(entry);
@@ -218,7 +218,7 @@ fn record(entry: &[u8], outcome: &[u8]) -> (String, Vec<u8>) {
     (format!("{}-{}.rej", id(1), Hex(&checksum)), bytes)
 }
 
-fn rejected(setup: &Setup) -> Vec<u8> {
+pub(super) fn rejected(setup: &Setup) -> Vec<u8> {
     let rejection = setup.host.rejection();
     let mut outcome = vec![1];
     outcome.extend(rejection.fingerprint);
@@ -268,7 +268,7 @@ fn a_record_is_made_of_what_was_checked() {
     let path = setup.root.path("journal").join(entry_name(id(1)));
     let entry = fs::read(&path).unwrap();
     let mut journal = setup.journal();
-    let mut work = journal.work(id(1), Role::Same, Instant::now());
+    let mut work = journal.work(id(1), Role::Same, Patience::For(Duration::ZERO));
     assert!(matches!(work.run().unwrap(), Want::Status(_)));
     fs::write(&path, b"damaged").unwrap();
     let status = Status::Rejected(setup.host.rejection());
@@ -279,14 +279,16 @@ fn a_record_is_made_of_what_was_checked() {
     assert_eq!(fs::read(path).unwrap(), bytes);
 }
 
-/// A page that is not the one asked for is no answer, and a lost page starts again.
+/// Each page is asked for by its number, and stands at its place. One of another length is
+/// no answer, and after a lost one it starts again. That the host gives the page it was
+/// asked for is its own to keep: nothing here compares the whole with the fingerprint.
 #[test]
-fn a_record_is_not_made_of_other_pages() {
+fn a_record_has_the_pages_in_their_order() {
     let setup = Setup::new();
     setup.host.judges(Answer::Rejected);
     setup.leave(&edit(), id(1), command());
     let mut journal = setup.journal();
-    let mut work = journal.work(id(1), Role::Same, Instant::now());
+    let mut work = journal.work(id(1), Role::Same, Patience::For(Duration::ZERO));
     let ask = |work: &mut super::super::Work<'_>| {
         assert!(matches!(work.run().unwrap(), Want::Status(_)));
         let rejection = setup.host.rejection();
@@ -296,6 +298,7 @@ fn a_record_is_not_made_of_other_pages() {
     };
     let pages = setup.host.detail();
     let pages: Vec<_> = pages.chunks(65_536).map(<[u8]>::to_vec).collect();
+    assert_ne!(pages[0], pages[1], "their order can be seen");
     ask(&mut work);
     // The last page is shorter than the first.
     work.reply(Reply::Page(pages[2].clone())).unwrap();
@@ -305,7 +308,9 @@ fn a_record_is_not_made_of_other_pages() {
     assert!(matches!(work.run().unwrap(), Want::Page { number: 1, .. }));
     work.reply(Reply::Lost).unwrap();
     ask(&mut work);
-    for page in &pages {
+    for (n, page) in pages.iter().enumerate() {
+        let wanted = work.run().unwrap();
+        assert!(matches!(wanted, Want::Page { number, .. } if number == n as u64));
         work.reply(Reply::Page(page.clone())).unwrap();
     }
     assert!(matches!(work.run().unwrap(), Want::Give(Answer::Rejected)));
@@ -315,6 +320,34 @@ fn a_record_is_not_made_of_other_pages() {
     assert_eq!(setup.files("rejected"), [&name[..]]);
     let record = setup.root.path("rejected").join(name);
     assert_eq!(fs::read(record).unwrap(), bytes);
+}
+
+/// A page that the host refuses is an answer: no whole record can be made, so the entry
+/// stays, and nobody asks for ever.
+#[test]
+fn a_refused_page_leaves_the_entry() {
+    let setup = Setup::new();
+    setup.leave(&edit(), id(1), command());
+    let mut journal = setup.journal();
+    let mut work = journal.work(id(1), Role::Same, Patience::For(Duration::ZERO));
+    assert!(matches!(work.run().unwrap(), Want::Status(_)));
+    let rejection = setup.host.rejection();
+    work.reply(Reply::Status(Status::Rejected(rejection)))
+        .unwrap();
+    assert!(matches!(work.run().unwrap(), Want::Page { number: 0, .. }));
+    work.reply(Reply::Status(Status::Refused)).unwrap();
+    let end = work.run().unwrap();
+    assert!(matches!(
+        end,
+        Want::End(End::Open(Open::Host(Answer::Refused)))
+    ));
+    drop(work);
+    assert_eq!(setup.files("journal"), [entry_name(id(1))]);
+    // Whoever publishes there next removes what was begun.
+    assert_eq!(
+        setup.work(id(1), Role::Same),
+        End::Dequeued(Answer::Committed)
+    );
 }
 
 #[test]

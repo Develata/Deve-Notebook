@@ -1,13 +1,13 @@
 //! Requests, entries, and a host made of files, so that it outlives a killed client.
 
 use super::{
-    Action, Entry, EntryId, Head, Journal, Rejection, Reply, Status, Target, TargetKind, Want,
-    Work,
+    Action, Entry, EntryId, Head, Journal, Patience, Rejection, Reply, Status, Target, TargetKind,
+    Want, Work,
     format::Hex,
     step::{Answer, End, Role, Unsendable},
 };
 use crate::{
-    state::StateRoot,
+    state::{StateError, StateRoot},
     test_support::{forget_synced, is_durable, is_durably_gone},
 };
 use deve_ledger::store::codec::{DETAIL_PAGE_BYTES, RequestKey};
@@ -19,8 +19,9 @@ use std::{
     cell::Cell,
     fs::{self, OpenOptions},
     io::Write,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 pub(super) const REPO: RepoId = RepoId([1; 32]);
@@ -152,6 +153,18 @@ impl Host {
         }
     }
 
+    /// What it holds of a request.
+    pub(super) fn holding(&self, id: EntryId) -> Answer {
+        match &fs::read_to_string(self.path(id)).unwrap_or_default()[..] {
+            "" => Answer::Unknown,
+            "Waiting" => Answer::Waiting,
+            "Committed" => Answer::Committed,
+            "Rejected" => Answer::Rejected,
+            "Conflict" => Answer::Conflict,
+            other => panic!("{other}"),
+        }
+    }
+
     /// The requests that took effect, each as often as it did.
     pub(super) fn effects(&self) -> Vec<String> {
         lines(&self.directory.join("effects"))
@@ -261,6 +274,12 @@ pub(super) fn lines(path: &Path) -> Vec<String> {
     text.lines().map(str::to_owned).collect()
 }
 
+/// Write a file as the journal does, for this user alone.
+pub(super) fn write_private(path: &Path, bytes: &[u8]) {
+    fs::write(path, bytes).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
 /// A scratch directory with a state root, a host, and what was given to users.
 pub(super) struct Setup {
     pub path: PathBuf,
@@ -313,19 +332,28 @@ impl Setup {
 
     /// Make an entry for this action and work on it as its maker.
     pub(super) fn make(&self, action: &Action, id: EntryId, request: Vec<u8>) -> End {
-        let mut journal = self.journal();
-        let mut work = journal.publish(action, id.0, None, request).unwrap();
+        self.try_make(action, id, request).unwrap()
+    }
+
+    pub(super) fn try_make(
+        &self,
+        action: &Action,
+        id: EntryId,
+        request: Vec<u8>,
+    ) -> Result<End, StateError> {
+        let mut journal = Journal::open(&self.root)?;
+        let mut work = journal.publish(action, id.0, None, request)?;
         self.serve(&mut work, id, true)
     }
 
     /// Answer what the work wants until it ends. Before each send, each result and the end
     /// it checks what a power loss at that moment would leave. `made`: this thread wrote
     /// the entry.
-    fn serve(&self, work: &mut Work<'_>, id: EntryId, made: bool) -> End {
+    fn serve(&self, work: &mut Work<'_>, id: EntryId, made: bool) -> Result<End, StateError> {
         let entry_path = self.root.path("journal").join(format!("{id}.req"));
         // Every way through the work is far shorter than this.
         for _ in 0..100 {
-            let reply = match work.run().unwrap() {
+            let reply = match work.run()? {
                 Want::Status(entry) => match self.host.session(entry) {
                     Ok(()) => self.host.reply(self.host.ask(entry)),
                     Err(why) => Reply::Unsendable(why),
@@ -358,12 +386,13 @@ impl Setup {
                 }
                 Want::End(end) => {
                     if matches!(end, End::Dequeued(_) | End::Removed) {
-                        assert!(is_durably_gone(&entry_path), "it may come back");
+                        let lasts = is_durably_gone(&entry_path);
+                        assert_eq!(lasts, work.unsynced().is_none(), "it may come back");
                     }
-                    return end;
+                    return Ok(end);
                 }
             };
-            work.reply(reply).unwrap();
+            work.reply(reply)?;
         }
         panic!("the work does not end");
     }
@@ -381,11 +410,20 @@ impl Setup {
     }
 
     pub(super) fn work_until(&self, id: EntryId, role: Role, wait: Duration) -> End {
+        self.try_work(id, role, wait).unwrap()
+    }
+
+    pub(super) fn try_work(
+        &self,
+        id: EntryId,
+        role: Role,
+        wait: Duration,
+    ) -> Result<End, StateError> {
         // Another process than the maker's. It knows of no fsync but its own.
         forget_synced();
         let root = StateRoot::open(&self.path.join("root")).unwrap();
         let mut journal = Journal::open(&root).unwrap();
-        let mut work = journal.work(id, role, Instant::now() + wait);
+        let mut work = journal.work(id, role, Patience::For(wait));
         self.serve(&mut work, id, false)
     }
 }

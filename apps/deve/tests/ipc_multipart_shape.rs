@@ -10,7 +10,7 @@ use common::{
         grant::{grant, grant_op, signed},
         result, run, status, untouched,
     },
-    upload::{Wire, base64},
+    upload::{self, SMALL_PART, Wire, base64, small_parts},
 };
 use deve_ledger::{
     State,
@@ -154,15 +154,12 @@ fn ipc_multipart_max_size() {
     });
 }
 
-// Lower the part and request limits together so a single grant spans two parts.
-const WIDTH: usize = 256;
+// A single grant spans two parts.
+const WIDTH: usize = SMALL_PART;
 fn two_parts(f: &Fixture) -> (Host<'_>, Wire, OpId) {
-    let host = f.start_with(|config, _| {
-        let limits = &mut config.limits.wire;
-        limits.part_bytes = WIDTH as u32;
-        limits.request_bytes = limits.parts * limits.part_bytes;
-    });
-    let (wire, op) = entry(f, &grant(f.repo, f.key(), 2, [f.genesis()].into()), 1);
+    let host = f.start_with(|config, _| small_parts(&mut config.limits.wire));
+    let grant = upload::two_parts(f.repo, f.key(), 2, [f.genesis()].into());
+    let (wire, op) = entry(f, &grant, 1);
     assert_eq!(wire.parts(WIDTH), 2);
     (host, wire, op)
 }
