@@ -111,7 +111,7 @@ fn rename(node: OpId, name: String) -> Payload {
     })
 }
 
-const SHAPES: [&str; 11] = [
+const SHAPES: [&str; 15] = [
     "flat",
     "chained",
     "long names",
@@ -121,6 +121,10 @@ const SHAPES: [&str; 11] = [
     "undone and redone",
     "renames",
     "an undone intent",
+    "an intent undone once",
+    "as many undos as moves",
+    "undos side by side",
+    "undos of eight moves",
     "layers of undos",
     "layers of reverts",
 ];
@@ -167,6 +171,20 @@ fn history(shape: &str, n: usize) -> Vec<Signed> {
             // One intent, undone by up to 12 ops, which all cover all of it.
             "an undone intent" if i as usize + (n / 4).min(12) >= n => h.undo(0),
             "an undone intent" => h.push(&head, 0, create(name)),
+            "an intent undone once" if i as usize + 1 == n => h.undo(0),
+            "an intent undone once" => h.push(&head, 0, create(name)),
+            // The second half undoes the first, which is one intent: one
+            // after the other, or all from the last move.
+            "as many undos as moves" if i as usize >= n.div_ceil(2) => h.undo(0),
+            "undos side by side" if i as usize >= n.div_ceil(2) => {
+                let last = h.ops[n.div_ceil(2) - 1].id;
+                let target = h.key(0);
+                h.push(&[last], 1 << 40 | i, Payload::Undo { target })
+            }
+            "as many undos as moves" | "undos side by side" => h.push(&head, 0, create(name)),
+            // The longest cover that is kept as a list.
+            "undos of eight moves" if i >= 8 => h.undo(0),
+            "undos of eight moves" => h.push(&head, 0, create(name)),
             // 12 parents each: the smallest set of two leaves. Undos of the
             // 12 creations before them, and reverts of the 12 ops before.
             "layers of undos" | "layers of reverts" => {
@@ -283,7 +301,7 @@ fn tree_charge_bounds_what_is_freed() {
 }
 
 #[test]
-#[ignore = "16,384 ops in 11 shapes and 100,000 in two"]
+#[ignore = "16,384 ops in 15 shapes and 100,000 in two"]
 fn tree_charge_bounds_what_is_freed_at_100k() {
     bounds(&SHAPES, &[2_050, 16_384], 0);
     bounds(&["flat", "chained"], &[100_000], 0);

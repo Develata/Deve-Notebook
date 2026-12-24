@@ -111,6 +111,9 @@ pub(crate) enum WalkSource {
     Revert,
     V4,
     Oracle,
+    /// A stored `Undo`'s cover, found again in the replica's own graph. Not
+    /// a re-validation (D114), so it has a counter of its own.
+    StoredCover,
 }
 
 #[cfg(feature = "testkit")]
@@ -154,6 +157,9 @@ mod counters {
         pub past_walk_steps: PastWalkSteps,
         /// Calls to the supplied membership source.
         pub past_questions: u64,
+        /// Events visited to find the covers of stored `Undo`s again. Not in
+        /// `past_walk_steps`: nothing is judged by them.
+        pub stored_cover_steps: u64,
     }
 }
 
@@ -190,6 +196,7 @@ impl ReplayMetrics {
         {
             let steps = &mut self.0.past_walk_steps;
             let count = match source {
+                WalkSource::StoredCover => &mut self.0.stored_cover_steps,
                 WalkSource::Cover => &mut steps.cover,
                 WalkSource::Revert => &mut steps.revert,
                 WalkSource::V4 => &mut steps.v4,

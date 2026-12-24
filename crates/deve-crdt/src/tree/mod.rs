@@ -3,6 +3,8 @@
 
 mod moveop;
 
+#[cfg(feature = "testkit")]
+pub(crate) use moveop::with_listed;
 pub use moveop::{MoveTree, TreeLoad};
 
 use crate::{ReplayError, causal_order};

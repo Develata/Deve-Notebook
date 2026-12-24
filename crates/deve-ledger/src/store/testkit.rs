@@ -168,6 +168,10 @@ pub struct Counters {
     pub kernel_judgments: u64,
     /// Kernel exact past-walk visits while loading replicas.
     pub kernel_past_walk_steps: u64,
+    /// Events the kernel visited to find covers of stored undos again
+    /// (D114), while loading replicas. Recorded, not held to zero: no op is
+    /// validated by them.
+    pub kernel_stored_cover_steps: u64,
     /// Trusted kernel applications attempted when loading a replica: counted
     /// by the load before it calls `apply_admitted`, so on its own it equals
     /// the rows that reached the kernel. A load that went back to the store's
@@ -182,6 +186,9 @@ pub struct Counters {
     pub judgment_kernel_walk_steps: u64,
     /// Walk steps from the debug cross-check during first judgment.
     pub judgment_kernel_oracle_steps: u64,
+    /// As [`Counters::kernel_stored_cover_steps`], in judgment dispatches:
+    /// what a judged `Revert` needs after its own checks.
+    pub judgment_kernel_stored_cover_steps: u64,
     /// Membership calls made by judgment kernels.
     pub judgment_kernel_questions: u64,
     /// R-index op and node reads for judgment kernels.
@@ -291,6 +298,7 @@ impl Observations {
                 c.stored_row_predicates += work.predicates;
                 c.kernel_judgments += work.kernel.judgments;
                 c.kernel_past_walk_steps += work.kernel.past_walk_steps.total();
+                c.kernel_stored_cover_steps += work.kernel.stored_cover_steps;
                 c.trusted_replay += work.trusted;
                 c.replay_past_questions += work.kernel.past_questions;
                 c.replay_past_index_reads += work.index_reads;
@@ -305,6 +313,7 @@ struct DispatchWork {
     judgment: JudgmentWork,
     walks: u64,
     oracle_steps: u64,
+    stored_cover_steps: u64,
     questions: u64,
     reads: u64,
     errors: Vec<deve_crdt::LogCorrupt>,
@@ -321,6 +330,7 @@ impl DispatchWork {
             },
             walks: 0,
             oracle_steps: 0,
+            stored_cover_steps: 0,
             questions: 0,
             reads: 0,
             errors: Vec::new(),
@@ -349,6 +359,7 @@ impl Drop for JudgmentScope<'_> {
             c.judgments.push(work.judgment);
             c.judgment_kernel_walk_steps += work.walks;
             c.judgment_kernel_oracle_steps += work.oracle_steps;
+            c.judgment_kernel_stored_cover_steps += work.stored_cover_steps;
             c.judgment_kernel_questions += work.questions;
             c.judgment_kernel_index_reads += work.reads;
             c.judgment_errors.extend(work.errors);
@@ -446,6 +457,7 @@ pub(super) fn judgment_kernel(before: ReplayCounters, after: ReplayCounters) {
     dispatch_work(|work| {
         work.walks += steps.total();
         work.oracle_steps += steps.oracle;
+        work.stored_cover_steps += after.stored_cover_steps - before.stored_cover_steps;
         work.questions += after.past_questions - before.past_questions;
     });
 }

@@ -3,9 +3,9 @@ use crate::fixture::{
 };
 use crate::harness::{frame, insert, signed, text_op};
 use crate::persistent::{Directory, NO_TIME};
-use crate::support::{Signed, World};
+use crate::support::{Signed, World, repo};
 use deve_crdt::text::{EgWalkerText, TextReplica};
-use deve_ledger::store::{Counters, Store};
+use deve_ledger::store::{Counters, Options, Store};
 use deve_model::{DocId, NodeId, NodeRef, OpId, Payload, Target, TextEvent, TextOp, TreeMove};
 use std::time::Instant;
 
@@ -108,6 +108,80 @@ fn check_tree_revert_chain(n: usize) {
     );
     assert_eq!(c.kernel_questions[0].candidate, undo);
     assert_eq!(c.kernel_questions[0].event, revert);
+}
+
+/// Many undos of one intent (D114). An `Undo` asks about the one before it,
+/// not about what that one covers, and neither a judgment nor a load walks a
+/// past to validate. A late move makes the covers incomplete; from then on a
+/// `Revert` and a load find them again by a pass, in a counter of its own.
+#[test]
+fn hot_a1_repeated_undos_of_one_intent() {
+    const MOVES: usize = 40;
+    const UNDOS: usize = 30;
+    let dir = Directory::new();
+    let world = World::build();
+    let mut store = start(&dir, hot_options(u64::MAX));
+    seed(&mut store, &world, &["g1", "c0"]);
+    let doc = first_doc(&world);
+    let mut last = world.id("c0");
+    let mut moves = Vec::new();
+    for _ in 0..MOVES {
+        moves.push(tree(&world, &[last], move_node(doc, "notes.md"), 1000));
+        last = moves.last().unwrap().id;
+    }
+    ingest(&mut store, &moves);
+    store.set_a3_counting(true);
+    let mut undos = Vec::new();
+    for i in 0..UNDOS {
+        let undo = tree(&world, &[last], undo_for(&moves[0]), 2000 + i as u64);
+        admit(&mut store, &undo);
+        let c = store.take_a3_counters();
+        gate(&c, 0);
+        // The first asks about every move. Each later one has the one
+        // before it as its parent.
+        assert_eq!(
+            c.judgment_kernel_questions,
+            if i == 0 { MOVES as u64 } else { 0 }
+        );
+        assert_eq!(c.judgment_kernel_stored_cover_steps, 0);
+        last = undo.id;
+        undos.push(undo);
+    }
+    let revert =
+        |targets, parent, intent| tree(&world, &[parent], Payload::Revert { targets }, intent);
+    let first = revert(vec![undos[0].id], last, 3000);
+    admit(&mut store, &first);
+    let c = store.take_a3_counters();
+    gate(&c, 0);
+    assert_eq!(c.judgment_kernel_stored_cover_steps, 0);
+
+    // Of the same intent, beside the second move.
+    let late = tree(&world, &[moves[0].id], move_node(doc, "late.md"), 1000);
+    admit(&mut store, &late);
+    let c = store.take_a3_counters();
+    gate(&c, 0);
+    assert_eq!(c.judgment_kernel_stored_cover_steps, 0);
+    let second = revert(vec![undos[1].id], first.id, 3001);
+    admit(&mut store, &second);
+    let c = store.take_a3_counters();
+    gate(&c, 0);
+    assert_eq!(c.judgment_kernel_questions, 1);
+    // The past of the second undo down to the first move: the first undo
+    // and the moves.
+    assert_eq!(c.judgment_kernel_stored_cover_steps, MOVES as u64 + 1);
+
+    // The load at open passes once for each undo that is in effect.
+    store.close().unwrap();
+    let options = Options {
+        a3_counting: true,
+        ..hot_options(u64::MAX)
+    };
+    let store = Store::open(&dir.0, repo("R1"), options, NO_TIME).unwrap();
+    let c = store.take_a3_counters();
+    assert_eq!((c.kernel_judgments, c.kernel_past_walk_steps), (0, 0));
+    assert_eq!(c.replay_past_questions, MOVES as u64 + 2);
+    let passes: usize = (2..UNDOS).map(|before| MOVES + before).sum();
+    assert_eq!(c.kernel_stored_cover_steps, passes as u64);
 }
 
 #[test]

@@ -22,7 +22,7 @@ mod trusted {
     use deve_crdt::text::{EgWalkerText, TextReplica};
     use deve_crdt::tree::{MoveTree, TreeLoad, TreeReplica};
     use deve_crdt::{LogCorrupt, ReplayError};
-    use deve_model::{NodeId, OpId, TextEvent, TextOp, TreeEvent, TreeOp};
+    use deve_model::{NodeId, OpId, TextEvent, TextOp, TreeEvent};
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -893,6 +893,7 @@ mod trusted {
         ReplayCounters {
             judgments: y.judgments - x.judgments,
             past_questions: y.past_questions - x.past_questions,
+            stored_cover_steps: y.stored_cover_steps - x.stored_cover_steps,
             past_walk_steps: PastWalkSteps {
                 cover: s.cover - t.cover,
                 revert: s.revert - t.revert,
@@ -1024,7 +1025,8 @@ mod trusted {
 
     /// Group B over group A's histories: the entry's judgments and walks
     /// stay 0 (in `text_run` and `tree_run`), and every question it asks is
-    /// about a candidate of the event's intent or a listed target.
+    /// about a candidate of the event's intent or a listed target. The tree
+    /// asks about the newest `Undo` of the intent first (D114).
     #[test]
     fn trusted_questions_are_candidates_or_targets() {
         for seed in 0..10 {
@@ -1058,24 +1060,11 @@ mod trusted {
             let tevents = &tree_histories(seed)[1];
             let mut t = MoveTree::default();
             let mut past = RefPast::default();
-            for e in tevents {
+            for (k, e) in tevents.iter().enumerate() {
                 past.add_tree(e);
                 past.asked.clear();
                 t.apply_admitted(e, &mut past).unwrap();
-                let want = match &e.op {
-                    TreeOp::Undo { target } => tevents
-                        .iter()
-                        .take_while(|x| x.id != e.id)
-                        .filter(|x| {
-                            matches!(x.op, TreeOp::Move(_))
-                                && x.author == target.author
-                                && x.intent == target.intent
-                        })
-                        .count(),
-                    TreeOp::Revert { targets } => targets.len(),
-                    TreeOp::Move(_) => 0,
-                };
-                assert_eq!(past.asked.len(), want, "tree questions for {:?}", e.id);
+                assert_eq!(asked_since(&past, 0), tree_questions(&tevents[..k], e));
             }
         }
     }

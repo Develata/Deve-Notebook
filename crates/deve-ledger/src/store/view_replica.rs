@@ -158,9 +158,16 @@ impl TreeCharge {
     /// it.
     fn add(&mut self, event: &TreeEvent, inside: u64) {
         // The parents are a B-tree set: a leaf of 368 bytes for each 11 IDs,
-        // and inner nodes of 464 from the second leaf on.
-        let parents = 600 * event.parents.len().div_ceil(11) as u64;
-        // What this op adds, and what each op it covers or lists adds.
+        // and above more than one node an inner one of 464 for each 12.
+        let mut nodes = event.parents.len().div_ceil(11) as u64;
+        let mut parents = 368 * nodes;
+        while nodes > 1 {
+            nodes = nodes.div_ceil(12);
+            parents += 464 * nodes;
+        }
+        // What this op adds, and what each target of a `Revert` adds. What
+        // an `Undo` keeps does not grow with its cover (D114): at most 8
+        // IDs, or the newest one and a length.
         let (own, each) = match &event.op {
             TreeOp::Move(change) => {
                 // The log is a deque of 184-byte entries that doubles when
@@ -173,10 +180,10 @@ impl TreeCharge {
                 self.moves += 1;
                 // The log keeps the name, and so does the tree or the record
                 // of the next move of the same node.
-                (600 + 184 * grown + 2 * change.name.len() as u64, 0)
+                (700 + 184 * grown + 2 * change.name.len() as u64, 0)
             }
-            TreeOp::Undo { .. } => (640, 144),
-            TreeOp::Revert { .. } => (640, 96),
+            TreeOp::Undo { .. } => (700, 0),
+            TreeOp::Revert { .. } => (700, 96),
         };
         // The first `Undo` allocates the maps that only control ops use.
         let first = match &event.op {

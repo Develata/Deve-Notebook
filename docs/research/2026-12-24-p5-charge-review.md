@@ -77,7 +77,9 @@ With one intent for all ops the last input has 245,886,468 bytes.
 - **The pairs and the questions are quadratic, and the work of the tree is more.** Beside its question, each pair costs the tree a lookup of the move in an ordered map and a fresh insertion of the undo into the ordered set of that move. For `n` moves and `n` undos that is `n² log n`. In a line of ops the text kernel answers from its critical prefix and asks nothing. One old branch that nobody merged takes that prefix away: one more write to the 2,000 × 2,000 document then asked the index 4,000,000 questions and took 7.5 s, against 0.05 s without the branch. The tree asks for each pair at each start (read, not counted there; 2,000 questions counted for one more undo).
 - By scaling the pairs alone, 12,000 × 12,000 would take minutes for each write to that text, and for each start with that tree. A repair of the memory alone does not change this.
 
-## N3: the proposal (nothing is built)
+## N3: the proposal
+
+Accepted by the owner as D114. The tree is built: "N3: the tree, built" below. The text is not. This section is as it was decided.
 
 Three forms were compared: a short list with a pass, ends on chains, and **a cover known by its size**, which an independent Codex study (`gpt-6.3-astra`, max) proposed. The third is recommended, with two changes to it: the order in the tree, and what stands behind it when the sizes differ.
 
@@ -179,3 +181,40 @@ A cross-model review before it lands, with two questions among its own: the tree
 - That a replacement makes two ops side by side is read from the code and its tests. 33 of them were not run.
 - The study is independent of this record's author. The changes made to its form here (the order in the tree, the question about the newest undo) had no independent review.
 - The programs that gave the numbers are not committed.
+
+## N3: the tree, built (2026-12-24, D114)
+
+The form above, in `crates/deve-crdt/src/tree/moveop/cover.rs` and `moveop.rs`. No change of op v1, the rows, a result or the public surface.
+
+The case that started this, counted as at the top (release, shadow oracle off, natively):
+
+| Tree, 2,000 × 2,000 | Before | Now |
+|---|---:|---:|
+| Resident after a new open | 668 MB | 10.5 MB |
+| The open | 4 s | 25 ms |
+| Questions of one more undo after it | 2,000 | 0 |
+
+The same with one old branch beside it. Not run: forked undos, and 12,000 × 12,000.
+
+**Where it differs from the text above, or says more:**
+
+- **The number of undos of a move** lies in the padding of its record in `events`. The map of undone moves is gone, and the number costs nothing.
+- **A cover that needs the pass is not taken over.** An undo that finds the newest undo of its intent in its past, with a long cover that is no longer complete, asks about each move. So an undo's own arrival never makes a pass.
+- **The pass is `past_from`,** which `apply` uses, with a source of its own in the counters: `stored_cover_steps`, beside `past_walk_steps` and not in it. The ledger's A3 counters record it for loads and for judgments. The reading of A3 is in `docs/work/2.md`, "The A3 counters, defined exactly", and in `2-p2c.md`.
+- **A length that does not hold** ends the event, or the load, as `LogCorrupt`. `undone()` and `control()` do not check it; no path of the product calls them on a tree.
+- **The ledger's charge** no longer counts covers, and was fitted again: `docs/work/2-p5.md`, "The tree's own charge".
+- **Size:** 353 lines in the new file, a fifth of them comments, and 29 more in `moveop.rs`. The estimate was 170 lines of code.
+
+**Tests:**
+
+- `long_covers_equal_definitional_replay` (`tests/tree_moveop.rs`): 24 histories of 70 steps in two orders, for lists of at most 0, 1 and 8 moves. After every event, `apply`, `apply_checked`, `apply_admitted` and a load agree with each other and with the definitional oracle. No entry walks to validate, and only a `Revert` or the end of a load makes a pass.
+- `cover/tests.rs`: what is stored and asked, and the visits of the pass, by shape; the edge at 8 and 9 moves; a late move inside a cover; a failed answer, after which the replica is as before and goes on; one wrong answer, or two in a row, for every question of 40 histories. A wrong answer gives an error or a wrong cover, never a panic.
+- The questions of every history of the exhaustive and random suites, against a second computation of what has to be asked.
+- `hot_a1_repeated_undos_of_one_intent` (`deve-ledger`): the A3 gate through a store, with the pass in its own counter.
+- `tests/tree_charge.rs`: four more shapes of repeated undos, both bounds.
+
+**Controls,** each a source mutant, caught, then restored and compared. In the kernel, 18: no test of the size; the size off by one; a cover taken over without the question; the intent's moves in ID order; the newest undo by arrival; the pass ends one level too high; an incomplete cover taken over as if complete; no check of the length; no guard on the undo's Lamport number; none on the move's; the count without its check; reverted undos counted by a load; the sweep not added up; incomplete covers left out by a load; the undone bit read after the change; the pass counted as a validation; a list of 9; a list with spare room. Two were not caught at first, the unchecked count and the list of 9. The tests with two wrong answers and with 8 and 9 moves were written for them. In the ledger, 6: the load counted before its end; the pass counted as a validation; an undo charged too little, or for its cover; no inner nodes for many parents; a move charged 500. A move charged 600 is not caught, and is no fault: the bounds hold with it, with less room.
+
+**Gates,** on macOS: fmt, both clippies of the workspace and two with the measurement features, 2,130 workspace tests, the bench's 157, the heavy suites in release (`deve-crdt` 365, `deve-ledger` 816 with `store-metrics`, without `measure_p0_position_zero`) and the matrix `check`. `deve-core`'s heavy suite was not run. The cross-model review is still to come.
+
+**Left:** the text (K = 64); one start at 12,000 × 12,000, in a line and forked, in the container; the bound on the work of a load.

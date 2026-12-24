@@ -834,10 +834,15 @@ pub(super) fn load_tree<T: ReadableTable<Key, Value>>(
         past.finish(applied, "tree replay")
     });
     #[cfg(feature = "testkit")]
-    super::testkit::kernel_load_counters(load.replay_counters());
-    loaded?;
-    load.finish()
-        .map_err(|_| StoreError::StoreCorrupt("tree replay"))
+    let fed = load.replay_counters();
+    let tree = loaded.and_then(|()| {
+        load.finish()
+            .map_err(|_| StoreError::StoreCorrupt("tree replay"))
+    });
+    // The end of a load counts too: it finds covers again.
+    #[cfg(feature = "testkit")]
+    super::testkit::kernel_load_counters(tree.as_ref().map_or(fed, |tree| tree.replay_counters()));
+    tree
 }
 
 pub(super) fn load_text<T: ReadableTable<Key, Value>>(
