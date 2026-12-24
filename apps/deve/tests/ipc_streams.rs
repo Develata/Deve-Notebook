@@ -14,7 +14,7 @@ use deve_app::host::{Config, Env, Point};
 use deve_ledger::store::DeliveryBudget;
 use deve_model::{
     BranchId, IntentId, NodeId, NodeKind, OpId,
-    json::Encode,
+    json::{self, Encode, Incoming},
     request::{Command, CommandBase, CommandV1, EditInput, RequestForm, RequestV1, Splice},
     wire::*,
 };
@@ -284,7 +284,7 @@ fn ipc_stream_run_ends_at_a_replay() {
         });
         let mut scene = Scene::new(&f, host.client().await.0).await;
         let (mut raw, _) = host.connected().await;
-        let left = leave(&mut raw, scene.scope()).await;
+        let (left, _) = leave(&mut raw, scene.scope()).await;
         for _ in 0..BEHIND {
             scene.prepend("x").await;
         }
@@ -310,7 +310,7 @@ fn ipc_stream_keeps_up() {
         let host = f.start_with(watched(&watch));
         let mut scene = Scene::new(&f, host.client().await.0).await;
         let (mut raw, _) = host.connected().await;
-        let left = leave(&mut raw, scene.scope()).await;
+        let (left, _) = leave(&mut raw, scene.scope()).await;
         // Each write's last op: the version of the commit it makes.
         let mut ops = Vec::new();
         for _ in 0..BEHIND {
@@ -647,7 +647,7 @@ struct Left {
 }
 
 /// Open a stream, take its snapshot and close it again.
-async fn leave(raw: &mut Raw, scope: Scope) -> Left {
+async fn leave(raw: &mut Raw, scope: Scope) -> (Left, Vec<Pushed>) {
     let subscription = raw_open(raw, "open", scope.clone(), WINDOW).await;
     let snapshot = until_push(raw, "snapshot.end").await;
     let Push::SnapshotEnd(end) = snapshot.last().unwrap().push() else {
@@ -660,7 +660,19 @@ async fn leave(raw: &mut Raw, scope: Scope) -> Left {
     };
     raw.call("close", &close(subscription)).await;
     answer(raw, "close").await;
-    left
+    (left, snapshot)
+}
+
+/// Gives `take` the parts among `pushes`: the pushes that hold content.
+fn parts_of(pushes: &[String], mut take: impl FnMut(&Push<'_>)) {
+    for text in pushes {
+        let Ok(Incoming::Push(push)) = json::incoming(text) else {
+            continue;
+        };
+        if matches!(push, Push::SnapshotPart(_) | Push::StreamPart(_)) {
+            take(&push);
+        }
+    }
 }
 
 /// One command of these splices, which makes one commit. A replacement makes a
@@ -711,26 +723,35 @@ async fn history(scene: &mut Scene<'_>, seed: u64) -> Vec<String> {
                 .await;
             }
             1 => {
-                let text = "é".repeat(9_000 + draws.below(9_000) as usize);
+                let text = worded(step, 9_000 + draws.below(9_000) as usize);
                 let pos = draws.below(u64::from(len) + 1);
                 write(scene, &[(pos, 0, &text)]).await;
                 len += text.chars().count() as u32;
             }
             2 => {
-                write(scene, &[(0, 0, "p"), (len, 0, "q\u{1}")]).await;
-                len += 3;
+                let ends = (worded(step, 1), worded(step, 2) + "\u{1}");
+                write(scene, &[(0, 0, &ends.0), (len, 0, &ends.1)]).await;
+                len += 4;
             }
             _ => {
                 let pos = draws.below(u64::from(len) + 1);
                 let delete = draws.below(u64::from((len - pos).min(300)) + 1);
-                let text = "x".repeat(draws.below(200) as usize + 1);
+                let text = worded(step, draws.below(200) as usize + 1);
                 write(scene, &[(pos, delete, &text)]).await;
-                len = len - delete + text.len() as u32;
+                len = len - delete + text.chars().count() as u32;
             }
         }
         read.push(scene.read(At::Tip).await.1.fingerprint.to_json());
     }
     read
+}
+
+/// `n` scalars that say where they are: a part put in the wrong place, or of
+/// another step, shows.
+fn worded(step: u32, n: usize) -> String {
+    let words = (0..).map(|i| format!("é{step}.{i} "));
+    let scalars = words.flat_map(|w| w.chars().collect::<Vec<_>>());
+    scalars.take(n).collect()
 }
 
 /// The fingerprint of each `commit.end`, as it was sent.
@@ -832,16 +853,17 @@ fn ipc_stream_run_differential() {
     run(async {
         for seed in [0x9e37_79b9, 0x1234_5678_9abc] {
             let f = Fixture::initialized();
-            let (left, read) = {
+            let (left, held, read) = {
                 let host = f.start();
                 let mut scene = Scene::new(&f, host.client().await.0).await;
                 let (mut raw, _) = host.connected().await;
-                let left = [
-                    leave(&mut raw, scene.scope()).await,
-                    leave(&mut raw, Scope::Tree).await,
-                ];
+                let (doc, text) = leave(&mut raw, scene.scope()).await;
+                let (tree, nodes) = leave(&mut raw, Scope::Tree).await;
+                let mut held = (HeldText::default(), HeldTree::default());
+                text.iter().for_each(|p| held.0.push(&p.push()));
+                nodes.iter().for_each(|p| held.1.push(&p.push()));
                 let read = history(&mut scene, seed).await;
-                (left, read)
+                ([doc, tree], held, read)
             };
             // The pushes after `left` through a host of this run length.
             let at = async |pushes, window, views: Option<u64>| {
@@ -873,6 +895,18 @@ fn ipc_stream_run_differential() {
                     assert!(snapshot.iter().any(|p| p.contains("\"snapshot.end\"")));
                 }
                 assert_eq!(committed_at(&one[0]), read);
+                // What was left, taken on by the commits, is what a snapshot
+                // of its own shows: the text and the tree, not only their
+                // versions.
+                let (mut text, mut tree) = (held.0.clone(), held.1.clone());
+                parts_of(&one[0], |p| text.push(p));
+                parts_of(&one[1], |p| tree.push(p));
+                let (mut shown, mut nodes) = (HeldText::default(), HeldTree::default());
+                parts_of(&one[2], |p| shown.push(p));
+                parts_of(&one[3], |p| nodes.push(p));
+                assert_eq!(text, shown, "a window of {window}");
+                assert_eq!(tree, nodes, "a window of {window}");
+                assert!(tree.nodes.len() > held.1.nodes.len(), "no node was made");
                 let default = HostLimits::default().run_pushes;
                 for (pushes, views) in [
                     (2, Some(0)),

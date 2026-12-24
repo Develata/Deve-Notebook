@@ -493,7 +493,7 @@ pub async fn quiet(peer: &mut Peer) {
 }
 
 /// A document's text as a stream's client holds it.
-#[derive(Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct HeldText {
     pub scalars: Vec<(char, deve_model::OpId, u32, deve_model::ActorId)>,
 }
@@ -575,12 +575,43 @@ impl HeldText {
 }
 
 /// A tree as a stream's client holds it: each node's parent and name.
-#[derive(Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct HeldTree {
     pub nodes: BTreeMap<NodeId, (NodeId, String)>,
 }
 
 impl HeldTree {
+    /// The content of one push, applied as it comes.
+    pub fn push(&mut self, push: &Push<'_>) {
+        let content = match push {
+            Push::SnapshotBegin(_) => return self.nodes.clear(),
+            Push::SnapshotPart(p) => {
+                let SnapshotContent::Tree(nodes) = &p.content else {
+                    panic!("a tree's snapshot holds nodes")
+                };
+                for n in nodes {
+                    self.nodes.insert(n.id, (n.parent, n.name.to_string()));
+                }
+                return;
+            }
+            Push::StreamPart(p) => &p.content,
+            _ => return,
+        };
+        let ChangeContent::Tree(changes) = content else {
+            panic!("a tree's commit holds placements")
+        };
+        for change in changes {
+            match &change.after {
+                Some(p) => {
+                    self.nodes.insert(change.id, (p.parent, p.name.to_string()));
+                }
+                None => {
+                    self.nodes.remove(&change.id);
+                }
+            }
+        }
+    }
+
     pub fn apply(&mut self, content: &Content) {
         match content {
             Content::Snapshot(parts) => {
