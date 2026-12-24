@@ -367,6 +367,8 @@ fn ipc_stream_keeps_up() {
         let expected: Vec<_> = ops.iter().map(|&op| vec![op]).collect();
         assert_eq!(got, expected);
         let writes = ops.len() - BEHIND;
+        // Between the turns of the stream, not only after them.
+        assert!(writes >= 3, "{writes} writes while the stream caught up");
         assert!(
             turns <= 4,
             "{turns} turns after the last of {writes} writes"
