@@ -241,7 +241,7 @@ pub enum StoreError {
 /// What a [StoreError] says of the store.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ErrorClass {
-    /// Stored bytes are wrong, whether this crate or redb found it.
+    /// Stored data is wrong, whether this crate or redb found it.
     Corrupt,
     /// A persistent counter cannot advance.
     CounterOverflow,
@@ -253,18 +253,18 @@ impl StoreError {
     /// The one sorting of store errors: whoever has to tell corruption from
     /// another failure asks here. The error keeps what was found.
     pub fn class(&self) -> ErrorClass {
-        // redb reports a file that is no database as an I/O error of the
-        // kind `InvalidData`.
-        let invalid = |error: &io::Error| error.kind() == io::ErrorKind::InvalidData;
         let corrupt = match self {
             Self::CounterOverflow => return ErrorClass::CounterOverflow,
-            Self::StoreCorrupt(_) | Self::Descriptor(_) => true,
-            Self::Redb(redb::Error::Corrupted(_)) => true,
-            Self::Redb(redb::Error::Io(error)) => invalid(error),
+            Self::StoreCorrupt(_) => true,
+            // Every table definition is fixed in this crate, so a stored one
+            // that differs is damage too.
+            Self::Redb(
+                redb::Error::Corrupted(_)
+                | redb::Error::TableTypeMismatch(_)
+                | redb::Error::TableIsMultimap(_)
+                | redb::Error::TypeDefinitionChanged(_),
+            ) => true,
             Self::Commit(redb::CommitError::Storage(redb::StorageError::Corrupted(_))) => true,
-            Self::Commit(redb::CommitError::Storage(redb::StorageError::Io(error))) => {
-                invalid(error)
-            }
             _ => false,
         };
         if corrupt {

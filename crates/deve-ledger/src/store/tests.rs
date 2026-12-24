@@ -267,9 +267,8 @@ fn errors_redb_finds_are_classed_as_its_own() {
     let corrupt = [
         StoreError::StoreCorrupt("row"),
         found().into(),
-        StorageError::Io(invalid()).into(),
         StoreError::Commit(CommitError::Storage(found())),
-        StoreError::Commit(CommitError::Storage(StorageError::Io(invalid()))),
+        redb::Error::TableIsMultimap("aliases".into()).into(),
     ];
     for error in corrupt {
         assert_eq!(error.class(), ErrorClass::Corrupt, "{error:?}");
@@ -277,6 +276,10 @@ fn errors_redb_finds_are_classed_as_its_own() {
     let other = [
         StoreError::Io(invalid()),
         StorageError::Io(failed()).into(),
+        // Only an open reads this kind as a file that is no database.
+        StorageError::Io(invalid()).into(),
+        StoreError::Commit(CommitError::Storage(StorageError::Io(invalid()))),
+        StoreError::Descriptor(crate::LedgerError::NoDecoder(2)),
         StorageError::PreviousIo.into(),
         StoreError::Commit(CommitError::Storage(StorageError::Io(failed()))),
         StoreError::Commit(CommitError::TransactionPoisoned),

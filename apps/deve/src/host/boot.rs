@@ -150,6 +150,8 @@ pub(super) fn store_failure(e: StoreError) -> StartFailure {
             return error;
         }
         PinMismatch => Code::PinMismatch,
+        // A descriptor that cannot bind the repository of this start.
+        Descriptor(_) => Code::StoreCorrupt,
         LimitsLowered => Code::LimitsLowered,
         // No start code for a bad decoder configuration, stopped handle,
         // batch or feature-only faults. Never invent a stored schema number.

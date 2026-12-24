@@ -187,5 +187,5 @@ This round supersedes, above: 1 of the third review where it says that the `Halt
 
 **Controls,** six, each failing its test: redb's error without its class; a commit's without it; a read stopping on this crate's corruption only; a rebuild doing so; the host naming by variant; the judgment returned before the restoration.
 
-The repair of 1 is new ledger code and gets the same look before the part lands.
+The repair of 1 is new ledger code and got the same look; its findings and answers are in [2-p6.md](../work/2-p6.md), "The review of the classification".
 

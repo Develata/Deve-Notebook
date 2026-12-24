@@ -382,6 +382,22 @@ fn corruption_redb_finds_stops_a_rebuild() {
     assert_eq!(table_value(&store, "counters", b"generation"), generation);
 }
 
+/// Corruption redb finds while identity state is read stops the store.
+#[test]
+fn corruption_redb_finds_stops_an_identity_read() {
+    let world = World::build();
+    let dir = Directory::new();
+    let mut store = start(&dir, hot_options(u64::MAX));
+    seed(&mut store, &world, &["g1", "c0", "t0"]);
+    store.test_retype_table("aliases").unwrap();
+    let found = store.identity_closure(&Cut::Tip).unwrap_err();
+    assert!(
+        matches!(&found, IdentityError::Store(e) if e.class() == ErrorClass::Corrupt),
+        "{found:?}"
+    );
+    stopped(store.identity_empty());
+}
+
 #[test]
 fn integrity_i5_recovery_accepts_only_derived_damage() {
     let world = World::build();

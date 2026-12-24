@@ -5400,7 +5400,7 @@ tests = [{ binary = "deve::ipc_fatal", test = "ipc_corruption_stop" }]
 
 [[flows]]
 id = "store_redb_corruption"
-outcome = "Corruption that redb finds is named as corruption this crate finds is: the host reports StoreCorrupt to the caller, to the call queued behind it and in both Closes, and the store stops from a read, a rebuild and a commit."
+outcome = "Corruption that redb finds is named as corruption this crate finds is: the host reports StoreCorrupt to the caller, to the call queued behind it and in both Closes, and the store stops from a read, a page of a stream, an identity read, a rebuild and a commit. A start names it too."
 surface = "ipc"
 audience = "both"
 phase = "2"
@@ -5412,7 +5412,7 @@ state = "required"
 mode = "automated"
 lane = "linux+macos"
 features = ["deve-ledger/store", "deve-ledger/testkit"]
-tests = [{ binary = "deve::ipc_fatal", test = "ipc_redb_corruption_stop" }, { binary = "deve-ledger", test = "store::tests::errors_redb_finds_are_classed_as_its_own" }, { binary = "deve-ledger::command", test = "transaction::corruption_redb_finds_stops_a_commit" }, { binary = "deve-ledger::integrity", test = "checks::corruption_redb_finds_stops_a_rebuild" }]
+tests = [{ binary = "deve::ipc_fatal", test = "ipc_redb_corruption_stop" }, { binary = "deve-ledger", test = "store::tests::errors_redb_finds_are_classed_as_its_own" }, { binary = "deve-ledger::command", test = "transaction::corruption_redb_finds_stops_a_commit" }, { binary = "deve-ledger::integrity", test = "checks::corruption_redb_finds_stops_a_rebuild" }, { binary = "deve-ledger::integrity", test = "checks::corruption_redb_finds_stops_an_identity_read" }, { binary = "deve-ledger::command", test = "view_updates::command_view_update_errors_keep_class_and_leave_the_stop_to_the_caller" }, { binary = "deve-ledger::store_reference", test = "store_cases::lifecycle::a_table_of_another_definition_is_corruption" }, { binary = "deve-ledger::store_reference", test = "store_cases::lifecycle::a_file_that_is_no_database_is_corruption" }, { binary = "deve-core::views", test = "streams::a_page_that_fails_ends_like_any_read" }, { binary = "deve::host", test = "a_table_of_another_definition_fails_the_start_as_corruption" }]
 
 [[flows]]
 id = "ipc_stale_socket"

@@ -691,6 +691,15 @@ impl Store {
         })
     }
 
+    /// Replaces a table by one of other types, which redb then refuses to
+    /// open as this crate's.
+    pub fn test_retype_table(&mut self, name: &str) -> Result<()> {
+        let txn = super::immediate(&self.db)?;
+        txn.delete_table(redb::TableDefinition::<&[u8], &[u8]>::new(name))?;
+        txn.open_table(redb::TableDefinition::<u64, u64>::new(name))?;
+        txn.commit().map_err(StoreError::Commit)
+    }
+
     /// Rewrites the state of an existing primary record for a fixture.
     pub fn test_set_op_state(&mut self, id: OpId, state: crate::State) -> Result<()> {
         self.test_edit_row(|rows| {

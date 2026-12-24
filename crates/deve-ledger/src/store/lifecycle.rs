@@ -5,8 +5,7 @@ use super::Point;
 use super::bytes::{self, Reader};
 use super::disk::{ReadRows, Tab, WriteRows};
 use super::{
-    Clock, CommitInfo, ErrorClass, Limits, Options, Result, Store, StoreError, commits, engine,
-    immediate,
+    Clock, CommitInfo, Limits, Options, Result, Store, StoreError, commits, engine, immediate,
 };
 use crate::decode::{AdmittedRow, parse_admitted};
 use crate::{
@@ -276,7 +275,7 @@ pub(super) fn binding(txn: &redb::ReadTransaction, pin: RepoId) -> Result<(Signe
         return Err(StoreError::PinMismatch);
     }
     if !key_is_valid(&root_key) {
-        return Err(LedgerError::InvalidRootKey.into());
+        return Err(StoreError::StoreCorrupt("descriptor root key"));
     }
     Ok((
         root_key,
@@ -363,10 +362,18 @@ fn connect(
     let connect = || super::metrics_open::timed(|p| &mut p.redb, connect);
     connect().map_err(|e| match e {
         redb::DatabaseError::DatabaseAlreadyOpen => StoreError::StoreLocked,
-        other => match StoreError::from(other) {
-            error if error.class() == ErrorClass::Corrupt => StoreError::StoreCorrupt("redb"),
-            error => error,
-        },
+        redb::DatabaseError::Storage(redb::StorageError::Corrupted(_)) => {
+            StoreError::StoreCorrupt("redb")
+        }
+        // redb reports a file that is no database as an I/O error of the kind
+        // `InvalidData`, and only while it opens one. Later that kind is the
+        // storage's own, so `class` does not read it.
+        redb::DatabaseError::Storage(redb::StorageError::Io(ref error))
+            if error.kind() == io::ErrorKind::InvalidData =>
+        {
+            StoreError::StoreCorrupt("redb")
+        }
+        other => other.into(),
     })
 }
 
