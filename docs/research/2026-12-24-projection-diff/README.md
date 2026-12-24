@@ -65,6 +65,7 @@ A program loads a version, the host then publishes others, and the program saves
 | | **the rule** | 0.2 % | 99.3 % | 0.5 %, 0.1 % | – |
 | an older one, and another program has saved since | only "the nearest" | 98.9 % | 0.1 % | 0.3 %, 0.1 % | 0.1 % |
 | | **the rule** | 0.1 % | 1.9 % | **97.9 %**, 0.1 % | – |
+| | the rule without "the last save stands" | 94.3 % | 5.3 % | 0.3 %, 0.1 % | 0.1 % |
 | the last version | **the rule** | 99.4 % | 0.5 % | – | – |
 | the last, and cuts 30 % or more of what the app wrote last | only "the nearest" | 64.2 % | 12.7 % | – | 23.0 % |
 | | **the rule** | 65.0 % | 34.5 % | – | 0.5 % |
@@ -72,6 +73,7 @@ A program loads a version, the host then publishes others, and the program saves
 | | **the rule** | 39.9 % | 26.1 % | – | 34.1 % |
 | the last, and deletes all that it saved last itself | only "the nearest" | 6.1 % | 14.1 % | – | **79.8 %** |
 | | **the rule** | 98.4 % | 1.5 % | – | 0.1 % |
+| | the rule without "the last save stands" | 39.9 % | 26.1 % | – | 34.1 % |
 | the last, saved since, and deletes a passage of the app from before | **the rule** | 79.9 % | 19.8 % | – | 0.3 % |
 
 **One part left out at a time.** Each is there for one kind of writer:

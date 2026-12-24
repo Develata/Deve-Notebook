@@ -1,6 +1,6 @@
 # A model of a publish: the host, a crash and the programs outside, in every order
 
-**Result.** The steps of [`docs/work/3-publish.md`](../../work/3-publish.md) hold in all 32 runs, 16 for each way to replace a file: the exchange and the two renames. All 18 controls are caught, five of them the sequences with which the review of 2026-12-25 broke the design before this one. Two more runs show known limits: the one that D120 accepts, and a folder that is put back alone during the same run.
+**Result.** The steps of [`docs/work/3-publish.md`](../../work/3-publish.md) hold in all 34 runs, 17 for each way to replace a file: the exchange and the two renames. All 18 controls are caught, five of them the sequences with which the review of 2026-12-25 broke the design before this one. Two more runs show known limits: the one that D120 accepts, and a folder that is put back alone during the same run.
 
 `publish_model.py` is a model in Python, not product code. It visits every reachable state of one document: its file, a second name of it, the old files, the store's rows, up to two programs outside, up to two stores with a host each, and a bounded number of edits in the app, kills, losses of power and restores.
 
@@ -43,11 +43,12 @@ Which version a save is an edit of is not asked here: a text is opaque. That is 
 | A restore, one holds the file | 19,606 | 44,162 |
 | A restore, and the power fails | 379,793 | 961,888 |
 | The folder alone is put back, from an earlier run, 1 kill | 349,034 | 674,962 |
+| It cannot be asked who has a file open, renames, a restore, 1 kill | 115,308 | 681,722 |
 | A second store with a host of its own, 2 kills | 96,920 | 164,190 |
 
-Together 7,256,301 states. A kill stands for a failed call too: the host goes through the same function then.
+Together 8,053,331 states. The last digits can differ from run to run, since equal states are recognized by way of Python's hashes and a few may be visited twice. A kill stands for a failed call too: the host goes through the same function then.
 
-**A restore** goes back to a copy made at any moment, also in the middle of a publish: of the store alone; of both, copied over the folder; of both, written into the files that are there; or of both, with everything newer removed. **The folder alone** is put back to a copy from before the last start of the host.
+**A restore** goes back to a copy made at any moment, also in the middle of a publish: of the store alone; of both, copied over the folder; of both, written into the files that are there; or of both, with everything newer removed. **The folder alone** is put back to a copy from before the last start of the host, and only where its number does not fit. Where it fits, nobody can notice, and the older text counts as a save. That is so for a copy of the same run (a control below), and for one of the run before, if the host was killed between writing the new number and forgetting the older one.
 
 ## The controls
 
@@ -96,6 +97,7 @@ Each breaks one rule and must make a check fail. The last column is the length o
 **Not seen:**
 
 - **A save that brings back exactly an older text,** since each save is a text of its own. One such case is a known limit: if the host is killed between the swap and its transaction, and somebody saves exactly the text from before, the start cannot tell this from a swap that did not happen, and publishes again.
+- **A folder that is put back under a running host.** A restore ends the host here, and the number of the run is compared at a start only. The spec compares it at each scan and before each round of publishes too.
 - **Time.** There is no clock: not the ten minutes, not the 60 seconds, not the pace.
 - **More than one document.** Names and directories are in [their own model](../2026-12-25-projection-names/README.md).
 - Files that are no text, and a disk that is full.

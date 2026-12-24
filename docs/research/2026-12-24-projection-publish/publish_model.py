@@ -279,7 +279,7 @@ class Model:
                     step(f"{name} has one name", lambda n, t, m=(name, i): t._replace(pc="alone" if self.broken != "read before asked" else "closed", mem=m))
         known = {*t.old, *(t.open or ())[:2]}
         for name, i in s.names.items():
-            if name not in ("P", "L") and name not in known and (s.ino[i] == EMPTY and self.alone(s, i) and not self.is_open(s, i)
+            if name not in ("P", "L") and name not in known and (s.ino[i] == EMPTY and self.alone(s, i) and (not self.ask or not self.is_open(s, i))
                                                                 or self.broken == "a file without a row goes" or (
                                                                     self.broken == "a file without a row goes, but not after a restore" and s.forked != "noticed")):
                 step(f"{name} has no row and is empty: unlinks it", lambda n, t, m=name: self.put(n, **{m: None}))
@@ -470,6 +470,9 @@ class Model:
             n.snap = (s.st[0]._replace(pc="down", mem=None), {name: s.ino[i] for name, i in s.names.items()}, s.mark)
             out.append(("a copy is made of the store and the folder", n))
         elif s.snap:
+            # The folder alone comes back only where its number does not fit. It fits, and nobody can notice, if the copy
+            # is from this run (the limit below), or from the run before while both numbers are right: a kill between the
+            # new number and the transaction that forgets the old one.
             out += [(f"it is restored: {how}", self.clean(self.restore(s.copy(), how))) for how in self.restores
                     if how != FOLDER or s.snap[2] != s.mark == s.st[0].runs[0] and (self.broken or s.snap[2] not in s.st[0].runs)]
         if s.cuts:
@@ -608,6 +611,7 @@ for w in (E, T):
         "a restore, one holds the file": dict(writers=("late",), restores=HOW),
         "a restore, and the power fails": dict(writers=("place",), restores=HOW, cuts=1),
         "the folder alone, from an earlier run": dict(writers=("place",), kills=1, restores=(FOLDER,)),
+        "it cannot be asked, renames, a restore, 1 kill": dict(writers=("rename",), kills=1, restores=HOW, ask=False),
         "a second store with a host of its own": dict(writers=("place",), stores=2, kills=2, end=False),
     }.items()}
 CONTROLS = {
