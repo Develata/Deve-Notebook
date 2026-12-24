@@ -1935,10 +1935,7 @@ pub fn cmd(args: &[String]) -> Result<()> {
         out: paths.out.display().to_string(),
         raw: raw_path.display().to_string(),
         params,
-        #[cfg(feature = "metrics")]
-        replica_charge_coefficients: production
-            .then_some(deve_ledger::store::JudgingReplica::COEFFICIENTS),
-        #[cfg(not(feature = "metrics"))]
+        // The store has none since D106: it charges the heap.
         replica_charge_coefficients: None,
         meta,
         host: host_block(),

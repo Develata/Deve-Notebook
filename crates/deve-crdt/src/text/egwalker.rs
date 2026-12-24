@@ -719,6 +719,8 @@ impl EgWalkerText {
     pub fn check_invariants(&self) -> Result<(), String> {
         self.store.check()?;
         self.doc.check()?;
+        self.critical.check()?;
+        self.e_count.check()?;
         let n = self.store.len();
         let last = self.critical.len() - 1;
         let critical_ok = self.critical.prefix_len(0) == 0

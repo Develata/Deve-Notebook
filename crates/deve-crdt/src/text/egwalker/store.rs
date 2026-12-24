@@ -117,11 +117,13 @@ impl<T> Chunked<T> {
                 }
                 c.push(value);
             }
-            _ => {
-                let mut c = if self.chunks.is_empty() {
-                    Vec::new()
-                } else {
-                    Vec::with_capacity(CHUNK)
+            full => {
+                let mut c = match full {
+                    None => Vec::new(),
+                    Some(full) => {
+                        debug_assert_eq!(full.capacity(), CHUNK);
+                        Vec::with_capacity(CHUNK)
+                    }
                 };
                 c.push(value);
                 self.chunks.push(c);
@@ -192,11 +194,26 @@ impl<T> Chunked<T> {
 }
 
 impl<T: Copy> Chunked<T> {
+    /// Checks the invariant, chunk by chunk. Test support.
+    pub(super) fn check(&self) -> Result<(), String> {
+        let Self { chunks, len } = self;
+        let full = chunks.len().saturating_sub(1);
+        let sound = chunks[..full]
+            .iter()
+            .all(|c| c.len() == CHUNK && c.capacity() == CHUNK)
+            && chunks
+                .last()
+                .is_none_or(|c| (1..=CHUNK).contains(&c.len()) && c.capacity() <= CHUNK)
+            && chunks.iter().map(Vec::len).sum::<usize>() == *len;
+        sound
+            .then_some(())
+            .ok_or_else(|| "a chunk of the wrong size".into())
+    }
+
     /// The bytes of the chunks and of their list, in constant time.
     pub(super) fn heap(&self) -> usize {
         let Self { chunks, len: _ } = self;
         let full = chunks.len().saturating_sub(1);
-        debug_assert!(chunks[..full].iter().all(|c| c.capacity() == CHUNK));
         chunks.capacity() * size_of::<Vec<T>>()
             + full * CHUNK * size_of::<T>()
             + chunks.last().map_or(0, heap::vec)
@@ -644,8 +661,18 @@ impl Store {
         Ok(())
     }
 
-    /// Checks that the index finds every event. Test support.
+    /// Checks the arrays' chunks, the index, the intent chains and the
+    /// control lists. Test support.
     pub(super) fn check(&self) -> Result<(), String> {
+        self.ids.check()?;
+        self.recs.check()?;
+        self.starts.check()?;
+        self.parents.check()?;
+        self.text.check()?;
+        self.intent_prev.check()?;
+        self.ctl_pool.check()?;
+        self.controls.check()?;
+        self.ctl_ends.check()?;
         for i in 0..self.len() {
             let i = u32::try_from(i).expect("event indices fit in u32");
             if self.find(&self.id(i)) != Some(i) {
@@ -845,6 +872,12 @@ pub(super) struct Critical {
 }
 
 impl Critical {
+    /// Checks the chunks of both arrays. Test support.
+    pub(super) fn check(&self) -> Result<(), String> {
+        self.stack.check()?;
+        self.pool.check()
+    }
+
     /// The bytes of the stack and of the frontier pool.
     pub(super) fn heap(&self) -> usize {
         let Self { stack, pool } = self;
@@ -1054,5 +1087,12 @@ mod tests {
                 Some("store character: insert coverage")
             );
         });
+    }
+
+    #[test]
+    fn a_short_chunk_before_the_last_is_refused() {
+        let chunks = vec![vec![0u32; CHUNK - 1], vec![0]];
+        let list = Chunked { chunks, len: CHUNK };
+        assert!(list.check().is_err());
     }
 }

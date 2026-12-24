@@ -6,155 +6,65 @@
 mod common;
 
 use common::{
-    Fixture, Running, WAIT, acl, deve, mode, private, ready,
+    Fixture, WAIT, acl,
+    cli::{
+        Stream, Untouched, ask, bare, configure, everything, failed_line, in_places, last_line,
+        refused_as, root, said,
+    },
+    deve, mode, private, ready,
     relay::{Fate, relay},
     spawned::Spawner,
 };
-use deve_app::{cli, state};
+use deve_app::cli;
 use deve_model::{code::Code, json::Encode, wire::*};
 use serde_json::{Value, json};
 use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    fs,
-    io::{self, Write},
+    fs, io,
     os::unix::{
         ffi::OsStrExt,
         fs::{MetadataExt, symlink},
-        net::UnixListener,
     },
-    path::{Path, PathBuf},
-    process::{Command, Output},
-    rc::Rc,
+    path::Path,
+    process::Command,
     time::{Duration, Instant},
 };
 
-/// `deve` with a clean environment, in the test's own directory.
-fn bare(f: &Fixture, args: &[&str]) -> Command {
-    let mut command = Command::new(deve());
-    command.env_clear().current_dir(f.base.path()).args(args);
-    command
-}
-
-/// `repo status` in the places of `f`, which are its state root, its key and its sockets.
+/// `repo status` in the places of `f`.
 fn status(f: &Fixture, args: &[&str]) -> Command {
     status_in(f, &root(f), args)
 }
 
 fn status_in(f: &Fixture, state_dir: &Path, args: &[&str]) -> Command {
-    let mut command = bare(f, &["repo", "status"]);
-    command
-        .arg("--state-dir")
-        .arg(state_dir)
-        .arg("--device-dir")
-        .arg(&f.device)
-        .arg("--runtime-dir")
-        .arg(&f.run)
-        .args(args);
-    command
+    in_places(f, state_dir, &["repo", "status"], args)
 }
 
-fn root(f: &Fixture) -> PathBuf {
-    f.base.path().canonicalize().unwrap().join("state")
-}
-
-/// Give the store at `store` a configuration with this pin.
-fn configure(f: &Fixture, store: &Path, pin: &[u8]) -> PathBuf {
-    let configuration = state::configuration(&root(f), &state::instance(store).unwrap());
-    for directory in [&root(f), &root(f).join("repos"), &configuration] {
-        if !directory.exists() {
-            private(directory);
-        }
-    }
-    fs::write(configuration.join("repo.pin"), pin).unwrap();
-    configuration
-}
-
-fn output(command: Command) -> Output {
-    Running::spawn(command).output(Instant::now() + WAIT)
-}
-
-/// The exit code and both streams.
-fn said(command: Command) -> (i32, String, String) {
-    let out = output(command);
-    let text = |bytes| String::from_utf8(bytes).unwrap();
-    (
-        out.status.code().unwrap(),
-        text(out.stdout),
-        text(out.stderr),
-    )
-}
-
-/// What a refused command says to people, after its first line. That line names the code,
-/// and nothing goes to standard output.
 fn refused(command: Command, code: &str) -> String {
-    let (exit, out, err) = said(command);
-    assert_eq!((exit, &out[..]), (1, ""), "{err}");
-    let first = format!("deve repo status: {code}\n");
-    err.strip_prefix(&first)
-        .unwrap_or_else(|| panic!("{code}: {err}"))
-        .to_owned()
+    refused_as(command, "repo status", code)
 }
 
-/// The one line of a `--json` command that failed, and the message in it apart: that is for
-/// people.
-fn failed_line(command: Command) -> (i32, Value, String) {
-    let (exit, mut line) = last_line(command);
-    let error = line["error"].as_object_mut().unwrap();
-    let Some(Value::String(message)) = error.remove("message") else {
-        panic!("{line}")
-    };
-    (exit, line, message)
-}
+/// The commands that contact a host, with the least that each takes.
+const AT_HOST: [(&[&str], &[&str]); 10] = [
+    (&["repo", "status"], &[]),
+    (&["tree", "list"], &[]),
+    (&["tree", "resolve"], &["--path", "/a"]),
+    (&["view"], &["--tree"]),
+    (&["checkout"], &["--tree"]),
+    (&["history"], &["--path", "/a"]),
+    (&["anchor", "list"], &[]),
+    (&["branch", "list"], &[]),
+    (&["branch", "resolve"], &["main"]),
+    (&["identity", "grants"], &[]),
+];
 
-/// The one line of a `--json` command that reads nothing in pages.
-fn last_line(command: Command) -> (i32, Value) {
-    let (exit, out, err) = said(command);
-    assert_eq!(err, "", "nothing goes to standard error");
-    assert_eq!(
-        (out.lines().count(), out.ends_with('\n')),
-        (1, true),
-        "{out}"
-    );
-    (exit, serde_json::from_str(&out).unwrap())
-}
-
-/// Everything under `path`: mode, time of the last change, and bytes.
-fn everything(path: &Path) -> BTreeMap<PathBuf, (u32, i64, i64, Vec<u8>)> {
-    let mut found = BTreeMap::new();
-    let mut left = vec![path.to_owned()];
-    while let Some(path) = left.pop() {
-        let meta = path.symlink_metadata().unwrap();
-        let mut bytes = Vec::new();
-        if meta.is_dir() {
-            left.extend(
-                fs::read_dir(&path)
-                    .unwrap()
-                    .map(|entry| entry.unwrap().path()),
-            );
-        } else if meta.is_file() {
-            bytes = fs::read(&path).unwrap();
-        }
-        found.insert(path, (meta.mode(), meta.mtime(), meta.mtime_nsec(), bytes));
-    }
-    found
-}
-
-/// A listener at the endpoint of `f`, to show that a command did not contact its host.
-struct Untouched(UnixListener);
-
-impl Untouched {
-    fn new(f: &Fixture) -> Self {
-        let listener = UnixListener::bind(f.socket()).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        Self(listener)
-    }
-
-    fn check(&self) {
-        let error = self.0.accept().unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
-    }
-}
+/// The words that only hold others.
+const GROUPS: [&[&str]; 6] = [
+    &[],
+    &["repo"],
+    &["tree"],
+    &["anchor"],
+    &["branch"],
+    &["identity"],
+];
 
 #[test]
 fn help_has_no_side_effects() {
@@ -166,17 +76,17 @@ fn help_has_no_side_effects() {
     let before = everything(f.base.path());
     let (store, pin) = (f.store.to_str().unwrap(), f.pin());
     // Each with the places it takes, so that one it touched would be seen.
-    for words in [
-        &[][..],
-        &["host"],
-        &["recover"],
-        &["repo"],
-        &["repo", "status"],
-    ] {
+    let at_host = AT_HOST.map(|(words, _)| words);
+    for words in GROUPS
+        .into_iter()
+        .chain(at_host)
+        .chain([&["host"][..], &["recover"]])
+    {
         for help in [&["--help"][..], &["-h"], &["--help", "--what"]] {
             let mut command = bare(&f, words);
             match words {
-                ["host"] | ["repo", "status"] => f.args(&mut command),
+                ["host"] => f.args(&mut command),
+                words if at_host.contains(&words) => f.args(&mut command),
                 ["recover"] => {
                     command.args(["--store", store, "--repo", &pin]);
                 }
@@ -198,8 +108,18 @@ fn help_has_no_side_effects() {
 fn a_bare_command_gives_a_hint() {
     let f = Fixture::empty();
     for (args, names) in [
-        (&[][..], &["host", "repo", "recover"][..]),
+        (
+            &[][..],
+            &[
+                "host", "recover", "repo", "tree", "view", "checkout", "history", "anchor",
+                "branch", "identity",
+            ][..],
+        ),
         (&["repo"], &["status"]),
+        (&["tree"], &["list", "resolve"]),
+        (&["anchor"], &["list"]),
+        (&["branch"], &["list", "resolve"]),
+        (&["identity"], &["grants"]),
     ] {
         let (exit, out, err) = said(bare(&f, args));
         assert_eq!((exit, &out[..]), (2, ""));
@@ -222,8 +142,9 @@ fn argument_errors() {
     let (store, run, pin) = (f.store.to_str().unwrap(), f.run.to_str().unwrap(), f.pin());
     deve();
     let before = everything(f.base.path());
+    let id = "ab".repeat(32);
     // (the command's words, the rest, a part of what people read)
-    for (words, args, part) in [
+    let cases = [
         ("", &["nothing"][..], "nothing"),
         ("", &["--store", store], "--store"),
         ("repo", &["state"], "state"),
@@ -248,15 +169,52 @@ fn argument_errors() {
             &["--store", store, "--repo", &pin, "--runtime-dir", run],
             "--device-dir",
         ),
-    ] {
-        // `repo status` gets its places too, so a host that it contacted would be this one.
-        let command = || match words {
-            "repo status" => status(&f, args),
-            _ => {
-                let mut command = bare(&f, &words.split_whitespace().collect::<Vec<_>>());
-                command.args(args);
-                command
-            }
+        // A path and an ID are two kinds of input, and only one of them is given.
+        ("tree resolve", &[], "--path"),
+        ("tree resolve", &["--id", &id], "--id"),
+        ("tree list", &["--path", "/a", "--id", &id], "--id"),
+        (
+            "tree list",
+            &["--path", "/a", "--path-encoded", "/a"],
+            "--path",
+        ),
+        ("tree list", &["--id", &id, "--trash"], "--trash"),
+        ("tree list", &["--id", "/a"], "64 hex"),
+        ("tree list", &["--id", &id[1..]], "64 hex"),
+        (
+            "tree list",
+            &["--branch", "a", "--branch-id", &id[32..]],
+            "--branch",
+        ),
+        ("tree list", &["--branch-id", &id], "32 hex"),
+        ("tree list", &["--at", "newest"], "expected tip"),
+        ("tree list", &["--at", "heads:1"], "expected tip"),
+        ("tree list", &["--at", "ref:"], "expected tip"),
+        ("view", &[], "--tree"),
+        ("view", &["--tree", "--repository"], "--repository"),
+        ("view", &["--tree", "--path", "/a"], "--tree"),
+        ("view", &["--tree", "--output", "a"], "--output"),
+        ("checkout", &[], "--repository"),
+        ("checkout", &["--tree", "--output"], "--output"),
+        ("history", &[], "--id"),
+        ("history", &["--id", &id, "--author", "Alice"], "64 hex"),
+        ("history", &["--id", &id, "--intent", &id], "32 hex"),
+        ("branch resolve", &[], "NAME"),
+        ("identity grants", &["--branch", "main"], "--branch"),
+        ("identity grants", &["--grantee", "1"], "64 hex"),
+    ];
+    for (words, args, part) in cases {
+        // Each gets its places too, so a host that it contacted would be this one.
+        let names: Vec<_> = words.split_whitespace().collect();
+        let command = || {
+            let asks = AT_HOST.iter().any(|(known, _)| *known == names);
+            let mut command = match asks {
+                true if words != "repo status" => ask(&f, &names, &[]),
+                true => return status(&f, args),
+                false => bare(&f, &names),
+            };
+            command.args(args);
+            command
         };
         let (exit, out, err) = said(command());
         assert_eq!((exit, &out[..]), (2, ""), "{args:?}");
@@ -274,6 +232,35 @@ fn argument_errors() {
     }
     assert_eq!(everything(f.base.path()), before, "nothing is created");
     endpoint.check();
+}
+
+/// Each command reaches the host in the one way that `repo status` does.
+#[test]
+fn every_command_meets_its_host_in_the_same_way() {
+    let f = Fixture::initialized();
+    for (words, args) in AT_HOST {
+        let mut command = bare(&f, words);
+        command.args(args);
+        let (exit, _, err) = said(command);
+        assert_eq!(exit, 2, "{words:?}");
+        assert!(err.contains("DEVE_STORE"), "{err}");
+    }
+    let _host = ready(&f, deve());
+    for (words, args) in AT_HOST {
+        // `/a` is not there, and that is the host's own answer.
+        let missing = args.contains(&"/a");
+        let mut json = ask(&f, words, args);
+        json.arg("--json");
+        let (exit, out, err) = said(json);
+        let last: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+        assert_eq!((exit, &err[..]), (i32::from(missing), ""), "{words:?}");
+        assert_eq!(last["command"], json!(words.join(" ")));
+        assert_eq!(last["repo"], json!(f.pin()));
+        match missing {
+            true => assert_eq!(last["error"]["code"], json!("PathNotFound")),
+            false => assert_eq!(last["outcome"], json!("done")),
+        }
+    }
 }
 
 #[test]
@@ -490,20 +477,6 @@ fn the_last_line() {
         "notices": {"hint": command},
     });
     assert_eq!((exit, line), (1, expected));
-}
-
-/// The streams of a CLI that runs in the test's process.
-#[derive(Clone, Default)]
-struct Stream(Rc<RefCell<Vec<u8>>>);
-
-impl Write for Stream {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.borrow_mut().write(bytes)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }
 
 /// The answer to a client of another version.

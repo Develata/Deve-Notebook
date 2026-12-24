@@ -182,8 +182,10 @@ attribution of writes belongs to M7.
 
 The cold read cache has a 16-entry LRU and a 96 MiB estimated text budget.
 The production judging cache for spike 2 is 184 MiB (192,937,984 bytes) of
-calibrated charge. The receipt records the budget and the four coefficients
-in events, inserted scalars, parent links and fixed-byte order. From the
+calibrated charge. P2d's receipts record the budget and the four coefficients
+in events, inserted scalars, parent links and fixed-byte order. The store
+charges the heap itself since D106, so newer receipts name no coefficients,
+and `spike2-calibrate` keeps the four numbers to repeat P2d's record. From the
 Mac calibration, all eight hot histories and all five completed imports
 sum to about 167.1 MB of charge, leaving about 25.8 MB for growth.
 The earlier short Docker diagnostic peaked at 386.9 MB VmHWM and 269.7 MB

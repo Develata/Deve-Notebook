@@ -9,8 +9,8 @@ use crate::spike2::store::hex;
 use anyhow::{Result, ensure};
 use deve_crdt::tree::TreeReplica;
 use deve_ledger::store::{
-    Counters, CrashEvent, JudgingReplica, LoadProfile, ReceiptState, Settlement, Store,
-    codec::RequestKey, with_crash_observer,
+    Counters, CrashEvent, LoadProfile, ReceiptState, Settlement, Store, codec::RequestKey,
+    with_crash_observer,
 };
 use deve_ledger::{Response, State};
 use deve_model::{
@@ -102,8 +102,19 @@ pub(super) fn h4(args: &Args) -> Result<Value> {
         let first = stream.edit(a, g, [head.unwrap()].into(), Frontier::root());
         let next = stream.edit(a, g, [first.id].into(), Frontier::root());
         let evict = stream.edit(b, g, Frontier::root(), [b, g].into());
-        let [a_coef, b_coef, c_coef, d_coef] = JudgingReplica::COEFFICIENTS;
-        let budget = (n as u64 + 2) * (a_coef + b_coef + c_coef) + d_coef;
+        // Just this replica, after both measured appends.
+        let probe = dir.join(format!("{n}-probe"));
+        let mut unbounded = store(&probe, &stream, u64::MAX)?;
+        ingest(&mut unbounded, &history)?;
+        ingest(&mut unbounded, &[first.clone(), next.clone()])?;
+        let budget = unbounded
+            .test_hot()
+            .iter()
+            .find(|(doc, _)| *doc == NodeId(a.0))
+            .expect("the document written last is resident")
+            .1;
+        unbounded.close()?;
+        std::fs::remove_dir_all(probe)?;
         let seed = dir.join(format!("{n}-seed"));
         let (prime, prefix) = history.split_last().unwrap();
         let mut setup = store(&seed, &stream, budget)?;

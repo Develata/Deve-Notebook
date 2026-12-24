@@ -121,7 +121,15 @@ fn command_fingerprint_tracks_files_directories_text_and_closures() {
         .max_by_key(|v| v["unix_ns"].as_u64())
         .unwrap();
     let artifact = read(PathBuf::from(record["report"].as_str().unwrap()));
-    assert_eq!(artifact["stdout_excerpt"].as_str().unwrap().len(), 4096);
+    // 4096 bytes of it: the start and the end.
+    assert_eq!(
+        artifact["stdout_excerpt"],
+        format!(
+            "{}\n[... omitted ...]\n{}",
+            "x".repeat(512),
+            "x".repeat(3584)
+        )
+    );
     assert_eq!(
         artifact["stdout_sha256"],
         format!("{:x}", Sha256::digest("x".repeat(100_000)))

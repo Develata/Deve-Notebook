@@ -13,6 +13,8 @@ use test_support::fixture_random as getrandom;
 #[cfg(unix)]
 mod acl;
 #[cfg(unix)]
+pub mod checkout;
+#[cfg(unix)]
 pub mod cli;
 #[cfg(unix)]
 pub mod device;
@@ -49,6 +51,8 @@ pub mod root_signer;
 pub mod session;
 #[cfg(unix)]
 pub mod state;
+#[cfg(feature = "testkit")]
+pub mod steps;
 #[cfg(all(test, unix))]
 mod test_support;
 #[cfg(unix)]

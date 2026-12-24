@@ -128,6 +128,15 @@ impl Directory {
             .map(Self)
     }
 
+    /// A directory of the user's own, which a link may lead to.
+    pub(crate) fn open_followed(path: &Path) -> io::Result<Self> {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY)
+            .open(path)
+            .map(Self)
+    }
+
     pub(crate) fn child(&self, name: &CStr) -> io::Result<Self> {
         self.open_at(name, libc::O_RDONLY | libc::O_DIRECTORY)
             .map(Self)
@@ -312,7 +321,8 @@ impl Directory {
         Ok(result)
     }
 
-    fn create_temp(&self, stem: &[u8]) -> io::Result<(Temp<'_>, File)> {
+    /// A new file `<stem><16 hex digits>.tmp`, mode 0600. It goes with the `Temp`.
+    pub(crate) fn create_temp(&self, stem: &[u8]) -> io::Result<(Temp<'_>, File)> {
         loop {
             let mut suffix = [0; 8];
             getrandom::getrandom(&mut suffix).map_err(io::Error::other)?;
@@ -439,17 +449,18 @@ impl Drop for DirStream {
     }
 }
 
-struct Temp<'a> {
+#[derive(Debug)]
+pub(crate) struct Temp<'a> {
     directory: &'a Directory,
     name: Option<CString>,
 }
 
 impl Temp<'_> {
-    fn name(&self) -> &CStr {
+    pub(crate) fn name(&self) -> &CStr {
         self.name.as_deref().expect("temporary name is present")
     }
 
-    fn remove(&mut self) -> io::Result<()> {
+    pub(crate) fn remove(&mut self) -> io::Result<()> {
         self.directory.unlink(self.name())?;
         self.name = None;
         Ok(())

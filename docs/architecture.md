@@ -8,7 +8,7 @@
 
 自托管的协作 Markdown 笔记本。多个人和多个 AI agent 可以几乎同时编辑同一批文档；完整历史保留；设备之间点对点同步，部署以服务器优先。【定 D1–D5】
 
-- 平台：Windows、macOS、Linux、Android 原生客户端；iOS/iPadOS 客户端（Phase 8 与 Android 同期交付，首期为远程模式，见 §9）；服务器部署后可从外网浏览器访问；Docker Compose 部署。【定 D14；其中"不做 iOS"由 D58 取代】
+- 平台：Windows、macOS、Linux、Android 原生客户端；iOS/iPadOS 客户端（Phase 8 与 Android 同期交付，首版就在本机运行完整引擎，见 §9）；服务器部署后可从外网浏览器访问；Docker Compose 部署。【定 D14；其中"不做 iOS"由 D58、D111 取代】
 - 独立项目：Deve 以自己的笔记本为首个消费者。`deve-editor`、`deve-render` 也可以被外部宿主直接链接（§5，ADR 0026）。外部宿主是候选使用方，依赖只从它指向 Deve。【定 D57】
 - 暂不做：托管多租户 SaaS、插件市场、默认全文索引、Markdown 源码之外的富文本模型。【议】
 
@@ -68,7 +68,7 @@ Op v1 已于 Phase 1b 结束时冻结（ADR 0025，D42）：规则版本 1 以 `
 apps/deve            CLI、host、serve、mcp 子命令
 apps/deve-desktop    自绘桌面壳（Windows / macOS / Linux）
 apps/deve-android    Android 壳（dex 输入法桥 + 纯 Rust 打包）
-iOS/iPadOS 壳        远程模式（Phase 8）；目录与形态由 iPad 探针和工作项定
+iOS/iPadOS 壳        引擎在 App 进程内运行，另有远程模式（Phase 8）；目录与形态由 iPad 探针和工作项定
 web client           形态未定【开 O2】
 plugins/*            进程外插件，作为 Actor 接入
         │
@@ -146,9 +146,9 @@ deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；c
 - **服务器**：`deve serve` 单二进制（同时是 host）；Docker Compose 一个服务、一个数据卷（账本、归档、投影目录）。TLS 交给反向代理。备份是数据卷之外的一致快照（含归档）。【定 D14】
 - **桌面**：自绘壳，输入法经 winit `Ime` 进入组字协议；已知缺口：Windows 只有 IMM32（无 TSF），X11 只有 XIM。【定 ADR 0020】
 - **Android**：NativeActivity + Rust 构建步骤生成的小 dex 输入法桥，`InMemoryDexClassLoader`（API 26+）加载；dex 版本 039 要求 Android 9+，最低 API 与 dex 版本由真机 spike 定。尽量不用 Gradle 打包。真机行为未验证。【定方向 D16】
-- **iOS/iPadOS**：Phase 8 与 Android 同期交付，首期为远程模式，因为 iOS 不允许常驻 host 进程，也不能下载执行本地原生插件；完整本地 peer 另立项目、单独验收。iPad 输入探针在 6a 固定组字接口之前完成。设备密钥：CryptoKit 的 Secure Enclave 接口没有 Ed25519 密钥，而 Op v1 用 Ed25519；密钥存在哪里、备份恢复后怎样，由 iOS 真机 spike 定【开】。【定 D58】
+- **iOS/iPadOS**：Phase 8 与 Android 同期交付，首版就在本机运行完整引擎，不需要服务器；远程模式按仓库可选。iOS 不允许常驻 host 进程，所以引擎在 App 进程内运行，App 自己就是这个仓库的 host；也不能下载执行本地原生插件。App 被挂起、被杀或设备锁定时，已打开的账本会怎样、占多少内存、重新打开要多久，要先在 iPad 真机上试过，才能依赖它【开】。这项试验和输入探针一起做，在 6a 固定组字接口之前完成。设备密钥：CryptoKit 的 Secure Enclave 接口没有 Ed25519 密钥，而 Op v1 用 Ed25519；密钥存在哪里、备份恢复后怎样，由 iOS 真机 spike 定【开】。【定 D58、D111】
 - **浏览器**：外网浏览器访问是硬需求；客户端形态【开 O2】，见 roadmap。
-- **远程模式**：桌面与 Android 可按仓库选择只连服务器、不跑本地 host（iOS/iPadOS 首期只有远程模式）；设备密钥仍在本机签名，账号密码只用于登记会话（可读、可提交登记请求，不能写），登记由所有者根密钥批准并核对指纹。【定 ADR 0024，D38】
+- **远程模式**：桌面、Android 与 iOS/iPadOS 可按仓库选择只连服务器、不跑本地 host；设备密钥仍在本机签名，账号密码只用于登记会话（可读、可提交登记请求，不能写），登记由所有者根密钥批准并核对指纹。【定 ADR 0024，D38】
 - **组字协议**：`deve-editor` 定义一套与平台无关的组字语义（组字区间、提交、取消、设置选区、组字期间的远端修改），语义接近 Android `InputConnection`；各平台只写桥接。接口在桌面、浏览器、Android、iPad 的输入探针都完成后才固定。【议】
 
 ## 10. 验收不变量

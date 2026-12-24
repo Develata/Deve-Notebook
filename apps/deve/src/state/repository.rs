@@ -1,7 +1,7 @@
 //! From `--store` to the instance, its configuration directory and the pin (P7,
 //! "Naming the repository"). It only reads.
 
-use super::{StateError, StateRoot};
+use super::{StateError, checked};
 use crate::key_file::placed;
 use deve_model::RepoId;
 use sha2::{Digest, Sha256};
@@ -99,18 +99,18 @@ pub fn repository(
 
 fn configured(root: &Path, instance: &Path) -> Result<Option<RepoId>, LookupError> {
     let path = configuration(root, instance);
-    // Each is checked like the root itself, and made durable in the one before.
+    // Each is checked like the root itself.
     for directory in [root, &root.join("repos")] {
-        if StateRoot::find(directory)?.is_none() {
+        if checked(directory)?.is_none() {
             return Ok(None);
         }
     }
-    let Some(configuration) = StateRoot::find(&path)? else {
+    let Some(configuration) = checked(&path)? else {
         return Ok(None);
     };
     let pin = path.join("repo.pin");
     let read = || -> io::Result<_> {
-        let file = match configuration.directory.open_read(c"repo.pin") {
+        let file = match configuration.open_read(c"repo.pin") {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
@@ -174,6 +174,18 @@ mod tests {
         fs::write(base.join("file"), []).unwrap();
         let error = instance(&base.join("file/store")).unwrap_err();
         assert!(matches!(error, LookupError::StoreIo { .. }), "{error}");
+    }
+
+    /// D107: the pin only names a repository, and nothing is written below these.
+    #[test]
+    fn a_lookup_fsyncs_nothing() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (root, store) = (scratch.path().join("root"), Path::new("/a/store"));
+        configured(&root, store, &PIN.0);
+        let stages = crate::test_support::traced(|| {
+            assert_eq!(repository(&root, store, None).unwrap(), PIN);
+        });
+        assert!(stages.is_empty(), "{stages:?}");
     }
 
     #[test]
