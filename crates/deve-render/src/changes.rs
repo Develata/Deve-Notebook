@@ -261,5 +261,9 @@ mod tests {
         }
         assert_eq!(changes.steps.len(), 8192);
         assert_eq!(places(&changes), (8192, 8192));
+        // Exactly one of the steps before still has room beside this one.
+        let many = (0..8191).map(|at| Replaced { at, ..one });
+        changes.push(TextRevision(30_000), many);
+        assert_eq!((changes.steps.len(), changes.replaced.len()), (2, 8192));
     }
 }

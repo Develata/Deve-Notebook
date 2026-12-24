@@ -101,6 +101,7 @@ fn definitions_with_an_error_are_not_used() {
         r"\let",
         r"\futurelet",
         r"\noexpand",
+        r"\deve@optional",
         r"\def\a",
         r"\newcommand{\a}[1]",
         r"\providecommand\a",

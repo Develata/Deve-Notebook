@@ -65,6 +65,10 @@ fn provide_replaces_what_latex_does_not_have() {
     is_clean(r"\let\R=\alpha\providecommand{\R}{y}\R", "α");
     is_clean(r"\let\R=\dots\providecommand{\R}{y}\R", "…");
     is_clean(r"\let\R=\mbox\providecommand{\R}[1]{y}\R{x}", "x");
+    is_clean(
+        r"\let\qty=\ensuremath\providecommand{\qty}[1]{y}\qty{x}",
+        "x",
+    );
     is_clean(r"\providecommand{\R}{x}\providecommand{\R}{y}\R", "x");
     // The names of the packages of the dialect stay.
     for name in [r"\iddots", r"\mathbbm", r"\binom", r"\implies", r"\square"] {

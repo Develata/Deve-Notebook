@@ -197,6 +197,7 @@ fn an_address_may_hold_a_percent_sign() {
         (r"\href{a%20b}{x}+\foo", State::Marked, r"x+⟨\foo⟩"),
         (r"\url{a%20b}+\foo", State::Marked, r"a%20b+⟨\foo⟩"),
         (r"\href %{x}+\foo", State::Marked, r"x+⟨\foo⟩"),
+        (r"\href{a{2}%b}{x}+\foo", State::Marked, r"x+⟨\foo⟩"),
         (
             r"\begin{cases*}\href{a%20b}{x}&yes\end{cases*}",
             State::Clean,

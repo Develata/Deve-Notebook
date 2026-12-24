@@ -351,17 +351,21 @@ fn provide_command(me: &mut MacroExpander<'_>) -> Expansion {
 /// Whether the document has defined `name`, or LaTeX has it.
 fn is_defined(me: &MacroExpander<'_>, name: &str) -> bool {
     use MacroDefinition::{Function, Text, Tokens};
+    let now = me.get_macro(name);
+    if !LATEX_LACKS.split(' ').any(|n| n == name) {
+        // See `unknown`.
+        let is_unknown = matches!(now, Some(Tokens { tokens, .. }) if plain(tokens) == red(name));
+        return me.is_defined(name) && !is_unknown;
+    }
+    // One of these is defined if its meaning is not the one it began with.
     let mut fresh = MacroExpander::new("", Mode::Math);
     install(&mut fresh);
-    let is_as_before = match (me.get_macro(name), fresh.get_macro(name)) {
-        // See `unknown`.
-        (Some(Tokens { tokens, .. }), _) if plain(tokens) == red(name) => return false,
-        (None, None) => true,
-        (Some(Text(now)), Some(Text(before))) => now == before,
-        (Some(Function(now)), Some(Function(before))) => std::ptr::fn_addr_eq(*now, *before),
-        _ => false,
-    };
-    !is_as_before || (me.is_defined(name) && !LATEX_LACKS.split(' ').any(|n| n == name))
+    match (now, fresh.get_macro(name)) {
+        (None, None) => false,
+        (Some(Text(now)), Some(Text(before))) => now != before,
+        (Some(Function(now)), Some(Function(before))) => !std::ptr::fn_addr_eq(*now, *before),
+        _ => true,
+    }
 }
 
 /// What stands after `\newcommand`: `*{name}[count][default]{body}`.
@@ -683,28 +687,37 @@ fn end(me: &mut MacroExpander<'_>) -> Expansion {
 }
 
 /// The names of the open environments as they were written, the innermost last,
-/// each with a line end before it. The macro table is all that a handler can
+/// each as a token without a place. The macro table is all that a handler can
 /// store something in.
 const OPEN: &str = r"\deve@open";
 
-fn open_environments(me: &MacroExpander<'_>) -> String {
+fn open_environments(me: &MacroExpander<'_>) -> Vec<Token> {
     match me.get_macro(OPEN) {
-        Some(MacroDefinition::Text(names)) => names.clone(),
-        _ => String::new(),
+        Some(MacroDefinition::Tokens { tokens, .. }) => tokens.clone(),
+        _ => Vec::new(),
     }
 }
 
+fn set_open_environments(me: &mut MacroExpander<'_>, tokens: Vec<Token>) {
+    let names = MacroDefinition::Tokens {
+        tokens,
+        num_args: 0,
+    };
+    me.set_macro_global(OPEN.to_owned(), names);
+}
+
 fn open_environment(me: &mut MacroExpander<'_>, name: &str) {
-    let names = open_environments(me) + "\n" + name;
-    me.set_macro_global(OPEN.to_owned(), MacroDefinition::Text(names));
+    let mut names = open_environments(me);
+    names.push(Token::new(name, 0, 0));
+    set_open_environments(me, names);
 }
 
 /// The name of the innermost open environment, which is open no longer.
 fn close_environment(me: &mut MacroExpander<'_>) -> Option<String> {
     let mut names = open_environments(me);
-    let name = names.split_off(names.rfind('\n')?);
-    me.set_macro_global(OPEN.to_owned(), MacroDefinition::Text(names));
-    Some(name[1..].to_owned())
+    let name = names.pop()?.text;
+    set_open_environments(me, names);
+    Some(name)
 }
 
 /// Drops the `[t]` that moves an environment against the line. Another `[` is
@@ -1031,5 +1044,9 @@ mod tests {
         let made = Out::default().text(&red(&"x".repeat(5000)));
         assert!(made.0.len() > 5000);
         assert!(made.0.iter().all(|token| token.loc.start == 0));
+        let mut me = MacroExpander::new("", Mode::Math);
+        open_environment(&mut me, "a");
+        let open = open_environments(&me);
+        assert_eq!((open[0].text.as_str(), open[0].loc.start), ("a", 0));
     }
 }
