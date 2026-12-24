@@ -7,7 +7,8 @@ use super::*;
 use deve_ledger::store::codec::{Detail, Failing};
 use deve_ledger::store::{
     AdmittedKind, AliasChange, CommandSettlement, CrashEvent, DeviceSignError, FramePlan, Limits,
-    Prepared, Result, StoreError, with_command_parked, with_commit_failure, with_crash_observer,
+    Prepared, Result, SettlementFault, StoreError, with_command_parked, with_commit_failure,
+    with_crash_observer,
 };
 use deve_ledger::{Hold, Response, State};
 use deve_model::{
@@ -1508,4 +1509,116 @@ fn maxima_of_random_sets_match_explicit_closures() {
             Ok(Prepared::<Plan<'_>>::Unrecorded(Code::ClockUnavailable))
         })
         .unwrap();
+}
+
+/// The rows a stopped store left.
+fn reopened(db: &Database, store: Store) -> TableSnapshot {
+    drop(store);
+    tables(&Store::open(&db.0, repo("R1"), Options::default(), CLOCK).unwrap())
+}
+
+/// A plan whose second body cannot be read once its first frame is in: a
+/// storage error after the trial has written.
+struct Torn<'a> {
+    plan: Plan<'a>,
+    reads: Cell<usize>,
+}
+
+impl FramePlan for Torn<'_> {
+    fn frame_count(&self) -> usize {
+        self.plan.frame_count()
+    }
+
+    fn body(&self, index: usize) -> Result<Op> {
+        if index == 1 && self.reads.replace(self.reads.get() + 1) > 0 {
+            return Err(StoreError::StoreCorrupt("torn plan"));
+        }
+        self.plan.body(index)
+    }
+
+    fn sign(
+        &mut self,
+        index: usize,
+        body: &[u8],
+    ) -> std::result::Result<[u8; 64], DeviceSignError> {
+        self.plan.sign(index, body)
+    }
+}
+
+/// A storage error of the preparation or of the trial is the one that stops the
+/// host: a restoration that fails after it does not replace it. After an
+/// ordinary judgment the failed restoration is the error. Neither leaves a row.
+#[test]
+fn a_failed_restoration_does_not_replace_the_storage_error_before_it() {
+    let world = World::build();
+    let t0 = world.get("t0");
+    let frames = [t0, t0];
+    for point in [
+        SettlementFault::BeforeRestore,
+        SettlementFault::AfterRestore,
+    ] {
+        // Found while the command is prepared.
+        let (db, mut store) = Database::create();
+        deliver(&mut store, &world, &["g1"]);
+        store
+            .test_edit_raw_row("aliases", b"name", Some(&[0xff]))
+            .unwrap();
+        let before = tables(&store);
+        store.fail_settlement_at(point);
+        let prepared = store.settle_command(request("D1", 1), repo("R1"), [1; 32], CLOCK, |cut| {
+            cut.alias("name")?;
+            Ok(Prepared::<Plan<'_>>::Unrecorded(Code::ClockUnavailable))
+        });
+        assert!(
+            matches!(prepared, Err(StoreError::StoreCorrupt("record version"))),
+            "{point:?} {prepared:?}"
+        );
+        assert_eq!(reopened(&db, store), before, "{point:?}");
+
+        // Found once the trial has written.
+        let (db, mut store) = Database::create();
+        deliver(&mut store, &world, &["g1", "c0"]);
+        let before = tables(&store);
+        store.fail_settlement_at(point);
+        let count = Cell::new(0);
+        let torn = store.settle_command(request("D1", 2), repo("R1"), [2; 32], CLOCK, |_| {
+            Ok(Prepared::Plan {
+                plan: Torn {
+                    plan: Plan {
+                        frames: &frames,
+                        fail: None,
+                        forge: None,
+                        count: &count,
+                    },
+                    reads: Cell::new(0),
+                },
+                detail: Detail::None.into(),
+            })
+        });
+        assert!(
+            matches!(torn, Err(StoreError::StoreCorrupt("torn plan"))),
+            "{point:?} {torn:?}"
+        );
+        assert_eq!(count.get(), 1);
+        assert_eq!(reopened(&db, store), before, "{point:?}");
+
+        // An ordinary judgment: the restoration's own failure is the error.
+        let (db, mut store) = Database::create();
+        deliver(&mut store, &world, &["g1"]);
+        let before = tables(&store);
+        store.fail_settlement_at(point);
+        let refused = command(
+            &mut store,
+            3,
+            Prepared::Refused {
+                code: Code::OutOfRange,
+                detail: Detail::None.into(),
+            },
+        );
+        assert!(
+            matches!(refused, Err(StoreError::InjectedSettlementFault(at)) if at == point),
+            "{point:?} {refused:?}"
+        );
+        assert_eq!(reopened(&db, store), before, "{point:?}");
+    }
 }

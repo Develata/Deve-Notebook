@@ -222,8 +222,13 @@ impl Store {
             other => {
                 let effects = engine.trial.take().expect("command trial");
                 let replicas = engine.discard_trial();
-                let mut rows = self.restore_trial(&mut txn, &savepoint, effects)?;
-                match other? {
+                let restored = self.restore_trial(&mut txn, &savepoint, effects);
+                // A storage error is the cause that stops the host: the store
+                // is cleaned up as far as it can be, and a failure of that
+                // does not replace it.
+                let judgment = other?;
+                let mut rows = restored?;
+                match judgment {
                     Judgment::SignerFailed(error) => {
                         drop(rows);
                         abort(txn, savepoint)?;
