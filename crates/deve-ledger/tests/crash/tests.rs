@@ -371,6 +371,35 @@ fn crash_open_racing_init() {
     }
 }
 
+/// Two creators of one directory: the second waits while the first holds the
+/// publication lock, and then finds the first one's store held.
+#[test]
+fn crash_create_racing_create() {
+    let directory = Directory::new();
+    let holds = "open_tree.install.1";
+    let plan = format!("link.before.1,{holds}");
+    let mut first = Process::start("create", "", &directory.0, &plan, false);
+    stop(&mut first, "link.before.1");
+    let lock = "publication_lock.before.1";
+    let mut second = Process::start("create-held", "", &directory.0, lock, false);
+    stop(&mut second, lock);
+    second.ack();
+    // Long enough for a second creator that did not wait to get ahead. The
+    // test passes without it; only its failure needs it.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    first.ack();
+    stop(&mut first, holds);
+    second.wait_clean();
+    first.ack();
+    first.wait_clean();
+    assert_no_temps(&directory.0);
+    let baseline = Directory::new();
+    cases::create(&baseline.0, Limits::default())
+        .close()
+        .unwrap();
+    assert_eq!(oracle::inspect(&directory.0), oracle::inspect(&baseline.0));
+}
+
 #[test]
 fn crash_open_zero_and_held_lock() {
     let directory = Directory::new();

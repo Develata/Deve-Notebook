@@ -19,6 +19,8 @@ pub type Frames = Vec<Vec<u8>>;
 pub enum Work {
     Open(Limits),
     CheckMissing,
+    /// A creator that finds the store held by another.
+    CreateHeld,
     Create,
     Batch(Frames),
     Queued(Frames),
@@ -113,6 +115,14 @@ impl Scenario {
                     assert!(matches!(
                         Store::open(path, repo("R1"), options(self.limits), NO_TIME),
                         Err(deve_ledger::store::StoreError::StoreMissing)
+                    ));
+                }
+                Work::CreateHeld => {
+                    let options = options(self.limits);
+                    let found = Store::create(path, &descriptor(), repo("R1"), options, NO_TIME);
+                    assert!(matches!(
+                        found,
+                        Err(deve_ledger::store::StoreError::StoreLocked)
                     ));
                 }
                 Work::Batch(frames) => {
@@ -270,6 +280,7 @@ pub fn scenario(name: &str, input: &str) -> Scenario {
         "create" => steps.push(step(Work::Create, None)),
         "open" => {}
         "open-missing" => steps.push(step(Work::CheckMissing, None)),
+        "create-held" => steps.push(step(Work::CreateHeld, None)),
         "delivery" => {
             setup.push(write(&["c0", "m1", "t0", "tm"]));
             steps.push(write(&["g1"]));
@@ -462,7 +473,7 @@ pub fn scenario(name: &str, input: &str) -> Scenario {
     }
     if !matches!(
         name,
-        "create" | "raise" | "open-missing" | "recover-derived"
+        "create" | "create-held" | "raise" | "open-missing" | "recover-derived"
     ) {
         steps.insert(0, step(Work::Open(limits), None));
     }
