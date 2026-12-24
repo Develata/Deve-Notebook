@@ -1,7 +1,7 @@
 # Phase 3 spec: how a file saved outside becomes an edit
 
-- **Status:** a proposal of 2026-12-24, revised on 2026-12-25 after a review. The plan is [3.md](3.md). Nothing of it is built.
-- **Evidence:** the comparison of diffs and the rule for the version ([README](../research/2026-12-24-projection-diff/README.md)); the model of a publish ([README](../research/2026-12-24-projection-publish/README.md)); the editors in the trials ([RESULTS](../../experiments/projection-trials/RESULTS.md)).
+- **Status:** a proposal of 2026-12-24, revised on 2026-12-25 after two reviews. The plan is [3.md](3.md). Nothing of it is built.
+- **Evidence:** the comparison of diffs and the rule for the version ([README](../research/2026-12-24-projection-diff/README.md), also on where the script differs from this text; when a text is taken is in no model); the model of a publish ([README](../research/2026-12-24-projection-publish/README.md)); the editors in the trials ([RESULTS](../../experiments/projection-trials/RESULTS.md)).
 
 `E` is the text that was read, from `P` or from an old file. `N` is the version that its record or row names. `MAIN` is the document's main version now.
 
@@ -20,9 +20,9 @@ Nearly every editor truncates the file and writes it again, so a scan can find i
 | A program writes in pieces of another size, and dies | The shorter text looks meant, and is taken as an edit that deletes the end. The end is in the history. There is a [mark](#marks) only for what is on the list of versions |
 | Somebody shortens a document, and what is left happens to be a multiple of 4,096 bytes long | The end is there again after a minute, and the candidate has the shorter text |
 
-- **Why the block.** A program that is killed or meets a full disk stops at the end of a block. This is inferred. The trials saw the empty file, and did not kill an editor.
+- **Why the block.** A program that is killed or meets a full disk stops at the end of a block (inferred; no editor was killed in the trials).
 - **A cut inside a character** makes bytes that are no text. ADR 0022 pauses the document then, and it goes on with the next whole save ([3-publish.md](3-publish.md#bytes-that-are-not-a-text)).
-- **A user who empties a file on purpose** finds the old text there again after a minute. To empty the document, delete the text in the app, use `deve doc edit`, or delete the file. **Proposed, for the owner (Q4).** The alternative takes the empty file as an edit at once. Then an editor that dies during a save empties the document on every device, and nothing tells the two apart.
+- **A user who empties a file on purpose** finds the old text there again after a minute. To empty the document, delete the text in the app, use `deve doc edit`, or delete the file. **Proposed, for the owner (Q4):** taken as an edit at once, an editor that dies during a save would empty the document on every device.
 
 ## Which version it is an edit of
 
@@ -32,10 +32,10 @@ A program may have loaded an older version than `N`, and then saves over it. VS 
 
 1. **What it can have read from the file is what lay in the file.** So its version is one that the file has held. An edit that is confirmed in the app and not in the file yet was never there, and `MAIN` is not a possible version while it is ahead. A text can reach a program by another way, from `deve doc text` or the clipboard; the check for text that would stand twice is for that.
 2. **The bytes name neither the program nor its version.** A text that one program saved and another one overwrites with an old buffer looks like one editor that rewrites its own save.
-3. **Time says nothing.** That one program has shown a newer text does not mean that another has thrown its old buffer away, ten minutes later or a day.
+3. **Time says nothing.** Another program may keep its old buffer for a day.
 4. **A long text that came later and is there** says that the writer had it.
 
-**The record keeps the list of the versions that the file has held,** each with who brought it: the host's publish, or a save. One leaves only when there are more than 256, the oldest first. The record then keeps the oldest version that it has dropped, so that it knows of the gap. A version that a crash left in doubt is on the list too ([3-publish.md](3-publish.md#after-a-crash-or-a-failed-call)). For an old file its row has the list of its time.
+**The record keeps the list of the versions that the file has held,** each with who brought it: the host's publish, or a save. One leaves only when there are more than 256, the oldest first. The record then keeps the oldest version that it has dropped, so that it knows of the gap. **No version is on the list that was not in the file,** also not after a crash ([3-publish.md](3-publish.md#after-a-crash-or-a-failed-call)): such a one could come out as the nearest, and the save would take back an edit that its writer never saw. For an old file its row has the list of its time.
 
 A **piece** is a run of text that came to the file, or went from it, between two versions of the list.
 
@@ -47,11 +47,12 @@ A **piece** is a run of text that came to the file, or went from it, between two
 1. **`E` is a text that the notebook has already:** that of `MAIN`, of `N`, of a version that came to the file after `N`, of a [candidate](#asked-a-candidate), or of a save that was entered from another file. No op. The record moves to that version. A candidate's text is there already, and the file is published again.
 2. **`E` takes back nothing:** it is an edit of `N`. No other version is read.
 3. **`E` is exactly the text of an older version on the list:** a return to it, as by an undo or `git checkout`. An edit of `N` ([below](#a-save-that-is-exactly-an-older-text)).
-4. **Otherwise the nearest possible version.**
+4. **Otherwise the nearest possible version.** In this order:
    - A version is **not possible** if the edit from it to `E` inserts 24 bytes in a row of a piece that came to the file after it.
-   - The distance is the number of characters that the [diff](#which-diff) deletes and inserts. If two versions with different texts are equally near: **asked**.
-   - If only saves from outside lie between that version and `N`, it is an edit of `N`: the last save stands.
-   - If the host has published something since that version, the edit may touch nothing that `MAIN` changed since it. Then it is an edit of that version, and what came since stays. If it touches such a place: **asked**.
+   - The distance is the number of characters that the [diff](#which-diff) deletes and inserts.
+   - If only saves from outside lie between a version and `N`, it counts as `N`: the last save stands.
+   - If two versions are equally near then, and have different texts: **asked**.
+   - `N` came out: an edit of `N`. An older version came out, so the host has published something since: the edit may touch nothing that `MAIN` changed since it. Then it is an edit of that version, and what came since stays. If it touches such a place: **asked**.
 
 **Four checks on whatever version came out,** returns and edits of `N` included. Each makes it **asked**:
 
@@ -74,15 +75,14 @@ A **piece** is a run of text that came to the file, or went from it, between two
 | The nearest version | A writer who has seen a passage of the app's, deletes it whole and changes something else in the same save, looks like one who never saw it. The passage stays, with the mark `Kept`. The writer deletes it once more, alone, and point 3 does it |
 | The last save stands | A second program with an old buffer takes back what the first one saved. The mark `SavedOver` names it, and the text is in the history |
 | 24 bytes | A shorter passage that somebody types anew rules out no version, and a longer one that is pasted from elsewhere may rule out the right one. Either way there is a mark |
+| The nearest version, with words that came twice | The app replaced `b` by `XY`. A program that still has `b` types `XY` after it. That looks like an edit of the new text which puts `b` back, and `b` is there again, with the mark `TakenBack` |
 
 **Proposed, for the owner (Q2).** The shares are of 1,500 random histories for each kind of writer; the kinds are not equally common.
 
-| Alternative | Why it loses |
-|---|---|
-| Always an edit of `N` | Undid an edit of the app in nearly every history in which the writer had an older version |
-| Always the nearest, and nothing else | Keeps 80 % of what a writer deletes whole on purpose, also in its own last save |
-| Without "the last save stands" | Right for two programs on one file (94 %, asked 5 %). Wrong for one editor that deletes what it saved last itself: a third is kept, a quarter asked. The second is what people do every day |
-| Ask whenever something is taken back | Every deletion of a passage that an agent wrote becomes a question |
+- **Always an edit of `N`** undid an edit of the app in nearly every history in which the writer had an older version.
+- **Always the nearest, and nothing else,** keeps 80 % of what a writer deletes whole on purpose, also in its own last save.
+- **Without "the last save stands"** two programs on one file come out right in 94 %. But when one editor deletes what it saved last itself, a third is kept and a quarter asked, and people do that every day.
+- **Ask whenever something is taken back:** then every deletion of a passage that an agent wrote is a question.
 
 ### A save that is exactly an older text
 
@@ -93,30 +93,24 @@ Point 3 has two readings, and the bytes are the same:
 
 **Proposed, for the owner (Q3): the first reading, with the mark `TakenBack`.** It is what people do every day with an agent in the same document. The second needs a program that neither loads the changed file again nor asks before it overwrites it. The text that was taken back stays in the history, and the mark shows it.
 
-| Alternative | Why it loses |
-|---|---|
-| Keep the app's text, with a mark | A paragraph deleted in the editor comes back each time |
-| Ask | The same, with a candidate for each deletion |
-
-**After [a restore](3-publish.md#after-a-restore-or-a-copy) that was noticed** the point does not hold: such a text is nobody's edit then.
+The alternatives, to keep the app's text or to ask, bring a paragraph back each time that somebody deletes it in the editor.
 
 ## Which diff
 
 **Lines first, then characters.** The search is that of diff v1 (`2-p5.md`, 6b), written once over any sequence of items:
 
-1. If the texts differ in CR and LF only, compare them gap by gap: between two other characters, the smallest change from one run of breaks to the other. This has no bound.
+1. If the texts differ in CR and LF only, compare them gap by gap: between two other characters, the smallest change from one run of breaks to the other. If one run lies in the other, as in every conversion, this has no bound. Otherwise the bounds below hold for the gap.
 2. Trim the common start and end.
 3. Search over lines. A line owns the whole run of breaks after it. Two lines are equal here if they differ only in spaces, tabs or that run.
 4. For each pair of such lines, and for each block without a partner, run diff v1 over the characters.
 5. If the runs that a block keeps are shorter than 4 characters on average, replace the block whole. Changes of breaks alone do not count for this.
 6. Where a bound is reached, replace what is left of that block whole.
 
-- **Why not diff v1 alone.** It gives up when a long file changes all its line breaks or is indented anew, and then every character loses its identity.
-- **Why not git's histogram.** It gave the same results with a second algorithm.
+- **Diff v1 alone** gives up when a long file changes all its line breaks or is indented anew, and then every character loses its identity. Git's histogram gave the same results as this, with a second algorithm.
 - **The bounds** are a distance of 10⁴ and the work of the save. They are the host's own and not in any format: the ops are what is stored. So the diff can improve later without a new version of anything.
 - **Its memory.** One entry of 16 bytes for each line. A text with more than 2²⁰ lines is compared by characters only; point 1 holds for it too.
 
-**Line breaks and bytes (ADR 0022).** There is no normalization in either direction: the text is the file's bytes. A change of line breaks alone comes out as the smallest set of CR and LF inserted and deleted, for a file of any length. `a\r\nb` to `a\rb` deletes the LF, and the CR keeps its identity. A byte order mark is the character U+FEFF.
+**Line breaks and bytes (ADR 0022).** There is no normalization in either direction: the text is the file's bytes. A change of line breaks alone changes no other character. It comes out as the smallest set of CR and LF inserted and deleted, for a file of any length, **with one limit:** if a single run of blank lines is changed in more than 10,000 breaks, and neither the old run lies in the new one nor the new one in the old, the run is replaced whole. `a\r\nb` to `a\rb` deletes the LF, and the CR keeps its identity. A byte order mark is the character U+FEFF.
 
 ### What counts as ambiguous
 
@@ -131,31 +125,41 @@ An intake is no request: nobody waits for an answer, and the record makes sure t
 - **The ops** are those that `doc.edit` builds for a whole text (S2 §2.2): `parents` are the heads of the chosen version. An overlap with `MAIN` is entered all the same, as `--merge` does, and gets a mark. The writer is not there to be asked to do it again.
 - **The new version,** unless it was asked, is the chosen one with the new ops. Its text is `E`, so the record matches the file. If `MAIN` has more, that is pending, and is published.
 - **One save is one intent,** so one undo takes it back.
-- **Before the transaction** the host makes the file and its directory durable. See [3-publish.md](3-publish.md#why-nothing-is-lost-or-entered-twice).
-- **It is one transaction at any size,** as a request is in Phase 2 (S1 §5). A save that changes 26,000 line breaks holds the engine for as long as a request with as many ops. M7 measures it. Taking such a save in by parts was left out: between two parts the record would name a version that the file never held.
+- **Before the transaction** the host makes the file and its directory durable ([why](3-publish.md#why-nothing-is-lost-or-entered-twice)).
+- **It is one transaction,** as a request is in Phase 2 (S1 §5), and the engine does nothing else meanwhile. Taking a save in by parts was left out: between two parts the record would name a version that the file never held. So [its size is bounded](#a-text-that-cannot-be-entered).
 - **It gets a commit number, a `delivery` row and events** like every transaction that admits ops, so clients see it as any other edit.
 - **The document may be in the trash** when an old file of it is read. The text is then entered there, as history. S2 refuses that to a request (`TargetTrashed`); this is an exception for the folder.
 
-**`BaseNotRepresentable`** (B5, G9): a version with more than about 32,000 heads cannot be the base of an op, and no later op makes it one. The host does not take a smaller base by itself. It keeps the bytes in `folder_kept` and pauses the document with that code. The ways out are those for [bytes that are no text](3-publish.md#bytes-that-are-not-a-text): `restore` writes the document's text again, `kept export` gives out what was saved, and the user puts in what is wanted.
+### A text that cannot be entered
 
-**Who wrote it.** The author is an actor of kind external editor, one for each device, labelled "files on" and the device's name. The device's key signs. See [3-host.md](3-host.md#who-signs) for its grant.
+Two kinds. The host keeps the bytes in `folder_kept`, pauses the document with the code, and does nothing by itself:
+
+| Code | When | The way out |
+|---|---|---|
+| `TooManyChanges` | The edit needs more than **100,000 ops**. A short insertion is an op of its own, so a file with 1.3 million lines that gets CRLF would need 1.3 million. That is about 700 MB. Without a bound it could fill the store's disk or the memory, and again at each start | `deve folder restore DOC` writes the document's text again, and `kept export` gives out what was saved. The user makes the change in steps |
+| `BaseNotRepresentable` (B5, G9) | The version has more than about 32,000 heads and cannot be the base of an op. No later op changes that, and the host does not take a smaller base by itself | The same two commands give the bytes back, but **no edit of this document can be entered any more, from the app neither.** ADR 0025 accepts that. The text goes on as a new document, under another name |
+
+- **100,000 is the host's own limit,** for a folder's saves only, and sits in no format. A small op takes about 210 bytes, and its indexes took 330 in P2d's stream (`2-p2d.md`, D44: 156.4 × 2.097). With as much again for the rest, which is assumed, the bound is 100 MB, below the [256 MB that have to be free](3-publish.md#the-disk-it-costs) before any intake begins. M7 measures it, and how long the engine is held. **It goes with question 3 of P5,** which left a limit on the ops of a request open until P6 has measured. If a request gets one, this is the same. *Proposed, for the owner (Q17).*
+
+**Who wrote it (D121).** The author is an actor of kind external editor, one for each device. Its label is the device's label and nothing more. The actor's kind already says that the text came from a file, and a client says so in the language of its user. A label is signed, so an English "files on" in it would stay for good. The device's key signs. See [3-host.md](3-host.md#who-signs) for its grant.
 
 ## Asked: a candidate
 
 **The text goes to a branch of its own,** and `MAIN` does not change:
 
-1. In the same transaction as above, the ops go to a new branch. Op v1 has this: a proposal branch exists through its ops. **The parent is always `N`,** whatever the reason: it is the one version that the host knows to have been in this file last. If `E` is nearest to the text of another candidate of this file, it goes on from there, on the same branch.
-2. A row in `folder_candidates` holds the branch ID, the document, the reason and the time. The host's branch aliases are not used: an alias is a name that a request may move or delete.
-3. The record keeps its version and notes that the file has another text, the saved one. So `P` is due, also after a restart, and is published again with `MAIN`. The version on the branch joins the list.
+1. In the same transaction as above, the ops go to a new branch. Op v1 has this: a proposal branch exists through its ops. The host draws its ID, 16 random bytes. **The parent is always `N`,** whatever the reason: it is the one version that the host knows to have been in this file last.
+2. A row in `folder_candidates` holds the branch ID, the document, the reason and the time, if the device has a usable clock. **One save that is asked is one branch and one row.** The host's branch aliases are not used: an alias is a name that a request may move or delete.
+3. The record keeps its version and notes that the file has another text, the saved one. So `P` is due, also after a restart, and is published again with `MAIN`. The list does not change: it has versions of `MAIN` only.
 
+- **A program that goes on with the text that was asked** and does not read the file again makes a further candidate with each save that differs. Each has the whole text.
 - **Seeing it:** `deve folder candidates` lists document, branch, time and reason, and shows the diff against `N` and against `MAIN`. The branch goes to other devices with the ledger; the row does not, so the reason is known on this device only.
-- **The reasons:** `NoSingleBase`, `Conflict`, `AmbiguousSlide`, `StandsTwice`, `OldVersionUnknown`, `CutShort`, `TooMuchWork`.
-- **The same text saved once more** is on the list, so it makes no second candidate.
+- **The reasons:** `NoSingleBase`, `Conflict`, `AmbiguousSlide`, `StandsTwice`, `OldVersionUnknown`, `CutShort`, `TooMuchWork`, and `Restored` for what a file had when the user [said that the notebook is right](3-publish.md#after-a-restore-or-a-copy).
+- **The same text saved once more** makes no second candidate, by point 1 of the rule.
 - **Taking it:** Phase 4 brings review and adoption. Until then the user copies what is wanted, or says "this is the text" with `deve doc edit` at the current version, which asks nothing.
 
 ## Marks
 
-A mark tells the user that a save outside met an edit by someone else. It does not stop anything.
+A mark tells the user that a save outside met an edit by someone else, or that the host could not be sure whose file it was. It does not stop anything.
 
 | Reason | When |
 |---|---|
@@ -163,20 +167,8 @@ A mark tells the user that a save outside met an edit by someone else. It does n
 | `TakenBack` | The save took back a piece that the app brought, or brought back one that the app deleted |
 | `SavedOver` | The same with a piece that an earlier save brought or deleted |
 | `Overlap` | The edit overlaps with one that was not in the file yet |
+| `OtherFile` | The host was stopped while it renamed the document's file, and then took a file for it that is another one ([where](3-names.md#what-the-ledger-does-to-the-folder)) |
 
 - **A mark is a note on this device:** the save's ops, the reason and the range. `deve folder marks` lists them and shows the text in question, and clears one. The newest 1,000 of a document stay.
 - **`SavedOver` is apart.** Whoever rewrites a passage in an editor makes one, and only two programs on one file make it worth a look. `deve folder marks --saved-over` lists the newest 100 of a document; they are not in the count of `repo.status`.
-- **Why not in the ledger.** Op v1 has no kind for it. A mark says nothing that the ops do not say: an op by an external editor and an edit that is concurrent with it are there for every device to see, and Phase 4's review can show the same from them. **Proposed, for the owner (Q10).** The alternative is a new kind of op in a later rules version, which would sync that somebody has read a mark.
-
-## The text and the script
-
-`bases.py` carries out points 1 to 4 and the four checks on characters, and leaves out one part at a time. It differs from this text in four places:
-
-| Here | There |
-|---|---|
-| Point 1: any text that the notebook has | The text of `MAIN` only. The rest is in the model of a publish |
-| Used-up work makes it asked | Only if an older version than `N` came out |
-| Of the versions that left the list the record keeps the oldest, so nobody knows who brought what came after it | It has them all, and asks only if the app's is taken back |
-| Candidates | "Asked" is the end |
-
-When a text is taken is in no model.
+- **Why not in the ledger.** Op v1 has no kind for it, and a mark says nothing that the ops do not say: Phase 4's review can show the same from them on every device. **Proposed, for the owner (Q10).** The alternative is a new kind of op, which would sync that somebody has read a mark.
