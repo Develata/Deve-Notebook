@@ -98,10 +98,14 @@ diff -ru a/crates/deve-ledger/src/store/lifecycle.rs b/crates/deve-ledger/src/st
      #[cfg(feature = "store-metrics")]
      let connect = || super::metrics_open::timed(|p| &mut p.redb, connect);
      connect().map_err(|e| match e {
-@@ -392,6 +409,7 @@
+@@ -392,6 +409,11 @@
      #[cfg(feature = "testkit")]
      super::crash::barrier(Point::TempCreateAfter);
      let temp = Temp(path);
++    // A table without its store.
++    if fs::remove_file(directory.join("ledger.sums")).is_ok() {
++        File::open(directory)?.sync_all()?;
++    }
 +    PLACE.with(|p| *p.borrow_mut() = None);
      let db = connect(
          file,

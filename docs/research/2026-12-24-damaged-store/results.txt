@@ -1,6 +1,7 @@
 # The closed file and the open store, no page cache
 
 == guard edit-many
+mode "guard" verify_reads=false check_on_open=false two_phase=false guard=true page_cache=0 fsync=off
 edit-many  clean  at rest    lost writes  Tally { faults: 30, sound: 4, error: 26, stale: 0, wrong: 0, panicked: 0 }
 edit-many  clean  at rest    lost pairs   Tally { faults: 435, sound: 6, error: 429, stale: 0, wrong: 0, panicked: 0 }
 edit-many  clean  at rest    flipped bits Tally { faults: 274, sound: 90, error: 184, stale: 0, wrong: 0, panicked: 0 }
@@ -12,6 +13,7 @@ row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
 aborts of the whole process: {}
 
 == guard revoke-first
+mode "guard" verify_reads=false check_on_open=false two_phase=false guard=true page_cache=0 fsync=off
 revoke-first clean  at rest    lost writes  Tally { faults: 28, sound: 2, error: 26, stale: 0, wrong: 0, panicked: 0 }
 revoke-first clean  at rest    lost pairs   Tally { faults: 378, sound: 1, error: 377, stale: 0, wrong: 0, panicked: 0 }
 revoke-first clean  at rest    flipped bits Tally { faults: 274, sound: 82, error: 192, stale: 0, wrong: 0, panicked: 0 }
@@ -111,8 +113,8 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 240 filtered out; fi
 # The table itself damaged, missing or of another moment
 
 table verify_reads=false check_on_open=false two_phase=false guard=true page_cache=0 fsync=off
-table: 89 sound, 42 error, 0 wrong
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 24.48s
+table: Tally { faults: 131, sound: 89, error: 42, stale: 0, wrong: 0, panicked: 0 }
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 68.61s
 
 # A closed file without a table, opened twice
 
@@ -122,27 +124,39 @@ page, first open refused: 154 faults; second open refused 154, no wrong answer 0
 page, first open ok: 116 faults; second open refused 0, no wrong answer 116, wrong 0
 rest of the header, first open refused: 2 faults; second open refused 2, no wrong answer 0, wrong 0
 rest of the header, first open ok: 6 faults; second open refused 0, no wrong answer 6, wrong 0
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 5.62s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 13.84s
 
 # The header, with the product's page cache
 
-header verify_reads=false check_on_open=false two_phase=true guard=true page_cache=64MiB fsync=off
-header, closed: Tally { faults: 512, sound: 0, error: 512, stale: 0, wrong: 0, panicked: 0 }, older at []
-header, closed: the block as before the last commit: error
-header, closed, no table: Tally { faults: 512, sound: 154, error: 358, stale: 0, wrong: 0, panicked: 0 }, older at []
-header, closed, no table: the block as before the last commit: error
-header, killed: Tally { faults: 512, sound: 214, error: 297, stale: 1, wrong: 0, panicked: 0 }, older at ["9:01"]
-header, killed: the block as before the last commit: older
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 64.88s
+header verify_reads=false check_on_open=false two_phase=false guard=true page_cache=64MiB fsync=off
+header, bare: Tally { faults: 512, sound: 154, error: 358, stale: 0, wrong: 0, panicked: 0 }, older at []
+header, bare: the block as before the last commit: error
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 71.85s
 
 header verify_reads=false check_on_open=false two_phase=false guard=true page_cache=64MiB fsync=off
 header, closed: Tally { faults: 512, sound: 0, error: 512, stale: 0, wrong: 0, panicked: 0 }, older at []
 header, closed: the block as before the last commit: error
-header, closed, no table: Tally { faults: 512, sound: 154, error: 358, stale: 0, wrong: 0, panicked: 0 }, older at []
-header, closed, no table: the block as before the last commit: error
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 52.45s
+
+header verify_reads=false check_on_open=false two_phase=false guard=true page_cache=64MiB fsync=off
 header, killed: Tally { faults: 512, sound: 215, error: 170, stale: 127, wrong: 0, panicked: 0 }, older at ["193:02", "194:04", "195:08", "196:10", "197:20", "198:40", "199:80", "200:01", "201:02", "202:04", "203:08", "204:10", "205:20", "206:40", "207:80", "208:01", "209:02", "210:04", "211:08", "212:10", "213:20", "214:40", "215:80", "216:01", "217:02", "218:04", "219:08", "220:10", "221:20", "222:40", "223:80", "224:01", "225:02", "226:04", "227:08", "228:10", "229:20", "230:40", "231:80", "232:01", "233:02", "234:04", "235:08", "236:10", "237:20", "238:40", "239:80", "240:01", "241:02", "242:04", "243:08", "244:10", "245:20", "246:40", "247:80", "248:01", "249:02", "250:04", "251:08", "252:10", "253:20", "254:40", "255:80", "256:01", "257:02", "258:04", "259:08", "260:10", "261:20", "262:40", "263:80", "264:01", "265:02", "266:04", "267:08", "268:10", "269:20", "270:40", "271:80", "272:01", "273:02", "274:04", "275:08", "276:10", "277:20", "278:40", "279:80", "280:01", "281:02", "282:04", "283:08", "284:10", "285:20", "286:40", "287:80", "288:01", "289:02", "290:04", "291:08", "292:10", "293:20", "294:40", "295:80", "296:01", "297:02", "298:04", "299:08", "300:10", "301:20", "302:40", "303:80", "304:01", "305:02", "306:04", "307:08", "308:10", "309:20", "310:40", "311:80", "312:01", "313:02", "314:04", "315:08", "316:10", "317:20", "318:40", "319:80"]
 header, killed: the block as before the last commit: older
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 76.14s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 89.69s
+
+header verify_reads=false check_on_open=false two_phase=true guard=true page_cache=64MiB fsync=off
+header, bare: Tally { faults: 512, sound: 154, error: 358, stale: 0, wrong: 0, panicked: 0 }, older at []
+header, bare: the block as before the last commit: error
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 71.96s
+
+header verify_reads=false check_on_open=false two_phase=true guard=true page_cache=64MiB fsync=off
+header, closed: Tally { faults: 512, sound: 0, error: 512, stale: 0, wrong: 0, panicked: 0 }, older at []
+header, closed: the block as before the last commit: error
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 52.36s
+
+header verify_reads=false check_on_open=false two_phase=true guard=true page_cache=64MiB fsync=off
+header, killed: Tally { faults: 512, sound: 214, error: 297, stale: 1, wrong: 0, panicked: 0 }, older at ["9:01"]
+header, killed: the block as before the last commit: older
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 77.66s
 
 # A killed process, no page cache, the remembering disk
 
@@ -153,7 +167,7 @@ edit-first killed at rest    lost header  Tally { faults: 1, sound: 0, error: 1,
 edit-first killed at rest    flipped bits Tally { faults: 137, sound: 78, error: 59, stale: 0, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 53.69s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 45.95s
 
 mode "guard" verify_reads=false check_on_open=false two_phase=false guard=true page_cache=0 fsync=off
 edit-many  killed at rest    lost writes  Tally { faults: 31, sound: 2, error: 0, stale: 29, wrong: 0, panicked: 0 }
@@ -162,7 +176,7 @@ edit-many  killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0,
 edit-many  killed at rest    flipped bits Tally { faults: 137, sound: 81, error: 47, stale: 9, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 79.50s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 65.65s
 
 mode "guard" verify_reads=false check_on_open=false two_phase=false guard=true page_cache=0 fsync=off
 edit-second killed at rest    lost writes  Tally { faults: 31, sound: 2, error: 29, stale: 0, wrong: 0, panicked: 0 }
@@ -171,7 +185,7 @@ edit-second killed at rest    lost header  Tally { faults: 1, sound: 0, error: 1
 edit-second killed at rest    flipped bits Tally { faults: 137, sound: 78, error: 59, stale: 0, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 49.61s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 44.74s
 
 mode "guard" verify_reads=false check_on_open=false two_phase=false guard=true page_cache=0 fsync=off
 revoke-first killed at rest    lost writes  Tally { faults: 29, sound: 2, error: 27, stale: 0, wrong: 0, panicked: 0 }
@@ -180,7 +194,7 @@ revoke-first killed at rest    lost header  Tally { faults: 1, sound: 0, error: 
 revoke-first killed at rest    flipped bits Tally { faults: 137, sound: 81, error: 56, stale: 0, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 48.10s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 43.41s
 
 mode "guard" verify_reads=false check_on_open=false two_phase=false guard=true page_cache=0 fsync=off
 revoke-second killed at rest    lost writes  Tally { faults: 29, sound: 2, error: 27, stale: 0, wrong: 0, panicked: 0 }
@@ -189,7 +203,7 @@ revoke-second killed at rest    lost header  Tally { faults: 1, sound: 0, error:
 revoke-second killed at rest    flipped bits Tally { faults: 137, sound: 78, error: 59, stale: 0, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 47.86s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 43.33s
 
 # A killed process, the product's page cache, the remembering disk
 
@@ -200,7 +214,7 @@ edit-first killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0,
 edit-first killed at rest    flipped bits Tally { faults: 137, sound: 78, error: 49, stale: 10, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 86.51s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 82.42s
 
 mode "guard" verify_reads=false check_on_open=false two_phase=false guard=true page_cache=64MiB fsync=off
 edit-many  killed at rest    lost writes  Tally { faults: 29, sound: 0, error: 0, stale: 29, wrong: 0, panicked: 0 }
@@ -209,7 +223,7 @@ edit-many  killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0,
 edit-many  killed at rest    flipped bits Tally { faults: 137, sound: 81, error: 47, stale: 9, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 87.49s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 83.92s
 
 mode "guard" verify_reads=false check_on_open=false two_phase=false guard=true page_cache=64MiB fsync=off
 edit-second killed at rest    lost writes  Tally { faults: 30, sound: 0, error: 0, stale: 30, wrong: 0, panicked: 0 }
@@ -218,7 +232,7 @@ edit-second killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0
 edit-second killed at rest    flipped bits Tally { faults: 137, sound: 78, error: 48, stale: 11, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 88.55s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 84.86s
 
 mode "guard" verify_reads=false check_on_open=false two_phase=false guard=true page_cache=64MiB fsync=off
 revoke-first killed at rest    lost writes  Tally { faults: 27, sound: 0, error: 0, stale: 27, wrong: 0, panicked: 0 }
@@ -227,7 +241,7 @@ revoke-first killed at rest    lost header  Tally { faults: 1, sound: 0, error: 
 revoke-first killed at rest    flipped bits Tally { faults: 137, sound: 81, error: 48, stale: 8, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 83.46s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 80.67s
 
 mode "guard" verify_reads=false check_on_open=false two_phase=false guard=true page_cache=64MiB fsync=off
 revoke-second killed at rest    lost writes  Tally { faults: 28, sound: 0, error: 0, stale: 28, wrong: 0, panicked: 0 }
@@ -236,7 +250,7 @@ revoke-second killed at rest    lost header  Tally { faults: 1, sound: 0, error:
 revoke-second killed at rest    flipped bits Tally { faults: 137, sound: 78, error: 51, stale: 8, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 86.82s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 82.89s
 
 # The same with two-phase commits
 
@@ -247,7 +261,7 @@ edit-first killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0,
 edit-first killed at rest    flipped bits Tally { faults: 137, sound: 78, error: 59, stale: 0, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 38.63s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 38.82s
 
 mode "guard-two" verify_reads=false check_on_open=false two_phase=true guard=true page_cache=64MiB fsync=off
 edit-many  killed at rest    lost writes  Tally { faults: 29, sound: 0, error: 29, stale: 0, wrong: 0, panicked: 0 }
@@ -256,7 +270,7 @@ edit-many  killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0,
 edit-many  killed at rest    flipped bits Tally { faults: 137, sound: 81, error: 56, stale: 0, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 38.80s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 39.20s
 
 mode "guard-two" verify_reads=false check_on_open=false two_phase=true guard=true page_cache=64MiB fsync=off
 edit-second killed at rest    lost writes  Tally { faults: 30, sound: 0, error: 30, stale: 0, wrong: 0, panicked: 0 }
@@ -265,7 +279,7 @@ edit-second killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0
 edit-second killed at rest    flipped bits Tally { faults: 137, sound: 78, error: 59, stale: 0, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 39.02s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 39.63s
 
 mode "guard-two" verify_reads=false check_on_open=false two_phase=true guard=true page_cache=64MiB fsync=off
 revoke-first killed at rest    lost writes  Tally { faults: 27, sound: 0, error: 27, stale: 0, wrong: 0, panicked: 0 }
@@ -274,7 +288,7 @@ revoke-first killed at rest    lost header  Tally { faults: 1, sound: 0, error: 
 revoke-first killed at rest    flipped bits Tally { faults: 137, sound: 81, error: 56, stale: 0, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 37.73s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 38.99s
 
 mode "guard-two" verify_reads=false check_on_open=false two_phase=true guard=true page_cache=64MiB fsync=off
 revoke-second killed at rest    lost writes  Tally { faults: 28, sound: 0, error: 28, stale: 0, wrong: 0, panicked: 0 }
@@ -283,36 +297,36 @@ revoke-second killed at rest    lost header  Tally { faults: 1, sound: 0, error:
 revoke-second killed at rest    flipped bits Tally { faults: 137, sound: 78, error: 59, stale: 0, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 38.46s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 39.19s
 
 # Both crates' tests on the disk
 
 test command::edit::tests::diff_defect_aborts_without_stopping ... ok
-test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
-test result: ok. 239 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 1.96s
-test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.58s
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
-test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.49s
-test result: ok. 79 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.56s
-test result: ok. 39 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 21.48s
-test result: ok. 78 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 9.55s
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: ok. 239 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 2.37s
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.48s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.33s
+test result: ok. 79 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 2.19s
+test result: ok. 40 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 12.98s
+test result: ok. 78 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 4.75s
 test tests::crash_repair_modes ... FAILED
-test result: FAILED. 28 passed; 1 failed; 3 ignored; 0 measured; 0 filtered out; finished in 30.74s
-test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+test result: FAILED. 28 passed; 1 failed; 3 ignored; 0 measured; 0 filtered out; finished in 32.33s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
 test derived_recovers_pre_p5_store ... FAILED
 test derived_open_reports_missing_table_even_at_zero_rows ... FAILED
 test derived_height_overflow_aborts_admission ... ok
 test derived_online_and_two_causal_rebuild_orders ... FAILED
-test result: FAILED. 5 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
-test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
-test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
-test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+test result: FAILED. 5 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+test hot_budget_small::reachability::recovery::group_e_all_derived_tables_missing ... FAILED
 test hot_budget_small::reachability::recovery::group_e_recovery_rejects_repeated_generation ... FAILED
 test hot_budget_small::reachability::recovery::group_e_one_reach_table_missing ... FAILED
-test hot_budget_small::reachability::recovery::group_e_all_derived_tables_missing ... FAILED
 test hot_budget_small::settlement::storage::counter_overflow_stops_the_handle_without_partial_record ... FAILED
 test hot_budget_small::settlement::storage::open_refuses_a_store_without_claim_ops ... FAILED
 test hot_budget_small::settlement::storage::two_claim_pages_are_rebuilt_and_replaced_by_two_receipt_pages ... FAILED
@@ -327,39 +341,100 @@ test hot_budget_unbounded::settlement::storage::two_claim_pages_are_rebuilt_and_
 test hot_budget_unbounded::store_cases::lifecycle::open_refusals_and_create_cleanup ... FAILED
 test hot_budget_unbounded::store_cases::lifecycle::publication_races_create_one_bound_store ... FAILED
 test hot_budget_zero::reachability::recovery::group_e_all_derived_tables_missing ... FAILED
-test hot_budget_zero::reachability::recovery::group_e_recovery_rejects_repeated_generation ... FAILED
 test hot_budget_zero::reachability::recovery::group_e_one_reach_table_missing ... FAILED
+test hot_budget_zero::reachability::recovery::group_e_recovery_rejects_repeated_generation ... FAILED
 test hot_budget_zero::settlement::storage::counter_overflow_stops_the_handle_without_partial_record ... FAILED
 test hot_budget_zero::settlement::storage::open_refuses_a_store_without_claim_ops ... FAILED
 test hot_budget_zero::settlement::storage::two_claim_pages_are_rebuilt_and_replaced_by_two_receipt_pages ... FAILED
 test hot_budget_zero::store_cases::lifecycle::open_refusals_and_create_cleanup ... FAILED
 test hot_budget_zero::store_cases::lifecycle::publication_races_create_one_bound_store ... FAILED
-test result: FAILED. 320 passed; 24 failed; 6 ignored; 0 measured; 6 filtered out; finished in 84.75s
+test result: FAILED. 320 passed; 24 failed; 6 ignored; 0 measured; 6 filtered out; finished in 82.59s
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.10s
-test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.22s
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.07s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.80s
 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
-test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
-test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
-test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.74s
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
-test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.70s
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.56s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.74s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-test reachability::recovery::group_e_all_derived_tables_missing ... FAILED
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
 test reachability::recovery::group_e_recovery_rejects_repeated_generation ... FAILED
 test reachability::recovery::group_e_one_reach_table_missing ... FAILED
+test reachability::recovery::group_e_all_derived_tables_missing ... FAILED
 test settlement::storage::counter_overflow_stops_the_handle_without_partial_record ... FAILED
 test settlement::storage::open_refuses_a_store_without_claim_ops ... FAILED
 test settlement::storage::two_claim_pages_are_rebuilt_and_replaced_by_two_receipt_pages ... FAILED
 test store_cases::lifecycle::open_refusals_and_create_cleanup ... FAILED
 test store_cases::lifecycle::publication_races_create_one_bound_store ... FAILED
-test result: FAILED. 130 passed; 8 failed; 2 ignored; 0 measured; 2 filtered out; finished in 31.82s
-test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.83s
-test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 3.23s
-test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: FAILED. 130 passed; 8 failed; 2 ignored; 0 measured; 2 filtered out; finished in 31.41s
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.05s
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 3.36s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+# The same, on the third form, with a table that does not match noted and not refused
+
+test command::edit::tests::diff_defect_aborts_without_stopping ... ok
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 239 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 1.91s
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.46s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.48s
+test result: ok. 79 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.23s
+test result: ok. 39 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 10.35s
+test result: ok. 78 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 4.13s
+test tests::crash_repair_modes ... FAILED
+test result: FAILED. 28 passed; 1 failed; 3 ignored; 0 measured; 0 filtered out; finished in 24.15s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+test derived_height_overflow_aborts_admission ... ok
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test hot_budget_small::store_cases::lifecycle::publication_races_create_one_bound_store ... FAILED
+test hot_budget_unbounded::store_cases::lifecycle::publication_races_create_one_bound_store ... FAILED
+test hot_budget_zero::store_cases::lifecycle::publication_races_create_one_bound_store ... FAILED
+test result: FAILED. 341 passed; 3 failed; 6 ignored; 0 measured; 6 filtered out; finished in 76.57s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.08s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.39s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.45s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.33s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test store_cases::lifecycle::publication_races_create_one_bound_store ... FAILED
+test result: FAILED. 137 passed; 1 failed; 2 ignored; 0 measured; 2 filtered out; finished in 28.82s
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.72s
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 3.08s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+The tests in which the disk noted a table that does not match, and how often:
+
+   1 Some("derived_online_and_two_causal_rebuild_orders")
+   3 Some("derived_open_reports_missing_table_even_at_zero_rows")
+   1 Some("derived_recovers_pre_p5_store")
+   4 Some("reachability::recovery::group_e_all_derived_tables_missing")
+   4 Some("reachability::recovery::group_e_one_reach_table_missing")
+   4 Some("reachability::recovery::group_e_recovery_rejects_repeated_generation")
+   4 Some("settlement::storage::counter_overflow_stops_the_handle_without_partial_record")
+   4 Some("settlement::storage::open_refuses_a_store_without_claim_ops")
+   4 Some("settlement::storage::two_claim_pages_are_rebuilt_and_replaced_by_two_receipt_pages")
+   8 Some("store_cases::lifecycle::open_refusals_and_create_cleanup")

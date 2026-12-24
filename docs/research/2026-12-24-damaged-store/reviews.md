@@ -47,3 +47,19 @@ The first version (`cf02f6092`) checked each page against its parent, by a patch
 | **A failed write of the table failed the close** and kept the lock. | It costs a full check, and nothing else. |
 | **The costs were those of another design:** 24 bytes an entry in a hash map, and the close was missing. | The prototype has the flat array now, 16 bytes a block, and the table of costs has the close. |
 | **The disk must be above the wrapper that injects the tests' faults,** not below. | Corrected. |
+
+### The answers
+
+`d5cabb3f4`. Codex was stopped by its filter again, after its log had stated two findings: the header that is looked at was not remembered (B3 below), and two of the small tests judged a restart less strictly than the main one. A second fresh Opus agent then reviewed the answers, narrowly and read-only, with a model of its own. Four blockers; none changes the design, and it found no wrong answer from the store.
+
+| Finding | What came of it |
+|---|---|
+| **B1. The theorem said that a call answered after the first error is not a write.** A write may have been synced just before it. | The step now says so. The conclusion is the same. |
+| **B2. "Holds a commit" asked for more than redb's check proves:** its checksum covers the used bytes of a page. | The definition and H2 speak of those bytes. H1 ranges over the history of the store, since the table compares across sessions. |
+| **B3. Without a table the prototype looked at the header and did not remember it,** so redb could get another one. | It does now. |
+| **B4. The first cause was lost,** against P6: redb drops the error of one kind of write, and the store then met "the disk is off". A full disk was reported as damage. | The disk answers with its first error. A test with a full disk. |
+| **A table that cannot be read refused the store for good.** | It counts as none. In the test. |
+| **An old table beside a newer sound file:** a backup copied over an older one, a build without the mechanism, a new store in an old folder. | The way out is named and goes into the guide. `init` removes an old table. |
+| **The table could be durable before the file's last change,** for a caller that catches a panic and closes later. | One more sync before the table is written. Whether a real file system can lose that change was not tried. |
+| **Three statements had no output in the record.** | Two are recorded now, the third is marked. |
+| **The small tests' judge** (Codex). | All use the main one now. The results did not change. |

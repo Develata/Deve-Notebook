@@ -246,6 +246,20 @@ fn differs(got: &[Out], want: &[Out]) -> Option<usize> {
 }
 
 impl Case {
+    fn new(b: &Built, image: &Image, before: &Image) -> Self {
+        let asks = asks(b.doc, b.next.clone());
+        let of = |i: &Image| [true, false].map(|w| answers(i, None, &asks, w));
+        let (sound, before) = (of(image), of(before));
+        let case = Case { asks, sound, before };
+        assert!(case.sound[0].alone.iter().chain(&case.sound[0].together).flatten().chain(&case.sound[0].restarted)
+            .all(|o| matches!(o, Out::Answer(_))), "the undamaged file gives an error");
+        assert!(case.sound[0] == answers(image, None, &case.asks, true), "the answers do not repeat");
+        assert!(case.sound[0].alone == case.sound[0].together, "the order of the questions matters");
+        assert!(case.sound[0].restarted != case.sound[1].restarted, "the write changes nothing");
+        assert!(case.against(&case.before[0], &case.sound).is_some(), "the last commit shows nowhere");
+        case
+    }
+
     /// Every answer that was given must be of one file: the undamaged one, or the one
     /// before the last commit. The file after a restart may lack the write only where the
     /// write was not answered.
@@ -266,22 +280,23 @@ impl Case {
         }
     }
 
-    fn judge(&self, tally: &mut Tally, label: &str, got: &Got) {
+    fn judge(&self, tally: &mut Tally, label: &str, got: &Got) -> &'static str {
         tally.faults += 1;
         let all = || got.alone.iter().chain(&got.together).flatten().chain(&got.restarted);
         let bad = all().find(|o| !matches!(o, Out::Answer(_)));
         tally.panicked += usize::from(all().any(|o| matches!(o, Out::Panic(_))));
         let what = match self.against(got, &self.sound) {
-            None if bad.is_none() => { tally.sound += 1; return; }
-            None => { tally.error += 1; format!("error {:?}", bad.unwrap()) }
+            None if bad.is_none() => { tally.sound += 1; return "sound"; }
+            None => { tally.error += 1; ("error", format!("error {:?}", bad.unwrap())) }
             Some(at) => match self.against(got, &self.before) {
-                None => { tally.stale += 1; format!("stale {at}; {bad:?}") }
-                Some(old) => { tally.wrong += 1; format!("WRONG {at} / {old}; {bad:?}") }
+                None => { tally.stale += 1; ("older", format!("stale {at}; {bad:?}")) }
+                Some(old) => { tally.wrong += 1; ("WRONG", format!("WRONG {at} / {old}; {bad:?}")) }
             },
         };
         if std::env::var_os("DMG_SHOW").is_some() {
-            println!("  {label} {}", what.chars().take(230).collect::<String>());
+            println!("  {label} {}", what.1.chars().take(230).collect::<String>());
         }
+        what.0
     }
 }
 
@@ -407,17 +422,7 @@ fn damage() {
             ("killed", u1, u0, differing(u0, u1)),
         ] {
             if !state.contains(which.as_str()) { continue; }
-            let case = Case {
-                asks: asks(b.doc, b.next.clone()),
-                sound: [true, false].map(|w| answers(image, None, &asks(b.doc, b.next.clone()), w)),
-                before: [true, false].map(|w| answers(u0, None, &asks(b.doc, b.next.clone()), w)),
-            };
-            assert!(case.sound[0].alone.iter().chain(&case.sound[0].together).flatten().chain(&case.sound[0].restarted)
-                .all(|o| matches!(o, Out::Answer(_))), "the undamaged file gives an error");
-            assert!(case.sound[0] == answers(image, None, &case.asks, true), "the answers do not repeat");
-            assert!(case.sound[0].alone == case.sound[0].together, "the order of the questions matters");
-            assert!(case.sound[0].restarted != case.sound[1].restarted, "the write changes nothing");
-            assert!(case.against(&case.before[0], &case.sound).is_some(), "the last commit shows nowhere");
+            let case = Case::new(&b, image, u0);
             for late in [false, true] {
                 if late && state == "killed" { continue; }
                 let ask = |bad: &Image| if late { answers(image, Some(bad), &case.asks, true) } else { answers(bad, None, &case.asks, true) };
@@ -555,21 +560,14 @@ fn table() {
     std::panic::set_hook(Box::new(|_| {}));
     let b = build();
     println!("table {}", deve_ledger::store::dmg_mode());
-    let asks = asks(b.doc, b.next.clone());
     let clean = |name: &str| b.images.iter().find(|i| i.0 == name).unwrap().3.clone();
     let (old, new) = (clean("edit-many"), clean("edit-first"));
     let at = |i: &Image| i.0.iter().position(|f| f.0 == "ledger.sums");
-    let sound = answers(&new, None, &asks, true);
-    let unwritten = answers(&new, None, &asks, false).restarted;
-    let mut count = [0; 3];
-    let mut judge = |label: String, image: &Image, may_fail: bool| {
-        let got = answers(image, None, &asks, true);
-        let same = got == sound;
-        let wrong = got.alone.iter().zip(&sound.alone).chain(got.together.iter().zip(&sound.together))
-            .any(|(g, s)| differs(g, s).is_some())
-            || differs(&got.restarted, &sound.restarted).is_some() && differs(&got.restarted, &unwritten).is_some();
-        count[if wrong { 2 } else if same { 0 } else { 1 }] += 1;
-        if wrong || !same && !may_fail { println!("  {label}: wrong {wrong}, same {same}"); }
+    let case = Case::new(&b, &new, &b.images.iter().find(|i| i.0 == "edit-first").unwrap().1);
+    let mut tally = Tally::default();
+    let mut judge = |label: String, image: &Image, want: &[&str]| {
+        let what = case.judge(&mut tally, &label, &answers(image, None, &case.asks, true));
+        assert!(want.contains(&what), "{label}: {what}");
     };
     let mut without = new.clone();
     if let Some(i) = at(&new) {
@@ -577,22 +575,27 @@ fn table() {
         for k in 0..64 {
             let mut bad = new.clone();
             bad.0[i].1[k * len / 64] ^= 1 << (k % 8);
-            judge(format!("flip {k}"), &bad, false);
+            judge(format!("flip {k}"), &bad, &["sound"]);
             // And a page of the file with it.
             let page = 1 + k * (new.clone().store().len() / BLOCK - 1) / 64;
             bad.store()[page * BLOCK + 40] ^= 4;
-            judge(format!("flip {k} and page {page}"), &bad, true);
+            judge(format!("flip {k} and page {page}"), &bad, &["sound", "error"]);
         }
         let mut bad = new.clone();
         bad.0[i].1.truncate(len / 2);
-        judge("half".into(), &bad, false);
+        judge("half".into(), &bad, &["sound"]);
         let mut bad = new.clone();
         bad.0[i] = old.0[at(&old).unwrap()].clone();
-        judge("of an earlier close".into(), &bad, true);
+        judge("of an earlier close".into(), &bad, &["error"]);
+        let db = new.put();
+        let table = db.0.path().join("ledger.sums");
+        std::fs::set_permissions(&table, std::os::unix::fs::PermissionsExt::from_mode(0)).unwrap();
+        assert!(std::fs::read(&table).is_err());
+        assert!(restart(&db) == case.sound[1].restarted, "a table that cannot be read");
         without.0.remove(i);
     }
-    judge("missing".into(), &without, false);
-    println!("table: {} sound, {} error, {} wrong", count[0], count[1], count[2]);
+    judge("missing".into(), &without, &["sound"]);
+    println!("table: {tally:?}");
 }
 
 /// The header, which redb's checksums cover in part only: each bit of its first 32 bytes, and
@@ -604,47 +607,32 @@ fn header() {
     std::panic::set_hook(Box::new(|_| {}));
     let b = build();
     println!("header {}", deve_ledger::store::dmg_mode());
-    let asks = asks(b.doc, b.next.clone());
     let (_, u0, u1, c1) = b.images.iter().find(|i| i.0 == "edit-first").unwrap();
     let mut bare = c1.clone();
     if let Some(i) = bare.0.iter().position(|f| f.0 == "ledger.sums") { bare.0.remove(i); }
-    let before = answers(u0, None, &asks, false).together;
     let faults: Vec<(usize, u8)> = (0..32).flat_map(|at| (0..8).map(move |bit| (at, 1 << bit)))
         .chain((64..320).map(|at| (at, 1 << (at % 8)))).collect();
-    for (state, image) in [("closed", c1), ("closed, no table", &bare), ("killed", u1)] {
-        let sound = answers(image, None, &asks, false).together;
+    let only = std::env::var("DMG_ONLY").unwrap_or_default();
+    for (state, image) in [("closed", c1), ("bare", &bare), ("killed", u1)] {
+        if !only.is_empty() && only != state { continue; }
+        let case = Case::new(&b, image, u0);
         let mut tally = Tally::default();
         let mut older = Vec::new();
-        let mut one = |label: String, bad: &Image| {
-            tally.faults += 1;
-            let got = answers(bad, None, &asks, false);
-            let again = restart(&{ let db = bad.put(); let _ = engine(&db).map(close); db });
-            let all = || got.alone.iter().chain(&got.together).flatten().chain(&got.restarted).chain(&again);
-            tally.panicked += usize::from(all().any(|o| matches!(o, Out::Panic(_))));
-            let of = |want: &[Vec<Out>]| got.alone.iter().enumerate().all(|(i, g)| i + 1 == asks.len() || differs(g, &want[i]).is_none())
-                && got.together.iter().enumerate().all(|(i, g)| differs(g, &want[i]).is_none());
-            if all().all(|o| !matches!(o, Out::Answer(_))) { tally.error += 1 }
-            else if of(&sound) { if all().any(|o| matches!(o, Out::Error(_))) { tally.error += 1 } else { tally.sound += 1 } }
-            else if of(&before) { tally.stale += 1; older.push(label) }
-            else { tally.wrong += 1; println!("  {state}: {label} wrong") }
-        };
         for &(at, bit) in &faults {
             let mut bad = image.clone();
             bad.store()[at] ^= bit;
-            one(format!("{at}:{bit:02x}"), &bad);
+            let label = format!("{at}:{bit:02x}");
+            match case.judge(&mut tally, &label, &answers(&bad, None, &case.asks, true)) {
+                "older" => older.push(label),
+                "WRONG" => println!("  {state}: {label} wrong"),
+                _ => {}
+            }
         }
         println!("header, {state}: {tally:?}, older at {older:?}");
         let mut bad = image.clone();
-        let mut old = u0.clone();
-        bad.store()[..BLOCK].copy_from_slice(&old.store()[..BLOCK]);
-        tally = Tally::default();
-        older = Vec::new();
-        let mut one = |bad: &Image| {
-            let got = answers(bad, None, &asks, false);
-            let none = got.together.iter().flatten().all(|o| !matches!(o, Out::Answer(_)));
-            println!("header, {state}: the block as before the last commit: {}", if none { "error" } else if got.together == before { "older" } else if got.together == sound { "sound" } else { "other" });
-        };
-        one(&bad);
+        bad.store()[..BLOCK].copy_from_slice(&u0.clone().store()[..BLOCK]);
+        let what = case.judge(&mut tally, "old", &answers(&bad, None, &case.asks, true));
+        println!("header, {state}: the block as before the last commit: {what}");
     }
 }
 

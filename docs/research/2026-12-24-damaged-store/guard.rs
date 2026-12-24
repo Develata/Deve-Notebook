@@ -3,8 +3,8 @@
 //! a file of its own; without one, the open checks the whole file.
 //!
 //! The disk starts unproven, is sound once the open has succeeded, and is off for good
-//! after the first error, or when a thread that unwinds calls it. Off, it answers nothing
-//! and writes nothing. Only a sound disk leaves a table.
+//! after the first error, or when a thread that unwinds calls it. Off, it writes nothing
+//! and answers each call with that first error. Only a sound disk leaves a table.
 use redb::{BackendError, StorageBackend};
 use sha2::{Digest as _, Sha256};
 use std::fs::{self, File};
@@ -31,6 +31,8 @@ fn bad(what: &'static str) -> BackendError {
 struct Seen {
     sums: Vec<Sum>,
     zero: Sum,
+    /// The error that switched the disk off.
+    first: Option<(io::ErrorKind, String)>,
 }
 
 #[derive(Clone, Copy)]
@@ -69,17 +71,12 @@ impl Proof {
 /// changes them and no checksum covers them.
 const GEOMETRY: [u8; 12] = [0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0];
 
-/// A table that is whole. One that is not, is none.
-fn load(path: &Path) -> io::Result<Option<Vec<Sum>>> {
-    let bytes = match fs::read(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        other => other?,
-    };
-    let Some((body, end)) = bytes.split_last_chunk::<16>() else {
-        return Ok(None);
-    };
+/// A table that is whole. One that is not, or cannot be read, is none.
+fn load(path: &Path) -> Option<Vec<Sum>> {
+    let bytes = fs::read(path).ok()?;
+    let (body, end) = bytes.split_last_chunk::<16>()?;
     let (sums, rest) = body.as_chunks::<16>();
-    Ok((sum(body) == *end && rest.is_empty()).then(|| sums.to_vec()))
+    (sum(body) == *end && rest.is_empty()).then(|| sums.to_vec())
 }
 
 fn sync(directory: &Path) -> io::Result<()> {
@@ -108,7 +105,7 @@ impl<B: StorageBackend> Guard<B> {
         let table = directory.map(|d| d.join("ledger.sums"));
         let mut known = None;
         if let Some(path) = &table {
-            known = load(path)?;
+            known = load(path);
             if let Some(sums) = &known
                 && (sums.len() != blocks || sums.first() != Some(&sum(&head)))
             {
@@ -127,10 +124,15 @@ impl<B: StorageBackend> Guard<B> {
         }
         let check = known.is_none() && blocks > 0;
         let state = Arc::new(AtomicU8::new(State::Unproven as u8));
-        let seen = Seen {
+        let mut seen = Seen {
             sums: known.unwrap_or_else(|| vec![NONE; blocks]),
             zero: sum(&[0; BLOCK]),
+            first: None,
         };
+        if let Some(first) = seen.sums.first_mut() {
+            // The header that was looked at is the one that redb gets.
+            *first = sum(&head);
+        }
         let guard = Self {
             inner,
             seen: Mutex::new(seen),
@@ -150,13 +152,17 @@ impl<B: StorageBackend> Guard<B> {
             self.state.store(State::Off as u8, SeqCst);
         }
         if self.state.load(SeqCst) == State::Off as u8 {
-            return Err(bad("the disk is off"));
+            return Err(match &seen.first {
+                Some((kind, text)) => io::Error::new(*kind, text.clone()).into(),
+                None => bad("a thread panicked"),
+            });
         }
-        let result = run(&mut seen);
-        if result.is_err() {
+        let result = run(&mut seen).map_err(io::Error::from);
+        if let Err(e) = &result {
+            seen.first = Some((e.kind(), e.to_string()));
             self.state.store(State::Off as u8, SeqCst);
         }
-        result
+        Ok(result?)
     }
 
     /// Compares whole blocks that were just read with what is known of them.
@@ -280,7 +286,12 @@ impl<B: StorageBackend> StorageBackend for Guard<B> {
             && let Some(path) = &self.table
         {
             // Without a table the next open checks the file: a failure here costs only that.
-            let _ = self.call(|seen| Ok(Self::leave(seen, path)?));
+            // The file is made durable first: a table must not outlive a change of the file
+            // that was lost.
+            let _ = self.call(|seen| {
+                self.inner.sync_data()?;
+                Ok(Self::leave(seen, path)?)
+            });
         }
         // redb asks for one close, whatever went before.
         self.inner.close()
@@ -307,5 +318,48 @@ impl<B: StorageBackend> StorageBackend for Guard<B> {
     }
     fn query_lock_range(&self, start: Bound<u64>, end: Bound<u64>) -> Result<bool, BackendError> {
         self.inner.query_lock_range(start, end)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use redb::backends::InMemoryBackend;
+
+    #[derive(Debug)]
+    struct Full(InMemoryBackend);
+
+    impl StorageBackend for Full {
+        fn len(&self) -> Result<u64, BackendError> {
+            self.0.len()
+        }
+        fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), BackendError> {
+            self.0.read(offset, out)
+        }
+        fn set_len(&self, len: u64) -> Result<(), BackendError> {
+            self.0.set_len(len)
+        }
+        fn sync_data(&self) -> Result<(), BackendError> {
+            self.0.sync_data()
+        }
+        fn write(&self, _: u64, _: &[u8]) -> Result<(), BackendError> {
+            Err(io::Error::from(io::ErrorKind::StorageFull).into())
+        }
+    }
+
+    #[test]
+    fn a_full_disk_stays_the_cause() {
+        let (disk, _, _) = Guard::new(Full(InMemoryBackend::new()), None).unwrap();
+        disk.set_len(8192).unwrap();
+        let mut page = [1; BLOCK];
+        disk.read(4096, &mut page).unwrap();
+        assert_eq!(page, [0; BLOCK]);
+        for result in [
+            disk.write(0, &page),
+            disk.read(4096, &mut page),
+            disk.sync_data(),
+        ] {
+            assert_eq!(io::Error::from(result.unwrap_err()).kind(), io::ErrorKind::StorageFull);
+        }
     }
 }

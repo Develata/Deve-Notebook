@@ -4,7 +4,7 @@ For [the proposal](../../work/2-damaged-store.md). Run on 2026-12-24 on macOS, o
 
 | File | What |
 |---|---|
-| `guard.rs` | The remembering disk, as a prototype: a storage backend below redb. This is its third form; [the reviews](reviews.md) say what was wrong with the first two |
+| `guard.rs` | The remembering disk, as a prototype: a storage backend below redb. This is its fourth form; [the reviews](reviews.md) say what was wrong with the first three |
 | `verify-reads.patch` | The first version's prototype, on redb 5.0.0's `src`: a page is compared with the checksum in its parent. Off unless switched on. With prints that say why redb refuses a file |
 | `wiring.patch` | What the experiment changes in `deve-ledger`: the modes, and the fault inside a transaction |
 | `damage.rs` | The experiment, a module of `deve-core`'s `commands` tests: `damage`, `inside`, `table`, `again` and `header` |
@@ -19,7 +19,7 @@ For [the proposal](../../work/2-damaged-store.md). Run on 2026-12-24 on macOS, o
   - in the closed file, and in the file under an open store before a question: flipped bits, each block that the last commit wrote set back to what it held before, and each pair of those;
   - in the file as a killed process leaves it: the same;
   - inside a transaction: a page that the write has written and reads again comes back with one bit changed, for each such read and four places;
-  - in the table of checksums: 64 flipped bits, each also together with a damaged page, half a table, one of an earlier close, none;
+  - in the table of checksums: 64 flipped bits, each also together with a damaged page, half a table, one of an earlier close, one that cannot be read, none;
   - in a closed file without a table: two bits of each page, then opened twice;
   - in the header: each bit of its first 32 bytes, and one of each byte of its two slots, in a closed file with and without a table and in the file of a killed process.
 - **The questions:** the text, the tree, the grants and the history at the tip, a scan of 26 tables, and one write followed by all scans. Each is asked alone, on an instance of its own; then all on one instance, which goes on after an error; then the store is opened again and scanned, also when the first open was refused.
@@ -53,9 +53,9 @@ The disk refuses more: it compares whole blocks, so damage in the unused end of 
 
 All 22 stay wrong after the store is opened again: the commit computed valid checksums over the changed pages.
 
-**The table itself:** 131 cases, 0 wrong. Each damaged or missing table alone gave the sound answers, by a full check. A whole table of an earlier close was refused.
+**The table itself:** 131 cases, 0 wrong. Each damaged, unreadable or missing table alone gave the sound answers, by a full check. A whole table of an earlier close was refused. The test fails on any other outcome.
 
-**A closed file without a table, opened twice:** 270 damaged pages. The first open refused 154 of them, and so did the second. The prototype's first form wrote a table after a refused open, and the second open then gave a wrong answer in 66 cases.
+**A closed file without a table, opened twice:** 270 damaged pages. The first open refused 154 of them, and so did the second. The prototype's first form wrote a table after a refused open, and the second open then gave a wrong answer in 66 cases (that run is not in `results.txt`).
 
 **The header,** 512 flipped bits, with the product's page cache:
 
@@ -83,7 +83,7 @@ All 22 stay wrong after the store is opened again: the commit computed valid che
 
 **Two rows deleted through the API,** so that the file stays valid: `heads(u)` alone gives a wrong text page in every mode. With `reach_L_op(i)` gone too, every mode stops. No check of the file can see such a deletion.
 
-**A sound store is not refused:** the tests of `deve-core` and `deve-ledger` on the disk, with the product's page cache: 1,133 passed, 36 failed, 19 were ignored.
+**A sound store is not refused:** the tests of `deve-core` and `deve-ledger` on the disk, with the product's page cache: 1,134 passed, 36 failed, 19 were ignored.
 
 - 31 of the 36 are ten tests, seven of them in four settings. They close the store, change its file with redb alone, and open it again: the file is then not the one that was closed, and the disk refuses it. With a disk that only notes this, the 31 pass, and nothing but these ten tests is noted.
 - 4 compare the list of files in the directory, which has the new one.
@@ -91,4 +91,4 @@ All 22 stay wrong after the store is opened again: the commit computed valid che
 
 ## Limits
 
-One store of one size, one platform, fixed positions of the bits. In the prototype a refused block comes out as redb's I/O error, not yet as `StoreCorrupt`. Several threads on one store, a kill in the middle of writing or removing the table, and damage while the table is written were not tried. The lost header block of a closed file is counted in the last list only, not in the first table. No time was measured (D68).
+One store of one size, one platform, fixed positions of the bits. In the prototype a refused block comes out as redb's I/O error, not yet as `StoreCorrupt`. Several threads on one store, a kill in the middle of writing or removing the table, and damage while the table is written were not tried here. The second Opus reviewer ran a small model of redb and the prototype's third form in memory: 5,066 random sessions with kills, power cuts and damage, and no wrong answer. That model is not in this record. The lost header block of a closed file is counted in the last list only, not in the first table. No time was measured (D68).
