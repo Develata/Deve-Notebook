@@ -1348,6 +1348,59 @@ fn a_recorded_step_drops_the_replica_before_the_budget_is_held() {
     assert_eq!((loads, e.test_recorded_served()), (0, 1));
 }
 
+/// One replay needs a replica the cache can keep. An empty document is given
+/// 64 KiB at once, and its commit is paged by 16 KiB. At a budget of exactly the
+/// live view after it, the step sends that view away and the replica does not
+/// fit beside the step, so each page loads the document again.
+#[test]
+fn a_replica_that_cannot_be_kept_is_loaded_for_each_part() {
+    let w = World::build();
+    let prepare = |budget| {
+        let (directory, mut e) = engine(budget);
+        bootstrap(&mut e, &w);
+        admit_names(&mut e, &w, &["c0"]);
+        let scope = Scope::Document(id(&w, "c0"));
+        read_tip(&mut e, scope);
+        let mut stream = Follower::open(&mut e, MAIN, scope);
+        assert_eq!(stream.drain(&mut e), 0);
+        let mut long = w.get("tX").op.clone();
+        long.parents = Frontier::root();
+        long.auth_deps = f(&w, ["c0"]);
+        long.payload = Payload::Insert {
+            pos: 0,
+            text: "x".repeat(64 << 10),
+        };
+        admit(&mut e, &[&signed(long, "D1")]);
+        (directory, e, scope, stream)
+    };
+    let (_directory, e, scope, _) = prepare(u64::MAX);
+    let live = e.test_cache_charges().entries;
+    let live = live
+        .iter()
+        .find(|c| c.position.is_none() && c.scope == scope)
+        .and_then(|c| c.bytes)
+        .expect("the live view");
+    for (budget, loads) in [(live, 4), (4 * live, 0)] {
+        let (_directory, mut e, _, mut stream) = prepare(budget);
+        e.take_view_work();
+        let mut pages = Pages::new(MOST_PAGES);
+        let mut parts = 0;
+        loop {
+            parts += 1;
+            match stream.page(&mut e, 16 << 10).1 {
+                Did::Part(next) => pages.follow(Some(&next)),
+                Did::Commit(..) => break,
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(
+            (parts, e.take_view_work().loads),
+            (4, loads),
+            "budget {budget}"
+        );
+    }
+}
+
 /// Where the commit's own trim sends the live view away all the same, the
 /// stream keeps its replica and goes on by it.
 #[test]
