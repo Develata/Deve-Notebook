@@ -981,6 +981,16 @@ fn a_stream_read_renews_the_live_view() {
     assert!(!resident(&e, b));
 }
 
+#[test]
+fn a_page_at_the_tip_renews_the_live_view() {
+    let (_dir, mut e, _, [a, b, c]) = three_documents(0);
+    let mut stream = Follower::open(&mut e, MAIN, Scope::Document(a));
+    assert_eq!(stream.drain(&mut e), 0);
+    read_tip(&mut e, Scope::Document(c));
+    assert!(resident(&e, a), "the document being followed stays");
+    assert!(!resident(&e, b));
+}
+
 /// A tree stream holds no replica either: its pages renew the live tree of a
 /// proposal.
 #[test]

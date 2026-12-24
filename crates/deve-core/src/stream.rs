@@ -465,6 +465,9 @@ impl Engine {
         // Every page keeps the mark: the commits after it record their steps.
         self.views.follow(key);
         if tip {
+            // Followed, and so in use: the view is what the next commit
+            // records from.
+            self.views.renew_live(key);
             return Ok(StreamStep::Tip);
         }
         let mut here = self.views.take_cut(key, at).unwrap_or_else(|| Cut::new(at));
