@@ -88,3 +88,21 @@ A backup is a copy of the whole store directory, taken while no host runs: stop 
 **What came after the backup is gone.** The restored store numbers its commits from where the copy stood, so the numbers of the lost writes are used again. A client that resumes a stream is told that its position no longer matches and takes a new snapshot. How repositories that sync with each other deal with reused numbers is Phase 3's question.
 
 To recover the repository's identity as well, see [Recovering a repository identity](identity-recovery.md).
+
+## Removing a repository from this machine
+
+There is no command for it yet. You delete the repository's directories yourself.
+
+**The history in the store is gone with it.** If you may want it again, make a backup first and keep the root file or the paper card. Copies on other machines stay, and so do this device's grants in them.
+
+1. Look for requests that are not finished, with `deve request list --store <dir>`. Finish or give up each one, with `deve request resend` or `deve request abandon`. An entry that stays would name a store that is gone.
+2. Stop the host.
+3. Find the repository's configuration directory while the store is still there. It is `repos/<name>` under the state root, and this prints the name:
+
+```bash
+printf %s "$(realpath <dir>)" | shasum -a 256
+```
+
+4. Delete the store directory and that configuration directory, and nothing else under `repos/`.
+
+**Do not delete** `device/` and `unlock.lock` in the state root: every repository on this machine uses them. `rejected/` and `drafts/` hold the texts that hosts refused, for all repositories together. Their names do not say which repository they belong to, so look into a file before you delete it. Files that you made with `deve checkout` are yours and lie where you put them.
