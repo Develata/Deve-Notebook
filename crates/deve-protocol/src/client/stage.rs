@@ -138,6 +138,7 @@ impl Streams {
             Event::Installable(i) => i.subscription != id,
             Event::Reset { subscription, .. } => *subscription != id,
         });
+        self.events.shrink_to_fit();
     }
 
     pub(super) fn event(&mut self) -> Option<Event> {
@@ -226,6 +227,8 @@ impl Streams {
             s.part = s.acked;
             self.events
                 .retain(|e| !matches!(e, Event::Installable(i) if i.subscription == id));
+            // The room of what was dropped goes with it.
+            self.events.shrink_to_fit();
             self.events.push_back(Event::Reset {
                 subscription: id,
                 code: r.code,

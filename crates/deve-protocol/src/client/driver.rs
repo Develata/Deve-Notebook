@@ -134,6 +134,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                 });
                 if let Response::Error(_) = self.call(&ack).await? {
                     self.socket = None;
+                    self.session.close();
                     return Err(Failure::Protocol);
                 }
                 continue;
@@ -156,7 +157,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             };
             // With no call outstanding only a push is in order.
             if !matches!(self.session.staged(&text), Ok(true)) {
-                self.session.closed = true;
+                self.session.close();
                 self.socket = None;
                 return Err(Failure::Protocol);
             }

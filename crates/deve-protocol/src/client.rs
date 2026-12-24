@@ -246,15 +246,20 @@ impl Session {
     fn reply<'a>(&mut self, text: &'a str) -> Result<Response<'a>, Failure> {
         let result = self.accept(text);
         if result.is_err() {
-            self.closed = true;
+            self.close();
         }
         result
+    }
+    /// No further calls, and what was staged is dropped with them.
+    fn close(&mut self) {
+        self.closed = true;
+        self.streams = Default::default();
     }
     /// Stage `text` if it is a push, so that it is parsed only once.
     fn staged(&mut self, text: &str) -> Result<bool, Failure> {
         let staged = self.stage_push(text);
         if staged.is_err() {
-            self.closed = true;
+            self.close();
         }
         staged
     }
@@ -342,7 +347,9 @@ impl Session {
             Incoming::Error(Some(id), e)
                 if id == pending.id && pending.check.error(&e, pending.method) =>
             {
-                self.closed = e.code().disposition().connection == Connection::Closed;
+                if e.code().disposition().connection == Connection::Closed {
+                    self.close();
+                }
                 Ok(Response::Error(e))
             }
             _ => Err(Failure::Protocol),
