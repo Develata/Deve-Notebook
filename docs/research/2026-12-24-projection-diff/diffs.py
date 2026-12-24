@@ -2,9 +2,11 @@
 
   chars       diff v1 as signed (docs/work/2-p5.md, 6b): trim, Myers over characters, a budget, else
               the whole middle is replaced.
-  lines       The same search over whole lines first. A line is known by its text without white space at
-              its ends. A line that stays, and what lies between two that stay, then goes through
-              `chars`; a block of which only crumbs stay is replaced as a whole.
+  lines       If the two texts differ in line breaks alone: the smallest change of CR and LF, gap by gap.
+              Else the same search over whole lines first. A line is known by its text without white
+              space at its ends, and the whole run of CR and LF after it belongs to it. A line that
+              stays, and what lies between two that stay, then goes through `chars`; a block of which
+              only crumbs stay is replaced as a whole.
   histogram   as `lines`, but the lines that stay are chosen by git's rule: the rarest line first.
 
 Each case is built by editing characters that have an identity, so it is known which of them truly
@@ -17,6 +19,7 @@ stayed. A diff is judged by that, not only by its size:
 Run with `python3 -I diffs.py [case ...]`. Exit 0 when the assertions at the end hold.
 """
 import importlib.util
+import itertools
 import pathlib
 import random
 import re
@@ -26,6 +29,7 @@ from array import array
 from collections import Counter
 
 D_MAX, W_MAX = 10**4, 10**7  # the pair proposed in 2-p5.md; not signed yet
+LINES_MAX = 2**20  # a text with more lines is compared by characters only
 CRUMB = 4  # kept runs shorter than this on average mean a block written anew
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -147,16 +151,53 @@ def chars(a, b, budget):
     return v1.slide(a, char_hunks(a, b, 0, budget))[0]
 
 
-LINE = re.compile(r"([^\r\n]*)(\r\n|\r|\n|$)")
+LINE = re.compile(r"([^\r\n]*)([\r\n]+|$)")
 
 
 def split(text):
-    """[(start, what the line is known by)]: its text without white space at its ends."""
+    """[(start, what the line is known by)]: its text without white space at its ends. All line breaks up to
+    the next text belong to it: a break taken alone can be paired with the wrong one beside it."""
     return [(m.start(), m[1].strip(" \t")) for m in LINE.finditer(text) if m[0]]
 
 
-def by_lines(a, b, budget, kept_lines, care=True):
+def breaks_alone(a, b, budget):
+    """The hunks if a and b differ in nothing but CR and LF, else None. Every other character stays, so the
+    smallest change is the smallest one in each gap between two of them."""
+    strip = str.maketrans("", "", "\r\n")
+    if a.translate(strip) != b.translate(strip):
+        return None
+    out, at = [], 0
+    for x, y in zip(re.split(r"[^\r\n]", a), re.split(r"[^\r\n]", b), strict=True):
+        if x != y:
+            out += gap(x, y, at, budget)
+        at += len(x) + 1
+    return v1.slide(a, joined(out))[0]
+
+
+def gap(a, b, base, budget):
+    if a in ("", b) or not b or not set(a) & set(b):
+        return [(base, len(a), b)]
+    for old, new, turned in ((a, b, False), (b, a, True)):  # one lies in the other, as in every plain conversion
+        at, out, start = 0, [], 0
+        for i, c in enumerate(new):
+            if at < len(old) and c == old[at]:
+                if i > start:
+                    out.append((base + start, i - start, "") if turned else (base + at, 0, new[start:i]))
+                at, start = at + 1, i + 1
+        if at == len(old):
+            if start < len(new):
+                out.append((base + start, len(new) - start, "") if turned else (base + at, 0, new[start:]))
+            return out
+    return char_hunks(a, b, base, budget)
+
+
+def by_lines(a, b, budget, kept_lines):
+    alone = breaks_alone(a, b, budget)
+    if alone is not None:
+        return alone
     la, lb = split(a), split(b)
+    if max(len(la), len(lb)) > LINES_MAX:
+        return chars(a, b, budget)
     pairs = kept_lines([x[1] for x in la], [x[1] for x in lb], budget)
     if pairs is None:
         budget.fell += 1
@@ -173,10 +214,11 @@ def by_lines(a, b, budget, kept_lines, care=True):
 
 def block(a, b, base, budget):
     """The characters between two lines that stay. If what stays of them comes in crumbs, the block
-    was written anew: it is replaced as a whole."""
+    was written anew: it is replaced as a whole. A change of line breaks alone makes no crumbs."""
     hunks = char_hunks(a, b, base, budget)
     kept = len(a) - sum(gone for _, gone, _ in hunks)
-    if len(hunks) > 1 and kept < CRUMB * (len(hunks) - 1):
+    cuts = sum(1 for p, gone, new in hunks if set(a[p - base:p - base + gone] + new) - set("\r\n"))
+    if cuts > 1 and kept < CRUMB * (cuts - 1):
         return [(base, len(a), b)]
     return hunks
 
@@ -513,9 +555,52 @@ def check_reference(cases=3000):
             judge(type("D", (), dict(old=a, text=b, ids=[]))(), way(a, b, Budget(w, d)))
 
 
+def smallest_breaks(a, b):
+    """How many CR and LF have to be deleted and inserted if every other character stays: by the table of
+    all alignments, gap by gap."""
+    cut = lambda t: re.split(r"[^\r\n]", t)
+    return sum(v1.indel(x, y) for x, y in zip(cut(a), cut(b), strict=True))
+
+
+def check_breaks():
+    """Line breaks alone: the count is the smallest, on all short texts, on random long ones, and with the
+    bound on lines so low that only characters would be compared."""
+    global LINES_MAX
+    size = lambda hunks: sum(g + len(t) for _, g, t in hunks)
+    only = lambda hunks, a: all(set(a[p:p + g]) | set(t) <= set("\r\n") for p, g, t in hunks)
+    n, first = 0, None
+    runs = ["".join(x) for k in range(5) for x in itertools.product("\r\n", repeat=k)]
+    r, bound = random.Random(3), LINES_MAX
+    pairs = [(f"a{x}b", f"a{y}b") for x in runs for y in runs]
+    pairs += [("\n\na\n", "\r\na"), ("\n", "\r"), ("", "\r\n"), ("a\n\n\rb", "a\r\r\n\nb")]
+    for _ in range(3000):
+        words = [r.choice(["", "x", "x", "yy", " ", "\u2028"]) for _ in range(r.randint(1, 6))]
+        pairs.append(tuple("".join(w + r.choice(runs) for w in words) for _ in range(2)))
+    for LINES_MAX in (bound, 1):
+        for a, b in pairs:
+            hunks = lines(a, b, Budget())
+            judge(type("D", (), dict(old=a, text=b, ids=[]))(), hunks)
+            assert only(hunks, a) and size(hunks) == smallest_breaks(a, b), (a, b, hunks)
+            n += 1
+    LINES_MAX = bound
+    # The same while a line is changed elsewhere: the smallest change of the whole, by the full table.
+    for _ in range(300):
+        words = [w + str(i) for i, w in enumerate(r.sample(["alphabet", "boundary", "coupling", "diameter", "exponent"], 4))]
+        a = "".join(w + r.choice(runs[1:]) for w in words)
+        at = r.randrange(4)
+        b = "".join((w[:3] + "ZZ" + w[3:] if i == at else w) + r.choice(runs[1:]) for i, w in enumerate(words))
+        got = size(lines(a, b, Budget()))
+        assert got == v1.indel(a, b), (a, b, got)
+    long = "a" + "\r\n" * 200_000 + "b"
+    for new in ("\n", "\r"):  # far beyond the bounds of the search, which is not needed here
+        assert size(lines(long, "a" + new * 200_000 + "b", Budget())) == 200_000
+    return n
+
+
 def main():
     check_reference()
-    print("diff v1 here equals the reference on 3,000 random pairs, and all three replay to the draft\n")
+    print("diff v1 here equals the reference on 3,000 random pairs, and all three replay to the draft")
+    print(f"line breaks alone: the smallest change in {check_breaks():,} cases, by lines and by characters\n")
     wanted = sys.argv[1:] or list(CASES)
     print("| Case (characters) | Way | Lost | False | Hunks | Islands | Work | Gave up |")
     print("|---|---|---|---|---|---|---|---|")

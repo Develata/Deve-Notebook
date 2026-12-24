@@ -3,22 +3,26 @@
 **Result.** Three choices for Phase 3's spec (`docs/work/3-intake.md`), all proposed.
 
 1. **The diff compares lines first, then the characters inside the lines that differ.** Diff v1 (`docs/work/2-p5.md`, 6b) gives up on two saves that people make: changing all line breaks of a long file, and indenting 2,000 lines. It then replaces the whole text, and every character loses its identity and its author. Lines first keeps all of them, with no second search algorithm: the same search runs over lines and then over characters.
-2. **The version to compare with is the nearest of those the file held recently, not always the last.** Comparing always with the last version silently took the host's own edits back in 92 % of the histories in which the writer had loaded an older one. The rule proposed here took none back in 1,500 of them. It asked in 5 %.
-3. **The host must notice when it no longer knows the old version.** With a list that had dropped it, the nearest version was a wrong one, and 85 % of the histories lost an edit of the host's. The rule asks there instead: 95 %, with 3 % still undone.
+2. **Nothing in a saved file says which version its writer had loaded.** The rule takes the nearest of the versions that lay in the file. Taking always the last one undid the host's own edits in every such history. The rule undid one in 0.3 % and asked in 5 %.
+3. **Whatever a save takes back is marked.** In all 61,824 small histories, and in all random ones, a piece that came to the file and is gone after the save has a mark. Without a mark went only a deletion of the host's that came back in part, in 0.1 %.
+4. **The host must notice when it no longer knows the old version,** and ask. Without that rule 94 % of such histories undo an edit, more than half of them with no mark.
+
+*Revised on 2026-12-25 after a review.* `diffs.py` found more changes than needed where a line break was replaced by a longer run of them; that is mended, with a check against the smallest change. `bases.py` is new: the rule as the spec now has it, one budget of work for a whole save, and one part of the rule left out at a time.
 
 Both scripts are models in Python. Nothing here is product code, and no times are given (D68): work is counted in steps of the search.
 
 | File | What |
 |---|---|
 | `diffs.py` | Three ways to compare, on 21 cases whose true history is known. Run: `python3 -I diffs.py [case ...]`, half a minute |
-| `bases.py` | Three rules for the version to compare with, on random histories. Run: `python3 -I bases.py [histories]`, two minutes for the 1,500 below |
+| [`diff_v1.py`](../2026-12-15-p5-diff/diff_v1.py) | Diff v1 as P5 defines it, in another folder. Both scripts use its search and its slide |
+| `bases.py` | The rule for the version to compare with: on five sequences with two possible writers, on every small history, and on random ones, with one part left out at a time. Run: `python3 -I bases.py [histories]`, seven minutes on four cores for the 1,500 below |
 
 ## Which diff
 
 Each case is built from characters that carry identities, so that the script can count what a diff gets wrong. **Lost** is a character that was kept and that the diff deletes and enters again: its identity and author change. The three ways:
 
 - **`chars`** is diff v1: Myers' search over characters, with the bounds `D_max = 10⁴` and `W_max = 10⁷` that 6b proposes. If a bound is reached, the middle is replaced whole. The script first checks this copy against the reference implementation on 3,000 random pairs.
-- **`lines`** runs the same search over lines, where two lines count as equal if they differ only in spaces, tabs or the line break. Inside each pair of such lines, and inside each block that has no partner, it runs `chars`. A block whose kept runs are shorter than 4 characters on average is replaced whole, because such runs are letters that two unrelated sentences share.
+- **`lines`** runs the same search over lines. A line owns the whole run of line breaks after it, and two lines count as equal if they differ only in spaces, tabs or that run. Texts that differ in line breaks alone are compared break by break, without a bound. Inside each pair of such lines, and inside each block that has no partner, it runs `chars`. A block whose kept runs are shorter than 4 characters on average is replaced whole, because such runs are letters that two unrelated sentences share.
 - **`histogram`** is `lines` with git's rule for the lines: begin at the rarest line that both have.
 
 | Case (characters) | `chars`: lost, changes, work | `lines`: lost, changes, work |
@@ -26,49 +30,62 @@ Each case is built from characters that carry identities, so that the script can
 | LF to CRLF, 26,436 breaks (1,385,717) | **1,385,648**, 1, gave up | 0, 26,436, 0 |
 | LF to CRLF, 3,066 breaks (160,209) | 0, 3,066, 4,861,852 | 0, 3,066, 0 |
 | 2,000 lines indented differently (76,511) | **68,501**, 1, gave up | 0, 2,000, 42,412 |
-| One word replaced 900 times (192,995) | **187,746**, 1, gave up | 0, 1,378, 406,398 |
+| One word replaced 900 times (192,995) | **187,746**, 1, gave up | 0, 1,378, 604,894 |
 | Trailing spaces removed (146,443) | 0, 750, 1,342,453 | 0, 750, 0 |
-| A paragraph moved (13,252) | 8, 12, 174,111 | 3, 2, 49 |
-| A section of 8 KB written anew (19,744) | 0, 1, gave up | 3, 24, 1,776,258 |
-| A Chinese section written anew (7,794) | 0, 167, 2,039,953 | 2, 8, 253,954 |
+| A paragraph moved (13,252) | 8, 12, 174,111 | 3, 2, 23 |
+| A section of 8 KB written anew (19,744) | 0, 1, gave up | 0, 1, gave up |
+| A Chinese section written anew (7,794) | 0, 167, 2,039,953 | 2, 1, 2,040,103 |
 | A table of 500 rows gets a column (11,252) | 0, 500, 2,110,505 | 0, 500, 2,486,256 |
-| A new text of 100 KB (97,691) | 0, 1, gave up | 0, 300, gave up in 150 blocks |
+| A new text of 100 KB (97,691) | 0, 1, gave up | 0, 1, gave up |
 
 The other cases (one word, one paragraph, the last line break, an item in a list of equal items, both ends of 1 MB and so on) come out alike in all three. `python3 -I diffs.py` prints them all.
 
-- **ADR 0022 asks** that a change of line breaks changes nothing but line breaks. The script asserts this of `lines` in all five such cases. `chars` fails it for a long file.
-- **`histogram` is not worth a second algorithm.** Its results are those of `lines`, except for the new text of 100 KB, where it gives up at once and replaces the whole.
-- **A text written anew costs the most.** The bound on the work holds there: what is left when it is reached is replaced whole, block by block.
+- **ADR 0022 asks** that a change of line breaks changes nothing but line breaks. The script asserts this of `lines` in all five such cases, and that the change is the smallest there is: for every pair of runs of up to four breaks, and for 3,000 random texts. `chars` fails it for a long file.
+- **`histogram` is not worth a second algorithm.** Its results are those of `lines` in every case, at half the work in some.
+- **A text written anew costs the most.** The bound on the work holds there: what is left when it is reached is replaced whole.
 
 **Not covered:** the cases are made by a generator with an even mix of words, not taken from real notes. The bound of 4 characters was chosen by looking at these cases.
 
 ## Against which version
 
-A program loads a version, the host then publishes others, and the program saves over the last one. Its text lacks what the host brought. Nothing in the file says whether the writer deleted that or never saw it. `docs/work/3-intake.md` states the rule in full; `proposed` here is that rule without its time limits.
+A program loads a version, the host then publishes others, and the program saves over the last one. Its text lacks what the host brought. Nothing in the file says whether the writer deleted that or never saw it. [`3-intake.md`](../../work/3-intake.md#which-version-it-is-an-edit-of) derives the rule from what can be known, and `bases.py` carries it out.
 
-1,500 histories for each kind of writer, over one to four versions of a text of six paragraphs, 40 % of them in Chinese. The outcome is compared with the merge from the version that was truly loaded.
+1,500 histories for each kind of writer, over one to four versions of a text of six paragraphs, 40 % of them in Chinese. In three of ten, `MAIN` is one edit ahead of the file. The outcome is compared with the merge from the version that was truly loaded.
 
-| The writer | Rule | Right | Asked | The host's edit undone | A deletion not carried out | Other |
-|---|---|---|---|---|---|---|
-| had loaded an older version | always the last | 0.1 % | – | **92.4 %** | 0.9 % | 6.7 % |
-| | the nearest | 99.5 % | – | 0.1 % | 0.3 % | 0.2 % |
-| | **proposed** | 94.7 % | 5.1 % | 0 | 0.1 % | 0.1 % |
-| had loaded an older version, which has left the host's list | always the last | 0.1 % | – | **92.4 %** | 0.9 % | 6.7 % |
-| | the nearest | 0.1 % | – | **85.1 %** | 1.9 % | 12.9 % |
-| | **proposed** | 0.1 % | 95.4 % | 2.9 % | 0.3 % | 1.3 % |
-| had loaded the last version | always the last | 100 % | – | – | – | – |
-| | the nearest | 99.9 % | – | – | 0.1 % | – |
-| | **proposed** | 99.9 % | 0.1 % | – | – | – |
-| had loaded the last, and cuts 30 % or more of what the host wrote last | always the last | 100 % | – | – | – | – |
-| | the nearest | 64.5 % | – | – | **35.5 %** | – |
-| | **proposed** | 65.1 % | 34.1 % | – | 0.9 % | – |
-| had loaded the last, and deletes all that the host wrote last | always the last | 100 % | – | – | – | – |
-| | the nearest | 20.1 % | – | – | **79.9 %** | – |
-| | **proposed** | 39.6 % | 26.1 % | – | 34.3 % | – |
+- **Undone:** something that the writer never saw is taken back.
+- **Kept:** something that the writer saw and deleted is still there.
 
-- **No rule can be right in the first and the last kind at once.** A writer who loaded the old version and changes a word elsewhere saves the same bytes as one who loaded the new version, deletes all of what the host brought, and changes that word. The proposed rule reads such a text as the first. The text of the host then stays although the writer deleted it, and the spec puts a mark there. The other reading loses a confirmed edit without a word.
-- **Half of the last two kinds is a deletion and nothing else.** Where it is a deletion of all, the text saved is exactly an older version. That is taken as a deliberate return, and here it is right. A program that saves an old buffer unchanged makes the same bytes, which this script does not try. The spec puts that choice to the owner.
-- **What is left of the second kind** (2.9 % and 1.3 %) are small changes of the host's, a letter or a few, that E holds by chance or lacks only in part. Only the mark tells of them.
-- **These shares are not frequencies.** The kinds of writer are not equally common, and the script says nothing about how common they are. The last two are made so as to hit the rule where it is weakest.
+| The writer had loaded | Rule | Right | Asked | Undone, of these without a mark | Kept |
+|---|---|---|---|---|---|
+| an older version, of the app | always the last | 0.1 % | – | **99.9 %**, 0.1 % | – |
+| | only "the nearest" | 98.9 % | 0.1 % | 0.3 %, 0.1 % | 0.1 % |
+| | **the rule** | 94.3 % | 5.3 % | 0.3 %, 0.1 % | 0.1 % |
+| an older version, which has left the list | always the last | 0.1 % | – | **99.9 %, 52.7 %** | – |
+| | only "the nearest" | 0.3 % | 0.3 % | **99.3 %, 52.7 %** | – |
+| | **the rule** | 0.2 % | 99.3 % | 0.5 %, 0.1 % | – |
+| an older one, and another program has saved since | only "the nearest" | 98.9 % | 0.1 % | 0.3 %, 0.1 % | 0.1 % |
+| | **the rule** | 0.1 % | 1.9 % | **97.9 %**, 0.1 % | – |
+| the last version | **the rule** | 99.4 % | 0.5 % | – | – |
+| the last, and cuts 30 % or more of what the app wrote last | only "the nearest" | 64.2 % | 12.7 % | – | 23.0 % |
+| | **the rule** | 65.0 % | 34.5 % | – | 0.5 % |
+| the last, and deletes all that the app wrote last | only "the nearest" | 6.1 % | 14.1 % | – | **79.8 %** |
+| | **the rule** | 39.9 % | 26.1 % | – | 34.1 % |
+| the last, and deletes all that it saved last itself | only "the nearest" | 6.1 % | 14.1 % | – | **79.8 %** |
+| | **the rule** | 98.4 % | 1.5 % | – | 0.1 % |
+| the last, saved since, and deletes a passage of the app from before | **the rule** | 79.9 % | 19.8 % | – | 0.3 % |
 
-**Not covered:** several writers at once and the order of the host's steps. Those are in the model of the publish (`../2026-12-24-projection-publish/`), which in turn knows no characters.
+**One part left out at a time.** Each is there for one kind of writer:
+
+| Left out | What gets worse | With it | Without |
+|---|---|---|---|
+| A text that is exactly an older one is a return to it | Right, where all that the app wrote last is deleted | 39.9 % | 6.1 % |
+| What only later saves brought is an edit of the last version | Right, where a program deletes what it saved last itself | 98.4 % | 39.9 % |
+| 24 bytes that came later rule out a version | Asked, where a passage of the app from before is deleted | 19.8 % | 28.9 % |
+| An edit of an older version touches nothing that changed since, else the host asks | Kept, where 30 % or more is cut | 0.5 % | 5.8 % |
+| Where the list was cut, the host asks | Undone, where the version has left the list | 0.5 % | 93.7 % |
+
+- **No rule can be right for every writer at once.** Who loaded the old version and changes a word elsewhere saves the same bytes as who loaded the last one, deletes all of what came since, and changes that word. If the app wrote that, the rule keeps it. If a save from outside wrote it, the rule takes the new save as it stands. Both put a mark.
+- **The third kind is the price of the second row.** Two programs on one file, one with an old buffer, look like one editor that rewrites its own save. The rule undoes the other program's save there, with a mark. The spec puts this to the owner.
+- **These shares are not frequencies.** The kinds of writer are not equally common, and the script says nothing about how common they are. The last four are made so as to hit the rule where it is weakest.
+
+**Not covered:** the order of the host's steps. That is in [the model of a publish](../2026-12-24-projection-publish/README.md), which knows no characters. What joins the two: that model shows that each save is handed over once, or lies in a file; this one starts with a save and a list of versions, whatever they are.
