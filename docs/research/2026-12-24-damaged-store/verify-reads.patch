@@ -1,0 +1,625 @@
+--- a/src/db.rs
++++ b/src/db.rs
+@@ -1580,6 +1580,12 @@
+         mem: &mut Arc<TransactionalMemory>, // Only &mut to ensure exclusivity
+         repair_callback: &(dyn Fn(&mut RepairSession) + 'static),
+     ) -> Result<[Option<BtreeHeader>; 2], DatabaseError> {
++        let why = std::env::var_os("DMG_WHY").is_some();
++        let say = |mem: &Arc<TransactionalMemory>, what: &str| if why {
++            std::println!("    {what}: {:?}, data root {:?}, system root {:?}, two-phase {}", mem.get_last_committed_transaction_id(),
++                mem.get_data_root().map(|r| r.root), mem.get_system_root().map(|r| r.root), mem.used_two_phase_commit());
++        };
++        say(mem, "repair of");
+         if !Self::primary_verifies(mem)? {
+             if mem.used_two_phase_commit() {
+                 return Err(DatabaseError::Storage(StorageError::Corrupted(
+@@ -1599,6 +1605,7 @@
+             // have poisoned it with pages that just got rolled back by repair_primary_corrupted(), since
+             // that rolls back a partially committed transaction.
+             mem.clear_read_cache();
++            say(mem, if fell_back { "back to" } else { "no way back from" });
+             if !fell_back || !Self::primary_verifies(mem)? {
+                 return Err(DatabaseError::Storage(StorageError::Corrupted(
+                     "Failed to repair database. All roots are corrupted".to_string(),
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -94,6 +94,8 @@
+     VacantEntry,
+ };
+ pub use transactions::{DatabaseStats, Durability, ReadTransaction, WriteTransaction};
++#[doc(hidden)]
++pub use tree_store::{VERIFIED, VERIFY_READS};
+ pub use tree_store::{AccessGuard, AccessGuardMut, AccessGuardMutInPlace, Savepoint};
+ pub use types::{Key, MutInPlaceValue, TypeName, Value};
+ 
+--- a/src/tree_store/btree.rs
++++ b/src/tree_store/btree.rs
+@@ -603,7 +603,8 @@
+                 let mut new_page = self
+                     .page_allocator
+                     .allocate(required, &self.allocated_pages)?;
+-                let old_page = self.page_allocator.get_page(root.root, PageHint::None)?;
++                let old_page =
++                    self.page_allocator.get_child(root.root, root.checksum, (K::fixed_width(), V::fixed_width()))?;
+                 new_page.memory_mut().copy_from_slice(old_page.memory());
+                 drop(old_page);
+                 freed_pages.push(root.root);
+@@ -647,9 +648,10 @@
+                 }
+             }
+             BRANCH => {
+-                let (child_index, child_page) = {
++                let (child_index, child_page, child_checksum) = {
+                     let accessor = BranchAccessor::new(&page, K::fixed_width());
+-                    accessor.child_for_key::<K>(query)
++                    let (index, child) = accessor.child_for_key::<K>(query);
++                    (index, child, accessor.child_checksum(index).unwrap())
+                 };
+                 let child_page_mut = if self.page_allocator.uncommitted(child_page) {
+                     self.page_allocator.get_page_mut(child_page)?
+@@ -663,7 +665,7 @@
+                         .page_allocator
+                         .allocate(required, &self.allocated_pages)?;
+                     let old_child_page =
+-                        self.page_allocator.get_page(child_page, PageHint::None)?;
++                        self.page_allocator.get_child(child_page, child_checksum, (K::fixed_width(), V::fixed_width()))?;
+                     new_page
+                         .memory_mut()
+                         .copy_from_slice(old_child_page.memory());
+@@ -1023,7 +1025,7 @@
+         mem: PageResolver,
+     ) -> Result<Self> {
+         let cached_root = if let Some(header) = root {
+-            Some(mem.get_page(header.root, hint)?)
++            Some(mem.get_child(header.root, header.checksum, (K::fixed_width(), V::fixed_width()), hint)?)
+         } else {
+             None
+         };
+@@ -1094,7 +1096,7 @@
+         let mut descended: Option<PageImpl> = None;
+         for _ in 0..MAX_BTREE_DEPTH {
+             let page = descended.as_ref().unwrap_or(page);
+-            let child_page = match page.memory()[0] {
++            let (child_page, child_checksum) = match page.memory()[0] {
+                 LEAF => {
+                     let accessor =
+                         LeafAccessor::new(page.memory(), K::fixed_width(), V::fixed_width());
+@@ -1105,11 +1107,13 @@
+                 }
+                 BRANCH => {
+                     let accessor = BranchAccessor::new(page, K::fixed_width());
+-                    accessor.child_for_key::<K>(query).1
++                    let (index, child) = accessor.child_for_key::<K>(query);
++                    (child, accessor.child_checksum(index).unwrap())
+                 }
+                 _ => unreachable!(),
+             };
+-            descended = Some(self.mem.get_page(child_page, self.hint)?);
++            descended =
++                Some(self.mem.get_child(child_page, child_checksum, (K::fixed_width(), V::fixed_width()), self.hint)?);
+         }
+         Err(StorageError::Corrupted(
+             "Btree exceeded maximum depth".to_string(),
+@@ -1150,8 +1154,13 @@
+             }
+             BRANCH => {
+                 let accessor = BranchAccessor::new(&page, K::fixed_width());
+-                let child_page = accessor.child_page(0).unwrap();
+-                self.first_helper(self.mem.get_page(child_page, self.hint)?, depth + 1)
++                let child = self.mem.get_child(
++                    accessor.child_page(0).unwrap(),
++                    accessor.child_checksum(0).unwrap(),
++                    (K::fixed_width(), V::fixed_width()),
++                    self.hint,
++                )?;
++                self.first_helper(child, depth + 1)
+             }
+             _ => unreachable!(),
+         }
+@@ -1190,8 +1199,14 @@
+             }
+             BRANCH => {
+                 let accessor = BranchAccessor::new(&page, K::fixed_width());
+-                let child_page = accessor.child_page(accessor.count_children() - 1).unwrap();
+-                self.last_helper(self.mem.get_page(child_page, self.hint)?, depth + 1)
++                let last = accessor.count_children() - 1;
++                let child = self.mem.get_child(
++                    accessor.child_page(last).unwrap(),
++                    accessor.child_checksum(last).unwrap(),
++                    (K::fixed_width(), V::fixed_width()),
++                    self.hint,
++                )?;
++                self.last_helper(child, depth + 1)
+             }
+             _ => unreachable!(),
+         }
+@@ -1207,6 +1222,7 @@
+             self.mem.clone(),
+             self.hint,
+         )
++        .map(|range| range.below(self.root))
+     }
+ 
+     pub(crate) fn range_bounds(
+@@ -1221,6 +1237,7 @@
+             self.mem.clone(),
+             self.hint,
+         )
++        .map(|range| range.below(self.root))
+     }
+ 
+     pub(crate) fn len(&self) -> Result<u64> {
+--- a/src/tree_store/btree_cursor.rs
++++ b/src/tree_store/btree_cursor.rs
+@@ -1,6 +1,7 @@
+ use crate::AccessGuard;
+ use crate::sync::Mutex;
+ use crate::tree_store::btree_base::{
++    Checksum,
+     BRANCH, BranchAccessor, LEAF, LeafAccessor, MAX_BTREE_DEPTH, OwnedEntryBuffer,
+     leaf_below_merge_threshold, leaf_fits_one_page, retained_after_removals,
+ };
+@@ -43,7 +44,7 @@
+         &self,
+         direction: Direction,
+         fixed_key_width: Option<usize>,
+-    ) -> Option<(usize, PageNumber)> {
++    ) -> Option<(usize, PageNumber, Checksum)> {
+         let accessor = BranchAccessor::new(&self.page, fixed_key_width);
+         let child_index = match direction {
+             Direction::Next => {
+@@ -52,7 +53,11 @@
+             }
+             Direction::Previous => self.child_index.checked_sub(1)?,
+         };
+-        Some((child_index, accessor.child_page(child_index).unwrap()))
++        Some((
++            child_index,
++            accessor.child_page(child_index).unwrap(),
++            accessor.child_checksum(child_index).unwrap(),
++        ))
+     }
+ }
+ 
+@@ -139,11 +144,11 @@
+     get_page: &mut F,
+ ) -> Result<Leaf>
+ where
+-    F: FnMut(PageNumber) -> Result<PageImpl>,
++    F: FnMut(PageNumber, Checksum) -> Result<PageImpl>,
+ {
+     let mut page = page;
+     loop {
+-        let (child_index, child_page) = match page.memory()[0] {
++        let (child_index, child_page, child_checksum) = match page.memory()[0] {
+             LEAF => {
+                 let (leaf_position, len) = {
+                     let accessor =
+@@ -162,7 +167,11 @@
+             BRANCH => {
+                 let accessor = BranchAccessor::new(&page, K::fixed_width());
+                 let child_index = child_to_visit::<K>(&accessor, position);
+-                (child_index, accessor.child_page(child_index).unwrap())
++                (
++                    child_index,
++                    accessor.child_page(child_index).unwrap(),
++                    accessor.child_checksum(child_index).unwrap(),
++                )
+             }
+             _ => unreachable!(),
+         };
+@@ -172,7 +181,7 @@
+             ));
+         }
+         path.push(Branch::new(page, child_index));
+-        page = get_page(child_page)?;
++        page = get_page(child_page, child_checksum)?;
+     }
+ }
+ 
+@@ -182,15 +191,15 @@
+     get_page: &mut F,
+ ) -> Result<Option<Leaf>>
+ where
+-    F: FnMut(PageNumber) -> Result<PageImpl>,
++    F: FnMut(PageNumber, Checksum) -> Result<PageImpl>,
+ {
+     for index in (0..path.len()).rev() {
+-        if let Some((child_index, child_page)) =
++        if let Some((child_index, child_page, child_checksum)) =
+             path[index].adjacent_child(direction, K::fixed_width())
+         {
+             path[index].child_index = child_index;
+             path.truncate(index + 1);
+-            let page = get_page(child_page)?;
++            let page = get_page(child_page, child_checksum)?;
+             let edge = if direction.is_next() {
+                 Position::Start
+             } else {
+@@ -210,7 +219,7 @@
+     get_page: &mut F,
+ ) -> Result<bool>
+ where
+-    F: FnMut(PageNumber) -> Result<PageImpl>,
++    F: FnMut(PageNumber, Checksum) -> Result<PageImpl>,
+ {
+     while let Some(current) = leaf.as_ref() {
+         if (direction.is_next() && current.position < current.len)
+@@ -467,6 +476,7 @@
+ #[derive(Clone)]
+ pub(super) struct Cursor<K: Key + 'static, V: Value + 'static> {
+     root: PageNumber,
++    checksum: Checksum,
+     path: Vec<Branch>,
+     // Gap cursor position: next() returns the entry at position, and prev()
+     // returns the entry before position.
+@@ -481,9 +491,14 @@
+ }
+ 
+ impl<K: Key + 'static, V: Value + 'static> Cursor<K, V> {
+-    pub(super) fn new(root: PageNumber, manager: PageResolver, hint: PageHint) -> Self {
++    pub(super) fn new(
++        (root, checksum): (PageNumber, Checksum),
++        manager: PageResolver,
++        hint: PageHint,
++    ) -> Self {
+         Self {
+             root,
++            checksum,
+             path: vec![],
+             leaf: None,
+             manager,
+@@ -513,7 +528,8 @@
+         self.errored = false;
+         self.path.clear();
+         let result = (|| {
+-            let root_page = self.manager.get_page(self.root, self.hint)?;
++            let root_page =
++                self.manager.get_child(self.root, self.checksum, (K::fixed_width(), V::fixed_width()), self.hint)?;
+             let Self {
+                 manager,
+                 hint,
+@@ -521,7 +537,7 @@
+                 leaf,
+                 ..
+             } = self;
+-            let mut get_page = |page| manager.get_page(page, *hint);
++            let mut get_page = |page, sum| manager.get_child(page, sum, (K::fixed_width(), V::fixed_width()), *hint);
+             *leaf = Some(descend_to_position::<K, V, _>(
+                 root_page,
+                 position,
+@@ -543,7 +559,7 @@
+                 leaf,
+                 ..
+             } = self;
+-            let mut get_page = |page| manager.get_page(page, *hint);
++            let mut get_page = |page, sum| manager.get_child(page, sum, (K::fixed_width(), V::fixed_width()), *hint);
+             prepare_leaf::<K, V, _>(leaf, path, direction, &mut get_page)
+         };
+         self.latch_errors(result)
+@@ -566,7 +582,7 @@
+                 path,
+                 ..
+             } = self;
+-            let mut get_page = |page| manager.get_page(page, *hint);
++            let mut get_page = |page, sum| manager.get_child(page, sum, (K::fixed_width(), V::fixed_width()), *hint);
+             move_to_adjacent_leaf::<K, V, _>(path, Direction::Next, &mut get_page)
+         };
+         if let Some(next_leaf) = self.latch_errors(result)? {
+@@ -788,9 +804,10 @@
+         let Some(header) = *self.root else {
+             return Ok(());
+         };
+-        let root_page = self.page_allocator.get_page(header.root, PageHint::None)?;
++        let root_page =
++            self.page_allocator.get_child(header.root, header.checksum, (K::fixed_width(), V::fixed_width()))?;
+         let page_allocator = self.page_allocator;
+-        let mut get_page = |page| page_allocator.get_page(page, PageHint::None);
++        let mut get_page = |page, sum| page_allocator.get_child(page, sum, (K::fixed_width(), V::fixed_width()));
+         let mut path = vec![];
+         let leaf = descend_to_position::<K, V, _>(root_page, target, &mut path, &mut get_page)?;
+         self.state.position = Some(CursorPosition { path, leaf });
+@@ -895,7 +912,7 @@
+             return Ok(false);
+         };
+         let page_allocator = self.page_allocator;
+-        let mut get_page = |page| page_allocator.get_page(page, PageHint::None);
++        let mut get_page = |page, sum| page_allocator.get_child(page, sum, (K::fixed_width(), V::fixed_width()));
+         if let Some(next_leaf) =
+             move_to_adjacent_leaf::<K, V, _>(&mut position.path, direction, &mut get_page)?
+         {
+@@ -1680,7 +1697,7 @@
+ impl<K: Key + 'static, V: Value + 'static> BtreeCursor<K, V> {
+     pub(crate) fn new(root: Option<BtreeHeader>, resolver: PageResolver, hint: PageHint) -> Self {
+         Self {
+-            inner: root.map(|header| Cursor::new(header.root, resolver, hint)),
++            inner: root.map(|header| Cursor::new((header.root, header.checksum), resolver, hint)),
+         }
+     }
+ 
+@@ -1827,7 +1844,7 @@
+             };
+             let header = self.tree.root.expect("a captured next key implies a root");
+             let mut cursor: Cursor<K, V> = Cursor::new(
+-                header.root,
++                (header.root, header.checksum),
+                 self.tree.page_allocator.resolver(),
+                 PageHint::None,
+             );
+--- a/src/tree_store/btree_cursor_range.rs
++++ b/src/tree_store/btree_cursor_range.rs
+@@ -1,3 +1,4 @@
++use crate::tree_store::btree_base::{BtreeHeader, Checksum, DEFERRED};
+ use crate::tree_store::btree_cursor::{Cursor, Position};
+ use crate::tree_store::btree_iters::{EntryGuard, bounds_are_empty, encode_bounds};
+ use crate::tree_store::page_store::PageHint;
+@@ -47,6 +48,7 @@
+ #[derive(Clone)]
+ pub(crate) struct BtreeCursorRange<K: Key + 'static, V: Value + 'static> {
+     root: Option<PageNumber>,
++    checksum: Checksum,
+     lower_bound: Bound<Vec<u8>>,
+     upper_bound: Bound<Vec<u8>>,
+     manager: PageResolver,
+@@ -82,6 +84,7 @@
+ 
+         Ok(Self {
+             root: table_root,
++            checksum: DEFERRED,
+             lower_bound,
+             upper_bound,
+             manager,
+@@ -95,6 +98,7 @@
+     fn empty(manager: PageResolver, hint: PageHint) -> Self {
+         Self {
+             root: None,
++            checksum: DEFERRED,
+             lower_bound: Unbounded,
+             upper_bound: Unbounded,
+             manager,
+@@ -105,6 +109,11 @@
+         }
+     }
+ 
++    pub(crate) fn below(mut self, root: Option<BtreeHeader>) -> Self {
++        self.checksum = root.map_or(DEFERRED, |header| header.checksum);
++        self
++    }
++
+     fn close(&mut self) {
+         self.root = None;
+         self.front = Slot::Exhausted;
+@@ -114,7 +123,7 @@
+     fn initialize_side(&mut self, side: Side) -> Result {
+         assert!(matches!(self.slot(side), Slot::Uninitialized));
+         let root = self.root.expect("range cursor must have a root");
+-        let mut cursor = Cursor::new(root, self.manager.clone(), self.hint);
++        let mut cursor = Cursor::new((root, self.checksum), self.manager.clone(), self.hint);
+         match side {
+             Side::Front => match self.lower_bound.as_ref().map(Vec::as_slice) {
+                 Included(key) => cursor.seek_to(Position::Before(key))?,
+--- a/src/tree_store/btree_mutator.rs
++++ b/src/tree_store/btree_mutator.rs
+@@ -138,11 +138,13 @@
+         allow_in_place: bool,
+     ) -> Result<Option<AccessGuard<'a, V>>> {
+         if let Some(BtreeHeader {
+-            root: p, length, ..
++            root: p,
++            checksum,
++            length,
+         }) = *self.root
+         {
+             let (deletion_result, found) = self.delete_helper(
+-                self.page_allocator.get_page(p, PageHint::None)?,
++                self.page_allocator.get_child(p, checksum, (K::fixed_width(), V::fixed_width()))?,
+                 key,
+                 allow_in_place,
+             )?;
+@@ -297,7 +299,11 @@
+                 if neighbor_index < old_children {
+                     let page = self
+                         .page_allocator
+-                        .get_page(accessor.child_page(neighbor_index).unwrap(), PageHint::None)?;
++                        .get_child(
++                            accessor.child_page(neighbor_index).unwrap(),
++                            accessor.child_checksum(neighbor_index).unwrap(),
++                            (K::fixed_width(), V::fixed_width()),
++                        )?;
+                     let neighbor =
+                         LeafAccessor::new(page.memory(), K::fixed_width(), V::fixed_width());
+                     if !is_single_large_value(&neighbor, self.page_allocator.get_page_size()) {
+@@ -671,7 +677,7 @@
+         }) = *self.root
+         {
+             let result = self.insert_helper(
+-                self.page_allocator.get_page(p, PageHint::None)?,
++                self.page_allocator.get_child(p, checksum, (K::fixed_width(), V::fixed_width()))?,
+                 checksum,
+                 K::as_bytes(key).as_ref(),
+                 V::as_bytes(value).as_ref(),
+@@ -1014,7 +1020,7 @@
+                 let (child_index, child_page) = accessor.child_for_key::<K>(key);
+                 let child_checksum = accessor.child_checksum(child_index).unwrap();
+                 let sub_result = self.insert_helper(
+-                    self.page_allocator.get_page(child_page, PageHint::None)?,
++                    self.page_allocator.get_child(child_page, child_checksum, (K::fixed_width(), V::fixed_width()))?,
+                     child_checksum,
+                     key,
+                     value,
+@@ -1423,13 +1429,14 @@
+         allow_in_place: bool,
+     ) -> Result<(DeletionResult, Option<AccessGuard<'a, V>>)> {
+         let original_page_number = page.get_page_number();
+-        let (child_index, child_page_number) = {
++        let (child_index, child_page_number, child_checksum) = {
+             let accessor = BranchAccessor::new(&page, K::fixed_width());
+-            accessor.child_for_key::<K>(key)
++            let (index, child) = accessor.child_for_key::<K>(key);
++            (index, child, accessor.child_checksum(index).unwrap())
+         };
+         let (result, found) = self.delete_helper(
+             self.page_allocator
+-                .get_page(child_page_number, PageHint::None)?,
++                .get_child(child_page_number, child_checksum, (K::fixed_width(), V::fixed_width()))?,
+             key,
+             allow_in_place,
+         )?;
+@@ -1552,7 +1559,11 @@
+                 assert!(merge_with < accessor.count_children());
+                 let merge_with_page = self
+                     .page_allocator
+-                    .get_page(accessor.child_page(merge_with).unwrap(), PageHint::None)?;
++                    .get_child(
++                        accessor.child_page(merge_with).unwrap(),
++                        accessor.child_checksum(merge_with).unwrap(),
++                        (K::fixed_width(), V::fixed_width()),
++                    )?;
+                 let merge_with_accessor =
+                     LeafAccessor::new(merge_with_page.memory(), K::fixed_width(), V::fixed_width());
+ 
+@@ -1653,7 +1664,11 @@
+                 let merge_with = if child_index == 0 { 1 } else { child_index - 1 };
+                 let merge_with_page = self
+                     .page_allocator
+-                    .get_page(accessor.child_page(merge_with).unwrap(), PageHint::None)?;
++                    .get_child(
++                        accessor.child_page(merge_with).unwrap(),
++                        accessor.child_checksum(merge_with).unwrap(),
++                        (K::fixed_width(), V::fixed_width()),
++                    )?;
+                 let merge_with_accessor = BranchAccessor::new(&merge_with_page, K::fixed_width());
+                 assert!(merge_with < accessor.count_children());
+                 for i in 0..accessor.count_children() {
+@@ -1716,7 +1731,11 @@
+                 let merge_with = if child_index == 0 { 1 } else { child_index - 1 };
+                 let merge_with_page = self
+                     .page_allocator
+-                    .get_page(accessor.child_page(merge_with).unwrap(), PageHint::None)?;
++                    .get_child(
++                        accessor.child_page(merge_with).unwrap(),
++                        accessor.child_checksum(merge_with).unwrap(),
++                        (K::fixed_width(), V::fixed_width()),
++                    )?;
+                 let merge_with_accessor = BranchAccessor::new(&merge_with_page, K::fixed_width());
+                 assert!(merge_with < accessor.count_children());
+                 for i in 0..accessor.count_children() {
+--- a/src/tree_store/mod.rs
++++ b/src/tree_store/mod.rs
+@@ -31,6 +31,6 @@
+     PageNumberHashSet, PageResolver, PageTracker, ScopedBorrow, SerializedSavepoint, ShrinkPolicy,
+     TransactionalMemory, WriterLock,
+ };
+-pub use page_store::{InMemoryBackend, Savepoint};
++pub use page_store::{InMemoryBackend, Savepoint, VERIFIED, VERIFY_READS};
+ pub(crate) use table_tree::{PageListMut, TableTree, TableTreeMut};
+ pub(crate) use table_tree_base::{InternalTableDefinition, TableType};
+--- a/src/tree_store/page_store/mod.rs
++++ b/src/tree_store/page_store/mod.rs
+@@ -28,6 +28,7 @@
+     AllocationPolicy, FILE_FORMAT_VERSION3, HeaderGuard, PageAllocator, PageResolver, ShrinkPolicy,
+     TransactionalMemory, WriterLock, xxh3_checksum,
+ };
++pub use page_manager::{VERIFIED, VERIFY_READS};
+ pub use savepoint::Savepoint;
+ pub(crate) use savepoint::SerializedSavepoint;
+ 
+--- a/src/tree_store/page_store/page_manager.rs
++++ b/src/tree_store/page_store/page_manager.rs
+@@ -115,6 +115,18 @@
+         self.mem.get_page(page_number, hint)
+     }
+ 
++    // Loads a page through the entry that names it and refuses one that is not the page
++    // the entry was written for
++    pub(crate) fn get_child(
++        &self,
++        page_number: PageNumber,
++        checksum: Checksum,
++        widths: (Option<usize>, Option<usize>),
++        hint: PageHint,
++    ) -> Result<PageImpl> {
++        verified(self.mem.get_page(page_number, hint)?, checksum, widths)
++    }
++
+     pub(crate) fn count_allocated_pages(&self) -> Result<u64> {
+         self.mem.count_allocated_pages()
+     }
+@@ -286,6 +298,20 @@
+         self.mem.get_page(page_number, hint)
+     }
+ 
++    // As `PageResolver::get_child`. A page of this transaction has no checksum yet
++    pub(crate) fn get_child(
++        &self,
++        page_number: PageNumber,
++        checksum: Checksum,
++        widths: (Option<usize>, Option<usize>),
++    ) -> Result<PageImpl> {
++        let page = self.mem.get_page(page_number, PageHint::None)?;
++        if self.uncommitted(page_number) {
++            return Ok(page);
++        }
++        verified(page, checksum, widths)
++    }
++
+     pub(crate) fn get_page_mut<'a>(&self, page_number: PageNumber) -> Result<PageMut<'a>> {
+         self.mem.get_page_mut(page_number)
+     }
+@@ -293,6 +319,36 @@
+     pub(crate) fn get_page_size(&self) -> usize {
+         self.mem.get_page_size()
+     }
++}
++
++/// Prototype switch; the product would have a `Builder` option.
++pub static VERIFY_READS: core::sync::atomic::AtomicBool =
++    core::sync::atomic::AtomicBool::new(false);
++/// Pages checked since the process started.
++pub static VERIFIED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
++
++fn verified(
++    page: PageImpl,
++    checksum: Checksum,
++    (key, value): (Option<usize>, Option<usize>),
++) -> Result<PageImpl> {
++    use crate::tree_store::btree_base::{DEFERRED, PageType, branch_checksum, leaf_checksum};
++    use core::sync::atomic::Ordering::Relaxed;
++    if checksum == DEFERRED || !VERIFY_READS.load(Relaxed) {
++        return Ok(page);
++    }
++    VERIFIED.fetch_add(1, Relaxed);
++    let computed = match PageType::from_page(&page)? {
++        PageType::Leaf => leaf_checksum(&page, key, value)?,
++        PageType::Branch => branch_checksum(&page, key)?,
++    };
++    if computed != checksum {
++        return Err(StorageError::Corrupted(format!(
++            "page {:?} is not the page its parent names",
++            page.get_page_number()
++        )));
++    }
++    Ok(page)
+ }
+ 
+ fn ceil_log2(x: usize) -> u8 {
+--- a/src/tree_store/table_tree.rs
++++ b/src/tree_store/table_tree.rs
+@@ -93,7 +93,9 @@
+     }
+ 
+     pub(crate) fn verify_checksums(&self) -> Result<bool> {
++        let why = std::env::var_os("DMG_WHY").is_some();
+         if !self.tree.verify_checksum()? {
++            if why { std::println!("    why: the catalogue itself"); }
+             return Ok(false);
+         }
+ 
+@@ -117,6 +119,7 @@
+                         )
+                         .verify_checksum()?
+                     {
++                        if why { std::println!("    why: table {} root {:?}", entry.key(), header.root); }
+                         return Ok(false);
+                     }
+                 }
