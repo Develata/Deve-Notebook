@@ -1063,3 +1063,29 @@ fn streams_give_the_versions_of_reads_over_three_siblings() {
     assert!(clients[0].version.contains(&ids[1]));
     assert!(!clients[1].version.contains(&ids[0]));
 }
+
+/// N4: the position and the heads come from one read transaction. A document's
+/// reduction is a second read, which admitted ops never change.
+#[test]
+fn a_stream_opens_at_one_read_of_the_log() {
+    let w = World::build();
+    let (_dir, mut e) = engine(u64::MAX);
+    bootstrap(&mut e, &w);
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    for (scope, most) in [(Scope::Tree, 1), (Scope::Document(id(&w, "c0")), 2)] {
+        let counted = reads.clone();
+        reads.store(0, std::sync::atomic::Ordering::Relaxed);
+        let observe = move |point, _| {
+            if point == deve_core::Point::ReaderSnapshot {
+                counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        };
+        let opened = deve_core::with_point_observer(observe, || e.stream_open(MAIN, scope));
+        assert_eq!(opened.unwrap().0, e.delivery_position());
+        assert_eq!(
+            reads.load(std::sync::atomic::Ordering::Relaxed),
+            most,
+            "{scope:?}"
+        );
+    }
+}

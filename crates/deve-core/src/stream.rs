@@ -397,13 +397,9 @@ impl Engine {
         branch: BranchId,
         scope: Scope,
     ) -> Result<(DeliveryPosition, Frontier)> {
-        let position = self.reader.live_tip(&[])?.position;
         // A proposal's groups come merged with `MAIN`'s by the parents' cover.
-        let heads = self
-            .reader
-            .delivery_heads(position, &groups(branch, scope))?
-            .map_err(|_| StoreError::StoreCorrupt("no heads at the tip"))?;
-        Ok((position, self.version_of(scope, &heads)?))
+        let heads = self.reader.delivery_tip_heads(&groups(branch, scope))?;
+        Ok((heads.position(), self.version_of(scope, &heads)?))
     }
 
     /// The scope's version at a position a client resumes from, or why the
