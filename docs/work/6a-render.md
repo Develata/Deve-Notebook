@@ -253,7 +253,7 @@ The view decides this, from the selections and the block structure. The editor n
 | Pointer | Its links and images can be hit. Another place in it is the place in the source that it shows | None. `hit` looks through it |
 | Composition | Stays | Hidden |
 
-**A preview is there while the main selection lies inside of its object.** That is how this item reads "while the caret is inside" (ADR 0021, question 10): a selection has its head there too, and selecting a letter of a formula with the keyboard must not take the preview away and move the text below. **One exception:** a selection that is not empty and leaves a cell has no table preview (D84). A caret keeps it anywhere in the table, also where there is no cell, as in the line `|---|` or before the first `|`.
+**A preview is there while the main selection lies inside of its object.** That is how this item reads "while the caret is inside" (ADR 0021, question 10): a selection has its head there too, and selecting a letter of a formula with the keyboard must not take the preview away and move the text below. **One exception:** a selection that is not empty and not inside of one cell has no table preview (D84). A caret keeps it anywhere in the table, also where there is no cell, as in the line `|---|` or before the first `|`.
 
 Both return `Option<Preview>` with the source range, the rectangle, and whether it is current, waiting, dimmed, or a short error. They are queries about the viewport: `None` means that no such preview is on screen.
 
@@ -461,6 +461,7 @@ caret in a      → companion
 Down, to |---|  → companion                                            before: none, and the text below jumped up
 Down, to 1      → companion                                            and down again
 from a to 1, selected → source without a companion                     D84
+a `-` of |---|, selected → the same                                    it is inside of no cell
 ```
 
 **B5, `x&fjlig;y`,** displayed as `xfjy`; the reference takes the bytes 1 to 8.
