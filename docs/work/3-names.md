@@ -117,7 +117,7 @@ It becomes a document: a `Move` that creates the node, with a record of an empty
 2. **If the ledger has something that was never in the file,** the file is published again, and the document gets the mark `Kept`. Whoever deleted it had not seen that.
 3. **Otherwise the node goes to `TRASH`,** entered by the external editor. All deletions of one scan have one intent, so one undo brings them back. A directory goes when it is missing and all of its documents went.
 4. **The record stays** as long as the node is in the trash, and the rules 1 and 3 above, or the one by the whole text, go on for it. So the node leaves the trash if its own file, or one with its content, appears at a document's path. Any other file at the old path is a new document.
-5. **Only a node that a scan has put there leaves the trash in this way.** The record says so. One that was deleted in the app stays deleted: as long as its file is still in the folder, a scan only notes where it lies, until the host [moves it to `.deve/old/`](#what-the-ledger-does-to-the-folder) and the record goes. (The model found this. Before, a scan between the two brought the document back.)
+5. **Only a node that a scan has put there leaves the trash in this way.** The record says so. One that was deleted in the app stays deleted, and one whose creation was undone stays out of the tree: as long as its file is still in the folder, a scan only notes where it lies, until the host [moves it to `.deve/old/`](#what-the-ledger-does-to-the-folder) and the record goes. (The model found this. Before, a scan between the two brought the document back.)
 
 **Too much at once is not taken for a deletion.** The folder is **halted** if:
 
