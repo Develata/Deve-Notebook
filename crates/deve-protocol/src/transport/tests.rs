@@ -75,3 +75,38 @@ fn the_next_message_s_clock_stops_when_one_is_returned() {
             assert_eq!(text.as_str(), "then");
         });
 }
+
+/// A read deadline that has passed when the caller's `stop` completes is still
+/// the end of the connection.
+#[test]
+fn an_expired_deadline_is_not_hidden_by_the_stop() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let limits = HostLimits::default();
+            let (near, far) = tokio::io::duplex(4096);
+            let server = accept_hdr_async_with_config(
+                far,
+                |_: &Request, mut res: Response| {
+                    res.headers_mut().insert(PROTOCOL, NAME.parse().unwrap());
+                    Ok(res)
+                },
+                None,
+            );
+            let (client, server) =
+                futures_util::future::join(Socket::upgrade(near, &limits, false), server).await;
+            let (mut client, mut server) = (client.unwrap(), server.unwrap());
+            // Half a message, whose deadline and the stop fall together.
+            server
+                .get_mut()
+                .write_all(&[0x81, 4, b'h', b'a'])
+                .await
+                .unwrap();
+            let stop = pin!(time::sleep(ms(limits.wire.read_deadline_ms)));
+            let waited = client.message_or(stop).await;
+            assert!(matches!(waited, Err(Error::Timeout("read"))), "{waited:?}");
+        });
+}

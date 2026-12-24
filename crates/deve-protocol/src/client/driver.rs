@@ -70,7 +70,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     /// its heads the subscription offers nothing more until that call.
     ///
     /// Dropping this future, as a timeout around it does, drops the
-    /// connection, as any error does: every later use is [Failure::State].
+    /// connection, as any error does: every later use is [Failure::State], and
+    /// nothing that was staged is offered.
     /// A caller that gives up a wait and goes on uses [Client::event_or].
     pub async fn next_event(&mut self) -> Result<Event, Failure> {
         match self.event_or(std::future::pending()).await? {
@@ -84,6 +85,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     /// and `stop` ends only the wait for a push. An event already staged is
     /// returned even when `stop` has completed; `stop` is polled before the
     /// socket is read, so one that is complete from the start reads nothing.
+    /// A read deadline that has passed comes before `stop`.
     /// A message that is half received can wait as long as the caller stays
     /// away: its read deadline does not run meanwhile. The host's write
     /// deadline does, and can close the connection. `stop` is the only way to
@@ -95,6 +97,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     ) -> Result<Option<Event>, Failure> {
         let mut stop = pin!(stop);
         loop {
+            // A connection that is gone offers nothing, staged or not.
+            if self.socket.is_none() {
+                return Err(Failure::State);
+            }
             if let Some(event) = self.session.event() {
                 return Ok(Some(event));
             }

@@ -274,10 +274,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
         self.reading(true);
         loop {
             let event = std::future::poll_fn(|cx| {
+                // A deadline that has passed is the end, whatever the caller
+                // would give up.
+                self.check()?;
                 if stop.as_mut().poll(cx).is_ready() {
                     return Poll::Ready(Ok(None));
                 }
-                self.check()?;
                 let r = self.read(cx);
                 self.arm(cx, None);
                 r.map_ok(Some)

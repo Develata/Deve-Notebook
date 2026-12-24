@@ -325,16 +325,8 @@ async fn connected_over<S: AsyncRead + AsyncWrite + Unpin>(
     let mut client = Client::connect(wrap(near), &limits, REPO, instance())
         .await
         .unwrap();
-    let hello = Call::Hello(Hello {
-        version: 1,
-        client: ClientInfo {
-            name: "t".into(),
-            version: "1".into(),
-        },
-        required_capabilities: Default::default(),
-    });
     assert!(matches!(
-        client.call(&hello).await.unwrap(),
+        client.call(&hello()).await.unwrap(),
         Response::Result(Reply::Hello(_))
     ));
     (client, tip)
@@ -599,18 +591,19 @@ fn installing_in_order_is_accepted_when_heads_are_not_listed() {
 }
 
 /// A client session that has opened subscription 1.
-fn subscribed() -> Session {
-    let mut s = Session::new(REPO, instance());
-    let hello = Call::Hello(Hello {
+fn hello() -> Call<'static> {
+    Call::Hello(Hello {
         version: 1,
         client: ClientInfo {
             name: "t".into(),
             version: "1".into(),
         },
         required_capabilities: Default::default(),
-    });
-    s.start(&hello).unwrap();
-    let greeting = Reply::Hello(HelloResult {
+    })
+}
+
+fn greeting() -> Reply<'static> {
+    Reply::Hello(HelloResult {
         repo: REPO,
         instance: instance(),
         host_key: HOST,
@@ -619,8 +612,13 @@ fn subscribed() -> Session {
         version: 1,
         capabilities: Default::default(),
         limits: HostLimits::default().wire,
-    });
-    s.receive(&Outgoing::Result("1", &greeting).to_json())
+    })
+}
+
+fn subscribed() -> Session {
+    let mut s = Session::new(REPO, instance());
+    s.start(&hello()).unwrap();
+    s.receive(&Outgoing::Result("1", &greeting()).to_json())
         .unwrap();
     s.start(&open()).unwrap();
     let granted = Reply::StreamOpen(Subscription {
@@ -847,6 +845,74 @@ fn a_wait_that_fails_or_is_dropped_takes_the_connection() {
             assert!(matches!(after, Err(Failure::State)), "{dropped}: {after:?}");
             assert_eq!(flow.sent.load(Ordering::Relaxed), sent);
         }
+    });
+}
+
+/// A wait that is dropped while an acknowledgement is on its way takes the
+/// connection, and nothing that was staged by then is offered.
+#[test]
+fn a_dropped_wait_offers_nothing_that_was_staged() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{
+        Message,
+        handshake::server::{Request, Response as HttpResponse},
+    };
+    run(async {
+        let (near, far) = tokio::io::duplex(64 * 1024);
+        // A host that never answers the acknowledgement of `snapshot.begin`,
+        // and sends the whole of an empty snapshot before it would.
+        let server = tokio::spawn(async move {
+            let mut ws =
+                tokio_tungstenite::accept_hdr_async(far, |_: &Request, mut r: HttpResponse| {
+                    r.headers_mut()
+                        .insert("Sec-WebSocket-Protocol", "deve.v1".parse().unwrap());
+                    Ok(r)
+                })
+                .await
+                .unwrap();
+            let granted = Reply::StreamOpen(Subscription {
+                subscription: 1,
+                window_bytes: WINDOW,
+            });
+            let begin = Push::SnapshotBegin(SnapshotBegin {
+                subscription: 1,
+                message: 1,
+                version: version(1, false),
+            });
+            let end = Push::SnapshotEnd(SnapshotEnd {
+                subscription: 1,
+                message: 2,
+                parts: 0,
+                bytes: begin.staged_bytes(),
+                cursor: Bytes(vec![1]),
+                fingerprint: version(1, false).fingerprint,
+            });
+            for said in [
+                vec![Outgoing::Result("1", &greeting()).to_json()],
+                vec![
+                    Outgoing::Result("2", &granted).to_json(),
+                    Outgoing::Push(&begin).to_json(),
+                ],
+                vec![Outgoing::Push(&end).to_json()],
+            ] {
+                assert!(ws.next().await.unwrap().unwrap().is_text());
+                for text in said {
+                    ws.send(Message::text(text)).await.unwrap();
+                }
+            }
+            ws.next().await;
+        });
+        let limits = HostLimits::default();
+        let mut client = Client::connect(near, &limits, REPO, instance())
+            .await
+            .unwrap();
+        client.call(&hello()).await.unwrap();
+        client.call(&open()).await.unwrap();
+        let waited = time::timeout(Duration::from_secs(1), client.next_event()).await;
+        assert!(waited.is_err(), "{waited:?}");
+        let after = client.next_event().await;
+        assert!(matches!(after, Err(Failure::State)), "{after:?}");
+        server.abort();
     });
 }
 
