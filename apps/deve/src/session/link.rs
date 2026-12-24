@@ -1,0 +1,521 @@
+//! The host of one command, reached again after a lost connection, and the work on a
+//! request that is in the journal (P7, "The order within one invocation"). The journal says
+//! what comes next, and the caller gets the results: here the questions go to the host.
+
+use super::{CallError, Client, Place, Refusal, start};
+use crate::{
+    device::{DeviceKey, DeviceKeyError, Domain, KeyStore},
+    journal::{
+        Entry, Form, Rejection, Reply, Status, Want, Work,
+        step::{End, Open, Unsendable},
+    },
+    launch::StartError,
+    state::{self, LookupError, StateError},
+};
+use deve_model::{
+    SignerKey,
+    request::{RequestForm, RequestV1},
+    wire::{self, Call, ErrorCode, Signature},
+};
+use deve_protocol::{
+    client::{Failure, Response},
+    parts::UploadPlan,
+    transport::Error as Transport,
+};
+use std::{io, time::Duration};
+use tokio::time::{Instant, timeout_at};
+
+/// How long a command waits for a host without `--deadline-ms`.
+const HOST_WAIT: Duration = Duration::from_secs(30);
+
+/// What the host said about a request.
+#[derive(Debug)]
+pub enum Heard {
+    /// It has no record of it.
+    Unknown,
+    /// It waits for a dependency. Only the answer to a send says more.
+    Waiting(Option<wire::Waiting>),
+    /// The result. Only the answer to a send has the next base (S2 §2.7).
+    Receipt(Box<wire::Receipt>, Option<wire::NextBase>),
+    /// Another request has its ID.
+    Conflict,
+    /// A refusal that is not recorded.
+    Refused(Refusal),
+}
+
+/// Why a command has no host any more, or no answer. An entry that was worked on is as a
+/// kill would leave it.
+#[derive(Debug, thiserror::Error)]
+pub enum Stopped {
+    /// A file of the state root.
+    #[error(transparent)]
+    State(#[from] StateError),
+    /// The store is not where the command looks for it.
+    #[error(transparent)]
+    Store(#[from] LookupError),
+    /// No host could be reached or started.
+    #[error(transparent)]
+    Start(#[from] StartError),
+    /// The device key cannot be read, so nobody knows whether it is the entry's.
+    #[error(transparent)]
+    Device(#[from] DeviceKeyError),
+    /// The host does not take the proof of the entry's key.
+    #[error("{}", .0.text)]
+    Refused(Refusal),
+    /// A host found the store damaged. Whoever has a request to settle asks one more, and
+    /// that one was lost too (P6: a cause that comes back is not retried).
+    #[error("{}", .0.text)]
+    Damaged(Refusal),
+    /// A question that is no request's came to nothing.
+    #[error(transparent)]
+    Call(#[from] CallError),
+    /// `--deadline-ms` ran out.
+    #[error("the time of --deadline-ms ran out")]
+    Deadline,
+}
+
+/// Why a question has no answer.
+enum Missed {
+    /// The connection is lost. A new one may give the answer.
+    Lost(String),
+    /// It can never be asked from here.
+    Unsendable(Unsendable),
+    /// The command stops.
+    Stopped(Stopped),
+}
+
+impl From<Stopped> for Missed {
+    fn from(stopped: Stopped) -> Self {
+        Self::Stopped(stopped)
+    }
+}
+
+/// `wait`, but no longer than until the command's end. After that it is not even begun: a
+/// request would be on its way before the clock is looked at.
+pub async fn within<T>(
+    until: Option<Instant>,
+    wait: impl Future<Output = T>,
+) -> Result<T, Stopped> {
+    match until {
+        Some(until) if Instant::now() >= until => Err(Stopped::Deadline),
+        Some(until) => timeout_at(until, wait).await.map_err(|_| Stopped::Deadline),
+        None => Ok(wait.await),
+    }
+}
+
+/// The host of one command.
+pub struct Link {
+    place: Place,
+    until: Option<Instant>,
+    /// The connection, and the key that its session is bound to.
+    connected: Option<(Client, SignerKey)>,
+    reached: bool,
+    /// What the first host said that found the store damaged. One more is asked then. It is
+    /// forgotten once the work on an entry has an answer.
+    damaged: Option<Refusal>,
+}
+
+/// What the work on one entry came to.
+#[derive(Debug)]
+pub struct Worked {
+    /// Its end.
+    pub end: End,
+    /// What the host said last of this entry. `None` if it was not asked, or its last word
+    /// was lost.
+    pub heard: Option<Heard>,
+    /// Why the last question had no answer.
+    pub missed: Option<String>,
+}
+
+impl Link {
+    /// Nothing is contacted yet. `until` is the end of the command's time.
+    pub fn new(place: Place, until: Option<Instant>) -> Self {
+        Self {
+            place,
+            until,
+            connected: None,
+            reached: false,
+            damaged: None,
+        }
+    }
+
+    /// Whether a host answered.
+    pub fn reached(&self) -> bool {
+        self.reached
+    }
+
+    /// A session under the host's own key.
+    pub async fn client(&mut self) -> Result<&mut Client, Stopped> {
+        let own = |(client, key): &(Client, SignerKey)| client.host_key() == Some(*key);
+        if !self.connected.as_ref().is_some_and(own) {
+            self.connect().await?;
+        }
+        Ok(&mut self.connected.as_mut().expect("just connected").0)
+    }
+
+    async fn connect(&mut self) -> Result<(), Stopped> {
+        // One at a time: the host bounds them.
+        self.connected = None;
+        // What came before may have taken all the time, and then nobody was waited for.
+        if self.until.is_some_and(|until| Instant::now() >= until) {
+            return Err(Stopped::Deadline);
+        }
+        state::present(&self.place.store, self.place.real())?;
+        let left = |until: Instant| until.saturating_duration_since(Instant::now());
+        let limit = self.until.map_or(HOST_WAIT, left);
+        let mut damaged = false;
+        let started = start(self.place.clone(), limit, &mut damaged).await;
+        // The one that says so may still be the first, asked again while it ends. So this is
+        // no second time, however often it was heard here.
+        if damaged && self.damaged.is_none() {
+            self.damaged = Some(store_corrupt());
+        }
+        match started {
+            Ok(client) => {
+                let key = client.host_key().expect("known since hello");
+                self.connected = Some((client, key));
+                self.reached = true;
+                Ok(())
+            }
+            // The first host is still starting, and that has its own code.
+            Err(StartError::HostStartTimeout { .. }) if self.reached && self.until.is_some() => {
+                Err(Stopped::Deadline)
+            }
+            // No host came after it. That is the reason to give, not how the wait ended.
+            Err(StartError::HostStartTimeout { .. } | StartError::StoreLocked)
+                if self.damaged.is_some() =>
+            {
+                Err(Stopped::Damaged(self.damaged.take().expect("just seen")))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// A session bound to `key`: the host's own, or this device's by proof (S2 §1.2).
+    async fn session(&mut self, key: SignerKey) -> Result<&mut Client, Missed> {
+        let mut new = self.connected.is_none();
+        if new {
+            self.connect().await?;
+        }
+        let (client, bound) = self.connected.as_ref().expect("just connected");
+        if *bound != key {
+            let host = client.host_key() == Some(key);
+            let device = (!host).then(|| self.proof(key)).transpose()?;
+            // A session is bound once, before its first write. A new one can still be.
+            new &= device.is_some();
+            if !new {
+                self.connect().await?;
+            }
+            let until = self.until;
+            let (client, bound) = self.connected.as_mut().expect("just connected");
+            if let Some(device) = device {
+                let sign = |message: &[u8; 99]| {
+                    let signed = device.sign(Domain::LocalSession, message);
+                    signed.ok().map(Signature)
+                };
+                let answer = within(until, client.bind(key, sign)).await?;
+                match answer.map(|response| match response {
+                    Response::Result(_) => Ok(()),
+                    Response::Error(error) => Err(Refusal::from(error)),
+                }) {
+                    Ok(Ok(())) => *bound = key,
+                    answer => {
+                        self.answered(answer)?.map_err(Stopped::Refused)?;
+                    }
+                }
+            }
+        }
+        match self.connected.as_mut() {
+            Some((client, bound)) if *bound == key => Ok(client),
+            _ => Err(Missed::Lost("the host has another key now".to_owned())),
+        }
+    }
+
+    /// This device's key, if it is `key`.
+    fn proof(&self, key: SignerKey) -> Result<DeviceKey, Missed> {
+        match DeviceKey::open(&self.place.device_dir) {
+            Ok(device) if device.public_key() == key => Ok(device),
+            Err(DeviceKeyError::Io(error)) if error.kind() != io::ErrorKind::NotFound => {
+                Err(Stopped::Device(DeviceKeyError::Io(error)).into())
+            }
+            Ok(_) | Err(DeviceKeyError::Io(_)) => Err(Missed::Unsendable(Unsendable::Key)),
+            Err(error) => Err(Stopped::Device(error).into()),
+        }
+    }
+
+    /// Tell an answer from the end of the connection. A host that stops says so in an
+    /// answer or in its Close, and what became of the request is then for the next one to
+    /// say.
+    fn answered<T>(
+        &mut self,
+        answer: Result<Result<T, Refusal>, Failure>,
+    ) -> Result<Result<T, Refusal>, Missed> {
+        let ends = match &answer {
+            Err(failure) => ends(Err(failure)),
+            Ok(Err(refusal)) => ends(Ok(refusal)),
+            Ok(Ok(_)) => None,
+        };
+        let (why, damaged) = match (answer, ends) {
+            (Ok(answer), None) => return Ok(answer),
+            (Err(failure), damaged) => (failure.to_string(), damaged == Some(true)),
+            (Ok(Err(refusal)), Some(damaged)) => (refusal.text, damaged),
+            (Ok(Ok(_)), Some(_)) => unreachable!("a result ends nothing"),
+        };
+        self.connected = None;
+        if let Some(known) = self.damaged.take() {
+            return Err(Stopped::Damaged(known).into());
+        }
+        self.damaged = damaged.then(store_corrupt);
+        Err(Missed::Lost(why))
+    }
+
+    /// Why a command has no answer. A read is not asked again, so damage that any host spoke
+    /// of is the reason at once.
+    pub fn reason(&mut self, stopped: Stopped) -> Stopped {
+        let ends = match &stopped {
+            Stopped::Call(CallError::Connection(failure)) => ends(Err(failure)),
+            Stopped::Call(CallError::Refused(refusal)) => ends(Ok(refusal)),
+            _ => None,
+        };
+        match (ends, self.damaged.take()) {
+            (Some(_), Some(known)) => Stopped::Damaged(known),
+            (Some(true), None) => Stopped::Damaged(store_corrupt()),
+            _ => stopped,
+        }
+    }
+
+    /// Do the whole work on an entry. `give` gets its result, once that is due, and says
+    /// whether it was given and flushed.
+    pub async fn work(
+        &mut self,
+        work: &mut Work<'_>,
+        mut give: impl FnMut(&Work<'_>, &Heard) -> bool,
+    ) -> Result<Worked, Stopped> {
+        let (mut heard, mut missed) = (None, None);
+        loop {
+            let answer = match work.run()? {
+                Want::Status(entry) => self.status(entry).await.map(Answered::Heard),
+                Want::Send(entry) => self.send(entry).await.map(Answered::Heard),
+                Want::Page {
+                    entry,
+                    rejection,
+                    number,
+                } => self.page(entry, rejection, number).await,
+                Want::Give(_) => {
+                    let heard = heard.as_ref().expect("it is a result of the host");
+                    Ok(Answered::Given(give(work, heard)))
+                }
+                Want::End(End::Open(Open::Unanswered)) if self.damaged.is_some() => {
+                    let known = self.damaged.take().expect("just seen");
+                    return Err(Stopped::Damaged(known));
+                }
+                Want::End(end) => {
+                    if heard.is_some() {
+                        self.damaged = None;
+                    }
+                    return Ok(Worked { end, heard, missed });
+                }
+            };
+            let reply = match answer {
+                Ok(Answered::Heard(said)) => {
+                    let status = status(&said);
+                    heard = Some(said);
+                    Reply::Status(status)
+                }
+                Ok(Answered::Page(page)) => Reply::Page(page),
+                Ok(Answered::Given(true)) => Reply::Given,
+                Ok(Answered::Given(false)) => Reply::NotGiven,
+                Err(Missed::Unsendable(why)) => Reply::Unsendable(why),
+                Err(Missed::Stopped(stopped)) => return Err(stopped),
+                Err(Missed::Lost(why)) => {
+                    (heard, missed) = (None, Some(why));
+                    Reply::Lost
+                }
+            };
+            work.reply(reply)?;
+        }
+    }
+
+    async fn status(&mut self, entry: &Entry) -> Result<Heard, Missed> {
+        let key = entry.head.key;
+        // Before anybody is contacted: an entry of another store has nobody to ask here.
+        entry
+            .belongs_to(self.place.repo, &self.place.instance.0)
+            .map_err(Missed::Unsendable)?;
+        let call = Call::RequestStatus(wire::RequestStatus {
+            request_id: key.request_id,
+            digest: entry.head.digest,
+        });
+        let until = self.until;
+        let client = self.session(key.creating_key).await?;
+        let answer = within(until, client.call(&call)).await?.map(heard);
+        self.answered(answer)
+            .map(|answer| answer.unwrap_or_else(Heard::Refused))
+    }
+
+    /// The entry's own bytes, as the typed call, or in parts when that is over a message.
+    async fn send(&mut self, entry: &Entry) -> Result<Heard, Missed> {
+        let head = &entry.head;
+        let (creating_key, request_id) = (head.key.creating_key, head.key.request_id);
+        let call = match entry.form() {
+            Form::Command(command) => Call::Command(wire::CommandCall {
+                creating_key,
+                request_id,
+                digest: head.digest,
+                repo: head.repo,
+                method_version: 1,
+                command,
+            }),
+            Form::Entry(frames) => Call::EntrySubmit(wire::EntrySubmit {
+                creating_key,
+                request_id,
+                digest: head.digest,
+                repo: head.repo,
+                frames: wire::Frames::new(frames).expect("a canonical entry"),
+            }),
+        };
+        let until = self.until;
+        let client = self.session(creating_key).await?;
+        let mut answer = within(until, client.call(&call)).await?.map(heard);
+        drop(call);
+        if matches!(answer, Err(Failure::Size)) {
+            let plan = {
+                let form = entry.form();
+                let request = match &form {
+                    Form::Command(command) => Ok(RequestV1 {
+                        repo: head.repo,
+                        form: RequestForm::Command(command.clone()),
+                    }),
+                    Form::Entry(frames) => RequestV1::signed_entry(head.repo, frames),
+                };
+                let request = request.expect("a canonical request");
+                UploadPlan::write(creating_key, request_id, &request)
+            };
+            if let Some(plan) = plan {
+                answer = within(until, client.upload(&plan)).await?.map(heard);
+            }
+            if matches!(answer, Err(Failure::Size)) {
+                // It was made for a host that took more. Nothing was sent to this one.
+                let limit = client.limits().expect("known since hello").request_bytes;
+                let refusal = wire::Error::RequestTooLarge(wire::ByteLimit { limit });
+                answer = Ok(Err(refusal.into()));
+            }
+        }
+        self.answered(answer)
+            .map(|answer| answer.unwrap_or_else(Heard::Refused))
+    }
+
+    async fn page(
+        &mut self,
+        entry: &Entry,
+        rejection: &Rejection,
+        page: u64,
+    ) -> Result<Answered, Missed> {
+        let key = entry.head.key;
+        let call = Call::RequestDetail(wire::RequestDetail {
+            request_id: key.request_id,
+            digest: entry.head.digest,
+            fingerprint: rejection.fingerprint,
+            section: 2,
+            page,
+        });
+        let until = self.until;
+        let client = self.session(key.creating_key).await?;
+        let answer = within(until, client.call(&call)).await?;
+        let answer = answer.map(|response| match response {
+            Response::Result(wire::Reply::RequestDetail(answer)) => match answer.content {
+                wire::DetailPage::Detail(page) => Ok(Some(page.0)),
+                wire::DetailPage::Ops(_) => Ok(None),
+            },
+            Response::Result(_) => Ok(None),
+            Response::Error(error) => Err(Refusal::from(error)),
+        });
+        match self.answered(answer)? {
+            Ok(Some(page)) => Ok(Answered::Page(page)),
+            Ok(None) => Err(Missed::Lost("the reply of another method".to_owned())),
+            // The store was restored, and the request has another receipt now. The status
+            // comes next, as after a lost connection.
+            Err(refusal) if refusal.code == ErrorCode::PageCursorInvalidReceiptChanged => {
+                Err(Missed::Lost(refusal.text))
+            }
+            Err(refusal) => Ok(Answered::Heard(Heard::Refused(refusal))),
+        }
+    }
+}
+
+/// What came of what the work on an entry wanted.
+enum Answered {
+    Heard(Heard),
+    Page(Vec<u8>),
+    /// Whether the result was given.
+    Given(bool),
+}
+
+/// Whether the host ends with what it said here, and then whether over damage. There is no
+/// other place that decides it.
+fn ends(said: Result<&Refusal, &Failure>) -> Option<bool> {
+    use ErrorCode::{CounterOverflow, StoreCorrupt, StoreIo, StoreStopped};
+    match said {
+        Err(Failure::Transport(Transport::PeerClosed { reason, .. })) => {
+            Some(reason == StoreCorrupt.name())
+        }
+        Err(_) => Some(false),
+        Ok(refusal) => matches!(
+            refusal.code,
+            StoreCorrupt | StoreIo | CounterOverflow | StoreStopped
+        )
+        .then(|| [Some(refusal.code), refusal.cause].contains(&Some(StoreCorrupt))),
+    }
+}
+
+fn store_corrupt() -> Refusal {
+    wire::Error::StoreCorrupt(wire::FatalDetail { outcome: None }).into()
+}
+
+/// What the journal has to know of an answer.
+fn status(heard: &Heard) -> Status {
+    match heard {
+        Heard::Unknown => Status::Unknown,
+        Heard::Waiting(_) => Status::Waiting,
+        Heard::Conflict => Status::Conflict,
+        Heard::Refused(_) => Status::Refused,
+        Heard::Receipt(receipt, _) => match &receipt.state {
+            wire::ReceiptState::Committed => Status::Committed,
+            wire::ReceiptState::Rejected(rejection) => Status::Rejected(Rejection {
+                fingerprint: receipt.fingerprint,
+                code: rejection.code.name().to_owned(),
+                failing: rejection
+                    .failing
+                    .as_ref()
+                    .map(|failing| (failing.index, failing.op.map(|op| op.0))),
+                detail_tag: receipt.detail_tag,
+                detail_bytes: receipt.detail_bytes,
+                detail: receipt.detail.as_ref().map(|detail| detail.0.clone()),
+            }),
+        },
+    }
+}
+
+fn heard(response: Response<'_>) -> Result<Heard, Refusal> {
+    use wire::{Reply, StatusOutcome, WriteOutcome};
+    let answer = match response {
+        Response::Error(wire::Error::RequestConflict(_)) => return Ok(Heard::Conflict),
+        Response::Error(error) => return Err(error.into()),
+        Response::Result(Reply::RequestStatus(answer)) => {
+            return Ok(match answer.outcome {
+                StatusOutcome::Unknown => Heard::Unknown,
+                StatusOutcome::Waiting => Heard::Waiting(None),
+                StatusOutcome::RequestConflict => Heard::Conflict,
+                StatusOutcome::Receipt(receipt) => Heard::Receipt(receipt, None),
+            });
+        }
+        Response::Result(
+            Reply::Command(answer) | Reply::EntrySubmit(answer) | Reply::WriteFinish(answer),
+        ) => answer,
+        Response::Result(_) => unreachable!("the client checks the method of a reply"),
+    };
+    Ok(match answer.outcome {
+        WriteOutcome::Waiting(waiting) => Heard::Waiting(Some(waiting)),
+        WriteOutcome::Receipt(receipt) => Heard::Receipt(receipt, answer.next_base),
+    })
+}

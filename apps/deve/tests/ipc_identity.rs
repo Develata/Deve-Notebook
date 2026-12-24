@@ -11,6 +11,7 @@ use common::{
         run,
     },
     spawned::Spawner,
+    upload::short_messages,
 };
 use deve_app::{
     device::{DeviceKey, KeyStore},
@@ -314,11 +315,7 @@ fn every_settlement_comes_back_as_the_ledger_records_it() {
     run(async {
         let f = Fixture::initialized();
         // The smallest message a host takes: the wide grant goes up in parts.
-        let host = f.start_with(|config, _| {
-            config.limits.wire.message_bytes = 256 << 10;
-            config.limits.wire.part_bytes = 128 << 10;
-            config.limits.wire.request_bytes = 4 << 20;
-        });
+        let host = f.start_with(|config, _| short_messages(&mut config.limits.wire));
         let mut ipc = seam(&f);
         let genesis = f.genesis();
         assert!(!ipc.empty().unwrap());

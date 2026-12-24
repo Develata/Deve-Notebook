@@ -85,11 +85,7 @@ mod macos {
         if let Some(acl) = NonNull::new(acl) {
             return Ok(Some(AclObject(acl)));
         }
-        let error = io::Error::last_os_error();
-        match error.raw_os_error() {
-            Some(libc::ENOENT) => Ok(None),
-            _ => Err(error),
-        }
+        super::no_entry(io::Error::last_os_error())
     }
 
     pub(crate) fn has_entries(file: &File) -> io::Result<bool> {
@@ -224,13 +220,19 @@ fn posix_acl(file: &File, name: &std::ffi::CStr, buffer: &mut [u8]) -> io::Resul
     )
 }
 
-/// Whether an ACL that could not be read is one without an entry (D105): there is none, or
-/// the file system has no POSIX ACLs. One with ACLs of another kind, such as NFSv4, answers
-/// in the same way, and those are not seen here.
-#[cfg(any(target_os = "linux", test))]
-fn no_entry(error: io::Error) -> io::Result<Option<usize>> {
+/// What the system says of a file that has no ACL. On Linux (D105) also a file system without
+/// POSIX ACLs says so. One with ACLs of another kind, such as NFSv4, answers in the same way,
+/// and those are not seen here.
+#[cfg(target_os = "linux")]
+const NONE: &[libc::c_int] = &[libc::ENODATA, libc::EOPNOTSUPP];
+#[cfg(target_os = "macos")]
+const NONE: &[libc::c_int] = &[libc::ENOENT];
+
+/// Whether an ACL that could not be read is one without an entry.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn no_entry<T>(error: io::Error) -> io::Result<Option<T>> {
     match error.raw_os_error() {
-        Some(libc::ENODATA | libc::EOPNOTSUPP) => Ok(None),
+        Some(errno) if NONE.contains(&errno) => Ok(None),
         _ => Err(error),
     }
 }
@@ -328,12 +330,24 @@ mod tests {
 
     #[test]
     fn an_acl_that_cannot_be_read_is_no_entry_only_where_there_is_none() {
-        let read = |errno| no_entry(io::Error::from_raw_os_error(errno));
-        for none in [libc::ENODATA, libc::EOPNOTSUPP] {
-            assert_eq!(read(none).unwrap(), None);
-        }
-        for unknown in [libc::EACCES, libc::EIO, libc::ENOSYS, libc::ERANGE] {
-            assert_eq!(read(unknown).unwrap_err().raw_os_error(), Some(unknown));
+        let read = |errno| no_entry::<()>(io::Error::from_raw_os_error(errno));
+        let none = match cfg!(target_os = "macos") {
+            true => &[libc::ENOENT][..],
+            false => &[libc::ENODATA, libc::EOPNOTSUPP],
+        };
+        // The last one that the system has: `ENOTCAPABLE`, and `EHWPOISON`.
+        let last = match cfg!(target_os = "macos") {
+            true => 107,
+            false => 133,
+        };
+        for errno in 1..=last {
+            match read(errno) {
+                Ok(found) => assert!(found.is_none() && none.contains(&errno), "{errno}"),
+                Err(error) => {
+                    assert_eq!(error.raw_os_error(), Some(errno));
+                    assert!(!none.contains(&errno), "{errno}");
+                }
+            }
         }
     }
 
