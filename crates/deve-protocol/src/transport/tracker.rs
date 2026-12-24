@@ -156,7 +156,15 @@ impl<S: AsyncRead + Unpin> AsyncRead for Tracked<S> {
         self.reads -= 1;
         let start = buf.filled().len();
         std::task::ready!(Pin::new(&mut self.io).poll_read(cx, buf))?;
-        self.observe(&buf.filled()[start..], Instant::now());
+        let now = Instant::now();
+        // Bytes that came after the deadline end nothing: the codec gets none,
+        // and the deadline stays to be seen as passed.
+        if self.deadline.is_some_and(|end| now >= end) {
+            buf.set_filled(start);
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
+        self.observe(&buf.filled()[start..], now);
         Poll::Ready(Ok(()))
     }
 }

@@ -150,3 +150,82 @@ fn an_expired_deadline_is_not_hidden_by_the_stop() {
             assert!(matches!(waited, Err(Error::Timeout("read"))), "{waited:?}");
         });
 }
+
+/// A stream whose next read comes back only after `late`.
+struct Late<S> {
+    io: S,
+    late: std::sync::Arc<std::sync::Mutex<Option<Duration>>>,
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Late<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let read = Pin::new(&mut self.io).poll_read(cx, buf);
+        if read.is_ready()
+            && let Some(late) = self.late.lock().unwrap().take()
+        {
+            std::thread::sleep(late);
+        }
+        read
+    }
+}
+impl<S: AsyncWrite + Unpin> AsyncWrite for Late<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write(cx, bytes)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
+/// The last bytes of a message that are read after its deadline do not end it
+/// in time: the deadline is compared again with the time of the read.
+#[test]
+fn a_message_whose_last_read_ends_late_is_not_taken() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut limits = HostLimits::default();
+            limits.wire.read_deadline_ms = 200;
+            let (near, far) = tokio::io::duplex(4096);
+            let late = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let near = Late {
+                io: near,
+                late: late.clone(),
+            };
+            let server = accept_hdr_async_with_config(
+                far,
+                |_: &Request, mut res: Response| {
+                    res.headers_mut().insert(PROTOCOL, NAME.parse().unwrap());
+                    Ok(res)
+                },
+                None,
+            );
+            let (client, server) =
+                futures_util::future::join(Socket::upgrade(near, &limits, false), server).await;
+            let (mut client, mut server) = (client.unwrap(), server.unwrap());
+            server
+                .get_mut()
+                .write_all(&[0x81, 4, b'h', b'a'])
+                .await
+                .unwrap();
+            let stop = pin!(time::sleep(Duration::from_millis(10)));
+            assert!(client.message_or(stop).await.unwrap().is_none());
+            server.get_mut().write_all(b"lf").await.unwrap();
+            *late.lock().unwrap() = Some(ms(limits.wire.read_deadline_ms) + ms(50));
+            let waited = client.message().await;
+            assert!(matches!(waited, Err(Error::Timeout("read"))), "{waited:?}");
+        });
+}
