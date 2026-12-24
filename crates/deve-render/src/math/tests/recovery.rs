@@ -67,9 +67,9 @@ fn what_is_open_ends_with_its_cell() {
         (r"\begin{pmatrix}a&\frac{b\\c&d\end{pmatrix}", "(ab-cd)", 3),
         (r"\begin{cases}1&x\\\frac{1&y\end{cases}", "{1x1-y", 3),
         // RaTeX reads these ends as arguments, without an error.
-        (r"\begin{cases}\sqrt&y\end{cases}", "{√-y", 3),
+        (r"\begin{cases}\sqrt&y\end{cases}", "{√y", 3),
         (r"\frac{1}\\x", "1-x", 3),
-        (r"\begin{cases}\frac\\\alpha&y\end{cases}", "{-αy", 4),
+        (r"\begin{cases}\frac\\\alpha&y\end{cases}", "{αy", 4),
         (r"\begin{pmatrix}\left(a&b\end{pmatrix}", "((ab)", 2),
     ]);
 }
@@ -78,8 +78,8 @@ fn what_is_open_ends_with_its_cell() {
 fn a_missing_argument_is_empty() {
     check(&[
         (r"\frac{a}", "a-", 3),
-        (r"\frac{a}{b}+\frac", "ab-+-", 4),
-        (r"x+\sqrt", "x+√-", 3),
+        (r"\frac{a}{b}+\frac", "ab-+", 4),
+        (r"x+\sqrt", "x+√", 3),
         (r"\hat", "^", 3),
         (r"{\frac{1}}+x", "1-+x", 3),
         (r"\left(\frac{1}\right)", "(1-)", 3),
@@ -166,19 +166,24 @@ fn a_formula_that_draws_nothing_is_no_error() {
 }
 
 /// While a formula is typed, most of what stands there already is drawn. Counts
-/// the beginnings of every formula of the corpus.
+/// the beginnings of every formula of the corpus by what becomes of them.
 #[test]
 fn beginnings_are_drawn() {
-    let (mut drawn, mut all, mut most) = (0, 0, 0);
+    let (mut counts, mut most) = ([0; 4], 0);
     for (_, source) in corpus::formulas() {
         for (end, _) in source.char_indices().skip(1) {
             let (formula, parses) = read(&source[..end]);
-            drawn += u32::from(formula.state != State::Failed);
-            all += 1;
+            // Drawn is what puts something on the page that is not red.
+            let has_ink = formula.items.iter().any(|item| item.ink != Ink::Error);
+            let is_drawn = matches!(formula.state, State::Clean | State::Marked);
+            assert_eq!(has_ink, is_drawn, "{}", &source[..end]);
+            counts[formula.state as usize] += 1;
             most = most.max(parses);
         }
     }
-    println!("{drawn} of {all} drawn, at most {most} readings");
-    assert!(drawn * 100 > all * 83, "{drawn} of {all}");
-    assert!(most <= u64::from(recover::MOST_PARSES));
+    let [clean, marked, blank, failed] = counts;
+    println!("{clean} clean, {marked} marked, {blank} blank, {failed} failed; {most} readings");
+    assert_eq!(counts.iter().sum::<i32>(), 7_375);
+    assert!(clean + marked >= 6_165, "{counts:?}");
+    assert!(most <= 11, "{most}");
 }

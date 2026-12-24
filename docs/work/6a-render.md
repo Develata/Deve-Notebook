@@ -308,6 +308,7 @@ New spans are written to one reused buffer and compared with the old block found
 | `recover.rs`, `structure.rs` | Reads a formula with errors (D84) |
 | `formula.rs` | From RaTeX's display list to ours: colours as roles, equation numbers apart, glyphs of the host's fonts, a box for a missing one |
 | `cache.rs` | Results by definitions, source, style and equation number, with a budget in bytes; the one used longest ago goes first. Ported from StickyMD (MIT, `licenses/LICENSE-StickyMD`) |
+| `../target.rs` | The class of a target by ADR 0022 §5, for the links of Markdown and of math |
 
 The rest is written for this crate. One function, the walk over RaTeX's tree in `tree.rs`, follows RaTeX's own (MIT, `licenses/LICENSE-RaTeX`).
 
@@ -321,17 +322,25 @@ A formula is read as it stands. If RaTeX reports an error, a copy is repaired an
 
 **Bound:** 16 readings of one formula. **Termination:** each repair either adds an insertion, at most three at one place, or gives up a stretch of the source, and nothing is repaired inside of what was given up. RaTeX's own limits end a formula whose macros expand without end, and that is not tried again.
 
-**No silent mistakes.** `\sqrt&` and `\frac{a}\\` are errors in TeX, but RaTeX takes the end of the cell as the argument; the tree is checked for it. Six characters that RaTeX has metrics for are missing from its fonts and go to the host. A character that no font has is a visible box and an error.
+**No silent mistakes.** `\sqrt&` and `\frac{a}\\` are errors in TeX, but RaTeX takes the end of the cell as the argument; the tree is checked for it. The two ends of an environment are compared as they were written, since `cases*` is drawn as `cases` and RaTeX would take one for the other. A number of columns in `*{…}` that is none, or too large, is an error. Whatever ends up red carries the error mark. Six characters that RaTeX has metrics for are missing from its fonts and go to the host. A character that no font has is a visible box and an error.
 
 | Per formula of `n` bytes | Readings | Layouts | Time beside RaTeX's own | Memory |
 |---|---|---|---|---|
 | Stored | 0 | 0 | one hash of the source, O(n), and O(1) | none |
 | Correct | 1 | 1, or 2 if it needs the host's fonts | O(n + nodes of the tree) | the result, counted against the budget |
-| With errors | at most 16 | the same | O(n + units · repairs) for each reading, so O(n²) at worst | the same, and a repaired copy of the source for each reading |
+| With errors | at most 16 | the same | O(n · log n) for each reading, with the levels of nesting as a factor, at most 64 | the same, and a repaired copy of the source for each reading |
 
-The square comes from a list of repairs that is searched and inserted into. It needs many open commands in one formula: 10,000 cells that each end in `\sqrt` are in the tests. The store drops an entry by looking through all of them, O(entries).
+`Work::looks` counts the units and repairs that are looked at. A test asks for at most 4 for each reading and byte in 15 kinds of repeated text, at 200 and at 800 repetitions, and for at most 8 in 400 random ones. The first version went through all units at the end of every cell: 503,004 looks for 500 cells and 8,012,004 for 2,000 (B17).
 
-A source over 64 KiB is shown as source.
+The store finds, adds and drops one entry in O(log entries). The host is asked for the size of a character once for each layout, however often it stands there.
+
+**Definitions** are known by their place in memory, so they mean the same to every engine. An engine holds the last eight texts, and the formulas of an older one go with it.
+
+A source over 64 KiB is shown as source, and definitions over 64 KiB are not used.
+
+**Links in formulas.** `\href` and `\url` keep their target, its class and a rectangle in the coordinates of the formula. RaTeX drops the target and draws the content blue. Here the content is in the ink of links, the target is out of the picture, and the rectangle travels through the layout as a background in a reserved colour, so it is moved and scaled with what it surrounds. A colour that a writer chooses cannot be one of the reserved ones.
+
+**Bold is bold.** Where no bold font exists, a sign is drawn four times, a little apart. An outer `\boldsymbol` leaves it so; before, each level multiplied the items by four.
 
 ### LaTeX is the reference (D87)
 
@@ -347,18 +356,22 @@ The corpus is the 115 formulas of [the coverage study](../research/2026-12-21-ma
 - **Failed:** 034, a lone `\eqref`; 091, `tikzcd`.
 - The coverage study found 25 refused and 6 drawn wrongly by RaTeX 0.1.16 alone.
 
-**Two comparisons with LaTeX:**
+**Three comparisons with LaTeX:**
 
 - **By eye** (2026-12-24, by Claude alone): all 203 pictures side by side with pdflatex. No formula in state `Clean` is wrong; the small differences are below. LaTeX gave no usable picture for 067, 073, 093, 095, 108, 114 and the two `\DeclareMathOperator` of the short ones, so those were judged without it.
 - **By the size of the box:** 187 formulas of which LaTeX can give one, measured by `scripts/latex-sizes.py` with pdflatex (TeX Live 2026). A test compares width, height and depth. Every length may differ by 0.2 em. Beyond that a width may be 2 % more or 12 % less, because LaTeX has a wider font for scripts and KaTeX makes the same letters smaller. The 20 that differ by more are listed in `tests/corpus.rs`, each with its reason, and the test fails if one of them comes near without leaving the list.
+- **By the place of each sign:** 136 letters, digits and rules of 34 formulas, from the DVI file that LaTeX makes (`scripts/latex-places.py`, `tests/places.txt`). Nothing in that table comes from this crate. Baselines agree to 0.01 em. Across, a sign agrees to 0.01 em in a formula without scripts and to 0.23 em in one with them, for the reason above. Five formulas differ by more and are listed in `tests/places.rs`.
 
-**Small differences that stay:** arrows with text have a shortest and a longest form; `\dddot` has wider dots; `\sideset` puts the width of the right scripts on the left too; the two left scripts of `\prescript` begin at one line and do not end at one; a root sign and what `\left` stretches are not bold in `\boldsymbol`; `\mod` in a line of text has the space of a display; `\bra{a}\ket{b}` are two brackets, which `physics` joins.
+**Small differences that stay:** arrows with text have a shortest and a longest form; `\dddot` has wider dots; `\sideset` puts the width of the right scripts on the left too; the two left scripts of `\prescript` begin at one line and do not end at one; a root sign and what `\left` stretches are not bold in `\boldsymbol`; `\mod` in a line of text has the space of a display; `\bra{a}\ket{b}` are two brackets, which `physics` joins; the index of a root stands 0.16 em closer to its stroke; what is below a brace stands 0.09 em closer to it; the rows of `smallmatrix` are 0.03 em further apart; a space in `\text` is 0.25 em wide and not 0.33 em.
 
 ### Tests of R2
 
-- **Recovery,** `tests/recovery.rs`: exact pictures and exact numbers of readings for what is unknown, open, missing or unreadable. Of the 7,375 beginnings of the corpus formulas, as they appear while one types, 6,195 are drawn (a test asks for 83 %), in at most 11 readings.
+- **Recovery,** `tests/recovery.rs`: exact pictures and exact numbers of readings for what is unknown, open, missing or unreadable. Of the 7,375 beginnings of the corpus formulas, as they appear while one types, 6,165 put something on the page that is not red: 936 without a mark and 5,229 with one. 25 are right and draw nothing, and 1,185 are shown as source. No one takes more than 11 readings. (The number given before, 6,195, counted those that draw nothing, and lines without a width.)
 - **Fonts and numbers,** `tests/fonts.rs`, `tests/engine.rs`: a font reaches everything inside it, operators keep their space, colours are roles, equation numbers stand aside and are counted, a wrong text of definitions is not used and its error is kept, a formula defines nothing for the next.
-- **Counts:** a stored formula is neither parsed nor laid out.
+- **Meaning,** `tests/meaning.rs`: `\providecommand` leaves what is defined; all 361 pairs of 19 names of environments; wrong numbers of columns.
+- **Links,** `tests/links.rs`: targets, classes and rectangles, these against sizes that the source states; a link changes no size; no written colour makes one.
+- **Cost,** `tests/cost.rs`: the counts above.
+- **Counts:** a stored formula is neither parsed nor laid out. The limits stand in the tests as numbers, not as the constants they check.
 - **Hostile input,** `tests/hostile.rs`: random pieces, damaged corpus formulas, and formulas made to hurt end within the bound with finite sizes. A heavy run (`--ignored`, in release) has 400,000 of them. On 2026-12-24 it found a repair inside of a stretch that was already given up, which panicked. That is fixed, has its own cases, and the invariant is asserted in debug builds.
 - **Negative controls:** 26 defects were planted by hand one at a time on 2026-12-24, such as a macro that is not marked, a key without the style, or a cell that swallows the next. The tests caught 25. The bound on the columns that `*{n}{…}` writes out was not watched; it has a test now, which catches that defect.
 

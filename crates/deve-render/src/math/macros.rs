@@ -63,7 +63,7 @@ const TEXTS: &[(&str, &str)] = &[
 const HANDLERS: &[(&str, Handler)] = &[
     (r"\newcommand", new_command),
     (r"\renewcommand", new_command),
-    (r"\providecommand", new_command),
+    (r"\providecommand", provide_command),
     (r"\deve@optional", optional_command),
     (r"\DeclareMathOperator", declare_operator),
     (r"\DeclarePairedDelimiter", declare_paired),
@@ -295,25 +295,63 @@ fn define(me: &mut MacroExpander<'_>, name: String, tokens: Vec<Token>, num_args
 /// argument, and refuses names that it knows and a document may not, such as
 /// `\R`.
 fn new_command(me: &mut MacroExpander<'_>) -> Expansion {
-    star(me);
-    let name = name(me)?;
-    let count = match optional(me)? {
-        Some(tokens) => count(&tokens)?,
-        None => 0,
-    };
-    let default = optional(me)?;
-    let body = argument(me)?;
-    let Some(default) = default else {
-        define(me, name, body, count);
-        return Ok(Vec::new());
-    };
-    // As LaTeX does it: the command looks for a `[`, then calls the body with
-    // what it found or with the default.
-    define(me, format!("{name}@default"), default, 0);
-    define(me, format!("{name}@body"), body, count);
-    let call = Out::default().text(r"\deve@optional").native(&name).done();
-    define(me, name, call, 0);
+    let command = Command::read(me)?;
+    command.define(me);
     Ok(Vec::new())
+}
+
+/// `\providecommand` defines only what is not defined. An unknown command that
+/// draws its own name in a repaired formula is not.
+fn provide_command(me: &mut MacroExpander<'_>) -> Expansion {
+    let command = Command::read(me)?;
+    let name = &command.name;
+    let is_unknown =
+        matches!(me.get_macro(name), Some(MacroDefinition::Text(text)) if *text == red(name));
+    if is_unknown || !me.is_defined(name) {
+        command.define(me);
+    }
+    Ok(Vec::new())
+}
+
+/// What stands after `\newcommand`: `*{name}[count][default]{body}`.
+struct Command {
+    name: String,
+    count: usize,
+    default: Option<Vec<Token>>,
+    body: Vec<Token>,
+}
+
+impl Command {
+    fn read(me: &mut MacroExpander<'_>) -> ParseResult<Self> {
+        star(me);
+        Ok(Self {
+            name: name(me)?,
+            count: match optional(me)? {
+                Some(tokens) => count(&tokens)?,
+                None => 0,
+            },
+            default: optional(me)?,
+            body: argument(me)?,
+        })
+    }
+
+    fn define(self, me: &mut MacroExpander<'_>) {
+        let Self {
+            name,
+            count,
+            default,
+            body,
+        } = self;
+        let Some(default) = default else {
+            return define(me, name, body, count);
+        };
+        // As LaTeX does it: the command looks for a `[`, then calls the body with
+        // what it found or with the default.
+        define(me, format!("{name}@default"), default, 0);
+        define(me, format!("{name}@body"), body, count);
+        let call = Out::default().text(r"\deve@optional").native(&name).done();
+        define(me, name, call, 0);
+    }
 }
 
 fn optional_command(me: &mut MacroExpander<'_>) -> Expansion {
@@ -534,6 +572,7 @@ fn reference(me: &mut MacroExpander<'_>) -> Expansion {
 fn begin(me: &mut MacroExpander<'_>) -> Expansion {
     let name = argument(me)?;
     let text = plain(&name);
+    open_environment(me, &text);
     let is_array = matches!(text.as_str(), "array" | "darray");
     if is_array || matches!(text.as_str(), "aligned" | "alignedat" | "gathered") {
         drop_position(me);
@@ -557,14 +596,52 @@ fn begin(me: &mut MacroExpander<'_>) -> Expansion {
     Ok(out.group(columns).done())
 }
 
+/// `\end`. RaTeX compares the names of the two ends after an alias has changed
+/// them, so two that differ only as they were written are refused here.
 fn end(me: &mut MacroExpander<'_>) -> Expansion {
     let name = argument(me)?;
+    let text = plain(&name);
+    let drawn = |name: &str| alias(name).map(|alias| alias.other);
+    if let Some(begun) = close_environment(me)
+        && begun != text
+        && drawn(&begun).unwrap_or(&begun) == drawn(&text).unwrap_or(&text)
+    {
+        return Err(ParseError::new(
+            format!(r"Mismatch: \begin{{{begun}}} matched by \end{{{text}}}"),
+            name.last(),
+        ));
+    }
     let out = Out::default().native(r"\end");
-    let out = match alias(&plain(&name)) {
-        Some(alias) => out.text(&format!("{{{}}}", alias.other)),
+    let out = match drawn(&text) {
+        Some(other) => out.text(&format!("{{{other}}}")),
         None => out.group(name),
     };
     Ok(out.done())
+}
+
+/// The names of the open environments as they were written, the innermost last,
+/// each with a line end before it. The macro table is all that a handler can
+/// store something in.
+const OPEN: &str = r"\deve@open";
+
+fn open_environments(me: &MacroExpander<'_>) -> String {
+    match me.get_macro(OPEN) {
+        Some(MacroDefinition::Text(names)) => names.clone(),
+        _ => String::new(),
+    }
+}
+
+fn open_environment(me: &mut MacroExpander<'_>, name: &str) {
+    let names = open_environments(me) + "\n" + name;
+    me.set_macro_global(OPEN.to_owned(), MacroDefinition::Text(names));
+}
+
+/// The name of the innermost open environment, which is open no longer.
+fn close_environment(me: &mut MacroExpander<'_>) -> Option<String> {
+    let mut names = open_environments(me);
+    let name = names.split_off(names.rfind('\n')?);
+    me.set_macro_global(OPEN.to_owned(), MacroDefinition::Text(names));
+    Some(name[1..].to_owned())
 }
 
 /// Drops the `[t]` that moves an environment against the line. Another `[` is
@@ -687,7 +764,9 @@ fn columns_of(me: &mut MacroExpander<'_>, mut rest: Vec<Token>) -> Expansion {
             "*" => {
                 let times = plain(&next_group(&mut rest));
                 let columns = next_group(&mut rest);
-                let times: usize = times.trim().parse().unwrap_or(0);
+                let times: usize = times.trim().parse().map_err(|_| {
+                    ParseError::new(format!("Invalid number: '{times}'"), Some(&token))
+                })?;
                 added = columns
                     .len()
                     .max(1)

@@ -8,6 +8,7 @@ const NOT_YET: Work = Work {
     hits: 0,
     parses: 0,
     layouts: 0,
+    looks: 0,
 };
 
 /// An engine and an empty text of definitions, with nothing counted.
@@ -105,24 +106,53 @@ fn definitions_with_an_error_are_not_used() {
     assert_eq!(signs(&formula.items), "Rn");
 }
 
-/// A number is never given to another text, so no formula of an old one is
-/// found again.
+/// Two engines, each with a first text of its own, and each asked with both.
 #[test]
-fn a_text_of_definitions_keeps_its_number() {
+fn definitions_mean_the_same_to_every_engine() {
+    let mut engines = [Engine::new(1 << 20), Engine::new(1 << 20)];
+    let x = engines[0].definitions(r"\newcommand{\a}{x}");
+    let y = engines[1].definitions(r"\newcommand{\a}{y}");
+    for engine in &mut engines {
+        for _ in 0..2 {
+            for (definitions, sign) in [(&x, "x"), (&y, "y")] {
+                let formula = engine.formula(ask(definitions, r"\a"), &bare);
+                assert_eq!(signs(&formula.items), sign);
+            }
+        }
+        let work = engine.work();
+        assert_eq!((work.hits, work.layouts), (2, 2));
+    }
+}
+
+/// Eight texts are held. The ninth takes the place of the one that was used
+/// longest ago, and of its formulas.
+#[test]
+fn the_formulas_of_old_definitions_go_with_them() {
     let (mut engine, _) = engine();
     let text = |n: usize| format!(r"\def\a{{{n}}}");
-    let first = engine.definitions(&text(0));
-    assert_eq!(engine.definitions(&text(0)).id, first.id);
-    let mut ids = vec![first.id];
-    for n in 1..=MOST_DEFINITIONS {
-        ids.push(engine.definitions(&text(n)).id);
-    }
-    // The first one was forgotten by now.
-    ids.push(engine.definitions(&text(0)).id);
-    let mut different = ids.clone();
-    different.dedup();
-    assert_eq!(ids, different);
-    assert!(engine.definitions.len() <= MOST_DEFINITIONS);
+    let layouts = |engine: &mut Engine, n: usize| {
+        let definitions = engine.definitions(&text(n));
+        let before = engine.work().layouts;
+        let formula = engine.formula(ask(&definitions, r"\a"), &bare);
+        assert_eq!(signs(&formula.items), n.to_string());
+        engine.work().layouts - before
+    };
+    let all = |range: std::ops::Range<usize>| vec![1; range.len()];
+    let first: Vec<_> = (0..8).map(|n| layouts(&mut engine, n)).collect();
+    assert_eq!(first, all(0..8));
+    // Used again, so the second one is the oldest.
+    assert_eq!(layouts(&mut engine, 0), 0);
+    assert_eq!(layouts(&mut engine, 8), 1);
+    assert_eq!(engine.definitions.len(), 8);
+    assert_eq!((layouts(&mut engine, 0), layouts(&mut engine, 1)), (0, 1));
+}
+
+#[test]
+fn a_text_of_definitions_has_a_bound() {
+    let (mut engine, _) = engine();
+    let text = |len: usize| r"\def\a{x}".to_owned() + &" ".repeat(len - 9);
+    assert_eq!(engine.definitions(&text(65_536)).error, None);
+    assert!(engine.definitions(&text(65_537)).error.is_some());
 }
 
 /// A definition in a formula is local to it.

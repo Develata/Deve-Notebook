@@ -1,6 +1,9 @@
 //! A laid-out formula: its size, and what to draw, in em.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    sync::Arc,
+};
 
 use ratex_font::{FontId, get_char_metrics, katex_ttf_glyph_char};
 use ratex_layout::{
@@ -12,9 +15,36 @@ use ratex_types::{
     color::Color, display_item::DisplayItem, math_style::MathStyle, path_command::PathCommand,
 };
 
-/// The colour of errors, as TeX. It is nearly transparent black, which no one
-/// writes; [`ink`] turns it into [`Ink::Error`].
+use crate::target::TargetClass;
+
+// RaTeX carries colours through a layout and nothing else, so what a thing is
+// travels as a colour. These are nearly transparent, and `tree` keeps a writer
+// from using them.
+
+/// The colour of errors, as TeX. [`ink`] turns it into [`Ink::Error`].
 pub(crate) const ERROR: &str = "#00000001";
+
+/// The colour of links. [`ink`] turns it into [`Ink::Link`].
+pub(crate) const LINK: &str = "#00000101";
+
+/// The colour of the rectangle around link `number`, which must be below 2²⁴.
+/// RaTeX reads no more than 100,000 nodes.
+pub(crate) fn region(number: usize) -> String {
+    format!("#{:06x}02", number & 0xFF_FFFF)
+}
+
+/// The number of the link that a rectangle of this colour surrounds.
+fn region_of(color: &Color) -> Option<usize> {
+    let [r, g, b, 2] = channels(color) else {
+        return None;
+    };
+    Some(u32::from_be_bytes([0, r, g, b]) as usize)
+}
+
+/// Whether a colour says what something is.
+pub(crate) fn is_reserved(color: Color) -> bool {
+    matches!(channels(&color)[3], 1 | 2)
+}
 
 /// The colour of the text around a formula. It lies outside every colour that
 /// can be written.
@@ -46,6 +76,8 @@ pub(crate) enum Ink {
     Text,
     /// That of errors.
     Error,
+    /// That of links.
+    Link,
     /// One written in the formula: red, green, blue, alpha.
     Fixed([u8; 4]),
 }
@@ -107,6 +139,17 @@ pub(crate) struct Numbers {
     pub width: f32,
 }
 
+/// A link inside of a formula, by `\href` or `\url`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Link {
+    pub target: Box<str>,
+    pub class: TargetClass,
+    /// Left, top, right and bottom, in the coordinates of the items. If its
+    /// place is among the numbers, it is relative to their column, as they are.
+    pub place: [f32; 4],
+    pub in_numbers: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Formula {
     pub state: State,
@@ -118,6 +161,9 @@ pub(crate) struct Formula {
     pub descent: f32,
     pub items: Box<[Item]>,
     pub numbers: Option<Numbers>,
+    /// In the order of the source, except that an inner one stands before the
+    /// one around it: the first that contains a point is the one that is hit.
+    pub links: Box<[Link]>,
     /// How many equation numbers it took.
     pub counted: u32,
 }
@@ -147,6 +193,7 @@ impl Formula {
             descent: 0.0,
             items: Box::default(),
             numbers: None,
+            links: Box::default(),
             counted: 0,
         }
     }
@@ -157,12 +204,17 @@ impl Formula {
             Shape::Path { segments, .. } => size_of_val::<[Segment]>(segments),
             _ => 0,
         });
-        size_of::<Self>() + size_of_val::<[Item]>(&self.items) + paths.sum::<usize>()
+        let targets = self.links.iter().map(|link| link.target.len());
+        size_of::<Self>()
+            + size_of_val::<[Item]>(&self.items)
+            + size_of_val::<[Link]>(&self.links)
+            + paths.chain(targets).sum::<usize>()
     }
 }
 
 /// Lays out `nodes` and flattens them. `tag` is the content of a `\tag` outside
-/// of every environment. `None` if the result is too large or not finite.
+/// of every environment, and `targets` those of the links by their number.
+/// `None` if the result is too large or not finite.
 ///
 /// It lays out once, and a second time if there are characters that no built-in
 /// font has: their size is asked from `host`, and one that the host lacks as
@@ -170,6 +222,7 @@ impl Formula {
 pub(crate) fn draw(
     nodes: &[ParseNode],
     tag: Option<&[ParseNode]>,
+    targets: &[String],
     display: bool,
     host: &dyn Fn(char) -> Option<HostGlyph>,
 ) -> Option<Formula> {
@@ -188,6 +241,7 @@ pub(crate) fn draw(
     let mut sheet = Sheet::default();
     for _ in 0..2 {
         sheet.items.clear();
+        sheet.places.clear();
         sheet.size = [0.0; 3];
         let sizes = Arc::new(sheet.host.clone());
         let mut body = layout_with_fallback_metrics(nodes, &options, Arc::clone(&sizes));
@@ -199,6 +253,7 @@ pub(crate) fn draw(
         sheet.add(&body, 0.0, 0.0)?;
         let width = sheet.size[0];
         let from = sheet.items.len();
+        let body_places = std::mem::take(&mut sheet.places);
         let numbers: Vec<_> = rows.into_iter().chain(tag).collect();
         let column = numbers.iter().map(|n| n.body.width).fold(0.0, f64::max);
         for number in &numbers {
@@ -222,11 +277,29 @@ pub(crate) fn draw(
             ascent: finite(ascent)?,
             descent: finite(descent)?,
             numbers: (from < sheet.items.len()).then_some(numbers),
+            links: links(targets, [body_places, std::mem::take(&mut sheet.places)]),
             items: std::mem::take(&mut sheet.items).into_boxed_slice(),
             counted: 0,
         });
     }
     None
+}
+
+/// The links with their targets, from the places in the body and in the numbers.
+fn links(targets: &[String], places: [BTreeMap<usize, [f32; 4]>; 2]) -> Box<[Link]> {
+    let links = places.into_iter().zip([false, true]);
+    let links = links.flat_map(|(places, in_numbers)| {
+        places.into_iter().filter_map(move |(number, place)| {
+            let target = targets.get(number)?;
+            Some(Link {
+                class: TargetClass::of(target),
+                target: target.as_str().into(),
+                place,
+                in_numbers,
+            })
+        })
+    });
+    links.collect()
 }
 
 /// The number of one row, with its baseline.
@@ -286,11 +359,13 @@ struct Sheet {
     /// Sizes of characters that the built-in fonts lack.
     host: HashMap<char, FallbackGlyphMetrics>,
     /// Characters that the host lacks too.
-    absent: Vec<char>,
+    absent: HashSet<char>,
     /// Characters of this pass whose size is not known yet.
-    unknown: Vec<char>,
+    unknown: BTreeSet<char>,
     /// Whether a character is drawn as a box.
     boxes: bool,
+    /// Where the links are, by their number: left, top, right, bottom.
+    places: BTreeMap<usize, [f32; 4]>,
 }
 
 impl Sheet {
@@ -350,6 +425,10 @@ impl Sheet {
                 color,
             } => {
                 let (width, height) = (finite(width)?, finite(height)?);
+                if let Some(link) = region_of(&color) {
+                    self.place(link, [finite(left + x)?, finite(top + y)?, width, height]);
+                    return Some(());
+                }
                 (x, y, color, Shape::Rect { width, height })
             }
             DisplayItem::Path {
@@ -363,13 +442,39 @@ impl Sheet {
                 (x, y, color, Shape::Path { segments, fill })
             }
         };
-        self.items.push(Item {
-            x: finite(left + x)?,
-            y: finite(top + y)?,
-            ink: ink(&color),
-            shape,
-        });
+        let is_empty = match shape {
+            Shape::Line {
+                width, thickness, ..
+            } => width <= 0.0 || thickness <= 0.0,
+            Shape::Rect { width, height } => width <= 0.0 || height <= 0.0,
+            Shape::Glyph { .. } | Shape::Path { .. } => false,
+        };
+        // A strut takes place and draws nothing.
+        if !is_empty {
+            self.items.push(Item {
+                x: finite(left + x)?,
+                y: finite(top + y)?,
+                ink: ink(&color),
+                shape,
+            });
+        }
         Some(())
+    }
+
+    /// Adds a rectangle to the place of a link. `\pmb` draws its body twice, a
+    /// little apart, so there may be more than one.
+    fn place(&mut self, link: usize, [x, y, width, height]: [f32; 4]) {
+        if width <= 0.0 || height <= 0.0 {
+            return;
+        }
+        let new = [x, y, x + width, y + height];
+        let place = self.places.entry(link).or_insert(new);
+        *place = [
+            place[0].min(new[0]),
+            place[1].min(new[1]),
+            place[2].max(new[2]),
+            place[3].max(new[3]),
+        ];
     }
 
     fn glyph(&mut self, [x, y]: [f32; 2], scale: f32, font: &str, code: u32, ink: Ink) {
@@ -379,7 +484,7 @@ impl Sheet {
             Some(face) => face,
             None => {
                 if !self.host.contains_key(&c) {
-                    self.unknown.push(c);
+                    self.unknown.insert(c);
                     return;
                 }
                 Face::Host(c)
@@ -421,8 +526,8 @@ impl Sheet {
                 HOLLOW_ONE => Some(HOLLOW_ONE_SIZE),
                 _ => host(c).filter(HostGlyph::is_sound),
             };
-            if size.is_none() && !self.absent.contains(&c) {
-                self.absent.push(c);
+            if size.is_none() {
+                self.absent.insert(c);
             }
             let size = size.unwrap_or(MISSING);
             let size = FallbackGlyphMetrics {
@@ -466,11 +571,16 @@ fn ink(color: &Color) -> Ink {
     if *color == TEXT {
         return Ink::Text;
     }
-    let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
-    match [color.r, color.g, color.b, color.a].map(channel) {
+    match channels(color) {
         [0, 0, 0, 1] => Ink::Error,
+        [0, 0, 1, 1] => Ink::Link,
         color => Ink::Fixed(color),
     }
+}
+
+fn channels(color: &Color) -> [u8; 4] {
+    let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    [color.r, color.g, color.b, color.a].map(channel)
 }
 
 fn finite(value: f64) -> Option<f32> {

@@ -73,6 +73,30 @@ fn a_font_reaches_everything_inside_it() {
     }
 }
 
+/// A sign is bold or it is not: more commands around it draw no more.
+#[test]
+fn bold_twice_is_bold() {
+    for sign in [
+        "x",
+        "+",
+        "1",
+        r"\sin",
+        r"\mathcal{F}",
+        r"\mathfrak{g}",
+        r"\mathcal{F}^x",
+    ] {
+        for outer in [r"\boldsymbol", r"\bm", r"\mathbf", r"\mathcal"] {
+            let once = draw(&format!(r"\boldsymbol{{{sign}}}"));
+            for depth in 1..8 {
+                let open = format!("{outer}{{").repeat(depth);
+                let source = format!(r"{open}\boldsymbol{{{sign}}}{}", "}".repeat(depth));
+                let formula = draw(&source);
+                assert_eq!(formula.items, once.items, "{source}");
+            }
+        }
+    }
+}
+
 /// An operator in a font keeps the space around it.
 #[test]
 fn a_font_keeps_the_space_of_operators() {

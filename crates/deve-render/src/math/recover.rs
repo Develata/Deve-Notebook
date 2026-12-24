@@ -36,28 +36,35 @@ pub(crate) struct Reading {
     pub counted: u32,
 }
 
+/// What a reading took.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Effort {
+    pub parses: u32,
+    /// See [`Structure::looks`].
+    pub looks: u64,
+}
+
 /// Reads `source` after `definitions`, with equation numbers after `taken`.
 ///
-/// Returns nothing if nothing of the formula can be read, and how often it was
-/// parsed.
-pub(crate) fn read(definitions: &str, source: &str, taken: u32) -> (Option<Reading>, u32) {
+/// Returns nothing if nothing of the formula can be read.
+pub(crate) fn read(definitions: &str, source: &str, taken: u32) -> (Option<Reading>, Effort) {
     let mut reader = Reader {
         definitions,
         source,
         taken,
         unknown: BTreeSet::new(),
-        parses: 0,
+        effort: Effort::default(),
     };
     // RaTeX draws nothing for a `\verb` without its end, and reports nothing.
     if !source.contains(r"\verb") {
         match reader.parse(source) {
-            Ok(reading) => return (Some(reading), 1),
-            Err(Trouble { fatal: true, .. }) => return (None, 1),
+            Ok(reading) => return (Some(reading), reader.effort),
+            Err(Trouble { fatal: true, .. }) => return (None, reader.effort),
             Err(_) => {}
         }
     }
     let reading = reader.repair();
-    (reading, reader.parses)
+    (reading, reader.effort)
 }
 
 /// Whether `definitions` define things and draw nothing.
@@ -67,7 +74,7 @@ pub(crate) fn check(definitions: &str) -> Result<(), String> {
         source: "",
         taken: 0,
         unknown: BTreeSet::new(),
-        parses: 0,
+        effort: Effort::default(),
     };
     match reader.parse("") {
         Ok(reading) if reading.nodes.is_empty() => Ok(()),
@@ -82,7 +89,7 @@ struct Reader<'a> {
     taken: u32,
     /// Commands that draw their own name.
     unknown: BTreeSet<String>,
-    parses: u32,
+    effort: Effort,
 }
 
 struct Trouble {
@@ -106,7 +113,7 @@ impl Trouble {
 
 impl Reader<'_> {
     fn parse(&mut self, text: &str) -> Result<Reading, Trouble> {
-        self.parses += 1;
+        self.effort.parses += 1;
         let mut input = String::with_capacity(PAD + self.definitions.len() + 1 + text.len());
         input.extend(std::iter::repeat_n(' ', PAD));
         input += self.definitions;
@@ -142,9 +149,15 @@ impl Reader<'_> {
     }
 
     fn repair(&mut self) -> Option<Reading> {
+        let mut structure = Structure::of(self.source)?;
+        let reading = self.repaired(&mut structure);
+        self.effort.looks += structure.looks();
+        reading
+    }
+
+    fn repaired(&mut self, structure: &mut Structure<'_>) -> Option<Reading> {
         let source = self.source;
-        let mut structure = Structure::of(source)?;
-        while self.parses < MOST_PARSES {
+        while self.effort.parses < MOST_PARSES {
             let text = structure.text(source.len());
             let trouble = match self.parse(&text) {
                 Ok(mut reading) => {
@@ -153,7 +166,7 @@ impl Reader<'_> {
                 }
                 Err(trouble) => trouble,
             };
-            if trouble.fatal || !self.step(&mut structure, &trouble) {
+            if trouble.fatal || !self.step(structure, &trouble) {
                 return None;
             }
         }
@@ -238,7 +251,7 @@ impl Reader<'_> {
         // The first `fails` units fail with the message, the first `reads` do
         // not.
         let (mut reads, mut fails) = (0, top.len());
-        while reads + 1 < fails && self.parses < MOST_PARSES {
+        while reads + 1 < fails && self.effort.parses < MOST_PARSES {
             let middle = usize::midpoint(reads, fails);
             let text = structure.text(structure.range(top[middle - 1]).end);
             match self.parse(&text) {
@@ -268,6 +281,7 @@ impl<'a> Structure<'a> {
     /// that stands there.
     fn place(&self, at: usize) -> (usize, Option<usize>) {
         let (mut text, mut from) = (0, 0);
+        self.look(self.edits().len());
         for (index, edit) in self.edits().iter().enumerate() {
             let kept = edit.at.start - from;
             if at < text + kept {

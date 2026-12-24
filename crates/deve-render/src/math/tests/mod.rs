@@ -1,16 +1,20 @@
 //! Tests of the math engine.
 
 mod corpus;
+mod cost;
 mod engine;
 mod fonts;
 mod hostile;
+mod links;
+mod meaning;
 mod picture;
+mod places;
 mod recovery;
 
 use std::sync::Arc;
 
 use super::{
-    formula::{Face, Item, Segment, Shape},
+    formula::{Face, Link, Segment, Shape},
     *,
 };
 

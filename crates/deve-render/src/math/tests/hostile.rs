@@ -3,10 +3,10 @@
 use super::*;
 
 /// A generator of numbers with a fixed start (SplitMix64).
-struct Dice(u64);
+pub(super) struct Dice(pub u64);
 
 impl Dice {
-    fn roll(&mut self, sides: usize) -> usize {
+    pub fn roll(&mut self, sides: usize) -> usize {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -21,7 +21,7 @@ fn check(engine: &mut Engine, definitions: &Definitions, source: &str) -> State 
     let formula = engine.formula(ask(definitions, source), &bare);
     let after = engine.work();
     let parses = after.parses - before.parses;
-    assert!(parses <= u64::from(recover::MOST_PARSES), "{source}");
+    assert!(parses <= 16, "{source}");
     assert!(after.layouts - before.layouts <= 1, "{source}");
     let is_red = |item: &Item| item.ink == Ink::Error;
     match formula.state {
@@ -42,7 +42,7 @@ fn check(engine: &mut Engine, definitions: &Definitions, source: &str) -> State 
     formula.state
 }
 
-const PIECES: &[&str] = &[
+pub(super) const PIECES: &[&str] = &[
     "a",
     "x",
     "1",
@@ -158,6 +158,11 @@ const PIECES: &[&str] = &[
     r"\end{CD}",
     "@>>>",
     r"\href{a}{b}",
+    r"\href{a}",
+    r"\url",
+    r"\providecommand{\a}",
+    r"\mathcal",
+    r"\pmb",
     r"\char",
     r"\char`a",
     r"\expandafter",
@@ -250,6 +255,9 @@ fn formulas_made_to_hurt_end() {
         deep(r"\begin{matrix}", r"\end{matrix}", 100),
         deep(r"\begin{multline}", r"\end{multline}", 1_000),
         deep(r"\mathbf{\boldsymbol{", "}}", 15),
+        deep(r"\boldsymbol{\mathcal{", "}}", 15),
+        deep(r"\pmb{", "}", 30),
+        deep(r"\href{a}{", "}", 30),
         r"\foo".repeat(10_000),
         r"\foo{}{".repeat(5_000),
         r"\frac".repeat(5_000),
@@ -268,8 +276,8 @@ fn formulas_made_to_hurt_end() {
         ),
         r"\frac{1}\\".repeat(5_000),
         "$".repeat(10_001),
-        "x".repeat(LONGEST),
-        "x".repeat(LONGEST + 1),
+        "x".repeat(65_536),
+        "x".repeat(65_537),
         bomb(25),
         r"\def\a{\a\a}\a".into(),
         r"\def\a#1{\a{#1#1}}\a{x}".into(),

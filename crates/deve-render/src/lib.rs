@@ -12,6 +12,8 @@ mod document;
 )]
 mod math;
 mod source;
+mod target;
 
 pub use changes::{Affinity, Pos};
 pub use document::{Document, DocumentError, DocumentId, Edit, Heading, TextRevision};
+pub use target::TargetClass;

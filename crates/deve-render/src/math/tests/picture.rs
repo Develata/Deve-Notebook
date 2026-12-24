@@ -87,6 +87,7 @@ fn picture(formula: &Formula, em: f32) -> Vec<u8> {
         match item.ink {
             Ink::Text => paint.set_color_rgba8(0, 0, 0, 255),
             Ink::Error => paint.set_color_rgba8(210, 0, 0, 255),
+            Ink::Link => paint.set_color_rgba8(0, 0, 210, 255),
             Ink::Fixed([r, g, b, a]) => paint.set_color_rgba8(r, g, b, a),
         }
         let still = Transform::identity();

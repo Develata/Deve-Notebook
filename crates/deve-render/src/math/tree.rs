@@ -1,5 +1,8 @@
 //! Corrections of a parsed formula, where RaTeX reads it rightly and would draw
 //! it wrongly.
+//!
+//! **Cost.** A font walks what is inside it, so a node is visited once for every
+//! font around it, and RaTeX reads no more than 32 levels.
 
 use ratex_font::{FontId, get_char_metrics, get_symbol};
 use ratex_parser::{
@@ -8,23 +11,32 @@ use ratex_parser::{
 };
 use ratex_types::color::Color;
 
-use super::formula::ERROR;
+use super::formula::{ERROR, LINK, is_reserved, region};
 
-/// Corrects `nodes`. Whether something in them can only be marked as wrong.
+pub(crate) struct Corrected {
+    /// Whether something can only be marked as wrong.
+    pub wrong: bool,
+    /// The targets of the links, by the number of their [`region`].
+    pub targets: Vec<String>,
+}
+
+/// Corrects `nodes`.
 ///
 /// - `\mathop{…}` takes its limits above and below in display style.
 /// - A colour that does not exist becomes the colour of errors.
 /// - A font reaches everything inside it, as in LaTeX, and the operators inside
 ///   keep their space. So does one alone in `\boldsymbol`.
-pub(crate) fn correct(nodes: &mut [ParseNode]) -> bool {
-    let mut wrong = false;
+/// - A link is in the colour of links, and has a rectangle around it that names
+///   its target. RaTeX would draw it blue and lose the target.
+pub(crate) fn correct(nodes: &mut [ParseNode]) -> Corrected {
+    let (mut wrong, mut targets) = (false, Vec::new());
     for node in nodes {
-        wrong |= correct_node(node);
+        wrong |= correct_node(node, &mut targets);
     }
-    wrong
+    Corrected { wrong, targets }
 }
 
-fn correct_node(node: &mut ParseNode) -> bool {
+fn correct_node(node: &mut ParseNode, targets: &mut Vec<String>) -> bool {
     let mut wrong = false;
     if let ParseNode::MClass { mclass, body, .. } = node
         && let [ParseNode::Font { font, body, .. }] = body.as_slice()
@@ -34,7 +46,7 @@ fn correct_node(node: &mut ParseNode) -> bool {
         class_of(family).clone_into(mclass);
     }
     // The inner nodes first: what a font adds is not to be corrected again.
-    children(node, &mut |child, _| wrong |= correct_node(child));
+    children(node, &mut |child, _| wrong |= correct_node(child, targets));
     match node {
         ParseNode::Op {
             limits,
@@ -74,6 +86,36 @@ fn correct_node(node: &mut ParseNode) -> bool {
                 wrong |= correct_color(color);
             }
         }
+        ParseNode::Html { attributes, .. } => {
+            if let Some(style) = attributes.get_mut("style") {
+                let is_free = |part: &&str| {
+                    let value = part.split_once(':').map(|(_, value)| value.trim());
+                    !value.and_then(Color::parse).is_some_and(is_reserved)
+                };
+                *style = style
+                    .split(';')
+                    .filter(is_free)
+                    .collect::<Vec<_>>()
+                    .join(";");
+            }
+        }
+        ParseNode::Href { href, body, .. } => {
+            let style = format!("background-color:{}", region(targets.len()));
+            targets.push(std::mem::take(href));
+            let body = ParseNode::Color {
+                mode: Mode::Math,
+                color: LINK.to_owned(),
+                body: std::mem::take(body),
+                loc: None,
+            };
+            // In a group, so that it is an ordinary sign to its neighbours.
+            *node = group(vec![ParseNode::Html {
+                mode: Mode::Math,
+                attributes: [("style".to_owned(), style)].into(),
+                body: vec![body],
+                loc: None,
+            }]);
+        }
         ParseNode::Font { font, body, .. } => {
             if let Some(font) = Font::named(font).filter(|font| !is_word(body, *font == Font::Bold))
             {
@@ -88,11 +130,14 @@ fn correct_node(node: &mut ParseNode) -> bool {
 }
 
 fn correct_color(color: &mut String) -> bool {
-    let wrong = Color::parse(color).is_none();
-    if wrong {
+    let read = Color::parse(color);
+    if read.is_none() {
         ERROR.clone_into(color);
+    } else if color != ERROR && read.is_some_and(is_reserved) {
+        // Nearly transparent, and quite so from here on.
+        "#00000000".clone_into(color);
     }
-    wrong
+    read.is_none()
 }
 
 /// A node that draws nothing.
@@ -131,6 +176,8 @@ fn swallows(node: &mut ParseNode, is_argument: bool) -> bool {
     match node {
         ParseNode::MathOrd { text, .. } | ParseNode::TextOrd { text, .. } => text == "&",
         ParseNode::Cr { .. } => is_argument,
+        // An address may hold a `&`.
+        ParseNode::Href { href, body, .. } if is_address(href, body) => false,
         _ => {
             let mut found = false;
             children(node, &mut |child, is_argument| {
@@ -139,6 +186,18 @@ fn swallows(node: &mut ParseNode, is_argument: bool) -> bool {
             found
         }
     }
+}
+
+/// Whether `body` is what `\url` makes of `href`: its characters, as text.
+fn is_address(href: &str, body: &[ParseNode]) -> bool {
+    let [ParseNode::Text { body, .. }] = body else {
+        return false;
+    };
+    let mut href = href.chars();
+    body.iter().all(|node| match (node, href.next()) {
+        (ParseNode::TextOrd { text, .. }, Some(c)) => text.chars().eq([c]),
+        _ => false,
+    })
 }
 
 fn is_sign(node: &ParseNode) -> bool {
@@ -192,6 +251,9 @@ impl Font {
     fn push(self, node: &mut ParseNode) {
         match node {
             _ if is_sign(node) => self.push_sign(node),
+            // An inner `\boldsymbol` did it. Once more would draw it four times
+            // as often at every level.
+            ParseNode::Pmb { body, .. } if self == Self::Bold && is_thick(body) => {}
             // The inner font wins, and is made bold if it can be.
             ParseNode::Font { font, body, .. } => {
                 if self == Self::Bold {
@@ -302,6 +364,11 @@ fn thick(body: ParseNode) -> ParseNode {
         loc: None,
     };
     twice(twice(body))
+}
+
+/// Whether `body` is in the outer half of what [`thick`] makes.
+fn is_thick(body: &[ParseNode]) -> bool {
+    matches!(body, [ParseNode::Pmb { body, .. }] if matches!(body.as_slice(), [ParseNode::Font { .. }]))
 }
 
 fn class_of(family: AtomFamily) -> &'static str {

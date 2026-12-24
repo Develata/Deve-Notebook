@@ -1,7 +1,7 @@
 //! The groups of a formula, found without reading it, and the repairs made in
 //! them.
 
-use std::{borrow::Cow, cmp::Reverse, collections::HashMap, ops::Range};
+use std::{borrow::Cow, cell::Cell, cmp::Reverse, collections::HashMap, ops::Range};
 
 use ratex_lexer::Lexer;
 
@@ -9,6 +9,9 @@ use super::macros::red;
 
 /// RaTeX reads 32 levels.
 const MOST_LEVELS: usize = 64;
+
+/// How many arguments are inserted at one place.
+const MOST_FILLS: usize = 3;
 
 /// How far a `[` looks for its `]`.
 const BRACKET: usize = 64;
@@ -61,6 +64,8 @@ pub(crate) struct Structure<'a> {
     source: &'a str,
     units: Vec<Unit>,
     edits: Vec<Edit>,
+    /// How many units and edits were looked at, one for each time.
+    looks: Cell<u64>,
 }
 
 /// What ends an open group.
@@ -102,6 +107,7 @@ impl<'a> Structure<'a> {
                 source,
                 units: Vec::new(),
                 edits: Vec::new(),
+                looks: Cell::new(0),
             },
             tokens,
             next: 0,
@@ -111,10 +117,19 @@ impl<'a> Structure<'a> {
         };
         scan.run()?;
         let mut structure = scan.structure;
+        structure.look(structure.units.len() + structure.edits.len());
         // Stable, so that inner groups keep closing first.
         structure.edits.sort_by_key(|edit| edit.at.start);
         debug_assert!(structure.is_sound(), "{source}");
         Some(structure)
+    }
+
+    pub(crate) fn looks(&self) -> u64 {
+        self.looks.get()
+    }
+
+    pub(crate) fn look(&self, count: usize) {
+        self.looks.set(self.looks.get() + count as u64);
     }
 
     pub(crate) fn source(&self) -> &'a str {
@@ -127,6 +142,7 @@ impl<'a> Structure<'a> {
 
     /// The edits of the units that start before `end`.
     pub(crate) fn edits_before(&self, end: usize) -> impl Iterator<Item = &Edit> {
+        self.look(self.edits.len());
         self.edits.iter().filter(move |edit| {
             let unit = edit.unit.map_or(0, |unit| self.units[unit].range.start);
             edit.at.end <= end && unit < end.max(1)
@@ -144,6 +160,7 @@ impl<'a> Structure<'a> {
 
     /// The units that lie in no other, in order.
     pub(crate) fn top(&self) -> Vec<usize> {
+        self.look(self.units.len());
         let top = |unit: &usize| self.units[*unit].parent.is_none();
         let mut top: Vec<_> = (0..self.units.len()).filter(top).collect();
         top.sort_by_key(|&unit| self.units[unit].range.start);
@@ -152,6 +169,7 @@ impl<'a> Structure<'a> {
 
     /// The commands of the source, each as often as it stands there.
     pub(crate) fn commands(&self) -> impl Iterator<Item = &'a str> {
+        self.look(self.units.len());
         let source = self.source;
         let calls = self.units.iter();
         let calls = calls.filter(|unit| matches!(unit.kind, Kind::Call(_)));
@@ -160,6 +178,7 @@ impl<'a> Structure<'a> {
 
     /// The smallest unit at `at`, or the last one before it.
     pub(crate) fn smallest(&self, at: usize) -> Option<usize> {
+        self.look(2 * self.units.len());
         let units = 0..self.units.len();
         let around = units
             .clone()
@@ -173,6 +192,7 @@ impl<'a> Structure<'a> {
     /// Whether the last unit before `at` in the same group is a command, which
     /// may lack an argument.
     pub(crate) fn follows_call(&self, at: usize) -> bool {
+        self.look(2 * self.units.len());
         let here = self.units.iter().rposition(|unit| unit.range.start == at);
         let parent = here.and_then(|here| self.units[here].parent);
         let units = self.units.iter().enumerate();
@@ -185,6 +205,7 @@ impl<'a> Structure<'a> {
 
     /// The first environment `name` that is not marked.
     pub(crate) fn environment(&self, name: &str) -> Option<usize> {
+        self.look(self.units.len());
         let begin = format!(r"\begin{{{name}}}");
         (0..self.units.len()).find(|&unit| {
             self.units[unit].kind == Kind::Environment
@@ -200,6 +221,7 @@ impl<'a> Structure<'a> {
         // how many units, and where they end.
         let mut after: HashMap<Option<usize>, (usize, usize)> = HashMap::new();
         let mut found: Option<(usize, usize, usize)> = None;
+        self.look(self.units.len());
         for (index, unit) in self.units.iter().enumerate().rev() {
             if unit.kind == Kind::Stop {
                 after.remove(&unit.parent);
@@ -210,9 +232,7 @@ impl<'a> Structure<'a> {
                 && !self.is_marked(index)
                 && command(&self.source[unit.range.start..]) == Some(name)
             {
-                let fills = |edit: &&Edit| edit.role == Role::Fill && edit.at.start == *end;
-                let fills = self.edits.iter().filter(fills).count();
-                let call = (groups + *count + fills, *end, index);
+                let call = (groups + *count + self.fills_at(*end), *end, index);
                 found = Some(found.map_or(call, |best| best.min(call)));
             }
             *count += 1;
@@ -221,14 +241,26 @@ impl<'a> Structure<'a> {
         let around = self.units[call].parent;
         // After what ends inside of the arguments, before what ends around
         // them.
-        let place = self.edits.iter().position(|edit| {
+        let first = self.edits.partition_point(|edit| edit.at.start < end);
+        let place = self.edits[first..].iter().position(|edit| {
+            self.look(1);
             let inside = edit.unit != around
                 && around.is_none_or(|around| {
                     edit.unit.is_some_and(|unit| self.is_within(unit, around))
                 });
             edit.at.start > end || (edit.at.start == end && (edit.role == Role::Mark || !inside))
         });
-        Some((end, place.unwrap_or(self.edits.len())))
+        Some((end, place.map_or(self.edits.len(), |place| first + place)))
+    }
+
+    /// How many arguments were inserted at `at`.
+    fn fills_at(&self, at: usize) -> usize {
+        let first = self.edits.partition_point(|edit| edit.at.start < at);
+        let here = self.edits[first..].iter();
+        here.take_while(|edit| edit.at.start == at)
+            .inspect(|_| self.look(1))
+            .filter(|edit| edit.role == Role::Fill)
+            .count()
     }
 
     /// The place of `at` among the edits, after everything that ends there.
@@ -241,9 +273,9 @@ impl<'a> Structure<'a> {
     /// Inserts `text` at `at` before the edit `place`, three times at most, and
     /// not inside of what was given up.
     pub(crate) fn fill(&mut self, (at, place): (usize, usize), text: &'static str) -> bool {
-        let same = |edit: &&Edit| edit.role == Role::Fill && edit.at.start == at;
+        self.look(self.edits.len() + self.units.len());
         let is_given_up = |edit: &Edit| edit.at.start < at && at < edit.at.end;
-        if self.edits.iter().filter(same).count() == 3 || self.edits.iter().any(is_given_up) {
+        if self.fills_at(at) == MOST_FILLS || self.edits.iter().any(is_given_up) {
             return false;
         }
         let unit = (0..self.units.len())
@@ -262,15 +294,64 @@ impl<'a> Structure<'a> {
     }
 
     /// Inserts an empty argument at the end of every cell whose last unit is a
-    /// command. Whether there is one.
+    /// command, under the conditions of [`Structure::fill`]. Whether there is
+    /// one.
+    ///
+    /// Both lists are ascending, so one pass over the edits serves all cells.
     pub(crate) fn fill_cells(&mut self) -> bool {
-        let stops = self.units.iter().filter(|unit| unit.kind == Kind::Stop);
-        let stops: Vec<_> = stops.map(|unit| unit.range.start).collect();
-        let stops = stops.into_iter().filter(|&at| {
-            let is_open = self.follows_call(at);
-            is_open && self.fill((at, self.after_ends(at)), "{}")
-        });
-        stops.count() > 0
+        let cells = self.open_cells();
+        let mut filled = Vec::with_capacity(self.edits.len() + cells.len());
+        let mut edits = std::mem::take(&mut self.edits).into_iter().peekable();
+        self.look(edits.len() + cells.len());
+        let (before, mut covered) = (edits.len(), 0);
+        for (at, group) in cells {
+            let mut fills = 0;
+            // As `after_ends` finds the place.
+            while let Some(edit) = edits.next_if(|edit| {
+                edit.at.start < at || (edit.at.start == at && edit.role != Role::Mark)
+            }) {
+                covered = covered.max(edit.at.end);
+                fills += usize::from(edit.at.start == at && edit.role == Role::Fill);
+                filled.push(edit);
+            }
+            if covered <= at && fills < MOST_FILLS {
+                filled.push(Edit {
+                    at: at..at,
+                    text: Cow::Borrowed("{}"),
+                    unit: group,
+                    role: Role::Fill,
+                });
+            }
+        }
+        filled.extend(edits);
+        self.edits = filled;
+        debug_assert!(self.is_sound(), "{}", self.source);
+        self.edits.len() > before
+    }
+
+    /// Where the cells end whose last unit is a command, in order, each with the
+    /// group around it. Takes O(units · log units).
+    fn open_cells(&self) -> Vec<(usize, Option<usize>)> {
+        // A unit made later by `wider` stands at the end of the list.
+        let mut units: Vec<usize> = (0..self.units.len()).collect();
+        units.sort_by_key(|&unit| self.units[unit].range.start);
+        self.look(units.len());
+        // The last unit in each group so far. Units of one group are disjoint.
+        let mut last: HashMap<Option<usize>, usize> = HashMap::new();
+        let mut cells = Vec::new();
+        for unit in units {
+            let Unit { range, parent, .. } = &self.units[unit];
+            let before = last.insert(*parent, unit);
+            let is_call = |unit: usize| matches!(self.units[unit].kind, Kind::Call(_));
+            if self.units[unit].kind == Kind::Stop && before.is_some_and(is_call) {
+                let mut around = parent.iter().flat_map(|&unit| self.around(unit));
+                let is_group = |unit: &usize| {
+                    matches!(self.units[*unit].kind, Kind::Group | Kind::Environment)
+                };
+                cells.push((range.start, around.find(is_group)));
+            }
+        }
+        cells
     }
 
     /// Gives up `unit`: its source is shown in the colour of errors. Whether it
@@ -282,6 +363,7 @@ impl<'a> Structure<'a> {
         self.units[unit].marked = true;
         let at = self.range(unit);
         let mut edits = std::mem::take(&mut self.edits);
+        self.look(edits.len());
         edits.retain(|edit| {
             let is_inside = at.start < edit.at.start && edit.at.end < at.end;
             !is_inside && !edit.unit.is_some_and(|inner| self.is_within(inner, unit))
@@ -308,6 +390,7 @@ impl<'a> Structure<'a> {
     /// A unit around `unit` and what may have made it unreadable: the unit
     /// before it, or else the next one around it.
     pub(crate) fn wider(&mut self, unit: usize) -> Option<usize> {
+        self.look(self.units.len());
         let Unit { range, parent, .. } = &self.units[unit];
         let (range, parent) = (range.clone(), *parent);
         let before = (0..self.units.len())
@@ -336,7 +419,8 @@ impl<'a> Structure<'a> {
     }
 
     fn around(&self, unit: usize) -> impl Iterator<Item = usize> {
-        std::iter::successors(Some(unit), |unit| self.units[*unit].parent)
+        let around = std::iter::successors(Some(unit), |unit| self.units[*unit].parent);
+        around.inspect(|_| self.look(1))
     }
 
     fn is_within(&self, unit: usize, outer: usize) -> bool {
@@ -566,7 +650,10 @@ impl<'a> Scan<'a> {
         let around = self.open.last().map(|open| open.unit);
         if let Some(stop) = stop {
             // What comes after the stop belongs to the group around.
-            for unit in &mut units[open.unit + 1..] {
+            let inside = &mut units[open.unit + 1..];
+            let looks = &self.structure.looks;
+            looks.set(looks.get() + inside.len() as u64);
+            for unit in inside {
                 if unit.parent == Some(open.unit) && unit.range.start >= stop {
                     unit.parent = around;
                 }
