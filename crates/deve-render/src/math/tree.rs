@@ -38,6 +38,47 @@ pub(crate) fn correct(nodes: &mut [ParseNode]) -> Corrected {
     Corrected { wrong, targets }
 }
 
+/// Gives the rows that have a number by themselves those after `taken`, and says
+/// how many there are.
+///
+/// RaTeX has written numbers there, but it also counts the rows with a `\tag`,
+/// which LaTeX does not.
+pub(crate) fn number(nodes: &mut [ParseNode], taken: u32) -> u32 {
+    let mut last = taken;
+    for node in nodes {
+        number_node(node, &mut last);
+    }
+    last - taken
+}
+
+fn number_node(node: &mut ParseNode, last: &mut u32) {
+    children(node, &mut |child, _| number_node(child, last));
+    let ParseNode::Array {
+        tags: Some(tags), ..
+    } = node
+    else {
+        return;
+    };
+    for tag in tags {
+        // Behind the bracket stands a sign for formulas. A tag is read as text.
+        if let ArrayTag::Explicit(signs) = tag
+            && matches!(signs.get(1), Some(ParseNode::MathOrd { loc: None, .. }))
+            && signs.len() > 2
+        {
+            *last = last.saturating_add(1);
+            *signs = format!("({last})").chars().map(letter).collect();
+        }
+    }
+}
+
+fn letter(c: char) -> ParseNode {
+    ParseNode::MathOrd {
+        mode: Mode::Math,
+        text: c.to_string(),
+        loc: None,
+    }
+}
+
 fn correct_node(node: &mut ParseNode, in_pmb: bool, targets: &mut Vec<String>) -> bool {
     let mut wrong = false;
     let is_pmb = matches!(node, ParseNode::Pmb { .. });
@@ -294,12 +335,7 @@ impl Font {
             } if self == Self::Bold => {
                 *suppress_base_shift = Some(true);
                 let letters = name.trim_start_matches('\\').chars();
-                let letters = letters.map(|c| ParseNode::MathOrd {
-                    mode: Mode::Math,
-                    text: c.to_string(),
-                    loc: None,
-                });
-                *body = Some(vec![font("mathbf", group(letters.collect()))]);
+                *body = Some(vec![font("mathbf", group(letters.map(letter).collect()))]);
             }
             ParseNode::OperatorName { body, .. } if self == Self::Bold => {
                 for sign in body.iter_mut().filter(|node| is_sign(node)) {

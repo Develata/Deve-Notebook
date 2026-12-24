@@ -220,6 +220,15 @@ fn numbers_stand_aside_and_are_counted() {
         read(r"\begin{multline}a\\b\end{multline}", 0),
         is("ab", "(1)", 1)
     );
+    // A tag takes no number from the count, in LaTeX either.
+    assert_eq!(
+        read(r"\begin{align}a\\b\tag{x}\\c\end{align}", 7),
+        is("abc", "(8)(x)(9)", 2)
+    );
+    assert_eq!(
+        read(r"\begin{align}a\tag*{(5)}\\b\\c\tag{}\end{align}", 0),
+        is("abc", "(5)(1)()", 1)
+    );
     assert_eq!(read(r"a\tag{x}", 0), is("a", "(x)", 0));
     assert_eq!(read(r"a\tag*{x}", 0), is("a", "x", 0));
     // Not the whole formula, so the number stays in its place.

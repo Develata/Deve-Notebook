@@ -215,12 +215,13 @@ impl Engine {
             None => &definitions.text.0,
             Some(_) => "",
         };
-        let (reading, effort) = recover::read(text, source, taken);
+        let (reading, effort) = recover::read(text, source);
         self.work.parses += u64::from(effort.parses);
         self.work.looks += effort.looks;
         let Some(mut reading) = reading else {
             return failed;
         };
+        let counted = tree::number(&mut reading.nodes, taken);
         let corrected = tree::correct(&mut reading.nodes);
         let (tag, several) = take_tag(&mut reading.nodes);
         self.work.layouts += 1;
@@ -236,7 +237,7 @@ impl Engine {
             }
             formula.state = State::Marked;
         }
-        formula.counted = reading.counted;
+        formula.counted = counted;
         formula
     }
 }

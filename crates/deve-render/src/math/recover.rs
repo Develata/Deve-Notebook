@@ -33,8 +33,6 @@ pub(crate) struct Reading {
     /// Whether something had to be repaired, or is only near to what LaTeX
     /// draws.
     pub marked: bool,
-    /// How many equation numbers were taken.
-    pub counted: u32,
 }
 
 /// What a reading took.
@@ -45,14 +43,13 @@ pub(crate) struct Effort {
     pub looks: u64,
 }
 
-/// Reads `source` after `definitions`, with equation numbers after `taken`.
+/// Reads `source` after `definitions`.
 ///
 /// Returns nothing if nothing of the formula can be read.
-pub(crate) fn read(definitions: &str, source: &str, taken: u32) -> (Option<Reading>, Effort) {
+pub(crate) fn read(definitions: &str, source: &str) -> (Option<Reading>, Effort) {
     let mut reader = Reader {
         definitions,
         source,
-        taken,
         unknown: BTreeSet::new(),
         effort: Effort::default(),
     };
@@ -76,7 +73,6 @@ pub(crate) fn check(definitions: &str) -> Result<(), String> {
     let mut reader = Reader {
         definitions,
         source: "",
-        taken: 0,
         unknown: BTreeSet::new(),
         effort: Effort::default(),
     };
@@ -92,7 +88,6 @@ pub(crate) fn check(definitions: &str) -> Result<(), String> {
 struct Reader<'a> {
     definitions: &'a str,
     source: &'a str,
-    taken: u32,
     /// Commands that draw their own name.
     unknown: BTreeSet<String>,
     effort: Effort,
@@ -133,8 +128,6 @@ impl Reader<'_> {
         for name in &self.unknown {
             macros::unknown(&mut parser.gullet, name);
         }
-        let taken = self.taken as usize;
-        parser.equation_counter = taken;
         // Macros of the formula are local to it, so the mark is read from
         // outside of its group.
         let mut nodes = parser
@@ -150,7 +143,6 @@ impl Reader<'_> {
         Ok(Reading {
             nodes,
             marked: macros::marked(&parser.gullet),
-            counted: u32::try_from(parser.equation_counter.saturating_sub(taken)).unwrap_or(0),
         })
     }
 
@@ -340,7 +332,6 @@ mod tests {
                 let mut reader = Reader {
                     definitions: "",
                     source,
-                    taken: 0,
                     unknown: BTreeSet::new(),
                     effort: Effort::default(),
                 };
