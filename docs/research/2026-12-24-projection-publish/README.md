@@ -1,6 +1,6 @@
 # A model of a publish: the host, a crash and the programs outside, in every order
 
-**Result.** The steps of [`docs/work/3-publish.md`](../../work/3-publish.md) hold in all 30 runs, 15 for each way to replace a file: the exchange and the two renames. All 18 controls are caught. Five of them are the sequences with which the review of 2026-12-25 broke the design before this one, and one shows the limit that D120 accepts.
+**Result.** The steps of [`docs/work/3-publish.md`](../../work/3-publish.md) hold in all 32 runs, 16 for each way to replace a file: the exchange and the two renames. All 18 controls are caught, five of them the sequences with which the review of 2026-12-25 broke the design before this one. Two more runs show known limits: the one that D120 accepts, and a folder that is put back alone during the same run.
 
 `publish_model.py` is a model in Python, not product code. It visits every reachable state of one document: its file, a second name of it, the old files, the store's rows, up to two programs outside, up to two stores with a host each, and a bounded number of edits in the app, kills, losses of power and restores.
 
@@ -28,25 +28,26 @@ Which version a save is an edit of is not asked here: a text is opaque. That is 
 
 | Run | Exchange, states | Two renames, states |
 |---|---|---|
-| In place and by a rename, 1 kill | 56,252 | 174,234 |
-| In place and Vim's way, 1 kill | 574,259 | 911,257 |
+| In place and by a rename, 1 kill | 57,716 | 177,570 |
+| In place and Vim's way, 1 kill | 584,828 | 926,353 |
 | One holds the file, one saves in place | 6,277 | 6,837 |
-| One holds the file, 2 edits, 1 kill | 34,559 | 44,863 |
-| Through a second name, 1 kill | 4,557 | 6,115 |
+| One holds the file, 2 edits, 1 kill | 35,443 | 45,840 |
+| Through a second name, 1 kill | 4,736 | 6,312 |
 | Through a second name, and one saves in place | 7,035 | 7,667 |
-| In place, 2 edits, 2 kills | 338,655 | 537,736 |
-| One removes the file, one saves by a rename, 1 kill | 16,874 | 30,814 |
-| The power fails, in place and Vim's way | 447,393 | 705,223 |
-| The power fails in any order, renames | 37,583 | 217,912 |
-| The power fails in any order, writers that `fsync` | 58,760 | 179,546 |
-| A restore, in place | 17,737 | 40,595 |
-| A restore, one holds the file | 18,858 | 42,953 |
-| A restore, and the power fails | 353,060 | 914,694 |
-| A second store with a host of its own, 2 kills | 99,421 | 166,578 |
+| In place, 2 edits, 2 kills | 350,524 | 553,927 |
+| One removes the file, one saves by a rename, 1 kill | 17,370 | 31,599 |
+| The power fails, in place and Vim's way | 458,912 | 722,007 |
+| The power fails in any order, renames | 38,691 | 222,252 |
+| The power fails in any order, writers that `fsync` | 60,410 | 183,309 |
+| A restore, in place | 18,422 | 41,709 |
+| A restore, one holds the file | 19,606 | 44,162 |
+| A restore, and the power fails | 379,793 | 961,888 |
+| The folder alone is put back, from an earlier run, 1 kill | 349,034 | 674,962 |
+| A second store with a host of its own, 2 kills | 96,920 | 164,190 |
 
-Together 6,058,304 states. A kill stands for a failed call too: the host goes through the same function then.
+Together 7,256,301 states. A kill stands for a failed call too: the host goes through the same function then.
 
-**A restore** goes back to a copy made at any moment, also in the middle of a publish: of the store alone; of both, copied over the folder; of both, written into the files that are there; or of both, with everything newer removed.
+**A restore** goes back to a copy made at any moment, also in the middle of a publish: of the store alone; of both, copied over the folder; of both, written into the files that are there; or of both, with everything newer removed. **The folder alone** is put back to a copy from before the last start of the host.
 
 ## The controls
 
@@ -56,7 +57,7 @@ Each breaks one rule and must make a check fail. The last column is the length o
 |---|---|---|
 | **B1.** The staged file goes unread when somebody made a new `P` | A save is gone, after a loss of power | 10 |
 | **B2.** A file in `old/` without a row is deleted | A save is gone, after a restore | 12 |
-| **B3.** Two hosts on one folder, and no lock | A save is gone | 14 |
+| **B3.** Two hosts on one folder, and no lock | A save is gone | 15 |
 | **B4.** Another file under the staged name means that the swap happened | After a restore the host takes its own older text for an edit | 5 |
 | **B6.** The second name of an old file is ignored | A save is gone | 17 |
 | The staged file has text before it has a row | A file is left that nobody knows | 3 |
@@ -70,13 +71,16 @@ Each breaks one rule and must make a check fail. The last column is the length o
 | No `fsync` between the two renames | A save is gone | 10 |
 | The second rename replaces | A save is gone | 18 |
 | `P` gets a hard link and is then replaced | A save is gone | 8 |
-| A folder that another store has used is not noticed | An older text comes back as an edit | 30 |
+| A folder that another store has used is not noticed | An older text comes back as an edit | 32 |
+| The number of the run before stays right after a start | A folder from that run is not noticed, and the same | 14 |
 | **The limit of D120:** it cannot be asked who has a file open, and a program writes after the fixed time | Its save is gone | 15 |
+| **A limit:** the folder alone is put back to a copy from the same run | An older text comes back as an edit | 11 |
 
 ## What the model changed in the design
 
 - **A start does not decide whether the swap happened.** The first revision concluded it from inode numbers, with more and more conditions, and each kind of restore broke one: a copy that is written into the files that are there keeps the numbers and brings the texts back. Now the open publish always ends the same way. Both files get rows that expect either text, and the version that was to be published joins those that `P` may have held.
 - **So one row before the staged text is enough.** The second transaction before the swap, and the inodes in the row, are gone.
+- **The number of the run before is forgotten** as soon as the new one is in the folder. Otherwise a folder from the run before would not be noticed.
 - **A save can be there twice,** under `P` and in an old file, after a restore. The second time it is no edit.
 - **After a folder was put back,** or another store has worked in it, a text at `P` that is exactly an older one is nobody's edit.
 

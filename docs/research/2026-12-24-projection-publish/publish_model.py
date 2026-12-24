@@ -3,13 +3,13 @@
 This model is about files: which one goes, when, and what a start makes of what it finds. A text is
 opaque here. ("h", events) is a text that the host wrote, from the edits and saves in `events`;
 ("e", k) is the save number k of a program outside, and each save is a text of its own. Which version a
-save is an edit of is the matter of base_model.py. What joins the two: this model shows that every
+save is an edit of is the matter of bases.py. What joins the two: this model shows that every
 save is handed over once, or lies in a file, or was overwritten outside; that one starts from there.
 
 Every step of the text is an action of its own. Between any two of them the others may act: programs that
 save in place, by a rename, or as Vim does; one that holds the file open; one that goes through a second
 name; a kill, which is also what a failed call does; a loss of power; a restore of the store, alone or with
-the folder, copied or written in place; a second host with a restored copy of the store.
+the folder, copied or written in place, or of the folder alone; a second host with a restored copy of the store.
 
 What is checked after every step
   LOST     A save that was whole, and that no program outside has overwritten or removed, is in a ledger or in a file.
@@ -187,7 +187,9 @@ class Model:
                     return t._replace(runs=(max(used) + 1, n.mark), strange=t.strange or strange, pc="number")
                 step("starts, with the lock; tx: the number of this run, and whether the folder has a strange one", begin)
         elif t.pc == "number":
-            step("writes the number into .deve/run", lambda n, t: (setattr(n, "mark", t.runs[0]), t._replace(pc="start"))[1])
+            step("writes the number into .deve/run", lambda n, t: (setattr(n, "mark", t.runs[0]), t._replace(pc="numbered"))[1])
+        elif t.pc == "numbered":
+            step("tx: only this number is right from now on", lambda n, t: t._replace(runs=t.runs if self.broken == "the former number stays right" else t.runs[:1] * 2, pc="start"))
         elif t.pc == "start":
             self.settle(s, t, step)
         elif t.pc == "run":
@@ -468,13 +470,16 @@ class Model:
             n.snap = (s.st[0]._replace(pc="down", mem=None), {name: s.ino[i] for name, i in s.names.items()}, s.mark)
             out.append(("a copy is made of the store and the folder", n))
         elif s.snap:
-            out += [(f"it is restored: {how}", self.clean(self.restore(s.copy(), how))) for how in self.restores]
+            out += [(f"it is restored: {how}", self.clean(self.restore(s.copy(), how))) for how in self.restores
+                    if how != FOLDER or s.snap[2] != s.mark == s.st[0].runs[0] and (self.broken or s.snap[2] not in s.st[0].runs)]
         if s.cuts:
             out += self.power(s)
         return out
 
     def restore(self, s, how):
         store, files, mark = s.snap
+        if FOLDER in how:
+            store = s.st[0]._replace(pc="down", mem=None)
         s.st[0], s.snap, s.forked = store, None, True
         if how != "the store alone":
             s.mark = mark
@@ -583,6 +588,7 @@ class Model:
 
 
 E, T = "exchange", "two renames"
+FOLDER = "the folder alone, from an earlier run"
 HOW = ("the store alone", "both, copied over", "both, written in place", "both, and what is newer is removed")
 RUNS = {}
 for w in (E, T):
@@ -601,6 +607,7 @@ for w in (E, T):
         "a restore, in place": dict(writers=("place",), restores=HOW),
         "a restore, one holds the file": dict(writers=("late",), restores=HOW),
         "a restore, and the power fails": dict(writers=("place",), restores=HOW, cuts=1),
+        "the folder alone, from an earlier run": dict(writers=("place",), kills=1, restores=(FOLDER,)),
         "a second store with a host of its own": dict(writers=("place",), stores=2, kills=2, end=False),
     }.items()}
 CONTROLS = {
@@ -623,8 +630,10 @@ CONTROLS = {
     "a hard link, and a rename that replaces": dict(way=T, broken="a hard link, and a rename that replaces", writers=("rename",)),
     "after a restore the identity decides alone": dict(broken="the identity decides alone", writers=("place",), restores=HOW),
     "a folder that another store has used is not noticed": dict(broken="nothing is noticed", writers=("place",), stores=2, kills=2, end=False),
-    # not a rule but the limit that D120 accepts
+    "the number of the run before stays right": dict(broken="the former number stays right", writers=(), kills=1, restores=(FOLDER,)),
+    # not rules but limits: the first is the one that D120 accepts
     "(limit) it cannot be asked, and a program writes after the fixed time": dict(ask=False, writers=("late",)),
+    "(limit) the folder alone is put back to a copy from the same run": dict(writers=(), restores=(FOLDER + ", or the same",)),
 }
 
 
