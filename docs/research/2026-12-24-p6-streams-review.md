@@ -111,3 +111,38 @@ This round supersedes some of the answers above: B3's test, which is now `a_fail
 - The test with an I/O failure in the view update injects it before the step is recorded and checks no event and no receipt.
 
 **The fixes of this round have no independent review.** They touch `deve-core`, `deve-ledger`, `deve-crdt`, `deve-protocol` and the host.
+
+## The third review
+
+- **What was reviewed:** the fixes of the narrow re-review, at `d12fae163`.
+- **Reviewer:** Codex, read-only, on the difference and the final tree. It built and ran nothing.
+- **Result:** seven blockers, four should-fixes (one of them the tests) and one point to verify. The session that runs P6 read the code behind most of the blockers. Each was built from the reviewer's sequence before it was answered; none was refuted.
+
+| # | Finding | Answer |
+|---|---|---|
+| 1 | **Two carriers of one order.** The shared flag of the store's failure and the connection's inbox let a connection see its own `StoreStopped` before the failing call's error, or a fatal answer before any `Halt`. | Real. The flag is gone. The engine's thread sends `Halt` with the cause to every open connection before it hands over the failing answer, and again before each `Close` it issues from then on; a session learns the cause from its inbox alone (`2-p6.md`, "What a stop holds back"). A `hello` still reads the cause from the opening's watch on the I/O thread: it is the first thing its connection is told, so it reorders nothing. Tests: `fatal_write_has_unknown_outcome_and_stops_the_queue`, `a_fatal_cause_stops_input_ahead_of_the_failing_answer`, `a_failed_run_of_pushes_tells_every_connection`, and the order at the host in `ipc_corruption_stop`, `ipc_read_io_stop` and `ipc_view_update_failure`. |
+| 2 | **A resume judged before the cause** was admitted after it. | With 1 the judgement is ahead of the cause in the connection's inbox, so its success is true and is said to be (`2-p6.md`, the same paragraph). No push of the subscription starts (`a_resume_ahead_of_the_cause_succeeds_and_no_run_is_queued_after_it`). |
+| 3 | **Complete events pile up** where a caller of the bare `Session` acknowledges what it has not taken. | Real. `Session` refuses a `stream.ack` past the end of the first complete event not taken (`an_ack_does_not_pass_an_event_that_was_not_taken`). The bound stated above, "subscriptions times a window", did not hold: for each subscription it is one snapshot or commit within `snapshot_bytes`, and one window after it (`2-p6.md`, "What a client holds of a subscription"). |
+| 4 | **A reset kept what was complete and not taken,** against the wire text. | Real. A reset drops it (`a_subscription_counts_until_its_reset_is_taken`), and a closed session offers no event (`a_closed_session_offers_nothing`). A `stream.close` before the reset is taken gives up the reset and the place together, and P6 says so. |
+| 5 | **A deadline that ran out while the caller's `stop` was polled** was paused away. | Real, small. The pause reports it (`a_deadline_that_passes_in_the_stop_is_not_paused_away`). |
+| 6 | **Each page loads again** where the budget holds the live view and not the replica. | Real, counted: an empty document given 64 KiB at once, a budget of exactly its live view after that and pages of 16 KiB make four loads for four pages; four times that budget makes none (`a_replica_that_cannot_be_kept_is_loaded_for_each_part`). The sentences that promised one replay say "where the replica can be kept". No code. |
+| 7 | **The roots of the cache's indexes are charged to no entry.** | Real: one node of each of the three indexes, 3,680 bytes on a 64-bit target, now stated as lying beside the view budget. The charge test goes through the cache's own insert and remove, with a real text replica, and allows exactly that (`entries_charge_their_places_in_the_indexes`). |
+
+**Should-fixes.** An `Installable` belongs to the connection that gave it, which is stated and not checked. A kept list or step still reads the one row that checks a position, and a document's version takes a second read transaction: both sentences are corrected. A terminal `Session` went with 4.
+
+**Found by the author's own check of the fix to 1.** `take_push` no longer looked for the cause, so a run handed to the session after `fail` was sent. This host hands none over behind the cause; the session alone now drops one (the same test as 2).
+
+**Gaps in the tests.** The stream client's tree now checks each change's kind and previous place, and the tree install renames a node so that there is one to check: without the rename the control that drops `before` passed. A later scope that fails publishes no event and leaves a receipt. The count after a fatal cause is exact where it can be, at the codec under a blocked pipe (`a_fatal_cause_drops_every_push_not_begun`); at the host, what reaches a subscriber still depends on what its socket holds, so `ipc_fatal_drops_queued_pushes` keeps its bound in bytes.
+
+This round supersedes, above: that the session asks its host whether the store has failed (B3 of the first round, 1 and 2 of the second); "subscriptions times a window" and "the events before the reset are kept" (6 of the second); the test of 9 of the second, now `an_overtaken_stream_scans_no_delivery_rows_for_its_commit_end`; and the second round's "Left" bullet on the failed view update's checks.
+
+**Controls** of this round, each failing at an assertion: what is ready kept at a reset; a closed session that offers events; a deadline paused away; no `Halt` at the failure, at the engine and at the host; the `Halt` after the answer; no `Halt` before a `Close`; the queued pushes kept; the inbox shut while closing; an ack past an event not taken; a tree change without its previous place, and with the other kind; a run queued after the cause; no slot charged; no slot for a text.
+
+**Left.**
+
+- A call that a connection had not read when its `Halt` came gets no answer, as at a clean stop; `2-p6-wire.md` says each call still queued gets `StoreStopped`, which holds for the calls queued for the engine's thread.
+- `ipc_stream_run_ends_at_a_replay` counts turns and would allow an extra end after each replay.
+- A `Session` without the driver can release a held end but has no public way to learn what credit a part owes.
+- What a run's extra page holds at its peak goes to part 9's measurement.
+
+The fixes are commits `12b242c5e..c89002af6` on `p6-9-live-view`. **They have no independent review yet.** They touch `deve-core`, `deve-protocol` and the host.
