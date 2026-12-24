@@ -2,7 +2,7 @@
 
 - **Status:** a proposal of 2026-12-24, for review. The plan is [3.md](3.md). Nothing of it is built.
 - **Evidence:** the trials of file systems and editors ([RESULTS](../../experiments/projection-trials/RESULTS.md)); the model of a publish ([README](../research/2026-12-24-projection-publish/README.md)).
-- **Decided by D120:** the two renames where there is no exchange; that an old file stays until nobody has it open; the refusal of a folder that can do neither.
+- **Decided by D120:** the two renames where there is no exchange; that an old file stays until the system confirms that nobody has it open, or for a fixed time where that cannot be asked; the refusal of a folder that can do neither. The fixed time and the bound on the disk are proposed.
 
 `P` is a document's file, `S` the staged file that takes its place, and an **old file** is what lay under `P` before. A **version** is a Frontier of the document's text on one branch. `MAIN` is the document's main version now.
 
@@ -135,7 +135,7 @@ A program that had `P` open goes on writing into the old file. So the host **fir
 - **What they do not protect:** a program that writes into the old file later than that. Its text is lost, without a sign. The model has this as a limit that it reproduces. Editors do not work so: each one tried opens the file for the save and closes it. A program that appends to a log does, and one that maps the file may.
 - **The disk it costs.** Where it can be asked, one old file for a moment. Where it cannot, a document is published at most every 30 seconds, so at most 21 old files of it exist: 2 MB for a document of 100 KB, 21 MB for one of 1 MB. All old files together may take 256 MB. Beyond that the next publish waits, for at most ten minutes, and `status` says so (`OldFilesFull`). Nothing is deleted early.
 
-**Proposed, for the owner:** the ten minutes, the 30 seconds and the 256 MB.
+**Decided (D120):** that it stays, and that a fixed time takes the place of an answer. **Proposed, for the owner:** the ten minutes, the 30 seconds and the 256 MB (Q8).
 
 ## Bytes that are not a text
 
