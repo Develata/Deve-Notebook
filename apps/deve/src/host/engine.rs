@@ -397,7 +397,7 @@ impl Writer {
         if committed {
             let session = self.engine.open_session(self.host);
             #[cfg(feature = "testkit")]
-            let session = faults::REFRESH.with(faults::fire).and(session);
+            let session = session.and_then(|s| faults::REFRESH.with(faults::fire).map(|()| s));
             match session {
                 Ok(session) => {
                     let _ = self.opening.send_replace(Ok(session));
@@ -536,7 +536,7 @@ impl Writer {
             }
             let run = self.streams().run(&pull);
             #[cfg(feature = "testkit")]
-            let run = faults::PULL.with(faults::fire).and(run);
+            let run = run.and_then(|pages| faults::PULL.with(faults::fire).map(|()| pages));
             return match run {
                 Ok(pages) => Some(Completion::Pages(pull.subscription, pages)),
                 Err(error) => {
