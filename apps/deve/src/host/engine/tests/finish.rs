@@ -205,3 +205,91 @@ fn a_failed_view_update_publishes_no_tip() {
         assert!(worker.shutdown().is_err());
     });
 }
+
+/// The host publishes nothing after a failure. A commit that updated its views
+/// and then failed to read its answer has moved core's tip: no stream is woken
+/// for it.
+#[cfg(feature = "testkit")]
+#[test]
+fn a_failed_answer_publishes_no_tip() {
+    run(async {
+        let db = Db::new();
+        let engine = Engine::new(
+            db.store(),
+            db.dir.path(),
+            8 << 20,
+            Box::new(DeviceKey::open(&db.config.device_dir).unwrap()),
+            Box::new(|| Some(1)),
+        )
+        .unwrap();
+        let host = db.context.host_key;
+        let session = engine.open_session(host).unwrap();
+        let services = Services {
+            clock: Arc::new(|| Some(1)),
+            hooks: Arc::new(()),
+            log: None,
+            scope: Some(Box::new(|run| {
+                faults::ANSWER.set(true);
+                run()
+            })),
+        };
+        let instance = &db.context.instance.0;
+        let mut worker =
+            Worker::start(engine, session, host, &db.config, instance, services).unwrap();
+        let mut a = db.connect(&worker, 1).await;
+        let grant = db.entry(1, &db.grant(1, Frontier::root()));
+        committed(&a.write(&Call::EntrySubmit(grant)).await);
+        a.disconnect().await;
+        let mut a = db.connect(&worker, 2).await;
+        let before = *worker.tip.borrow();
+        assert!(matches!(
+            a.call(&db.command(2, create())).await,
+            Response::Error(Error::StoreIo(_))
+        ));
+        (&mut worker.stopped).await.unwrap();
+        a.disconnect().await;
+        worker.queue.wait_idle().await;
+        assert_eq!(*worker.tip.borrow(), before);
+        assert!(worker.shutdown().is_err());
+    });
+}
+
+/// A session that cannot be read again stops the host and takes nothing from
+/// the answer of the commit that was settled before it.
+#[cfg(feature = "testkit")]
+#[test]
+fn a_failed_session_refresh_keeps_the_settled_answer() {
+    run(async {
+        let db = Db::new();
+        let engine = Engine::new(
+            db.store(),
+            db.dir.path(),
+            8 << 20,
+            Box::new(DeviceKey::open(&db.config.device_dir).unwrap()),
+            Box::new(|| Some(1)),
+        )
+        .unwrap();
+        let host = db.context.host_key;
+        let session = engine.open_session(host).unwrap();
+        let services = Services {
+            clock: Arc::new(|| Some(1)),
+            hooks: Arc::new(()),
+            log: None,
+            scope: Some(Box::new(|run| {
+                faults::REFRESH.set(true);
+                run()
+            })),
+        };
+        let instance = &db.context.instance.0;
+        let mut worker =
+            Worker::start(engine, session, host, &db.config, instance, services).unwrap();
+        let mut a = db.connect(&worker, 1).await;
+        let grant = db.entry(1, &db.grant(1, Frontier::root()));
+        let write = a.write(&Call::EntrySubmit(grant)).await;
+        assert_eq!(committed(&write).op_count, 1);
+        (&mut worker.stopped).await.unwrap();
+        a.disconnect().await;
+        worker.queue.wait_idle().await;
+        assert!(worker.shutdown().is_err());
+    });
+}

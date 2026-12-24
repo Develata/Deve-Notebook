@@ -316,6 +316,28 @@ struct Writer {
     closing: bool,
 }
 
+/// Testkit: a store error for one step of the engine thread, set from its
+/// scope. Each fires once.
+#[cfg(feature = "testkit")]
+pub(super) mod faults {
+    use deve_ledger::store;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// The read that builds a committed command's answer.
+        pub(in crate::host) static ANSWER: Cell<bool> = const { Cell::new(false) };
+        /// The read of the host key's session after a commit.
+        pub(in crate::host) static REFRESH: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(in crate::host) fn fire(fault: &Cell<bool>) -> store::Result<()> {
+        match fault.take() {
+            true => Err(std::io::Error::other("engine test fault").into()),
+            false => Ok(()),
+        }
+    }
+}
+
 impl Writer {
     fn run(&mut self) {
         loop {
@@ -369,7 +391,10 @@ impl Writer {
             .tip
             .send_if_modified(|seen| std::mem::replace(seen, tip) != tip);
         if committed {
-            match self.engine.open_session(self.host) {
+            let session = self.engine.open_session(self.host);
+            #[cfg(feature = "testkit")]
+            let session = faults::REFRESH.with(faults::fire).and(session);
+            match session {
                 Ok(session) => {
                     let _ = self.opening.send_replace(Ok(session));
                 }
