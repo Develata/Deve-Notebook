@@ -100,10 +100,11 @@ fn a_lock_that_is_free_after_the_deadline_is_not_taken() {
         let setup = Setup::new();
         let holder = left(&setup);
         let patience = Duration::from_millis(30);
-        let began = Instant::now();
         let late = move |stage: &str| {
             if stage == "blocked" {
-                wait_until(|| began.elapsed() > 2 * patience);
+                // The wait began before this, whatever the steps before it took.
+                let blocked = Instant::now();
+                wait_until(|| blocked.elapsed() > patience);
                 holder.unlock().unwrap();
             }
         };
