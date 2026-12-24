@@ -8,6 +8,7 @@ use deve_model::{
 use std::{
     borrow::Cow,
     collections::{BTreeMap, VecDeque},
+    ops::Bound,
 };
 
 /// What became of a subscription, in the order the host sent it.
@@ -147,13 +148,16 @@ impl Streams {
         Some(event)
     }
 
-    /// The end of the first snapshot or commit of `id` that is ready and not
-    /// taken, which an acknowledgement may not pass.
-    pub(super) fn untaken(&self, id: u32) -> Option<u64> {
-        self.events.iter().find_map(|e| match e {
+    /// The end of the first snapshot or commit of `id` that the application
+    /// still owes: one that is ready and not taken, or a version without heads
+    /// that is not installed. No acknowledgement passes it.
+    pub(super) fn owed_end(&self, id: u32) -> Option<u64> {
+        let untaken = self.events.iter().find_map(|e| match e {
             Event::Installable(i) if i.subscription == id => Some(i.message),
             _ => None,
-        })
+        });
+        let held = self.open.get(&id).and_then(|s| s.wide);
+        untaken.into_iter().chain(held).min()
     }
 
     /// The subscriptions that count against the limit: those open, and those
@@ -162,12 +166,15 @@ impl Streams {
         self.open.len()
     }
 
-    /// The next part credit to give back: subscription and message.
-    pub(super) fn owed(&self) -> Option<(u32, u64)> {
-        // Nothing past a held end is staged, so no part past it is owed.
+    /// The next part credit to give back among the subscriptions after
+    /// `after`: subscription and message. One whose part lies past what the
+    /// application still owes is owed nothing yet.
+    pub(super) fn owed(&self, after: u32) -> Option<(u32, u64)> {
         self.open
-            .iter()
-            .find_map(|(&id, s)| (s.part > s.acked).then_some((id, s.part)))
+            .range((Bound::Excluded(after), Bound::Unbounded))
+            .filter(|(_, s)| s.part > s.acked)
+            .find(|&(&id, s)| self.owed_end(id).is_none_or(|end| s.part <= end))
+            .map(|(&id, s)| (id, s.part))
     }
 
     /// The host took an acknowledgement up to `message`. `installed` is an

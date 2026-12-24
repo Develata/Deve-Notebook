@@ -591,6 +591,206 @@ fn installing_in_order_is_accepted_when_heads_are_not_listed() {
 }
 
 /// A client session that has opened subscription 1.
+/// The message a `stream.ack` names, which the wire writes as text or a number.
+fn consumed(call: &serde_json::Value) -> u64 {
+    let value = &call["params"]["consumed_message"];
+    let text = value.as_str().and_then(|text| text.parse().ok());
+    value.as_u64().or(text).expect("a message number")
+}
+
+/// What a host that pushes on its own says before each of its answers, in the
+/// order of the calls.
+async fn scripted(far: tokio::io::DuplexStream, mut answers: impl FnMut(&str) -> Vec<String>) {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{
+        Message,
+        handshake::server::{Request, Response as HttpResponse},
+    };
+    let mut ws = tokio_tungstenite::accept_hdr_async(far, |_: &Request, mut r: HttpResponse| {
+        r.headers_mut()
+            .insert("Sec-WebSocket-Protocol", "deve.v1".parse().unwrap());
+        Ok(r)
+    })
+    .await
+    .unwrap();
+    while let Some(Ok(Message::Text(call))) = ws.next().await {
+        for said in answers(&call) {
+            ws.send(Message::text(said)).await.unwrap();
+        }
+    }
+}
+
+/// The host's side of three resumed streams: one whose commits come one after
+/// another, and two others. `owing` names those of the two that get a part of a
+/// commit before the first of the first's.
+fn three_streams(
+    owing: &'static [u32],
+    said: Arc<Mutex<Vec<(u64, u32)>>>,
+) -> impl FnMut(&str) -> Vec<String> {
+    let mut resumed = 0;
+    let mut ends = 0;
+    move |call: &str| {
+        let value: serde_json::Value = serde_json::from_str(call).unwrap();
+        let id = value["id"].as_str().unwrap().to_string();
+        let result = |reply: &Reply<'_>| Outgoing::Result(&id, reply).to_json();
+        let mut commit = || {
+            ends += 1;
+            Outgoing::Push(&end(ends, 0)).to_json()
+        };
+        match value["method"].as_str().unwrap() {
+            "hello" => vec![result(&greeting())],
+            "stream.resume" => {
+                resumed += 1;
+                vec![result(&Reply::StreamResume(Subscription {
+                    subscription: resumed,
+                    window_bytes: WINDOW,
+                }))]
+            }
+            "repo.status" => {
+                let mut pushes: Vec<String> = owing
+                    .iter()
+                    .map(|&subscription| {
+                        Outgoing::Push(&insert(subscription, 1, 0, "ab")).to_json()
+                    })
+                    .collect();
+                pushes.push(commit());
+                pushes.push(result(&Reply::RepoStatus(RepoStatusResult {
+                    repo: REPO,
+                    instance: instance(),
+                    state: RepoState::Initialized,
+                    readable_versions: vec![1],
+                })));
+                pushes
+            }
+            "stream.ack" => {
+                let subscription = value["params"]["subscription"].as_u64().unwrap() as u32;
+                let message = consumed(&value);
+                said.lock().unwrap().push((message, subscription));
+                let answer = result(&Reply::StreamAck(Empty {}));
+                // The next commit is there before the answer to an install.
+                if subscription == 1 {
+                    vec![commit(), answer]
+                } else {
+                    vec![answer]
+                }
+            }
+            other => panic!("{other}"),
+        }
+    }
+}
+
+/// A stream whose events never stop does not keep another's credit back: what
+/// is owed goes out before an event is offered, one acknowledgement for each
+/// subscription.
+#[test]
+fn an_owed_ack_goes_out_before_the_next_event() {
+    run(async {
+        for owing in [&[2][..], &[2, 3]] {
+            let said = Arc::new(Mutex::new(Vec::new()));
+            let (near, far) = tokio::io::duplex(64 * 1024);
+            let server = tokio::spawn(scripted(far, three_streams(owing, said.clone())));
+            let limits = HostLimits::default();
+            let mut client = Client::connect(near, &limits, REPO, instance())
+                .await
+                .unwrap();
+            client.call(&hello()).await.unwrap();
+            let resume = Call::StreamResume(StreamResume {
+                branch: BRANCH,
+                scope: Scope::Doc(DOC),
+                cursor: Bytes(vec![1]),
+                frontier_fingerprint: version(1, false).fingerprint,
+                window_bytes: WINDOW,
+            });
+            for _ in 0..3 {
+                client.call(&resume).await.unwrap();
+            }
+            let status = Call::RepoStatus(Empty {});
+            client.call(&status).await.unwrap();
+            for round in 0..3 {
+                let done = installable(&mut client).await;
+                assert_eq!(done.subscription, 1);
+                // Both parts were acknowledged before the first event was
+                // given, and nothing is owed after that.
+                let parts: Vec<(u64, u32)> = said
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .copied()
+                    .filter(|&(_, subscription)| subscription != 1)
+                    .collect();
+                let expected: Vec<(u64, u32)> = owing.iter().map(|&s| (1, s)).collect();
+                assert_eq!(parts, expected, "round {round}");
+                install(&mut client, &done).await;
+            }
+            server.abort();
+        }
+    });
+}
+
+/// Credit past an event that was not taken is not owed yet: the event is given,
+/// and the part after it is acknowledged when it has been.
+#[test]
+fn an_owed_ack_does_not_pass_an_event_that_was_not_taken() {
+    run(async {
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let seen = said.clone();
+        let (near, far) = tokio::io::duplex(64 * 1024);
+        let answers = move |call: &str| {
+            let value: serde_json::Value = serde_json::from_str(call).unwrap();
+            let id = value["id"].as_str().unwrap().to_string();
+            let result = |reply: &Reply<'_>| Outgoing::Result(&id, reply).to_json();
+            let granted = Subscription {
+                subscription: 1,
+                window_bytes: WINDOW,
+            };
+            match value["method"].as_str().unwrap() {
+                "hello" => vec![result(&greeting())],
+                "stream.resume" => vec![result(&Reply::StreamResume(granted))],
+                "repo.status" => {
+                    let status = RepoStatusResult {
+                        repo: REPO,
+                        instance: instance(),
+                        state: RepoState::Initialized,
+                        readable_versions: vec![1],
+                    };
+                    vec![
+                        Outgoing::Push(&end(1, 0)).to_json(),
+                        Outgoing::Push(&insert(1, 2, 0, "ab")).to_json(),
+                        result(&Reply::RepoStatus(status)),
+                    ]
+                }
+                "stream.ack" => {
+                    let message = consumed(&value);
+                    seen.lock().unwrap().push(message);
+                    vec![result(&Reply::StreamAck(Empty {}))]
+                }
+                other => panic!("{other}"),
+            }
+        };
+        let server = tokio::spawn(scripted(far, answers));
+        let limits = HostLimits::default();
+        let mut client = Client::connect(near, &limits, REPO, instance())
+            .await
+            .unwrap();
+        client.call(&hello()).await.unwrap();
+        let resume = Call::StreamResume(StreamResume {
+            branch: BRANCH,
+            scope: Scope::Doc(DOC),
+            cursor: Bytes(vec![1]),
+            frontier_fingerprint: version(1, false).fingerprint,
+            window_bytes: WINDOW,
+        });
+        client.call(&resume).await.unwrap();
+        client.call(&Call::RepoStatus(Empty {})).await.unwrap();
+        let done = installable(&mut client).await;
+        assert_eq!(done.message, 1);
+        assert!(said.lock().unwrap().is_empty());
+        quiet(&mut client).await;
+        assert_eq!(*said.lock().unwrap(), [2]);
+        server.abort();
+    });
+}
+
 fn hello() -> Call<'static> {
     Call::Hello(Hello {
         version: 1,
@@ -1106,6 +1306,45 @@ fn an_ack_does_not_pass_an_event_that_was_not_taken() {
     assert!(matches!(s.start(&ack(5)), Err(Failure::State)));
     s.start(&ack(4)).unwrap();
     answer(&mut s, "5");
+}
+
+/// A plain acknowledgement does not pass a version that waits for its heads
+/// either: the host would be drawn past the one window the client can keep.
+#[test]
+fn a_plain_ack_does_not_pass_a_version_that_is_not_installed() {
+    let ack = |message| {
+        Call::StreamAck(StreamAck {
+            subscription: 1,
+            consumed_message: message,
+            applied_cursor: None,
+        })
+    };
+    let answer = |s: &mut Session, id: &str| {
+        let answered = Outgoing::Result(id, &Reply::StreamAck(Empty {})).to_json();
+        assert!(s.receive(&answered).unwrap().is_some());
+    };
+    let mut s = wide_snapshot();
+    let Some(Event::Installable(done)) = s.event() else {
+        panic!("the snapshot");
+    };
+    let text = "x".repeat(900 << 10);
+    for message in 3..5 {
+        feed(&mut s, &insert(1, message, message as u32 - 3, &text)).unwrap();
+    }
+    for message in [3, 4] {
+        let refused = s.start(&ack(message));
+        assert!(matches!(refused, Err(Failure::State)), "{refused:?}");
+    }
+    // The end itself is given back, and with it the host's credit up to one
+    // window past it, which the client can keep.
+    s.start(&ack(done.message)).unwrap();
+    answer(&mut s, "3");
+    feed(&mut s, &insert(1, 5, 2, &"y".repeat(100 << 10))).unwrap();
+    // Installing releases what was kept.
+    s.installed(&done).unwrap();
+    answer(&mut s, "4");
+    feed(&mut s, &end(6, 3)).unwrap();
+    assert_eq!(installables(&mut s), [6]);
 }
 
 /// A session that is closed offers nothing that was staged.

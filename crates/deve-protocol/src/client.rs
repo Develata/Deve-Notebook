@@ -155,9 +155,10 @@ impl Session {
     /// Encode a single call. Use bind for proofs and the upload helpers
     /// for write.finish (which also needs the original request method). A
     /// `stream.ack` past the end of a snapshot or commit of its subscription
-    /// that [Session::event] has not given is [Failure::State]. So with a host
-    /// that keeps to its credit a subscription holds at most one snapshot or
-    /// commit within `snapshot_bytes`, and after it one window of messages.
+    /// that [Session::event] has not given, or whose version came without its
+    /// heads and is not yet installed, is [Failure::State]. So with a host that
+    /// keeps to its credit a subscription holds at most one snapshot or commit
+    /// within `snapshot_bytes`, and after it one window of messages.
     pub fn start(&mut self, call: &Call<'_>) -> Result<String, Failure> {
         if matches!(call, Call::SessionBind(_) | Call::WriteFinish(_)) {
             return Err(Failure::State);
@@ -192,12 +193,13 @@ impl Session {
         {
             return Err(Failure::State);
         }
-        // Credit given back past what waits to be taken would let the host send
-        // without end into the queue of events.
+        // Credit given back past what the application still owes would let the
+        // host send without end into the queue of events, or past the one
+        // window that is kept behind a version without heads.
         if let Call::StreamAck(a) = call
             && self
                 .streams
-                .untaken(a.subscription)
+                .owed_end(a.subscription)
                 .is_some_and(|end| a.consumed_message > end)
         {
             return Err(Failure::State);

@@ -99,9 +99,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
 
     /// [Client::next_event], given up when `stop` completes: `None`, and the
     /// connection stays usable. The acknowledgements owed are finished first,
-    /// and `stop` ends only the wait for a push. An event already staged is
-    /// returned even when `stop` has completed; `stop` is polled before the
-    /// socket is read, so one that is complete from the start reads nothing.
+    /// and `stop` ends only the wait for a push. They go one for each
+    /// subscription in turn, and no event that is ready waits for more than one
+    /// of each: at most as many round trips as there are subscriptions. That
+    /// bounds their number and not their time, so a host that does not answer
+    /// one holds the event back. An event already staged is returned even when
+    /// `stop` has completed; `stop` is polled before the socket is read for a
+    /// push, so one that is complete from the start waits for none.
     /// A read deadline that has passed comes before `stop`.
     /// A message that is half received can wait as long as the caller stays
     /// away: its read deadline does not run meanwhile. The host's write
@@ -113,15 +117,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         stop: impl Future<Output = ()>,
     ) -> Result<Option<Event>, Failure> {
         let mut stop = pin!(stop);
+        // The last subscription acknowledged in this turn: each has one, in
+        // order, before an event is offered, so that none holds another's back.
+        let mut served = 0;
         loop {
             // A connection that is gone offers nothing, staged or not.
             if self.socket.is_none() {
                 return Err(Failure::State);
             }
-            if let Some(event) = self.session.event() {
-                return Ok(Some(event));
-            }
-            if let Some((subscription, consumed_message)) = self.session.streams.owed() {
+            if let Some((subscription, consumed_message)) = self.session.streams.owed(served) {
+                served = subscription;
                 let ack = Call::StreamAck(StreamAck {
                     subscription,
                     consumed_message,
@@ -131,6 +136,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                     self.socket = None;
                     return Err(Failure::Protocol);
                 }
+                continue;
+            }
+            if let Some(event) = self.session.event() {
+                return Ok(Some(event));
+            }
+            if self.session.streams.owed(0).is_some() {
+                served = 0;
                 continue;
             }
             // Held here while it is read, so that only a wait that returns
@@ -148,6 +160,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                 self.socket = None;
                 return Err(Failure::Protocol);
             }
+            served = 0;
         }
     }
 
