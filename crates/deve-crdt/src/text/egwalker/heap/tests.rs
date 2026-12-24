@@ -130,19 +130,22 @@ fn heap_of_a_hash_map_is_bounded() {
     }
 }
 
-/// Drops `text`, maps first: the maps free at most their estimate, and
-/// everything else exactly what `heap_bytes` counts for it. So a part left
-/// out of the sum fails here whenever it holds a byte.
+/// Drops `text`, maps first: the maps free at most their estimate, the map
+/// of intents at most 23 bytes less, and everything else exactly what
+/// `heap_bytes` counts for it. So a part left out of the sum fails here
+/// whenever it holds a byte.
 fn audit(mut text: EgWalkerText, case: &str) {
     let claimed = text.heap_bytes();
     let mut estimates = 0;
     let mut take = |estimate: usize, held: usize| {
         assert!(held <= estimate, "{case}: a map of {held} > {estimate}");
         estimates += estimate;
+        estimate - held
     };
     let (authors, intents) = text.store.take_maps();
     take(btree_map(&authors), freed(authors));
-    take(hash_map(&intents), freed(intents));
+    let above = take(hash_map(&intents), freed(intents));
+    assert!(above <= 23, "{case}: the map of intents, {above} above");
     for walker in text.walker.iter_mut().chain(&mut text.retained) {
         let (keys, stops) = walker.take_maps();
         take(btree_map(&keys), freed(keys));
@@ -241,6 +244,8 @@ fn heap_is_exact_where_a_capacity_grows() {
         line.head = Some(event.id);
         line.ops += 1;
     }
+    // Two full chunks of a real replica, each walked.
+    line.text.check_invariants().unwrap();
     for (from, clone) in clones {
         audit(clone, &format!("a clone grown from {from}"));
     }
@@ -333,6 +338,7 @@ fn heap_of_a_chunked_list_is_exact() {
                         list = list.clone();
                     }
                     (0..more as u32).for_each(|i| list.push(i));
+                    list.check().unwrap();
                     let want = list.heap();
                     assert_eq!(freed(list), want, "{grown}, {kept}, {clone}, {more}");
                 }
