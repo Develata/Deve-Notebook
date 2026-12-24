@@ -197,6 +197,7 @@ const _: () =
 /// The subscriptions of one connection.
 #[derive(Default)]
 pub(super) struct Streams {
+    /// In the order of the round: one that is served goes to the end.
     list: Vec<Stream>,
     /// The last number handed out.
     last: u32,
@@ -210,8 +211,6 @@ pub(super) struct Streams {
     ended: Option<(u32, String)>,
     /// The stream holding the one snapshot slot.
     snapshot: Option<u32>,
-    /// Where the round robin goes on.
-    turn: usize,
     /// The last commit's number, as last told.
     tip: u64,
 }
@@ -362,10 +361,6 @@ impl Streams {
     fn end(&mut self, id: u32) {
         if let Some(i) = self.position(id) {
             self.list.remove(i);
-            // The round goes on at the same stream.
-            if i < self.turn {
-                self.turn -= 1;
-            }
         }
         if self.snapshot == Some(id) {
             self.snapshot = None;
@@ -380,31 +375,29 @@ impl Streams {
         }
         // The slot goes to the earliest subscription that waits for it.
         if self.snapshot.is_none() {
-            self.snapshot = self.list.iter().find(|s| s.snapshotting()).map(|s| s.id);
+            let waiting = self.list.iter().filter(|s| s.snapshotting());
+            self.snapshot = waiting.map(|s| s.id).min();
         }
-        let count = self.list.len();
-        for offset in 0..count {
-            let i = (self.turn + offset) % count;
-            let s = &self.list[i];
+        let ready = |s: &Stream| {
             let waits_for_slot = s.snapshotting() && self.snapshot != Some(s.id);
             let caught_up = s.caught_up.is_some_and(|n| n >= self.tip);
-            if waits_for_slot || caught_up || s.credit() < s.need {
-                continue;
-            }
-            self.turn = i + 1;
-            self.pulling = Some(s.id);
-            return Some(Pull {
-                subscription: s.id,
-                branch: s.branch,
-                scope: s.scope,
-                cursor: s.cursor,
-                message: s.sent + 1,
-                room: (limits.wire.message_bytes.min(s.window)) as usize,
-                pushes: limits.run_pushes,
-                bytes: s.credit().min(limits.wire.message_bytes.into()) as usize,
-            });
-        }
-        None
+            !(waits_for_slot || caught_up || s.credit() < s.need)
+        };
+        let i = self.list.iter().position(ready)?;
+        // The one served goes to the end of the round.
+        self.list[i..].rotate_left(1);
+        let s = self.list.last().expect("just moved");
+        self.pulling = Some(s.id);
+        Some(Pull {
+            subscription: s.id,
+            branch: s.branch,
+            scope: s.scope,
+            cursor: s.cursor,
+            message: s.sent + 1,
+            room: (limits.wire.message_bytes.min(s.window)) as usize,
+            pushes: limits.run_pushes,
+            bytes: s.credit().min(limits.wire.message_bytes.into()) as usize,
+        })
     }
 
     /// Take the host's run, page by page as far as it can be taken. What is

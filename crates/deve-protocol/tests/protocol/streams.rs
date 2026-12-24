@@ -260,13 +260,15 @@ fn one_snapshot_runs_at_a_time_and_live_streams_take_turns() {
 
 #[test]
 fn a_subscription_that_ends_does_not_move_the_turns_of_the_others() {
-    // The one that ends lies before the one just asked for, or is that one.
-    for gone in [2, 3] {
+    // The one that ends waited longest, waits, or was just asked for, and the
+    // next turn is the first of those that are left.
+    for (gone, next) in [(1, 2), (2, 1), (3, 1)] {
         let mut s = streams(4, 8192);
         for _ in 0..3 {
             open(&mut s, 2048);
         }
-        for id in [1, 2] {
+        // The first is asked for again: the others came behind it.
+        for id in [1, 1, 2] {
             assert_eq!(pulled(&mut s).subscription, id);
             give(&mut s, id, 10, live(4), Some(4));
             sent(&mut s);
@@ -275,8 +277,32 @@ fn a_subscription_that_ends_does_not_move_the_turns_of_the_others() {
         ok(close(&mut s, gone));
         give(&mut s, 3, 10, live(4), Some(4));
         let _ = s.take_push();
-        assert_eq!(pulled(&mut s).subscription, 1, "{gone} ended");
+        assert_eq!(pulled(&mut s).subscription, next, "{gone} ended");
     }
+}
+
+/// One stream is served, ends while its run is being built, and a new one is
+/// opened meanwhile: the stream that was waiting is next, not the new one.
+#[test]
+fn a_stream_is_not_passed_over_for_one_that_came_later() {
+    let mut s = streams(4, 8192);
+    open(&mut s, 2048);
+    open(&mut s, 2048);
+    // Both snapshots, then turns until the second is the one asked for.
+    let mut pull = pulled(&mut s);
+    for _ in 0..4 {
+        if pull.subscription == 2 && !matches!(pull.cursor, Cursor::Open) {
+            break;
+        }
+        give(&mut s, pull.subscription, 10, live(4), Some(4));
+        sent(&mut s);
+        pull = pulled(&mut s);
+    }
+    assert_eq!(pull.subscription, 2);
+    assert_eq!(open(&mut s, 2048)["subscription"], 3);
+    ok(close(&mut s, 2));
+    give(&mut s, 2, 10, live(4), Some(4));
+    assert_eq!(pulled(&mut s).subscription, 1);
 }
 
 #[test]
