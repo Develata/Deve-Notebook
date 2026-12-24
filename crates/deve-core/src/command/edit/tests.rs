@@ -1,12 +1,9 @@
 //! Private probes so neither failure injection nor diagnostics enlarge Engine.
 #[cfg(feature = "testkit")]
 use crate::allocations;
-#[path = "../../../../deve-ledger/tests/common/mod.rs"]
-mod common;
-#[path = "../../../../deve-ledger/tests/support/mod.rs"]
-mod support;
 
 use super::*;
+use crate::support::{World, actor, key, repo, seed};
 use crate::{CommandAnswer, CommandError, DeviceSignError, DeviceSigner, Engine};
 use deve_ledger::{
     Descriptor, Response, State, encode, encode_frame, op_id, sign_op,
@@ -17,7 +14,6 @@ use deve_model::{
     request::{Command, RequestV1, Splice},
 };
 use std::cell::Cell;
-use support::{World, actor, key, repo, seed};
 
 thread_local! {
     static SIGNED: Cell<usize> = const { Cell::new(0) };

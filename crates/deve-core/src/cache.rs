@@ -1216,11 +1216,68 @@ impl Views {
 #[cfg(all(test, feature = "testkit"))]
 mod tests {
     use super::*;
-    use crate::allocations;
+    use crate::{
+        allocations,
+        support::{World, key, repo},
+    };
+    use deve_ledger::{Descriptor, encode_frame, store::Store};
+    use deve_model::NodeId;
+
+    /// The replica of a few characters, as a store gives it.
+    fn text_view() -> TextView {
+        let dir = tempfile::tempdir().unwrap();
+        let w = World::build();
+        let descriptor = Descriptor {
+            root_key: key("R"),
+            nonce: [0; 16],
+        };
+        let clock = || Some(0);
+        let mut store = Store::create(
+            dir.path(),
+            &descriptor,
+            repo("R1"),
+            Default::default(),
+            &clock,
+        )
+        .unwrap();
+        for name in ["g1", "g4", "c0", "t0"] {
+            let f = w.get(name);
+            let frame = encode_frame(&f.body, &f.signature);
+            store.deliver(&frame, &clock).unwrap();
+        }
+        let doc = NodeId(w.id("c0").0);
+        let heads = Frontier::from([w.id("t0")]);
+        let view = store
+            .reader()
+            .at_cut(|cut| cut.text_view(doc, &heads, BranchId::MAIN))
+            .unwrap();
+        view.expect("t0 is admitted").0
+    }
+
+    fn empty(position: DeliveryPosition) -> Views {
+        Views {
+            budget: u64::MAX,
+            bytes: 0,
+            use_id: 0,
+            by_use: BTreeSet::new(),
+            entries: BTreeMap::new(),
+            texts: BTreeSet::new(),
+            main: None,
+            applied: position,
+            tip: position,
+            work: ViewWork::default(),
+            marks: BTreeMap::new(),
+            mark_commits: MARK_COMMITS,
+            interest: Interest::default(),
+            visits: std::cell::Cell::new(0),
+            spoil_update: false,
+        }
+    }
 
     /// What the entries charge covers what the cache frees with them: their
-    /// replicas and heads, a fixed view's key, and the nodes of the three
-    /// trees that index them, also after removals have thinned the nodes.
+    /// replicas and heads, a fixed view's key, and in the three indexes, entry
+    /// for entry, all but the roots. At most one node of each index lies beside
+    /// the budget. The entries go in and out as the cache does it.
     #[test]
     fn entries_charge_their_places_in_the_indexes() {
         let position = DeliveryPosition {
@@ -1228,60 +1285,89 @@ mod tests {
             number: 0,
             fingerprint: [0; 32],
         };
+        let view = text_view();
+        // A node of a std B-tree of `item`s, with the edges of an internal one.
+        let node = |item: usize| (16 + 11 * item).next_multiple_of(16) + 12 * size_of::<usize>();
+        let slots =
+            node(size_of::<CacheKey>() + size_of::<Entry>()) + node(size_of::<(u128, CacheKey)>());
+        let text_slots = node(size_of::<(Key, u64)>());
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(slots + text_slots, 3_680, "the bytes P6 names");
+        let (slots, text_slots) = (slots as u128, text_slots as u128);
+        let roots = slots + text_slots;
+        let key: Key = (ViewTarget::Tree, BranchId::MAIN);
+        let cache_key = |i: u64| match i % 3 {
+            2 => {
+                let mut name = [0; 32];
+                name[..8].copy_from_slice(&i.to_be_bytes());
+                Fixed(key, Arc::new(Frontier::from([OpId(name)])))
+            }
+            _ => At(key, i),
+        };
+        // Every third entry holds a text, which `texts` indexes too.
+        let entry = |i: u64| {
+            let mut cut = Cut::new(position);
+            if i.is_multiple_of(3) {
+                cut.view = Some(CutView::Text(Box::new(view.clone())));
+            }
+            Entry {
+                replica: Replica::Cut(Box::new(cut)),
+                heads: Frontier::from([OpId([1; 32])]),
+                used: u128::from(i),
+                charge: None,
+            }
+        };
+        let live = || allocations::snapshot().live;
         for n in [1_u64, 2, 6, 11, 12, 100, 1000] {
-            for keep in [1, 3] {
-                let mut entries = BTreeMap::new();
-                let mut by_use = BTreeSet::new();
-                let mut texts = BTreeSet::new();
-                for i in 0..n * keep {
-                    let key: Key = (ViewTarget::Tree, BranchId::MAIN);
-                    let heads = Frontier::from([OpId([1; 32])]);
-                    let cache_key = match i % 2 {
-                        0 => At(key, i),
-                        _ => {
-                            let mut name = [0; 32];
-                            name[..8].copy_from_slice(&i.to_be_bytes());
-                            Fixed(key, Arc::new(Frontier::from([OpId(name)])))
-                        }
-                    };
-                    let entry = Entry {
-                        replica: Replica::Cut(Box::new(Cut::new(position))),
-                        heads,
-                        used: u128::from(i),
-                        charge: None,
-                    };
-                    by_use.insert((entry.used, cache_key.clone()));
-                    texts.insert((key, i));
-                    entries.insert(cache_key, entry);
+            // None kept, which leaves empty roots; all; one in four.
+            for keep in [0, 1, 4] {
+                let made = n * keep.max(1);
+                let mut views = empty(position);
+                let before = live();
+                for i in 0..made {
+                    views.insert(cache_key(i), entry(i));
                 }
-                // Keeps one in `keep`, spread over the nodes.
-                let gone: Vec<_> = by_use
-                    .iter()
-                    .filter(|(used, _)| used % u128::from(keep) != 0)
-                    .cloned()
-                    .collect();
-                for (used, cache_key) in &gone {
-                    by_use.remove(&(*used, cache_key.clone()));
-                    entries.remove(cache_key);
-                    texts.remove(&((ViewTarget::Tree, BranchId::MAIN), *used as u64));
+                for i in (0..made).filter(|i| keep == 0 || i % keep != 0) {
+                    views.remove(&cache_key(i));
                 }
-                drop(gone);
-                let views = |key: &CacheKey, entry: &Entry| {
-                    let fixed = match key {
-                        Fixed(_, f) => Views::fixed_charge(f),
-                        _ => 0,
-                    };
-                    entry.charge().unwrap() + fixed + TEXT_SLOT
-                };
-                let charged: u64 = entries.iter().map(|(k, e)| views(k, e)).sum();
-                // Once a tree, what its root may hold beyond its items' shares.
-                let roots = 4 * (SLOT + TEXT_SLOT);
-                let before = allocations::snapshot().live;
-                drop((entries, by_use, texts));
-                let held = before.wrapping_sub(allocations::snapshot().live) as u64;
+                let held = live().wrapping_sub(before) as u128;
                 assert!(
-                    held <= charged + roots,
-                    "{n} of {keep}: {held} held, {charged} charged"
+                    held <= views.bytes + roots,
+                    "{n} of {keep}: {held} held, {} charged",
+                    views.bytes
+                );
+                // Each kind of index alone: the entries move aside, so that only
+                // nodes are freed.
+                let kept = views.entries.len() as u128;
+                let places: u128 = views
+                    .entries
+                    .iter()
+                    .map(|(k, e)| {
+                        let fixed = match k {
+                            Fixed(_, f) => Views::fixed_charge(f),
+                            _ => 0,
+                        };
+                        // What was charged, less the replica, the heads and the key.
+                        u128::from(e.charge.unwrap() - fixed - (e.charge().unwrap() - SLOT))
+                    })
+                    .sum();
+                let slot_places = kept * u128::from(SLOT);
+                let mut aside = Vec::with_capacity(views.entries.len());
+                let before = live();
+                aside.extend(std::mem::take(&mut views.entries));
+                drop(std::mem::take(&mut views.by_use));
+                let nodes = before.wrapping_sub(live()) as u128;
+                assert!(
+                    nodes <= slot_places + slots,
+                    "{n} of {keep}: {nodes} in nodes, {slot_places} charged for slots"
+                );
+                let before = live();
+                drop(std::mem::take(&mut views.texts));
+                let nodes = before.wrapping_sub(live()) as u128;
+                let text_places = places - slot_places;
+                assert!(
+                    nodes <= text_places + text_slots,
+                    "{n} of {keep}: {nodes} in text nodes, {text_places} charged for them"
                 );
             }
         }

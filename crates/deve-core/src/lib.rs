@@ -6,6 +6,10 @@
 mod allocations;
 mod cache;
 mod command;
+/// The ledger tests' fixture world, for the lib tests that need a real store.
+#[cfg(test)]
+#[path = "../../deve-ledger/tests/common/mod.rs"]
+mod common;
 #[cfg(feature = "testkit")]
 pub mod diff;
 #[cfg(not(feature = "testkit"))]
@@ -15,6 +19,9 @@ mod events;
 mod read;
 mod rope;
 mod stream;
+#[cfg(test)]
+#[path = "../../deve-ledger/tests/support/mod.rs"]
+mod support;
 mod version;
 mod wide;
 
