@@ -1,6 +1,6 @@
 # Phase 3 spec: acceptance rows, and where the old behaviours go
 
-- **Status:** a proposal of 2026-12-24, revised on 2026-12-25 after two reviews. The plan is [3.md](3.md).
+- **Status:** of 2026-12-24, revised on 2026-12-25 after two reviews. The owner approved its questions (D125). The plan is [3.md](3.md).
 - **Read at `main` 9cb72b8e1:** the roadmap's gates, ADR 0022 and [2-p8.md](2-p8.md).
 
 ## Rows for `flows.toml`
@@ -22,7 +22,7 @@ Each part enters its rows in the change that builds the flow. All have `phase = 
 | `folder_save_before_swap` | A save `E` just before the swap of `N`, and a kill at every step after it: `E` is entered exactly once, by the external editor, on the version that the file held, and the author of `N` is unchanged. The same if `E` is exactly the beginning of `N`. If `E` is empty, a candidate has it. | A1 | M2 | `cli` | publish, A publish |
 | `folder_kill_every_step` | Killed at every step of a publish, or with each call failing once, and no save outside, the host adds no op, and the file, the record and the document agree in the end. | A1 | M2 | `cli` | publish, After a crash |
 | `folder_two_renames` | The same two on HFS+, and a file made in the gap is not replaced but entered. Lane `macos`, on a disk image. | No exchange (D120) | M2 | `cli` | publish, A publish |
-| `folder_windows_1177` | After error 1177 of `ReplaceFileW`, and a kill in that state, the document's file is there again and no text is missing. Lane `external`. | 1177 | M2 | `external` | publish, A publish |
+| `folder_windows_1177` | After error 1177 of `ReplaceFileW`, and a kill in that state, the document's file is there again and no text is missing. Lane `external`, `phase = "6b"`. | 1177 | 6b | `external` | publish, A publish |
 | `folder_blocked_document` | While one document's path is blocked and another's file is no text, edits of a third are confirmed and reach its file. | A3 | M6 | `cli` | host, Who does what |
 | `folder_two_sources` | Two devices each made `计划.md`. Whichever order their entries arrive in, both texts are in the folder in two files, and both read back. | names | M4 | `ipc` | names, Two nodes for one name |
 | `folder_interleaved` | Edits by the CLI and saves of files alternate, the host is restarted between them, and content and authors are right at the end. | both | M6 | `cli` | intake, What is written |
@@ -76,7 +76,7 @@ Each part enters its rows in the change that builds the flow. All have `phase = 
 | `folder_power` | A virtual machine loses its power at random moments of publishes and saves: after its start no text that `fsync` had confirmed is missing. Lane `external`. | M7 | `external` | publish, Why nothing is lost |
 | `folder_memory` | Observation: resident memory of the host with 10,000 documents, at rest and during the intake of the largest file, and the size of the old files over a day of edits. Lane `external`. | M7 | `external` | host, Memory |
 
-**Windows and a loss of power** need a machine that this project does not have now. For Windows see Q11 in [3.md](3.md#questions-for-the-owner): the state that 1177 leaves is tested on macOS and Linux by `folder_two_renames`.
+**Windows and a loss of power** need a machine that this project does not have now. The gate on error 1177 is Phase 6b's (D125). The state that it leaves is tested on macOS and Linux by `folder_two_renames`.
 
 ## Where the old behaviours go
 
@@ -89,15 +89,15 @@ The 21 parts that `2-p8.md` gives to Phase 3, and what other texts left to it.
 | STORE-006b | Bytes of the files round-trip | `folder_bytes` |
 | STORE-007 | The watcher | host, Watcher and scan |
 | STORE-008 | The folder is rebuilt from the ledger | `deve folder restore` (`folder_restore`) |
-| STORE-013a | What a broken folder or watcher blocks, and must leave alone | host, When something fails. **Changed:** it blocks nothing in the ledger (Q12) |
+| STORE-013a | What a broken folder or watcher blocks, and must leave alone | host, When something fails. **Changed:** it blocks nothing in the ledger (D125) |
 | STORE-014A.e, REPO-FEAT-05a | The watcher cannot start for a new repository | A repository has no folder at first. `attach` succeeds, and scans replace the watcher (`folder_watcher_failed`) |
 | STORE-015a, doc_edit_confirmed_op.d | An edit stays confirmed when its file cannot be written; the fault lasts until repaired | `folder_write_fails` |
 | STORE-016 | The watcher's bounded capture and rescan | host, Watcher and scan: events are hints in a bounded queue, and full means scan |
 | STORE-024 | A path stays inside the folder | `folder_inside` |
 | STORAGE-FEAT-04 | Ignored files do not come in | `folder_ignore` |
 | STORAGE-FEAT-05 | A directory deleted outside shows as a change | `folder_deleted_outside` |
-| STORAGE-FEAT-06a | A failed watcher stops the writes that need the folder, and no read | `folder_watcher_failed`. **Changed:** no write of the ledger needs the folder (Q12) |
-| repo_file_operations.f | A broken folder stops file operations | **Not carried over (Q12).** Operations on documents go to the ledger, and the folder follows when it can. Refusing them protected the files when they held the state |
+| STORAGE-FEAT-06a | A failed watcher stops the writes that need the folder, and no read | `folder_watcher_failed`. **Changed:** no write of the ledger needs the folder (D125) |
+| repo_file_operations.f | A broken folder stops file operations | **Not carried over (D125).** Operations on documents go to the ledger, and the folder follows when it can. Refusing them protected the files when they held the state |
 | cli_export_inspect.d | The whole notebook as Markdown files | `attach` on an empty folder (`folder_restore`) |
 | cli_projection_workspace_indexing | Choose the folder, scan it, watch it | `attach`, `scan`, `status` |
 | cli_repair_admin.c | Restore the files | `deve folder restore` |
@@ -111,7 +111,7 @@ The 21 parts that `2-p8.md` gives to Phase 3, and what other texts left to it.
 | B5 G9 | Choose a base that can be represented | intake, A text that cannot be entered: the document pauses, no base is shrunk |
 | S2 §2.5 | Case folding and clashes of the file system | names |
 | `2-p5.md`, step 5e | Whether anything reads the tree inside a batch of late tree ops | Nothing does. The folder thread reads the tree after a commit, and once for many commits |
-| `2-p6.md`, D98 | A restored store gives commit numbers again | Records name versions and hashes (publish, What is stored). Between repositories that sync it is Phase 5's question; the host guide says Phase 3 and needs that correction |
+| `2-p6.md`, D98 | A restored store gives commit numbers again | Records name versions and hashes (publish, What is stored). Between repositories that sync it is Phase 5's question; and the host guide says so |
 | ADR 0027 | A repository with no folder, and how one is turned on | host, iOS |
 | Audit, finding 1 | A version of the rules for what this phase needs | None is needed |
 | Audit, finding 3 | Files that are not documents | names, Files that are not documents |

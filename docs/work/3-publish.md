@@ -1,8 +1,8 @@
 # Phase 3 spec: the folder's state, and how a file is published
 
-- **Status:** a proposal of 2026-12-24, revised on 2026-12-25 after two reviews. The plan is [3.md](3.md). Nothing of it is built.
+- **Status:** of 2026-12-24, revised on 2026-12-25 after two reviews. The owner approved its questions (D125). The plan is [3.md](3.md). Nothing of it is built.
 - **Evidence:** the trials of file systems and editors ([RESULTS](../../experiments/projection-trials/RESULTS.md)); the model of a publish ([README](../research/2026-12-24-projection-publish/README.md)).
-- **Decided:** [D120](3.md#decided). The fixed time and the bound on the disk are proposed.
+- **Decided:** [D120 and D125](3.md#decided).
 
 `P` is a document's file, `S` the staged file that takes its place, and an **old file** is what lay under `P` before. A **version** is a Frontier of the document's text on one branch. `MAIN` is the document's main version now.
 
@@ -36,7 +36,7 @@ The tables lie in the store's file, so that an op taken from a file and the chan
 | `folder_marks` | document, number | The [marks](3-intake.md#marks), the newest 1,000 of each document |
 | `folder_kept` | document, hash | Bytes that could not be entered ([below](#bytes-that-are-not-a-text)) |
 
-- **`attach` creates the tables,** and S1's schema version stays 1: a store without them has no folder. A program of Phase 2 that opens a store with them does not look at them, and what it writes is pending for the next program that knows them. The name `projection_pending`, which S1 reserves, stays unused: such a row would be a second copy of a comparison.
+- **`attach` creates the tables,** and S1's schema version stays 1: a store without them has no folder. A program of Phase 2 that opens a store with them does not look at them, and what it writes is pending for the next program that knows them. The name `projection_pending`, which S1 had reserved, is given up: such a row would be a second copy of a comparison.
 - **What is pending after a restart** is found by one pass over `heads` and the records, without loading a text. While the host runs, each commit says which documents it touched.
 - **Equal text is no write.** If `MAIN` has the bytes that the record names, only the record's version moves.
 - **The records name versions and hashes,** never commit numbers, which a restored store gives out again (D98).
@@ -61,7 +61,7 @@ notes/                 the folder
 **Attaching a folder** (`deve folder attach DIR`):
 
 1. The folder is a directory of ours, not inside another attached folder, and its `folder.json` is missing or names this store. Otherwise `FolderBoundElsewhere`. So a folder that a sync tool copied to a second device is not taken over by the host there.
-2. The host **tries whether a lock holds**, here and at each start: it makes a file and locks it in the same call, and tries with a second handle after a second. If the second gets the lock too: `FolderUnsupported`. *Proposed, for the owner (Q16); [why](#one-host-in-the-folder).* Then it takes its own lock.
+2. The host **tries whether a lock holds**, here and at each start: it makes a file and locks it in the same call, and tries with a second handle after a second. If the second gets the lock too: `FolderUnsupported` ([why](#one-host-in-the-folder)). Then it takes its own lock.
 3. It **tries** the file system, with files of its own in `.deve/new/`: the exchange, else the rename that does not replace. With neither: `FolderUnsupported`, which names the operation and the file system. Its name decides nothing.
 4. It tries whether a file keeps its inode and birth time through these, and says "no identity" if not ([3-names.md](3-names.md#what-a-scan-finds)).
 5. It tries whether it can ask if a file is open elsewhere: it holds one open, then only maps one, and asks each time. The answers must be yes, yes, and afterwards no.
@@ -105,9 +105,21 @@ A store can be put back from a backup without the folder, the folder without the
 - **A file that belongs to no document** becomes a new one after both. So documents that were deleted or renamed since a copy of the folder come back from it as new ones.
 - **Both do nothing while this CLI's journal has open requests** for this repository. They name them and answer `NeedsConfirmation`, with a terminal or without. The user settles each with `deve request resend` or `abandon` (S2 §1.8), and calls again. A request that is sent after the files were read may enter a text twice. Nothing is sent unasked (D101), and the journals of others are not seen.
 
-**A restore can go unnoticed,** if the copy is from the same run, or from the one before and the host was killed between steps 2 and 4 above. Then the files are read as always. *Proposed, for the owner (Q15):* older texts that come back so are edits with the mark [`TakenBack`](3-intake.md#marks), since a `git checkout` of an older version looks the same and is meant. Nobody needs a backup of the folder: `deve folder restore` writes the files from the ledger, and the guide has to say so.
+**A restore can go unnoticed,** if the copy is from the same run, or from the one before and the host was killed between steps 2 and 4 above. Then the files are read as always. Older texts that come back so are edits with the mark [`TakenBack`](3-intake.md#marks), since a `git checkout` of an older version looks the same and is meant. Nobody needs a backup of the folder: `deve folder restore` writes the files from the ledger, and the guide has to say so.
 
-**What a restore costs** is listed in Q13 of [3.md](3.md#questions-for-the-owner), for the owner: some promises do not hold across it. If store and folder are put back from one moment, the notebook is as at that moment, and the model has that with a copy from every step.
+### What a restore costs
+
+Some promises do not hold across it. The owner has accepted these consequences (D125):
+
+- **(a)** A confirmed edit that neither the ledger nor the folder still has is gone.
+- **(b)** A text can stand twice: the restored ledger lacks a request that had reached the file, the text comes in from the file, and a client that never got its answer sends the request again.
+- **(c)** What only the lost ledger had comes back with the external editor as its author.
+- **(d)** A folder put back alone, if nobody notices or the user calls it right, takes documents back to older texts and puts those that are newer than the copy into the trash. Documents that were deleted or renamed since come back from it as new ones, whatever the user answers.
+- **(e)** Copies of store and folder from two moments of one run cannot be told from a run that went on, and (a) to (d) hold unnoticed.
+- **(f)** Store and folder put back from one moment are the notebook as at that moment, and everything later is gone. The model has this with a copy from every step.
+- **(g)** The host has to be stopped before anything is put back.
+
+Against (b) and (c) the folder could hold the receipts of the last requests too. That would be a second durable copy, on a disk that others write to.
 
 ## A publish
 
@@ -128,7 +140,7 @@ It starts when the text of `MAIN` is not what the record says is in the file, at
 - **`P` has exactly the bytes of the version of step 3 at the moment of the swap.** An edit that was confirmed since then is pending, and is published next. So step 7 asks only whether this publish is still open, and not what `MAIN` is by now. Nothing can be promised for any later moment, since any program may write.
 - **Step 5 takes whatever is there.** If an editor saved just before, its text is now the old file, and step 8 takes it in. Step 1 only spares a swap that would be followed by an intake. If `P` turns out to be a directory or a link, it is swapped back.
 - **Step 5c finds a new `P`** (`EEXIST`): an editor made it in between. Nothing is overwritten. The publish ends [as after a failed call](#after-a-crash-or-a-failed-call).
-- **A file with a second hard link** is not published over: the other name would keep the old text and nobody would see it. `status` says `HardLinked`, and what is saved through either name is taken in. *Proposed, for the owner (Q14).*
+- **A file with a second hard link** is not published over: the other name would keep the old text and nobody would see it. `status` says `HardLinked`, and what is saved through either name is taken in.
 - **Several documents can share the transactions** of steps 3 and 7. `attach` and `restore` publish in groups of 64.
 - **On Windows** `ReplaceFileW` with a backup name does step 5. Error 1177 leaves `P` missing, the old file under the backup's name and `S` in place, as after step 5a. Errors 1175 and 1176 change no name. All of this was read, not tried.
 - **"The publish is complete"** (architecture §6) means that the old file's row is settled. The record moves before that, at step 7.
@@ -174,8 +186,6 @@ Everything in `old/` leaves the disk by this procedure and by no other. In this 
 
 - **The ten minutes protect** a save that was under way at the swap, and a program that keeps the file open and writes again within them. **They do not protect** one that writes later than that: its text is lost, without a sign. The model reproduces this limit. Each editor that was tried opens the file for the save and closes it. A program that appends to a log does not, and one that maps the file may not.
 
-**Proposed, for the owner:** the ten minutes and the numbers below (Q8).
-
 ### The disk it costs
 
 - **Where it can be asked,** one old file for a moment. A program that holds files open can keep them there **without any limit in time**, and the host does not delete them.
@@ -197,7 +207,7 @@ ADR 0022 §3 fixes the properties. A tracked file, or an old file, that is not v
 | At `P`, with or without a pending version | One transaction keeps the bytes and pauses the document. Nothing is published over them | By itself, when `P` is a text of up to 16 MiB again: taken in once, [like any saved text](3-intake.md) |
 | In an old file, after a swap or by a late write | The same transaction for the old file, whose row then expects these bytes. The record stays as step 7 left it | Only by `deve folder resume DOC`. That ends the pause and does nothing else. What `P` holds is taken in after it |
 
-- **The pause is durable with the bytes,** in one transaction, and a version of the bytes counts as observed when that has returned. If another program replaces them before, or a crash comes between, they were overwritten outside before the host had them. ADR 0022 promises to keep every observed version, and needs this sentence.
+- **The pause is durable with the bytes,** in one transaction, and a version of the bytes counts as observed when that has returned. If another program replaces them before, or a crash comes between, they were overwritten outside before the host had them. This is what ADR 0022 means by an observed version (D125).
 - **Two more ways out for bytes at `P`,** since they are kept. If the user deletes the file, the pause ends and the rule for a [missing file](3-names.md#a-file-is-gone) applies. `deve folder restore DOC` writes the document's text. The file becomes an old file, and its row expects the bytes that were kept, so they do not pause the document again.
 - **While a document is paused** no op comes from its file and nothing is written to it. Edits in the app go on. Other documents are not affected.
 - **Every version that was observed stays** in `folder_kept`, also a later one through an old descriptor, until `deve folder kept discard`. `deve folder kept export` writes one out byte for byte. They lie in the store, so a backup has them.

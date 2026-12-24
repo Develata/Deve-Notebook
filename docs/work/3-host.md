@@ -1,6 +1,6 @@
 # Phase 3 spec: the folder in the host, its commands, and iOS
 
-- **Status:** a proposal of 2026-12-24, revised on 2026-12-25 after two reviews. The plan is [3.md](3.md). Nothing of it is built.
+- **Status:** of 2026-12-24, revised on 2026-12-25 after two reviews. The owner approved its questions (D125). The plan is [3.md](3.md). Nothing of it is built.
 - **No number here has been measured.** They are measured once, at acceptance (D68).
 
 ## Who does what
@@ -68,7 +68,7 @@ One **folder thread** beside the engine thread of Phase 2. A host has one reposi
   4. The process ends itself, at the latest 5 seconds after that, in whatever step the folder thread is. The rules of a crash hold.
 
   **A call into a file system that does not answer can keep the system from ending the process.** The store is closed by then, but the lock on the folder is held until the process is gone. Another host answers `FolderInUse` and tries again.
-- **A spawned host with a folder does not stop after ten minutes without a client.** Otherwise a save in the editor would be entered only when the next `deve` command runs. After a reboot the first `deve` command starts it, until Phase 6 brings an app that does. **Proposed, for the owner (Q9).**
+- **A spawned host with a folder does not stop after ten minutes without a client.** Otherwise a save in the editor would be entered only when the next `deve` command runs. After a reboot the first `deve` command starts it, until Phase 6 brings an app that does.
 
 ## Who signs
 

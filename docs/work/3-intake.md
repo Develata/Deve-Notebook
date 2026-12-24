@@ -1,6 +1,6 @@
 # Phase 3 spec: how a file saved outside becomes an edit
 
-- **Status:** a proposal of 2026-12-24, revised on 2026-12-25 after two reviews. The plan is [3.md](3.md). Nothing of it is built.
+- **Status:** of 2026-12-24, revised on 2026-12-25 after two reviews. The owner approved its questions (D125). The plan is [3.md](3.md). Nothing of it is built.
 - **Evidence:** the comparison of diffs and the rule for the version ([README](../research/2026-12-24-projection-diff/README.md), also on where the script differs from this text; when a text is taken is in no model); the model of a publish ([README](../research/2026-12-24-projection-publish/README.md)); the editors in the trials ([RESULTS](../../experiments/projection-trials/RESULTS.md)).
 
 `E` is the text that was read, from `P` or from an old file. `N` is the version that its record or row names. `MAIN` is the document's main version now.
@@ -22,7 +22,7 @@ Nearly every editor truncates the file and writes it again, so a scan can find i
 
 - **Why the block.** A program that is killed or meets a full disk stops at the end of a block (inferred; no editor was killed in the trials).
 - **A cut inside a character** makes bytes that are no text. ADR 0022 pauses the document then, and it goes on with the next whole save ([3-publish.md](3-publish.md#bytes-that-are-not-a-text)).
-- **A user who empties a file on purpose** finds the old text there again after a minute. To empty the document, delete the text in the app, use `deve doc edit`, or delete the file. **Proposed, for the owner (Q4):** taken as an edit at once, an editor that dies during a save would empty the document on every device.
+- **A user who empties a file on purpose** finds the old text there again after a minute. To empty the document, delete the text in the app, use `deve doc edit`, or delete the file. Taken as an edit at once, an editor that dies during a save would empty the document on every device.
 
 ## Which version it is an edit of
 
@@ -77,7 +77,7 @@ A **piece** is a run of text that came to the file, or went from it, between two
 | 24 bytes | A shorter passage that somebody types anew rules out no version, and a longer one that is pasted from elsewhere may rule out the right one. Either way there is a mark |
 | The nearest version, with words that came twice | The app replaced `b` by `XY`. A program that still has `b` types `XY` after it. That looks like an edit of the new text which puts `b` back, and `b` is there again, with the mark `TakenBack` |
 
-**Proposed, for the owner (Q2).** The shares are of 1,500 random histories for each kind of writer; the kinds are not equally common.
+**What was not taken.** The shares are of 1,500 random histories for each kind of writer; the kinds are not equally common.
 
 - **Always an edit of `N`** undid an edit of the app in nearly every history in which the writer had an older version.
 - **Always the nearest, and nothing else,** keeps 80 % of what a writer deletes whole on purpose, also in its own last save.
@@ -91,7 +91,7 @@ Point 3 has two readings, and the bytes are the same:
 - Somebody deletes exactly the paragraph that an agent has just written, undoes, or checks out an older version.
 - A program saves an old buffer unchanged, or saves its text, and saves the same text once more after the host has published.
 
-**Proposed, for the owner (Q3): the first reading, with the mark `TakenBack`.** It is what people do every day with an agent in the same document. The second needs a program that neither loads the changed file again nor asks before it overwrites it. The text that was taken back stays in the history, and the mark shows it.
+**The first reading holds, with the mark `TakenBack`.** It is what people do every day with an agent in the same document. The second needs a program that neither loads the changed file again nor asks before it overwrites it. The text that was taken back stays in the history, and the mark shows it.
 
 The alternatives, to keep the app's text or to ask, bring a paragraph back each time that somebody deletes it in the editor.
 
@@ -114,9 +114,7 @@ The alternatives, to keep the app's text or to ask, bring a paragraph back each 
 
 ### What counts as ambiguous
 
-ADR 0022 says: "If alignment is ambiguous (for example, duplicate lines), the change becomes a candidate branch." Read by the letter, adding an item to a list of equal items would be a question each time.
-
-**Proposed, for the owner (Q5): an ambiguity counts only where a concurrent change makes it matter.** If nobody else changed the place, each alignment gives the same text, and the leftmost is taken. If `MAIN` changed the range over which a change can slide, the alignments give different texts. That is S2's `AmbiguousSlide`, and it is asked, on whatever version the edit is made. The ADR's sentence needs that addition.
+**An ambiguity counts only where a concurrent change makes it matter** (ADR 0022 §2). If nobody else changed the place, each alignment gives the same text, and the leftmost is taken. If `MAIN` changed the range over which a change can slide, the alignments give different texts. That is S2's `AmbiguousSlide`, and it is asked, on whatever version the edit is made. If every ambiguity counted, adding an item to a list of equal items would be a question each time.
 
 ## What is written
 
@@ -128,7 +126,7 @@ An intake is no request: nobody waits for an answer, and the record makes sure t
 - **Before the transaction** the host makes the file and its directory durable ([why](3-publish.md#why-nothing-is-lost-or-entered-twice)).
 - **It is one transaction,** as a request is in Phase 2 (S1 §5), and the engine does nothing else meanwhile. Taking a save in by parts was left out: between two parts the record would name a version that the file never held. So [its size is bounded](#a-text-that-cannot-be-entered).
 - **It gets a commit number, a `delivery` row and events** like every transaction that admits ops, so clients see it as any other edit.
-- **The document may be in the trash** when an old file of it is read. The text is then entered there, as history. S2 refuses that to a request (`TargetTrashed`); this is an exception for the folder.
+- **The document may be in the trash** when an old file of it is read. The text is then entered there, as history. S2 §2.3 refuses that to a request, and excepts the folder.
 
 ### A text that cannot be entered
 
@@ -139,7 +137,7 @@ Two kinds. The host keeps the bytes in `folder_kept`, pauses the document with t
 | `TooManyChanges` | The edit needs more than **100,000 ops**. A short insertion is an op of its own, so a file with 1.3 million lines that gets CRLF would need 1.3 million. That is more than 800 MB. Without a bound it could fill the store's disk or the memory, and again at each start | `deve folder restore DOC` writes the document's text again, and `kept export` gives out what was saved. The user makes the change in steps |
 | `BaseNotRepresentable` (B5, G9) | The version has more than about 32,000 heads and cannot be the base of an op. No later op changes that, and the host does not take a smaller base by itself | The same two commands give the bytes back, but **no edit of this document can be entered any more, from the app neither.** ADR 0025 accepts that. The text goes on as a new document, under another name |
 
-- **100,000 is the host's own limit,** for one transaction of a folder, and sits in no format. A small insertion has a frame of about 310 bytes (S2 §2.2, S1 §3), and its indexes took 330 in P2d's stream (`2-p2d.md`, D44: 156.4 × 2.097). That makes 64 MB, and there is room for much more in the [256 MB that have to be free](3-publish.md#the-disk-it-costs) before anything is entered. M7 measures it, and how long the engine is held. For names see [What a scan finds](3-names.md#what-a-scan-finds). **It goes with question 3 of P5,** which left a limit on the ops of a request open until P6 has measured. If a request gets one, this is the same. *Proposed, for the owner (Q17).*
+- **100,000 is the host's own limit,** for one transaction of a folder, and sits in no format. A small insertion has a frame of about 310 bytes (S2 §2.2, S1 §3), and its indexes took 330 in P2d's stream (`2-p2d.md`, D44: 156.4 × 2.097). That makes 64 MB, and there is room for much more in the [256 MB that have to be free](3-publish.md#the-disk-it-costs) before anything is entered. M7 measures it, and how long the engine is held. For names see [What a scan finds](3-names.md#what-a-scan-finds). **A request has no such limit yet:** that is question 3 of P5, open until P6 has measured. If it gets one, this is the same.
 
 **Who wrote it (D121).** The author is an actor of kind external editor, one for each device. Its label is the device's label and nothing more. The actor's kind already says that the text came from a file, and a client says so in the language of its user. A label is signed, so an English "files on" in it would stay for good. The device's key signs. See [3-host.md](3-host.md#who-signs) for its grant.
 
@@ -171,4 +169,4 @@ A mark tells the user that a save outside met an edit by someone else, or that t
 
 - **A mark is a note on this device:** the save's ops, the reason and the range. `deve folder marks` lists them and shows the text in question, and clears one. The newest 1,000 of a document stay.
 - **`SavedOver` is apart.** Whoever rewrites a passage in an editor makes one, and only two programs on one file make it worth a look. `deve folder marks --saved-over` lists the newest 100 of a document; they are not in the count of `repo.status`.
-- **Why not in the ledger.** Op v1 has no kind for it, and a mark says nothing that the ops do not say: Phase 4's review can show the same from them on every device. **Proposed, for the owner (Q10).** The alternative is a new kind of op, which would sync that somebody has read a mark.
+- **Why not in the ledger.** Op v1 has no kind for it, and a mark says nothing that the ops do not say: Phase 4's review can show the same from them on every device. A new kind of op would only sync that somebody has read a mark.

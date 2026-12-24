@@ -1,6 +1,6 @@
 # Phase 3 spec: names, directories, and files that are not documents
 
-- **Status:** a proposal of 2026-12-24, revised on 2026-12-25 after two reviews. The plan is [3.md](3.md). Nothing of it is built.
+- **Status:** of 2026-12-24, revised on 2026-12-25 after two reviews. The owner approved its questions (D125). The plan is [3.md](3.md). Nothing of it is built.
 - **Evidence:** the tables "Names", "Which file it is" and "How editors save" of the trials ([RESULTS](../../experiments/projection-trials/RESULTS.md)); [the model of names](../research/2026-12-25-projection-names/README.md), for [what a scan finds](#what-a-scan-finds), [a file is gone](#a-file-is-gone) and [what the ledger does](#what-the-ledger-does-to-the-folder). The rest of this file has not been modelled.
 
 Three rules carry the rest:
@@ -26,7 +26,7 @@ ADR 0022 §3: a regular file whose name ends in `.md`, in any case of the letter
 |---|---|
 | An ignore rule starts to cover it, or its name in the ledger begins with a dot | The record is **frozen**: nothing is read and nothing is published. The document lives on in the ledger. `status` lists it as `Ignored`. When the rule goes, the file is looked at as after a restart, with the record's version as the base |
 | Outside, `a.md` is renamed to `a.txt` | For the notebook the file is gone, and the document goes to the [trash](#a-file-is-gone). `a.txt` is an untracked file and stays |
-| Then a new `a.md` is made | An edit of the old document, if the host has not entered its deletion yet: it did not see the file missing, or not for long enough. Otherwise a new document. Vim's saves look the same, with `a.md~` in the place of `a.txt`. ADR 0022 leaves the binding to this phase, and nothing is lost either way (Q7) |
+| Then a new `a.md` is made | An edit of the old document, if the host has not entered its deletion yet: it did not see the file missing, or not for long enough. Otherwise a new document. Vim's saves look the same, with `a.md~` in the place of `a.txt`. ADR 0022 leaves the binding to this phase, and nothing is lost either way |
 | `a.txt` is renamed back to `a.md`, or to `b.md` | The same file is back: the document leaves the trash, and changes in the file are an edit |
 | In the ledger, `a.md` is renamed to `a.txt` | It stays a document (B5 §A.8). Its file is `a.txt.md`, by the rule for names below |
 
@@ -107,7 +107,7 @@ It becomes a document: a `Move` that creates the node, with a record of an empty
 
 1. **The host has seen it missing in two scans, at least 10 seconds apart,** the last of them just before the transaction, and all old files of the document are settled. Vim, Emacs and git take the file away for a moment at each save. *What happened between two scans the host does not know.* A file that was away for an hour and is there again was never missing for it, and one that was made in the place of another is an edit.
 2. **If the ledger has something that was never in the file,** the file is published again, and the document gets the mark `Kept`. Whoever deleted it had not seen that.
-3. **Otherwise the node goes to `TRASH`,** entered by the external editor (*proposed, for the owner, Q7*). All deletions of one scan have one intent, so one undo brings them back. A directory goes when it is missing and all of its documents went.
+3. **Otherwise the node goes to `TRASH`,** entered by the external editor. All deletions of one scan have one intent, so one undo brings them back. A directory goes when it is missing and all of its documents went.
 4. **The record stays** as long as the node is in the trash, and the rules 1 and 3 above go on for it. So the node leaves the trash if its own file, or one with its content, appears at a document's path. Any other file at the old path is a new document. A node that was put into the trash in the app has no record any more.
 
 **Too much at once is not taken for a deletion.** The folder is **halted** if:
@@ -162,7 +162,7 @@ An image, a PDF, a file of data.
 
 - **A document moved on its own leaves its images behind,** and a relative link to them breaks. ADR 0022 leaves the rewriting of links to a later decision.
 
-**Whether the ledger should keep them** is a question of the model:
+**Whether the ledger should keep them** is a question of the model, and this phase does not need the answer:
 
 | Option | What it gives, and what it costs |
 |---|---|
@@ -170,6 +170,6 @@ An image, a PDF, a file of data.
 | **B. A node of a new kind,** which names the content by its hash | Images sync with the text and have a history. It needs a later rules version, an ADR, and a store for bytes that cannot be rebuilt from the ledger, which touches invariant 1 |
 | **C. The bytes in the ledger's ops** | No second store. But every device holds every version of every image for good, against a server of 512 MB |
 
-**Recommended, for the owner (Q6): A in Phase 3, and B decided before the rules version that brings the adoption receipt is frozen.** That version is the next chance for a new node kind. Nothing in Phase 3 stands in the way of B.
+**Phase 3 has A (D125).** B should be decided before the rules version that brings the adoption receipt is frozen: that version is the next chance for a new node kind. Nothing in Phase 3 stands in the way of B.
 
 **A `.md` file that is no valid UTF-8** is another matter: ADR 0022 has decided it, and [3-publish.md](3-publish.md#bytes-that-are-not-a-text) carries it out.

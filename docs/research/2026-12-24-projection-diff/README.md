@@ -1,6 +1,6 @@
 # From a file saved outside to an edit: which diff, and against which version
 
-**Result.** Three choices for Phase 3's spec (`docs/work/3-intake.md`), all proposed.
+**Result.** Three choices for Phase 3's spec (`docs/work/3-intake.md`), approved by the owner (D125).
 
 1. **The diff compares lines first, then the characters inside the lines that differ.** Diff v1 (`docs/work/2-p5.md`, 6b) gives up on two saves that people make: changing all line breaks of a long file, and indenting 2,000 lines. It then replaces the whole text, and every character loses its identity and its author. Lines first keeps all of them, with no second search algorithm: the same search runs over lines and then over characters.
 2. **Nothing in a saved file says which version its writer had loaded.** The rule takes the nearest of the versions that lay in the file. Taking always the last one undid the host's own edits in every such history. The rule undid one in 0.3 % and asked in 5 %.
@@ -88,7 +88,7 @@ A program loads a version, the host then publishes others, and the program saves
 | Where the list was cut, the host asks | Undone, where the version has left the list | 0.5 % | 93.8 % |
 
 - **No rule can be right for every writer at once.** Who loaded the old version and changes a word elsewhere saves the same bytes as who loaded the last one, deletes all of what came since, and changes that word. If the app wrote that, the rule keeps it. If a save from outside wrote it, the rule takes the new save as it stands. Both put a mark.
-- **The third kind is the price of the second row.** Two programs on one file, one with an old buffer, look like one editor that rewrites its own save. The rule undoes the other program's save there, with a mark. The spec puts this to the owner.
+- **The third kind is the price of the second row.** Two programs on one file, one with an old buffer, look like one editor that rewrites its own save. The rule undoes the other program's save there, with a mark. The owner has accepted that (D125, Q2).
 - **These shares are not frequencies.** The kinds of writer are not equally common, and the script says nothing about how common they are. The last four are made so as to hit the rule where it is weakest.
 
 ### Small cases
