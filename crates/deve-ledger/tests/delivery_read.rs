@@ -14,7 +14,7 @@ mod group_f;
 use deve_ledger::store::codec::RequestKey;
 use deve_ledger::store::{
     Clock, CommitInfo, DeliveryBudget, DeliveryHeads, DeliveryPosition, DeliverySliceLimits,
-    LiveCutInvalid, Options, Reader, Store, StoreError,
+    LiveCutInvalid, Options, Reader, Store, StoreError, frontier_heap_bytes,
 };
 use deve_ledger::{Response, State};
 use deve_model::{BranchId, Frontier, IntentId, NodeId, Op, OpId, Target, request::RequestV1};
@@ -483,6 +483,27 @@ fn prefix_is_rechecked_even_at_tip() {
     );
     assert_eq!(state.position(), at);
     assert_eq!(state.heads(), &[Frontier::from([w.id("c0")])]);
+}
+
+/// The sets the ledger makes, collected and cloned, hold no more than their
+/// bound. The bound is for the emptiest a tree can be.
+#[test]
+fn a_frontiers_bound_covers_what_it_frees() {
+    let name = |i: u64| {
+        let mut id = [0; 32];
+        id[..8].copy_from_slice(&i.to_be_bytes());
+        OpId(id)
+    };
+    for n in 0..200 {
+        let set: Frontier = (0..n).map(name).collect();
+        for set in [set.clone(), set] {
+            let bound = frontier_heap_bytes(&set);
+            let before = allocations::snapshot().live;
+            drop(set);
+            let held = before.wrapping_sub(allocations::snapshot().live);
+            assert!(held <= bound, "{n} names hold {held}, over {bound}");
+        }
+    }
 }
 
 /// What the delivery heads say they hold covers what dropping them frees.

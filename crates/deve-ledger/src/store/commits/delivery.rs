@@ -22,6 +22,23 @@ pub struct DeliveryHeads {
     affected: HashMap<[u8; 49], Vec<usize>>,
 }
 
+/// A bound on what a set of heads holds on the heap: the nodes of a B-tree of
+/// its names at their emptiest, spare room included. It describes the pinned
+/// toolchain's std, and a test holds it against the allocator.
+pub fn frontier_heap_bytes(set: &Frontier) -> usize {
+    if set.is_empty() {
+        return 0;
+    }
+    // The parent pointer, two `u16` and eleven names.
+    let leaf = (12 + 11 * size_of::<OpId>()).next_multiple_of(8);
+    let nodes = 1 + (set.len() - 1) / 5;
+    let inner = match nodes {
+        1 => 0,
+        _ => 1 + nodes.saturating_sub(3) / 6,
+    };
+    nodes * leaf + inner * 12 * size_of::<usize>()
+}
+
 impl DeliveryHeads {
     /// The applied delivery prefix.
     pub fn position(&self) -> DeliveryPosition {
@@ -31,7 +48,7 @@ impl DeliveryHeads {
     /// A bound on what this holds on the heap: the sets, their list and the
     /// index of the groups they follow.
     pub fn heap_bytes(&self) -> usize {
-        let sets: usize = self.heads.iter().map(Frontier::heap_bytes).sum();
+        let sets: usize = self.heads.iter().map(frontier_heap_bytes).sum();
         // The index loses no entry: a table keeps one bucket in eight empty,
         // one in the smallest.
         let index = match self.affected.capacity() {

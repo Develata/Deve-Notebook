@@ -17,6 +17,7 @@ use crate::version::{self, ViewTarget};
 use crate::{Engine, TextRun};
 use deve_ledger::store::{
     DeliveryHeads, DeliveryPosition, LiveCutInvalid, Result, StoreError, TextView, TreeView,
+    frontier_heap_bytes,
 };
 use deve_model::{BranchId, Frontier, OpId, Target};
 
@@ -212,7 +213,7 @@ impl Cut {
 
     /// Estimated bytes, or `None` when the view cannot say.
     pub(crate) fn charge(&self) -> Option<u64> {
-        let ids = |f: &Frontier| f.heap_bytes() as u64;
+        let ids = |f: &Frontier| frontier_heap_bytes(f) as u64;
         let heads = self.heads.as_ref().map_or(0, |h| h.heap_bytes() as u64);
         let step = self
             .step

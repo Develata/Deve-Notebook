@@ -50,6 +50,7 @@ pub use command_cut::CommandFrontier;
 pub use command_cut::{AdmittedHeader, AdmittedKind, CommandCut, CommandReads};
 pub use commits::{
     Admission, CommitInfo, DeliveryHeads, DeliveryPosition, DeliveryStep, LiveCut, LiveCutInvalid,
+    frontier_heap_bytes,
 };
 #[cfg(feature = "testkit")]
 pub use crash::{

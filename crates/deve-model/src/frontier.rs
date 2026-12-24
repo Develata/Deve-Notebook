@@ -38,23 +38,6 @@ impl Frontier {
         self.0.iter()
     }
 
-    /// A bound on what the set holds on the heap: the nodes of a B-tree of
-    /// this many names at their emptiest, spare room included. It describes
-    /// the pinned toolchain's std, and a test holds it against the allocator.
-    pub fn heap_bytes(&self) -> usize {
-        if self.0.is_empty() {
-            return 0;
-        }
-        // The parent pointer, two `u16` and eleven names.
-        let leaf = (12 + 11 * size_of::<OpId>()).next_multiple_of(8);
-        let nodes = 1 + (self.0.len() - 1) / 5;
-        let inner = match nodes {
-            1 => 0,
-            _ => 1 + nodes.saturating_sub(3) / 6,
-        };
-        nodes * leaf + inner * 12 * size_of::<usize>()
-    }
-
     /// Number of named ops.
     pub fn len(&self) -> usize {
         self.0.len()
