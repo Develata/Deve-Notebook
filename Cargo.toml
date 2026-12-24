@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/deve", "crates/deve-model", "crates/deve-crdt", "crates/deve-ledger", "crates/deve-core", "crates/deve-proto-bench", "crates/deve-protocol"]
+members = ["apps/deve", "crates/deve-model", "crates/deve-crdt", "crates/deve-ledger", "crates/deve-core", "crates/deve-proto-bench", "crates/deve-protocol", "crates/deve-render"]
 # Evidence tools with heavy dependencies stay out of the workspace gates.
 exclude = ["tools/loro-diff"]
 resolver = "3"
@@ -76,6 +76,18 @@ redb = "5.0.0"
 # UTF-8 bytes plus a small tree overhead per chunk), charged to the view budget.
 # Rope positions count Unicode scalars, matching F1.
 ropey = "1.6.1"
+# deve-render only (docs/work/6a-render.md, "Dependencies": reasons, memory, size).
+# Exact pins: the dialect's conformance counts and the metrics of formulas
+# belong to one version each.
+comrak = { version = "=1.4.0", default-features = false }
+cosmic-text = { version = "=0.19.0", default-features = false, features = ["std", "swash"] }
+tiny-skia = { version = "=0.12.0", default-features = false, features = ["std", "simd"] }
+ratex-parser = { version = "=0.1.16", default-features = false }
+ratex-layout = { version = "=0.1.16", default-features = false }
+ratex-types = "=0.1.16"
+ratex-font = "=0.1.16"
+ratex-katex-fonts = "=0.1.16"
+unicode-segmentation = "1.13"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
