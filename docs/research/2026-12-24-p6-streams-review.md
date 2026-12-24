@@ -63,3 +63,50 @@ Controls for the four strengthened ones, each failing at its assertion: every co
 - That no pong stays unsent after a wait has no test of its own: the connection that would carry it is gone.
 
 **These fixes have no independent review yet.** They touch `deve-core`, `deve-ledger`, `deve-protocol` and the host.
+
+## The narrow re-review
+
+- **What was reviewed:** the fixes above and those of Codex's review of step 1 ([2-p6-9.md](../work/2-p6-9.md), section 10), at `41594d90c`.
+- **Reviewer:** Codex, read-only, on the difference and the final tree. It built and ran nothing.
+- **Result:** 12 blockers, two should-fixes, gaps in the tests and three points to verify. The session that runs P6 read the code behind the blockers and took all of them, not all with the repair proposed. The rule for this round was to remove a mechanism or a claim rather than add one. None was refuted.
+
+| # | Finding | Answer |
+|---|---|---|
+| 1 | **After a fatal cause the session still takes `stream.open`** until the drain begins, and the pushes it drops count as sent in the next acknowledgement. | Real. The session asks its host whether the store has failed, answers every call `StoreStopped`, those it answers itself included, and asks for no run (`a_failure_stops_every_call_and_every_push`). The count after dropped pushes is not repaired: no acknowledgement reaches it now. |
+| 2 | **A fatal stop can send a clean `Close`,** whose reason was chosen before the cause was recorded. | Real. A queued `Close` carries no reason; the driver reads the shared cause when it hands the frame to the codec (`the_close_carries_the_cause_known_when_it_is_sent`). |
+| 3 | **A dropped wait leaves staged events readable** after the connection is gone. | Real. `event_or` looks at the socket first (`a_dropped_wait_offers_nothing_that_was_staged`). |
+| 4 | **A stop can hide an expired deadline,** when both are ready on one poll. | Real. The deadline is checked before the stop is honoured (`an_expired_deadline_is_not_hidden_by_the_stop`). |
+| 5 | **A `Session` without the driver cannot release a held end.** | Real. `Session::installed` is public and the driver's `Client::installed` is that and the round trip (`a_session_releases_a_held_end_once_installed`). |
+| 6 | **Resets pile up:** each ends a subscription and leaves what was complete before it. | Real. A subscription counts against the subscription limit until its reset has been taken, so what is kept stays within subscriptions times a window. The events before the reset are kept. A call the client refuses for this is `Failure::State`, and the limit is the one the connection was opened with (`a_subscription_counts_until_its_reset_is_taken`). |
+| 7 | **A new subscription can pass over a ready one,** since the turn was a place in the list. | Real. The list is the round: the one served goes to its end, a new one is added at its end (`a_stream_is_not_passed_over_for_one_that_came_later`). The snapshot slot goes to the smallest number. That is also the order of the list, since a subscription that waits for the slot is never served and so never moves; no test tells the two apart. |
+| 8 | **The second trim,** when a step is inserted, can push the live view out after the replica is gone. | Real. One trim in place of two fails both tests of the replica, so the code stays and the promise is withdrawn: where the cache cannot keep the view beside what the commit makes, the stream replays once, which costs a load and no byte. |
+| 9 | **Two followers that overtake each other** rebuild the delivery heads by a scan for each `commit.end`. | Real. The end's version is the kept step's (`an_overtaken_stream_reads_no_delivery_rows_for_its_commit_end`). Where the step is gone, the heads are still read from the log. |
+| 10 | **"At most twice" the loads does not hold.** | Real. Both bounds are withdrawn. The rule stays, that a run ends after a page that replayed, and part 9 counts the loads. |
+| 11 | **The cache's indexes and entries are not charged.** | Real. An entry pays for its places in the indexes, for the heads it keeps beside its replica and, at a fixed version, for its key's set; the figures are in `2-p6-9.md`, checked with the allocator (`entries_charge_their_places_in_the_indexes`). One test's byte budget moved from 5,200 to 6,200. |
+| 12 | **A stream's open reads the position and the heads in two transactions.** | Real. One read gives both (`a_stream_opens_at_one_read_of_the_log`, and `every_prefix_matches_both_models` holds it to the model); the reduction of a document's heads is a second read, as before. |
+
+**Should-fixes,** both taken. A tree page seeks to its position (`a_range_is_the_part_of_the_tree_in_its_bounds`, `a_tree_page_reads_no_node_before_its_position`), through a read accessor in `deve-crdt` and one in the ledger. A second follower of a tree uses the kept step where a replica at its end is there, and builds it again where none is (`a_second_tree_follower_uses_the_kept_step`). The claim that nothing past a held end is decoded is corrected: each push is decoded on arrival and again when it is released.
+
+**Gaps in the tests.**
+
+| Gap | Now |
+|---|---|
+| `ipc_fatal` allowed several pushes after the cause | only the one being sent |
+| the core's rollback hid the host's guard on the tip | `a_failed_answer_publishes_no_tip` |
+| the pre-trim test renewed the live view by a page at the tip | it takes the commit's one page; the old form did not fail without what it tests |
+| the differential compared version fingerprints over repetitive text | the text and the tree a client builds from the pushes are what a snapshot shows, and every step writes its own text |
+| the catch-up test required no write while it caught up | at least three. This holds the test, not a line of the product: with both bounds of a run taken off the host it still passes, since the session takes no more than `run_pushes` of a run |
+| V1: no test races two creators | `crash_create_racing_create`: without the publication lock the second clears the first one's temporary file away |
+| V2: no failure is injected into the session refresh after a write | `a_failed_session_refresh_keeps_the_settled_answer` |
+| V3: what runs of pushes hold and peak at | goes to part 9 |
+
+This round supersedes some of the answers above: B3's test, which is now `a_failure_stops_every_call_and_every_push`; B10's "up to twice"; S1's "the turn keeps its place"; V1's and V2's "no test"; the row of the Tests table for the differential; under Left, the racing creator of `open_refusals_and_create_cleanup`; and under Also left, that a kept entry's heads and a fixed key's set are not charged.
+
+**Controls** of this round, each failing at an assertion: the gate off; runs asked for after a failure; the cause read when the `Close` is queued; staged events offered after the loss; the stop before the deadline; a session that installs nothing; ended subscriptions not counted; no round; the version of an end read from the log; no slot charged; the open read twice; a tree page from the start; the tree step built again; what was queued kept; the tip published after a failure; a failed refresh that drops the answer; the replica counted in the trim; an insert going on at its start; a tree change not sent; creators that do not wait; the heads of the tip misplaced; and, on the test's side, a writer held back.
+
+**Left.**
+
+- A `Session` without the driver can release a held end but has no public way to learn what credit a part owes.
+- The test with an I/O failure in the view update injects it before the step is recorded and checks no event and no receipt.
+
+**The fixes of this round have no independent review.** They touch `deve-core`, `deve-ledger`, `deve-crdt`, `deve-protocol` and the host.

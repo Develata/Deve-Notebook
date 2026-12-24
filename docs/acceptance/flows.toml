@@ -7416,7 +7416,7 @@ covers = ["C30", "fatal"]
 state = "required"
 mode = "automated"
 lane = "linux+macos"
-tests = [{ binary = "deve::ipc_fatal", test = "ipc_fatal_drops_queued_pushes" }, { binary = "deve-protocol::protocol", test = "streams::a_failure_drops_the_queued_pushes_and_keeps_the_subscriptions" }]
+tests = [{ binary = "deve::ipc_fatal", test = "ipc_fatal_drops_queued_pushes" }, { binary = "deve-protocol::protocol", test = "streams::a_failure_stops_every_call_and_every_push" }, { binary = "deve-protocol::driver", test = "the_close_carries_the_cause_known_when_it_is_sent" }]
 
 [[flows]]
 id = "ipc_rebind_recovery"
