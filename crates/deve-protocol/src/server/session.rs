@@ -294,7 +294,7 @@ impl<H: Host> Session<H> {
     pub fn take_push(&mut self) -> Option<String> {
         // What is queued, and what a run still brings, never starts.
         if self.host.failed() {
-            self.streams = Streams::default();
+            self.streams.drop_queued();
         }
         let push = self.streams.take();
         if push.is_some() {

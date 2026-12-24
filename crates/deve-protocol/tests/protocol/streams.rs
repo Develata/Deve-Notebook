@@ -574,3 +574,17 @@ fn a_close_or_a_halt_inside_a_run() {
     assert!(s.take_push().is_none());
     assert!(pulls(&mut s).is_empty());
 }
+
+/// A store's failure drops what is queued and nothing else: the subscriptions
+/// and their numbers stand until the Close.
+#[test]
+fn a_failure_drops_the_queued_pushes_and_keeps_the_subscriptions() {
+    let mut s = streams(4, 8000);
+    open(&mut s, 2048);
+    pulled(&mut s);
+    give(&mut s, 1, 100, snapshot(1), None);
+    s.host_mut().failed = true;
+    assert_eq!(s.take_push(), None);
+    assert_eq!(open(&mut s, 2048)["subscription"], 2);
+    ok(close(&mut s, 1));
+}

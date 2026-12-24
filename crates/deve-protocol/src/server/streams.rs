@@ -217,6 +217,13 @@ pub(super) struct Streams {
 }
 
 impl Streams {
+    /// What waits for the transport never starts. The subscriptions stand:
+    /// the connection is closed next.
+    pub(super) fn drop_queued(&mut self) {
+        self.out.clear();
+        self.ended = None;
+    }
+
     pub(super) fn tip(&mut self, number: u64) {
         self.tip = self.tip.max(number);
     }
