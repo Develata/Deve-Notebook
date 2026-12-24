@@ -241,6 +241,8 @@ fn heap_is_exact_where_a_capacity_grows() {
         line.head = Some(event.id);
         line.ops += 1;
     }
+    // Two full chunks of a real replica, each walked.
+    line.text.check_invariants().unwrap();
     for (from, clone) in clones {
         audit(clone, &format!("a clone grown from {from}"));
     }

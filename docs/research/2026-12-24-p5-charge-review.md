@@ -20,9 +20,9 @@
 | N1, N2 | The view cache's own sum; ropes and snapshots. | P6 part 9's. |
 | N3 | The covers of repeated undos are quadratic and nothing limits them. | Confirmed, and worse in the tree. Below. |
 
-**Checked after the fixes:** 396 cases of the charge against the freed heap with `store-metrics`, 1.000 to 1.124, as before; 270 of them do not need it. A chunk one element too large fails four tests, by the assertion in `push` or by `check`, and three by `check` alone with that assertion taken out.
+**Checked after the fixes:** 396 cases of the charge against the freed heap with `store-metrics`, 1.000 to 1.124, as before; 270 of them do not need it. **Controls:** chunks of one element too many fail four tests. With the assertion in `push` taken out they fail three: one by `check` on a list, one by `check_invariants` on a replica of 8,194 events, one by the exact sum.
 
-**Gates:** fmt, both clippies of the workspace and one with the measurement features, 1,996 workspace tests, the bench's 145, the heavy suites in release (`deve-crdt` 359, `deve-ledger` 815) and the matrix `check` pass, on macOS. `p2d-h4` ran once to its end, 60 trials; its times are not kept.
+**Gates,** run before this paragraph and the control on the replica were added (the kernel's text tests ran again after it): fmt, both clippies of the workspace and one with the measurement features, 1,996 workspace tests, the bench's 145, the heavy suites in release (`deve-crdt` 359, `deve-ledger` 815) and the matrix `check` pass, on macOS. `deve-core`'s heavy suite did not run. `p2d-h4` ran once to its end, 60 trials; its times are not kept.
 
 **Two changes that lose something.** `spike2-calibrate` compared the store's charge of a warm and a cold replica; its `store_charge` is P2d's formula now, so it compares their counts. The charge itself is held against the heap in `text_charge.rs`. A new receipt has no coefficients where P2d's has four.
 
@@ -71,37 +71,43 @@ In the last row no cover contains another. So sharing is linear for what people 
 
 A cover is a function of the graph: the ops of the intent that are in the undo's past. So it can be computed again.
 
-- **Text.** A cover of at most 16 ops is stored as today. A longer one stores only its newest op; its length and its lowest op are in the event's record already. When it is needed, one pass over the events between those two, with one bit for each, gives the list. The rule looks at the undo alone, not at the order of arrival.
-- **Tree.** An undo keeps the intent it names, and no list; the walk that finds a cover exists (`MoveTree::cover`). The set of undos of each move becomes their number. `undone()` and `control()` compute the lists; tests, the reference ledger and the bench call them, no path of the product.
+- **Text.** A cover of at most K ops is stored as today. A longer one stores only its newest op, where the list of the intent's ops is entered; its length is in the event's record already, and so is `low`, which no covered op lies below. When the list is needed, one pass goes down from the undo's own parents to `low`, with one bit for each event, and picks the ops of the intent that it meets.
+- **Tree.** The same: a short cover is stored, a longer one is found again by the walk that exists (`MoveTree::cover`). The set of undos of each move becomes their number. `undone()` and `control()` compute the lists; tests, the reference ledger and the bench call them, no path of the product.
+- Whether a cover is stored depends on the undo alone, not on the order of arrival. So two trees of the same ops still compare equal.
 
-**The bound: at most 64 bytes of cover for each undo in text, and a constant for each op in the tree, for every history.** The covers of 12,000 × 12,000 go from 576 MB to 48 KB.
+**The bound: 4 K bytes for each undo in text, 32 K in the tree, and a constant for each op, for every history.** Proposed: K = 64 in text and 8 in the tree, 256 bytes in both. The load model takes 50 ops for an intent in a document, and a move in the tree is one op, so what people do stays as it is. The covers of 12,000 × 12,000 go from 576 MB to 48 KB.
 
 - **Unchanged:** op v1, the rows, every result, the public surface of `deve-crdt`.
 - **Changed:** in `deve-ledger` the tree's charge for an undo, today 144 bytes for each covered move.
-- **The cost:** a longer list is computed when its undo is reverted, or when a concurrent op makes the kernel go back over it. That takes one step for each event since the oldest covered op, where today it takes one for each covered op. A rebuild from a critical prefix never leaves the part it replays.
-- **It touches A3.** The gate says that a judgment walks no past, and counts "every op an exact past walk visits". A new undo still walks nothing, since its questions have just been answered. A `Revert` of an undo of more than 16 ops (in the tree, of any undo) would walk that undo's past. So A3 needs a reading.
-- **The tests it needs:** both kernels against the reference interpreters, on random histories with intents of more than 16 ops, undos of undone intents, reverts of those, forks and the two-branch case above, with the limit at 0, 1 and 16; the number of stored entries as an assertion; `heap_bytes` and the tree's charge against the allocator; a cross-model review.
+- **The cost:** a longer list is computed when its undo is reverted, or when a concurrent op makes the kernel go back over it. In text that takes one step for each event between `low` and the undo, where today it takes one for each covered op. A rebuild from a critical prefix never leaves the part it replays.
+- **It touches A3.** The gate says that a judgment walks no past, and counts "every op an exact past walk visits". A new undo still walks nothing, since its questions have just been answered. But a `Revert` of an undo of more than K ops walks that undo's past, and P2d-1 took such walks out of the judgments. So step 1 needs a reading of A3 first.
+- **The tests it needs:** both kernels against the reference interpreters, on random histories with intents of more than K ops, undos of undone intents, reverts of those, forks and the two-branch case above, with K at 0, 1 and its value; the number of stored entries as an assertion; `heap_bytes` and the tree's charge against the allocator; a cross-model review.
 
 ### Step 2: the work
 
-When an undo has more candidates than the pass of step 1 has steps to make, a replay could use that pass and not the index. For the text of 12,000 × 12,000 that is about 3 × 10⁸ simple steps in place of 1.4 × 10⁸ questions to the index. It changes a rule of P2c and P2d (a replay asks only the index), so it is a decision of its own. The tree would still count each pair.
+**Step 1 alone does not make the tree safe.** A host needs 4 s to open at 2,000 × 2,000, and much of that work stays. Scaled, a start passes the CLI's 30 s at about 5,500 × 5,500, which is 4 MB of ops.
+
+- **Fewer questions.** When an undo has more candidates than the pass of step 1 has steps to make, a replay uses that pass and not the index.
+- **A cheaper count.** While a tree is loaded its moves have numbers, so that a count is one increment in an array and not a lookup in a map.
+
+For 12,000 × 12,000 that is about 3 × 10⁸ steps and 1.4 × 10⁸ increments, in place of as many questions to the index and as many lookups. That should be seconds, but it is an estimate. It is still a square, and it changes a rule of P2c and P2d (a replay asks only the index), so it is a decision of its own.
 
 ### The alternatives
 
 | | Bound | Against it |
 |---|---|---|
-| **Step 1, then step 2** (recommended) | linear memory for every history | A3 needs a reading; the tree's work stays quadratic |
+| **Steps 1 and 2** (recommended) | linear memory for every history; the work a square with a small constant | A3 and the replay's rule each need a decision |
 | A bit for each pair, no walk | 32 times less than text today: 18 MB for 12,000 × 12,000 | still a square |
 | Sharing | linear for a line | a square for the last row above |
-| A limit on covered pairs, beside ops, characters and links | memory and work | an op over it is held, so what a replica admits depends on one more limit; one that is safe for the tree also holds the undos of a large import |
+| A limit on covered pairs, beside ops, characters and links | memory and work | it is the smallest change, but an op over a limit holds its whole target until somebody raises it. For a document that is so today. The tree has no limit today, and one hostile writer could then stop every change of it |
 | The command refuses an undo that changes nothing | none | signed entries and other peers still bring them; it changes a signed answer |
 
 ### For the owner
 
 1. **Step 1,** as a change of the kernel. Recommended, and before the server takes ops from anybody else: the tree's case comes back at each start.
-2. **The reading of A3:** the walk that finds an old undo's cover again is not re-validation. Recommended.
-3. **Step 2, or a limit, or neither.** After step 1 a hostile writer can still make one document, or a start, slow for minutes. Recommended: step 2 after step 1, and a limit only if the count then says that it is needed.
+2. **The reading of A3,** which step 1 needs: finding an old undo's cover again is not re-validation. Recommended.
+3. **Step 2 with it,** or a limit, or neither. Recommended: step 2, then a run at 12,000 × 12,000 in the container. A limit only if a start still takes longer than its deadline, since it can hold the tree.
 
 ### Not checked
 
-The figures for 12,000 are scaled, not run. The bounds of step 1 are derived, not built. Proposal branches were not run. The programs that gave the numbers are not committed.
+The figures for 12,000 are scaled, not run. The bounds of step 1 and the times of step 2 are derived, not built. Proposal branches were not run. The programs that gave the numbers are not committed.
