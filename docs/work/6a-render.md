@@ -132,7 +132,7 @@ pub enum Stale {
 | `View` | Offsets | Asks the right pane for points and rectangles |
 | `Generation` | Offsets | Takes the current stamp, asks again for points and rectangles |
 
-**Under one stamp an answer never changes.** The only step that can happen is from `NotLaidOut` to an answer. The generation counts the updates of a view after which any query could answer otherwise. A host in another language, which cannot borrow, passes the stamp back with each call and gets the same answers.
+**Under one stamp an answer never changes.** The only step that can happen is from `NotLaidOut` to an answer; `NotBroken` ends with an `update`, which gives a new stamp. The generation counts the updates of a view after which any query could answer otherwise. A host in another language, which cannot borrow, passes the stamp back with each call and gets the same answers.
 
 ### One frame
 
@@ -225,7 +225,7 @@ The view decides this, from the selections and the block structure. The editor n
 | The caret or a selection touches | Shown as source, in `Live` |
 |---|---|
 | A paragraph, a heading, a line of a list item or a quote | Its source line, extended over every inline construct that crosses the end of that line, so nothing is shown in half |
-| Display math, a `math` fence, a Mermaid fence | The whole block, with its companion preview below |
+| Display math, a `math` fence, a Mermaid fence | The whole block; with its companion preview below while the whole selection is inside of it |
 | A fenced or indented code block, front matter, an HTML block, a reference definition | The whole block |
 | A table, with the whole selection inside of one cell | That cell; or the whole table with its companion preview, by the setting |
 | A table, with any other selection | The whole table, without a preview |
@@ -317,6 +317,7 @@ impl Layout<'_> {
 
 pub enum QueryError {
     NotLaidOut(Need),                     // call prepare with it, then ask again
+    NotBroken,                            // page and paint_page: the breaks up to it are not known; advance, then update
     NoSuchPlace,                          // outside the text, inside a character, or beyond the last page
 }
 pub struct Object { pub range: Range<usize>, pub kind: ObjectKind }
@@ -325,8 +326,8 @@ pub struct Hit<'a> { pub at: Pos, pub object: Option<Object>, pub link: Option<L
 pub struct Link<'a> { pub range: Range<usize>, pub class: TargetClass, pub target: &'a str, pub rect: Rect }
 ```
 
-- **"Not laid out" and "nothing there" are different answers** in every query. The first group can meet a place without a layout and says so; the second is about the viewport and has an answer for every input. No query lays out, and none guesses.
-- **A `Need` is the question itself,** with its stamp. `prepare` lays out until the question has an answer, also if it leads over several blocks that show nothing. So the same query under the same stamp then succeeds, and one round is enough. What is prepared stays at least until the next `update`.
+- **"Not laid out", "not broken yet" and "nothing there" are different answers** in every query. The first group can meet a place without a layout and says so; the second is about the viewport and has an answer for every input. No query lays out, and none guesses.
+- **A `Need` is the question itself,** with its stamp. `prepare` lays out until the question has an answer, also if it leads over several blocks that show nothing. So the same query under the same stamp then succeeds, and one round is enough. What is prepared stays at least until the next `update`. It costs the block of the place, for `step` and `snap` also the ones after it up to the next stop, and for `paint_page` those of one page. It never looks for page breaks: that can take the whole document, so it is `advance`'s, in portions, and the answer until then is `NotBroken`.
 - **`hit` takes every point.** One outside the text goes to the nearest line and there to the nearest stop.
 - **`caret` outside the screen** gives the rectangle where it would be. Its x and its height are right. `exact` is false while a height between it and the screen is an estimate. To bring it on screen, the host sends `Scroll::To`.
 - **`rects`** gives the visible part of a range, so an empty result means that nothing of it is on screen.
@@ -350,7 +351,7 @@ pub struct Link<'a> { pub range: Range<usize>, pub class: TargetClass, pub targe
 
 Paper, margins, columns, gap and zoom are settings. Columns, zoom and scrolling arrange the pages and never break them again.
 
-- **`page(n)`** is a page's source range and its rectangle in the viewport's coordinates, which can lie outside of it. `exact` says whether any break before its end can still change. `NoSuchPlace` comes only when the count is exact; before that, the answer for a page beyond what is known is `NotLaidOut`.
+- **`page(n)`** is a page's source range and its rectangle in the viewport's coordinates, which can lie outside of it. `exact` says whether any break before its end can still change. It comes from the table of breaks and needs no layout. `NoSuchPlace` comes only when the count is exact; before that, the answer for a page beyond the known breaks is `NotBroken`.
 - **`paint_page(n)`** paints one page in its own coordinates, from its upper left corner, without zoom, columns or viewport.
 - **Export** needs no mode of its own: a `Document` with the frozen text and a `View` with `Preview` and `Pages`, both only for this. Nobody edits that document, so its revision cannot change on the way. Its images have entries of their own, since it is another document. A web image that somebody has loaded in a pane begins as `Blocked` here too; the host finds both by their target and gives the size, or leaves the address on the page. A writer for PDF reads the `DisplayList`.
 
@@ -625,7 +626,7 @@ A formula is read as it stands. If RaTeX reports an error, a copy is repaired an
 
 `Work::looks` counts the units and repairs that are looked at. A test asks for at most 4 for each reading and byte in 15 kinds of repeated text, at 200 and at 800 repetitions, and for at most 8 in 400 random ones. The first version went through all units at the end of every cell: 503,004 looks for 500 cells and 8,012,004 for 2,000 (B17).
 
-The store finds, adds and drops one entry in O(log entries). The host is asked for the size of a character once for each layout, however often it stands there.
+The store finds, adds and drops one entry in O(log entries). That follows from its ordered map, as the cost of `Document::map` follows from its one walk; no test counts these two. The host is asked for the size of a character once for each layout, however often it stands there.
 
 **Definitions** are known by their place in memory, so they mean the same to every engine. An engine holds the last eight texts, and the formulas of an older one go with it.
 
@@ -659,7 +660,7 @@ The corpus is the 115 formulas of [the coverage study](../research/2026-12-21-ma
 
 ### Tests of R2
 
-- **Recovery,** `tests/recovery.rs`: exact pictures and exact numbers of readings for what is unknown, open, missing or unreadable. Of the 7,375 beginnings of the corpus formulas, as they appear while one types, 6,165 put something on the page that is not red: 936 without a mark and 5,229 with one. 25 are right and draw nothing, and 1,185 are shown as source. No one takes more than 11 readings. (The number given before, 6,195, counted those that draw nothing, and lines without a width.)
+- **Recovery,** `tests/recovery.rs`: exact pictures and exact numbers of readings for what is unknown, open, missing or unreadable. Of the 7,375 beginnings of the corpus formulas, as they appear while one types, 6,165 put something on the page that is not red: 936 without a mark and 5,229 with one. 25 are right and draw nothing, and 1,185 are shown as source. No one takes more than 11 readings. The test asks for exactly these numbers. (The number given before, 6,195, counted those that draw nothing, and lines without a width.)
 - **Fonts and numbers,** `tests/fonts.rs`, `tests/engine.rs`: a font reaches everything inside it, operators keep their space, colours are roles, equation numbers stand aside and are counted, a wrong text of definitions is not used and its error is kept, a formula defines nothing for the next.
 - **Meaning,** `tests/meaning.rs`: `\providecommand` leaves what is defined; all 361 pairs of 19 names of environments; wrong numbers of columns.
 - **Links,** `tests/links.rs`: targets, classes and rectangles, these against sizes that the source states; a link changes no size; no written colour makes one.

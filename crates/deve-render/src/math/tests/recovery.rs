@@ -181,9 +181,7 @@ fn beginnings_are_drawn() {
             most = most.max(parses);
         }
     }
-    let [clean, marked, blank, failed] = counts;
-    println!("{clean} clean, {marked} marked, {blank} blank, {failed} failed; {most} readings");
-    assert_eq!(counts.iter().sum::<i32>(), 7_375);
-    assert!(clean + marked >= 6_165, "{counts:?}");
-    assert!(most <= 11, "{most}");
+    // Clean, marked, blank, failed. A change for the better is one as well, and
+    // the work item states these numbers.
+    assert_eq!((counts, most), ([936, 5_229, 25, 1_185], 11));
 }
