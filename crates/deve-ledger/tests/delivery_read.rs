@@ -314,6 +314,10 @@ fn every_prefix_matches_both_models() {
             assert_eq!(fresh.heads(), state.heads());
             drop(fresh); // Reopen at this same position on the next iteration.
             let Some(commit) = next else {
+                // The read of the tip's position and heads in one.
+                let tip = reader.delivery_tip_heads(&groups).unwrap();
+                assert_eq!(tip.position(), at, "the tip of seed {seed}");
+                assert_eq!(tip.heads(), expected, "the tip of seed {seed}");
                 assert!(step.is_none() && resumed.is_none());
                 assert_eq!(state.position(), at);
                 assert_eq!(state.heads(), expected);
