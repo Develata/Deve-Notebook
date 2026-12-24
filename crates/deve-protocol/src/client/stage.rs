@@ -1,7 +1,10 @@
 //! What a client holds of its streams: a snapshot or commit is staged, checked
 //! as it arrives, and handed out only when it is whole.
 use super::{Failure, check};
-use deve_model::wire::*;
+use deve_model::{
+    json::{self, Incoming},
+    wire::*,
+};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, VecDeque},
@@ -33,7 +36,8 @@ pub struct Installable {
     pub message: u64,
     /// The version after it. Over 64 heads come without them: page
     /// `frontier.heads` before installing. Until [Client::installed] no credit
-    /// past `message` is returned.
+    /// past `message` is returned, and nothing later of this subscription but
+    /// its reset is offered.
     pub version: Version,
     /// The live cursor after it.
     pub cursor: Token,
@@ -58,6 +62,7 @@ enum Building {
 struct Stage {
     /// The scope is the tree, not a document.
     tree: bool,
+    /// The last push that arrived.
     message: u64,
     /// `snapshot.begin` is still to come.
     opening: bool,
@@ -68,9 +73,14 @@ struct Stage {
     /// the room it takes.
     part: u64,
     acked: u64,
-    /// The ends of the uninstalled versions that came without heads. Credit
-    /// goes no further than the first of them.
-    wide: VecDeque<u64>,
+    /// The end of an uninstalled version that came without heads. Until it is
+    /// installed, what follows is kept as it came, and none of its credit goes
+    /// back.
+    wide: Option<u64>,
+    held: VecDeque<Box<str>>,
+    held_bytes: usize,
+    /// The window the host granted, which bounds what is kept.
+    window: u32,
 }
 
 // The fixed charge of a snapshot or commit holds what this client keeps of
@@ -87,7 +97,13 @@ pub(super) struct Streams {
 
 impl Streams {
     /// A subscription the host just granted.
-    pub(super) fn add(&mut self, id: u32, snapshot: bool, tree: bool) -> Result<(), Failure> {
+    pub(super) fn add(
+        &mut self,
+        id: u32,
+        snapshot: bool,
+        tree: bool,
+        window: u32,
+    ) -> Result<(), Failure> {
         if id <= self.last {
             return Err(Failure::Protocol);
         }
@@ -100,7 +116,10 @@ impl Streams {
             staged: 0,
             part: 0,
             acked: 0,
-            wide: VecDeque::new(),
+            wide: None,
+            held: VecDeque::new(),
+            held_bytes: 0,
+            window,
         };
         self.open.insert(id, stage);
         Ok(())
@@ -121,25 +140,44 @@ impl Streams {
 
     /// The next part credit to give back: subscription and message.
     pub(super) fn owed(&self) -> Option<(u32, u64)> {
-        self.open.iter().find_map(|(&id, s)| {
-            let upto = s.wide.front().map_or(s.part, |&w| s.part.min(w));
-            (upto > s.acked).then_some((id, upto))
-        })
+        // Nothing past a held end is staged, so no part past it is owed.
+        self.open
+            .iter()
+            .find_map(|(&id, s)| (s.part > s.acked).then_some((id, s.part)))
     }
 
     /// The host took an acknowledgement up to `message`. `installed` is an
-    /// end now installed: the holds up to it are lifted.
-    pub(super) fn acked(&mut self, id: u32, message: u64, installed: Option<u64>) {
-        if let Some(s) = self.open.get_mut(&id) {
-            s.acked = s.acked.max(message);
-            while installed.is_some_and(|end| s.wide.front().is_some_and(|&w| w <= end)) {
-                s.wide.pop_front();
-            }
+    /// end now installed: if it is the held one, what was kept is staged, up to
+    /// the next version without heads.
+    pub(super) fn acked(
+        &mut self,
+        id: u32,
+        message: u64,
+        installed: Option<u64>,
+        limit: u64,
+    ) -> Result<(), Failure> {
+        let Some(s) = self.open.get_mut(&id) else {
+            return Ok(());
+        };
+        s.acked = s.acked.max(message);
+        if installed.is_some_and(|end| s.wide.is_some_and(|w| w <= end)) {
+            s.wide = None;
         }
+        while s.wide.is_none()
+            && let Some(text) = s.held.pop_front()
+        {
+            s.held_bytes -= text.len();
+            let Ok(Incoming::Push(push)) = json::incoming(&text) else {
+                return Err(Failure::Protocol);
+            };
+            apply(s, &mut self.events, id, push, limit)?;
+        }
+        Ok(())
     }
 
-    /// Stage one push. `limit` is the host's `snapshot_bytes`.
-    pub(super) fn push(&mut self, push: Push<'_>, limit: u64) -> Result<(), Failure> {
+    /// Take one push, which came as `text`. `limit` is the host's
+    /// `snapshot_bytes`.
+    pub(super) fn push(&mut self, push: Push<'_>, text: &str, limit: u64) -> Result<(), Failure> {
         let (id, message) = address(&push);
         let s = self.open.get_mut(&id).ok_or(Failure::Protocol)?;
         if Some(message) != s.message.checked_add(1) {
@@ -155,90 +193,112 @@ impl Streams {
             });
             return Ok(());
         }
-        s.staged = s.staged.saturating_add(push.staged_bytes());
-        if s.staged > limit {
-            return Err(Failure::Protocol);
+        if s.wide.is_some() {
+            // All of it is unacknowledged, so a host within the window is
+            // within this bound.
+            s.held_bytes += text.len();
+            if s.held_bytes > s.window as usize {
+                return Err(Failure::Protocol);
+            }
+            s.held.push_back(text.into());
+            return Ok(());
         }
-        let done = match push {
-            Push::SnapshotBegin(p) => {
-                if !s.opening || s.building.is_some() || !check::version(&p.version) {
-                    return Err(Failure::Protocol);
-                }
-                s.building = Some(Building::Snapshot(p.version, Vec::new()));
-                s.part = message;
-                None
-            }
-            Push::SnapshotPart(p) => {
-                let Some(Building::Snapshot(_, parts)) = &mut s.building else {
-                    return Err(Failure::Protocol);
-                };
-                if p.part as usize != parts.len() {
-                    return Err(Failure::Protocol);
-                }
-                parts.push(snapshot_content(p.content, s.tree)?);
-                s.part = message;
-                None
-            }
-            Push::SnapshotEnd(p) => {
-                let Some(Building::Snapshot(version, mut parts)) = s.building.take() else {
-                    return Err(Failure::Protocol);
-                };
-                if p.parts as usize != parts.len()
-                    || p.bytes != s.staged
-                    || p.fingerprint != version.fingerprint
-                {
-                    return Err(Failure::Protocol);
-                }
-                parts.shrink_to_fit();
-                s.opening = false;
-                Some((version, p.cursor, Content::Snapshot(parts)))
-            }
-            Push::StreamPart(p) => {
-                if s.opening {
-                    return Err(Failure::Protocol);
-                }
-                let building = s
-                    .building
-                    .get_or_insert_with(|| Building::Commit(Vec::new()));
-                let Building::Commit(parts) = building else {
-                    return Err(Failure::Protocol);
-                };
-                if p.part as usize != parts.len() {
-                    return Err(Failure::Protocol);
-                }
-                parts.push(change_content(p.content, s.tree)?);
-                s.part = message;
-                None
-            }
-            Push::CommitEnd(p) => {
-                let mut parts = match s.building.take() {
-                    None => Vec::new(),
-                    Some(Building::Commit(parts)) => parts,
-                    Some(Building::Snapshot(..)) => return Err(Failure::Protocol),
-                };
-                if s.opening || p.parts as usize != parts.len() || !check::version(&p.version) {
-                    return Err(Failure::Protocol);
-                }
-                parts.shrink_to_fit();
-                Some((p.version, p.cursor, Content::Commit(parts)))
-            }
-            Push::StreamReset(_) => unreachable!("handled above"),
-        };
-        if let Some((version, cursor, content)) = done {
-            s.staged = 0;
-            if version.heads.is_none() {
-                s.wide.push_back(message);
-            }
-            self.events.push_back(Event::Installable(Installable {
-                subscription: id,
-                message,
-                version,
-                cursor,
-                content,
-            }));
-        }
-        Ok(())
+        apply(s, &mut self.events, id, push, limit)
     }
+}
+
+/// Stage one push of a subscription that holds nothing.
+fn apply(
+    s: &mut Stage,
+    events: &mut VecDeque<Event>,
+    id: u32,
+    push: Push<'_>,
+    limit: u64,
+) -> Result<(), Failure> {
+    let (_, message) = address(&push);
+    s.staged = s.staged.saturating_add(push.staged_bytes());
+    if s.staged > limit {
+        return Err(Failure::Protocol);
+    }
+    let done = match push {
+        Push::SnapshotBegin(p) => {
+            if !s.opening || s.building.is_some() || !check::version(&p.version) {
+                return Err(Failure::Protocol);
+            }
+            s.building = Some(Building::Snapshot(p.version, Vec::new()));
+            s.part = message;
+            None
+        }
+        Push::SnapshotPart(p) => {
+            let Some(Building::Snapshot(_, parts)) = &mut s.building else {
+                return Err(Failure::Protocol);
+            };
+            if p.part as usize != parts.len() {
+                return Err(Failure::Protocol);
+            }
+            parts.push(snapshot_content(p.content, s.tree)?);
+            s.part = message;
+            None
+        }
+        Push::SnapshotEnd(p) => {
+            let Some(Building::Snapshot(version, mut parts)) = s.building.take() else {
+                return Err(Failure::Protocol);
+            };
+            if p.parts as usize != parts.len()
+                || p.bytes != s.staged
+                || p.fingerprint != version.fingerprint
+            {
+                return Err(Failure::Protocol);
+            }
+            parts.shrink_to_fit();
+            s.opening = false;
+            Some((version, p.cursor, Content::Snapshot(parts)))
+        }
+        Push::StreamPart(p) => {
+            if s.opening {
+                return Err(Failure::Protocol);
+            }
+            let building = s
+                .building
+                .get_or_insert_with(|| Building::Commit(Vec::new()));
+            let Building::Commit(parts) = building else {
+                return Err(Failure::Protocol);
+            };
+            if p.part as usize != parts.len() {
+                return Err(Failure::Protocol);
+            }
+            parts.push(change_content(p.content, s.tree)?);
+            s.part = message;
+            None
+        }
+        Push::CommitEnd(p) => {
+            let mut parts = match s.building.take() {
+                None => Vec::new(),
+                Some(Building::Commit(parts)) => parts,
+                Some(Building::Snapshot(..)) => return Err(Failure::Protocol),
+            };
+            if s.opening || p.parts as usize != parts.len() || !check::version(&p.version) {
+                return Err(Failure::Protocol);
+            }
+            parts.shrink_to_fit();
+            Some((p.version, p.cursor, Content::Commit(parts)))
+        }
+        Push::StreamReset(_) => unreachable!("handled on arrival"),
+    };
+    if let Some((version, cursor, content)) = done {
+        s.staged = 0;
+        if version.heads.is_none() {
+            s.wide = Some(message);
+        }
+        events.push_back(Event::Installable(Installable {
+            subscription: id,
+            message,
+            version,
+            cursor,
+            content,
+        }));
+    }
+    Ok(())
 }
 
 fn address(push: &Push<'_>) -> (u32, u64) {

@@ -218,7 +218,7 @@ impl Session {
             return Ok(false);
         };
         let limit = self.limits().ok_or(Failure::Protocol)?.snapshot_bytes;
-        self.streams.push(push, limit)?;
+        self.streams.push(push, text, limit)?;
         Ok(true)
     }
     fn accept<'a>(&mut self, text: &'a str) -> Result<Response<'a>, Failure> {
@@ -265,14 +265,17 @@ impl Session {
                         return Err(Failure::Identity);
                     }
                     Reply::StreamOpen(s) => {
-                        self.streams.add(s.subscription, true, pending.tree)?;
+                        self.streams
+                            .add(s.subscription, true, pending.tree, s.window_bytes)?;
                     }
                     Reply::StreamResume(s) => {
-                        self.streams.add(s.subscription, false, pending.tree)?;
+                        self.streams
+                            .add(s.subscription, false, pending.tree, s.window_bytes)?;
                     }
                     Reply::StreamAck(_) => {
                         let (id, message) = pending.acks.ok_or(Failure::Protocol)?;
-                        self.streams.acked(id, message, pending.installs);
+                        let limit = self.limits().ok_or(Failure::Protocol)?.snapshot_bytes;
+                        self.streams.acked(id, message, pending.installs, limit)?;
                     }
                     Reply::StreamClose(_) => self
                         .streams

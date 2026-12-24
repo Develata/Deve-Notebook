@@ -66,7 +66,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
 
     /// The next snapshot, commit or reset. Credit for staged parts is returned
     /// on the way, and with it that of the ends before them; the last end's
-    /// comes back with [Client::installed].
+    /// comes back with [Client::installed]. Past a version that came without
+    /// its heads the subscription offers nothing more until that call.
     ///
     /// Dropping this future, as a timeout around it does, drops the
     /// connection, as any error does: every later use is [Failure::State].

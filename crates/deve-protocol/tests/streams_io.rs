@@ -433,35 +433,37 @@ fn a_version_without_heads_holds_credit_until_it_is_installed() {
         let snapshot = installable(&mut client).await;
         install(&mut client, &snapshot).await;
         tip.send(10).unwrap();
-        // Credit for parts comes back, up to the end of commit 3: two more
-        // commits arrive past it, and no third.
-        let mut held = Vec::new();
-        for number in 2u8..=5 {
-            let commit = installable(&mut client).await;
-            assert_eq!(commit.cursor.0[0], number);
-            held.push(commit);
-        }
+        let two = installable(&mut client).await;
+        assert_eq!(two.cursor.0[0], 2);
+        let three = installable(&mut client).await;
+        assert_eq!(three.cursor.0[0], 3);
+        // Nothing past a version without heads is offered.
         still(&mut client).await;
         // An ack built by hand may name an older cursor than what it consumes:
         // it lifts no hold.
         let by_hand = Call::StreamAck(StreamAck {
             subscription: 1,
-            consumed_message: held[1].message,
-            applied_cursor: Some(held[0].cursor.clone()),
+            consumed_message: three.message,
+            applied_cursor: Some(two.cursor.clone()),
         });
         let reply = client.call(&by_hand).await.unwrap();
         assert!(matches!(reply, Response::Result(Reply::StreamAck(_))));
         still(&mut client).await;
-        // Installing commit 3 frees only up to the end of commit 4, which also
-        // waits for its heads.
-        install(&mut client, &held[0]).await;
+        // Installing an end before the held one lifts nothing either.
+        install(&mut client, &two).await;
         still(&mut client).await;
-        install(&mut client, &held[1]).await;
-        assert_eq!(installable(&mut client).await.cursor.0[0], 6);
-        still(&mut client).await;
-        install(&mut client, &held[2]).await;
-        assert_eq!(installable(&mut client).await.cursor.0[0], 7);
-        still(&mut client).await;
+        // Each install brings the next commit, which holds in its turn.
+        let mut held = three;
+        for number in 4u8..=7 {
+            install(&mut client, &held).await;
+            held = installable(&mut client).await;
+            assert_eq!(held.cursor.0[0], number);
+            let Content::Commit(parts) = &held.content else {
+                panic!("{held:?}")
+            };
+            assert_eq!(parts.len(), 1);
+            still(&mut client).await;
+        }
     });
 }
 
@@ -506,7 +508,7 @@ fn a_wait_that_is_given_up_loses_nothing() {
 /// Nothing more for a while.
 async fn still(client: &mut Client<tokio::io::DuplexStream>) {
     let waited = client.event_or(time::sleep(Duration::from_secs(1))).await;
-    assert!(matches!(waited, Ok(None)), "another event: {waited:?}");
+    assert!(matches!(waited, Ok(None)), "another event");
 }
 
 #[test]
@@ -587,11 +589,12 @@ fn installing_in_order_is_accepted_when_heads_are_not_listed() {
         let second = installable(&mut client).await;
         let third = installable(&mut client).await;
         assert_eq!(third.version, version(3, true));
-        let fourth = installable(&mut client).await;
         // Installing in order is accepted: each cursor is still installable.
-        for done in [&snapshot, &second, &third, &fourth] {
+        for done in [&snapshot, &second, &third] {
             install(&mut client, done).await;
         }
+        let fourth = installable(&mut client).await;
+        install(&mut client, &fourth).await;
     });
 }
 
@@ -845,4 +848,77 @@ fn a_wait_that_fails_or_is_dropped_takes_the_connection() {
             assert_eq!(flow.sent.load(Ordering::Relaxed), sent);
         }
     });
+}
+
+/// A commit of no visible change.
+fn end(message: u64, parts: u32) -> Push<'static> {
+    Push::CommitEnd(CommitEnd {
+        subscription: 1,
+        message,
+        parts,
+        cursor: Bytes(vec![message as u8]),
+        version: version(1, false),
+    })
+}
+
+/// The snapshot of an empty document whose version lists no heads: messages 1
+/// and 2, after which the subscription holds.
+fn wide_snapshot() -> Session {
+    let mut s = subscribed();
+    let begin = Push::SnapshotBegin(SnapshotBegin {
+        subscription: 1,
+        message: 1,
+        version: version(1, true),
+    });
+    let end = Push::SnapshotEnd(SnapshotEnd {
+        subscription: 1,
+        message: 2,
+        parts: 0,
+        bytes: begin.staged_bytes(),
+        cursor: Bytes(vec![1]),
+        fingerprint: version(1, true).fingerprint,
+    });
+    feed(&mut s, &begin).unwrap();
+    feed(&mut s, &end).unwrap();
+    s
+}
+
+fn installables(s: &mut Session) -> Vec<u64> {
+    std::iter::from_fn(|| s.event())
+        .map(|event| match event {
+            Event::Installable(done) => done.message,
+            Event::Reset { .. } => 0,
+        })
+        .collect()
+}
+
+/// What follows a version without heads is kept as it came, up to the window:
+/// more is the host's fault, and a reset needs no install.
+#[test]
+fn what_follows_a_held_end_is_bounded_and_a_reset_passes_it() {
+    let mut s = wide_snapshot();
+    feed(&mut s, &insert(1, 3, 0, "ab")).unwrap();
+    feed(&mut s, &end(4, 1)).unwrap();
+    assert_eq!(installables(&mut s), [2]);
+    let reset = Push::StreamReset(StreamReset {
+        subscription: 1,
+        message: 5,
+        code: ErrorCode::CursorInvalidEvicted,
+        detail: SnapshotLimit { limit: None },
+    });
+    feed(&mut s, &reset).unwrap();
+    assert_eq!(installables(&mut s), [0]);
+    assert!(!s.closed());
+
+    // The window granted is 2 MiB.
+    let mut s = wide_snapshot();
+    let text = "x".repeat(900 << 10);
+    for message in 3..5 {
+        feed(&mut s, &insert(1, message, message as u32 - 3, &text)).unwrap();
+    }
+    assert!(feed(&mut s, &insert(1, 5, 2, &text)).is_err() && s.closed());
+
+    // The numbers are checked as the pushes arrive.
+    let mut s = wide_snapshot();
+    assert!(feed(&mut s, &insert(1, 4, 0, "ab")).is_err() && s.closed());
 }
