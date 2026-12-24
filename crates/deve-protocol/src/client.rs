@@ -127,7 +127,9 @@ impl Session {
 
     /// The `stream.ack` that says `done` is installed. Once the host answers
     /// it, what was kept past a version without heads is staged. A plain
-    /// `stream.ack` made with [Session::start] releases nothing.
+    /// `stream.ack` made with [Session::start] releases nothing. `done` belongs
+    /// to the connection that gave it: nothing checks that, and another's would
+    /// release this one's hold by its message number.
     pub fn installed(&mut self, done: &Installable) -> Result<String, Failure> {
         let payload = self.start(&Call::StreamAck(StreamAck {
             subscription: done.subscription,

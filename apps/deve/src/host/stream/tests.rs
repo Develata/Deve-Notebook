@@ -494,9 +494,9 @@ fn an_offset_core_did_not_give_resets_one_stream_and_logs_it() {
 
 /// Two streams of the tree at one position. The first goes two commits ahead
 /// before the second asks for its first `commit.end`, whose version the kept
-/// step holds: no delivery row is read for it.
+/// step holds: no delivery rows are scanned for it.
 #[test]
-fn an_overtaken_stream_reads_no_delivery_rows_for_its_commit_end() {
+fn an_overtaken_stream_scans_no_delivery_rows_for_its_commit_end() {
     let dir = tempfile::tempdir().unwrap();
     let keys = dir.path().join("keys");
     let host = DeviceKey::open_or_create(&keys).unwrap().public_key();

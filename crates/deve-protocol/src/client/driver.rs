@@ -139,7 +139,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         }
     }
 
-    /// Acknowledge a snapshot or commit as installed.
+    /// Acknowledge a snapshot or commit as installed. It belongs to the
+    /// connection that gave it (see [Session::installed]).
     pub async fn installed(&mut self, done: &Installable) -> Result<Response<'_>, Failure> {
         let payload = self.session.installed(done)?;
         self.round(payload).await

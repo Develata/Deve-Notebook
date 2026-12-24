@@ -430,8 +430,9 @@ impl Engine {
 
     /// The scope's version at `next`, for the `commit.end` of a commit whose
     /// changes a stream has had. It is the kept step's, so a stream that
-    /// another has overtaken reads no delivery row for it; with no step it is
-    /// what [Self::stream_resume] reads.
+    /// another has overtaken scans no delivery rows for it: it reads the one
+    /// row that checks `next`. With no step it is what [Self::stream_resume]
+    /// reads.
     pub fn stream_version(
         &mut self,
         branch: BranchId,

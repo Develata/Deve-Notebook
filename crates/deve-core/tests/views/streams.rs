@@ -675,7 +675,7 @@ fn an_evicted_entry_costs_one_scan_and_changes_nothing() {
 }
 
 #[test]
-fn a_second_stream_at_a_position_reads_no_delivery_rows_again() {
+fn a_second_stream_at_a_position_scans_no_delivery_rows_again() {
     let (_dir, mut e, mut client) = behind();
     let position = client.position;
     e.take_view_work();
