@@ -85,7 +85,7 @@ A backup is a copy of the whole store directory, taken while no host runs: stop 
 3. Put the copy at the same path. The host knows a store by its real path.
 4. Start the host.
 
-**What came after the backup is gone.** The restored store numbers its commits from where the copy stood, so the numbers of the lost writes are used again. A client that resumes a stream is told that its position no longer matches and takes a new snapshot. How repositories that sync with each other deal with reused numbers is Phase 3's question.
+**What came after the backup is gone.** The restored store numbers its commits from where the copy stood, so the numbers of the lost writes are used again. A client that resumes a stream is told that its position no longer matches and takes a new snapshot. The numbers belong to this store alone: sync between repositories, which comes in Phase 5, compares operations by their hashes and not by commit numbers. What else has to deal with numbers that are used again is Phase 3's question (D98).
 
 To recover the repository's identity as well, see [Recovering a repository identity](identity-recovery.md).
 
