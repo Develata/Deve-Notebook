@@ -589,3 +589,36 @@ pub async fn start_after(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    /// However much a child has said, one look at it takes one piece. So a child that never
+    /// stops keeps nobody from the clock, however fast it is.
+    #[test]
+    fn a_look_at_a_child_takes_one_piece() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        runtime.unwrap().block_on(async {
+            let (said, mut says) = io::pipe().unwrap();
+            says.write_all(&[b'\n'; 3 * 4096]).unwrap();
+            let mut slot = Some(Attempt {
+                process: Command::new("/bin/sleep").arg("60").spawn().unwrap(),
+                exit: None,
+                pipe: Some(Receiver::from_owned_fd(said.into()).unwrap()),
+                reports: Reports::default(),
+            });
+            Attempt::wake(slot.as_mut()).await.unwrap();
+            let looked = Attempt::observe(&mut slot);
+            let mut child = slot.unwrap();
+            child.process.kill().unwrap();
+            child.process.wait().unwrap();
+            assert!(matches!(looked, Ok(Child::Alive(None))));
+            let left = child.pipe.unwrap().try_read(&mut [0; 4 * 4096]);
+            assert_eq!(left.unwrap(), 2 * 4096);
+        });
+    }
+}
