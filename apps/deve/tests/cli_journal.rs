@@ -249,6 +249,67 @@ fn an_action_on_any_id_is_found_again() {
     });
 }
 
+/// Another command of the same action can have made its request since the first look, also
+/// where its target was known from the start.
+#[test]
+fn an_entry_that_was_made_meanwhile_is_found() {
+    with_cli(async {
+        let mut f = Fixture::initialized();
+        let gate = Gate::new(&mut f, "tree.resolve");
+        let host = f.start();
+        let mut peer = host.client().await.0;
+        let dir = make(&f, &mut peer, 300, NodeKind::Dir, NodeId::ROOT, "dir", &[]).await;
+        let mut delete = ask(&gate.front, &["tree", "delete"], &["--id", &id(node(dir))]);
+        delete.arg("--json");
+        let deletes = Running::spawn(delete);
+        gate.arrived();
+        let delete = Command::TreeDelete {
+            node: node(dir),
+            base: CommandBase {
+                base: [dir].into(),
+                ..base(0x31)
+            },
+        };
+        let target = Target {
+            kind: TargetKind::Node,
+            id: dir.0.to_vec(),
+        };
+        let action = action(&gate.front, "tree.delete", Some(target), None);
+        let entry = leave(&gate.front, &action, 0x31, None, request(&f, delete));
+        gate.open();
+        let out = deletes.output(Instant::now() + WAIT);
+        let out = String::from_utf8(out.stdout).unwrap();
+        let told = heard(1, &out);
+        assert_eq!(told.code(), "RecoveredPending", "{told:?}");
+        assert_eq!(told.earlier()["request"]["request_id"], entry[65..]);
+        assert_eq!(sent(&gate.seen), [&entry[65..]]);
+    });
+}
+
+/// A damaged entry may say that it is of another store. It is listed here all the same, and
+/// nothing is done with it.
+#[test]
+fn a_damaged_entry_is_listed_whatever_store_it_names() {
+    with_cli(async {
+        let f = Fixture::initialized();
+        let _host = f.start();
+        let entry = create_left(&f, 0x31, "a", None);
+        let mut bytes = fs::read(at(&f, &entry)).unwrap();
+        let place = f.instance().0;
+        let mut windows = bytes.windows(place.len());
+        let start = windows.position(|window| window == place).unwrap();
+        bytes[start + place.len() - 1] ^= 1;
+        fs::write(at(&f, &entry), bytes).unwrap();
+        for args in [&[][..], &["--status"], &["--all"]] {
+            let listed = result(ask(&f, &["request", "list"], args));
+            let row = in_list(&entry, "corrupt", json!({}));
+            assert_eq!(listed, list([row]), "{args:?}");
+        }
+        let told = tell(&f, &["request", "resend"], &[&entry]);
+        assert_eq!((told.exit, told.code()), (3, "JournalCorrupt"));
+    });
+}
+
 /// The guard comes before `--merge`'s own question, and a yes to that is none to the guard.
 #[test]
 fn a_merge_that_was_refused_is_guarded_too() {

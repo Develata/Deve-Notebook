@@ -30,8 +30,8 @@ pub(super) mod most {
     /// What a user names is one argument, or a list of them. The system bounds those far
     /// below this, also in the encoded spelling.
     pub const INPUT: u64 = REQUEST;
-    /// A canonical request.
-    pub const REQUEST: u64 = crate::entries::REQUEST_LIMIT;
+    /// A canonical request, by the largest limit that a host can have.
+    pub const REQUEST: u64 = 16 * 1024 * 1024;
     /// A list of ops. A request that names them holds no more.
     pub const OPS: u64 = REQUEST;
 }
@@ -693,6 +693,8 @@ mod tests {
         }
         let mut long = entry.clone();
         assert!(long.within_bounds());
+        let hosts = deve_protocol::limits::HostLimits::default();
+        assert_eq!(most::REQUEST, u64::from(hosts.wire.request_bytes));
         long.head.method = "m".repeat(most::METHOD as usize + 1);
         assert!(!long.within_bounds());
     }
