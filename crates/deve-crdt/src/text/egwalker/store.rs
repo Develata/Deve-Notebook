@@ -1088,4 +1088,11 @@ mod tests {
             );
         });
     }
+
+    #[test]
+    fn a_short_chunk_before_the_last_is_refused() {
+        let chunks = vec![vec![0u32; CHUNK - 1], vec![0]];
+        let list = Chunked { chunks, len: CHUNK };
+        assert!(list.check().is_err());
+    }
 }

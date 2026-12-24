@@ -9,7 +9,8 @@
 //! `deve-crdt`'s own tests hold every part of the sum exactly. These hold
 //! that the store charges the value it keeps, at the time it keeps it:
 //! loaded, updated commit by commit, cloned and grown on, after a refused
-//! op and after a trial that was rolled back.
+//! op and after a trial that was rolled back. A view is kept here by the
+//! test; the total that a cache of views keeps is not tested here.
 #![cfg(all(feature = "store", feature = "testkit"))]
 
 extern crate deve_ledger as reference_crate;
@@ -21,9 +22,9 @@ mod persistent;
 mod support;
 
 use deve_crdt::text::ChangeSink;
-use deve_ledger::store::{Options, Store, TextView};
+use deve_ledger::store::{CommitInfo, Options, Store, TextView};
 use deve_ledger::{Response, State};
-use deve_model::{BranchId, Frontier, IntentId, IntentKey, OpId, Payload};
+use deve_model::{BranchId, DocId, Frontier, IntentId, IntentKey, OpId, Payload};
 use harness::{descriptor, frame, insert, node, text_op};
 use persistent::{Directory, NO_TIME};
 use support::{Signed, World, repo};
@@ -150,6 +151,33 @@ fn check_view(case: &str, view: TextView) {
     check(case, view.charge().unwrap(), view);
 }
 
+/// Each visible character by its insert and offset. Two replicas of one
+/// version can cut the same characters into other runs.
+fn characters(view: &TextView) -> Vec<(OpId, u32)> {
+    let runs = view.visible_runs();
+    runs.flat_map(|(id, from, len)| (from..from + len).map(move |i| (id, i)))
+        .collect()
+}
+
+/// `answers` admit `n` new ops.
+fn admitted(answers: &[Response], n: usize, case: &str) {
+    assert_eq!(answers.len(), n, "{case}");
+    for answer in answers {
+        assert_eq!(answer, &Response::New(State::Admitted), "{case}");
+    }
+}
+
+/// Delivers one op as a host does, with its commit's information captured.
+/// The judging replica it was judged on is then resident.
+fn deliver(store: &mut Store, doc: DocId, wire: &[u8], case: &str) -> CommitInfo {
+    let slice = store.deliver_product_slice(&[wire], Default::default(), NO_TIME);
+    let slice = slice.unwrap();
+    admitted(&slice.responses, 1, case);
+    let resident = store.test_hot().iter().any(|(kept, _)| *kept == doc);
+    assert!(resident, "{case}: no judging replica after a product slice");
+    slice.commit.unwrap()
+}
+
 fn create(dir: &Directory, world: &World) -> Store {
     let options = Options {
         replica_budget: u64::MAX,
@@ -158,17 +186,15 @@ fn create(dir: &Directory, world: &World) -> Store {
     let mut store = Store::create(&dir.0, &descriptor(), repo("R1"), options, NO_TIME).unwrap();
     store.set_shadow_oracle(false);
     for name in ["g1", "c0", "t0"] {
-        assert_eq!(
-            store.deliver(&frame(world.get(name)), NO_TIME).unwrap(),
-            Response::New(State::Admitted)
-        );
+        let answer = store.deliver(&frame(world.get(name)), NO_TIME).unwrap();
+        admitted(&[answer], 1, name);
     }
     store
 }
 
 /// Every shape at `sizes`: the loaded view and its clone, and up to `live`
 /// ops also a view and a clone of it that were kept up to date, the clone
-/// from the middle on.
+/// from the middle on. The kept ones show what the loaded one shows.
 fn bounds(sizes: &[usize], live: usize) {
     let world = World::build();
     let doc = node(&world, "c0");
@@ -184,13 +210,11 @@ fn bounds(sizes: &[usize], live: usize) {
                 view.unwrap().0
             };
             let case = |how: &str| format!("{shape}, {n} ops, {how}");
+            let mut kept = Vec::new();
             if n <= live {
-                let mut kept = vec![view(&[world.id("t0")].into())];
+                kept.push(view(&[world.id("t0")].into()));
                 for (i, wire) in wires.iter().enumerate() {
-                    let delivery = store
-                        .deliver_product_slice(&[wire], Default::default(), NO_TIME)
-                        .unwrap();
-                    let commit = delivery.commit.unwrap();
+                    let commit = deliver(&mut store, doc, wire, &case("live"));
                     if i == n / 2 {
                         kept.push(kept[0].clone());
                     }
@@ -198,14 +222,17 @@ fn bounds(sizes: &[usize], live: usize) {
                         assert!(reader.update_text(view, &commit, &mut Ignore).unwrap());
                     }
                 }
-                for (view, how) in kept.into_iter().zip(["kept", "kept, a clone grown on"]) {
-                    check_view(&case(how), view);
-                }
             } else {
                 let wires: Vec<_> = wires.iter().map(Vec::as_slice).collect();
-                store.test_ingest_history(&wires).unwrap();
+                let answers = store.test_ingest_history(&wires).unwrap();
+                admitted(&answers, n, &case("one batch"));
             }
             let loaded = view(&heads(&world, &ops));
+            for (view, how) in kept.into_iter().zip(["kept", "kept, a clone grown on"]) {
+                assert_eq!(characters(&view), characters(&loaded), "{}", case(how));
+                assert_eq!(view.text(), loaded.text(), "{}", case(how));
+                check_view(&case(how), view);
+            }
             check_view(&case("a clone"), loaded.clone());
             check_view(&case("loaded"), loaded);
         }
@@ -229,7 +256,6 @@ mod judging {
     use super::*;
     use deve_ledger::store::codec::RequestKey;
     use deve_ledger::store::{ReceiptState, Settlement};
-    use deve_model::DocId;
     use support::key;
 
     /// The judging replica the store keeps for `doc`, taken out of it.
@@ -240,8 +266,8 @@ mod judging {
         check(case, kept, judge);
     }
 
-    /// Every shape at `sizes`, delivered op by op up to `live` ops and in
-    /// one transaction above.
+    /// Every shape at `sizes`, delivered op by op up to `live` ops, as a host
+    /// does, and in one transaction above.
     fn bounds(sizes: &[usize], live: usize) {
         let world = World::build();
         let doc = node(&world, "c0");
@@ -252,15 +278,16 @@ mod judging {
                 let wires: Vec<_> = wires.iter().map(Vec::as_slice).collect();
                 let dir = Directory::new();
                 let mut store = create(&dir, &world);
+                let case = format!("{shape}, {n} ops, judging");
                 if n <= live {
                     for wire in wires {
-                        let answer = store.deliver(wire, NO_TIME).unwrap();
-                        assert_eq!(answer, Response::New(State::Admitted));
+                        deliver(&mut store, doc, wire, &case);
                     }
                 } else {
-                    store.test_ingest_history(&wires).unwrap();
+                    let answers = store.test_ingest_history(&wires).unwrap();
+                    admitted(&answers, n, &case);
                 }
-                check_judge(&format!("{shape}, {n} ops, judging"), &mut store, doc);
+                check_judge(&case, &mut store, doc);
             }
         }
     }
@@ -288,7 +315,7 @@ mod judging {
             let mut store = create(&dir, &world);
             let ops = history(&world, shape, 60);
             for op in &ops {
-                store.deliver(&frame(op), NO_TIME).unwrap();
+                deliver(&mut store, doc, &frame(op), shape);
             }
             for (i, parent) in [ops[20].id, ops[59].id, world.id("t0")].iter().enumerate() {
                 let bad = text_op(&world, "c0", insert(9_999, "x"), &[*parent], &[], 5_000);
@@ -307,7 +334,7 @@ mod judging {
                     &[],
                     6_000 + i as u64,
                 );
-                store.deliver(&frame(&good), NO_TIME).unwrap();
+                deliver(&mut store, doc, &frame(&good), shape);
             }
             let good = text_op(&world, "c0", insert(0, "y"), &[ops[59].id], &[], 7_000);
             let request = RequestKey {
@@ -323,7 +350,7 @@ mod judging {
                 "{answer:?}"
             );
             assert!(store.test_hot().is_empty(), "the trial's replica is gone");
-            store.deliver(&frame(&good), NO_TIME).unwrap();
+            deliver(&mut store, doc, &frame(&good), shape);
             store.test_check_hot().unwrap();
             check_judge(&format!("{shape}, rolled back"), &mut store, doc);
         }
