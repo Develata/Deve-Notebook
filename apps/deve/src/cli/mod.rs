@@ -44,8 +44,9 @@ pub struct Env {
     pub args: Vec<OsString>,
     /// `DEVE_STORE`.
     pub store: Option<OsString>,
-    /// The state root where none is named.
-    pub state_dir: io::Result<PathBuf>,
+    /// Finds the state root where none is named. It asks the system for the account, which
+    /// can take its time.
+    pub state_dir: fn() -> io::Result<PathBuf>,
     /// The executable that a host is started with.
     pub exe: io::Result<PathBuf>,
     /// The user that a host must belong to.
@@ -64,7 +65,7 @@ impl Env {
         Self {
             args: std::env::args_os().skip(1).collect(),
             store: std::env::var_os("DEVE_STORE"),
-            state_dir: state::default_root(),
+            state_dir: state::default_root,
             exe: std::env::current_exe(),
             uid: key_file::uid(),
             out: Box::new(io::stdout()),
@@ -169,13 +170,13 @@ impl Found {
 
     /// Why the host gave no answer.
     fn why(&self, stopped: session::Stopped) -> Failure {
-        Failure::stopped(stopped, &self.place.store, self.place.repo)
+        Failure::stopped(stopped, self.place.real(), self.place.repo)
     }
 }
 
 fn find(
     common: Common,
-    default_root: io::Result<PathBuf>,
+    default_root: fn() -> io::Result<PathBuf>,
     exe: io::Result<PathBuf>,
     uid: u32,
     began: Instant,
@@ -183,17 +184,18 @@ fn find(
     let until = common.deadline.map(|limit| began + limit.min(CENTURY));
     let root = match common.state_dir {
         Some(root) => root,
-        None => default_root.map_err(state::StateError::io(PathBuf::from("~/.deve")))?,
+        None => default_root().map_err(state::StateError::io(PathBuf::from("~/.deve")))?,
     };
     let root = state::root(&root)?;
     let instance = state::instance(&common.store)?;
     state::outside(&root, &instance)?;
     let repo = state::repository(&root, &instance, common.repo)?;
+    state::present(&common.store, &instance)?;
     let device_dir = match common.device_dir {
         Some(directory) => directory,
         None => {
             let own = root.join("device");
-            state::checked(&own)?;
+            state::below(&root, &own)?;
             own
         }
     };
@@ -214,8 +216,7 @@ fn find(
 async fn read_at(found: &Found, output: &mut Output<'_>, ask: Ask) -> Answer {
     let target = match &ask {
         Ask::Checkout(_, _, Some(file)) => {
-            let instance = PathBuf::from(OsString::from_vec(found.place.instance.0.clone()));
-            Some(Target::find(file, &[&instance, &found.root])?)
+            Some(Target::find(file, &[found.place.real(), &found.root])?)
         }
         _ => None,
     };

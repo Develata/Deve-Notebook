@@ -1,7 +1,10 @@
 //! `deve host` and `deve recover`, with P6's own texts: a spawner and the user's guide
 //! rely on them.
 
-use super::error::{advice, told};
+use super::{
+    error::{advice, told},
+    output,
+};
 use crate::host;
 use deve_model::{RepoId, wire::StartFailure};
 use std::{
@@ -42,7 +45,10 @@ pub(super) fn recover(store: &Path, repo: RepoId) -> Result<(), Said> {
          prove the primary tables are whole: a damaged row the rebuild does not read is found \
          only when it is read. If the same error returns, restore a backup."
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| {
+        let e = output::line(&e.to_string());
+        format!("deve recover: the store was rebuilt, and only that could not be written: {e}")
+    })
 }
 
 struct Spawned;
@@ -72,7 +78,9 @@ pub(super) fn serve(config: host::Config) -> Result<(), Said> {
         env.pipe = Some(Box::new(io::stdout()));
         env.hooks = Arc::new(Spawned);
     }
-    let (store, repo) = (config.store.clone(), config.repo);
+    // The advice names what is opened now, and not where a link leads by then.
+    let real = config.store.canonicalize();
+    let (store, repo) = (real.unwrap_or_else(|_| config.store.clone()), config.repo);
     host::run(config, env).map_err(|error| match error {
         // Already reported through the pipe or the local diagnostic writer.
         host::RunError::Start { cause, .. } if spawned || cause.is_some() => Said::new(),
@@ -84,6 +92,6 @@ pub(super) fn serve(config: host::Config) -> Result<(), Said> {
             }
             said
         }
-        other => format!("deve host: {other}"),
+        other => format!("deve host: {}", output::line(&other.to_string())),
     })
 }

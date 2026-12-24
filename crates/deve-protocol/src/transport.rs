@@ -16,7 +16,7 @@ use tokio_tungstenite::{
     tungstenite::{
         Error as WsError, Message, Utf8Bytes,
         client::IntoClientRequest,
-        error::ProtocolError,
+        error::{ProtocolError, SubProtocolError},
         handshake::server::{Request, Response},
         http::{self, header::SEC_WEBSOCKET_PROTOCOL as PROTOCOL},
         protocol::{CloseFrame, WebSocketConfig},
@@ -45,6 +45,9 @@ pub enum Error {
     /// HTTP 503.
     #[error("connection limit reached")]
     Busy,
+    /// The peer does not speak this protocol.
+    #[error("the peer does not take {NAME}")]
+    Subprotocol,
     /// Handshake, hello, read or write.
     #[error("{0} deadline expired")]
     Timeout(&'static str),
@@ -67,9 +70,20 @@ impl From<WsError> for Error {
     fn from(e: WsError) -> Self {
         match e {
             WsError::Http(r) if r.status() == 503 => Self::Busy,
+            WsError::Http(r) if refuses_subprotocol(&r) => Self::Subprotocol,
+            WsError::Protocol(ProtocolError::SecWebSocketSubProtocolError(_)) => Self::Subprotocol,
             _ => Self::Socket(Box::new(e)),
         }
     }
+}
+
+/// Whether this is the answer to an offer without the peer's protocol, as the wire document
+/// has it: 400 with an empty body. A 400 of another shape says nothing about that.
+fn refuses_subprotocol(answer: &http::Response<Option<Vec<u8>>>) -> bool {
+    let length = answer.headers().get(http::header::CONTENT_LENGTH);
+    answer.status() == 400
+        && length.is_some_and(|length| length == "0")
+        && answer.body().as_ref().is_none_or(Vec::is_empty)
 }
 
 pub(crate) fn ms(n: u32) -> Duration {
@@ -140,7 +154,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
                 let (ws, res) = client_async_with_config(req, io, cfg).await?;
                 // The codec checks the first value against the offered list.
                 if res.headers().get_all(PROTOCOL).iter().count() != 1 {
-                    return Err(WsError::Io(std::io::ErrorKind::InvalidData.into()));
+                    return Err(ProtocolError::SecWebSocketSubProtocolError(
+                        SubProtocolError::InvalidSubProtocol,
+                    )
+                    .into());
                 }
                 Ok(ws)
             }

@@ -722,7 +722,7 @@ fn cli_state_root() {
             command
         };
         let account = || {
-            let own = Env::product().state_dir.unwrap();
+            let own = (Env::product().state_dir)().unwrap();
             own.symlink_metadata().is_ok().then(|| everything(&own))
         };
         let before = account();

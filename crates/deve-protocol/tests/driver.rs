@@ -177,6 +177,11 @@ fn client_upgrade() {
             )
             .await;
             assert_eq!(client.is_ok(), echo == Some("deve.v1"));
+            let other = matches!(
+                client,
+                Err(Failure::Transport(transport::Error::Subprotocol))
+            );
+            assert_eq!(other, echo != Some("deve.v1"));
             server.await.unwrap().unwrap();
         }
         let (io, other) = io::duplex(1024);

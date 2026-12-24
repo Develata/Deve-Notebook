@@ -18,7 +18,12 @@ use deve_protocol::{
     client::{Failure, Response, fingerprint},
     parts::UploadPlan,
 };
-use std::{path::PathBuf, time::Duration};
+use std::{
+    ffi::OsStr,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use tokio::net::UnixStream;
 
 /// The connection of a command to its host.
@@ -35,7 +40,8 @@ pub struct Place {
     /// The store as the user named it.
     pub store: PathBuf,
     /// Its real path. Empty if it has none: no host is then asked, and the one that is
-    /// started says what is wrong.
+    /// started says what is wrong. Otherwise this is what a host opens and what the user is
+    /// told of, so that a link that changes meanwhile leads to no other store.
     pub instance: Bytes,
     /// Its repository.
     pub repo: RepoId,
@@ -49,6 +55,16 @@ pub struct Place {
     pub descriptor: Option<Descriptor>,
 }
 
+impl Place {
+    /// The store, by its real path if it has one.
+    pub fn real(&self) -> &Path {
+        match &self.instance.0[..] {
+            [] => &self.store,
+            real => Path::new(OsStr::from_bytes(real)),
+        }
+    }
+}
+
 /// Reach the store's host, or start it, within `limit`. `damaged` gets whether another one
 /// was about to end meanwhile because it had found the store damaged.
 pub async fn start(
@@ -56,9 +72,10 @@ pub async fn start(
     limit: Duration,
     damaged: &mut bool,
 ) -> Result<Client, launch::StartError> {
+    let store = place.real().to_owned();
     let mut config = launch::Config::new(place.repo, place.instance, place.uid, limit);
     config.runtime_dir = place.runtime_dir.clone();
-    let mut child = host::Config::new(place.store, place.repo, place.device_dir);
+    let mut child = host::Config::new(store, place.repo, place.device_dir);
     child.runtime_dir = place.runtime_dir;
     child.descriptor = place.descriptor;
     let env = launch::Env {

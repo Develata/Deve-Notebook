@@ -429,8 +429,9 @@ impl<'a> Output<'a> {
         if !self.json {
             let _ = writeln!(
                 self.err,
-                "deve {}: the answer could not be written: {error}",
-                self.command
+                "deve {}: the answer could not be written: {}",
+                self.command,
+                line(&error.to_string())
             );
             let _ = self.noticed();
         }
@@ -449,11 +450,16 @@ fn explanation(failure: &Failure) -> String {
     let start = failure.start.as_deref();
     // What to do is that line where there is something to do (D98).
     let hint = start.and_then(|start| start.hint.as_ref());
-    let mut said = printable(hint.unwrap_or(&failure.text));
+    let text = hint.unwrap_or(&failure.text);
+    let mut said = match failure.outcome {
+        // The parser's text has lines of its own.
+        Outcome::Usage => printable(text),
+        _ => line(text),
+    };
     let host_said = start.and_then(|start| start.host_said.as_deref());
-    for line in host_said.into_iter().flat_map(str::lines) {
+    for words in host_said.into_iter().flat_map(str::lines) {
         said.push_str("\n  ");
-        said.push_str(&printable(line));
+        said.push_str(&line(words));
     }
     said
 }
@@ -649,6 +655,64 @@ mod tests {
             let line: serde_json::Value = serde_json::from_str(&line).unwrap();
             assert_eq!(line["error"]["message"], text);
         }
+    }
+
+    /// Takes this many bytes, and then fails with this error.
+    struct Full(usize, io::Result<()>);
+
+    impl Write for Full {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            match self.0.min(bytes.len()) {
+                0 if self.1.is_err() => std::mem::replace(&mut self.1, Ok(())).map(|()| 0),
+                count => {
+                    self.0 -= count;
+                    Ok(count)
+                }
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            std::mem::replace(&mut self.1, Ok(()))
+        }
+    }
+
+    /// The end is a failure where only a part of the answer went out, and where only the
+    /// flush failed. The error's own text steers no terminal.
+    #[test]
+    fn a_part_of_an_answer_is_no_success() {
+        for json in [false, true] {
+            for room in [0, 3, 1000] {
+                let wrong = io::Error::other("\u{1b}[2J\u{202e}\n\tx");
+                let (mut out, mut err) = (Full(room, Err(wrong)), Vec::new());
+                let name = "repo status".to_owned();
+                let mut output = Output::new(json, name, false, &mut out, &mut err);
+                let end = output.people(|out| out.write_all(b"state: value\n"));
+                let end = end.map(|()| Some(Box::new("value") as Box<dyn Encode>));
+                assert_eq!(output.end(end, never), Outcome::Refused, "{json} {room}");
+                let said = match json {
+                    true => "",
+                    false => {
+                        "deve repo status: the answer could not be written: \\u{1b}[2J\\u{202e}\\n\\tx\n"
+                    }
+                };
+                assert_eq!(String::from_utf8(err).unwrap(), said);
+            }
+        }
+    }
+
+    /// Only the lines are the CLI's. A tab is as much of the host as the rest.
+    #[test]
+    fn what_a_host_wrote_is_shown_line_by_line() {
+        let start = Start {
+            host_said: Some("bad\tvalue\nnext".to_owned()),
+            ..Start::default()
+        };
+        let failure = Failure {
+            text: "a\tb\nc".to_owned(),
+            start: Some(Box::new(start)),
+            ..failure(Outcome::Refused)
+        };
+        assert_eq!(explanation(&failure), "a\\tb\\nc\n  bad\\tvalue\n  next");
     }
 
     #[test]

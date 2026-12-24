@@ -305,6 +305,13 @@ impl Failure {
         }
     }
 
+    fn incompatible() -> Self {
+        Self::new(
+            Code::IncompatibleClient.name(),
+            "the running host is of another version: stop it, and run the command again",
+        )
+    }
+
     /// `--deadline-ms` ran out.
     pub fn deadline() -> Self {
         Self::new("DeadlineExceeded", "the time of --deadline-ms ran out")
@@ -336,10 +343,11 @@ impl Failure {
             StartError::Final(FinalError::Peer) => {
                 Self::new("PeerMismatch", "the endpoint belongs to another user")
             }
-            StartError::Final(FinalError::Version | FinalError::Capability) => Self::new(
-                "IncompatibleClient",
-                "the running host is of another version: stop it, and run the command again",
-            ),
+            StartError::Final(FinalError::Version | FinalError::Capability) => Self::incompatible(),
+            StartError::Incompatible(detail) => Self {
+                detail: Some(Refusal::from(wire::Error::IncompatibleClient(detail)).detail),
+                ..Self::incompatible()
+            },
             StartError::Final(FinalError::Repository) => Self::new(
                 "RepositoryMismatch",
                 "the endpoint's host serves another repository or store",
@@ -482,15 +490,15 @@ pub(super) fn told(detail: &StartDetail) -> String {
     more
 }
 
-/// What to do about a store that a host refused: the copy first (D98).
+/// What to do about a store that a host refused: the copy first (D98). `store` is the real
+/// path of the one that was refused.
 pub(super) fn advice(code: Code, store: &Path, repo: RepoId) -> Option<String> {
     if !matches!(code, Code::StoreCorrupt | Code::DerivedMissing) {
         return None;
     }
-    let store = store.canonicalize().unwrap_or_else(|_| store.to_owned());
     Some(format!(
         "copy the store directory, then run `deve recover --store {} --repo {}`",
-        quoted(&store),
+        quoted(store),
         launch::repo_to_hex(repo)
     ))
 }

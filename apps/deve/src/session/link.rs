@@ -148,6 +148,10 @@ impl Link {
     async fn connect(&mut self) -> Result<(), Stopped> {
         // One at a time: the host bounds them.
         self.connected = None;
+        // What came before may have taken all the time, and then nobody was waited for.
+        if self.until.is_some_and(|until| Instant::now() >= until) {
+            return Err(Stopped::Deadline);
+        }
         let left = |until: Instant| until.saturating_duration_since(Instant::now());
         let limit = self.until.map_or(HOST_WAIT, left);
         let mut damaged = false;

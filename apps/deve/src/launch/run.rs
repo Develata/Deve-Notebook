@@ -3,8 +3,8 @@ use crate::endpoint::{self, SocketName};
 use deve_model::{
     RepoId, json,
     wire::{
-        Bytes, Call, ClientInfo, EndpointReason, Error, ErrorCode, Hello, IncompatibleReason,
-        MESSAGE_BYTES, PipeEvent, StartFailure,
+        Bytes, Call, ClientInfo, EndpointReason, Error, ErrorCode, Hello, IncompatibleDetail,
+        IncompatibleReason, MESSAGE_BYTES, PipeEvent, StartFailure,
     },
 };
 use deve_protocol::{
@@ -97,6 +97,9 @@ pub enum StartError {
     /// The endpoint answered but cannot be used.
     #[error("host rejected: {0:?}")]
     Final(FinalError),
+    /// The host takes no such client, and says what it takes.
+    #[error("host rejected: {0:?}")]
+    Incompatible(IncompatibleDetail),
     /// Full structured startup refusal.
     #[error("host start failed: {failure:?}")]
     Failed {
@@ -131,16 +134,22 @@ pub enum StartError {
 
 type Connection = Client<UnixStream>;
 
+/// What a host answered to a hello, beside what is decided on.
+enum Answer {
+    Hello(Box<Connection>),
+    Incompatible(IncompatibleDetail),
+}
+
 async fn hello(
     stream: UnixStream,
     config: &Config,
-    connected: &mut Option<Connection>,
+    answer: &mut Option<Answer>,
 ) -> Result<Poll, Failure> {
     let mut client =
         Client::connect(stream, &config.limits, config.repo, config.instance.clone()).await?;
     match client.call(&Call::Hello(config.hello.clone())).await? {
         Response::Result(_) => {
-            *connected = Some(client);
+            *answer = Some(Answer::Hello(Box::new(client)));
             Ok(Poll::HelloByDeadline)
         }
         // It is about to end, and another one can then be started.
@@ -149,10 +158,12 @@ async fn hello(
             _ => Poll::Disconnected,
         }),
         Response::Error(Error::IncompatibleClient(detail)) => {
-            Ok(Poll::Final(match detail.reason {
+            let error = match detail.reason {
                 IncompatibleReason::Version(_) => FinalError::Version,
                 IncompatibleReason::Capability(_) => FinalError::Capability,
-            }))
+            };
+            *answer = Some(Answer::Incompatible(detail));
+            Ok(Poll::Final(error))
         }
         Response::Error(_) => Err(Failure::Protocol),
     }
@@ -162,7 +173,7 @@ async fn probe(
     config: &Config,
     dir: &Path,
     name: &SocketName,
-    connected: &mut Option<Connection>,
+    answer: &mut Option<Answer>,
 ) -> Result<Option<Poll>, StartError> {
     if config.instance.0.is_empty() {
         // Resolution failed. Only the child can diagnose startup, never
@@ -213,9 +224,11 @@ async fn probe(
         return Ok(Some(Poll::Final(FinalError::Peer)));
     }
     use transport::Error as Transport;
-    Ok(Some(match hello(stream, config, connected).await {
+    Ok(Some(match hello(stream, config, answer).await {
         Ok(result) => result,
         Err(Failure::Identity) => Poll::Final(FinalError::Repository),
+        // It answers, and speaks another version of the protocol (P6: final).
+        Err(Failure::Transport(Transport::Subprotocol)) => Poll::Final(FinalError::Version),
         Err(Failure::Transport(Transport::Busy)) => Poll::ConnectionLimit,
         Err(Failure::Transport(Transport::Timeout(_))) => return Ok(None),
         Err(Failure::Transport(Transport::PeerClosed { reason, .. }))
@@ -237,32 +250,36 @@ struct Reports {
 }
 
 impl Reports {
-    // A partial line survives WouldBlock. Discard an oversized line through
-    // its newline, without retaining an unbounded buffer.
-    fn drain(&mut self, mut read: impl FnMut(&mut [u8]) -> io::Result<usize>) -> io::Result<bool> {
+    // Take one chunk, and give its length: nothing if none is there now, and 0 at the end.
+    // A partial line survives WouldBlock. Discard an oversized line through its newline,
+    // without retaining an unbounded buffer.
+    fn take(
+        &mut self,
+        mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
+    ) -> io::Result<Option<usize>> {
         let mut buffer = [0; 4096];
-        loop {
-            let n = match read(&mut buffer) {
-                Ok(0) => return Ok(true),
-                Ok(n) => n,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+        let n = loop {
+            match read(&mut buffer) {
+                Ok(n) => break n,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(e),
-            };
-            for &byte in &buffer[..n] {
-                if byte == b'\n' {
-                    if self.line.len() <= MESSAGE_BYTES
-                        && let Ok(text) = str::from_utf8(&self.line)
-                        && let Ok(line) = json::pipe(text)
-                    {
-                        self.latest = Some(line.event);
-                    }
-                    self.line.clear();
-                } else if self.line.len() <= MESSAGE_BYTES {
-                    self.line.push(byte);
+            }
+        };
+        for &byte in &buffer[..n] {
+            if byte == b'\n' {
+                if self.line.len() <= MESSAGE_BYTES
+                    && let Ok(text) = str::from_utf8(&self.line)
+                    && let Ok(line) = json::pipe(text)
+                {
+                    self.latest = Some(line.event);
                 }
+                self.line.clear();
+            } else if self.line.len() <= MESSAGE_BYTES {
+                self.line.push(byte);
             }
         }
+        Ok(Some(n))
     }
 }
 
@@ -419,12 +436,14 @@ impl Attempt {
             // Read the actual nonblocking fd before delivering this exit once.
             if let Some(pipe) = exited.pipe.take() {
                 let mut file = File::from(pipe.into_nonblocking_fd()?);
-                exited.reports.drain(|buf| file.read(buf))?;
+                while let Some(1..) = exited.reports.take(|buf| file.read(buf))? {}
             }
             return Ok(Child::Reaped(status, exited.reports.latest));
         }
+        // One chunk, so that a child which never stops writing cannot keep the launcher from
+        // its deadline or from another host. The pipe stays ready while it has more.
         if let Some(pipe) = &child.pipe
-            && child.reports.drain(|buf| pipe.try_read(buf))?
+            && child.reports.take(|buf| pipe.try_read(buf))? == Some(0)
         {
             child.pipe = None;
         }
@@ -437,15 +456,15 @@ async fn poll_endpoint(
     dir: &Path,
     name: &SocketName,
     deadline: Instant,
-) -> Result<(Option<Poll>, Option<Connection>), StartError> {
+) -> Result<(Option<Poll>, Option<Answer>), StartError> {
     let now = Instant::now();
     if now < deadline {
         let end = deadline.min(now + config.attempt_timeout);
-        let mut client = None;
-        if let Ok(result) = timeout_at(end, probe(config, dir, name, &mut client)).await
+        let mut answer = None;
+        if let Ok(result) = timeout_at(end, probe(config, dir, name, &mut answer)).await
             && Instant::now() <= end
         {
-            return Ok((result?, client));
+            return Ok((result?, answer));
         }
     }
     Ok((None, None))
@@ -496,7 +515,7 @@ pub async fn start_after(
             .await?
         };
         let in_flight = response.is_none();
-        let (poll, connected) = response.unwrap_or_default();
+        let (poll, answer) = response.unwrap_or_default();
         *damaged |= poll == Some(Poll::StoreDamaged);
         let observed = Attempt::observe(&mut child)?;
         let now = Instant::now();
@@ -511,8 +530,16 @@ pub async fn start_after(
         );
         state = next;
         match decision {
-            Decision::Done => return Ok(connected.expect("checked hello")),
-            Decision::Final(error) => return Err(StartError::Final(error)),
+            Decision::Done => match answer {
+                Some(Answer::Hello(client)) => return Ok(*client),
+                _ => unreachable!("checked hello"),
+            },
+            Decision::Final(error) => {
+                return Err(match answer {
+                    Some(Answer::Incompatible(detail)) => StartError::Incompatible(detail),
+                    _ => StartError::Final(error),
+                });
+            }
             Decision::Failed(failure) => {
                 // A caller that stays must keep no zombie of the host it
                 // started. What it wrote on the way out is still read.

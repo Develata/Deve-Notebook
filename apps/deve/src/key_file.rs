@@ -44,12 +44,25 @@ pub(crate) fn sync_parent(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "owner")]
 pub(crate) fn filename(path: &Path) -> io::Result<CString> {
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "expected a key filename"))?;
     CString::new(name.as_bytes()).map_err(io::Error::other)
+}
+
+/// Whether a directory is another user's, or its mode lets another one in.
+pub(crate) fn is_for_others(metadata: &Metadata) -> bool {
+    metadata.uid() != uid() || metadata.mode() & 0o077 != 0
+}
+
+/// Whether a directory was made, or was there.
+fn made(result: io::Result<()>) -> io::Result<bool> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// Refuse an open file that is not a regular one of this user alone, mode 0600.
@@ -206,31 +219,44 @@ impl Directory {
 
     pub(crate) fn open_or_create_private(path: &Path) -> io::Result<Self> {
         check_path(path)?;
-        let created = match DirBuilder::new().mode(0o700).create(path) {
-            Ok(()) => true,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
-            Err(error) => return Err(error),
-        };
-        let directory = Self::open_private(path)?;
-        if created {
-            directory.0.set_permissions(Permissions::from_mode(0o700))?;
-        }
-        Ok(directory)
+        let made = made(DirBuilder::new().mode(0o700).create(path))?;
+        Self::open_private(path)?.whole(made)
     }
 
     pub(crate) fn open_private(path: &Path) -> io::Result<Self> {
-        let directory = Self::open(path)?;
-        let metadata = directory.0.metadata()?;
-        if metadata.uid() != uid()
-            || metadata.mode() & 0o077 != 0
-            || crate::acl::allows_others(&directory.0)?
-        {
+        Self::open(path)?.private()
+    }
+
+    /// A private directory in this one. No path is looked up for it.
+    pub(crate) fn private_child(&self, name: &CStr) -> io::Result<Self> {
+        self.child(name)?.private()
+    }
+
+    /// The same, made if it is missing. It is durable once this directory is.
+    pub(crate) fn open_or_create_private_child(&self, name: &CStr) -> io::Result<Self> {
+        // SAFETY: the directory and NUL-terminated name are valid for the call.
+        #[allow(unsafe_code)]
+        let status = unsafe { libc::mkdirat(self.0.as_raw_fd(), name.as_ptr(), 0o700) };
+        let made = made(status_ok(status))?;
+        self.private_child(name)?.whole(made)
+    }
+
+    fn private(self) -> io::Result<Self> {
+        if is_for_others(&self.0.metadata()?) || crate::acl::allows_others(&self.0)? {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "expected a private directory owned by the current UID",
             ));
         }
-        Ok(directory)
+        Ok(self)
+    }
+
+    /// Give one that was just made the rights that the umask took.
+    fn whole(self, made: bool) -> io::Result<Self> {
+        if made {
+            self.0.set_permissions(Permissions::from_mode(0o700))?;
+        }
+        Ok(self)
     }
 
     /// Make the names in it durable. Here, as wherever this crate writes "fsync", the call is

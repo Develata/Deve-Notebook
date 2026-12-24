@@ -410,10 +410,17 @@ fn cli_journal_own_action() {
         let (exit, _, err) = said(ask(front, &["repo", "status"], &[]));
         assert_eq!((exit, err.lines().count()), (0, 1), "{err}");
         assert!(err.contains("`deve request list`"), "{err}");
-        let mut read = ask(front, &["repo", "status"], &[]);
-        read.arg("--json");
-        let (_, line) = last_line(read);
-        assert_eq!(line["notices"], json!({"orphaned": 1}));
+        // It does so however it ends itself.
+        for (words, args) in [
+            (&["repo", "status"][..], &[][..]),
+            (&["tree", "resolve"], &["--path", "/none"]),
+        ] {
+            let mut read = ask(front, words, args);
+            read.arg("--json");
+            let (exit, line) = last_line(read);
+            assert_eq!(exit, i32::from(!args.is_empty()));
+            assert_eq!(line["notices"], json!({"orphaned": 1}));
+        }
     });
 }
 

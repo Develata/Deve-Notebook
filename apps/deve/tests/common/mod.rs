@@ -193,6 +193,23 @@ pub fn acl(path: &Path, rule: &str) {
     assert!(output.status.success(), "{cmd:?} {output:?}");
 }
 
+/// Take every ACL entry away again.
+#[allow(dead_code)]
+pub fn no_acl(path: &Path) {
+    #[cfg(target_os = "linux")]
+    let (tool, option) = ("setfacl", "-b");
+    #[cfg(target_os = "macos")]
+    let (tool, option) = ("chmod", "-N");
+    assert!(
+        Command::new(tool)
+            .arg(option)
+            .arg(path)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
 pub fn private(path: &Path) {
     fs::create_dir(path).unwrap();
     mode(path, 0o700);
@@ -218,6 +235,18 @@ impl Fixture {
 
     pub fn empty() -> Self {
         Self::empty_for(&descriptor())
+    }
+
+    /// Another repository, and another store.
+    #[allow(dead_code)]
+    pub fn of_another_repository() -> Self {
+        let descriptor = Descriptor {
+            nonce: [3; 16],
+            ..descriptor()
+        };
+        let f = Self::empty_for(&descriptor);
+        f.create_with(&descriptor, Options::default());
+        f
     }
 
     fn empty_for(desc: &Descriptor) -> Self {

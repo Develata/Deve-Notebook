@@ -8,9 +8,9 @@
 
 mod repository;
 
-pub use repository::{LookupError, configuration, instance, repository};
+pub use repository::{LookupError, configuration, instance, present, repository};
 
-use crate::key_file::{Directory, parent_directory, placed, sync_parent};
+use crate::key_file::{Directory, filename, is_for_others, parent_directory, placed, sync_parent};
 #[cfg(test)]
 use crate::test_support::checkpoint;
 use std::{
@@ -57,6 +57,10 @@ impl StateError {
         match source.raw_os_error() {
             // Something other than a directory.
             Some(libc::ENOTDIR | libc::ELOOP) => Self::Insecure { path },
+            // It cannot be opened, and what its parent shows of it is enough to refuse it.
+            Some(libc::EACCES) if path.symlink_metadata().is_ok_and(|its| is_for_others(&its)) => {
+                Self::Insecure { path }
+            }
             _ => Self::io(path)(source),
         }
     }
@@ -111,13 +115,36 @@ pub fn outside(root: &Path, instance: &Path) -> Result<(), StateError> {
     }
 }
 
-/// Open a directory after its check, if it is there. It may not be durable yet.
-pub(crate) fn checked(path: &Path) -> Result<Option<Directory>, StateError> {
-    match Directory::open_private(path) {
+/// Open the root after its check, if it is there. It may not be durable yet.
+fn checked(path: &Path) -> Result<Option<Directory>, StateError> {
+    found(path, Directory::open_private(path))
+}
+
+fn found(path: &Path, opened: io::Result<Directory>) -> Result<Option<Directory>, StateError> {
+    match opened {
         Ok(directory) => Ok(Some(directory)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(StateError::opening(path, source)),
     }
+}
+
+/// Open the directory at `path`, which is below the root, if it is there. Each one on the
+/// way is opened in the one before it, and checked like the root itself.
+pub(crate) fn below(root: &Path, path: &Path) -> Result<Option<Directory>, StateError> {
+    let names = path.strip_prefix(root).expect("a path below the root");
+    let (mut here, mut directory) = (root.to_owned(), checked(root)?);
+    for name in names {
+        let Some(above) = directory else {
+            return Ok(None);
+        };
+        here.push(name);
+        directory = found(&here, above.private_child(&named(&here)?))?;
+    }
+    Ok(directory)
+}
+
+fn named(path: &Path) -> Result<std::ffi::CString, StateError> {
+    filename(path).map_err(StateError::io(path.to_owned()))
 }
 
 /// The open state root.
@@ -159,8 +186,8 @@ impl StateRoot {
     /// Open a directory of the root, creating it if it is missing.
     pub(crate) fn directory(&self, name: &str) -> Result<Directory, StateError> {
         let path = self.path(name);
-        let directory = Directory::open_or_create_private(&path)
-            .map_err(|source| StateError::opening(&path, source))?;
+        let child = self.directory.open_or_create_private_child(&named(&path)?);
+        let directory = child.map_err(|source| StateError::opening(&path, source))?;
         #[cfg(test)]
         checkpoint("directory-opened");
         self.sync()?;
@@ -169,7 +196,8 @@ impl StateRoot {
 
     /// Open a directory of the root for a command that only reads.
     pub(crate) fn find_directory(&self, name: &str) -> Result<Option<Directory>, StateError> {
-        let directory = checked(&self.path(name))?;
+        let path = self.path(name);
+        let directory = found(&path, self.directory.private_child(&named(&path)?))?;
         if directory.is_some() {
             self.sync()?;
         }
@@ -328,6 +356,55 @@ mod tests {
         insecure(StateRoot::open(&path).map(drop), &path);
         insecure(StateRoot::find(&path).map(drop), &path);
         assert_eq!(mode(&path), 0o750);
+    }
+
+    /// One that its owner cannot open is refused for what another user could do there. What
+    /// the owner alone may not do is the system's answer.
+    #[test]
+    fn a_directory_that_cannot_be_opened_is_judged_by_its_entry() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("root");
+        let root = StateRoot::open(&path).unwrap();
+        root.directory("journal").unwrap();
+        let journal = path.join("journal");
+        for (bits, insecure) in [(0o111, true), (0o311, true), (0o040, true), (0o300, false)] {
+            fs::set_permissions(&journal, Permissions::from_mode(bits)).unwrap();
+            for result in [
+                root.directory("journal").map(drop),
+                root.find_directory("journal").map(drop),
+                below(&path, &journal).map(drop),
+            ] {
+                match result {
+                    Err(StateError::Insecure { path }) => assert!(insecure && path == journal),
+                    Err(StateError::Io { path, source }) => {
+                        assert!(!insecure && path == journal, "{bits:o}: {source}");
+                        assert_eq!(source.raw_os_error(), Some(libc::EACCES));
+                    }
+                    other => panic!("{bits:o}: {other:?}"),
+                }
+            }
+        }
+        fs::set_permissions(&journal, Permissions::from_mode(0o700)).unwrap();
+        // Another user's own, which nobody else may open.
+        let theirs = ["/var/root", "/root"].map(Path::new);
+        let theirs = theirs.into_iter().find(|path| path.is_dir()).unwrap();
+        let error = StateRoot::find(&theirs.canonicalize().unwrap()).unwrap_err();
+        assert!(matches!(error, StateError::Insecure { .. }), "{error}");
+    }
+
+    /// What was opened and checked is what gets the new directory, and what is fsynced.
+    #[test]
+    fn a_directory_is_made_in_the_root_that_was_opened() {
+        let scratch = tempfile::tempdir().unwrap();
+        let [path, aside] = ["root", "aside"].map(|name| scratch.path().join(name));
+        let root = StateRoot::open(&path).unwrap();
+        fs::rename(&path, &aside).unwrap();
+        StateRoot::open(&path).unwrap();
+        root.directory("journal").unwrap();
+        assert!(aside.join("journal").is_dir());
+        assert!(is_durable(&aside, &aside.join("journal"), false));
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+        assert!(root.find_directory("journal").unwrap().is_some());
     }
 
     #[test]
