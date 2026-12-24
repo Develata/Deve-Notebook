@@ -178,8 +178,8 @@ struct Step {
     /// The scope's own heads after it: what its view is loaded at.
     heads: Frontier,
     changes: Changes,
-    /// Whether a commit recorded it.
-    #[cfg(feature = "testkit")]
+    /// Whether a commit recorded it: only then does a stream that holds a
+    /// replica drop it for this step.
     recorded: bool,
 }
 
@@ -445,10 +445,12 @@ impl Engine {
         // A step a commit recorded lies beside the replica that brought the
         // stream here. The live view serves its characters, so the replica
         // goes. Without one the replica is advanced, as if no step were kept.
+        // So it is for a step another stream built: the commits after it may
+        // have recorded none, and the replica is what reads them.
         if here.view.is_some()
             && let Some(step) = &here.step
         {
-            if self.views.live_holds(key, step.next) {
+            if step.recorded && self.views.live_holds(key, step.next) {
                 here.view = None;
             } else {
                 here.step = None;
@@ -552,7 +554,6 @@ impl Engine {
             version: record.version,
             heads: record.heads,
             changes,
-            #[cfg(feature = "testkit")]
             recorded: true,
         };
         // The live view serves this step's characters. A replica a stream holds
@@ -732,7 +733,6 @@ impl Engine {
             version: self.version_of(scope, &heads)?,
             heads: heads.heads()[0].clone(),
             changes,
-            #[cfg(feature = "testkit")]
             recorded: false,
         });
         Ok(Ok(Cut {

@@ -1061,6 +1061,37 @@ fn a_stream_advances_its_replica_when_the_live_view_is_gone() {
     check_start(&stream.client, &mut e, 3);
 }
 
+/// A step another stream built is not one a commit recorded: the stream that
+/// holds a replica goes on by it, and replays once in all.
+#[test]
+fn a_step_another_stream_built_costs_no_replica() {
+    let w = World::build();
+    let (_dir, mut e, scope) = long_document(&w, u64::MAX);
+    read_tip(&mut e, scope);
+    let mut behind = Follower::open(&mut e, MAIN, scope);
+    let first = prepends(&w, &mut e, 1, 0).remove(0);
+    admit(&mut e, &[&first]);
+    let mut ahead = Follower::open(&mut e, MAIN, scope);
+    // A commit that leaves the document alone, then an edit of it: no stream
+    // has paged, so none is recorded.
+    let mut node = w.get("c0").op.clone();
+    node.intent = IntentId::from_u64(9000);
+    node.parents = [w.id("c0")].into();
+    let Payload::Move(moved) = &mut node.payload else {
+        panic!("{:?}", node.payload)
+    };
+    moved.name = "other.md".into();
+    admit(&mut e, &[&signed(node, "D1")]);
+    let last = prepends(&w, &mut e, 1, 1).remove(0);
+    admit(&mut e, &[&last]);
+    e.take_view_work();
+    assert!(matches!(ahead.page(&mut e, u32::MAX).1, Did::Commit(..)));
+    assert_eq!(behind.drain(&mut e), 3);
+    assert_eq!(e.take_view_work().loads, 1);
+    assert_eq!(e.test_recorded_served(), 0);
+    check_start(&behind.client, &mut e, 2);
+}
+
 /// The limit of a page is held against a recorded step as against a built one.
 #[test]
 fn a_recorded_step_counts_its_bytes() {
