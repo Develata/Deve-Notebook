@@ -1,7 +1,6 @@
 //! Private probes so neither failure injection nor diagnostics enlarge Engine.
 #[cfg(feature = "testkit")]
-#[path = "../../../../deve-ledger/tests/common/allocations.rs"]
-mod allocations;
+use crate::allocations;
 #[path = "../../../../deve-ledger/tests/common/mod.rs"]
 mod common;
 #[path = "../../../../deve-ledger/tests/support/mod.rs"]

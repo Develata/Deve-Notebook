@@ -94,7 +94,8 @@ fn admitted_event(slice: &DeliverySlice, event: &CommitEvent) {
 fn views_lru_budget_proof_and_rebuild() {
     let w = World::build();
     let doc = Scope::Document(id(&w, "c0"));
-    for budget in [0, 5_200, u64::MAX] {
+    // The middle one holds one view and no two documents.
+    for budget in [0, 6_200, u64::MAX] {
         let (_dir, mut e) = engine(budget);
         let wanted = [MAIN, branch("B"), branch("C")];
         assert!(e.test_cache_state(MAIN, Scope::Tree).is_some());

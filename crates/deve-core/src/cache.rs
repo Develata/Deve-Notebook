@@ -9,7 +9,7 @@ use crate::stream::{Cut, CutView};
 use crate::version::{self, ViewTarget};
 use deve_ledger::store::{
     CommitInfo, DeliveryPosition, ReadCut, Reader, Result, StoreError, TextView, TreeView,
-    ViewReplayWork,
+    ViewReplayWork, frontier_heap_bytes,
 };
 use deve_model::{BranchId, DocId, Frontier, NodeKind, OpId};
 use std::borrow::Cow;
@@ -79,7 +79,23 @@ struct Entry {
     charge: Option<u64>,
 }
 
+/// A bound on one item's share of the nodes of a std B-tree of them: a node
+/// holds up to eleven and, below the root, at least five; an internal node has
+/// twelve edges beside them. A test holds it against the allocator.
+const fn share(item: usize) -> u64 {
+    let leaf = (16 + 11 * item).next_multiple_of(16);
+    (leaf + 12 * size_of::<usize>()).div_ceil(5) as u64
+}
+
+/// What an entry's places in `entries` and `by_use` cost, whatever it holds.
+const SLOT: u64 =
+    share(size_of::<CacheKey>() + size_of::<Entry>()) + share(size_of::<(u128, CacheKey)>());
+
+/// What a stream's view of a document costs in `texts` beside that.
+const TEXT_SLOT: u64 = share(size_of::<(Key, u64)>());
+
 impl Entry {
+    /// What the entry holds, its places in the indexes included.
     fn charge(&self) -> Option<u64> {
         match &self.replica {
             Replica::Tree(view) => view.charge(),
@@ -87,15 +103,22 @@ impl Entry {
             Replica::Text(view, viewer) => view
                 .charge()?
                 .checked_add(viewer.as_ref().map_or(0, Viewer::charge)),
-        }
+        }?
+        .checked_add(self.beside())
+    }
+
+    /// What it costs beside its replica.
+    fn beside(&self) -> u64 {
+        SLOT + frontier_heap_bytes(&self.heads) as u64
     }
 
     fn set_interest(&mut self, interested: bool, budget: u64) -> bool {
+        let beside = self.beside();
         if let Replica::Text(view, viewer) = &mut self.replica {
             if interested && viewer.is_none() {
                 *viewer = view
                     .charge()
-                    .and_then(|base| budget.checked_sub(base))
+                    .and_then(|base| budget.checked_sub(base)?.checked_sub(beside))
                     .and_then(|available| Viewer::from_view(view, available));
                 return viewer.is_some();
             } else if !interested {
@@ -225,7 +248,8 @@ pub struct CacheCharge {
     pub fixed: Option<Frontier>,
     /// The delivery position of a stream's entry, or None for a view.
     pub position: Option<u64>,
-    /// Estimated bytes, including the viewer and fixed key where present.
+    /// Estimated bytes, including the viewer, the fixed key and the places in
+    /// the indexes.
     /// Only the exempt MAIN tree may exceed the charge representation.
     pub bytes: Option<u64>,
 }
@@ -747,10 +771,18 @@ impl Views {
         entry
             .charge()?
             .checked_add(match key {
-                Live(_) | At(..) => 0,
-                Fixed(_, f) => (f.len() * size_of::<OpId>()) as u64,
+                Live(_) => 0,
+                At(..) if text_of(entry).is_some() => TEXT_SLOT,
+                At(..) => 0,
+                Fixed(_, f) => Self::fixed_charge(f),
             })
             .filter(|&charge| charge <= self.budget)
+    }
+
+    /// The key of a fixed view, which the two indexes share.
+    fn fixed_charge(heads: &Frontier) -> u64 {
+        let shared = 2 * size_of::<usize>() + size_of::<Frontier>() + frontier_heap_bytes(heads);
+        shared as u64
     }
 
     fn insert(&mut self, key: CacheKey, mut entry: Entry) {
@@ -1166,5 +1198,80 @@ impl Views {
     #[cfg(feature = "testkit")]
     pub(crate) fn miss(&mut self, commit: &CommitInfo) {
         self.tip = commit.position();
+    }
+}
+
+#[cfg(all(test, feature = "testkit"))]
+mod tests {
+    use super::*;
+    use crate::allocations;
+
+    /// What the entries charge covers what the cache frees with them: their
+    /// replicas and heads, a fixed view's key, and the nodes of the three
+    /// trees that index them, also after removals have thinned the nodes.
+    #[test]
+    fn entries_charge_their_places_in_the_indexes() {
+        let position = DeliveryPosition {
+            generation: [0; 16],
+            number: 0,
+            fingerprint: [0; 32],
+        };
+        for n in [1_u64, 2, 6, 11, 12, 100, 1000] {
+            for keep in [1, 3] {
+                let mut entries = BTreeMap::new();
+                let mut by_use = BTreeSet::new();
+                let mut texts = BTreeSet::new();
+                for i in 0..n * keep {
+                    let key: Key = (ViewTarget::Tree, BranchId::MAIN);
+                    let heads = Frontier::from([OpId([1; 32])]);
+                    let cache_key = match i % 2 {
+                        0 => At(key, i),
+                        _ => {
+                            let mut name = [0; 32];
+                            name[..8].copy_from_slice(&i.to_be_bytes());
+                            Fixed(key, Arc::new(Frontier::from([OpId(name)])))
+                        }
+                    };
+                    let entry = Entry {
+                        replica: Replica::Cut(Box::new(Cut::new(position))),
+                        heads,
+                        used: u128::from(i),
+                        charge: None,
+                    };
+                    by_use.insert((entry.used, cache_key.clone()));
+                    texts.insert((key, i));
+                    entries.insert(cache_key, entry);
+                }
+                // Keeps one in `keep`, spread over the nodes.
+                let gone: Vec<_> = by_use
+                    .iter()
+                    .filter(|(used, _)| used % u128::from(keep) != 0)
+                    .cloned()
+                    .collect();
+                for (used, cache_key) in &gone {
+                    by_use.remove(&(*used, cache_key.clone()));
+                    entries.remove(cache_key);
+                    texts.remove(&((ViewTarget::Tree, BranchId::MAIN), *used as u64));
+                }
+                drop(gone);
+                let views = |key: &CacheKey, entry: &Entry| {
+                    let fixed = match key {
+                        Fixed(_, f) => Views::fixed_charge(f),
+                        _ => 0,
+                    };
+                    entry.charge().unwrap() + fixed + TEXT_SLOT
+                };
+                let charged: u64 = entries.iter().map(|(k, e)| views(k, e)).sum();
+                // Once a tree, what its root may hold beyond its items' shares.
+                let roots = 4 * (SLOT + TEXT_SLOT);
+                let before = allocations::snapshot().live;
+                drop((entries, by_use, texts));
+                let held = before.wrapping_sub(allocations::snapshot().live) as u64;
+                assert!(
+                    held <= charged + roots,
+                    "{n} of {keep}: {held} held, {charged} charged"
+                );
+            }
+        }
     }
 }

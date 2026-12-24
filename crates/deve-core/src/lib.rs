@@ -1,5 +1,9 @@
 //! The single-writer repository engine and its fixed-cut views.
 
+/// The lib tests' counting allocator: one in the whole test binary.
+#[cfg(all(test, feature = "testkit"))]
+#[path = "../../deve-ledger/tests/common/allocations.rs"]
+mod allocations;
 mod cache;
 mod command;
 #[cfg(feature = "testkit")]
