@@ -1,6 +1,6 @@
 # Phase 3 spec: how a file saved outside becomes an edit
 
-- **Status:** of 2026-12-24, revised on 2026-12-25 after two reviews. The owner approved its questions (D125). The plan is [3.md](3.md). Nothing of it is built.
+- **Status:** written on 2026-12-24, revised on 2026-12-25 after two reviews. The owner approved its questions (D125). The plan is [3.md](3.md). Nothing of it is built.
 - **Evidence:** the comparison of diffs and the rule for the version ([README](../research/2026-12-24-projection-diff/README.md), also on where the script differs from this text; when a text is taken is in no model); the model of a publish ([README](../research/2026-12-24-projection-publish/README.md)); the editors in the trials ([RESULTS](../../experiments/projection-trials/RESULTS.md)).
 
 `E` is the text that was read, from `P` or from an old file. `N` is the version that its record or row names. `MAIN` is the document's main version now.

@@ -1,6 +1,6 @@
 # Phase 3 spec: the folder's state, and how a file is published
 
-- **Status:** of 2026-12-24, revised on 2026-12-25 after two reviews. The owner approved its questions (D125). The plan is [3.md](3.md). Nothing of it is built.
+- **Status:** written on 2026-12-24, revised on 2026-12-25 after two reviews. The owner approved its questions (D125). The plan is [3.md](3.md). Nothing of it is built.
 - **Evidence:** the trials of file systems and editors ([RESULTS](../../experiments/projection-trials/RESULTS.md)); the model of a publish ([README](../research/2026-12-24-projection-publish/README.md)).
 - **Decided:** [D120 and D125](3.md#decided).
 

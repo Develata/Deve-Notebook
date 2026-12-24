@@ -1,6 +1,6 @@
 # Phase 3 spec: acceptance rows, and where the old behaviours go
 
-- **Status:** of 2026-12-24, revised on 2026-12-25 after two reviews. The owner approved its questions (D125). The plan is [3.md](3.md).
+- **Status:** written on 2026-12-24, revised on 2026-12-25 after two reviews. The owner approved its questions (D125). The plan is [3.md](3.md).
 - **Read at `main` 9cb72b8e1:** the roadmap's gates, ADR 0022 and [2-p8.md](2-p8.md).
 
 ## Rows for `flows.toml`
