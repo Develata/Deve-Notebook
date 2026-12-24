@@ -7,7 +7,7 @@
 3. **Whatever a save takes back is marked.** In all 61,824 small histories, and in all random ones, a piece that came to the file and is gone after the save has a mark. Without a mark went only a deletion of the host's that came back in part, in 0.1 %.
 4. **The host must notice when it no longer knows the old version,** and ask. Without that rule 94 % of such histories undo an edit, more than half of them with no mark.
 
-*Revised on 2026-12-25 after a review.* `diffs.py` found more changes than needed where a line break was replaced by a longer run of them; that is mended, with a check against the smallest change. `bases.py` is new: the rule as the spec now has it, one budget of work for a whole save, and one part of the rule left out at a time.
+*Revised on 2026-12-25 after two reviews.* The first: `diffs.py` found more changes than needed where a line break was replaced by a longer run of them, and `bases.py` is new. The second: a version counts as the last one if only saves lie between them, and that comes before the question which is nearest, in the text as it always did in the script; a deletion that comes back is measured on the characters; [three more small cases](#small-cases); and the limit of the comparison of breaks has a check.
 
 Both scripts are models in Python. Nothing here is product code, and no times are given (D68): work is counted in steps of the search.
 
@@ -22,7 +22,7 @@ Both scripts are models in Python. Nothing here is product code, and no times ar
 Each case is built from characters that carry identities, so that the script can count what a diff gets wrong. **Lost** is a character that was kept and that the diff deletes and enters again: its identity and author change. The three ways:
 
 - **`chars`** is diff v1: Myers' search over characters, with the bounds `D_max = 10⁴` and `W_max = 10⁷` that 6b proposes. If a bound is reached, the middle is replaced whole. The script first checks this copy against the reference implementation on 3,000 random pairs.
-- **`lines`** runs the same search over lines. A line owns the whole run of line breaks after it, and two lines count as equal if they differ only in spaces, tabs or that run. Texts that differ in line breaks alone are compared break by break, without a bound. Inside each pair of such lines, and inside each block that has no partner, it runs `chars`. A block whose kept runs are shorter than 4 characters on average is replaced whole, because such runs are letters that two unrelated sentences share.
+- **`lines`** runs the same search over lines. A line owns the whole run of line breaks after it, and two lines count as equal if they differ only in spaces, tabs or that run. Texts that differ in line breaks alone are compared break by break: without a bound where one run of breaks lies in the other, as in every conversion, and else within the budget. Inside each pair of such lines, and inside each block that has no partner, it runs `chars`. A block whose kept runs are shorter than 4 characters on average is replaced whole, because such runs are letters that two unrelated sentences share.
 - **`histogram`** is `lines` with git's rule for the lines: begin at the rarest line that both have.
 
 | Case (characters) | `chars`: lost, changes, work | `lines`: lost, changes, work |
@@ -41,6 +41,7 @@ Each case is built from characters that carry identities, so that the script can
 The other cases (one word, one paragraph, the last line break, an item in a list of equal items, both ends of 1 MB and so on) come out alike in all three. `python3 -I diffs.py` prints them all.
 
 - **ADR 0022 asks** that a change of line breaks changes nothing but line breaks. The script asserts this of `lines` in all five such cases, and that the change is the smallest there is: for every pair of runs of up to four breaks, and for 3,000 random texts. `chars` fails it for a long file.
+- **One limit, also with a check:** 6,000 CR and then 6,000 LF, in one gap between two letters, become 6,000 LF and then 6,000 CR. The smallest change is 12,000 characters and above the bound of 10,000, so the run is replaced whole. Nothing but breaks changes there either.
 - **`histogram` is not worth a second algorithm.** Its results are those of `lines` in every case, at half the work in some.
 - **A text written anew costs the most.** The bound on the work holds there: what is left when it is reached is replaced whole.
 
@@ -58,13 +59,13 @@ A program loads a version, the host then publishes others, and the program saves
 | The writer had loaded | Rule | Right | Asked | Undone, of these without a mark | Kept |
 |---|---|---|---|---|---|
 | an older version, of the app | always the last | 0.1 % | – | **99.9 %**, 0.1 % | – |
-| | only "the nearest" | 98.9 % | 0.1 % | 0.3 %, 0.1 % | 0.1 % |
+| | only "the nearest" | 98.9 % | 0.1 % | 0.2 %, 0.1 % | 0.3 % |
 | | **the rule** | 94.3 % | 5.3 % | 0.3 %, 0.1 % | 0.1 % |
-| an older version, which has left the list | always the last | 0.1 % | – | **99.9 %, 52.7 %** | – |
-| | only "the nearest" | 0.3 % | 0.3 % | **99.3 %, 52.7 %** | – |
+| an older version, which has left the list | always the last | 0.1 % | – | **99.9 %, 52.8 %** | – |
+| | only "the nearest" | 0.3 % | 0.3 % | **99.3 %, 52.8 %** | – |
 | | **the rule** | 0.2 % | 99.3 % | 0.5 %, 0.1 % | – |
-| an older one, and another program has saved since | only "the nearest" | 98.9 % | 0.1 % | 0.3 %, 0.1 % | 0.1 % |
-| | **the rule** | 0.1 % | 1.9 % | **97.9 %**, 0.1 % | – |
+| an older one, and another program has saved since | only "the nearest" | 98.9 % | 0.1 % | 0.2 %, 0.1 % | 0.3 % |
+| | **the rule** | 0.1 % | 1.9 % | **98.0 %**, 0.1 % | – |
 | | the rule without "the last save stands" | 94.3 % | 5.3 % | 0.3 %, 0.1 % | 0.1 % |
 | the last version | **the rule** | 99.4 % | 0.5 % | – | – |
 | the last, and cuts 30 % or more of what the app wrote last | only "the nearest" | 64.2 % | 12.7 % | – | 23.0 % |
@@ -84,10 +85,31 @@ A program loads a version, the host then publishes others, and the program saves
 | What only later saves brought is an edit of the last version | Right, where a program deletes what it saved last itself | 98.4 % | 39.9 % |
 | 24 bytes that came later rule out a version | Asked, where a passage of the app from before is deleted | 19.8 % | 28.9 % |
 | An edit of an older version touches nothing that changed since, else the host asks | Kept, where 30 % or more is cut | 0.5 % | 5.8 % |
-| Where the list was cut, the host asks | Undone, where the version has left the list | 0.5 % | 93.7 % |
+| Where the list was cut, the host asks | Undone, where the version has left the list | 0.5 % | 93.8 % |
 
 - **No rule can be right for every writer at once.** Who loaded the old version and changes a word elsewhere saves the same bytes as who loaded the last one, deletes all of what came since, and changes that word. If the app wrote that, the rule keeps it. If a save from outside wrote it, the rule takes the new save as it stands. Both put a mark.
 - **The third kind is the price of the second row.** Two programs on one file, one with an old buffer, look like one editor that rewrites its own save. The rule undoes the other program's save there, with a mark. The spec puts this to the owner.
 - **These shares are not frequencies.** The kinds of writer are not equally common, and the script says nothing about how common they are. The last four are made so as to hit the rule where it is weakest.
+
+### Small cases
+
+Each is a check in `bases.py`. `N` is the last version that the file held.
+
+| The file held | `MAIN` | Saved | What comes out | What it shows |
+|---|---|---|---|---|
+| `abcdef`, then `Xabcdef` by the app | `Xabcdef1234` | `abcdef123` | asked | The text is not taken for an edit of `MAIN`, which was never in the file |
+| The same, and `Xabcdef1234` is on the list although it was never in the file | the same | the same | `abcdef123`, with marks: `X` and `4` are gone | Why a publish that did not get to its swap must not put its version on the list. **The random histories do not show this:** the shares were the same with and without it, so that kind was left out |
+| `ab`, then `ac` by the app | `ac` | `ad` | asked | Equally near to two versions |
+| `ab`, then `ac` by a save | `ac` | `ad` | `ad`, with a mark | Only a save lies between, so both answers are the same |
+| `ab`, then `aXY` by the app | `aXY` | `abXY` | `abXY`, with a mark | A limit: a program that still has `ab` typed `XY` after `b`. The right text would be `aXYXY` or a question |
+
+### Where the script differs from the spec
+
+| [`3-intake.md`](../../work/3-intake.md#the-rule) | `bases.py` |
+|---|---|
+| Point 1: any text that the notebook has | The text of `MAIN` only. The rest is in the model of a publish, and so is that the list has only versions that the file held |
+| Used-up work makes it asked | Only if an older version than `N` came out |
+| Of the versions that left the list the record keeps the oldest, so nobody knows who brought what came after it | It has them all, and asks only if the app's is taken back |
+| Candidates | "Asked" is the end |
 
 **Not covered:** the order of the host's steps. That is in [the model of a publish](../2026-12-24-projection-publish/README.md), which knows no characters. What joins the two: that model shows that each save is handed over once, or lies in a file; this one starts with a save and a list of versions, whatever they are.

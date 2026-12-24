@@ -2,7 +2,8 @@
 
   chars       diff v1 as signed (docs/work/2-p5.md, 6b): trim, Myers over characters, a budget, else
               the whole middle is replaced.
-  lines       If the two texts differ in line breaks alone: the smallest change of CR and LF, gap by gap.
+  lines       If the two texts differ in line breaks alone: the smallest change of CR and LF, gap by gap
+              (within the budget, where neither of two runs of breaks lies in the other).
               Else the same search over whole lines first. A line is known by its text without white
               space at its ends, and the whole run of CR and LF after it belongs to it. A line that
               stays, and what lies between two that stay, then goes through `chars`; a block of which
@@ -583,6 +584,11 @@ def check_breaks():
             assert only(hunks, a) and size(hunks) == smallest_breaks(a, b), (a, b, hunks)
             n += 1
     LINES_MAX = bound
+    # The limit: in one gap neither run lies in the other, and more than D_MAX breaks change. Then the run is replaced.
+    for k, want in ((2_000, 4_000), (6_000, 24_000)):
+        a, b = "a" + "\r" * k + "\n" * k + "b", "a" + "\n" * k + "\r" * k + "b"
+        hunks = lines(a, b, Budget())
+        assert only(hunks, a) and size(hunks) == want, size(hunks)
     # The same while a line is changed elsewhere: the smallest change of the whole, by the full table.
     for _ in range(300):
         words = [w + str(i) for i, w in enumerate(r.sample(["alphabet", "boundary", "coupling", "diameter", "exponent"], 4))]

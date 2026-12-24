@@ -3,7 +3,8 @@
 The folder has two or three documents and one directory. Between any two steps of the host, programs outside may
 rename, swap, copy, save in place or by a new file, as Vim does or as a sync tool does; the app may rename, move, swap,
 edit or delete; and the host may be killed. A text is the set of the edits in it. The model of a publish
-(../2026-12-24-projection-publish) shows how one file is replaced; here that is one step.
+(../2026-12-24-projection-publish) shows how one file is replaced; here that is three steps: the transaction that names
+the staged file, the exchange, and the transaction after it.
 
 What is checked
   LOST     A save that nobody outside has overwritten or removed is in a file or in the ledger, after every step.
@@ -12,6 +13,8 @@ What is checked
   END      If all others stop, the host comes to rest: every document that is not in the trash has one file with its
            text, every document's file belongs to one, and no document whose file is there is in the trash.
   NEW      No document is made for a file that a document had, and none for the host's own file.
+  MARK     If a rename of the host was interrupted, and a file is taken for the document's that has nothing of it, and
+           not the text of its record either, the document has a mark.
 
 Run: python3 -I names_model.py [random walks]. Exit 0: all runs hold and all controls are caught.
 """
@@ -25,8 +28,9 @@ from collections import deque, namedtuple
 Node = namedtuple("Node", "dir name text trash")
 # What the host last saw of its file: directory, name in the folder, which file, its text; the place in the
 # ledger for which that name was chosen, None if somebody else chose it; how often it was missing; and the rename that
-# the host has begun: the new directory and name, and the place in the ledger that they are for
-Rec = namedtuple("Rec", "dir name file text wanted missed to", defaults=(None,))
+# the host has begun: the new directory and name, and the place in the ledger that they are for; and the file that it has
+# staged for a publish that is open
+Rec = namedtuple("Rec", "dir name file text wanted missed to staged", defaults=(None, None))
 IDLE = "nothing to do"
 
 
@@ -40,7 +44,7 @@ class Broken(Exception):
 
 class State:
     """`dirs` {directory: {name: file}}, None is the root; a directory's number is its file. `text` {file: text}."""
-    __slots__ = "dirs text turns nodes recs old pc seen owner live budget next".split()
+    __slots__ = "dirs text turns nodes recs old pc seen owner live budget next marks".split()
 
     def copy(self):
         s = State.__new__(State)
@@ -56,12 +60,12 @@ class State:
         def n(i):
             return number.setdefault(i, len(number))
         nodes = tuple((k, v) for k, v in sorted(self.nodes.items()))
-        recs = tuple((k, *r[:2], n(r.file), *r[3:]) for k, r in sorted(self.recs.items()))
+        recs = tuple((k, *r[:2], n(r.file), *r[3:7], n(r.staged)) for k, r in sorted(self.recs.items()))
         dirs = tuple((n(d), tuple((x, n(i)) for x, i in sorted(e.items()))) for d, e in sorted(self.dirs.items(), key=lambda x: (x[0] is not None, x[0])))
         old = tuple(sorted((x, k, n(i)) for x, (k, i) in self.old.items()))
         seen = self.seen and tuple(tuple(sorted(((n(d), turn - self.turns, tuple(sorted((x, n(i), t) for x, i, t in e))) for d, turn, e in one), key=repr)) for one in self.seen)
         files = tuple((j, self.text.get(i), self.owner.get(i)) for i, j in number.items())
-        return hash((nodes, recs, dirs, old, seen, files, self.pc, frozenset(self.live), self.budget))
+        return hash((nodes, recs, dirs, old, seen, files, self.pc, frozenset(self.live), self.budget, frozenset(self.marks)))
 
     # the folder, for anybody
 
@@ -83,7 +87,7 @@ class State:
         return [(d, x, i) for d, e in self.dirs.items() for x, i in e.items() if i not in self.dirs]
 
     def sweep(self):
-        used = {i for e in self.dirs.values() for i in e.values()} | {i for _, i in self.old.values()} | {r.file for r in self.recs.values()}
+        used = {i for e in self.dirs.values() for i in e.values()} | {i for _, i in self.old.values()} | {i for r in self.recs.values() for i in (r.file, r.staged)}
         used |= {i for one in self.seen or () for _, _, e in one for _, i, _ in e}
         self.text = {i: t for i, t in self.text.items() if i in used}
         self.owner = {i: t for i, t in self.owner.items() if i in used}
@@ -95,7 +99,7 @@ class Model:
 
     def start(self):
         s = State()
-        s.dirs, s.text, s.turns, s.nodes, s.recs, s.old, s.pc, s.seen, s.owner, s.live, s.next = {None: {}}, {}, 0, {}, {}, {}, "rest", None, {}, set(), 0
+        s.dirs, s.text, s.turns, s.nodes, s.recs, s.old, s.pc, s.seen, s.owner, s.live, s.next, s.marks = {None: {}}, {}, 0, {}, {}, {}, "rest", None, {}, set(), 0, set()
         s.budget = self.budgets
         for k in self.docs:
             i = s.new(frozenset({k.upper()}), k)
@@ -138,15 +142,39 @@ class Model:
         if s.pc == "again":
             n.pc, n.seen = "listed", (*s.seen, self.listing(s)[:1])
             return "lists the root once more", n
+        if s.pc != "decide":
+            return self.read(n)
         n.pc, n.seen = "rest", None
-        done = self.decide(n, s.seen[0])
+        done, texts = self.decide(n, s.seen[0])
+        for k, r in s.recs.items():
+            i = n.recs[k].file
+            if r.to and i not in (r.file, r.staged) and k.upper() not in n.text.get(i, k.upper()) and n.text.get(i) != r.text and k not in n.marks:
+                raise Broken("a stranger's file is taken for the document's, and nothing says so")
+            for o, q in n.recs.items():
+                if o != k and q.file in (r.file, r.staged) and (o not in s.recs or q.file != s.recs[o].file):
+                    raise Broken(f"the file of {k} is taken for the one of {o}")
+        if texts:
+            n.pc = ("texts", texts)
         if done:
             return f"tx: {done}", n
-        return self.project(n) or (IDLE, n)
+        return self.read(n) if texts else self.project(n) or (IDLE, n)
+
+    def read(self, s):
+        """The text of one file, if its document's record has another one: a transaction of its own."""
+        k, *rest = s.pc[1]
+        s.pc = ("texts", tuple(rest)) if rest else "rest"
+        r = s.recs[k]
+        home = None if r.dir is None else s.recs[r.dir].file
+        if s.dirs.get(home, {}).get(r.name) != r.file:
+            return f"the file of {k} is not there any more", s
+        t = s.text[r.file]
+        s.nodes[k], s.recs[k] = s.nodes[k]._replace(text=s.nodes[k].text | t), r._replace(text=t)
+        return f"tx: {k} is edited", s
 
     def decide(self, s, listing):
-        """The whole set of files against the whole set of records, in one transaction. What changed, or None."""
-        said = []
+        """The whole set of files against the whole set of records, in one transaction: names, and which file is whose.
+        What changed, and the documents whose text is to be read."""
+        said, texts = [], []
         names = {None: None}  # directory's file -> node
         at = {}  # node -> (file's directory, name, file, text)
         entries = {(d, x): (i, t) for d, _, e in listing for x, i, t in e if is_document(x)}
@@ -184,7 +212,8 @@ class Model:
 
         def by_file():
             for k in docs:
-                mine = [p for p, (i, _) in free.items() if i == s.recs[k].file]
+                ours = {s.recs[k].file, s.recs[k].staged if self.broken != "the row does not name the staged file" else None}
+                mine = [p for p, (i, _) in free.items() if i in ours]
                 if k not in at and mine:
                     home = (where.get(s.recs[k].dir, "?"), s.recs[k].name)
                     match(k, home if home in mine else min(mine, key=repr))
@@ -199,6 +228,8 @@ class Model:
                     taken = any(o != k and (where.get(q.dir, "?"), q.name) == p for o, q in s.recs.items()) and p != (where.get(r.dir, "?"), r.name)
                     if k not in at and p in free and not node.trash and not taken:
                         match(k, p)
+                        if r.to and self.broken != "no mark after an interrupted rename":
+                            s.marks.add(k)
 
         def by_text():
             for k in docs:
@@ -223,9 +254,10 @@ class Model:
             elif i != r.file:
                 said.append(f"{k} has a new file")
             if t != r.text:
-                said.append(f"{k} is edited")
-                node = node._replace(text=node.text | t)
-            s.nodes[k], s.recs[k] = node, r._replace(file=i, text=t, missed=0, to=None)
+                texts.append(k)
+            if r.staged:
+                said.append(f"the open publish of {k} ends")
+            s.nodes[k], s.recs[k] = node, r._replace(file=i, missed=0, to=None, staged=None)
         for k in docs:
             node, r = s.nodes[k], s.recs[k]
             if k in at or node.trash:
@@ -243,13 +275,14 @@ class Model:
             k = f"n{len(s.nodes)}"
             if s.owner.get(i) and any(r.file == i for r in s.recs.values()):
                 raise Broken("a document is made for a file that another one has")
-            s.nodes[k], s.recs[k] = Node(names[d], x, t, False), Rec(names[d], x, i, t, (names[d], x), 0)
+            s.nodes[k], s.recs[k] = Node(names[d], x, frozenset(), False), Rec(names[d], x, i, frozenset(), (names[d], x), 0)
             s.owner[i] = k
+            texts.append(k)
             said.append(f"a new document {x}")
         for k, r in s.recs.items():
             if r.file in s.owner:
                 s.owner[r.file] = s.owner[r.file] or k
-        return "; ".join(said)
+        return "; ".join(said), tuple(texts)
 
     def place(self, s, k):
         """The directory and the name that the file of k has to get, and who has them now."""
@@ -313,17 +346,16 @@ class Model:
                 shown = s.text[r.file]
                 if shown != r.text:
                     continue
-                s.take(home, r.name)
-                i = s.new(node.text, k)
-                s.put(home, r.name, i)
-                s.recs[k] = r._replace(file=i, text=node.text)
-                return f"{k} is published", s
+                s.recs[k], s.pc = r._replace(staged=s.new(node.text, k)), ("staged", k, node.text)
+                return f"tx: the publish of {k} is open, and names the staged file", s
         return None
 
     def named(self, s):
         """The host's rename, which replaces nothing, and the transaction after it."""
         n = s.copy()
-        how, k = s.pc
+        how, k = s.pc[:2]
+        if how in ("staged", "swapped"):
+            return self.publish(n, *s.pc)
         r = n.recs[k]
         to, x, place = r.to
         if how == "begun":
@@ -340,6 +372,20 @@ class Model:
         n.pc = "rest"
         n.recs[k] = r._replace(dir=to, name=x, wanted=place, to=None)
         return f"tx: the record of {k} has the new name", n
+
+    def publish(self, s, how, k, text):
+        r = s.recs[k]
+        home = None if r.dir is None else s.recs[r.dir].file
+        if how == "swapped":
+            s.pc, s.recs[k] = "rest", r._replace(file=r.staged, text=text, staged=None)
+            return f"tx: {k} is published", s
+        if s.dirs.get(home, {}).get(r.name) != r.file or s.text[r.file] != r.text:
+            s.pc, s.recs[k] = "rest", r._replace(staged=None)
+            return f"tx: {k} is not published", s
+        s.take(home, r.name)
+        s.put(home, r.name, r.staged)
+        s.pc = ("swapped", k, text)
+        return f"the staged file of {k} is at {r.name}", s
 
     def arrive(self, s, way, k, i):
         d, x, there = self.place(s, k)
@@ -361,7 +407,7 @@ class Model:
         return f"the file of {k} comes from old/ to {x}; tx", s
 
     def step(self, s):
-        return self.named(s) if type(s.pc) is tuple else self.host(s)
+        return self.named(s) if type(s.pc) is tuple and s.pc[0] != "texts" else self.host(s)
 
     # --- everyone else
 
@@ -554,6 +600,8 @@ RUNS = {
     "a directory, 1 outside, 1 in the app, 1 kill": dict(docs="a", folder=True, outside=1, app=1, kills=1),
 }
 CONTROLS = {
+    "F15: the row of a publish does not name the staged file": dict(broken="the row does not name the staged file", outside=1, app=1, kills=1),
+    "F16: no mark after an interrupted rename": dict(broken="no mark after an interrupted rename", outside=2, app=1, kills=1),
     "B17: the path comes before the file": dict(broken="the path comes first"),
     "no rule for the file, only path and text": dict(broken="no rule for the file"),
     "only the path in the record, and a kill after the host's rename": dict(broken="only the path in the record", outside=1, app=1, kills=1, acts=SAVES),

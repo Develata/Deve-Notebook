@@ -9,8 +9,8 @@ The rule (`decide`), with one switch for each part, so that a part can be left o
 
   return     E is exactly an older version that the file held: an edit of N, with a mark
   evidence   a version is impossible if E has a run of 24 bytes that came to the file only after it
-  nearest    of the possible ones the version that needs the smallest edit; two different ones: asked
-  saves      if only saves from outside lie between it and N: an edit of N, with a mark
+  saves      a version counts as N if only saves from outside lie between them: the last save stands, with a mark
+  nearest    of the possible ones the version that needs the smallest edit; two that still differ: asked
   touch      an older one: the edit must touch nothing that MAIN changed since (S2's rule Q9), else asked
   slide      on any base: a hunk that could lie elsewhere, over a place that MAIN changed: asked
   twice      on any base: the edit inserts what MAIN has gained at the same place: asked
@@ -24,7 +24,8 @@ Each outcome is compared with the merge from the version that was truly loaded:
 
   right      the same text
   asked      MAIN stays, E lies on a branch
-  undone     what the writer never saw is taken back: a text that came is gone, or one that went is there again
+  undone     what the writer never saw is taken back: a text that came is gone, or one that went is there again. The
+             second is measured on the characters: the edit enters one that the writer still had and N has not
   kept       the writer saw a text and deleted it; it stays, with a mark
   other      any other difference
 
@@ -299,13 +300,16 @@ def outcome(log, versions, main, loaded, mine, forgotten, parts):
     chosen, hunks, marks = decide(log, known, main, draft, cut, parts)
     if chosen is None:
         return "asked", hunks
+    writers, shift, back = log.ids(mine), 0, set()
+    for p, gone, new in hunks:
+        back.update(i for i in writers[p + shift:p + shift + len(new)] if i in base and i not in versions[0][0])
+        shift += len(new) - gone
     got = log.apply(chosen, hunks, main)
     if parts == PARTS:
         promise(log, known, main, got, marks)
     if log.text(got) == log.text(truth):
         return "right", None
-    own = len(mine - base)
-    if (truth - mine) - got or (sum(len(t) for _, _, t in hunks) > own and (base - versions[0][0]) & mine):
+    if (truth - mine) - got or back:
         return "undone", "marked" if marks else "silent"
     if (base - mine) & got:
         return "kept", "marked" if marks else "silent"
@@ -348,12 +352,17 @@ def small_cases():
     app, save = "app", "save"
     # The app's X was published, 1234 is confirmed and not in the file. The text is not taken for an edit of that.
     assert case([("Xabcdef", app), ("abcdef", app)], "Xabcdef1234", "abcdef123") == ("conflict", 0)
+    # The same, if a publish that never got to its swap put its version on the list: X and 4 go.
+    assert case([("Xabcdef1234", app), ("Xabcdef", app), ("abcdef", app)], "Xabcdef1234", "abcdef123") == ("abcdef123", 2)
     # Two programs loaded abcdef; one saved X, the other saves Y. The last save stands, and X is marked.
     assert case([("Xabcdef", save), ("abcdef", app)], "Xabcdef", "abcdefY") == ("abcdefY", 1)
     # The same bytes when the app brought X: it stays, with the mark.
     assert case([("Xabcdef", app), ("abcdef", app)], "Xabcdef", "abcdefY") == ("XabcdefY", 1)
-    # Equally near to two versions
+    # Equally near to two versions. If a save brought the newer one, both answers give the same text.
     assert case([("ac", app), ("ab", app)], "ac", "ad") == ("no single base", 0)
+    assert case([("ac", save), ("ab", app)], "ac", "ad") == ("ad", 1)
+    # The app put XY in the place of b; a program that still has b types XY after it. b is there again, and marked.
+    assert case([("aXY", app), ("ab", app)], "aXY", "abXY") == ("abXY", 1)
     # One of two equal letters goes, and MAIN has something between them: also when N is the base, or for a return
     assert case([("aa", app)], "aXa", "a") == ("ambiguous", 0)
     assert case([("aa", app), ("a", app)], "aXa", "a") == ("ambiguous", 0)
