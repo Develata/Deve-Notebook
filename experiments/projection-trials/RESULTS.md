@@ -1,0 +1,159 @@
+# Projection trials: what file systems, editors and watchers do
+
+Run on 2026-12-24 for Phase 3 ([roadmap](../../docs/roadmap.md)). This file holds what was **observed**. What was only read says so and names the source. The spec draws the conclusions; the first section lists what it has to cope with.
+
+`P` is the path of a document, `S` the file that takes its place, and the *slot* the name under which `P`'s old file lies afterwards.
+
+## What the design has to cope with
+
+1. **An exchange loses nothing, but is not everywhere.** APFS, ext4, tmpfs, overlayfs and Docker's share of a macOS folder exchange two names in one step. HFS+ has only a rename that refuses to replace. exFAT and FAT32 on macOS have neither.
+2. **A process that holds `P` open goes on writing to the old file, which now is in the slot.** This held for every kind of holder on every system. So the slot has to be read again later, and may be deleted only when nobody can write to it any more.
+3. **The system can say whether a file is open elsewhere, but not always.** macOS answered rightly in every case. On overlayfs Linux answers "no" for a file that is only mapped, and on Docker's share of a macOS folder it cannot be asked.
+4. **Most editors truncate and write again.** `P` is empty and then short for a moment, and a watcher or a scan sees it so. Vim, Neovim and Emacs also move `P` away and create it anew.
+5. **An inode does not say which document a file is.** Vim's backup takes the old inode with it, and on ext4 a file created after a deletion got the inode of the deleted one.
+6. **A watcher is a hint.** It loses events in a burst, and says so. On Linux it sees no write through a mapping, and goes on watching the old folder when another takes its place; it says neither.
+7. **A scan by size and mtime misses a change that keeps both.** On macOS a write through a mapping moves the mtime only at `msync`, `munmap` or the end of the process.
+8. **On Linux our own reading wakes the watcher**, as `notify` is configured by default.
+9. **VS Code saves over a newer version of the same length without a question** (read, not run).
+
+## How it was run
+
+| | |
+|---|---|
+| Mac | macOS 27.3 (26C62), arm64. APFS as installed, and disk images of 48 MB for the other file systems |
+| Linux | A container of `rust:1.97.0-trixie`, kernel 7.0.14-linuxkit, arm64: ext4 (a Docker volume), tmpfs, overlayfs, and a macOS folder shared into it. File systems were tried as an ordinary user, editors as root |
+| Editors | Linux: Vim 9.1.1230, Neovim 0.10.4, Emacs 30.1, nano 8.4, micro 2.0.14, ed 1.21.1, sed 4.9, git 2.47.3. macOS: the system's Vim 9.1, ed, sed and pico, and Foundation through Swift |
+| Watcher | `notify` 9.0.1: FSEvents, inotify, and its polling every 400 ms by size and mtime (`poll`) and by content (`poll-hash`) |
+
+```bash
+./run-macos.sh                                                        # swap, names, open files
+python3 editors.py target/release/projection-trials out/editors       # editors and watchers
+./watcher-gaps.sh target/release/projection-trials EMPTY_DIRECTORY    # what the watcher does not say
+python3 mapped-mtime.py EMPTY_DIRECTORY
+target/release/projection-trials burst EMPTY_DIRECTORY 20000
+```
+
+In a container `in-container-fs.sh` does the first. `editors.py` needs `strace` there, and `TRIAL_DIR` set to a folder **outside `/tmp`**: Vim, Neovim and Emacs make no backup of a file in `/tmp` and save another way there. The first run had this fault, and all three settings of Vim came out alike.
+
+## Replacing a file
+
+`renamex_np(RENAME_SWAP)` on macOS, `renameat2(RENAME_EXCHANGE)` on Linux.
+
+| File system | Exchange | Rename that does not replace | Hard link |
+|---|---|---|---|
+| APFS, both kinds | yes | yes | yes |
+| HFS+ | `ENOTSUP` | yes | yes |
+| exFAT, FAT32 (macOS) | `ENOTSUP` | `ENOTSUP`; `EEXIST` when the name is taken | `ENOTSUP` |
+| ext4, tmpfs, overlayfs | yes | yes | yes |
+| overlayfs, a file of a lower layer | yes | not run | not run |
+| macOS folder shared into a container | yes | yes | yes |
+
+Where the exchange works, it does the same everywhere:
+
+- Inode, mode, extended attributes and mtime go with the file, so `P` has those of `S`. The ctime changes.
+- `P` is missing: `ENOENT`, and nothing happened. `P` is a directory: **it is swapped all the same**. `P` is a symbolic link: the link itself is swapped and its target untouched. So the type of `P` has to be checked before, and the type of what came out after.
+- `P` has a second hard link: that name keeps the old text.
+- `P` has mode 0444: works. The directory has mode 0555: `EACCES` (not enforced on the shared folder). `P` is locked with `uchg`: `EPERM`. In both failures neither name has changed.
+- Renaming a directory without replacing takes along the files we do not know.
+
+**What is durable after which `fsync` was read, not observed;** nobody cut the power.
+
+- Linux: `fsync` of a file does not cover its name; that needs an `fsync` of the directory ([fsync(2)](https://man7.org/linux/man-pages/man2/fsync.2.html)).
+- macOS: `fsync` hands the data to the drive, which may still lose or reorder it. `F_FULLFSYNC` asks the drive to store it (`fsync(2)` of macOS 27.3).
+- `fsync` of a directory returned no error on any of these file systems.
+
+## Names
+
+Which pairs a file system takes for one name, found by renaming a second file to the second name without replacing:
+
+| Pair | APFS as installed | APFS, case-sensitive | HFS+ | exFAT | FAT32 | Linux |
+|---|---|---|---|---|---|---|
+| `Plan`, `plan` | one | two | one | one | one | two |
+| `é` as one character and as two | one | one | one | one | one | two |
+| `straße`, `STRASSE` | one | two | two | two | two | two |
+| `ß`, `ẞ` | one | two | two | one | two | two |
+| `İ`, `i` + U+0307 | one | two | one | one | two | two |
+| `ﬁ` (a ligature), `fi` | one | two | two | two | two | two |
+| `计划`, `計劃` | two | two | two | two | two | two |
+
+"Linux" is ext4, tmpfs and overlayfs. The shared folder behaves as the APFS below it. No two columns of macOS agree, so a rule of our own would be wrong somewhere: **the file system has to be asked.** HFS+, exFAT and FAT32 list the decomposed form of a name that was created composed.
+
+`a\b.md`, `CON.md`, `x:y.md`, `x?.md`, names that end in a dot or a space, a name with a newline and 255 bytes of Chinese were accepted everywhere. APFS refuses an unassigned character (U+0378) and bytes that are not UTF-8 (`EILSEQ`). HFS+ and FAT32 write such a byte as `%FF`, exFAT refuses it, Linux takes it. On exFAT and FAT32 a file `._NAME` appeared beside each file.
+
+## A file that is open while it is replaced
+
+Another process opened `P` before the exchange and wrote after it.
+
+| It holds `P` | Its write lands in | Does the slot's mtime move? |
+|---|---|---|
+| to read | nothing; it reads the old text | |
+| truncated, to append, or to write | the slot | yes. On FAT32 not always |
+| through a mapping, descriptor closed | the slot | Linux: at once. macOS and the shared folder: only at `msync`. FAT32: not even then |
+
+- A write to a file whose last name is gone succeeds, and is lost silently.
+- On APFS a mapped write without `msync` moved the mtime at `munmap` or at the end of the process (`mapped-mtime.py`).
+- **"Is it open elsewhere?"** On macOS `proc_listpidspath` said yes while the file was held or mapped and no afterwards, in every case. On Linux a write lease (`F_SETLEASE`) gave the same answers on ext4 and tmpfs. On overlayfs it said **no** for a file that was only mapped, although the mapping still wrote to it. On the shared folder it fails with `EINVAL`.
+
+How long a slot must be kept follows from this: until the system says that nobody has the file open, where it can be asked and is right, and for a fixed time everywhere else.
+
+## How editors save
+
+"Short" means that a reader found `P` empty or half written. On Linux `strace` held back each `write` by 30 ms, so that this moment is seen every time.
+
+| Editor | What it does | Inode of `P` | `P` absent | `P` short | Other names |
+|---|---|---|---|---|---|
+| Vim `backupcopy=yes` | copies `P` to `a.md~`, truncates `P`, writes, `fsync` | same | no | yes | `.a.md.swp`, `.a.md.swx`, `a.md~` |
+| Vim `backupcopy=no` | renames `P` to `a.md~`, creates `P`, writes, `fsync` | new | yes | yes | the same |
+| Vim `backupcopy=auto`, the default here | as `no` | new | yes | yes | the same, and `4913` |
+| Neovim, default | as Vim `auto`; its swap file is elsewhere | new | yes | yes | `4913`, `a.md~` |
+| Emacs, first save | renames `P` to `a.md~`, creates `P`, writes; no `fsync` | new | yes | yes | `.#a.md`, a link to nowhere; `a.md~` stays |
+| Emacs, later saves | truncates, writes | same | no | yes | `.#a.md` |
+| nano, micro, ed, Python's `open(w)` | truncates, writes; nano and micro `fsync` | same | no | yes | nano: `.a.md.swp` |
+| pico on macOS | writes in place | same | no | not caught | |
+| `git checkout` | deletes `P`, creates it, writes | **the same number again** on ext4, new on APFS | yes | yes | |
+| `sed -i` | writes another file and renames it over `P` | new | no | no | `sedXXXXXX`; on macOS `.!PID!a.md` |
+| Foundation, `.atomic` | the same | new | no | no | `a.md.sb-XXXXXXXX-XXXXXX` |
+| Foundation, `replaceItemAt` | the same, prepared outside the folder | new | no | no | |
+
+**VS Code, read in the source of 1.151.1, not run:**
+
+- It opens a text file with `w` (on Windows with `r+`, and truncates), writes in place, then calls `fdatasync` ([diskFileSystemProvider.ts](https://github.com/microsoft/vscode/blob/1.151.1/src/vs/platform/files/node/diskFileSystemProvider.ts#L435)). So it belongs to nano's row.
+- It refuses to save over a changed file only if the mtime on disk is **newer** than the one it read **and** the size differs ([fileService.ts](https://github.com/microsoft/vscode/blob/1.151.1/src/vs/platform/files/common/fileService.ts#L502-L537)). Its comment calls this a compromise. A version of ours with the same length, or with an older mtime, is overwritten without a question.
+
+## What the watcher reports
+
+| | FSEvents | inotify | `poll` | `poll-hash` |
+|---|---|---|---|---|
+| A save in place | one or two batches; flags are merged, so an old file is also "created" | an event for each write | seen | seen, at times with a half-written text |
+| Vim `no`, Emacs' first save | names `a.md` and `a.md~`, not which became which | `a.md -> a.md~`, then `a.md` created | `a.md` changed | the same |
+| `mv a.md b.md` | two names, not paired | a pair | one gone, one new | the same |
+| A directory is moved | only the directory is named | only the directory, as a pair | every file | every file |
+| A directory is deleted | every file | every file | every file | every file |
+| Our own exchange | like any other change | the same | the same | the same |
+| Same size and old mtime | seen | seen | **missed** | seen |
+| A write through a mapping | seen after `msync` | **never**, as [inotify(7)](https://man7.org/linux/man-pages/man7/inotify.7.html) says | once the mtime has moved | at once |
+| 300 new trees `N/x/y/f.md` | all named | all named | not run | not run |
+| 20,000 files while nobody reads events | 489 named, one event with the `Rescan` flag | 4,096 named, one event with the flag | not run | not run |
+| The folder moved away, another in its place | sees the new folder's file | **goes on with the old folder** under the old names; nothing of the new one | not run | not run |
+| Folder shared from macOS, changed on the Mac | | create and write seen; a rename is "removed" and "created" | seen | seen |
+
+- `notify` asks inotify for `Access` events by default. Then every file and directory that is read makes an event, our own scan's included. `EventKindMask::CORE` leaves them out.
+- The polling watcher reports an error for Emacs' `.#a.md`, a link to nowhere, and goes on.
+
+**So a scan must find by itself:** what a burst dropped, writes through a mapping, all that happened while nobody watched, all that lies under a moved directory, and whether the folder is still the same one. It must not take a file that is just being written for the text that is meant.
+
+## Windows: read, not verified
+
+Nothing was run on Windows. From [ReplaceFileW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew):
+
+- No function that exchanges two names was found. `ReplaceFileW` "combines several steps within a single function", and the page does not call it atomic.
+- With a backup name, errors 1175 and 1176 leave both files under their names. **Error 1177 leaves `P` absent:** the old file is under the backup name, the new one still under its own.
+- Without a backup name, the old file is gone after error 1176. So a backup name is always given.
+- `REPLACEFILE_WRITE_THROUGH` is not supported. The new `P` has the file ID of the new file and keeps the creation time, access list and named streams of the old one.
+
+## Not verified
+
+- Power loss, on any system. Windows, iOS and Android.
+- btrfs, XFS, ZFS, NFS, SMB, a folder kept by iCloud, Dropbox or Syncthing, and a bind mount of a Linux host. Docker's volume is a bind mount of an ext4 directory, which comes close.
+- VS Code, Obsidian, JetBrains and Zed were not run. GNU nano was run on Linux only.
+- How long a file is short on a slow or busy disk. The delays here were made.
