@@ -131,10 +131,10 @@ pub struct TreeView {
 
 /// The estimated bytes of a [`MoveTree`].
 ///
-/// The formula and its calibration are in `docs/work/2-p5.md` ("The tree's
-/// own charge"): never below what dropping the tree frees, and at most twice
-/// it but for the shapes named there. `tests/tree_charge.rs` holds both
-/// bounds.
+/// The formula is derived in `docs/work/2-p5.md` ("The tree's own charge")
+/// from the layout of the tree's containers: never below what dropping the
+/// tree frees, and at most twice it but for the states named there, the
+/// empty tree among them. `tests/tree_charge.rs` holds both bounds.
 #[derive(Clone, Copy)]
 struct TreeCharge {
     /// The sum so far, or `None` after an overflow.
@@ -147,9 +147,10 @@ struct TreeCharge {
 }
 
 impl TreeCharge {
-    /// The charge of the empty tree.
+    /// The charge of the empty tree. It owns no heap yet: this is set aside
+    /// for the first nodes of its maps, so it has no upper bound.
     const EMPTY: Self = Self {
-        bytes: Some(3000),
+        bytes: Some(2340),
         moves: 0,
         controls: false,
     };
@@ -166,8 +167,8 @@ impl TreeCharge {
             parents += 464 * nodes;
         }
         // What this op adds, and what each target of a `Revert` adds. What
-        // an `Undo` keeps does not grow with its cover (D114): at most 8
-        // IDs, or the newest one and a length.
+        // an `Undo` keeps does not grow with its cover (D114): at most the
+        // 256 bytes of 8 IDs.
         let (own, each) = match &event.op {
             TreeOp::Move(change) => {
                 // The log is a deque of 184-byte entries that doubles when
@@ -180,14 +181,14 @@ impl TreeCharge {
                 self.moves += 1;
                 // The log keeps the name, and so does the tree or the record
                 // of the next move of the same node.
-                (700 + 184 * grown + 2 * change.name.len() as u64, 0)
+                (680 + 184 * grown + 2 * change.name.len() as u64, 0)
             }
-            TreeOp::Undo { .. } => (700, 0),
-            TreeOp::Revert { .. } => (700, 96),
+            TreeOp::Undo { .. } => (800, 0),
+            TreeOp::Revert { .. } => (540, 96),
         };
         // The first `Undo` allocates the maps that only control ops use.
         let first = match &event.op {
-            TreeOp::Undo { .. } if !self.controls => 1800,
+            TreeOp::Undo { .. } if !self.controls => 1980,
             _ => 0,
         };
         self.controls |= first > 0;

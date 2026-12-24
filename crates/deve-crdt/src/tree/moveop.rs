@@ -124,9 +124,8 @@ struct Applied {
     parents: Frontier,
     /// Its kind.
     kind: Kind,
-    /// For a move: how many effective `Undo`s cover it. It lies in what
-    /// would be padding, so counting costs no memory.
-    undone_by: u32,
+    /// For a move: how many effective `Undo`s cover it.
+    undone_by: usize,
 }
 
 /// The payload of a control op, as validated.
@@ -963,8 +962,25 @@ impl TreeLoad {
     /// that could not be placed, or the `Undo` whose cover does not hold; no
     /// log gives one, because `do_op` keeps the tree acyclic and `past` was
     /// exact.
-    pub fn finish(self) -> Result<MoveTree, LogCorrupt> {
-        let mut tree = self.loading;
+    pub fn finish(mut self) -> Result<MoveTree, LogCorrupt> {
+        self.settle_and_place()?;
+        Ok(self.loading)
+    }
+
+    /// [`TreeLoad::finish`], with the counters of the whole load whether it
+    /// succeeds or not.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn finish_counted(
+        mut self,
+    ) -> (Result<MoveTree, LogCorrupt>, crate::testkit::ReplayCounters) {
+        let placed = self.settle_and_place();
+        let counters = self.replay_counters();
+        (placed.map(|()| self.loading), counters)
+    }
+
+    fn settle_and_place(&mut self) -> Result<(), LogCorrupt> {
+        let tree = &mut self.loading;
         tree.counting(|tree, metrics| tree.settle(metrics))?;
         // Invariant 4: strictly descending, since op IDs are unique.
         tree.log
@@ -972,8 +988,7 @@ impl TreeLoad {
             .sort_unstable_by_key(|entry| Reverse(entry.ts));
         // The empty tree and a log of `Filtered` entries are one sorted
         // replay, with every move undone: what `replay_prefix` starts from.
-        tree.replay_prefix(tree.log.len())?;
-        Ok(tree)
+        tree.replay_prefix(tree.log.len())
     }
 
     /// Diagnostics, as [`MoveTree::replay_counters`].
@@ -1010,9 +1025,10 @@ impl TreeReplica for MoveTree {
     ///   log insert at `k = 0`, the in-order case;
     /// - a control op: effectiveness propagation over the control ops it
     ///   reaches through `Revert` chains, then the bits of the moves of the
-    ///   changed `Undo`s, then a replay as for a move, or none. A changed
+    ///   changed `Undo`s, then a replay as for a move, or none. Each changed
     ///   `Undo` with a long cover that is no longer complete takes one walk
-    ///   of its past (`cover.rs`).
+    ///   of its past, O((P + E + b) log n) with `b` the moves of its intent up
+    ///   to the newest covered one ([`MoveTree::covered`]).
     ///
     /// Worst cases the bounds above do not make small (derived from the
     /// loops, not measured):

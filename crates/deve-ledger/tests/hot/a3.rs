@@ -5,7 +5,7 @@ use crate::harness::{frame, insert, signed, text_op};
 use crate::persistent::{Directory, NO_TIME};
 use crate::support::{Signed, World, repo};
 use deve_crdt::text::{EgWalkerText, TextReplica};
-use deve_ledger::store::{Counters, Options, Store};
+use deve_ledger::store::{Counters, Options, Store, StoreError};
 use deve_model::{DocId, NodeId, NodeRef, OpId, Payload, Target, TextEvent, TextOp, TreeMove};
 use std::time::Instant;
 
@@ -182,6 +182,61 @@ fn hot_a1_repeated_undos_of_one_intent() {
     assert_eq!(c.replay_past_questions, MOVES as u64 + 2);
     let passes: usize = (2..UNDOS).map(|before| MOVES + before).sum();
     assert_eq!(c.kernel_stored_cover_steps, passes as u64);
+}
+
+/// A load that ends in an error still reports the passes it made. The error
+/// is that of one wrong row of the index: `V` takes over what `U` covers on
+/// another branch, and a late move then shows that the length is wrong (the
+/// Codex review of 2026-12-25, B2).
+#[test]
+fn hot_a1_a_failed_load_reports_its_passes() {
+    let dir = Directory::new();
+    let world = World::build();
+    let mut store = start(&dir, hot_options(u64::MAX));
+    seed(&mut store, &world, &["g1", "c0"]);
+    let doc = first_doc(&world);
+    let mut history: Vec<Signed> = Vec::new();
+    let mut line = |intents: &[u64], first: OpId| {
+        let mut last = first;
+        for &intent in intents {
+            history.push(tree(&world, &[last], move_node(doc, "notes.md"), intent));
+            last = history.last().unwrap().id;
+        }
+        history.len() - 1
+    };
+    let one = line(&[1000; 9], world.id("c0"));
+    let two = line(
+        &[2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 1000],
+        world.id("c0"),
+    );
+    let ninth = history[two - 1].id;
+    let target = history[0].clone();
+    let u = tree(&world, &[history[one].id], undo_for(&target), 3000);
+    let cancel = tree(
+        &world,
+        &[u.id],
+        Payload::Revert {
+            targets: vec![u.id],
+        },
+        3001,
+    );
+    let v = tree(&world, &[history[two].id], undo_for(&target), 3002);
+    let late = tree(&world, &[world.id("c0")], move_node(doc, "late.md"), 1000);
+    let u_id = u.id;
+    history.extend([u, cancel, v, late]);
+    ingest(&mut store, &history);
+    store.set_a3_counting(true);
+    store.test_load_tree().unwrap();
+    // `V` covers one move, in a list, and `U` is not in force.
+    assert_eq!(store.take_a3_counters().kernel_stored_cover_steps, 0);
+
+    store.test_swap_replay_row(u_id, ninth).unwrap();
+    let error = store.test_load_tree().unwrap_err();
+    assert!(matches!(error, StoreError::StoreCorrupt("tree replay")));
+    // The ten moves of `V`'s branch.
+    let c = store.take_a3_counters();
+    assert_eq!((c.kernel_judgments, c.kernel_past_walk_steps), (0, 0));
+    assert_eq!(c.kernel_stored_cover_steps, 10);
 }
 
 #[test]

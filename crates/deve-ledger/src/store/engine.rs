@@ -833,16 +833,19 @@ pub(super) fn load_tree<T: ReadableTable<Key, Value>>(
         let applied = load.apply_admitted(&event, &mut past);
         past.finish(applied, "tree replay")
     });
+    #[cfg(not(feature = "testkit"))]
+    let tree = loaded.map(|()| load.finish());
+    // The end of a load counts and takes time too: it finds covers again.
     #[cfg(feature = "testkit")]
-    let fed = load.replay_counters();
-    let tree = loaded.and_then(|()| {
-        load.finish()
-            .map_err(|_| StoreError::StoreCorrupt("tree replay"))
-    });
-    // The end of a load counts too: it finds covers again.
-    #[cfg(feature = "testkit")]
-    super::testkit::kernel_load_counters(tree.as_ref().map_or(fed, |tree| tree.replay_counters()));
-    tree
+    let tree = {
+        let fed = load.replay_counters();
+        let finish = || load.finish_counted();
+        let tree = loaded.map(|()| super::testkit::profile::materialize(None, finish));
+        let counters = tree.as_ref().map_or(fed, |(_, counters)| *counters);
+        super::testkit::kernel_load_counters(counters);
+        tree.map(|(tree, _)| tree)
+    };
+    tree?.map_err(|_| StoreError::StoreCorrupt("tree replay"))
 }
 
 pub(super) fn load_text<T: ReadableTable<Key, Value>>(

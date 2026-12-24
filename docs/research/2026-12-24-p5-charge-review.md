@@ -123,7 +123,7 @@ Counted on models with 400 ops and 400 undos of one intent (of ten in the second
 "Edits go on" was not run for ends. In text the ten intents and the eight branches have covers of 40 and 50 ops, which stay short lists: 16,000 and 20,000 entries, and no pass.
 
 - **Memory.** At most 256 bytes for an undo, for every history. Added: the newest undo of each intent, 4 bytes in text and one optional ID in the tree. A long cover in text is one index, since the event's record has the length already.
-- **Work of an undo that is turned on or off:** one step for each covered op, as today. With the pass it is one step for each event down to `low`.
+- **Work of an undo that is turned on or off:** one step for each covered op, as today. With the pass it is one step for each parent edge above `low`, plus the moves of the intent up to the newest covered one. (Corrected on 2026-12-25: this said "for each event". `k` ops that each name the `k` below them have `k²` edges.)
 - **Work of a load of the tree:** 800 steps in place of 160,000 for the line. For two branches 80,400, and 240,000 visits of the pass.
 - **Code, estimated, product only:** 130 lines in text and 170 in the tree. The first form with its second step was put at 440, ends at 550.
 - **The ledger's charge of the tree changes** in all three: it counts 144 bytes for each question of an undo answered with yes.
@@ -143,8 +143,8 @@ Only when an undo of **more than K ops** misses an op of its intent that came be
 |---|---|---|
 | Size | one function in each kernel; the tree has its own (`past_from`) | a source of answers about **any** admitted undo, handed down through `move_to`, `rebuild` and `diff_since` |
 | Interface | none | `IndexedReplayPast` answers for the current op only. `TextView::diff_since` holds no transaction, and it moves the walker. So the public surface of `deve-ledger` changes |
-| Failure | reads the replica's own parents and has nothing to look up; the length checks the result | a read of the store can fail while a version is half moved, and a stale read can fail too; the length checks the result as well |
-| Cost | every event down to `low` | one question for each op in B, at most 1.9 µs (a whole write of 7.5 s asked 4,000,000) |
+| Failure | reads the replica's own parents and has nothing to look up; a length that differs is an error, and an equal one proves nothing after a wrong answer | a read of the store can fail while a version is half moved, and a stale read can fail too; the length checks the result as well |
+| Cost | every parent edge down to `low`, and B | one question for each op in B, at most 1.9 µs (a whole write of 7.5 s asked 4,000,000) |
 | A3 | needs a reading | as signed |
 
 **The pass is smaller and fails more safely.** A3's hard fail names "any op visited by an exact past walk on an admitted op, on any path", and the pass is such a walk. Its cost can be high: 100 edits spread over 10⁶ events with a hole among them take 10⁶ steps each time the text crosses the undo, where today it is 100. A third choice needs no decision: store the whole list, as today, when the sizes differ. Then the rows with branches keep their square in memory. In the tree a list would have to be written when a late move makes a complete cover incomplete; that was not modelled.
@@ -198,12 +198,13 @@ The same with one old branch beside it. Not run: forked undos, and 12,000 × 12,
 
 **Where it differs from the text above, or says more:**
 
-- **The number of undos of a move** lies in the padding of its record in `events`. The map of undone moves is gone, and the number costs nothing.
+- **The number of undos of a move** lies in its record in `events`, 8 bytes. The map of undone moves is gone.
 - **A cover that needs the pass is not taken over.** An undo that finds the newest undo of its intent in its past, with a long cover that is no longer complete, asks about each move. So an undo's own arrival never makes a pass.
 - **The pass is `past_from`,** which `apply` uses, with a source of its own in the counters: `stored_cover_steps`, beside `past_walk_steps` and not in it. The ledger's A3 counters record it for loads and for judgments. The reading of A3 is in `docs/work/2.md`, "The A3 counters, defined exactly", and in `2-p2c.md`.
 - **A length that does not hold** ends the event, or the load, as `LogCorrupt`. `undone()` and `control()` do not check it; no path of the product calls them on a tree.
-- **The ledger's charge** no longer counts covers, and was fitted again: `docs/work/2-p5.md`, "The tree's own charge".
-- **Size:** 353 lines in the new file, a fifth of them comments, and 29 more in `moveop.rs`. The estimate was 170 lines of code.
+- **The ledger's charge** no longer counts covers. Its figures now follow from the layout: `docs/work/2-p5.md`, "The tree's own charge".
+- **A wrong answer of the index** about an earlier undo is a limit of this form, accepted in D121: nothing here has to notice it, until D119's block checksums make it an error.
+- **Size:** 375 lines in the new file, a quarter of them comments, and about 40 more in `moveop.rs`. The estimate was 170 lines of code.
 
 **Tests:**
 
@@ -215,6 +216,26 @@ The same with one old branch beside it. Not run: forked undos, and 12,000 × 12,
 
 **Controls,** each a source mutant, caught, then restored and compared. In the kernel, 18: no test of the size; the size off by one; a cover taken over without the question; the intent's moves in ID order; the newest undo by arrival; the pass ends one level too high; an incomplete cover taken over as if complete; no check of the length; no guard on the undo's Lamport number; none on the move's; the count without its check; reverted undos counted by a load; the sweep not added up; incomplete covers left out by a load; the undone bit read after the change; the pass counted as a validation; a list of 9; a list with spare room. Two were not caught at first, the unchecked count and the list of 9. The tests with two wrong answers and with 8 and 9 moves were written for them. In the ledger, 6: the load counted before its end; the pass counted as a validation; an undo charged too little, or for its cover; no inner nodes for many parents; a move charged 500. A move charged 600 is not caught, and is no fault: the bounds hold with it, with less room.
 
-**Gates,** on macOS: fmt, both clippies of the workspace and two with the measurement features, 2,130 workspace tests, the bench's 157, the heavy suites in release (`deve-crdt` 365, `deve-ledger` 816 with `store-metrics`, without `measure_p0_position_zero`) and the matrix `check`. `deve-core`'s heavy suite was not run. The cross-model review is still to come.
+**Gates,** on macOS: fmt, both clippies of the workspace and two with the measurement features, 2,130 workspace tests, the bench's 157, the heavy suites in release (`deve-crdt` 365, `deve-ledger` 816 with `store-metrics`, without `measure_p0_position_zero`) and the matrix `check`. `deve-core`'s heavy suite was not run.
+
+### The Codex review of the tree (2026-12-25)
+
+Of `c142cb35f`, by `gpt-6.3-astra`, read-only; it ran nothing. It confirms the core: with right answers the cover is the same set, also for late moves, forks and redo. It names four blockers beside it, one point to verify and two should-fixes. All seven are real.
+
+| # | Finding | Answer |
+|---|---|---|
+| B1 | A count of 32 bits overflows on 2³² undos of one move, where the sets did not | `usize` in all three places, and 8 bytes more for each event. `undo_counts_have_no_32_bit_limit` starts the count high, live and in a load |
+| B2 | A wrong "yes" about an earlier undo is not always found by a later checked call | The sentence is gone, and the review's case is a test: `apply_checked_tree_wrong_inherited_cover`. No question for each inherited move comes back (D121). It is a limit until D119's checksums |
+| B3 | The work of a pass was given in events, and it copied every move of the intent | The bound is parent edges plus the moves up to the newest covered one. The moves after that are no longer read. `a_pass_costs_edges_and_the_moves_up_to_the_newest` pins both cases |
+| B4 | The empty view is charged and frees nothing | Named as an exception, and tested |
+| V | An order of arrival in which the charge may be too low | Run: 0.956 of what is freed. The figures now follow from the layout, for every order, and the case is a shape of the test: 1.022 |
+| S1 | A load that fails at its end loses the counts of its passes | `finish_counted`, only with `testkit`, gives them on both outcomes. The time of the end now counts as materialization. `hot_a1_a_failed_load_reports_its_passes` makes the wrong row in a store |
+| S2 | The late transition is not asserted by name, and the tests take 8 from the constant | `a_late_move_then_cancelled_and_in_force_again`, with the late move at every place. 8 and 9 are numbers, and a product build does not compile with another limit |
+
+**Found on the way:** moves without parents that are all undone were already charged more than twice their heap, 2.48. The old shapes had none. It is named now.
+
+**Controls,** 11, restored and compared; 10 caught: the pass filters every move of the intent; a product build that lists every cover (it does not compile); a list of 9 and of 7; a count of 32 bits; no check of the length; an incomplete cover read as a prefix; the counts of a failed load taken before its end, in the kernel and in the ledger; an undo charged 750. A target of a `Revert` charged 80 is not caught, and is no fault: the bounds hold with it, with less room.
+
+**Gates,** on macOS, on a machine that ran two other full gates: fmt, both clippies of the workspace and two with the measurement features, 2,136 workspace tests, the bench's 157, and the heavy suites in release (`deve-crdt` 369, `deve-ledger` 817 with `store-metrics`, without `measure_p0_position_zero`, the last 12 of them in a second run after a time limit). `deve-core`'s heavy suite was not run. **The matrix `check` is still to be repeated:** its one run stopped at `ipc_next_base_registration_bound`, whose test waits 10 s for a frame and timed out. The test passed in the workspace run. Alone it failed 5 of 5 times, at a load of 55 to 65, the last two with Low Power Mode seen on. Then `main` (`9cb72b8e1`) and this tree took turns, 19 pairs at a load from 85 down to 18, with Low Power Mode off from the end of the fifth on: 19 and 18 passed, and in the last 14 pairs, all passed, a run took 7.4 s and 7.3 s of processor time. So the change does not slow the test; the deadline stays.
 
 **Left:** the text (K = 64); one start at 12,000 × 12,000, in a line and forked, in the container; the bound on the work of a load.

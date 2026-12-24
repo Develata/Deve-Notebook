@@ -12,8 +12,13 @@
 //! `x` stands at index `|C| − 1` of `by_intent`. A late concurrent move that
 //! sorts before `x` can make `B` longer; it never gets shorter again. Then
 //! one pass over the `Undo`'s past finds `C`
-//! ([`WalkSource::StoredCover`]), and its length says whether the replica is
-//! sound.
+//! ([`WalkSource::StoredCover`]).
+//!
+//! All of this needs right answers from [`ReplayPast`]. A pass that finds
+//! another length than the stored one is an error, but a right length does
+//! not prove the moves right, and one wrong "yes" about an earlier `Undo`
+//! takes over all that it covers. That is a limit of this form, until the
+//! checksums below the store (D119) make a wrong answer an error (D121).
 
 use super::{ControlOp, MoveTree, Timestamp};
 use crate::replay::{ApplyError, Entry, ReplayMetrics, Step, WalkSource};
@@ -26,9 +31,13 @@ use std::collections::BTreeMap;
 const LISTED: usize = 8;
 
 #[cfg(not(feature = "testkit"))]
-fn listed() -> usize {
+const fn listed() -> usize {
     LISTED
 }
+
+// The tests run with `testkit`, so they cannot see what a product build uses.
+#[cfg(not(feature = "testkit"))]
+const _: () = assert!(listed() == 8);
 
 #[cfg(feature = "testkit")]
 pub(crate) use limit::{listed, with_listed};
@@ -245,8 +254,22 @@ impl MoveTree {
         (last == Some(&cover.newest)).then_some(cover.len)
     }
 
+    /// The moves among which a stored cover lies: those of its intent up to
+    /// its newest one.
+    fn up_to_newest(&self, cover: &Counted) -> &[OpId] {
+        let moves = self.moves(&cover.target);
+        let newest = self.ts(cover.newest);
+        &moves[..moves.partition_point(|&o| self.ts(o) <= newest)]
+    }
+
     /// The moves that the applied `undo` covers, in ascending timestamp
     /// order. A replica that broke an invariant gets what the graph says.
+    ///
+    /// Cost of a long cover that is not complete, with `b` the moves of the
+    /// intent up to its newest one: O((P + E + b) log n), where `P` is the
+    /// number of the `Undo`'s parents and `E` that of the parent edges of the
+    /// ops in its past above the oldest covered move. Edges, not ops: `k`
+    /// ops that each name `k` below them are `k²` ([`MoveTree::past_from`]).
     pub(super) fn covered(
         &self,
         undo: OpId,
@@ -257,15 +280,13 @@ impl MoveTree {
             Cover::Listed(moves) => return moves.clone(),
             Cover::Counted(cover) => cover,
         };
-        let moves = self.moves(&cover.target);
         if let Some(len) = self.complete(cover) {
-            return moves[..len].to_vec();
+            return self.moves(&cover.target)[..len].to_vec();
         }
         let parents = &self.events[&undo].parents;
         let found = self.past_from(parents, cover.low, WalkSource::StoredCover, metrics);
-        let mut covered = moves.to_vec();
-        covered.retain(|o| found.contains(o));
-        covered
+        let moves = self.up_to_newest(cover).iter().copied();
+        moves.filter(|o| found.contains(o)).collect()
     }
 
     /// [`MoveTree::covered`], for a caller that changes the state by it: a
@@ -292,13 +313,14 @@ impl MoveTree {
     /// The control ops go backwards, so each comes after its listers. The
     /// complete covers of one intent are prefixes of its moves, so they are
     /// counted by where they end, and one sweep adds them up: `n` moves and
-    /// `m` such undos take `n + m` steps, not `n · m`. An error names the
-    /// `Undo` whose cover does not hold.
+    /// `m` such undos take `n + m` steps, not `n · m`. Every other long cover
+    /// takes a pass ([`MoveTree::covered`]). An error names the `Undo` whose
+    /// cover does not hold.
     pub(super) fn settle(&mut self, metrics: &mut ReplayMetrics) -> Result<(), LogCorrupt> {
         let mut order: Vec<Timestamp> = self.controls.keys().map(|&c| self.ts(c)).collect();
         order.sort_unstable_by_key(|&ts| Reverse(ts));
         // `ends[k][i]`: how many of the covers are the first `i + 1` moves.
-        let mut ends: BTreeMap<IntentKey, Vec<u32>> = BTreeMap::new();
+        let mut ends: BTreeMap<IntentKey, Vec<usize>> = BTreeMap::new();
         for (_, id) in order {
             let corrupt = |reason| LogCorrupt { event: id, reason };
             let control = &self.controls[&id];
@@ -333,7 +355,7 @@ impl MoveTree {
     }
 
     /// Adds `count` to the effective `Undo`s of the move `o`.
-    fn undone_by(&mut self, o: OpId, count: u32) -> Step<()> {
+    fn undone_by(&mut self, o: OpId, count: usize) -> Step<()> {
         let applied = self.events.get_mut(&o);
         add(
             &mut applied.ok_or("tree cover: move missing")?.undone_by,
@@ -342,9 +364,9 @@ impl MoveTree {
     }
 }
 
-/// Every control op has an event of its own, so the sum fits unless there
-/// are 2³² of them.
-pub(super) fn add(count: &mut u32, more: u32) -> Step<()> {
+/// The sum is at most the number of control ops. Each of them is an event in
+/// memory, so it fits.
+pub(super) fn add(count: &mut usize, more: usize) -> Step<()> {
     *count = count.checked_add(more).ok_or("tree undo: count overflow")?;
     Ok(())
 }

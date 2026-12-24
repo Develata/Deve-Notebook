@@ -154,13 +154,13 @@ fn cost(h: &mut History) -> Cost {
                 cover: Cover::Listed(moves),
             } => {
                 // No room for more than it holds.
-                assert!(moves.len() <= LISTED && moves.capacity() == moves.len());
+                assert!(moves.len() <= 8 && moves.capacity() == moves.len());
                 listed += moves.len();
             }
             ControlOp::Undo {
                 cover: Cover::Counted(cover),
             } => {
-                assert!(cover.len > LISTED);
+                assert!(cover.len >= 9);
                 long += 1;
                 incomplete += usize::from(tree.complete(cover).is_none());
             }
@@ -262,8 +262,9 @@ fn storage_and_questions_by_shape() {
     };
     assert_eq!(cost(&mut short), want, "short covers");
 
-    // The longest list, and the shortest cover known by its size.
-    for (moves, long, listed) in [(LISTED, 0, 3 * LISTED), (LISTED + 1, 3, 0)] {
+    // The longest list, and the shortest cover known by its size. Numbers,
+    // not the constant: they are what D114 decided.
+    for (moves, long, listed) in [(8, 0, 24), (9, 3, 0)] {
         let mut edge = History::line(moves, 1);
         for i in 0..3 {
             edge.undo(&[moves + i - 1], 0);
@@ -329,8 +330,8 @@ fn storage_and_questions_by_shape() {
 /// move sorts into it, and its pass finds the same moves.
 #[test]
 fn a_late_move_inside_a_cover_makes_it_incomplete() {
-    let mut h = History::line(LISTED + 2, 1);
-    let undo = h.undo(&[LISTED + 1], 0);
+    let mut h = History::line(10, 1);
+    let undo = h.undo(&[9], 0);
     // Lamport 2 and the greatest ID: it sorts among the covered moves.
     let late = h.mv(&[0], 0);
     let after = h.undo(&[undo, late], 0);
@@ -353,34 +354,134 @@ fn a_late_move_inside_a_cover_makes_it_incomplete() {
     for e in &h.0[..late] {
         tree.apply_admitted(e, &mut past).unwrap();
     }
-    assert_eq!(covered(&tree, undo, &mut visits), ids(LISTED + 2));
+    assert_eq!(covered(&tree, undo, &mut visits), ids(10));
     assert_eq!(visits, 0);
     tree.apply_admitted(&h.0[late], &mut past).unwrap();
-    assert_eq!(covered(&tree, undo, &mut visits), ids(LISTED + 2));
-    assert_eq!(visits, LISTED as u64 + 2);
+    assert_eq!(covered(&tree, undo, &mut visits), ids(10));
+    assert_eq!(visits, 10);
     // The next undo cannot take over the first one's cover without a pass,
     // so it asks about every move, and covers the late one too. The first
     // undo is its parent.
     past.asked = 0;
     tree.apply_admitted(&h.0[after], &mut past).unwrap();
-    assert_eq!(past.asked, LISTED + 3);
-    let mut all = ids(LISTED + 2);
+    assert_eq!(past.asked, 11);
+    let mut all = ids(10);
     all.push(h.id(late));
     assert_eq!(covered(&tree, after, &mut visits), all);
     assert_eq!(visits, 0);
 }
 
-/// The undo count lies in the padding of an event's record.
+/// The work of one pass is the parent edges it follows, not the events it
+/// finds: layers of `b` undos, each naming the whole layer below, make `b²`
+/// of them. What it does not grow with are the moves after the cover.
 #[test]
-fn the_undo_count_costs_no_memory() {
-    use crate::tree::moveop::{Applied, Kind};
-    #[allow(dead_code)]
-    struct WithoutCount {
-        lamport: u64,
-        parents: Frontier,
-        kind: Kind,
+fn a_pass_costs_edges_and_the_moves_up_to_the_newest() {
+    for b in [2, 4, 8] {
+        let mut h = History::line(9, 1);
+        // Beside the second move, so it sorts inside every cover.
+        h.mv(&[0], 0);
+        let mut below = vec![8];
+        for _ in 0..3 {
+            below = (0..b).map(|_| h.undo(&below, 0)).collect();
+        }
+        let got = cost(&mut h);
+        assert_eq!((got.long, got.incomplete), (3 * b, 3 * b));
+        let b = b as u64;
+        // One undo of the first, the second and the third layer: its
+        // parents, theirs, and so on, then the nine moves.
+        let of = [9, 2 * b + 8, b * b + 2 * b + 8];
+        assert_eq!(got.load, b * of.iter().sum::<u64>());
+        assert_eq!(got.revert, of[2]);
     }
-    assert_eq!(size_of::<Applied>(), size_of::<WithoutCount>());
+
+    for newer in [0, 1_000] {
+        let mut h = History::line(9, 1);
+        let undo = h.undo(&[8], 0);
+        h.mv(&[0], 0);
+        let mut last = 8;
+        for _ in 0..newer {
+            last = h.mv(&[last], 0);
+        }
+        let mut tree = MoveTree::default();
+        for e in &h.0 {
+            tree.apply(e).unwrap();
+        }
+        let ControlOp::Undo { cover } = &tree.controls[&h.id(undo)].op else {
+            panic!("not an undo")
+        };
+        let Cover::Counted(counted) = cover else {
+            panic!("a list")
+        };
+        assert_eq!(tree.moves(&counted.target).len(), 10 + newer);
+        assert_eq!(tree.up_to_newest(counted).len(), 10);
+        let mut metrics = ReplayMetrics::default();
+        let covered = tree.covered(h.id(undo), cover, &mut metrics);
+        assert_eq!((covered.len(), metrics.0.stored_cover_steps), (9, 9));
+    }
+}
+
+/// The number of undos of a move goes on past 2³², in every place that
+/// counts it. The histories are short: the count starts high.
+#[test]
+fn undo_counts_have_no_32_bit_limit() {
+    const HIGH: usize = u32::MAX as usize;
+    // A list and a cover known by its size.
+    for moves in [8, 9] {
+        let mut h = History::line(moves, 1);
+        for i in 0..3 {
+            h.undo(&[moves + i - 1], 0);
+        }
+        let revert = h.revert(&[moves + 2], moves);
+        let mut past = Past::of(&h.0);
+        let mut live = MoveTree::default();
+        let mut load = TreeLoad::default();
+        for (i, e) in h.0.iter().enumerate() {
+            live.apply_checked(e, &mut past).unwrap().unwrap();
+            load.apply_admitted(e, &mut past).unwrap();
+            if i + 1 == moves {
+                for tree in [&mut live, &mut load.loading] {
+                    for applied in tree.events.values_mut() {
+                        applied.undone_by = HIGH;
+                    }
+                }
+            }
+        }
+        assert_eq!(revert, moves + 3);
+        for tree in [live, load.finish().unwrap()] {
+            for i in 0..moves {
+                assert_eq!(tree.events[&h.id(i)].undone_by, HIGH + 2);
+            }
+        }
+    }
+    // No replica gets there. If one did, it is an error, not a panic.
+    let mut count = usize::MAX - 1;
+    assert_eq!(add(&mut count, 1), Ok(()));
+    assert_eq!(add(&mut count, 1), Err("tree undo: count overflow"));
+}
+
+/// A load that fails at its end still reports what its passes visited.
+#[test]
+fn a_failed_load_keeps_its_counters() {
+    let mut h = History::line(9, 1);
+    let undo = h.undo(&[8], 0);
+    h.mv(&[0], 0);
+    let mut past = Past::of(&h.0);
+    let mut load = TreeLoad::default();
+    for e in &h.0 {
+        load.apply_admitted(e, &mut past).unwrap();
+    }
+    let ControlOp::Undo {
+        cover: Cover::Counted(cover),
+    } = &mut load.loading.controls.get_mut(&h.id(undo)).unwrap().op
+    else {
+        panic!("a list")
+    };
+    cover.len = 8;
+    let (tree, counters) = load.finish_counted();
+    let error = tree.unwrap_err();
+    assert_eq!(error.event, h.id(undo));
+    assert_eq!(error.reason, "tree cover: length of a stored cover");
+    assert_eq!(counters.stored_cover_steps, 9);
 }
 
 /// A failed answer leaves the replica as it was, and the same event applies

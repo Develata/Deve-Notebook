@@ -596,6 +596,26 @@ impl Store {
         self.test_edit_row(|rows| rows.remove(super::disk::Tab::ReachROp, &id.0))
     }
 
+    /// Gives `id` the R-index row of `other`: a row that reads well and is
+    /// wrong.
+    pub fn test_swap_replay_row(&mut self, id: OpId, other: OpId) -> Result<()> {
+        self.test_edit_row(|rows| {
+            let tab = super::disk::Tab::ReachROp;
+            let row = rows.required(tab, &other.0)?.value().to_vec();
+            rows.put(tab, &id.0, &row)
+        })
+    }
+
+    /// Loads the tree replica again, as an open does.
+    pub fn test_load_tree(&self) -> Result<deve_crdt::tree::MoveTree> {
+        self.run_read(|| {
+            let txn = self.db.begin_read()?;
+            let rows = super::disk::ReadRows::read(&txn)?;
+            self.observations
+                .load(|| super::engine::load_tree(&rows, &self.versions, Target::Tree))
+        })
+    }
+
     fn test_edit_row(
         &mut self,
         edit: impl FnOnce(&mut super::disk::WriteRows<'_>) -> Result<()>,

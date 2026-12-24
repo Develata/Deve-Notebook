@@ -1,6 +1,7 @@
 //! A tree view's charge against the heap its drop frees
 //! (`docs/work/2-p5.md`, "The tree's own charge"): never below it, and at
-//! most twice it.
+//! most twice it, but for the two states named there: the empty view, and
+//! moves without parents that are all undone.
 //!
 //! The shapes and sizes here are not those of the fit, which counted bare
 //! kernel trees; these views come out of a store. One test runs at a time,
@@ -111,7 +112,7 @@ fn rename(node: OpId, name: String) -> Payload {
     })
 }
 
-const SHAPES: [&str; 15] = [
+const SHAPES: [&str; 17] = [
     "flat",
     "chained",
     "long names",
@@ -125,6 +126,8 @@ const SHAPES: [&str; 15] = [
     "as many undos as moves",
     "undos side by side",
     "undos of eight moves",
+    "undos in the worst order",
+    "roots undone by one",
     "layers of undos",
     "layers of reverts",
 ];
@@ -185,6 +188,33 @@ fn history(shape: &str, n: usize) -> Vec<Signed> {
             // The longest cover that is kept as a list.
             "undos of eight moves" if i >= 8 => h.undo(0),
             "undos of eight moves" => h.push(&head, 0, create(name)),
+            // Eight moves, undos of all eight side by side, and a revert of
+            // all undos. `worst_order` then moves the undos.
+            "undos in the worst order" if i < 8 => h.push(&head, 0, create("n".into())),
+            "undos in the worst order" if i as usize + 1 == n => {
+                let undos: Vec<_> = h.ops[8..].iter().map(|op| op.id).collect();
+                match undos.is_empty() {
+                    true => h.undo(0),
+                    false => {
+                        round.clone_from(&undos);
+                        let mut targets = undos;
+                        targets.sort_unstable();
+                        h.push(&round, 1 << 40 | i, Payload::Revert { targets })
+                    }
+                }
+            }
+            "undos in the worst order" => {
+                let (last, target) = (h.ops[7].id, h.key(0));
+                h.push(&[last], 1 << 40 | i, Payload::Undo { target })
+            }
+            // No undone move has a row in the tree, and these have no
+            // parents either.
+            "roots undone by one" if i as usize + 1 == n => {
+                let moves: Vec<_> = h.ops.iter().map(|op| op.id).collect();
+                let target = h.key(0);
+                h.push(&moves, 1 << 40 | i, Payload::Undo { target })
+            }
+            "roots undone by one" => h.push(&[], 0, create(name)),
             // 12 parents each: the smallest set of two leaves. Undos of the
             // 12 creations before them, and reverts of the 12 ops before.
             "layers of undos" | "layers of reverts" => {
@@ -215,7 +245,23 @@ fn history(shape: &str, n: usize) -> Vec<Signed> {
             vec![h.last()]
         };
     }
+    if shape == "undos in the worst order" && n > 9 {
+        worst_order(&mut h.ops[8..n - 1]);
+    }
     h.ops
+}
+
+/// The order of arrival that leaves the fewest entries in the nodes of a map
+/// by ID: the six greatest first, then ascending blocks of six, descending
+/// within each. Every full node then splits into six entries, which fill up
+/// again, and five, which stay.
+fn worst_order(ops: &mut [Signed]) {
+    ops.sort_unstable_by_key(|op| op.id);
+    let high = ops.len().min(6);
+    ops.rotate_right(high);
+    let (high, low) = ops.split_at_mut(high);
+    high.reverse();
+    low.chunks_mut(6).for_each(<[_]>::reverse);
 }
 
 /// The heads of a parent-closed list.
@@ -233,8 +279,9 @@ fn check(shape: &str, how: &str, n: usize, view: TreeView) {
     let freed = before.checked_sub(LIVE.load(Relaxed)).unwrap() as u64;
     let ratio = charge as f64 / freed as f64;
     println!("{shape}, {how}, {n} ops: charged {charge} B, freed {freed} B, {ratio:.3}");
+    let most = if shape == "roots undone by one" { 3 } else { 2 };
     assert!(
-        freed <= charge && charge <= 2 * freed,
+        freed <= charge && charge <= most * freed,
         "{shape}, {how}, {n} ops: charged {charge} B, freed {freed} B"
     );
 }
@@ -267,7 +314,12 @@ fn bounds(shapes: &[&str], sizes: &[usize], live: usize) {
                 let view = reader.tree_view(heads, BranchId::MAIN).unwrap();
                 view.unwrap().0
             };
+            let empty = view(&Frontier::default());
             let mut kept = view(&Frontier::default());
+            let (charge, before) = (empty.charge(), LIVE.load(Relaxed));
+            drop(empty);
+            // The empty view owns no heap: what it is charged is set aside.
+            assert_eq!((charge, LIVE.load(Relaxed)), (Some(2340), before));
             if n <= live {
                 for wire in &wires {
                     let limits = Default::default();
@@ -301,7 +353,7 @@ fn tree_charge_bounds_what_is_freed() {
 }
 
 #[test]
-#[ignore = "16,384 ops in 15 shapes and 100,000 in two"]
+#[ignore = "16,384 ops in 17 shapes and 100,000 in two"]
 fn tree_charge_bounds_what_is_freed_at_100k() {
     bounds(&SHAPES, &[2_050, 16_384], 0);
     bounds(&["flat", "chained"], &[100_000], 0);

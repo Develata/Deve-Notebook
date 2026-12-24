@@ -1499,6 +1499,78 @@ fn long_covers_equal_definitional_replay() {
     }
 }
 
+/// The one sequence that needs every part of D114 at once: an undo of nine
+/// moves, a concurrent move of the same intent that sorts among them and
+/// comes late, the undo cancelled, in force again and cancelled again. The
+/// late move comes at every place in the sequence, also while the undo is
+/// not in force. Of eight moves the undo keeps a list and never needs a
+/// pass. The numbers are those of D114, not the constant's.
+#[test]
+fn a_late_move_then_cancelled_and_in_force_again() {
+    for (moves, pass) in [(8, 0), (9, 9)] {
+        let undo = moves + 1;
+        let chain = (1..=moves).map(|i| {
+            let parents: Vec<u64> = (i > 1).then(|| i - 1).into_iter().collect();
+            create(i, A, 7, &parents, ROOT, "n")
+        });
+        let moved: Vec<TreeEvent> = chain.collect();
+        let sequence = [
+            tree_undo(undo, B, 50, &[moves], A, 7),
+            tree_revert(undo + 1, B, 51, &[undo], &[undo]),
+            tree_revert(undo + 2, B, 52, &[undo + 1], &[undo + 1]),
+            tree_revert(undo + 3, B, 53, &[undo + 2], &[undo + 2]),
+        ];
+        // Beside the second move, and after it by its ID.
+        let late = create(90, A, 7, &[1], ROOT, "late");
+        for place in 0..=sequence.len() {
+            let mut rest = sequence.to_vec();
+            rest.insert(place, late.clone());
+            let mut events = moved.clone();
+            let mut past = RefPast::of_tree(moved.iter().chain(&rest));
+            let [mut walked, mut checked, mut admitted] = [(); 3].map(|()| MoveTree::default());
+            for e in &moved {
+                walked.apply(e).unwrap();
+                checked.apply_checked(e, &mut past).unwrap().unwrap();
+                admitted.apply_admitted(e, &mut past).unwrap();
+            }
+            let mut in_force = false;
+            for (i, e) in rest.iter().enumerate() {
+                let ctx = format!("{moves} moves, the late one at {place}, step {i}");
+                let before = walked.replay_counters().stored_cover_steps;
+                walked.apply(e).unwrap();
+                checked.apply_checked(e, &mut past).unwrap().unwrap();
+                admitted.apply_admitted(e, &mut past).unwrap();
+                events.push(e.clone());
+                let late_is_here = i >= place;
+                let is_revert = matches!(e.op, TreeOp::Revert { .. });
+                in_force ^= i != place;
+
+                assert_eq!(output(&walked), definitional(&events), "{ctx}");
+                assert!(walked == checked && walked == admitted, "{ctx}");
+                // The late move is never undone, the others all are or none.
+                let undone: Vec<OpId> = walked.undone().into_iter().map(|u| u.op).collect();
+                let want: Vec<OpId> = moved.iter().map(|e| e.id).collect();
+                assert_eq!(undone, if in_force { want } else { vec![] }, "{ctx}");
+                // Each turn of the undo makes one pass, once the late move
+                // is there.
+                let turned = is_revert && late_is_here;
+                let visits = walked.replay_counters().stored_cover_steps - before;
+                assert_eq!(visits, if turned { pass } else { 0 }, "{ctx}");
+
+                let mut load = TreeLoad::default();
+                for e in &events {
+                    load.apply_admitted(e, &mut past).unwrap();
+                }
+                let loaded = load.finish().unwrap();
+                assert!(loaded == walked, "{ctx}");
+                let visits = loaded.replay_counters().stored_cover_steps;
+                let passes = in_force && late_is_here;
+                assert_eq!(visits, if passes { pass } else { 0 }, "{ctx}");
+            }
+        }
+    }
+}
+
 /// One order of [`long_covers_equal_definitional_replay`]: the events visited
 /// by the passes of a live replica, and by those of its loads.
 fn long_cover_run(events: &[TreeEvent], order: &[usize]) -> (u64, u64) {
