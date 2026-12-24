@@ -32,6 +32,7 @@ python3 editors.py target/release/projection-trials out/editors       # editors 
 python3 mapped-mtime.py EMPTY_DIRECTORY
 target/release/projection-trials burst EMPTY_DIRECTORY 20000
 sh identity.sh                                                        # inode, birth time, locks; needs Docker
+sh locks.sh                                                           # a lock on a file just made; needs Docker
 ```
 
 In a container `in-container-fs.sh` does the first. `editors.py` needs `strace` there, and `TRIAL_DIR` set to a folder **outside `/tmp`**: Vim, Neovim and Emacs make no backup of a file in `/tmp` and save another way there. The first run had this fault, and all three settings of Vim came out alike.
@@ -104,9 +105,22 @@ Observed with `identity.sh` on 2026-12-25: what the inode number and the time of
 | in the container, on ext4 | in the container | refused |
 | on the Mac, in the shared folder | in the container | **got it** |
 | in the container, in the shared folder | on the Mac | **got it** |
-| in the container, in the shared folder, on a file just made | in the container | **got it** in two runs. Refused in the one run where the file was there before |
+| in the container, in the shared folder | in the container | [depends on how the file was made](#a-lock-on-a-file-that-was-just-made) |
 
 **A lock keeps a second host out within one system, and not across a shared folder.**
+
+### A lock on a file that was just made
+
+Observed with `locks.sh` on 2026-12-25, in a container of `debian:trixie-slim`. A program makes a file and locks it in the same call (`O_CREAT`, then `flock`). Then somebody else tries, 20 files each time:
+
+| Who tries, and when | Folder shared from the Mac | ext4 volume | overlayfs | APFS, on the Mac |
+|---|---|---|---|---|
+| Another program after 1, 3 or 6 s | **got it, 20 of 20 each time** | 0 of 20 (after 3 s) | 0 of 20 (after 3 s) | not tried |
+| The same, on a file that was there before | 0 of 20 each time | 0 of 20 | 0 of 20 | not tried |
+| The same program with a second handle, after 1 s | **got it, 20 of 20** | 0 of 20 | 0 of 20 | 0 of 20 |
+
+- **So a host in a container can find out by itself** that it is on such a folder: it makes a file, locks it and tries with a second handle after a second. A host on the Mac cannot: its locks hold among programs of the Mac.
+- **It says nothing about a folder that is shared in another way,** by another system for containers or over a network. That the fault lies with the handle that made the file is inferred from the difference between the first two rows.
 
 ## A file that is open while it is replaced
 
