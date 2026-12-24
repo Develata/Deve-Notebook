@@ -1,8 +1,10 @@
-# Reviews of the first version
+# Reviews
+
+## The first version
 
 The first version (`cf02f6092`) checked each page against its parent, by a patch of redb. Codex reviewed it twice on 2026-12-24, `gpt-6.3-astra` at max, read-only, with neutral briefs: once the proofs and the patch, once our own code, the experiment and what was given up. It read source; it ran nothing. Both ended with blockers. The author checked those named here in the source, and tried the first one.
 
-## The proofs and the patch
+### The proofs and the patch
 
 | Finding | What came of it |
 |---|---|
@@ -16,7 +18,7 @@ The first version (`cf02f6092`) checked each page against its parent, by a patch
 | **A lost write leaves at the new address anything that was there,** not the older version of the same leaf. | True. The sentence is gone. |
 | **Why the two kinds of last commit differ after a kill:** redb closes with a commit of its own, and reuses pages after a commit. | Right in its direction. The experiment then showed that it hangs on the page cache, which the first version had turned off. |
 
-## Our code and the experiment
+### Our code and the experiment
 
 | Finding | What came of it |
 |---|---|
@@ -28,3 +30,20 @@ The first version (`cf02f6092`) checked each page against its parent, by a patch
 | **An alternative was missing:** a backend with a table in memory. | It is the proposal now. |
 | **Places in our code that lose a storage error.** | In "If accepted". |
 | **The live view's tip is published after a failed update** (P6's branch). | P6 fixes it with its other findings. |
+
+## The second version
+
+`cb7863e06`, the remembering disk. Codex, with the same settings, was stopped twice by its own safety filter before it could write a report. Its log had stated three findings by then, and they are in the table. A fresh Opus agent then reviewed it read-only: it is of the same model family as the author, so **this is not a cross-model review**. Four blockers. The author repeated the first and the third in the experiment.
+
+| Finding | What came of it |
+|---|---|
+| **A refused open wrote a table** (both reviewers). redb calls the backend's `close` then too, and the prototype asked only whether the header said "clean". The next open trusted the damaged page: 66 wrong answers of 154 refused opens. | The disk has three states, and only a sound one leaves a table. Lemma 2 is an induction over the sessions and uses it. The test opens a second time after every refusal. |
+| **"From the first error on, redb answers with errors only" is false:** a page in redb's cache is still given, and one kind of failed write is not reported. | The disk itself is off after an error. The theorem's last step now treats the calls that were in flight, and H3 says that our store stops. |
+| **"Two-phase commits turn all but the lost header into errors" is false:** bit 0 of byte 9 chooses the slot. | True, and measured. The sentence is corrected. |
+| **S1 §1 was changed without being named.** | Named. A store that is being made leaves no table, so making one stays as it is. |
+| **The length of the file was trusted,** and so were the sizes in the header (Codex). | The disk keeps the length. The sizes are compared at each open. |
+| **A whole table that did not match was ignored,** so a closed store could go back to an older commit without a word. | Refused now. |
+| **The judge excused a wrong answer after a restart** when a page was damaged with the table (both), and never opened again after a refusal. | Both mended, and all runs that use the disk were repeated. |
+| **A failed write of the table failed the close** and kept the lock. | It costs a full check, and nothing else. |
+| **The costs were those of another design:** 24 bytes an entry in a hash map, and the close was missing. | The prototype has the flat array now, 16 bytes a block, and the table of costs has the close. |
+| **The disk must be above the wrapper that injects the tests' faults,** not below. | Corrected. |

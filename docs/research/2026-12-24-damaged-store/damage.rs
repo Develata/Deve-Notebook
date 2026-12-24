@@ -1,4 +1,5 @@
-//! Scratch experiment: damaged store files, read in four ways.
+//! Scratch experiment: damaged store files, three ways to read them.
+use std::collections::BTreeMap;
 use super::*;
 use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -137,9 +138,12 @@ struct Got {
     restarted: Vec<Out>,
 }
 
-fn start(image: &Image, late: Option<&Image>) -> Result<(Db, Engine), Out> {
+fn start(image: &Image, late: Option<&Image>) -> Result<(Db, Engine), (Db, Out)> {
     let db = image.put();
-    let e = engine(&db)?;
+    let e = match engine(&db) {
+        Ok(e) => e,
+        Err(bad) => return Err((db, bad)),
+    };
     if let Some(late) = late {
         use std::io::{Seek, SeekFrom, Write};
         let mut late = late.clone();
@@ -171,6 +175,18 @@ fn close(e: Engine) -> Option<Out> {
     }
 }
 
+fn restart(db: &Db) -> Vec<Out> {
+    match engine(db) {
+        Err(bad) => vec![bad],
+        Ok(mut e) => {
+            let out = catch_unwind(AssertUnwindSafe(|| dump(&mut e)))
+                .unwrap_or_else(|p| vec![Out::Panic(text(p))]);
+            let _ = close(e);
+            out
+        }
+    }
+}
+
 fn answers(image: &Image, late: Option<&Image>, asks: &[(String, Ask)], write: bool) -> Got {
     let mut got = Got { alone: Vec::new(), together: Vec::new(), restarted: Vec::new() };
     for (_, ask) in asks {
@@ -181,11 +197,15 @@ fn answers(image: &Image, late: Option<&Image>, asks: &[(String, Ask)], write: b
                 drop(db);
                 out
             }
-            Err(bad) => vec![bad],
+            Err((_, bad)) => vec![bad],
         });
     }
     match start(image, late) {
-        Err(bad) => got.together.push(vec![bad]),
+        // Refused: what does a second attempt say?
+        Err((db, bad)) => {
+            got.together.push(vec![bad]);
+            got.restarted = restart(&db);
+        }
         Ok((db, mut e)) => {
             for (i, (_, ask)) in asks.iter().enumerate() {
                 if i + 1 == asks.len() && !write { break; }
@@ -195,14 +215,7 @@ fn answers(image: &Image, late: Option<&Image>, asks: &[(String, Ask)], write: b
                 if dead { break; }
             }
             let _ = close(e);
-            got.restarted = match engine(&db) {
-                Err(bad) => vec![bad],
-                Ok(mut e) => {
-                    let out = catch_unwind(AssertUnwindSafe(|| dump(&mut e))).unwrap_or_else(|p| vec![Out::Panic(text(p))]);
-                    let _ = close(e);
-                    out
-                }
-            };
+            got.restarted = restart(&db);
         }
     }
     got
@@ -500,7 +513,7 @@ fn inside() {
     let asks = asks(b.doc, b.next.clone());
     let write = &asks.last().unwrap().1;
     let run = |fault: Option<(usize, usize)>| {
-        let (db, mut e) = start(c1, None).unwrap();
+        let (db, mut e) = start(c1, None).map_err(|(_, bad)| bad).unwrap();
         REREAD.with(|r| *r.borrow_mut() = (fault, Default::default(), 0));
         let got = put(&mut e, write);
         let n = REREAD.with(|r| std::mem::take(&mut *r.borrow_mut()).2);
@@ -547,12 +560,14 @@ fn table() {
     let (old, new) = (clean("edit-many"), clean("edit-first"));
     let at = |i: &Image| i.0.iter().position(|f| f.0 == "ledger.sums");
     let sound = answers(&new, None, &asks, true);
+    let unwritten = answers(&new, None, &asks, false).restarted;
     let mut count = [0; 3];
     let mut judge = |label: String, image: &Image, may_fail: bool| {
         let got = answers(image, None, &asks, true);
         let same = got == sound;
         let wrong = got.alone.iter().zip(&sound.alone).chain(got.together.iter().zip(&sound.together))
-            .any(|(g, s)| differs(g, s).is_some()) || differs(&got.restarted, &sound.restarted).is_some() && !may_fail;
+            .any(|(g, s)| differs(g, s).is_some())
+            || differs(&got.restarted, &sound.restarted).is_some() && differs(&got.restarted, &unwritten).is_some();
         count[if wrong { 2 } else if same { 0 } else { 1 }] += 1;
         if wrong || !same && !may_fail { println!("  {label}: wrong {wrong}, same {same}"); }
     };
@@ -573,9 +588,105 @@ fn table() {
         judge("half".into(), &bad, false);
         let mut bad = new.clone();
         bad.0[i] = old.0[at(&old).unwrap()].clone();
-        judge("of an earlier close".into(), &bad, false);
+        judge("of an earlier close".into(), &bad, true);
         without.0.remove(i);
     }
     judge("missing".into(), &without, false);
     println!("table: {} sound, {} error, {} wrong", count[0], count[1], count[2]);
+}
+
+/// The header, which redb's checksums cover in part only: each bit of its first 32 bytes, and
+/// one of each byte of its two slots. In a closed store, in one without a table, and in one
+/// that was killed.
+#[test]
+#[ignore]
+fn header() {
+    std::panic::set_hook(Box::new(|_| {}));
+    let b = build();
+    println!("header {}", deve_ledger::store::dmg_mode());
+    let asks = asks(b.doc, b.next.clone());
+    let (_, u0, u1, c1) = b.images.iter().find(|i| i.0 == "edit-first").unwrap();
+    let mut bare = c1.clone();
+    if let Some(i) = bare.0.iter().position(|f| f.0 == "ledger.sums") { bare.0.remove(i); }
+    let before = answers(u0, None, &asks, false).together;
+    let faults: Vec<(usize, u8)> = (0..32).flat_map(|at| (0..8).map(move |bit| (at, 1 << bit)))
+        .chain((64..320).map(|at| (at, 1 << (at % 8)))).collect();
+    for (state, image) in [("closed", c1), ("closed, no table", &bare), ("killed", u1)] {
+        let sound = answers(image, None, &asks, false).together;
+        let mut tally = Tally::default();
+        let mut older = Vec::new();
+        let mut one = |label: String, bad: &Image| {
+            tally.faults += 1;
+            let got = answers(bad, None, &asks, false);
+            let again = restart(&{ let db = bad.put(); let _ = engine(&db).map(close); db });
+            let all = || got.alone.iter().chain(&got.together).flatten().chain(&got.restarted).chain(&again);
+            tally.panicked += usize::from(all().any(|o| matches!(o, Out::Panic(_))));
+            let of = |want: &[Vec<Out>]| got.alone.iter().enumerate().all(|(i, g)| i + 1 == asks.len() || differs(g, &want[i]).is_none())
+                && got.together.iter().enumerate().all(|(i, g)| differs(g, &want[i]).is_none());
+            if all().all(|o| !matches!(o, Out::Answer(_))) { tally.error += 1 }
+            else if of(&sound) { if all().any(|o| matches!(o, Out::Error(_))) { tally.error += 1 } else { tally.sound += 1 } }
+            else if of(&before) { tally.stale += 1; older.push(label) }
+            else { tally.wrong += 1; println!("  {state}: {label} wrong") }
+        };
+        for &(at, bit) in &faults {
+            let mut bad = image.clone();
+            bad.store()[at] ^= bit;
+            one(format!("{at}:{bit:02x}"), &bad);
+        }
+        println!("header, {state}: {tally:?}, older at {older:?}");
+        let mut bad = image.clone();
+        let mut old = u0.clone();
+        bad.store()[..BLOCK].copy_from_slice(&old.store()[..BLOCK]);
+        tally = Tally::default();
+        older = Vec::new();
+        let mut one = |bad: &Image| {
+            let got = answers(bad, None, &asks, false);
+            let none = got.together.iter().flatten().all(|o| !matches!(o, Out::Answer(_)));
+            println!("header, {state}: the block as before the last commit: {}", if none { "error" } else if got.together == before { "older" } else if got.together == sound { "sound" } else { "other" });
+        };
+        one(&bad);
+    }
+}
+
+/// No table, and damage: the store is opened, and opened again. What the first attempt
+/// leaves must not make the second one trust the file.
+#[test]
+#[ignore]
+fn again() {
+    std::panic::set_hook(Box::new(|_| {}));
+    let b = build();
+    println!("again {}", deve_ledger::store::dmg_mode());
+    let asks = asks(b.doc, b.next.clone());
+    let mut image = b.images.iter().find(|i| i.0 == "edit-first").unwrap().3.clone();
+    let sound = answers(&image, None, &asks, false);
+    if let Some(i) = image.0.iter().position(|f| f.0 == "ledger.sums") { image.0.remove(i); }
+    let blocks = image.store().len() / BLOCK;
+    let mut faults: Vec<(String, usize)> = Vec::new();
+    for k in 1..blocks { for at in [40, 1500] { faults.push(("page".into(), k * BLOCK + at + k % 97)); } }
+    for at in 12..32 { faults.push(("geometry".into(), at)); }
+    for at in [9, 10, 40, 70, 130, 200, 260, 319] { faults.push(("rest of the header".into(), at)); }
+    let mut tally: BTreeMap<(String, bool), [usize; 4]> = BTreeMap::new();
+    for (what, at) in faults {
+        let mut bad = image.clone();
+        bad.store()[at] ^= 1 << (at % 8);
+        let db = bad.put();
+        let first = engine(&db).map(close).is_ok();
+        let row = tally.entry((what.clone(), first)).or_default();
+        row[0] += 1;
+        match engine(&db) {
+            Err(_) => row[1] += 1,
+            Ok(mut e) => {
+                let mut wrong = false;
+                for (i, (_, ask)) in asks.iter().enumerate() {
+                    if i + 1 == asks.len() { break; }
+                    wrong |= differs(&put(&mut e, ask), &sound.together[i]).is_some();
+                }
+                let _ = close(e);
+                row[if wrong { 3 } else { 2 }] += 1;
+            }
+        }
+    }
+    for ((what, first), [n, refused, right, wrong]) in tally {
+        println!("{what}, first open {}: {n} faults; second open refused {refused}, no wrong answer {right}, wrong {wrong}", if first { "ok" } else { "refused" });
+    }
 }

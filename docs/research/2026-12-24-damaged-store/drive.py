@@ -24,7 +24,7 @@ while True:
     if len(aborted) == before:
         sys.exit(f"no single fault aborts among {open_}")
 open(f"{S}/dmg-out-{mode}-{only}.txt", "w").write(out)
-lines = [l for l in out.splitlines() if re.search("Tally|row loss", l)]
+lines = [l for l in out.splitlines() if re.search("^mode|Tally|row loss", l)]
 print(f"== {mode} {only}\n" + "\n".join(lines))
 groups = {}
 for a in aborted:

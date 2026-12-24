@@ -1,15 +1,15 @@
 # What a damaged store may answer
 
 - **Phase:** 2. It would land as a part of its own after P6's step 1, and before P8's phase exit.
-- **Status:** a proposal of 2026-12-24, second version, for the owner. Nothing of it is built in the product. The first version patched redb. Two cross-model reviews found that such a patch leaves ways past the check, and that the theorem was wrong as stated ([record](../research/2026-12-24-damaged-store/reviews.md)). This version has another mechanism, and its proofs have not been reviewed.
-- **It would amend:** the error rule of D78 (`2-p5.md`, "Errors on a damaged store", accepted in D79) and one sentence of S1 §9 (`2-s1.md`).
+- **Status:** a proposal of 2026-12-24, second version, for the owner. Nothing of it is built in the product. The first version patched redb. Two cross-model reviews found that such a patch leaves ways past the check, and that the theorem was wrong as stated ([record](../research/2026-12-24-damaged-store/reviews.md)). This version has another mechanism. A fresh Opus agent, the same model family as the author, reviewed it and found four blockers; they are answered here. Codex could not finish its review of it, since its safety filter stopped two runs, so **no cross-model review of this version exists**.
+- **It would amend:** the error rule of D78 (`2-p5.md`, "Errors on a damaged store", accepted in D79) one sentence of S1 §9, and S1 §1 (`2-s1.md`): opening and closing gain a step, and a closed store has a second file. Making a store stays as it is.
 - **Evidence:** [the experiment](../research/2026-12-24-damaged-store/README.md), on `be8fd7c13` with redb 5.0.0.
 
 ## The result in short
 
 - **Today a damaged page gives wrong answers without a word.** Of 1,419 damaged files, today's code answered at least one question wrongly on 655. When the damage came while the store was open, on 992.
 - **The remedy sits below redb, not inside it.** Our storage backend remembers a checksum of each block that the process has read or written. A block comes back as it was, or as an error. redb is used as released.
-- **Then the disk is an honest one,** as far as any program above it can tell, and one check of the whole file is enough: nothing can change behind it.
+- **Then the disk is an honest one,** as far as any program above it can tell, and it is enough to be sure of the file once, when it is opened: nothing can change behind it.
 - **On the same files: 0 wrong answers and 0 panics,** also for damage in the middle of a transaction, where the patched redb wrote wrong data down for good.
 
 ## The problem
@@ -40,46 +40,54 @@ Let `C_0, C_1, …, C_n` be the contents of all tables after each commit. `P` ar
 
 A **remembering disk** stands between redb and the file. It is a `StorageBackend`, the interface that redb offers for this, and the store's tests already have one there.
 
-- For each block of 4 KiB it keeps the checksum of what this process last wrote to it, or, if it never wrote, of what it first read from it.
-- A read whose checksum differs is an error of the disk. redb then refuses every later call on that handle, commits included (`CheckedBackend`, `PreviousIo`). The store reports `StoreCorrupt` and stops, as today.
+- For each block of 4 KiB it keeps the checksum of what this process last wrote to it, or, if it never wrote, of what it first read from it. It also keeps the length of the file.
+- A read whose checksum differs, or a length that differs, is an error of the disk.
+- **It has three states.** It starts *unproven*. Our code makes it *sound* when redb has opened the store. The first error switches it *off*, and so does a call from a thread that is unwinding from a panic. Off, it answers nothing and writes nothing. The store reports `StoreCorrupt` and stops, as today.
 - **Opening makes sure of the first reads,** in one of two ways:
-  - **After a clean close** the table of checksums lies beside the store, in a file `ledger.sums` with a checksum of its own. It is written as the last act of the close. Opening reads it and removes it, durably, before anything else, so a crash never leaves an old one. A table whose entry for the header block does not match the file belongs to another file or moment, and is ignored.
-  - **Without a table** redb checks the whole file once (`set_check_integrity_on_open`). After a kill it does most of that today.
+  - **With the table.** A sound disk that is closed writes its checksums into a file `ledger.sums` beside the store, with a checksum over them. The next opening reads it, under the store's lock, and compares the length and the header block. Then it removes it, durably, before anything is written, so a crash never leaves an old one.
+  - **Without a table** redb checks the whole file (`set_check_integrity_on_open`), and the disk compares the three sizes in the header that no checksum of redb covers. This happens after a crash, for a new store, and if the table is damaged or could not be written.
+- **A whole table that does not match the file is refused** (`StoreCorrupt`), and stays. One of the two is not what was closed here: the header was damaged, or an older file was put in place of this one. Without the table redb could go back to an older commit without a word. A backup is a copy of the whole directory ([guide](../guide/host.md)), so it brings its own table.
 
 | | |
 |---|---|
 | Stored bytes of the ledger | unchanged; one new file beside it while the store is closed |
-| Code | about 180 lines of ours in `deve-ledger`; no change to redb and no new dependency (the prototype uses SHA-256, cut to 128 bits) |
+| Code | about 200 lines of ours in `deve-ledger`; no change to redb and no new dependency (the prototype uses SHA-256, cut to 128 bits) |
 | Memory | 16 bytes for each block: 4 MiB for a file of 1 GiB |
-| Work | one checksum for each block that redb reads from or writes to the file; nothing on a hit in redb's cache |
-| Open after a clean close | the table is read: 1/256 of the file |
-| Open after a kill | about what redb's repair costs today |
+| Work | one checksum for each block that redb reads from or writes to the file; nothing on a hit in redb's cache. Reads from several threads take turns; the product has one |
+| Close | the table is written, 1/256 of the file, with a sync of it and of the directory. On iOS that is each suspend (ADR 0027) |
+| Open after a clean close | the table is read, and the directory synced |
+| Open after a crash | redb's repair as today, which walks the file up to three times, and a checksum for each block it reads |
 
 Neither time nor memory was measured (D68).
 
 ## Why it is enough
 
-**Setting.** A program (redb, our code, its caches and threads) sends reads and writes of blocks to the disk. An **honest disk** with the image `I` answers a read of block `b` with what the program last wrote to `b`, or with `I(b)`. A real disk may answer anything, at any time.
+**Setting.** A program (redb, our code, its caches and threads) reads and writes blocks of the disk and changes its length. An **honest disk** with the image `I`, a length and the bytes of each block, answers a read of block `b` with what the program last wrote to `b`, or with zeros if the file grew there, or else with `I(b)`. A real disk may answer anything, at any time.
+
+**A commit in a file.** A file *holds* commit `k` if the sizes in the header are right, the slot that redb selects names the root of commit `k`, and every page reachable from there is as it was written. The flags in the header only decide which slot is selected and what is repaired.
 
 **Hypotheses.**
 
 - **H1 (checksums).** Among the blocks and pages that occur in the run, no two different ones have the same checksum. It holds against accidents, not against someone who edits the file on purpose.
-- **H2 (redb).** On an honest disk whose image holds a commit of the store with content `C_k`, meaning that every page reachable from its root is as it was written, redb answers and commits as on a sound store with content `C_k`. This is redb's own correctness; it does not depend on what lies in unreachable pages.
-- **H3 (errors absorb).** Our code never turns a storage error into an answer.
+- **H2 (redb).** On an honest disk whose image holds commit `k`, redb answers and commits as on a sound store with content `C_k`. A read transaction sees one commit, whatever else runs or fails beside it. This is redb's own correctness. It does not depend on what lies in pages that are not reachable: redb writes a page before it reads it again.
+- **H3 (errors stop).** Our code makes no answer of a storage error. A call that meets one sets the store's stop, and no call begins after that. A write is answered only after its commit was synced.
 
-**Lemma 1 (a disk that remembers is honest).** Up to the first error, every run on the remembering disk is a run on an honest disk, with some image `I`.
+**Lemma 1 (a disk that remembers is honest).** Up to its first error, every run on the remembering disk is a run on an honest disk, with some image `I`. After it, no call is answered.
 
-*Proof.* The calls reach the disk one after the other, by its lock. Let `I(b)` be the first value read from `b`, if `b` was read before it was written; otherwise any value. By induction on the calls, a read that is answered has the checksum of the last value written to `b`, or of `I(b)`, and by H1 it is that value. ∎
+*Proof.* The calls reach the disk one after the other, by its lock. Let `I` have the length that was found first, and let `I(b)` be the first value read from `b`, if `b` was read before it was written; otherwise any value. By induction on the calls, a read that is answered has the checksum of the last value written to `b`, of zeros, or of `I(b)`, and by H1 it is that value. The second sentence is the state *off*. ∎
 
 Nothing is assumed about the program. That is what the patch could not have: it had to find each place where redb reads.
 
-**Lemma 2 (opening fixes the content).** If the store opens, the image `I` of lemma 1 holds a commit of the store, with content `C_k`. With a table, it is the commit that was the last one when the table was written.
+**Lemma 2 (opening fixes the content).** If the store opens, the image `I` of lemma 1 holds a commit `k`. If it was opened with a table, `k` is the last commit before the table was written.
 
-*Proof.* Without a table, redb's full check has read every page reachable from the root and compared it with the checksum in the page above, and the root with the one in its slot. By H1 these are the pages that were written for that commit, and by lemma 1 no later read returns anything else. With a table, each entry is the checksum of what the previous session's disk held for that block at its close, and the first read is compared with it. So on the blocks of the table `I` is the image of the previous session at its end, whose content was `C_n`. A block that is not in the table was neither read nor written since the last full check, so it is not reachable in `C_n`. ∎
+*Proof.* By induction on the sessions of the store.
 
-**Theorem (two answers).** Under H1 to H3, once the store is open with content `C_k`, every operation gives the answer that it gives on a sound store with that content, the same calls and the same schedule, or an error.
+- *Without a table.* redb's full check has read every page reachable from the selected root and compared it with the checksum in the page above, and the root with the one in its slot. The sizes in the header were compared too; the counts of regions must give the length of the file, or redb computes them from it. By H1 these are the pages that were written for that commit, and by lemma 1 no later read gives anything else.
+- *With a table.* Only a sound disk writes one. So the session that wrote it had opened, and met no error. By induction its image held a commit, and by H2 the file, as its disk saw it, held the last one, `n`, when it was closed. The table has the checksum of each block that was read or written since the last full check. A block without an entry was not, so it is not reachable in `n`: the check read what was reachable then, and what became reachable later was written. The first read of every other block is compared with its entry. So `I` holds `n`. ∎
 
-*Proof.* Up to the first error the run is one on an honest disk (lemma 1) that holds `C_k` (lemma 2), so its answers are those of the sound store (H2). From the first error on, redb answers with errors only, and by H3 no answer is made of one. An operation that was already answered from memory at that moment falls under the first case. ∎
+**Theorem (two answers).** Let H1 to H3 hold, and let the store be open with content `C_k`. Every call that is answered has the answer of a sound store with content `C_k` to the same calls on the same schedule. Every other call ends in an error.
+
+*Proof.* Let `e` be the first error of the disk. A call that was answered before `e` belongs to a run on an honest disk that holds commit `k` (lemmas 1 and 2), so its answer is that of the sound store (H2). A call that is answered after `e` had begun before the stop and met no error itself (H3). It is not a write, since a write needs a sync, and the disk is off. So it reads one commit that was complete before `e`, from pages that the disk gave before `e` or that redb still has in its cache, and its answer is the same as if `e` had not come yet. ∎
 
 A commit that ends in an error may have happened or not, as today.
 
@@ -87,9 +95,9 @@ A commit that ends in an error may have happened or not, as today.
 
 *Proof.* It is one of those files. ∎
 
-So freshness needs a witness outside the file, such as a peer or the host's journal. D111 already asks for one: a device restored from an old backup must not go on signing.
+So freshness needs a witness outside the file. After a clean close the table is one, against a file that was put back alone. Against a directory that was put back whole it takes a peer or the host's journal. D111 already asks for one: a device restored from an old backup must not go on signing.
 
-**Prior art.** Checking an untrusted memory with a small trusted one is a known problem ([Blum, Evans, Gemmell, Kannan and Naor 1994](https://link.springer.com/doi/10.1007/BF01185212)). Here the trusted memory may be as large as 1/256 of the other, so the simplest form will do.
+**Prior art.** Checking an untrusted memory with a small trusted one is a known problem ([Blum, Evans, Gemmell, Kannan and Naor 1994](https://link.springer.com/doi/10.1007/BF01185212)). Here the trusted memory may be as large as 1/256 of the other, so the simplest form will do: a checksum for each block.
 
 ## What it replaces
 
@@ -98,15 +106,15 @@ So freshness needs a witness outside the file, such as a peer or the host's jour
 - **R3-B1 closes for the disk.** Step 2 of the one-replica work stays parked for its other reason: memory is measured first (D110).
 - **The oracles can go later, not with this:** `pre_d78.rs` in both crates also carries a comparison on sound inputs. That is first replaced by an independent reference on the graph, and the row deletions that matter by direct assertions.
 - **What stays:** the counts at open, and that a missing row for a key known to exist is an error. They cost nothing and catch bugs.
-- **A switch for the embedded runtime.** ADR 0027 needs that nothing is written after a panic. The same disk can refuse.
+- **A switch for the embedded runtime.** ADR 0027 needs that nothing is written after a panic. That is the state *off*.
 
 **What is given up.** For a derivation fault, a bug in our writer, no promise about reads remains. Today's promise there was the old implementation's answer, right or wrong. The tests that compare the derived tables with a rebuild keep guarding the writer.
 
 ## What stays open, by its nature or by choice
 
-1. **Freshness after a crash.** redb commits with one sync. After an unclean stop it cannot tell a damaged last commit from an unfinished one, and goes back to the commit before. With the product's page cache it did so in the experiment for every lost write of the last commit, and for 7 to 11 of 137 flipped bits. The device then lacks a commit that it had confirmed. Two-phase commits turn all but the lost header into errors, for one more sync per commit.
+1. **Freshness after a crash.** redb commits with one sync. After an unclean stop it cannot tell a damaged last commit from an unfinished one, and goes back to the commit before. With the product's page cache it did so in the experiment for every lost write of the last commit, and for 8 to 11 of 137 flipped bits. The device then lacks a commit that it had confirmed. Two-phase commits cost one more sync each, and turn lost and damaged pages into errors. A lost header still goes back, and so does one flag in it that no checksum covers (byte 9, bit 0).
 2. **Repair.** The store says that it is damaged, and does not mend itself. A repair would write a new file from the primary tables, or fetch from a peer. Neither exists.
-3. **Harmless damage is refused too.** A block is checked as a whole, so a flipped bit in the unused end of a page is an error as well: 372 of 548 flipped bits in the closed file, against 209 for the patch.
+3. **Harmless damage is refused too.** A block is checked as a whole, so a flipped bit in the unused end of a page is an error as well: 376 of 548 flipped bits in the closed file, against 209 for the patch.
 4. **Pages nobody reads** can rot unnoticed until they are read.
 5. **Memory that goes bad** is not covered: a page in redb's cache, or the table itself.
 
@@ -114,9 +122,9 @@ So freshness needs a witness outside the file, such as a peer or the host's jour
 
 | | Verdict |
 |---|---|
-| **A patch of redb that checks each page against its parent** (the first version) | It never refuses harmless damage, and needs no table. But it covers only the places that were found. A page that a transaction wrote and reads again has no checksum yet: of 276 such faults 22 gave wrong answers, and all 22 were committed with a fresh, valid checksum. redb's own walks (freeing a table at each commit, rebuilding the allocator, compaction, multimap tables) read past the check. It is a fork to maintain, and each new version of redb would have to be searched again |
+| **A patch of redb that checks each page against its parent** (the first version) | It refuses less harmless damage, and needs no table. But it covers only the places that were found. A page that a transaction wrote and reads again has no checksum yet: of 276 such faults 22 gave wrong answers, and all 22 were committed with a fresh, valid checksum. redb's own walks (freeing a table at each commit, rebuilding the allocator, compaction, multimap tables) read past the check. It is a fork to maintain, and each new version of redb would have to be searched again |
 | **redb's full check at open alone** | It sees nothing afterwards: under an open store the same 992 wrong answers as today |
-| **The remembering disk without `ledger.sums`** | Simpler by about 60 lines and one file. Each open then walks the whole file, which on iOS may be each resume (D111). The repair after a kill, which walks it three times, took 14 s on the store of spike 2 |
+| **The remembering disk without `ledger.sums`** | Simpler by about 60 lines and one file. Each open then walks the whole file, which on iOS is each resume (ADR 0027). On the store of spike 2 the repair after a kill took 14 s in a container ([K6](2-p2d.md)). It would also lose the witness of the last commit |
 | **Checksums inside the file, beside each block** | Changes the file format, and does not notice a lost write |
 | **Row counts per group or per table** | A count stored beside the rows can be lost or stale with them. It covers one table at a time and needs a proof for each caller |
 | **A promise per call site** (P5's suggestion for R3-B1) | Keeps today's faults and the old implementations as oracles |
@@ -124,16 +132,16 @@ So freshness needs a witness outside the file, such as a peer or the host's jour
 ## Decisions for the owner
 
 1. **The rule.** Two answers for faults of the disk, with the three kinds of fault as above. It amends D78 and S1 §9. *Recommended.*
-2. **The mechanism.** The remembering disk, with `ledger.sums` beside the closed store. *Recommended.* It replaces the fork of redb that the first version proposed; nothing public is needed.
+2. **The mechanism.** The remembering disk, with `ledger.sums` beside the closed store, and an open that is refused when the two do not match. It amends S1 §1. *Recommended.* It replaces the fork of redb that the first version proposed; nothing public is needed.
 3. **Freshness after a crash.** *Recommended:* decide it together with D111's backup gate, since both need a witness outside the file. Until then it is a known limit.
 
 ## If accepted
 
-- **Code:** the disk as a module of `deve-ledger`, below the wrapper that the tests use to inject faults. Its errors are `StoreCorrupt` at every place where they come out. `recover` and the store's creation use it too.
+- **Code:** the disk as a module of `deve-ledger`, between redb and the wrapper that the tests use to inject faults, so that it sees them. Its errors are `StoreCorrupt` at every place where they come out. `recover` uses it too. A store that is being made uses it without a table.
 - **H3 in our code,** from the reviews: `rebuild.rs` drops an error when it reads the generation, `command.rs` can lose the first of two errors, and a membership question of the cut cannot be asked again after an error. Each is fixed or shown harmless.
-- **Test:** the experiment as a normal test: flipped bits, lost writes and pairs of them, at rest, under an open store and inside a transaction, for all questions and one write, and a damaged, missing or foreign table. Each outcome is the sound answer or an error. **Negative control:** without the disk it must find wrong answers.
-- **A sound store is never refused:** both crates' tests on it.
-- **Crash tests:** a kill at each step of opening and closing. The table is there only after a complete close.
+- **Test:** the experiment as a normal test: flipped bits, lost writes and pairs of them, at rest, under an open store and inside a transaction, for all questions and one write, and a damaged, missing or foreign table. Each bit of the header's first 32 bytes. After every refused open, a second one. Each outcome is the sound answer or an error. **Negative control:** without the disk it must find wrong answers.
+- **A sound store is never refused:** both crates' tests on it. Ten of them change the closed file with redb alone; they must take the table away with it.
+- **Crash tests:** a kill at each step of opening and closing. The table is there only after a complete close, and a failure to write it costs a full check and nothing else.
 - **Matrix:** a row for a damaged page under the host, which reports `StoreCorrupt` and stops.
 - **Measured once, at acceptance:** the memory of the table, a commit, an open and a close.
 - **Reviews:** cross-model, of the proofs before the code, and of the code.

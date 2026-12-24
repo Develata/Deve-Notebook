@@ -3,7 +3,7 @@
 == guard edit-many
 edit-many  clean  at rest    lost writes  Tally { faults: 30, sound: 4, error: 26, stale: 0, wrong: 0, panicked: 0 }
 edit-many  clean  at rest    lost pairs   Tally { faults: 435, sound: 6, error: 429, stale: 0, wrong: 0, panicked: 0 }
-edit-many  clean  at rest    flipped bits Tally { faults: 274, sound: 92, error: 182, stale: 0, wrong: 0, panicked: 0 }
+edit-many  clean  at rest    flipped bits Tally { faults: 274, sound: 90, error: 184, stale: 0, wrong: 0, panicked: 0 }
 edit-many  clean  while open lost writes  Tally { faults: 30, sound: 4, error: 26, stale: 0, wrong: 0, panicked: 0 }
 edit-many  clean  while open lost pairs   Tally { faults: 435, sound: 6, error: 429, stale: 0, wrong: 0, panicked: 0 }
 edit-many  clean  while open flipped bits Tally { faults: 274, sound: 90, error: 184, stale: 0, wrong: 0, panicked: 0 }
@@ -14,7 +14,7 @@ aborts of the whole process: {}
 == guard revoke-first
 revoke-first clean  at rest    lost writes  Tally { faults: 28, sound: 2, error: 26, stale: 0, wrong: 0, panicked: 0 }
 revoke-first clean  at rest    lost pairs   Tally { faults: 378, sound: 1, error: 377, stale: 0, wrong: 0, panicked: 0 }
-revoke-first clean  at rest    flipped bits Tally { faults: 274, sound: 84, error: 190, stale: 0, wrong: 0, panicked: 0 }
+revoke-first clean  at rest    flipped bits Tally { faults: 274, sound: 82, error: 192, stale: 0, wrong: 0, panicked: 0 }
 revoke-first clean  while open lost writes  Tally { faults: 28, sound: 2, error: 26, stale: 0, wrong: 0, panicked: 0 }
 revoke-first clean  while open lost pairs   Tally { faults: 378, sound: 1, error: 377, stale: 0, wrong: 0, panicked: 0 }
 revoke-first clean  while open flipped bits Tally { faults: 274, sound: 82, error: 192, stale: 0, wrong: 0, panicked: 0 }
@@ -23,6 +23,7 @@ row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
 aborts of the whole process: {}
 
 == open edit-many
+mode "open" verify_reads=false check_on_open=true two_phase=false guard=false page_cache=0 fsync=off
 edit-many  clean  at rest    lost writes  Tally { faults: 30, sound: 4, error: 26, stale: 0, wrong: 0, panicked: 0 }
 edit-many  clean  at rest    lost pairs   Tally { faults: 435, sound: 6, error: 429, stale: 0, wrong: 0, panicked: 0 }
 edit-many  clean  at rest    flipped bits Tally { faults: 274, sound: 169, error: 105, stale: 0, wrong: 0, panicked: 0 }
@@ -34,6 +35,7 @@ row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
 aborts of the whole process: {}
 
 == open revoke-first
+mode "open" verify_reads=false check_on_open=true two_phase=false guard=false page_cache=0 fsync=off
 revoke-first clean  at rest    lost writes  Tally { faults: 28, sound: 2, error: 26, stale: 0, wrong: 0, panicked: 0 }
 revoke-first clean  at rest    lost pairs   Tally { faults: 378, sound: 1, error: 377, stale: 0, wrong: 0, panicked: 0 }
 revoke-first clean  at rest    flipped bits Tally { faults: 274, sound: 169, error: 105, stale: 0, wrong: 0, panicked: 0 }
@@ -45,6 +47,7 @@ row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
 aborts of the whole process: {}
 
 == read edit-many
+mode "read" verify_reads=true check_on_open=false two_phase=false guard=false page_cache=0 fsync=off
 edit-many  clean  at rest    lost writes  Tally { faults: 30, sound: 4, error: 26, stale: 0, wrong: 0, panicked: 0 }
 edit-many  clean  at rest    lost pairs   Tally { faults: 435, sound: 6, error: 429, stale: 0, wrong: 0, panicked: 0 }
 edit-many  clean  at rest    flipped bits Tally { faults: 274, sound: 169, error: 105, stale: 0, wrong: 0, panicked: 0 }
@@ -56,6 +59,7 @@ row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
 aborts of the whole process: {}
 
 == read revoke-first
+mode "read" verify_reads=true check_on_open=false two_phase=false guard=false page_cache=0 fsync=off
 revoke-first clean  at rest    lost writes  Tally { faults: 28, sound: 2, error: 26, stale: 0, wrong: 0, panicked: 0 }
 revoke-first clean  at rest    lost pairs   Tally { faults: 378, sound: 1, error: 377, stale: 0, wrong: 0, panicked: 0 }
 revoke-first clean  at rest    flipped bits Tally { faults: 274, sound: 170, error: 104, stale: 0, wrong: 0, panicked: 0 }
@@ -67,6 +71,7 @@ row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
 aborts of the whole process: {}
 
 == today edit-many
+mode "today" verify_reads=false check_on_open=false two_phase=false guard=false page_cache=0 fsync=off
 edit-many  clean  at rest    lost writes  Tally { faults: 30, sound: 7, error: 6, stale: 0, wrong: 17, panicked: 2 }
 edit-many  clean  at rest    lost pairs   Tally { faults: 435, sound: 21, error: 156, stale: 0, wrong: 258, panicked: 42 }
 edit-many  clean  at rest    flipped bits Tally { faults: 274, sound: 174, error: 14, stale: 0, wrong: 86, panicked: 3 }
@@ -78,6 +83,7 @@ row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
 aborts of the whole process: {}
 
 == today revoke-first
+mode "today" verify_reads=false check_on_open=false two_phase=false guard=false page_cache=0 fsync=off
 revoke-first clean  at rest    lost writes  Tally { faults: 28, sound: 2, error: 9, stale: 0, wrong: 17, panicked: 1 }
 revoke-first clean  at rest    lost pairs   Tally { faults: 378, sound: 1, error: 184, stale: 0, wrong: 193, panicked: 27 }
 revoke-first clean  at rest    flipped bits Tally { faults: 274, sound: 173, error: 17, stale: 0, wrong: 84, panicked: 2 }
@@ -90,52 +96,100 @@ aborts of the whole process: {}
 
 # A page changed inside a transaction, no page cache
 
-inside verify_reads=false check_on_open=false two_phase=false page_cache=0 fsync=off
+inside verify_reads=false check_on_open=false two_phase=false guard=true page_cache=0 fsync=off
 inside: 69 re-reads, Tally { faults: 276, sound: 0, error: 276, stale: 0, wrong: 0, panicked: 0 }, of the wrong ones 0 stay wrong after a restart
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 7.29s
 
 inside verify_reads=true check_on_open=false two_phase=false page_cache=0 fsync=off
 inside: 69 re-reads, Tally { faults: 276, sound: 232, error: 22, stale: 0, wrong: 22, panicked: 10 }, of the wrong ones 22 stay wrong after a restart
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 240 filtered out; finished in 2.77s
 
 inside verify_reads=false check_on_open=false two_phase=false page_cache=0 fsync=off
 inside: 69 re-reads, Tally { faults: 276, sound: 236, error: 18, stale: 0, wrong: 22, panicked: 10 }, of the wrong ones 22 stay wrong after a restart
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 240 filtered out; finished in 2.75s
+
+# The table itself damaged, missing or of another moment
+
+table verify_reads=false check_on_open=false two_phase=false guard=true page_cache=0 fsync=off
+table: 89 sound, 42 error, 0 wrong
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 24.48s
+
+# A closed file without a table, opened twice
+
+again verify_reads=false check_on_open=false two_phase=false guard=true page_cache=0 fsync=off
+geometry, first open refused: 20 faults; second open refused 20, no wrong answer 0, wrong 0
+page, first open refused: 154 faults; second open refused 154, no wrong answer 0, wrong 0
+page, first open ok: 116 faults; second open refused 0, no wrong answer 116, wrong 0
+rest of the header, first open refused: 2 faults; second open refused 2, no wrong answer 0, wrong 0
+rest of the header, first open ok: 6 faults; second open refused 0, no wrong answer 6, wrong 0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 5.62s
+
+# The header, with the product's page cache
+
+header verify_reads=false check_on_open=false two_phase=true guard=true page_cache=64MiB fsync=off
+header, closed: Tally { faults: 512, sound: 0, error: 512, stale: 0, wrong: 0, panicked: 0 }, older at []
+header, closed: the block as before the last commit: error
+header, closed, no table: Tally { faults: 512, sound: 154, error: 358, stale: 0, wrong: 0, panicked: 0 }, older at []
+header, closed, no table: the block as before the last commit: error
+header, killed: Tally { faults: 512, sound: 214, error: 297, stale: 1, wrong: 0, panicked: 0 }, older at ["9:01"]
+header, killed: the block as before the last commit: older
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 64.88s
+
+header verify_reads=false check_on_open=false two_phase=false guard=true page_cache=64MiB fsync=off
+header, closed: Tally { faults: 512, sound: 0, error: 512, stale: 0, wrong: 0, panicked: 0 }, older at []
+header, closed: the block as before the last commit: error
+header, closed, no table: Tally { faults: 512, sound: 154, error: 358, stale: 0, wrong: 0, panicked: 0 }, older at []
+header, closed, no table: the block as before the last commit: error
+header, killed: Tally { faults: 512, sound: 215, error: 170, stale: 127, wrong: 0, panicked: 0 }, older at ["193:02", "194:04", "195:08", "196:10", "197:20", "198:40", "199:80", "200:01", "201:02", "202:04", "203:08", "204:10", "205:20", "206:40", "207:80", "208:01", "209:02", "210:04", "211:08", "212:10", "213:20", "214:40", "215:80", "216:01", "217:02", "218:04", "219:08", "220:10", "221:20", "222:40", "223:80", "224:01", "225:02", "226:04", "227:08", "228:10", "229:20", "230:40", "231:80", "232:01", "233:02", "234:04", "235:08", "236:10", "237:20", "238:40", "239:80", "240:01", "241:02", "242:04", "243:08", "244:10", "245:20", "246:40", "247:80", "248:01", "249:02", "250:04", "251:08", "252:10", "253:20", "254:40", "255:80", "256:01", "257:02", "258:04", "259:08", "260:10", "261:20", "262:40", "263:80", "264:01", "265:02", "266:04", "267:08", "268:10", "269:20", "270:40", "271:80", "272:01", "273:02", "274:04", "275:08", "276:10", "277:20", "278:40", "279:80", "280:01", "281:02", "282:04", "283:08", "284:10", "285:20", "286:40", "287:80", "288:01", "289:02", "290:04", "291:08", "292:10", "293:20", "294:40", "295:80", "296:01", "297:02", "298:04", "299:08", "300:10", "301:20", "302:40", "303:80", "304:01", "305:02", "306:04", "307:08", "308:10", "309:20", "310:40", "311:80", "312:01", "313:02", "314:04", "315:08", "316:10", "317:20", "318:40", "319:80"]
+header, killed: the block as before the last commit: older
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 76.14s
 
 # A killed process, no page cache, the remembering disk
 
-mode "guard" verify_reads=false check_on_open=false two_phase=false page_cache=0 fsync=off
-edit-many  killed at rest    lost writes  Tally { faults: 31, sound: 2, error: 0, stale: 29, wrong: 0, panicked: 0 }
-edit-many  killed at rest    lost pairs   Tally { faults: 465, sound: 1, error: 0, stale: 464, wrong: 0, panicked: 0 }
-edit-many  killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, stale: 1, wrong: 0, panicked: 0 }
-edit-many  killed at rest    flipped bits Tally { faults: 137, sound: 80, error: 47, stale: 10, wrong: 0, panicked: 0 }
-
-mode "guard" verify_reads=false check_on_open=false two_phase=false page_cache=0 fsync=off
-revoke-first killed at rest    lost writes  Tally { faults: 29, sound: 2, error: 27, stale: 0, wrong: 0, panicked: 0 }
-revoke-first killed at rest    lost pairs   Tally { faults: 406, sound: 1, error: 405, stale: 0, wrong: 0, panicked: 0 }
-revoke-first killed at rest    lost header  Tally { faults: 1, sound: 0, error: 1, stale: 0, wrong: 0, panicked: 0 }
-revoke-first killed at rest    flipped bits Tally { faults: 137, sound: 80, error: 57, stale: 0, wrong: 0, panicked: 0 }
-
-mode "guard" verify_reads=false check_on_open=false two_phase=false page_cache=0 fsync=off
+mode "guard" verify_reads=false check_on_open=false two_phase=false guard=true page_cache=0 fsync=off
 edit-first killed at rest    lost writes  Tally { faults: 30, sound: 2, error: 28, stale: 0, wrong: 0, panicked: 0 }
 edit-first killed at rest    lost pairs   Tally { faults: 435, sound: 1, error: 434, stale: 0, wrong: 0, panicked: 0 }
 edit-first killed at rest    lost header  Tally { faults: 1, sound: 0, error: 1, stale: 0, wrong: 0, panicked: 0 }
-edit-first killed at rest    flipped bits Tally { faults: 137, sound: 77, error: 60, stale: 0, wrong: 0, panicked: 0 }
+edit-first killed at rest    flipped bits Tally { faults: 137, sound: 78, error: 59, stale: 0, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 53.69s
 
-mode "guard" verify_reads=false check_on_open=false two_phase=false page_cache=0 fsync=off
+mode "guard" verify_reads=false check_on_open=false two_phase=false guard=true page_cache=0 fsync=off
+edit-many  killed at rest    lost writes  Tally { faults: 31, sound: 2, error: 0, stale: 29, wrong: 0, panicked: 0 }
+edit-many  killed at rest    lost pairs   Tally { faults: 465, sound: 1, error: 0, stale: 464, wrong: 0, panicked: 0 }
+edit-many  killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, stale: 1, wrong: 0, panicked: 0 }
+edit-many  killed at rest    flipped bits Tally { faults: 137, sound: 81, error: 47, stale: 9, wrong: 0, panicked: 0 }
+row loss heads(u): text WRONG
+row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 79.50s
+
+mode "guard" verify_reads=false check_on_open=false two_phase=false guard=true page_cache=0 fsync=off
 edit-second killed at rest    lost writes  Tally { faults: 31, sound: 2, error: 29, stale: 0, wrong: 0, panicked: 0 }
 edit-second killed at rest    lost pairs   Tally { faults: 465, sound: 1, error: 464, stale: 0, wrong: 0, panicked: 0 }
 edit-second killed at rest    lost header  Tally { faults: 1, sound: 0, error: 1, stale: 0, wrong: 0, panicked: 0 }
-edit-second killed at rest    flipped bits Tally { faults: 137, sound: 79, error: 58, stale: 0, wrong: 0, panicked: 0 }
+edit-second killed at rest    flipped bits Tally { faults: 137, sound: 78, error: 59, stale: 0, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 49.61s
 
-mode "guard" verify_reads=false check_on_open=false two_phase=false page_cache=0 fsync=off
+mode "guard" verify_reads=false check_on_open=false two_phase=false guard=true page_cache=0 fsync=off
+revoke-first killed at rest    lost writes  Tally { faults: 29, sound: 2, error: 27, stale: 0, wrong: 0, panicked: 0 }
+revoke-first killed at rest    lost pairs   Tally { faults: 406, sound: 1, error: 405, stale: 0, wrong: 0, panicked: 0 }
+revoke-first killed at rest    lost header  Tally { faults: 1, sound: 0, error: 1, stale: 0, wrong: 0, panicked: 0 }
+revoke-first killed at rest    flipped bits Tally { faults: 137, sound: 81, error: 56, stale: 0, wrong: 0, panicked: 0 }
+row loss heads(u): text WRONG
+row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 48.10s
+
+mode "guard" verify_reads=false check_on_open=false two_phase=false guard=true page_cache=0 fsync=off
 revoke-second killed at rest    lost writes  Tally { faults: 29, sound: 2, error: 27, stale: 0, wrong: 0, panicked: 0 }
 revoke-second killed at rest    lost pairs   Tally { faults: 406, sound: 1, error: 405, stale: 0, wrong: 0, panicked: 0 }
 revoke-second killed at rest    lost header  Tally { faults: 1, sound: 0, error: 1, stale: 0, wrong: 0, panicked: 0 }
-revoke-second killed at rest    flipped bits Tally { faults: 137, sound: 79, error: 58, stale: 0, wrong: 0, panicked: 0 }
+revoke-second killed at rest    flipped bits Tally { faults: 137, sound: 78, error: 59, stale: 0, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 47.86s
 
 # A killed process, the product's page cache, the remembering disk
 
@@ -143,41 +197,46 @@ mode "guard" verify_reads=false check_on_open=false two_phase=false guard=true p
 edit-first killed at rest    lost writes  Tally { faults: 28, sound: 0, error: 0, stale: 28, wrong: 0, panicked: 0 }
 edit-first killed at rest    lost pairs   Tally { faults: 378, sound: 0, error: 0, stale: 378, wrong: 0, panicked: 0 }
 edit-first killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, stale: 1, wrong: 0, panicked: 0 }
-edit-first killed at rest    flipped bits Tally { faults: 137, sound: 77, error: 49, stale: 11, wrong: 0, panicked: 0 }
+edit-first killed at rest    flipped bits Tally { faults: 137, sound: 78, error: 49, stale: 10, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 86.51s
 
 mode "guard" verify_reads=false check_on_open=false two_phase=false guard=true page_cache=64MiB fsync=off
 edit-many  killed at rest    lost writes  Tally { faults: 29, sound: 0, error: 0, stale: 29, wrong: 0, panicked: 0 }
 edit-many  killed at rest    lost pairs   Tally { faults: 406, sound: 0, error: 0, stale: 406, wrong: 0, panicked: 0 }
 edit-many  killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, stale: 1, wrong: 0, panicked: 0 }
-edit-many  killed at rest    flipped bits Tally { faults: 137, sound: 80, error: 47, stale: 10, wrong: 0, panicked: 0 }
+edit-many  killed at rest    flipped bits Tally { faults: 137, sound: 81, error: 47, stale: 9, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 87.49s
 
 mode "guard" verify_reads=false check_on_open=false two_phase=false guard=true page_cache=64MiB fsync=off
 edit-second killed at rest    lost writes  Tally { faults: 30, sound: 0, error: 0, stale: 30, wrong: 0, panicked: 0 }
 edit-second killed at rest    lost pairs   Tally { faults: 435, sound: 0, error: 0, stale: 435, wrong: 0, panicked: 0 }
 edit-second killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, stale: 1, wrong: 0, panicked: 0 }
-edit-second killed at rest    flipped bits Tally { faults: 137, sound: 79, error: 48, stale: 10, wrong: 0, panicked: 0 }
+edit-second killed at rest    flipped bits Tally { faults: 137, sound: 78, error: 48, stale: 11, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 88.55s
 
 mode "guard" verify_reads=false check_on_open=false two_phase=false guard=true page_cache=64MiB fsync=off
 revoke-first killed at rest    lost writes  Tally { faults: 27, sound: 0, error: 0, stale: 27, wrong: 0, panicked: 0 }
 revoke-first killed at rest    lost pairs   Tally { faults: 351, sound: 0, error: 0, stale: 351, wrong: 0, panicked: 0 }
 revoke-first killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, stale: 1, wrong: 0, panicked: 0 }
-revoke-first killed at rest    flipped bits Tally { faults: 137, sound: 80, error: 48, stale: 9, wrong: 0, panicked: 0 }
+revoke-first killed at rest    flipped bits Tally { faults: 137, sound: 81, error: 48, stale: 8, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 83.46s
 
 mode "guard" verify_reads=false check_on_open=false two_phase=false guard=true page_cache=64MiB fsync=off
 revoke-second killed at rest    lost writes  Tally { faults: 28, sound: 0, error: 0, stale: 28, wrong: 0, panicked: 0 }
 revoke-second killed at rest    lost pairs   Tally { faults: 378, sound: 0, error: 0, stale: 378, wrong: 0, panicked: 0 }
 revoke-second killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, stale: 1, wrong: 0, panicked: 0 }
-revoke-second killed at rest    flipped bits Tally { faults: 137, sound: 79, error: 51, stale: 7, wrong: 0, panicked: 0 }
+revoke-second killed at rest    flipped bits Tally { faults: 137, sound: 78, error: 51, stale: 8, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 86.82s
 
 # The same with two-phase commits
 
@@ -185,42 +244,122 @@ mode "guard-two" verify_reads=false check_on_open=false two_phase=true guard=tru
 edit-first killed at rest    lost writes  Tally { faults: 28, sound: 0, error: 28, stale: 0, wrong: 0, panicked: 0 }
 edit-first killed at rest    lost pairs   Tally { faults: 378, sound: 0, error: 378, stale: 0, wrong: 0, panicked: 0 }
 edit-first killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, stale: 1, wrong: 0, panicked: 0 }
-edit-first killed at rest    flipped bits Tally { faults: 137, sound: 77, error: 60, stale: 0, wrong: 0, panicked: 0 }
+edit-first killed at rest    flipped bits Tally { faults: 137, sound: 78, error: 59, stale: 0, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 38.63s
 
 mode "guard-two" verify_reads=false check_on_open=false two_phase=true guard=true page_cache=64MiB fsync=off
 edit-many  killed at rest    lost writes  Tally { faults: 29, sound: 0, error: 29, stale: 0, wrong: 0, panicked: 0 }
 edit-many  killed at rest    lost pairs   Tally { faults: 406, sound: 0, error: 406, stale: 0, wrong: 0, panicked: 0 }
 edit-many  killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, stale: 1, wrong: 0, panicked: 0 }
-edit-many  killed at rest    flipped bits Tally { faults: 137, sound: 80, error: 57, stale: 0, wrong: 0, panicked: 0 }
+edit-many  killed at rest    flipped bits Tally { faults: 137, sound: 81, error: 56, stale: 0, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 38.80s
 
 mode "guard-two" verify_reads=false check_on_open=false two_phase=true guard=true page_cache=64MiB fsync=off
 edit-second killed at rest    lost writes  Tally { faults: 30, sound: 0, error: 30, stale: 0, wrong: 0, panicked: 0 }
 edit-second killed at rest    lost pairs   Tally { faults: 435, sound: 0, error: 435, stale: 0, wrong: 0, panicked: 0 }
 edit-second killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, stale: 1, wrong: 0, panicked: 0 }
-edit-second killed at rest    flipped bits Tally { faults: 137, sound: 79, error: 58, stale: 0, wrong: 0, panicked: 0 }
+edit-second killed at rest    flipped bits Tally { faults: 137, sound: 78, error: 59, stale: 0, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 39.02s
 
 mode "guard-two" verify_reads=false check_on_open=false two_phase=true guard=true page_cache=64MiB fsync=off
 revoke-first killed at rest    lost writes  Tally { faults: 27, sound: 0, error: 27, stale: 0, wrong: 0, panicked: 0 }
 revoke-first killed at rest    lost pairs   Tally { faults: 351, sound: 0, error: 351, stale: 0, wrong: 0, panicked: 0 }
 revoke-first killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, stale: 1, wrong: 0, panicked: 0 }
-revoke-first killed at rest    flipped bits Tally { faults: 137, sound: 80, error: 57, stale: 0, wrong: 0, panicked: 0 }
+revoke-first killed at rest    flipped bits Tally { faults: 137, sound: 81, error: 56, stale: 0, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 37.73s
 
 mode "guard-two" verify_reads=false check_on_open=false two_phase=true guard=true page_cache=64MiB fsync=off
 revoke-second killed at rest    lost writes  Tally { faults: 28, sound: 0, error: 28, stale: 0, wrong: 0, panicked: 0 }
 revoke-second killed at rest    lost pairs   Tally { faults: 378, sound: 0, error: 378, stale: 0, wrong: 0, panicked: 0 }
 revoke-second killed at rest    lost header  Tally { faults: 1, sound: 0, error: 0, stale: 1, wrong: 0, panicked: 0 }
-revoke-second killed at rest    flipped bits Tally { faults: 137, sound: 79, error: 58, stale: 0, wrong: 0, panicked: 0 }
+revoke-second killed at rest    flipped bits Tally { faults: 137, sound: 78, error: 59, stale: 0, wrong: 0, panicked: 0 }
 row loss heads(u): text WRONG
 row loss heads(u), reach_L_op(i): text Error("StoreCorrupt(\"reach_L_op\")")
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 38.46s
 
-# The table itself damaged, missing or of another moment
+# Both crates' tests on the disk
 
-table: 90 sound, 41 error, 0 wrong
+test command::edit::tests::diff_defect_aborts_without_stopping ... ok
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 239 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 1.96s
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.58s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.49s
+test result: ok. 79 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.56s
+test result: ok. 39 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 21.48s
+test result: ok. 78 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 9.55s
+test tests::crash_repair_modes ... FAILED
+test result: FAILED. 28 passed; 1 failed; 3 ignored; 0 measured; 0 filtered out; finished in 30.74s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+test derived_recovers_pre_p5_store ... FAILED
+test derived_open_reports_missing_table_even_at_zero_rows ... FAILED
+test derived_height_overflow_aborts_admission ... ok
+test derived_online_and_two_causal_rebuild_orders ... FAILED
+test result: FAILED. 5 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+test hot_budget_small::reachability::recovery::group_e_recovery_rejects_repeated_generation ... FAILED
+test hot_budget_small::reachability::recovery::group_e_one_reach_table_missing ... FAILED
+test hot_budget_small::reachability::recovery::group_e_all_derived_tables_missing ... FAILED
+test hot_budget_small::settlement::storage::counter_overflow_stops_the_handle_without_partial_record ... FAILED
+test hot_budget_small::settlement::storage::open_refuses_a_store_without_claim_ops ... FAILED
+test hot_budget_small::settlement::storage::two_claim_pages_are_rebuilt_and_replaced_by_two_receipt_pages ... FAILED
+test hot_budget_small::store_cases::lifecycle::open_refusals_and_create_cleanup ... FAILED
+test hot_budget_small::store_cases::lifecycle::publication_races_create_one_bound_store ... FAILED
+test hot_budget_unbounded::reachability::recovery::group_e_all_derived_tables_missing ... FAILED
+test hot_budget_unbounded::reachability::recovery::group_e_recovery_rejects_repeated_generation ... FAILED
+test hot_budget_unbounded::reachability::recovery::group_e_one_reach_table_missing ... FAILED
+test hot_budget_unbounded::settlement::storage::counter_overflow_stops_the_handle_without_partial_record ... FAILED
+test hot_budget_unbounded::settlement::storage::open_refuses_a_store_without_claim_ops ... FAILED
+test hot_budget_unbounded::settlement::storage::two_claim_pages_are_rebuilt_and_replaced_by_two_receipt_pages ... FAILED
+test hot_budget_unbounded::store_cases::lifecycle::open_refusals_and_create_cleanup ... FAILED
+test hot_budget_unbounded::store_cases::lifecycle::publication_races_create_one_bound_store ... FAILED
+test hot_budget_zero::reachability::recovery::group_e_all_derived_tables_missing ... FAILED
+test hot_budget_zero::reachability::recovery::group_e_recovery_rejects_repeated_generation ... FAILED
+test hot_budget_zero::reachability::recovery::group_e_one_reach_table_missing ... FAILED
+test hot_budget_zero::settlement::storage::counter_overflow_stops_the_handle_without_partial_record ... FAILED
+test hot_budget_zero::settlement::storage::open_refuses_a_store_without_claim_ops ... FAILED
+test hot_budget_zero::settlement::storage::two_claim_pages_are_rebuilt_and_replaced_by_two_receipt_pages ... FAILED
+test hot_budget_zero::store_cases::lifecycle::open_refusals_and_create_cleanup ... FAILED
+test hot_budget_zero::store_cases::lifecycle::publication_races_create_one_bound_store ... FAILED
+test result: FAILED. 320 passed; 24 failed; 6 ignored; 0 measured; 6 filtered out; finished in 84.75s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.10s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.22s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.74s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.70s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test reachability::recovery::group_e_all_derived_tables_missing ... FAILED
+test reachability::recovery::group_e_recovery_rejects_repeated_generation ... FAILED
+test reachability::recovery::group_e_one_reach_table_missing ... FAILED
+test settlement::storage::counter_overflow_stops_the_handle_without_partial_record ... FAILED
+test settlement::storage::open_refuses_a_store_without_claim_ops ... FAILED
+test settlement::storage::two_claim_pages_are_rebuilt_and_replaced_by_two_receipt_pages ... FAILED
+test store_cases::lifecycle::open_refusals_and_create_cleanup ... FAILED
+test store_cases::lifecycle::publication_races_create_one_bound_store ... FAILED
+test result: FAILED. 130 passed; 8 failed; 2 ignored; 0 measured; 2 filtered out; finished in 31.82s
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.83s
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 3.23s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s

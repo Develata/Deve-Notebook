@@ -1,192 +1,288 @@
 //! Experiment: a disk that remembers. A block is what this process wrote there last, or
-//! what it read there first, or an error. The table outlives a clean close in a file of
-//! its own; without one, the open checks the whole file.
+//! what it read there first, or an error. The table of checksums outlives a clean close in
+//! a file of its own; without one, the open checks the whole file.
+//!
+//! The disk starts unproven, is sound once the open has succeeded, and is off for good
+//! after the first error, or when a thread that unwinds calls it. Off, it answers nothing
+//! and writes nothing. Only a sound disk leaves a table.
 use redb::{BackendError, StorageBackend};
-use std::collections::HashMap;
-use std::io::{self, Write};
+use sha2::{Digest as _, Sha256};
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Write as _};
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
+use std::sync::{Arc, Mutex, PoisonError};
 
-const BLOCK: u64 = 4096;
+const BLOCK: usize = 4096;
 type Sum = [u8; 16];
+/// Not seen yet.
+const NONE: Sum = [0; 16];
 
 fn sum(bytes: &[u8]) -> Sum {
-    <sha2::Sha256 as sha2::Digest>::digest(bytes)[..16].try_into().unwrap()
+    Sha256::digest(bytes)[..16].try_into().unwrap()
 }
 
 fn bad(what: &'static str) -> BackendError {
     io::Error::new(io::ErrorKind::InvalidData, what).into()
 }
 
-#[derive(Debug)]
+/// The checksum of each block. Their number is the length of the file.
+struct Seen {
+    sums: Vec<Sum>,
+    zero: Sum,
+}
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum State {
+    Unproven,
+    Sound,
+    Off,
+}
+
 pub(super) struct Guard<B> {
     inner: B,
-    sums: Mutex<HashMap<u64, Sum>>,
-    table: PathBuf,
+    seen: Mutex<Seen>,
+    state: Arc<AtomicU8>,
+    /// None for a store that is being made: it leaves no table.
+    table: Option<PathBuf>,
 }
 
-/// Blocks compared, and blocks seen for the first time.
-pub static COMPARED: AtomicU64 = AtomicU64::new(0);
-pub static LEARNT: AtomicU64 = AtomicU64::new(0);
-
-fn table(directory: &Path) -> PathBuf {
-    directory.join("ledger.sums")
+impl<B> std::fmt::Debug for Guard<B> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Guard")
+    }
 }
 
-fn load(path: &Path) -> io::Result<Option<HashMap<u64, Sum>>> {
-    let bytes = match std::fs::read(path) {
+/// Says that the open has succeeded.
+pub(super) struct Proof(Arc<AtomicU8>);
+
+impl Proof {
+    pub(super) fn opened(self) {
+        let (from, to) = (State::Unproven as u8, State::Sound as u8);
+        let _ = self.0.compare_exchange(from, to, SeqCst, SeqCst);
+    }
+}
+
+/// Bytes 12 to 24 of redb's header: the page size and the two sizes of a region. redb never
+/// changes them and no checksum covers them.
+const GEOMETRY: [u8; 12] = [0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0];
+
+/// A table that is whole. One that is not, is none.
+fn load(path: &Path) -> io::Result<Option<Vec<Sum>>> {
+    let bytes = match fs::read(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         other => other?,
     };
-    // From here on a crash must not find it.
-    std::fs::remove_file(path)?;
-    std::fs::File::open(path.parent().unwrap())?.sync_all()?;
     let Some((body, end)) = bytes.split_last_chunk::<16>() else {
         return Ok(None);
     };
-    if sum(body) != *end || body.len() % 24 != 0 {
-        return Ok(None);
-    }
-    let row = |r: &[u8]| {
-        (
-            u64::from_be_bytes(r[..8].try_into().unwrap()),
-            r[8..].try_into().unwrap(),
-        )
-    };
-    Ok(Some(body.chunks(24).map(row).collect()))
+    let (sums, rest) = body.as_chunks::<16>();
+    Ok((sum(body) == *end && rest.is_empty()).then(|| sums.to_vec()))
+}
+
+fn sync(directory: &Path) -> io::Result<()> {
+    File::open(directory)?.sync_all()
 }
 
 impl<B: StorageBackend> Guard<B> {
-    /// The disk, and whether the whole file must be checked now.
-    pub(super) fn new(inner: B, directory: &Path) -> Result<(Self, bool), BackendError> {
-        let table = table(directory);
-        let mut sums = load(&table)?;
+    /// The disk, and whether the whole file must be checked now. The caller holds the
+    /// store's lock.
+    pub(super) fn new(
+        inner: B,
+        directory: Option<&Path>,
+    ) -> Result<(Self, bool, Proof), BackendError> {
         let len = inner.len()?;
-        if let Some(known) = &sums {
-            // A table of another file, or of another moment of this one, is no table.
-            let mut head = vec![0; BLOCK as usize];
-            let same = len >= BLOCK
-                && inner.read(0, &mut head).is_ok()
-                && known.get(&0) == Some(&sum(&head));
-            if !same {
-                sums = None;
+        if len % BLOCK as u64 != 0 {
+            return Err(bad("the length of the file"));
+        }
+        let blocks = (len / BLOCK as u64) as usize;
+        let mut head = vec![0; BLOCK];
+        if blocks > 0 {
+            inner.read(0, &mut head)?;
+            if head[12..24] != GEOMETRY {
+                return Err(bad("the sizes in the header"));
             }
         }
-        let check = sums.is_none() && len > 0;
-        Ok((
-            Self {
-                inner,
-                sums: Mutex::new(sums.unwrap_or_default()),
-                table,
-            },
-            check,
-        ))
+        let table = directory.map(|d| d.join("ledger.sums"));
+        let mut known = None;
+        if let Some(path) = &table {
+            known = load(path)?;
+            if let Some(sums) = &known
+                && (sums.len() != blocks || sums.first() != Some(&sum(&head)))
+            {
+                // Two whole files that do not belong together. The table stays, so the
+                // next open says the same.
+                return Err(bad("the file is not the one that was closed here"));
+            }
+            // From here on a crash must not find a table.
+            for path in [path, &path.with_extension("sums.tmp")] {
+                match fs::remove_file(path) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+                    _ => {}
+                }
+            }
+            sync(path.parent().unwrap())?;
+        }
+        let check = known.is_none() && blocks > 0;
+        let state = Arc::new(AtomicU8::new(State::Unproven as u8));
+        let seen = Seen {
+            sums: known.unwrap_or_else(|| vec![NONE; blocks]),
+            zero: sum(&[0; BLOCK]),
+        };
+        let guard = Self {
+            inner,
+            seen: Mutex::new(seen),
+            state: state.clone(),
+            table,
+        };
+        Ok((guard, check, Proof(state)))
     }
 
-    /// The blocks that `offset..offset + len` touches, read and compared.
-    fn blocks(
+    /// Runs one call, unless the disk is off. Its error switches the disk off.
+    fn call<T>(
         &self,
-        sums: &mut HashMap<u64, Sum>,
-        offset: u64,
-        len: u64,
-    ) -> Result<(u64, Vec<u8>), BackendError> {
-        let from = offset / BLOCK * BLOCK;
-        let to = (offset + len).div_ceil(BLOCK) * BLOCK;
-        let mut bytes = vec![0; (to - from) as usize];
-        let there = self.inner.len()?.saturating_sub(from).min(to - from) as usize;
-        self.inner.read(from, &mut bytes[..there])?;
-        for (i, block) in bytes.chunks(BLOCK as usize).enumerate() {
+        run: impl FnOnce(&mut Seen) -> Result<T, BackendError>,
+    ) -> Result<T, BackendError> {
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        if std::thread::panicking() {
+            self.state.store(State::Off as u8, SeqCst);
+        }
+        if self.state.load(SeqCst) == State::Off as u8 {
+            return Err(bad("the disk is off"));
+        }
+        let result = run(&mut seen);
+        if result.is_err() {
+            self.state.store(State::Off as u8, SeqCst);
+        }
+        result
+    }
+
+    /// Compares whole blocks that were just read with what is known of them.
+    fn compare(seen: &mut Seen, first: usize, bytes: &[u8]) -> Result<(), BackendError> {
+        for (known, block) in seen.sums[first..].iter_mut().zip(bytes.chunks(BLOCK)) {
             let found = sum(block);
-            match sums.entry(from / BLOCK + i as u64) {
-                std::collections::hash_map::Entry::Occupied(known) => {
-                    COMPARED.fetch_add(1, Relaxed);
-                    if *known.get() != found {
-                        return Err(bad("the disk returned something else"));
-                    }
-                }
-                std::collections::hash_map::Entry::Vacant(new) => {
-                    LEARNT.fetch_add(1, Relaxed);
-                    new.insert(found);
-                }
+            if *known == NONE {
+                *known = found;
+            } else if *known != found {
+                return Err(bad("the disk returned something else"));
             }
         }
+        Ok(())
+    }
+
+    /// The blocks around a range, compared: the offset of the first, and their bytes.
+    fn around(
+        &self,
+        seen: &mut Seen,
+        offset: u64,
+        len: usize,
+    ) -> Result<(u64, Vec<u8>), BackendError> {
+        let first = offset as usize / BLOCK;
+        let end = (offset as usize + len).div_ceil(BLOCK);
+        let mut bytes = vec![0; (end - first) * BLOCK];
+        let from = (first * BLOCK) as u64;
+        self.inner.read(from, &mut bytes)?;
+        Self::compare(seen, first, &bytes)?;
         Ok((from, bytes))
     }
+
+    /// Writes the table beside the file.
+    fn leave(seen: &Seen, path: &Path) -> io::Result<()> {
+        let temp = path.with_extension("sums.tmp");
+        let mut out = BufWriter::new(File::create(&temp)?);
+        let mut end = Sha256::new();
+        for chunk in seen.sums.chunks(4096) {
+            end.update(chunk.as_flattened());
+            out.write_all(chunk.as_flattened())?;
+        }
+        out.write_all(&end.finalize()[..16])?;
+        out.into_inner()?.sync_all()?;
+        fs::rename(&temp, path)?;
+        sync(path.parent().unwrap())
+    }
+}
+
+fn whole(offset: u64, len: usize) -> bool {
+    offset.is_multiple_of(BLOCK as u64) && len.is_multiple_of(BLOCK)
 }
 
 impl<B: StorageBackend> StorageBackend for Guard<B> {
     fn len(&self) -> Result<u64, BackendError> {
-        self.inner.len()
+        self.call(|seen| {
+            let len = (seen.sums.len() * BLOCK) as u64;
+            if self.inner.len()? != len {
+                return Err(bad("the length of the file"));
+            }
+            Ok(len)
+        })
     }
 
     fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), BackendError> {
-        if offset + out.len() as u64 > self.inner.len()? {
-            return self.inner.read(offset, out);
-        }
-        let mut sums = self.sums.lock().unwrap();
-        let (from, bytes) = self.blocks(&mut sums, offset, out.len() as u64)?;
-        let at = (offset - from) as usize;
-        out.copy_from_slice(&bytes[at..at + out.len()]);
-        Ok(())
+        self.call(|seen| {
+            if offset + out.len() as u64 > (seen.sums.len() * BLOCK) as u64 {
+                return Err(bad("a read past the end"));
+            }
+            if whole(offset, out.len()) {
+                self.inner.read(offset, out)?;
+                return Self::compare(seen, offset as usize / BLOCK, out);
+            }
+            let (from, bytes) = self.around(seen, offset, out.len())?;
+            let at = (offset - from) as usize;
+            out.copy_from_slice(&bytes[at..at + out.len()]);
+            Ok(())
+        })
     }
 
     fn set_len(&self, len: u64) -> Result<(), BackendError> {
-        let mut sums = self.sums.lock().unwrap();
-        let old = self.inner.len()?;
-        self.inner.set_len(len)?;
-        let cut = len.min(old);
-        sums.retain(|&i, _| (i + 1) * BLOCK <= cut);
-        Ok(())
+        self.call(|seen| {
+            if len % BLOCK as u64 != 0 {
+                return Err(bad("the length of the file"));
+            }
+            self.inner.set_len(len)?;
+            // What is new reads as zeros.
+            seen.sums.resize((len / BLOCK as u64) as usize, seen.zero);
+            Ok(())
+        })
     }
 
     fn sync_data(&self) -> Result<(), BackendError> {
-        self.inner.sync_data()
+        self.call(|_| self.inner.sync_data())
     }
 
     fn write(&self, offset: u64, data: &[u8]) -> Result<(), BackendError> {
-        let mut sums = self.sums.lock().unwrap();
-        let whole = offset % BLOCK == 0 && data.len() as u64 % BLOCK == 0;
-        let (from, bytes) = if whole {
-            (offset, data.to_vec())
-        } else {
-            let (from, mut bytes) = self.blocks(&mut sums, offset, data.len() as u64)?;
-            let at = (offset - from) as usize;
-            bytes[at..at + data.len()].copy_from_slice(data);
-            (from, bytes)
-        };
-        self.inner.write(offset, data)?;
-        for (i, block) in bytes.chunks(BLOCK as usize).enumerate() {
-            sums.insert(from / BLOCK + i as u64, sum(block));
-        }
-        Ok(())
+        self.call(|seen| {
+            if offset + data.len() as u64 > (seen.sums.len() * BLOCK) as u64 {
+                return Err(bad("a write past the end"));
+            }
+            let around;
+            let (from, bytes) = if whole(offset, data.len()) {
+                (offset, data)
+            } else {
+                let (from, mut bytes) = self.around(seen, offset, data.len())?;
+                let at = (offset - from) as usize;
+                bytes[at..at + data.len()].copy_from_slice(data);
+                around = bytes;
+                (from, &around[..])
+            };
+            self.inner.write(offset, data)?;
+            let first = from as usize / BLOCK;
+            for (known, block) in seen.sums[first..].iter_mut().zip(bytes.chunks(BLOCK)) {
+                *known = sum(block);
+            }
+            Ok(())
+        })
     }
 
     fn close(&self) -> Result<(), BackendError> {
-        // redb closes after an error too: then the table is not to be trusted with a file
-        // that was not closed in order. The header says so.
-        let mut head = [0; 64];
-        let clean = self.inner.len()? >= BLOCK && {
-            self.inner.read(0, &mut head)?;
-            head[9] & 2 == 0
-        };
-        if clean {
-            let sums = self.sums.lock().unwrap();
-            let mut out = Vec::with_capacity(sums.len() * 24 + 16);
-            for (i, s) in sums.iter() {
-                out.extend(i.to_be_bytes());
-                out.extend(s);
-            }
-            let end = sum(&out);
-            out.extend(end);
-            let temp = self.table.with_extension("tmp");
-            let mut file = std::fs::File::create(&temp)?;
-            file.write_all(&out)?;
-            file.sync_all()?;
-            std::fs::rename(&temp, &self.table)?;
-            std::fs::File::open(self.table.parent().unwrap())?.sync_all()?;
+        if self.state.load(SeqCst) == State::Sound as u8
+            && let Some(path) = &self.table
+        {
+            // Without a table the next open checks the file: a failure here costs only that.
+            let _ = self.call(|seen| Ok(Self::leave(seen, path)?));
         }
+        // redb asks for one close, whatever went before.
         self.inner.close()
     }
 
