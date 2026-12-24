@@ -66,15 +66,16 @@ One **folder thread** beside the engine thread of Phase 2. A host has one reposi
 
 ## Who signs
 
-- **The author** of an edit made in a file is an actor of kind external editor, one for each device. The device's key signs. The ledger says so for good, and undo by author can tell the files from the app.
-- **What this promises.** An edit that this host took from a file has that author, and no command that the host builds has it. It is no proof against somebody who has the device's key: a client may hand in entries that it has signed itself (S2), and the key's grant names the external editor too. The same is true today of every author in a grant.
-- **It needs a grant** with `MAIN`, any proposal, and the capabilities to edit text and tree. Only the root key signs grants.
-  - **New repositories:** `init` puts the actor into the device's first grant. The first grant in B5's own vectors is of this form (`g1`).
-  - **Repositories that exist:** `deve folder attach` asks for the root key once, as `deve grant` does. A host without root-key code, as on a server, answers `FolderAuthorMissing` and prints the `deve grant` command for a machine that has the key.
-- **S2 §1.2 has to change by one sentence.** The default binding takes the only author among the key's grants. With the second actor there would be two, and every command would answer `AuthorNotBound`. Proposed: actors of kind external editor do not count there, so no session is bound to one. The grant is checked in the transaction itself, at the writer's cut, like that of any request.
-- **If the grant is revoked or runs out,** nothing is taken in, and `status` says `FolderAuthorMissing`. The files stay as they are, and nothing is published over a changed one. Unchanged ones are still published.
+**Decided (D121):** the author, its grant, and the default binding.
 
-**Proposed, for the owner (Q1).** The alternative is to enter these edits in the person's name. It needs no grant, but gives up what architecture §6 says, and nobody could tell what was typed in the app from what a script wrote into the file.
+- **The author** of an edit made in a file is an actor of kind external editor, one for each device. The device's key signs. The ledger says so for good, and undo by author can tell the files from the app.
+- **The limit.** It tells apart what the host itself builds: an edit that it took from a file has that author, and no command that it builds has it. A program that has the device's key can sign under that name, since a client may hand in entries that it has signed itself (S2) and the key's grant names the external editor too. The same is true today of every author in a grant.
+- **It needs a grant** with `MAIN`, any proposal, and the capabilities to edit text and tree. Only the root key signs grants.
+  - **New repositories:** `init` puts the actor into the device's first grant (P7, part 6). The first grant in B5's own vectors is of this form (`g1`).
+  - **Repositories without such a grant** need one signed by the root key: `deve folder attach` asks for the root key once, as `deve grant` does. A host without root-key code, as on a server, answers `FolderAuthorMissing` and prints the `deve grant` command for a machine that has the key.
+- **The default binding** (S2 §1.2) takes the only author among the key's grants. Actors of kind external editor do not count there, so no session is bound to one; otherwise there would be two, and every command would answer `AuthorNotBound`. P7 changes that sentence of S2 with its part 6.
+- **For each entry** the grant is checked in the transaction itself, at the writer's cut, like that of any request.
+- **If the grant is revoked or runs out,** nothing is taken in, and `status` says `FolderAuthorMissing`. The files stay as they are, and nothing is published over a changed one. Unchanged ones are still published.
 
 ## Commands
 
