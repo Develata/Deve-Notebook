@@ -72,12 +72,12 @@ A scan lists the folder and compares the list with the records. The watcher only
 
 1. **By the file itself.** A file at a document's path that is the one in a document's record, or the one that is staged in its [open publish](3-publish.md#a-publish), belongs to that document, wherever it lies. If it lies there twice, as a hard link, the path in the record counts, else the first.
 2. **By the path.** A document that has no file yet gets the one at the path of its record, if no document has that by now. The path is that of the directory as it is now called. Vim, Emacs and git put a new file there at a save. Vim and Emacs move the old one to `a.md~`, which is no document's name, so the first rule does not see it.
-   - If the host had begun to [rename the file](#what-the-ledger-does-to-the-folder) and nothing is at the old path, the new path counts. A document that gets its file by this rule while a rename is open has the mark [`OtherFile`](3-intake.md#marks): an editor may have saved the file anew, or a stranger's file may lie there, and nothing tells the two apart.
+   - If the host had begun to [rename the file](#what-the-ledger-does-to-the-folder) and nothing is at the old path, the new path counts. A document that gets its file by this second rule while a rename is open always has the mark [`OtherFile`](3-intake.md#marks): an editor may have saved the file anew, or a stranger's file may lie there, and nothing tells the two apart.
 3. **By the text.** A document whose file is missing gets a new file that has exactly the text of its record, if this is the only pair possible on both sides.
 
 What stays without a partner is gone, or new. **The names come first, then the texts:**
 
-- **One transaction for all that the scan found about names:** a `Move` for each node that was renamed, moved, made or deleted, and the records with their files as they are now. It also ends the open publishes and renames of these documents.
+- **One transaction for all that the scan found about names:** a `Move` for each node that was renamed, moved, made or deleted, and the records with their files as they are now. It also ends the open publishes and renames of these documents. The [bound of 100,000 ops](3-intake.md#a-text-that-cannot-be-entered) holds here too: new files beyond it wait for the next scan, as if they had been made later.
 - **Then one for each text** that is not the record's: an ordinary [intake](3-intake.md#what-is-written). A crash in between leaves records that say so, and the next scan goes on.
 
 | Outside | What comes out |
@@ -113,6 +113,7 @@ It becomes a document: a `Move` that creates the node, with a record of an empty
 **Too much at once is not taken for a deletion.** The folder is **halted** if:
 
 - the path of the folder leads to another directory than before, or to none, or its `folder.json` is missing or another;
+- or the changes of names of one scan, without the new files, would need more than 100,000 ops;
 - or, of the documents that had a file ten minutes ago, more than half and at least 10 are missing, or all of at least 2. A sync tool may take them away one by one;
 - or [another host was here](3-publish.md#one-host-in-the-folder), or something was put back.
 
@@ -146,7 +147,7 @@ After `attach`, all files and nodes meet without a record.
 - **A file without a node:** a new document.
 - **A node without a file:** a first publish.
 
-It goes document by document, each with its own transaction. A crash leaves some with a record and some without, and the scan goes on from there. `attach` first counts and shows what will come in and what will be written, and asks.
+It goes document by document, each with its own transaction, since no record can be mixed up yet. A crash leaves some with a record and some without, and the scan goes on from there. `attach` first counts and shows what will come in and what will be written, and asks.
 
 **Each folder has records of its own,** by its folder ID, and they stay when it is detached or another folder is attached. So a new folder begins without records, and no document looks deleted in it. A former one that is attached again goes on as after a restart: changes made in it meanwhile have their base, and what was taken in before is not taken in again.
 

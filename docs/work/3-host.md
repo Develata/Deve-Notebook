@@ -46,7 +46,7 @@ One **folder thread** beside the engine thread of Phase 2. A host has one reposi
 |---|---|---|---|
 | Disk full, quota, no permission, read-only, before the swap | This publish. The host has not touched `P` | `FolderIo` with the system's code, and the document | [Ends the publish](3-publish.md#after-a-crash-or-a-failed-call) and tries again |
 | The same, or a failed `fsync`, at the swap or after it | This document. `P` has the new text, or **is missing** if it failed between two renames | The same, and that the file is missing | The same function. The first thing that is tried again |
-| Less than 256 MB free on the disk of the store | Taking in saves, keeping bytes, and, if the folder is on the same disk, publishes. The files stay as they are | `LowSpace` | By itself, when there is space |
+| Less than 256 MB free on the disk of the store | Entering saves and names, keeping bytes, and, if the folder is on the same disk, publishes. The files stay as they are | `LowSpace` | By itself, when there is space |
 | Old files take 256 MB | New publishes | `OldFilesFull`, with the largest file and who has it open | When one goes. While a program holds them open there is no limit in time |
 | The store's disk is full | The host, as in Phase 2 (`StoreIo`) | – | Phase 2's rules. The folder is as after a kill |
 | The folder is gone, or another is in its place | Everything in the folder | `FolderHalted` | [3-names.md](3-names.md#a-file-is-gone) |

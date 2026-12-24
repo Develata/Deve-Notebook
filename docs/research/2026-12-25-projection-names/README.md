@@ -14,7 +14,7 @@ python3 -I names_model.py [random walks]     # five minutes on four cores
 2. **Nothing is mixed up.** At the end, each file that the host had recorded for a document, and that lies under a document's path, is the file of that document and of no other.
 3. **The end.** If all others stop, the host comes to rest. Every document outside the trash has one file with its text and the ledger's name or a changed one. Every document's file belongs to one document. No document whose file is there is in the trash.
 4. **Nothing goes to the trash by itself.** In the run where programs only save, no document ends there.
-5. **A doubt is marked.** If a rename of the host was interrupted, and a file is taken for the document's that has nothing of it, and not the text of its record either, the document has a mark.
+5. **A doubt is marked.** If a rename of the host was interrupted, and a file is taken for the document's that has nothing of it, and not the text of its record either, the document has a mark. *The second half was added after the first full run:* a program had copied another file over the document's, a sync tool then made the file anew under a third name, and the scan found it there by its text, which is the third rule and not the path. That is the document's file, so there is nothing to mark. Every file that is found by the path while a rename is open gets the mark, without this exception.
 
 | Run | States |
 |---|---|

@@ -136,10 +136,10 @@ Two kinds. The host keeps the bytes in `folder_kept`, pauses the document with t
 
 | Code | When | The way out |
 |---|---|---|
-| `TooManyChanges` | The edit needs more than **100,000 ops**. A short insertion is an op of its own, so a file with 1.3 million lines that gets CRLF would need 1.3 million. That is about 700 MB. Without a bound it could fill the store's disk or the memory, and again at each start | `deve folder restore DOC` writes the document's text again, and `kept export` gives out what was saved. The user makes the change in steps |
+| `TooManyChanges` | The edit needs more than **100,000 ops**. A short insertion is an op of its own, so a file with 1.3 million lines that gets CRLF would need 1.3 million. That is more than 800 MB. Without a bound it could fill the store's disk or the memory, and again at each start | `deve folder restore DOC` writes the document's text again, and `kept export` gives out what was saved. The user makes the change in steps |
 | `BaseNotRepresentable` (B5, G9) | The version has more than about 32,000 heads and cannot be the base of an op. No later op changes that, and the host does not take a smaller base by itself | The same two commands give the bytes back, but **no edit of this document can be entered any more, from the app neither.** ADR 0025 accepts that. The text goes on as a new document, under another name |
 
-- **100,000 is the host's own limit,** for a folder's saves only, and sits in no format. A small op takes about 210 bytes, and its indexes took 330 in P2d's stream (`2-p2d.md`, D44: 156.4 × 2.097). With as much again for the rest, which is assumed, the bound is 100 MB, below the [256 MB that have to be free](3-publish.md#the-disk-it-costs) before any intake begins. M7 measures it, and how long the engine is held. **It goes with question 3 of P5,** which left a limit on the ops of a request open until P6 has measured. If a request gets one, this is the same. *Proposed, for the owner (Q17).*
+- **100,000 is the host's own limit,** for one transaction of a folder, and sits in no format. A small insertion has a frame of about 310 bytes (S2 §2.2, S1 §3), and its indexes took 330 in P2d's stream (`2-p2d.md`, D44: 156.4 × 2.097). That makes 64 MB, and there is room for much more in the [256 MB that have to be free](3-publish.md#the-disk-it-costs) before anything is entered. M7 measures it, and how long the engine is held. For names see [What a scan finds](3-names.md#what-a-scan-finds). **It goes with question 3 of P5,** which left a limit on the ops of a request open until P6 has measured. If a request gets one, this is the same. *Proposed, for the owner (Q17).*
 
 **Who wrote it (D121).** The author is an actor of kind external editor, one for each device. Its label is the device's label and nothing more. The actor's kind already says that the text came from a file, and a client says so in the language of its user. A label is signed, so an English "files on" in it would stay for good. The device's key signs. See [3-host.md](3-host.md#who-signs) for its grant.
 
@@ -167,7 +167,7 @@ A mark tells the user that a save outside met an edit by someone else, or that t
 | `TakenBack` | The save took back a piece that the app brought, or brought back one that the app deleted |
 | `SavedOver` | The same with a piece that an earlier save brought or deleted |
 | `Overlap` | The edit overlaps with one that was not in the file yet |
-| `OtherFile` | The host was stopped while it renamed the document's file, and then took a file for it that is another one ([where](3-names.md#what-the-ledger-does-to-the-folder)) |
+| `OtherFile` | The host was stopped while it renamed the document's file, and then found a file for it only [by the path](3-names.md#what-a-scan-finds). It may be another one |
 
 - **A mark is a note on this device:** the save's ops, the reason and the range. `deve folder marks` lists them and shows the text in question, and clears one. The newest 1,000 of a document stay.
 - **`SavedOver` is apart.** Whoever rewrites a passage in an editor makes one, and only two programs on one file make it worth a look. `deve folder marks --saved-over` lists the newest 100 of a document; they are not in the count of `repo.status`.

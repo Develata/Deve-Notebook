@@ -80,7 +80,7 @@ notes/                 the folder
 Two stores can name the same folder: one is a restored copy of the other, and both have its folder ID. The lock of the store does not stop that.
 
 - **The lock.** The host holds an exclusive lock on `.deve/lock` from before it looks at anything until it ends. A second one answers `FolderInUse`.
-- **Where a lock does not hold, the folder is refused.** That is so in a folder that a Mac shares into a container: each side got the lock while the other held it (observed). The Mac cannot see that. But in the container a second handle got the lock on a file just made, in 20 of 20 trials, and never on the container's own file systems. So the host in the container is refused, and one on the Mac works.
+- **Where the host can see that a lock does not hold, the folder is refused.** That is so in a folder that a Mac shares into a container: each side got the lock while the other held it (observed). The Mac cannot see that. But in the container a second handle got the lock on a file just made, in 20 of 20 trials, and never on the container's own file systems. So the host in the container is refused, and one on the Mac works.
 - **The number of the run** shows afterwards that another store has worked here, or that something was put back. At each start, in this order:
   1. The host reads `.deve/run`. If it is missing, cannot be read, or has a number that the `folder` row does not have, the folder is **halted** (`FolderRestored`).
   2. One transaction writes a new random number beside the one that was found.
@@ -103,7 +103,7 @@ A store can be put back from a backup without the folder, the folder without the
 
 - **After either,** the start goes on from step 2 above. An open publish ends [as after a crash](#after-a-crash-or-a-failed-call), and a file in `old/` that has no row [stays](#a-file-that-nobody-knows). So neither answer loses a text.
 - **A file that belongs to no document** becomes a new one after both. So documents that were deleted or renamed since a copy of the folder come back from it as new ones.
-- **Both first name the requests that are open in this CLI's journal** for this repository, and ask to settle them (`deve request resend`, `abandon`). A request that is sent after the files were read may enter a text twice. The host sends none by itself (D101), and does not see the journals of others.
+- **Both do nothing while this CLI's journal has open requests** for this repository. They name them and answer `NeedsConfirmation`, with a terminal or without. The user settles each with `deve request resend` or `abandon` (S2 §1.8), and calls again. A request that is sent after the files were read may enter a text twice. Nothing is sent unasked (D101), and the journals of others are not seen.
 
 **A restore can go unnoticed,** if the copy is from the same run, or from the one before and the host was killed between steps 2 and 4 above. Then the files are read as always. *Proposed, for the owner (Q15):* older texts that come back so are edits with the mark [`TakenBack`](3-intake.md#marks), since a `git checkout` of an older version looks the same and is meant. Nobody needs a backup of the folder: `deve folder restore` writes the files from the ledger, and the guide has to say so.
 
@@ -181,7 +181,7 @@ Everything in `old/` leaves the disk by this procedure and by no other. In this 
 - **Where it can be asked,** one old file for a moment. A program that holds files open can keep them there **without any limit in time**, and the host does not delete them.
 - **Where it cannot,** a document is published at most every 30 seconds, so at most 21 old files of it exist: 2 MB for a document of 100 KB, 21 MB for one of 1 MB.
 - **All old files together** may take 256 MB. Beyond that publishes wait until one has gone, and `status` names the largest and who has it open (`OldFilesFull`). Nothing is deleted early.
-- **The store comes first.** While less than 256 MB are free on the store's disk, nothing is taken in from a file, no bytes are kept, and, if the folder is on the same disk, nothing is published (`LowSpace`). What one save can add is [bounded](3-intake.md#what-is-written) below that. So the folder does not use up what the ledger needs for its next commit. Other programs still can.
+- **The store comes first.** While less than 256 MB are free on the store's disk, nothing from the folder is entered, no text, name or bytes, and, if the folder is on the same disk, nothing is published (`LowSpace`). What one transaction can add is [bounded](3-intake.md#a-text-that-cannot-be-entered) below that. So the folder does not use up what the ledger needs for its next commit. Other programs still can.
 
 ### A file that nobody knows
 
