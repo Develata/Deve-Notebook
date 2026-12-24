@@ -74,9 +74,9 @@ impl Confirmed {
     ///
     /// It is an error if a name goes twice or comes twice, or if a character
     /// comes at another place than it went, or with another letter. A name that
-    /// is also somewhere the report does not touch is not found. It misleads
-    /// nothing, since names are compared nowhere else, and the next snapshot
-    /// touches everything.
+    /// is also somewhere the report does not touch is not found. No host may do
+    /// that: if the first of the two goes later and comes back, the second is
+    /// taken for it. The next snapshot finds it if both are still there.
     pub fn correct(&self, report: &Changes) -> Result<Changes, ChangeError> {
         if report.len_before() != self.text.len() {
             return Err(ChangeError::WrongLength {

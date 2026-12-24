@@ -80,6 +80,7 @@ fn the_cases_are_not_empty() {
     }
     println!("{seen:#?}");
     for what in [
+        "a draft joins another",
         "a name twice",
         "a wrong length",
         "abandoned, and submitted",
@@ -93,11 +94,14 @@ fn the_cases_are_not_empty() {
         "closed by a bad snapshot",
         "closed without a snapshot",
         "commit wakes another op",
-        "draft put back",
+        "discarded",
         "found when it shows",
         "gap",
         "gap with the answer",
         "nothing left to submit",
+        "put back",
+        "put back on its first part",
+        "put back, perhaps there",
         "redo",
         "refused",
         "refused, goes again",

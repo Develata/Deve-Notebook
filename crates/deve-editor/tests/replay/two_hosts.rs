@@ -29,6 +29,7 @@ enum Input {
 ///
 /// What it does for the names: what comes with one version has the version for
 /// its name. The crate's own type keeps them beside the text.
+#[derive(Clone)]
 pub struct Memory {
     pub file: Confirmed,
     pub revision: u64,

@@ -1,7 +1,8 @@
-//! What a crash loses. The client dies at every moment, and a new session
-//! starts from its disk. A write to the disk takes time.
+//! What a crash loses, and what it leaves uncertain. The client dies at every
+//! moment, and a new session starts from its disk. A write to the disk takes
+//! time, and a request can still be on its way when the client dies.
 
-use crate::session::{BACKUP_AFTER, Event, Kept, Request, Session, Submission};
+use crate::session::{BACKUP_AFTER, Draft, Event, Kept, Request, Session, Submission, Then};
 use crate::two_hosts::Memory;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -24,9 +25,41 @@ struct Setting {
 }
 
 /// A backup, as the adapter writes it.
-type File = Vec<(Kept, Option<RequestId>)>;
+type File = Vec<Entry>;
 
-/// The client's adapter with its disk, and the host with its document.
+#[derive(Clone, Debug)]
+struct Entry {
+    kept: Kept,
+    id: Option<RequestId>,
+    /// The digest of the request. There is none before it was sent.
+    digest: bool,
+}
+
+/// The host with its document and its records.
+#[derive(Clone)]
+struct Host {
+    memory: Memory,
+    /// What it has of a request: whether it did it.
+    records: BTreeMap<RequestId, bool>,
+    wire: VecDeque<(u64, RequestId, Submission)>,
+}
+
+impl Host {
+    /// Everything sent until `then` arrives. Returns the answers.
+    fn arrive(&mut self, then: u64) -> Vec<(u64, Event)> {
+        let mut answers = Vec::new();
+        while self.wire.front().is_some_and(|next| next.0 <= then) {
+            let (at, id, submission) = self.wire.pop_front().unwrap();
+            let event = self.memory.write(&submission);
+            let done = matches!(event, Event::Changed { .. });
+            self.records.insert(id, done);
+            answers.push((at, event));
+        }
+        answers
+    }
+}
+
+/// The client's adapter with its disk, and the host.
 struct World {
     setting: Setting,
     session: Session,
@@ -34,44 +67,57 @@ struct World {
     /// The request of each edit, in the client's memory.
     ids: BTreeMap<u64, RequestId>,
     last_id: RequestId,
+    /// When a request was sent.
+    sent: BTreeMap<RequestId, u64>,
+    /// Every letter that was ever sent.
+    out: BTreeSet<char>,
     /// What the editor asks for, in its order.
     line: VecDeque<Request>,
     /// The write that goes on, and when it is done.
     writing: Option<(u64, File)>,
     disk: File,
-    wire: VecDeque<(u64, RequestId, Submission)>,
     answers: VecDeque<(u64, Event)>,
-    host: Memory,
-    /// The requests in the document.
-    done: BTreeSet<RequestId>,
+    host: Host,
     /// When the user typed what. No letter comes twice.
     typed: BTreeMap<char, u64>,
+    /// How many texts have the mark since the last crash, and were never sent.
+    vague: usize,
 }
 
 impl World {
     fn new(setting: Setting) -> Self {
-        let host = Memory::new("", setting.refuses);
+        let memory = Memory::new("", setting.refuses);
         Self {
             setting,
-            session: Session::open(host.file.clone(), 0),
+            session: Session::open(memory.file.clone(), 0),
             now: 0,
             ids: BTreeMap::new(),
             last_id: 0,
+            sent: BTreeMap::new(),
+            out: BTreeSet::new(),
             line: VecDeque::new(),
             writing: None,
             disk: File::new(),
-            wire: VecDeque::new(),
             answers: VecDeque::new(),
-            host,
-            done: BTreeSet::new(),
+            host: Host {
+                memory,
+                records: BTreeMap::new(),
+                wire: VecDeque::new(),
+            },
             typed: BTreeMap::new(),
+            vague: 0,
         }
     }
 
     /// One tick: the user types nearly always, and closes a batch in five.
     fn step(&mut self) {
         self.now += 1;
-        self.arrive(self.now);
+        self.session.tick(self.now);
+        let answers = self.host.arrive(self.now).into_iter();
+        if let Some(back) = self.setting.back {
+            self.answers
+                .extend(answers.map(|(at, event)| (at + back, event)));
+        }
         while self.answers.front().is_some_and(|next| next.0 <= self.now) {
             let (_, event) = self.answers.pop_front().unwrap();
             self.session.take(event);
@@ -79,9 +125,7 @@ impl World {
         if self.now.is_multiple_of(5) {
             self.session.submit();
         } else {
-            let letter = char::from_u32(0x4e00 + self.now as u32).unwrap();
-            self.typed.insert(letter, self.now);
-            self.session.replace(&letter.to_string(), self.now % 5 != 1);
+            self.write(self.now % 5 != 1);
         }
         if self.now.is_multiple_of(13) {
             self.use_drafts();
@@ -89,19 +133,38 @@ impl World {
         if self.setting.back.is_none() && self.now.is_multiple_of(37) {
             self.session.abandon();
         }
-        self.session.tick(self.now);
         self.session.check();
-        self.line.extend(self.session.requests.drain(..));
         self.work();
     }
 
-    /// The user puts back what surely is not in the document.
+    fn write(&mut self, same_step: bool) {
+        let letter = char::from_u32(0x4e00 + self.typed.len() as u32).unwrap();
+        self.typed.insert(letter, self.now);
+        self.session.replace(&letter.to_string(), same_step);
+    }
+
+    /// The user puts back what surely is not in the document. For the other
+    /// text they look first, and nothing of it is on its way.
     fn use_drafts(&mut self) {
-        if let Some(draft) = self.session.drafts.iter().position(|d| d.rest.is_some()) {
-            self.session.put_back(draft, false);
+        let is_out = |words: &[(String, String)]| {
+            let wire = self.host.wire.iter().map(|sent| format!("{:?}", sent.2));
+            let there = self.host.memory.text() + &wire.collect::<String>();
+            let mut letters = words.iter().flat_map(|(_, come)| come.chars());
+            letters.any(|letter| there.contains(letter))
+        };
+        let drafts = self.session.drafts.iter().enumerate();
+        let part = drafts.fold(None, |found, (index, draft): (_, &Draft)| {
+            let perhaps = draft.perhaps.as_ref();
+            let perhaps = perhaps.filter(|part| !is_out(&part.words));
+            let rest = draft.rest.as_ref().map(|_| (index, false));
+            found.or(perhaps.map(|_| (index, true))).or(rest)
+        });
+        let sure = |kept: &Kept| !kept.perhaps || !is_out(&kept.words);
+        let earlier = self.session.earlier.iter().position(sure);
+        if let Some((draft, perhaps)) = part {
+            self.session.put_back(draft, perhaps);
         }
-        let sure = |kept: &Kept| kept.edit.is_none() || !self.setting.arrives;
-        if let Some(earlier) = self.session.earlier.iter().position(sure) {
+        if let Some(earlier) = earlier {
             self.session.put_in(earlier);
         }
     }
@@ -113,9 +176,11 @@ impl World {
         })
     }
 
-    /// The adapter does one thing after the other. Of the backups that wait it
-    /// writes only the newest, at the place of the first.
+    /// The adapter. A submission waits for the backups before it. A backup
+    /// waits only for the write that goes on, never for a submission. Of the
+    /// backups that wait it writes only the newest, at the place of the first.
     fn work(&mut self) {
+        self.line.extend(self.session.requests.drain(..));
         loop {
             match self.writing.take() {
                 Some((done, file)) if done <= self.now => self.disk = file,
@@ -131,92 +196,168 @@ impl World {
                         }
                         _ => true,
                     });
-                    let ids = kept.into_iter();
-                    let file = ids.map(|kept| {
+                    let entries = kept.into_iter();
+                    let file = entries.map(|kept| {
                         let id = kept.edit.map(|edit| self.id(edit));
-                        (kept, id)
+                        let digest = id.is_some_and(|id| self.sent.contains_key(&id));
+                        Entry { kept, id, digest }
                     });
                     let file = file.collect();
                     self.writing = Some((self.now + self.setting.write, file));
                 }
                 Some(Request::Submit(submission)) => {
                     let id = self.id(submission.edit);
+                    self.sent.insert(id, self.now);
+                    let letters = format!("{:?}", submission.action);
+                    self.out.extend(letters.chars());
                     let at = self.now + self.setting.there;
-                    self.wire.push_back((at, id, submission));
+                    self.host.wire.push_back((at, id, submission));
                 }
                 Some(_) => {}
+                None if self.lacks_digest() => {
+                    let mut file = self.disk.clone();
+                    for entry in &mut file {
+                        let id = entry.id.as_ref();
+                        entry.digest = id.is_some_and(|id| self.sent.contains_key(id));
+                    }
+                    self.writing = Some((self.now + self.setting.write, file));
+                }
                 None => return,
             }
         }
     }
 
-    /// The host gets everything sent until `then`.
-    fn arrive(&mut self, then: u64) {
-        while self.wire.front().is_some_and(|next| next.0 <= then) {
-            let (at, id, submission) = self.wire.pop_front().unwrap();
-            let event = self.host.write(&submission);
-            if matches!(event, Event::Changed { .. }) {
-                self.done.insert(id);
+    /// The editor asks for no backup, and the last one does not say that a
+    /// request of it was sent.
+    fn lacks_digest(&self) -> bool {
+        let mut entries = self.disk.iter().filter(|entry| !entry.digest);
+        entries.any(|entry| {
+            let sent = entry.id.and_then(|id| self.sent.get(&id));
+            sent.is_some_and(|sent| self.now - sent >= BACKUP_AFTER)
+        })
+    }
+
+    /// The client starts again and asks the host about each entry. Without its
+    /// digest it asks with any other: then the host says only whether it has a
+    /// record.
+    fn ask(&self, host: &Host) -> Vec<Kept> {
+        let mut unknown = false;
+        let entries = self.disk.iter().filter_map(|entry| {
+            let mut kept = entry.kept.clone();
+            kept.edit = None;
+            let Some(id) = entry.id else {
+                return Some(kept);
+            };
+            match (host.records.get(&id), entry.digest) {
+                (Some(true), true) => return None,
+                (Some(false), true) => {}
+                (Some(_), false) => kept.perhaps = true,
+                (None, digest) => {
+                    // It can still be on its way. One edit goes out at a time,
+                    // so no edit behind it was sent.
+                    kept.perhaps |= digest || !unknown;
+                    unknown = true;
+                }
             }
-            if let Some(back) = self.setting.back {
-                self.answers.push_back((at + back, event));
-            }
+            Some(kept)
+        });
+        entries.collect()
+    }
+
+    /// The client is killed now. What the user gets back, and the host after
+    /// everything arrived that still does.
+    fn kill(&self) -> (Vec<Kept>, Host) {
+        let kept = self.ask(&self.host);
+        let mut host = self.host.clone();
+        if self.setting.arrives {
+            host.arrive(u64::MAX);
+            // Nor may it do harm if the host answers only then.
+            self.check(&self.ask(&host), &host);
         }
+        host.wire.clear();
+        (kept, host)
     }
 
     /// The client dies, and starts again. Returns how many edits came only
     /// after that.
     fn crash(&mut self) -> usize {
-        let known = self.done.clone();
-        match self.setting.arrives {
-            true => self.arrive(u64::MAX),
-            false => self.wire.clear(),
-        }
-        let left = self.check();
+        let (earlier, host) = self.kill();
+        let left = self.check(&earlier, &host);
         self.typed.retain(|letter, _| left.contains(letter));
-        self.disk
-            .retain(|(_, id)| id.is_none_or(|id| !known.contains(&id)));
-        let edits = self.disk.iter();
-        self.ids = edits.filter_map(|(kept, id)| kept.edit.zip(*id)).collect();
-        let earlier = self.disk.iter().map(|(kept, _)| kept.clone()).collect();
-        self.session = Session::resume(self.host.file.clone(), self.host.revision, earlier);
+        let late = host.records.len() - self.host.records.len();
+        let unsent = |kept: &&Kept| {
+            let mut letters = kept.words.iter().flat_map(|(_, come)| come.chars());
+            kept.perhaps && !letters.any(|letter| self.out.contains(&letter))
+        };
+        self.vague = earlier.iter().filter(unsent).count();
+        self.host = host;
+        // The new file is there before the new session begins.
+        let entries = earlier.iter().cloned();
+        let entries = entries.map(|kept| Entry {
+            kept,
+            id: None,
+            digest: false,
+        });
+        self.disk = entries.collect();
+        let file = self.host.memory.file.clone();
+        self.session = Session::resume(file, self.host.memory.revision, earlier);
         self.session.tick(self.now);
+        self.ids.clear();
         self.line.clear();
         self.answers.clear();
         self.writing = None;
-        self.done.len() - known.len()
+        late
     }
 
-    /// Nothing is there twice, nothing is lost but the last moment, and the
-    /// disk knows what is in the document. Returns what is left.
-    fn check(&self) -> BTreeSet<char> {
-        let setting = self.setting;
-        let text = self.host.text();
+    /// Nothing is lost but the last moment, nothing is offered twice, and what
+    /// is offered without a mark is not in the document. Returns what is left.
+    fn check(&self, kept: &[Kept], host: &Host) -> BTreeSet<char> {
+        let what = format!("{:?} at {}: {kept:?}", self.setting, self.now);
+        let text = host.memory.text();
         let mut there: BTreeSet<_> = text.chars().collect();
-        assert_eq!(there.len(), text.chars().count(), "{setting:?}: {text}");
+        assert_eq!(there.len(), text.chars().count(), "twice in {text}: {what}");
         let mut saved = BTreeSet::new();
-        for (kept, id) in &self.disk {
-            let is_in = id.is_some_and(|id| self.done.contains(&id));
-            for letter in kept.words.iter().flat_map(|(_, come)| come.chars()) {
-                let what = format!("{setting:?} at {}: {letter} in {kept:?}", self.now);
-                assert_eq!(there.contains(&letter), is_in, "{what}");
-                assert!(saved.insert(letter), "twice: {what}");
+        let mut unsent = 0;
+        for kept in kept {
+            let letters = kept.words.iter().flat_map(|(_, come)| come.chars());
+            let letters: Vec<_> = letters.collect();
+            for letter in &letters {
+                let is_in = there.contains(letter);
+                assert!(kept.perhaps || !is_in, "{letter} is in {text}: {what}");
+                assert!(saved.insert(*letter), "{letter} twice: {what}");
             }
+            let was_out = letters.iter().any(|letter| self.out.contains(letter));
+            unsent += usize::from(kept.perhaps && !was_out);
         }
+        // The host cannot tell the first one that it does not know from one
+        // that is still on its way.
+        let vague = unsent <= self.vague + 1;
+        assert!(vague, "marked and never sent: {unsent} in {what}");
         there.extend(saved);
         // A write can wait for the one before it.
-        let late = BACKUP_AFTER + 2 * setting.write;
+        let late = BACKUP_AFTER + 2 * self.setting.write;
         for (letter, typed) in &self.typed {
             let lost = !there.contains(letter) && self.now >= typed + late;
-            assert!(!lost, "{setting:?} at {}: {letter} is lost", self.now);
+            assert!(!lost, "{letter} is lost: {what}");
         }
         there
+    }
+
+    /// The host has done these requests for a while, and the disk does not say
+    /// that they were sent.
+    fn check_digests(&self) {
+        let late = BACKUP_AFTER + 2 * self.setting.write;
+        for entry in self.disk.iter().filter(|entry| !entry.digest) {
+            let sent = entry.id.and_then(|id| self.sent.get(&id));
+            let old = sent.is_some_and(|sent| self.now >= sent + late);
+            assert!(!old, "{:?} at {}: {entry:?}", self.setting, self.now);
+        }
     }
 }
 
 #[test]
 fn a_crash_loses_only_the_last_moment() {
-    let mut late = 0;
+    let (mut late, mut vague, mut crashes) = (0, 0, 0);
     let answers = [(0, Some(1)), (1, Some(30)), (30, Some(1)), (1, None)];
     for (there, back) in answers {
         for write in [0, 8] {
@@ -229,22 +370,59 @@ fn a_crash_loses_only_the_last_moment() {
                         refuses,
                         arrives,
                     };
-                    for first in (0..70).step_by(3) {
+                    for first in 0..70 {
                         let mut world = World::new(setting);
                         (0..first).for_each(|_| world.step());
                         late += world.crash();
-                        // The second session dies at every moment as well.
+                        vague += world.vague;
+                        crashes += 1;
+                        // The second session can die at every moment as well.
                         for _ in 0..70 {
                             world.step();
-                            if !arrives {
-                                world.check();
-                            }
+                            let (kept, host) = world.kill();
+                            world.check(&kept, &host);
+                            world.check_digests();
                         }
-                        late += world.crash();
                     }
                 }
             }
         }
     }
     assert!(late > 100, "edits that came after the crash: {late}");
+    println!("{vague} of {crashes} crashes left an unsent text marked");
+}
+
+/// A text without an answer is put back, and its new edit is refused. The first
+/// one is still on its way, so the text may still be there after a crash
+/// (third review, B9).
+#[test]
+fn a_mark_survives_a_refusal_and_a_crash() {
+    for (put_back_again, write) in [(false, 0), (true, 0), (true, 8)] {
+        let mut world = World::new(Setting {
+            write,
+            there: 1000,
+            back: Some(1),
+            refuses: None,
+            arrives: true,
+        });
+        world.write(false);
+        world.session.submit().unwrap();
+        world.session.abandon();
+        world.session.put_back(0, true);
+        let edit = world.session.submit().unwrap().edit;
+        let then = Then::Draft;
+        world.session.take(Event::Refused { edit, then });
+        if put_back_again {
+            world.session.put_back(0, true);
+        }
+        world.work();
+        world.now += 2 * write;
+        world.work();
+        // The second one was refused, so it does not arrive.
+        world.host.wire.truncate(1);
+        let (kept, host) = world.kill();
+        assert_eq!(host.memory.text().chars().count(), 1);
+        assert_eq!(kept.len(), 1);
+        world.check(&kept, &host);
+    }
 }

@@ -98,33 +98,60 @@ pub enum Request {
 /// Text of the user in a backup.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Kept {
-    /// The edit that it is or was submitted with. If that is in the document
-    /// after a crash, this text is too. None for text that no edit has.
+    /// The edit that it is or was submitted with, or will be. If that is in the
+    /// document after a crash, this text is too. None for text that no edit has.
     pub edit: Option<u64>,
+    /// The text came out of an edit without an answer, or of text with this
+    /// mark. So it may be in the document, whatever becomes of `edit`.
+    pub perhaps: bool,
     pub words: Words,
 }
 
 /// What a change took away and what it put there, change by change.
 pub type Words = Vec<(String, String)>;
 
-/// A change that left the text.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Edits that left the view together, one after another.
+#[derive(Clone, Debug)]
 pub struct Part {
-    /// The edit it was submitted with.
-    pub edit: Option<u64>,
-    /// On the host's text. Its places are the best the editor knows.
-    pub changes: Changes,
-    /// As the user made it.
+    items: Vec<Item>,
+    /// All of them as one change, as the user made it.
     pub words: Words,
 }
 
-/// Text that left the document.
+impl Part {
+    /// The number of each edit, and its change. For the tests.
+    pub fn items(&self) -> impl Iterator<Item = (u64, Option<&Changes>)> {
+        self.items.iter().map(|item| (item.edit, item.changes()))
+    }
+}
+
+/// Edits that left the view. They are the same chain as in the view, each on
+/// the text of the one before it, only not shown.
 #[derive(Clone, Debug)]
 pub struct Draft {
-    /// Submitted, and without an answer. It may be in the document.
+    /// The edit in the view that the first one was made on. None for the host's
+    /// text.
+    pub on: Option<u64>,
+    /// Up to the last edit that may be in the document.
     pub perhaps: Option<Part>,
     /// Not in the document.
     pub rest: Option<Part>,
+}
+
+impl Draft {
+    fn items(&self) -> impl Iterator<Item = &Item> {
+        let parts = self.perhaps.iter().chain(&self.rest);
+        parts.flat_map(|part| &part.items)
+    }
+
+    /// The draft follows a step of the text it is on. The user's own text can
+    /// come in with it, and nobody says so. What was typed behind it then stays
+    /// behind it, so text that may be in the document goes behind the step's.
+    fn ride(&mut self, step: Changes) {
+        let parts = [&mut self.perhaps, &mut self.rest];
+        let items = parts.into_iter().flatten();
+        carry(items.flat_map(|part| &mut part.items), step, First::Step);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -132,6 +159,15 @@ struct Item {
     edit: u64,
     step: u64,
     action: Action,
+    /// It was submitted or put back. It does not grow any more, since a draft
+    /// can be on it.
+    closed: bool,
+    /// The host has it or had it, and has not said what became of it.
+    sent: bool,
+    /// The mark of [`Kept::perhaps`].
+    perhaps: bool,
+    /// What it does, for a draft.
+    words: Words,
 }
 
 impl Item {
@@ -144,6 +180,10 @@ impl Item {
 
     fn is_empty(&self) -> bool {
         self.changes().is_some_and(Changes::is_identity)
+    }
+
+    fn may_be_there(&self) -> bool {
+        self.sent || self.perhaps
     }
 }
 
@@ -159,7 +199,8 @@ pub enum Life {
 /// How long text can wait for its backup, in the clock of [`Session::tick`].
 pub const BACKUP_AFTER: u64 = 10;
 
-/// How long the host can take for a snapshot, unless it is paused.
+/// How long the host can take for a snapshot in all. Only a pause does not
+/// count.
 pub const SNAPSHOT_WITHIN: u64 = 50;
 
 #[derive(Debug)]
@@ -173,7 +214,8 @@ pub struct Session {
     /// What the host reported since `revision`, and up to where.
     held: Changes,
     pub head: u64,
-    /// Since when a report did not fit. Only a snapshot helps.
+    /// A report did not fit, and only a snapshot helps. How long the host has
+    /// taken for it, without the pauses.
     pub gap: Option<u64>,
     pub access: Access,
     pub closed: bool,
@@ -227,12 +269,11 @@ impl Session {
     }
 
     /// After a crash, with all that the host gives back. Its last backup is
-    /// this and no more.
+    /// this and no more. No text has an edit any more: the host has found out
+    /// what became of each.
     pub fn resume(confirmed: Confirmed, revision: u64, earlier: Vec<Kept>) -> Self {
-        let numbers = earlier.iter().filter_map(|kept| kept.edit);
+        assert!(earlier.iter().all(|kept| kept.edit.is_none()));
         let mut session = Self::open(confirmed, revision);
-        // No new edit has the number of an old one.
-        session.next_edit += numbers.max().unwrap_or(0);
         session.saved.clone_from(&earlier);
         session.earlier = earlier;
         session
@@ -248,6 +289,12 @@ impl Session {
     /// Replaces the selection, as a new user action or as part of the last one.
     /// Returns the change and its step.
     pub fn replace(&mut self, text: &str, same_step: bool) -> (Changes, u64) {
+        let made = self.write(text, same_step);
+        self.save();
+        made
+    }
+
+    fn write(&mut self, text: &str, same_step: bool) -> (Changes, u64) {
         let (start, end) = (self.selection.start(), self.selection.end());
         let splice = Splice {
             at: start,
@@ -266,6 +313,7 @@ impl Session {
     pub fn undo(&mut self, step: u64) -> u64 {
         let undo = self.enqueue(Action::Undo { step }, false);
         self.follow = Some(undo);
+        self.save();
         undo
     }
 
@@ -273,6 +321,7 @@ impl Session {
     pub fn redo(&mut self, undo: u64) -> u64 {
         let redo = self.enqueue(Action::Redo { undo }, false);
         self.follow = Some(redo);
+        self.save();
         redo
     }
 
@@ -289,16 +338,22 @@ impl Session {
             self.next_step += 1;
         } else if let Some(last) = self.queue.back_mut()
             && last.step == self.next_step
+            && !last.closed
             && let (Action::Edit(before), Action::Edit(new)) = (&mut last.action, &action)
         {
             *before = before.then(new).unwrap();
-            let step = last.step;
-            self.save();
-            return step;
+            return last.step;
         }
         let (step, edit) = (self.next_step, self.number());
-        self.queue.push_back(Item { edit, step, action });
-        self.save();
+        self.queue.push_back(Item {
+            edit,
+            step,
+            action,
+            closed: false,
+            sent: false,
+            perhaps: false,
+            words: Words::new(),
+        });
         step
     }
 
@@ -307,35 +362,101 @@ impl Session {
         self.next_edit - 1
     }
 
-    /// Puts one part of a draft back into the view, as a new user action.
-    /// Returns the change and its step.
+    /// Puts one part of a draft back into the view, as one new user action. The
+    /// other part stays a draft. Returns the step of the view, and the step of
+    /// the user's that this is.
     pub fn put_back(&mut self, draft: usize, perhaps: bool) -> (Changes, u64) {
-        let from = &mut self.drafts[draft];
+        assert!(!self.closed && self.access != Access::ReadOnly);
+        let mut from = self.drafts.remove(draft);
+        let (under, mut way) = self.above(from.on);
         let part = match perhaps {
             true => from.perhaps.take(),
             false => from.rest.take(),
         };
-        if from.perhaps.is_none() && from.rest.is_none() {
-            self.drafts.remove(draft);
+        let mut part = part.expect("the draft has this part");
+        if let Some(first) = &from.perhaps {
+            // It was made on the first part, which is not there.
+            way = away(first, &under).then(&way).unwrap();
         }
-        let part = part.expect("the draft has this part").changes;
-        let pending = joined(self.base().len(), self.items());
-        let changes = rebase(&part, &pending, First::Step).unwrap().queued;
-        self.view.apply(&changes).unwrap();
-        self.selection = self.selection.carried(&changes, &self.view);
+        // The user's own text keeps its place before what the user typed since.
+        let behind = carry(&mut part.items, way, First::Queued);
+        self.next_step += 1;
+        let mut step = Changes::identity(self.view.len());
+        for item in part.items {
+            let changes = item.changes().expect("a draft has no undo");
+            self.view.apply(changes).unwrap();
+            step = step.then(changes).unwrap();
+            let edit = self.number();
+            self.queue.push_back(Item {
+                edit,
+                step: self.next_step,
+                closed: true,
+                sent: false,
+                perhaps: item.may_be_there(),
+                ..item
+            });
+        }
+        if let Some(rest) = &mut from.rest {
+            // It is still on the part that it was made on.
+            carry(&mut rest.items, behind, First::Queued);
+            from.on = self.queue.back().map(|item| item.edit);
+        }
+        if from.perhaps.is_some() || from.rest.is_some() {
+            self.drafts.insert(draft, from);
+        }
+        self.selection = self.selection.carried(&step, &self.view);
         self.follow = None;
-        // From here on the new edit has the text, also on the disk.
+        // From here on the new edits have the text, also on the disk.
         self.urgent = true;
-        let step = self.enqueue(Action::Edit(changes.clone()), false);
-        (changes, step)
+        self.save();
+        (step, self.next_step)
+    }
+
+    /// The user does not want one part of a draft any more.
+    pub fn discard(&mut self, draft: usize, perhaps: bool) {
+        let mut from = self.drafts.remove(draft);
+        if perhaps {
+            let first = from.perhaps.take().expect("the draft has this part");
+            let step = away(&first, &self.above(from.on).0);
+            from.ride(step);
+        } else {
+            from.rest = None;
+        }
+        if from.perhaps.is_some() || from.rest.is_some() {
+            self.drafts.insert(draft, from);
+        }
+        self.urgent = true;
+        self.save();
+    }
+
+    /// The text that a draft is on, and the way from there to the view.
+    fn above(&self, on: Option<u64>) -> (Text, Changes) {
+        let mut under = self.base().clone();
+        let mut items = self.items();
+        if let Some(on) = on {
+            loop {
+                let item = items.next().expect("the edit is in the view");
+                if let Some(changes) = item.changes() {
+                    under.apply(changes).unwrap();
+                }
+                if item.edit == on {
+                    break;
+                }
+            }
+        }
+        let way = joined(under.len(), items);
+        (under, way)
     }
 
     /// Types a text of an earlier session at the caret.
     pub fn put_in(&mut self, earlier: usize) {
         let kept = self.earlier.remove(earlier);
-        self.urgent = true;
         let come = kept.words.into_iter().map(|(_, come)| come);
-        self.replace(&come.collect::<String>(), false);
+        self.write(&come.collect::<String>(), false);
+        let item = self.queue.back_mut().expect("it was typed");
+        (item.closed, item.perhaps) = (true, kept.perhaps);
+        self.urgent = true;
+        self.save();
     }
 
     /// The user does not wait for the first edit that is not done. It leaves
@@ -347,20 +468,24 @@ impl Session {
                 self.requests.push(Request::Abandon { edit });
                 self.give_up()
             }
-            None => self.draft(false),
+            None => self.leave(false),
         };
         self.shown(step, None)
     }
 
     // Time.
 
-    /// The clock. It never goes back.
+    /// The clock, before anything else happens at that time. It never goes back.
     pub fn tick(&mut self, now: u64) {
-        self.now = self.now.max(now);
-        let now = self.now;
-        let late = |since| now - since >= SNAPSHOT_WITHIN;
-        if self.gap.is_some_and(late) && self.access != Access::Paused {
-            self.close();
+        let passed = now.saturating_sub(self.now);
+        self.now += passed;
+        if let Some(taken) = &mut self.gap
+            && self.access != Access::Paused
+        {
+            *taken += passed;
+            if *taken >= SNAPSHOT_WITHIN {
+                self.close();
+            }
         }
         self.save();
     }
@@ -382,22 +507,26 @@ impl Session {
         }
     }
 
-    /// Everything that is not known to be in the document.
+    /// Everything that is not known to be in the document, edit by edit.
     pub fn backup(&self) -> Vec<Kept> {
         let mut before = self.base().clone();
         let mut kept = Vec::new();
         for item in self.items().filter(|item| !item.is_empty()) {
             if let Some(changes) = item.changes() {
-                let (edit, words) = (Some(item.edit), words(changes, &before));
-                kept.push(Kept { edit, words });
+                kept.push(Kept {
+                    edit: Some(item.edit),
+                    perhaps: item.perhaps,
+                    words: words(changes, &before),
+                });
                 before.apply(changes).unwrap();
             }
         }
-        let drafts = self.drafts.iter();
-        let parts = drafts.flat_map(|draft| draft.perhaps.iter().chain(&draft.rest));
-        kept.extend(parts.map(|part| Kept {
-            edit: part.edit,
-            words: part.words.clone(),
+        let drafts = self.drafts.iter().flat_map(Draft::items);
+        kept.extend(drafts.map(|item| Kept {
+            // The others never went out.
+            edit: item.sent.then_some(item.edit),
+            perhaps: item.perhaps,
+            words: item.words.clone(),
         }));
         kept.extend(self.earlier.iter().cloned());
         kept
@@ -408,14 +537,18 @@ impl Session {
     /// The first edit goes to the host, if it can.
     pub fn submit(&mut self) -> Option<Submission> {
         while self.queue.front().is_some_and(Item::is_empty) {
-            // Others have done it already.
-            self.queue.pop_front();
+            // Others have done it already. The text below it is the same.
+            let done = self.queue.pop_front().unwrap();
+            let below = self.flight.as_ref().filter(|item| item.changes().is_some());
+            let below = below.map(|item| item.edit);
+            self.move_drafts(done.edit, below);
         }
         let ready = self.access == Access::ReadWrite && self.gap.is_none();
         if !ready || self.flight.is_some() {
             return None;
         }
-        let item = self.queue.pop_front()?;
+        let mut item = self.queue.pop_front()?;
+        (item.closed, item.sent) = (true, true);
         let submission = Submission {
             edit: item.edit,
             base: self.revision,
@@ -476,12 +609,9 @@ impl Session {
             // It ended before.
             Event::Refused { .. } | Event::Unknown { .. } => self.nothing(),
             Event::Access(access) => {
-                if self.access == Access::Paused {
-                    self.gap = self.gap.map(|_| self.now);
-                }
                 self.access = access;
                 match access {
-                    Access::ReadOnly => self.draft(false),
+                    Access::ReadOnly => self.leave(false),
                     _ => self.nothing(),
                 }
             }
@@ -563,7 +693,7 @@ impl Session {
 
     /// What the host said does not fit. The snapshot will say everything again.
     fn lose_track(&mut self) {
-        self.gap = Some(self.now);
+        self.gap = Some(0);
         self.held = Changes::identity(self.base().len());
         self.head = self.revision;
         let edit = self.in_flight();
@@ -571,7 +701,7 @@ impl Session {
     }
 
     fn refused(&mut self, then: Then) -> Changes {
-        let item = self.flight.take().expect("the edit is in flight");
+        let mut item = self.flight.take().expect("the edit is in flight");
         let leaves = then == Then::Draft || self.access == Access::ReadOnly;
         if leaves && item.changes().is_none() {
             // Nothing on screen depends on an undo that did not come.
@@ -579,10 +709,12 @@ impl Session {
         }
         // The host is done with the old number.
         self.urgent = true;
-        let edit = self.number();
-        self.queue.push_front(Item { edit, ..item });
+        let old = item.edit;
+        (item.edit, item.sent) = (self.number(), false);
+        self.move_drafts(old, Some(item.edit));
+        self.queue.push_front(item);
         let back = match leaves {
-            true => self.draft(false),
+            true => self.leave(false),
             false => self.nothing(),
         };
         back.then(&self.show_held()).unwrap()
@@ -592,7 +724,7 @@ impl Session {
     fn give_up(&mut self) -> Changes {
         let item = self.flight.as_ref().expect("an edit is in flight");
         let back = match item.changes() {
-            Some(_) => self.draft(true),
+            Some(_) => self.leave(true),
             // Nothing on screen depends on it.
             None => {
                 self.steps.insert(item.step);
@@ -607,7 +739,7 @@ impl Session {
     /// drafts.
     fn close(&mut self) {
         let screen = (self.view.clone(), self.selection);
-        self.draft(true);
+        self.leave(true);
         (self.view, self.selection) = screen;
         (self.closed, self.gap) = (true, None);
     }
@@ -615,37 +747,79 @@ impl Session {
     // The rule.
 
     /// The queue leaves the view for a draft, and with `all` the edit in flight
-    /// too, as a part of its own. Returns the step of the view.
-    fn draft(&mut self, all: bool) -> Changes {
-        let sent = joined(self.base().len(), &self.flight);
-        let before = self.base().changed(&sent).unwrap();
-        let queued = joined(before.len(), &self.queue);
-        self.queue.clear();
-        let part = |edit, changes: Changes, words: Words| {
-            (!words.is_empty()).then_some(Part {
-                edit,
-                changes,
-                words,
-            })
-        };
-        let away = sent.inverse(self.base()).unwrap();
-        let on_host = rebase(&queued, &away, First::Queued).unwrap().queued;
-        let rest = part(None, on_host, words(&queued, &before));
-        let mut back = queued.inverse(&before).unwrap();
-        let mut perhaps = None;
-        self.view = before;
+    /// too. Drafts that are on one of these edits go along, so that a draft is
+    /// always on the host's text or on an edit in the view. Returns the step of
+    /// the view.
+    fn leave(&mut self, all: bool) -> Changes {
+        let mut items = Vec::new();
+        let mut on = None;
         if all && let Some(item) = self.flight.take() {
             self.steps.insert(item.step);
-            let words = words(&sent, self.base());
-            perhaps = part(Some(item.edit), sent, words);
-            back = back.then(&away).unwrap();
-            self.view = self.base().clone();
+            items.push(item);
+        } else if let Some(item) = &self.flight {
+            on = item.changes().map(|_| item.edit);
         }
+        items.extend(self.queue.drain(..));
+        // Nothing on screen depends on an undo.
+        items.retain(|item| item.changes().is_some());
+        // Only the edit in flight is left there now.
+        let under = self
+            .base()
+            .changed(&joined(self.base().len(), &self.flight));
+        let under = under.unwrap();
+        let back = joined(under.len(), &items).inverse(&under).unwrap();
+        self.view = under.clone();
+
+        let (along, stay) = self.drafts.drain(..).partition(|draft: &Draft| {
+            let on = |item: &Item| Some(item.edit) == draft.on;
+            items.iter().any(on)
+        });
+        self.drafts = stay;
+        for mut draft in along {
+            let on = |item: &Item| Some(item.edit) == draft.on;
+            let behind = items.iter().position(on).unwrap() + 1;
+            let len = joined(under.len(), &items[..behind]).len_after();
+            draft.ride(joined(len, &items[behind..]));
+            let parts = draft.perhaps.into_iter().chain(draft.rest);
+            items.extend(parts.flat_map(|part| part.items));
+        }
+
+        items.retain(|item| !item.is_empty());
+        let mut text = under;
+        let first = items.iter().rposition(Item::may_be_there);
+        let rest = items.split_off(first.map_or(0, |last| last + 1));
+        let mut part = |mut items: Vec<Item>| {
+            let all = words(&joined(text.len(), &items), &text);
+            for item in &mut items {
+                let changes = item.changes().unwrap();
+                item.words = words(changes, &text);
+                text.apply(item.changes().unwrap()).unwrap();
+            }
+            (!all.is_empty()).then_some(Part { items, words: all })
+        };
+        let (perhaps, rest) = (part(items), part(rest));
         if perhaps.is_some() || rest.is_some() {
-            self.drafts.push(Draft { perhaps, rest });
+            self.drafts.push(Draft { on, perhaps, rest });
             self.urgent = true;
         }
         back
+    }
+
+    /// Drafts that were on one edit are now on another one, or on the host's
+    /// text. The text there is the same.
+    fn move_drafts(&mut self, from: u64, to: Option<u64>) {
+        for draft in &mut self.drafts {
+            if draft.on == Some(from) {
+                draft.on = to;
+            }
+        }
+    }
+
+    /// The text that drafts are on takes a step.
+    fn ride(drafts: &mut [Draft], on: Option<u64>, step: &Changes) {
+        for draft in drafts.iter_mut().filter(|draft| draft.on == on) {
+            draft.ride(step.clone());
+        }
     }
 
     /// Nothing is in flight any more, so what was held shows.
@@ -672,30 +846,29 @@ impl Session {
         names: &[NameRun],
         report: &Changes,
     ) -> Result<Changes, ChangeError> {
-        // A draft is a change of the host's text, not of the view.
-        let below = match self.drafts.is_empty() {
-            true => None,
-            false => Some(self.confirmed.correct(report)?),
+        let plain = self.drafts.iter().any(|draft| draft.on.is_none());
+        let below = match plain {
+            true => Some(self.confirmed.correct(report)?),
+            false => None,
         };
         let mut over = self.confirmed.take(shown, names, report)?;
         self.held = Changes::identity(self.base().len());
-        let carry = |changes: &mut Changes, over: &Changes, first| {
-            let rebased = rebase(changes, over, first).unwrap();
-            *changes = rebased.queued;
-            rebased.step
-        };
-        for draft in &mut self.drafts {
-            for part in [&mut draft.perhaps, &mut draft.rest].into_iter().flatten() {
-                let below = below.as_ref().expect("there are drafts");
-                carry(&mut part.changes, below, First::Step);
-            }
+        if let Some(below) = below {
+            Self::ride(&mut self.drafts, None, &below);
+        }
+        if let Some(edit) = self.in_flight() {
+            // It is in the host's text now, and what was typed on it is on
+            // that.
+            Self::ride(&mut self.drafts, Some(edit), &over);
+            self.move_drafts(edit, None);
         }
         let mut view = self.base().clone();
         for item in &mut self.queue {
-            if let Action::Edit(changes) = &mut item.action {
-                over = carry(changes, &over, First::Queued);
+            over = carry([&mut *item], over, First::Queued);
+            if let Some(changes) = item.changes() {
                 view.apply(changes).unwrap();
             }
+            Self::ride(&mut self.drafts, Some(item.edit), &over);
         }
         self.view = view;
         Ok(over)
@@ -707,8 +880,8 @@ impl Session {
 
     // For the tests.
 
-    /// The edits that are not in the host's text, with their numbers. An undo
-    /// has no change.
+    /// The edits in the view that are not in the host's text, with their
+    /// numbers. An undo has no change.
     pub fn pending(&self) -> impl Iterator<Item = (u64, Option<&Changes>)> {
         self.items().map(|item| (item.edit, item.changes()))
     }
@@ -754,6 +927,33 @@ fn joined<'a>(len: u32, items: impl IntoIterator<Item = &'a Item>) -> Changes {
         all = all.then(changes).unwrap();
     }
     all
+}
+
+/// Carries edits, each made on the text of the one before it, over a step of the
+/// text under the first. `first` is for those that may be in the document.
+/// Returns the step of the text behind the last one.
+fn carry<'a>(
+    items: impl IntoIterator<Item = &'a mut Item>,
+    mut step: Changes,
+    first: First,
+) -> Changes {
+    for item in items {
+        let first = match item.may_be_there() {
+            true => first,
+            false => First::Queued,
+        };
+        if let Action::Edit(changes) = &mut item.action {
+            let rebased = rebase(changes, &step, first).unwrap();
+            (*changes, step) = (rebased.queued, rebased.step);
+        }
+    }
+    step
+}
+
+/// The step that takes a part away from the text it is on.
+fn away(part: &Part, under: &Text) -> Changes {
+    let all = joined(under.len(), &part.items);
+    all.inverse(under).unwrap()
 }
 
 /// What a change does, in the words of the text it was made on.

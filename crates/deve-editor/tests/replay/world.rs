@@ -62,6 +62,31 @@ struct Typed {
     ids: Vec<Ident>,
     /// The scalars it deletes, as far as they are in the text before it.
     gone: BTreeSet<Ident>,
+    /// The host has not said what became of it.
+    sent: bool,
+    /// An earlier edit had this text, and the host has not said what became of
+    /// that.
+    perhaps: bool,
+}
+
+impl Typed {
+    fn is_empty(&self) -> bool {
+        self.ids.is_empty() && self.gone.is_empty()
+    }
+
+    fn may_be_there(&self) -> bool {
+        self.sent || self.perhaps
+    }
+
+    /// The text after the edit, as the session has it. It deletes exactly what
+    /// it deleted when the user made it, as far as that is still there.
+    fn on(&mut self, before: &[Ident], changes: &Changes) -> Vec<Ident> {
+        let there: BTreeSet<_> = before.iter().copied().collect();
+        let (after, gone) = apply(before, changes, &self.ids);
+        self.gone.retain(|id| there.contains(id));
+        assert_eq!(gone, self.gone, "the deletion hits its target");
+        after
+    }
 }
 
 /// What becomes of the edit in flight.
@@ -75,13 +100,8 @@ enum Goes {
     Dropped,
 }
 
-/// One part of a draft.
-#[derive(Clone, Debug, Default)]
-struct Left {
-    ids: Vec<Ident>,
-    /// What it deletes of the host's text.
-    gone: BTreeSet<Ident>,
-}
+/// An entry of a backup: its edit, its mark and its scalars.
+type Saved = (Option<u64>, bool, Vec<Ident>);
 
 #[derive(Debug)]
 pub struct World {
@@ -98,7 +118,7 @@ pub struct World {
     flight: Option<Typed>,
     queue: VecDeque<Typed>,
     /// The parts of the drafts: perhaps in the document, and not in it.
-    drafts: Vec<[Left; 2]>,
+    drafts: Vec<[Vec<Typed>; 2]>,
     /// When the user typed what.
     typed: BTreeMap<Ident, u64>,
     /// What the user typed and deleted before it was submitted.
@@ -116,7 +136,7 @@ pub struct World {
     done: BTreeSet<u64>,
     /// The last backup, also as edits and scalars.
     written: Vec<Kept>,
-    disk: Vec<(Option<u64>, Vec<Ident>)>,
+    disk: Vec<Saved>,
     /// The last call for a snapshot.
     resync: Option<Request>,
     /// What is held cannot be right, and nobody has seen it yet.
@@ -243,9 +263,10 @@ impl World {
             9 | 10 => self.answer(usize::from(a % 3)),
             11..=13 => self.other_writer(a, b),
             14 | 15 => self.deliver(usize::from(a % 4)),
-            16 => match a % 3 {
+            16 => match a % 6 {
                 0 => self.snapshot(),
                 1 => self.lose(),
+                4 if b.is_multiple_of(4) => self.discard(b),
                 _ if can_type => self.put_back(b),
                 _ => {}
             },
@@ -315,8 +336,11 @@ impl World {
                 .copied()
                 .collect();
         } else {
-            let undo = false;
-            self.queue.push_back(Typed { undo, ids, gone });
+            self.queue.push_back(Typed {
+                ids,
+                gone,
+                ..Typed::default()
+            });
         }
         if self.steps.last() != Some(&step) {
             self.steps.push(step);
@@ -352,9 +376,8 @@ impl World {
         let stored: BTreeSet<_> = self.idents.values().copied().collect();
         let mut parts = Vec::new();
         for (index, draft) in self.session.drafts.iter().enumerate() {
-            let ids = &self.drafts[index][0].ids;
-            let absent = !ids.is_empty() && ids.iter().all(|id| !stored.contains(id));
-            if draft.perhaps.is_some() && absent {
+            let mut ids = self.drafts[index][0].iter().flat_map(|typed| &typed.ids);
+            if draft.perhaps.is_some() && ids.all(|id| !stored.contains(id)) {
                 parts.push((index, true));
             }
             if draft.rest.is_some() {
@@ -364,22 +387,56 @@ impl World {
         let Some(&(index, perhaps)) = pick(&parts, draw) else {
             return;
         };
-        let left = std::mem::take(&mut self.drafts[index][usize::from(!perhaps)]);
-        let view: BTreeSet<_> = self.view.iter().copied().collect();
-        let before = self.session.drafts.len();
-        let (changes, step) = self.session.put_back(index, perhaps);
-        if self.session.drafts.len() < before {
-            let rest = self.drafts.remove(index);
-            assert!(
-                rest.iter().all(|left| left.ids.is_empty()),
-                "both parts are back"
-            );
+        let on = self.session.drafts[index].on;
+        let (_, step) = self.session.put_back(index, perhaps);
+        for mut typed in self.take_part(index, perhaps, !perhaps) {
+            typed.perhaps |= typed.sent;
+            typed.sent = false;
+            self.queue.push_back(typed);
         }
-        let gone = deleted(&self.view, &changes);
-        let still = left.gone.intersection(&view).copied();
-        assert_eq!(gone, still.collect(), "it deletes what it deleted");
-        self.made(&changes, left.ids, step);
-        self.note("draft put back");
+        self.steps.push(step);
+        (self.same_step, self.follow) = (false, None);
+        self.view = self.chain().pop().unwrap();
+        self.check();
+        self.note(match (on, perhaps) {
+            (Some(_), _) => "put back on its first part",
+            (_, true) => "put back, perhaps there",
+            (_, false) => "put back",
+        });
+    }
+
+    fn discard(&mut self, draw: u16) {
+        let drafts = self.session.drafts.iter().enumerate();
+        let parts = drafts.flat_map(|(index, draft)| {
+            let perhaps = draft.perhaps.iter().map(move |_| (index, true));
+            perhaps.chain(draft.rest.iter().map(move |_| (index, false)))
+        });
+        let Some(&(index, perhaps)) = pick(&parts.collect::<Vec<_>>(), draw) else {
+            return;
+        };
+        self.session.discard(index, perhaps);
+        for typed in self.take_part(index, perhaps, perhaps) {
+            self.given_up.extend(typed.ids);
+        }
+        self.check();
+        self.note("discarded");
+    }
+
+    /// Takes one part out of a draft. If the parts are `apart` now, what the
+    /// second one deleted in the first is not there for it any more.
+    fn take_part(&mut self, draft: usize, perhaps: bool, apart: bool) -> Vec<Typed> {
+        let [first, rest] = &mut self.drafts[draft];
+        if apart {
+            let ids: BTreeSet<_> = first.iter().flat_map(|typed| &typed.ids).collect();
+            for typed in &mut *rest {
+                typed.gone.retain(|id| !ids.contains(id));
+            }
+        }
+        let part = std::mem::take(if perhaps { first } else { rest });
+        if first.is_empty() && rest.is_empty() {
+            self.drafts.remove(draft);
+        }
+        part
     }
 
     fn abandon(&mut self, draw: u16) {
@@ -420,6 +477,7 @@ impl World {
         assert!(self.submitted.insert(submission.edit), "a new number");
         assert_eq!(submission.base, self.session.revision);
         self.flight = self.queue.pop_front();
+        self.flight.as_mut().unwrap().sent = true;
         let shown = match &submission.action {
             Action::Edit(changes) => {
                 assert!(!changes.is_identity());
@@ -902,36 +960,56 @@ impl World {
     // What must hold.
 
     /// The idents of the host's text at the editor's revision, and then with
-    /// each pending edit. A queued edit deletes exactly what it deleted when
-    /// the user made it, as far as it is still there.
+    /// each pending edit.
     fn chain(&mut self) -> Vec<Vec<Ident>> {
         let mut chain = vec![self.visible(self.session.revision as usize)];
         let mut typed = self.flight.iter_mut().chain(&mut self.queue);
         for (_, changes) in self.session.pending() {
             let typed = typed.next().expect("the world knows the edit");
             assert_eq!(typed.undo, changes.is_none());
-            let Some(changes) = changes else {
-                chain.push(chain.last().unwrap().clone());
-                continue;
-            };
             let before = chain.last().unwrap();
-            let there: BTreeSet<_> = before.iter().copied().collect();
-            let (after, gone) = apply(before, changes, &typed.ids);
-            let still = typed.gone.intersection(&there).copied();
-            assert_eq!(gone, still.collect(), "the deletion hits its target");
-            typed.gone = gone;
+            let after = match changes {
+                Some(changes) => typed.on(before, changes),
+                None => before.clone(),
+            };
             chain.push(after);
         }
         assert!(typed.next().is_none(), "the session has the edit");
         chain
     }
 
+    /// The same for the drafts, each on the text that it is on. What a draft
+    /// deletes and is still in the view, it finds there.
+    fn check_drafts(&mut self, chain: &[Vec<Ident>]) {
+        assert_eq!(self.session.drafts.len(), self.drafts.len());
+        let shown: BTreeSet<_> = chain.last().unwrap().iter().collect();
+        for (draft, left) in self.session.drafts.iter().zip(&mut self.drafts) {
+            let on = draft.on.map_or(0, |on| {
+                let mut view = self.session.pending();
+                1 + view.position(|item| item.0 == on).expect("it is there")
+            });
+            let mut text = chain[on].clone();
+            for (part, left) in [&draft.perhaps, &draft.rest].into_iter().zip(left) {
+                let items = part.iter().flat_map(|part| part.items());
+                let mut left = left.iter_mut();
+                for (_, changes) in items {
+                    let typed = left.next().expect("the world knows the edit");
+                    let mut lost = typed.gone.iter().filter(|id| !text.contains(id));
+                    assert!(lost.all(|id| !shown.contains(id)), "it is on its edit");
+                    text = typed.on(&text, changes.unwrap());
+                }
+                assert!(left.next().is_none(), "the draft has the edit");
+            }
+        }
+    }
+
     /// One call of the session that is not the user's own change of the text.
     fn play(&mut self, goes: Goes, act: impl FnOnce(&mut Session) -> Changes) {
         let old = self.view.clone();
-        let mut chain = self.chain();
+        let chain = self.chain();
         let caret = self.session.selection;
-        let drafts = self.session.drafts.len();
+        let numbers: Vec<_> = self.session.pending().map(|item| item.0).collect();
+        let on: Vec<_> = self.session.drafts.iter().map(|draft| draft.on).collect();
         let step = act(&mut self.session);
         if self.poisoned && self.session.in_flight().is_none() {
             // The edit has ended, and what was held did not fit.
@@ -941,62 +1019,33 @@ impl World {
         }
         self.poisoned &= self.session.gap.is_none();
 
-        // Where the edit in flight went.
-        let mut perhaps = None;
+        // What left the view: the edit in flight, and the queue.
+        let mut left = Vec::new();
         let flight = match goes {
-            Goes::Stays => self.flight.clone(),
+            Goes::Stays => None,
             _ => self.flight.take(),
         };
-        if let Some(flight) = flight {
-            let on = chain.remove(0);
-            if goes == Goes::Queued {
-                chain.insert(0, on);
-                self.queue.push_front(flight);
-            } else if goes == Goes::Perhaps && !flight.undo {
-                let gone = on.iter().filter(|id| flight.gone.contains(id));
-                let words = (self.string(gone), self.string(&flight.ids));
-                let (ids, gone) = (flight.ids, flight.gone);
-                perhaps = Some((Left { ids, gone }, words));
+        if let Some(mut flight) = flight {
+            match goes {
+                Goes::Queued => {
+                    flight.sent = false;
+                    self.queue.push_front(flight);
+                }
+                Goes::Perhaps if !flight.undo => left.push(flight),
+                _ => {}
             }
         }
-
-        // Whether the queue became a draft.
         let queued = self.session.pending().count() - usize::from(self.flight.is_some());
-        let mut rest = None;
         if queued < self.queue.len() {
             assert_eq!(queued, 0, "all of it or nothing");
-            let pulled = std::mem::take(&mut self.queue);
-            let ids: BTreeSet<_> = pulled.iter().flat_map(|typed| &typed.ids).collect();
-            let (left, dropped): (Vec<Ident>, Vec<Ident>) =
-                ids.into_iter().partition(|id| old.contains(id));
-            self.given_up.extend(dropped);
-            let ids: Vec<_> = old.iter().filter(|id| left.contains(id)).copied().collect();
-            let gone: Vec<_> = chain[0].iter().filter(|id| !old.contains(id)).collect();
-            let words = (self.string(gone.iter().copied()), self.string(&ids));
-            let gone = gone.into_iter().copied().collect();
-            rest = Some((Left { ids, gone }, words));
+            left.extend(self.queue.drain(..));
             let asked = matches!(goes, Goes::Queued | Goes::Perhaps) || self.leaves;
             assert!(
                 asked || self.session.access == Access::ReadOnly,
                 "every place is known"
             );
         }
-        let is_empty = |part: &(Left, (String, String))| part.1.0.is_empty() && part.1.1.is_empty();
-        let perhaps = perhaps.filter(|part| !is_empty(part));
-        let rest = rest.filter(|part| !is_empty(part));
-        if perhaps.is_some() || rest.is_some() {
-            assert_eq!(self.session.drafts.len(), drafts + 1, "a draft");
-            let draft = self.session.drafts.last().unwrap();
-            let found = [&draft.perhaps, &draft.rest];
-            for (found, part) in found.into_iter().zip([&perhaps, &rest]) {
-                let found = found.as_ref().map(|part| flat(&part.words));
-                assert_eq!(found, part.as_ref().map(|part| part.1.clone()));
-            }
-            let left = |part: Option<(Left, _)>| part.map(|part| part.0).unwrap_or_default();
-            self.drafts.push([left(perhaps), left(rest)]);
-        } else {
-            assert_eq!(self.session.drafts.len(), drafts, "no draft");
-        }
+        self.left(&chain, &numbers, &on, left);
 
         if !self.session.closed {
             self.view = self.chain().pop().unwrap();
@@ -1009,6 +1058,77 @@ impl World {
         };
         self.check_step(&old, caret, &step, sure);
         self.check();
+    }
+
+    /// The last edits of the view left it. They must be one draft now, and the
+    /// drafts that were on them with it. `numbers` and `on` are from before,
+    /// and so is the chain of texts.
+    fn left(
+        &mut self,
+        chain: &[Vec<Ident>],
+        numbers: &[u64],
+        on: &[Option<u64>],
+        mut left: Vec<Typed>,
+    ) {
+        let start = numbers.len() - left.len();
+        let marked = |typed: &Typed| !typed.undo && !typed.is_empty() && typed.may_be_there();
+        let split = left.iter().rposition(marked).map_or(0, |last| last + 1);
+        let texts = [start, start + split, numbers.len()].map(|at| &chain[at]);
+        // What a draft deletes that joins can be gone behind its place.
+        let mut there: BTreeSet<_> = chain.last().unwrap().iter().copied().collect();
+        let mut joins = 0;
+        for (index, on) in on.iter().enumerate() {
+            if on.is_some_and(|on| numbers[start..].contains(&on)) {
+                let draft = self.drafts.remove(index - joins);
+                for mut typed in draft.into_iter().flatten() {
+                    typed.gone.retain(|id| there.remove(id));
+                    there.extend(&typed.ids);
+                    left.push(typed);
+                }
+                joins += 1;
+            }
+        }
+        left.retain(|typed| !typed.undo && !typed.is_empty());
+        let split = left.iter().rposition(marked).map_or(0, |last| last + 1);
+        let rest = left.split_off(split);
+
+        let mut words = Vec::new();
+        let parts = [left, rest].map(|part| {
+            let net = net(&part);
+            let is_there = net.iter().any(|ids| !ids.is_empty());
+            words.push(is_there.then(|| net.map(|ids| self.string(&ids))));
+            if is_there {
+                return part;
+            }
+            // Typed, and deleted again.
+            self.given_up
+                .extend(part.into_iter().flat_map(|typed| typed.ids));
+            Vec::new()
+        });
+        if words.iter().any(Option::is_some) {
+            let draft = self.session.drafts.last().expect("a draft");
+            let found = [&draft.perhaps, &draft.rest].map(|part| Some(flat(&part.as_ref()?.words)));
+            if joins == 0 {
+                // In the order of the text.
+                for (index, words) in words.iter_mut().enumerate() {
+                    let not_in = |one: &[Ident], other: &[Ident]| {
+                        self.string(one.iter().filter(|id| !other.contains(id)))
+                    };
+                    let (before, after) = (texts[index], texts[index + 1]);
+                    *words = words
+                        .take()
+                        .map(|_| [not_in(before, after), not_in(after, before)]);
+                }
+                assert_eq!(found.to_vec(), words);
+            } else {
+                let sorted =
+                    |words: &Option<[String; 2]>| words.clone().map(|words| words.map(sort));
+                assert!(found.iter().map(sorted).eq(words.iter().map(sorted)));
+                self.note("a draft joins another");
+            }
+            self.drafts.push(parts);
+        }
+        assert_eq!(self.session.drafts.len(), self.drafts.len(), "a draft");
     }
 
     /// Claims 1 and 3 for one step.
@@ -1060,21 +1180,12 @@ impl World {
     /// After every event.
     fn check(&mut self) {
         self.session.check();
+        let chain = self.chain();
         if !self.session.closed {
-            let chain = self.chain();
             assert_eq!(chain.last(), Some(&self.view));
         }
         assert_eq!(self.session.view.to_string(), self.string(&self.view));
-        // A draft deletes what it always did, as far as the host still has it.
-        let base = self.visible(self.session.revision as usize);
-        let there: BTreeSet<_> = base.iter().copied().collect();
-        for (draft, left) in self.session.drafts.iter().zip(&mut self.drafts) {
-            for (part, left) in [&draft.perhaps, &draft.rest].into_iter().zip(left) {
-                let gone = part.as_ref().map(|part| deleted(&base, &part.changes));
-                left.gone.retain(|id| there.contains(id));
-                assert_eq!(gone.unwrap_or_default(), left.gone, "a draft's deletion");
-            }
-        }
+        self.check_drafts(&chain);
         // A step can be undone as long as something of it is in the document.
         for step in &self.steps {
             let stored = self.ledger.ops_of(USER, *step).next().is_some();
@@ -1090,26 +1201,30 @@ impl World {
         if self.written == self.session.backup() {
             // Also if the user typed a deleted letter again.
             self.disk = self.unsure();
-            let words = self.written.iter();
-            let words = words.map(|kept| (kept.edit, flat(&kept.words).1));
-            let ids = self.disk.iter();
-            assert!(words.eq(ids.map(|kept| (kept.0, self.string(&kept.1)))));
+            let kept = self.written.iter();
+            let kept = kept.map(|kept| (kept.edit, kept.perhaps, flat(&kept.words)[1].clone()));
+            let disk = self.disk.iter();
+            let disk = disk.map(|(edit, perhaps, ids)| (*edit, *perhaps, self.string(ids)));
+            assert!(kept.eq(disk));
         }
         self.after_a_crash();
     }
 
     /// What the user typed and nobody has said to be in the document, with the
     /// edits that have it.
-    fn unsure(&self) -> Vec<(Option<u64>, Vec<Ident>)> {
+    fn unsure(&self) -> Vec<Saved> {
         let typed = self.flight.iter().chain(&self.queue);
-        let pending = self.session.pending().zip(typed);
-        let pending = pending.filter(|(item, _)| item.1.is_some_and(|c| !c.is_identity()));
-        let pending = pending.map(|(item, typed)| (Some(item.0), typed.ids.clone()));
-        let drafts = self.session.drafts.iter().zip(&self.drafts);
-        let parts =
-            drafts.flat_map(|(draft, ids)| [&draft.perhaps, &draft.rest].into_iter().zip(ids));
-        let parts = parts.filter_map(|(part, ids)| Some((part.as_ref()?.edit, ids.ids.clone())));
-        pending.chain(parts).collect()
+        let view = self.session.pending().zip(typed);
+        let view = view.filter(|(item, _)| item.1.is_some_and(|c| !c.is_identity()));
+        let view = view.map(|(item, typed)| (Some(item.0), typed));
+        let parts = self.session.drafts.iter();
+        let parts = parts.flat_map(|draft| draft.perhaps.iter().chain(&draft.rest));
+        let items = parts.flat_map(|part| part.items());
+        let drafts = items.zip(self.drafts.iter().flatten().flatten());
+        let drafts = drafts.map(|(item, typed)| (typed.sent.then_some(item.0), typed));
+        let all = view.chain(drafts);
+        all.map(|(edit, typed)| (edit, typed.perhaps, typed.ids.clone()))
+            .collect()
     }
 
     /// If the client dies now, there are the document and the last backup. The
@@ -1117,7 +1232,7 @@ impl World {
     /// there twice, and only what was typed just now is not there.
     fn after_a_crash(&self) {
         let mut there: BTreeSet<_> = self.idents.values().copied().collect();
-        for (edit, ids) in &self.disk {
+        for (edit, _, ids) in &self.disk {
             if edit.is_none_or(|edit| !self.done.contains(&edit)) {
                 for id in ids {
                     assert!(there.insert(*id), "{id} comes back twice");
@@ -1135,7 +1250,7 @@ impl World {
 
     /// Time passes.
     fn pass(&mut self, time: u64) {
-        let late = |since| self.now + time - since >= SNAPSHOT_WITHIN;
+        let late = |taken| taken + time >= SNAPSHOT_WITHIN;
         if self.session.gap.is_some_and(late) && self.session.access != Access::Paused {
             self.snapshot();
         }
@@ -1165,8 +1280,8 @@ impl World {
         let stored: Vec<_> = self.idents.values().copied().collect();
         let unique: BTreeSet<_> = stored.iter().copied().collect();
         assert_eq!(unique.len(), stored.len(), "nothing is doubled");
-        let drafts = self.drafts.iter().flatten();
-        let drafts: BTreeSet<_> = drafts.flat_map(|left| &left.ids).collect();
+        let drafts = self.drafts.iter().flatten().flatten();
+        let drafts: BTreeSet<_> = drafts.flat_map(|typed| &typed.ids).collect();
         for id in self.typed.keys() {
             let safe = unique.contains(id) || drafts.contains(id);
             assert!(safe || self.given_up.contains(id), "{id} is lost");
@@ -1204,12 +1319,13 @@ impl World {
                 }
                 let paused = Event::Access(Access::Paused);
                 self.play(Goes::Stays, |session| session.take(paused));
+                let taken = self.session.gap.unwrap();
                 self.now += 10 * SNAPSHOT_WITHIN;
                 self.session.tick(self.now);
                 assert!(!self.session.closed, "a pause does not count");
                 let back = Event::Access(Access::ReadWrite);
                 self.play(Goes::Stays, |session| session.take(back));
-                self.now += SNAPSHOT_WITHIN - 1;
+                self.now += SNAPSHOT_WITHIN - 1 - taken;
                 self.session.tick(self.now);
                 assert!(!self.session.closed, "there is time left");
                 self.now += 1;
@@ -1248,13 +1364,22 @@ impl World {
     }
 }
 
-/// What a change deletes.
-fn deleted(before: &[Ident], changes: &Changes) -> BTreeSet<Ident> {
-    let ranges = changes.hunks().map(|hunk| {
-        let at = hunk.at.0 as usize;
-        &before[at..at + hunk.deleted as usize]
-    });
-    ranges.flatten().copied().collect()
+/// What some edits delete together, and what they leave.
+fn net(edits: &[Typed]) -> [BTreeSet<Ident>; 2] {
+    let mut net = <[BTreeSet<Ident>; 2]>::default();
+    for typed in edits {
+        let own = |id: &&Ident| !net[1].remove(*id);
+        let gone: Vec<_> = typed.gone.iter().filter(own).collect();
+        net[0].extend(gone);
+        net[1].extend(&typed.ids);
+    }
+    net
+}
+
+fn sort(text: String) -> String {
+    let mut letters: Vec<_> = text.chars().collect();
+    letters.sort_unstable();
+    letters.into_iter().collect()
 }
 
 /// The list after the changes, and what they delete. `ids` are for the
@@ -1297,8 +1422,9 @@ fn kept(step: &Changes) -> Vec<(usize, usize)> {
 }
 
 /// Everything deleted, and everything inserted.
-fn flat(words: &Words) -> (String, String) {
-    words.iter().cloned().unzip()
+fn flat(words: &Words) -> [String; 2] {
+    let (gone, come) = words.iter().cloned().unzip();
+    [gone, come]
 }
 
 fn pick<T>(all: &[T], draw: u16) -> Option<&T> {

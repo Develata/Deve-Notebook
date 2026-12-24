@@ -17,8 +17,9 @@ pub struct Rebased {
 pub enum First {
     /// The queued text, so that text on screen stays before a caret behind it.
     Queued,
-    /// The step's. For a draft, whose own text can come in with the step: what
-    /// was typed behind it then stays behind it.
+    /// The step's. For text that left the screen and may be in the document: it
+    /// can come in with the step, and what was typed behind it then stays
+    /// behind it.
     Step,
 }
 
