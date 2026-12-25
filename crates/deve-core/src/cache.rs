@@ -1259,6 +1259,22 @@ mod tests {
         view.expect("t0 is admitted").0
     }
 
+    #[test]
+    fn a_valid_range_can_still_leave_the_wrong_length() {
+        let view = text_view();
+        assert_eq!(view.visible_len(), 2);
+        let mut edits = RunEdits::default();
+        // A spurious deletion is in range and has no source to resolve.
+        // Only the comparison against the final replica can reject it.
+        deve_ledger::store::ChangeSink::delete(&mut edits, 0, 1);
+        for publish in [false, true] {
+            assert!(matches!(
+                edits.finish(&view, 2, publish),
+                Err(StoreError::StoreCorrupt("stream run"))
+            ));
+        }
+    }
+
     fn empty(position: DeliveryPosition) -> Views {
         Views {
             budget: u64::MAX,

@@ -876,6 +876,87 @@ fn views_undo_and_revert_restore_source_runs() {
 }
 
 #[test]
+fn views_undo_uses_the_restored_length_for_the_next_delete() {
+    let w = World::build();
+    let doc = id(&w, "c0");
+    let scope = Scope::Document(doc);
+    let base = w.get("t0");
+    let author = support::actor("E");
+    let change = |parent: OpId, intent, payload| {
+        let mut op = w.get("tX").op.clone();
+        op.parents = [parent].into();
+        op.author = author;
+        op.intent = IntentId::from_u64(intent);
+        op.payload = payload;
+        signed(op, "D1")
+    };
+    // One intent turns "ab" into "b" followed by three Unicode scalars.
+    // Undo restores the earlier 'a' first. Its following deletion then
+    // ends at position 5, one past the length at the start of the event.
+    let delete = change(base.id, 9000, Payload::Delete { pos: 0, len: 1 });
+    let insert = change(
+        delete.id,
+        9000,
+        Payload::Insert {
+            pos: 1,
+            text: "🦀e\u{301}".into(),
+        },
+    );
+    let undo = change(
+        insert.id,
+        9001,
+        Payload::Undo {
+            target: deve_model::IntentKey {
+                author,
+                intent: insert.op.intent,
+            },
+        },
+    );
+    let (_dir, mut hot) = engine(u64::MAX);
+    let (_cold_dir, mut cold) = engine(0);
+    for e in [&mut hot, &mut cold] {
+        admit_names(e, &w, &["g1", "c0", "t0"]);
+        admit(e, &[&delete, &insert]);
+    }
+    let listener = hot.subscribe(MAIN, scope).unwrap();
+    let mut client = scalars(&document(&mut hot, MAIN, &At::Tip, doc).1);
+    let a = (base.id, 0, 'a', base.op.author);
+    let b = (base.id, 1, 'b', base.op.author);
+    assert_eq!(
+        client,
+        [
+            b,
+            (insert.id, 0, '🦀', author),
+            (insert.id, 1, 'e', author),
+            (insert.id, 2, '\u{301}', author),
+        ]
+    );
+    admit(&mut cold, &[&undo]);
+    let slice = deliver(&mut hot, &[&undo]);
+    let event = listener.try_recv().unwrap();
+    admitted_event(&slice, &event);
+    let [delta] = event.views.as_slice() else {
+        panic!("one changed document")
+    };
+    assert_eq!((delta.branch, delta.scope), (MAIN, scope));
+    assert_eq!(delta.version, [undo.id].into());
+    let ViewDelta::Text(edits) = &delta.delta else {
+        panic!("document event")
+    };
+    // Check the witness still visits the intended intermediate state.
+    assert!(matches!(
+        edits.as_slice(),
+        [
+            TextChange::Insert { pos: 0, .. },
+            TextChange::Delete { pos: 2, len: 3 }
+        ]
+    ));
+    apply_text(&mut client, edits);
+    assert_eq!(client, [a, b]);
+    assert_document_pages(&mut hot, &mut cold, doc, &delta.version, &[a, b]);
+}
+
+#[test]
 fn views_three_branches_consume_one_commit_and_rope_edits() {
     let w = World::build();
     let (_dir, mut e) = engine(u64::MAX);
