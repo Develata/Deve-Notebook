@@ -464,6 +464,8 @@ lane = "pr"
 features = ["deve-core/testkit"]
 tests = [
   { binary = "deve-core::views", test = "commits::views_three_branches_consume_one_commit_and_rope_edits" },
+  { binary = "deve-core::views", test = "commits::views_large_batch_preserves_all_ids_for_both_interests" },
+  { binary = "deve-core::views", test = "commits::views_undo_and_revert_restore_source_runs" },
   { binary = "deve-core::views", test = "commits::views_random_delivery_commit_condition_v" },
   { binary = "deve-core::views", test = "commits::views_abbreviated_commit_updates_resident_views" },
 ]
@@ -517,7 +519,10 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-tests = [{ binary = "deve-core::views", test = "commits::views_second_update_corruption_stops_without_partial_events" }]
+tests = [
+  { binary = "deve-core::views", test = "commits::views_second_update_corruption_stops_without_partial_events" },
+  { binary = "deve-core::views", test = "streams::live::an_unwatched_update_still_validates_its_runs" },
+]
 
 [[flows]]
 id = "engine_view_update_storage_error"
