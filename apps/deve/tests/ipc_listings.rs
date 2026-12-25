@@ -1179,8 +1179,6 @@ fn a_redo_is_listed_as_a_revert_whose_targets_are_cut_between_them() {
 fn a_history_cursor_over_a_store_put_back_is_refused_and_the_listing_starts_again() {
     run(async {
         let f = Fixture::initialized();
-        let ledger = f.store.join("ledger.redb");
-        let before = f.base.path().join("before");
         let host = f.start();
         let (mut c, _) = host.client().await;
         let doc = make(&f, &mut c, 2, NodeKind::Doc, NodeId::ROOT, "a", &[]).await;
@@ -1188,7 +1186,7 @@ fn a_history_cursor_over_a_store_put_back_is_refused_and_the_listing_starts_agai
         drop(c);
         drop(host);
         // Copy only closed stores.
-        std::fs::copy(&ledger, &before).unwrap();
+        let before = f.backup();
 
         let host = f.start_with(|config, _| config.reads.units.history = 1);
         let (mut c, _) = host.client().await;
@@ -1199,7 +1197,7 @@ fn a_history_cursor_over_a_store_put_back_is_refused_and_the_listing_starts_agai
         assert_eq!(heads, [more]);
         drop(c);
         drop(host);
-        std::fs::copy(&before, &ledger).unwrap();
+        f.restore(&before);
 
         let host = f.start();
         let (mut c, _) = host.client().await;

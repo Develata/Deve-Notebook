@@ -1,13 +1,13 @@
 # What a damaged store may answer
 
 - **Phase:** 2, a part of its own after P6's step 1 and before P8's phase exit.
-- **Status: accepted (D119, 2026-12-24),** all three decisions as recommended. Nothing of it is built in the product yet. This is the second version, reviewed twice. The first version patched redb. Two cross-model reviews found that such a patch leaves ways past the check, and that the theorem was wrong as stated ([record](../research/2026-12-24-damaged-store/reviews.md)). This version has another mechanism. Two fresh Opus agents, the same model family as the author, reviewed it one after the other. Each found four blockers, none of the second four in the design; all are answered here, and the last answers have not been reviewed. Codex's safety filter stopped its three runs, so **no cross-model review of this version exists**. The code gets one (D118).
+- **Status: accepted (D119, 2026-12-24),** all three decisions as recommended. Implemented for review on 2026-12-25. The first version patched redb. Two cross-model reviews found ways past that check and a flaw in the original theorem ([record](../research/2026-12-24-damaged-store/reviews.md)). Two Opus agents of the author's model family reviewed the replacement design and each found four blockers. The answers to the last four await verification with the code. **The independent cross-model review of the implementation and proofs (D118), full gates and acceptance measurements remain open.**
 - **It amends,** with the code: the error rule of D78 (`2-p5.md`, "Errors on a damaged store", accepted in D79) one sentence of S1 §9, and S1 §1 (`2-s1.md`): opening and closing gain a step, and a closed store has a second file. Making a store also removes an old table.
 - **Evidence:** [the experiment](../research/2026-12-24-damaged-store/README.md), on `be8fd7c13` with redb 5.0.0.
 
 ## The result in short
 
-- **Today a damaged page gives wrong answers without a word.** Of 1,419 damaged files, today's code answered at least one question wrongly on 655. When the damage came while the store was open, on 992.
+- **At the experiment baseline a damaged page gave wrong answers without a word.** Of 1,419 damaged files, the old code answered at least one question wrongly on 655. When the damage came while the store was open, on 992.
 - **The remedy sits below redb, not inside it.** Our storage backend remembers a checksum of each block that the process has read or written. A block comes back as it was, or as an error. redb is used as released.
 - **Then the disk is an honest one,** as far as any program above it can tell, and it is enough to be sure of the file once, when it is opened: nothing can change behind it.
 - **On the same files: 0 wrong answers and 0 panics,** also for damage in the middle of a transaction, where the patched redb wrote wrong data down for good.
@@ -52,7 +52,7 @@ A **remembering disk** stands between redb and the file. It is a `StorageBackend
 | | |
 |---|---|
 | Stored bytes of the ledger | unchanged; one new file beside it while the store is closed |
-| Code | about 200 lines of ours in `deve-ledger`; no change to redb and no new dependency (the prototype uses SHA-256, cut to 128 bits) |
+| Code | `deve-ledger/src/store/guard.rs` and `guard/table.rs`, using the existing SHA-256 implementation and the first 16 bytes of each digest. No change to redb or dependencies |
 | Memory | 16 bytes for each block: 4 MiB for a file of 1 GiB |
 | Work | one checksum for each block that redb reads from or writes to the file; nothing on a hit in redb's cache. Reads from several threads take turns; the product has one |
 | Close | one more sync of the file, then the table is written, 1/256 of the file, with a sync of it and of the directory. On iOS that is each suspend (ADR 0027) |
@@ -73,11 +73,13 @@ Neither time nor memory was measured (D68).
 - **H2 (redb).** On an honest disk whose image holds commit `k`, redb answers and commits as on a sound store with content `C_k`. A read transaction sees one commit, whatever else runs or fails beside it. This is redb's own correctness. It does not depend on what lies in pages that are not reachable, since redb writes a page before it reads it again, nor on the unused bytes of a page, which its checksum leaves out.
 - **H3 (errors stop).** Our code makes no answer of a storage error. A call that meets one sets the store's stop, and no call begins after that. A write is answered only after its commit was synced.
 
-**Lemma 1 (a disk that remembers is honest).** Up to its first error, every run on the remembering disk is a run on an honest disk, with some image `I`. After it, each call ends in that error.
+**Lemma 1 (a disk that remembers is honest).** Up to its first error, every run on the remembering disk is a run on an honest disk, with some image `I`. Afterwards every data access through that backend ends in the first error. Close still releases the file lock.
 
 *Proof.* The calls reach the disk one after the other, by its lock. Let `I` have the length that was found first, and let `I(b)` be the first value read from `b`, if `b` was read before it was written; otherwise any value. By induction on the calls, a read that is answered has the checksum of the last value written to `b`, of zeros, or of `I(b)`, and by H1 it is that value. The second sentence is the state *off*. ∎
 
 Nothing is assumed about the program. That is what the patch could not have: it had to find each place where redb reads.
+
+**In the code.** [`Guard::call`](../../crates/deve-ledger/src/store/guard.rs) serializes length checks, reads, writes, resizes and syncs, including recording the first fault. Partial reads check whole enclosing blocks. For a partial write, check the old blocks, substitute just the bytes being written and remember the resulting whole blocks. After a shrink the suffix is forgotten. A later extension starts at zeros. Tentative entries made before a failed write or resize can never be used because the same lock covers switching off. The all-zero entry denotes an unseen block. Computing that value for a real block is an error. H1 covers the table's own checksum as well as block and page checksums. None of this covers damaged process memory.
 
 **Lemma 2 (opening fixes the content).** If the store opens, the image `I` of lemma 1 holds a commit `k`. If it was opened with a table, `k` is the last commit before the table was written.
 
@@ -86,11 +88,17 @@ Nothing is assumed about the program. That is what the patch could not have: it 
 - *Without a table.* redb's full check has read every page reachable from the selected root and compared it with the checksum in the page above, and the root with the one in its slot. The sizes in the header were compared too; the counts of regions must give the length of the file, or redb computes them from it. By H1 the bytes that these checksums cover are those that were written for that commit, and by lemma 1 no later read gives anything else.
 - *With a table.* Only a sound disk writes one. So the session that wrote it had opened, and met no error. By induction its image held a commit, and by H2 the file, as its disk saw it, held the last one, `n`, when it was closed. The table has the checksum of each block that was read or written since the last full check. A block without an entry was not, so it is not reachable in `n`: the check read what was reachable then, and what became reachable later was written. The first read of every other block is compared with its entry. So `I` holds `n`. ∎
 
+**Witness and publication order.** In the table case choose the previously witnessed bytes for the blocks lemma 1 left arbitrary that have an entry. In the full-check case rely on redb 5.0.0's verified root selection and traversal (H2). [Opening](../../crates/deve-ledger/src/store/lifecycle.rs) checks bytes 12–23 of the header for this builder's three fixed sizes and remembers the entire first block. Only success of `create_with_backend` gives permission to leave a table. Earlier redb cleanup cannot publish one. A partial or unreadable table contributes no entries to the full check.
+
+As in S1, this uses one store directory per ledger, working file locks, atomic same-directory rename and the specified durability of file and directory syncs. The directory publication lock serializes openers through acquisition of redb's lock. The data-file lock excludes another owner from a successful probe until close. With that lock held, close syncs the ledger before [publishing the table](../../crates/deve-ledger/src/store/guard/table.rs). A crash before rename leaves at most an ignored temporary file. After rename either the complete table or no table survives. At the next open the old name is durably absent before any ledger write. A crash before that point leaves the ledger unchanged. A deliberate file replacement outside the protocol can invalidate freshness even with checksums.
+
 **Theorem (two answers).** Let H1 to H3 hold, and let the store be open with content `C_k`. Every call that is answered has the answer of a sound store with content `C_k` to the same calls on the same schedule. Every other call ends in an error.
 
 *Proof.* Let `e` be the first error of the disk. A call that was answered before `e` belongs to a run on an honest disk that holds commit `k` (lemmas 1 and 2), so its answer is that of the sound store (H2). A call that is answered after `e` had begun before the stop and met no error itself (H3). If it writes, its commit was synced (H3), and so before `e`, since after `e` the disk is off. What it reads belongs to one commit that was complete before `e`, and comes from the disk before `e` or from redb's cache. So its answer is the same as if `e` had not come yet. ∎
 
 A commit that ends in an error may have happened or not, as today.
+
+**First error.** The writer and all readers share [`Stop`](../../crates/deve-ledger/src/store/stop.rs) with the backend. Its first disk failure rejects future admissions. A call in flight cannot turn a swallowed failure into an answer, even when redb reports only `PreviousIo` on close. A typed backend marker carries a comparison failure through redb's storage and commit errors. An OS I/O error retains its kind and any errno. This includes `InvalidData` from the file itself. The lock and close operations still release resources.
 
 **Proposition 3 (what no check of the file can see).** Let a checker look at the file only, and accept each file that the store may leave behind. Then it accepts the file as it was after an earlier commit.
 
@@ -153,3 +161,25 @@ On macOS arm64, `cargo test --locked -p deve-ledger --features store,testkit --t
 - **Matrix:** a row for a damaged page under the host, which reports `StoreCorrupt` and stops.
 - **Measured once, at acceptance:** the memory of the table, a commit, an open and a close.
 - **Review:** cross-model, of the code with the proofs beside it (D118).
+
+## Implementation checks (macOS arm64, 2026-12-25)
+
+**Negative controls.** On `6cc988331`, changing one bit of a recorded receipt's digest returned `RequestConflict` for the original request. Changing header byte 10 did not cause the required refusal. The two tests in [damage.rs](../../crates/deve-core/tests/commands/damage.rs) failed before the fix and pass with it. In a second control, temporarily skipping the remembered-block comparison in the test build made the real IPC reader receive a JSON result of `RequestConflict` instead of `StoreCorrupt`. Restoring the check restored the expected failure of the read. No comparison switch remains.
+
+**Disk and transaction.** The normal tests use a small synthetic signed history and two different 4 KiB blocks of its last edit. Each block is unchanged, has a bit flipped or is put back to its previous contents. Each of the eight nonempty combinations gets 32 fresh first calls, both before and after open. These are the four product queries from the experiment, a scan of each of 27 tables including `meta`, and one signed write. There is also a sequence on one handle. Each successful answer is compared immediately. On restart the observed rows must all fit the same allowed commit. Missing and unreadable tables, corruption of the table alone and together with a page, and an older backup put over another close are covered. Each bit in header bytes 0–31 is tried with a table, without a table and on the file as it stood after a commit before closing. A refused open is tried again.
+
+The [testkit probe](../../crates/deve-ledger/src/store/damage.rs) sets redb's cache to zero in its thread for the cold cases. It detects actual writes read back before sync. On this fixture there were 35 such writes. It tries a bit flip and a dropped write at each, also scheduling a second fault on the next write. Stopping on the first fault can prevent the second. The test checks that paired injections actually occur. This exposed `PreviousIo` on close. The tests now check the first cause on close as well as on the failed operation, including a full disk. The regression suite uses these bounded cases. The 1,419 files belong to the earlier experiment.
+
+**Crash and host.** [The kill driver](../../crates/deve-ledger/tests/crash/tests.rs) checks the file names, the need for a full scan and all table rows after SIGKILL at nine points from reading the old table to syncing the new name. Creation also starts with a stale table. A failed table write still leaves the committed data. The required `ipc_damaged_page_stops_host` row is due by P8, the phase exit. It changes a stored receipt after the host is ready. The caller gets `StoreCorrupt`, the queued writer gets `StoreStopped` with that cause and both connections close with 1011. After the host stops, undoing only the injected bit shows the original receipt and no queued write.
+
+**Targeted runs.** The following commands reproduce the main checks. The old raw-edit fixture failures were observed before adapting them. The initial broader reference run was interrupted in unrelated P3 order shards after those failures had been recorded. Its affected cases were rerun with the fixes, including all three hot budgets. The fixture making a pre-P5 inspection now inspects a copy. Backups in host tests restore both files in place.
+
+```sh
+cargo test --locked -p deve-ledger --features store,testkit,store-metrics --lib --test store_reference --test derived_tables --test crash --test integrity --test command --test hot -- store::guard:: derived_ store_cases::lifecycle:: reachability::queries::group_c_unknown reachability::recovery::group_e_ settlement::storage:: crash_checksum crash_repair_modes crash_create failed_control_membership rebuild_propagates_an_invalid_generation a_failed_restoration
+cargo test --locked -p deve-core -p deve --test commands --test ipc_fatal --test ipc_commit_errors -- damage:: ipc_damaged_page_stops_host ipc_redb_corruption_stop ipc_commit_error_
+cargo test --locked --config profile.test.package.redb.debug-assertions=false -p deve-core -p deve --test commands --test ipc_fatal -- damage::faults_ damage::a_changed_receipt damage::a_bad_page ipc_damaged_page_stops_host
+```
+
+The first selection passed 117 checks. The second passed 10 damage tests and six IPC tests. The third omits redb's debug-only page walk and passed six checks. The full-disk creation test also passed with that walk off. In separate, partly overlapping selections, 19 host, wire, CLI and restore tests passed, as did eight lock, shutdown, panic and restore checks. The ignored real no-lock filesystem case needs `DEVE_NOLOCK_DIR` and was not run.
+
+Matrix lint checks the binding only. Linux, complete crate and workspace suites, lane execution and the independent review are for integration. Commit, open, close and memory measurements are reserved for acceptance. For `B` ledger blocks, the checksum payload is `16 × B` bytes and the file holds `16 × (B + 1)` bytes including its checksum. This excludes allocator overhead, temporary resize space, I/O buffers and scratch for unaligned requests.

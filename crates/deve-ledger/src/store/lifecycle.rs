@@ -5,7 +5,8 @@ use super::Point;
 use super::bytes::{self, Reader};
 use super::disk::{ReadRows, Tab, WriteRows};
 use super::{
-    Clock, CommitInfo, Limits, Options, Result, Store, StoreError, commits, engine, immediate,
+    Clock, CommitInfo, Limits, Options, Result, Store, StoreError, commits, engine, guard,
+    immediate, stop::Stop,
 };
 use crate::decode::{AdmittedRow, parse_admitted};
 use crate::{
@@ -20,6 +21,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::ops::Bound::Unbounded;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const FINAL: &str = "ledger.redb";
 const LOCK: &str = ".ledger.redb.lock";
@@ -93,7 +95,7 @@ fn publication_lock(directory: &Path) -> Result<File> {
     Ok(file)
 }
 
-fn writable() -> OpenOptions {
+pub(super) fn writable() -> OpenOptions {
     let mut options = OpenOptions::new();
     options.read(true).write(true);
     #[cfg(unix)]
@@ -115,9 +117,11 @@ fn open_locked(
 ) -> Result<(Store, Option<CommitInfo>)> {
     #[cfg(any(feature = "testkit", feature = "store-metrics"))]
     let io = Default::default();
+    let stopped = Arc::new(Stop::default());
     let db = connect_existing(
         directory,
         lock,
+        &stopped,
         #[cfg(feature = "testkit")]
         options.lock_fault,
         #[cfg(any(feature = "testkit", feature = "store-metrics"))]
@@ -148,13 +152,13 @@ fn open_locked(
         };
         #[cfg(feature = "store-metrics")]
         let primary = || super::metrics_open::timed(|p| &mut p.primary, primary);
-        let (root_key, old, rows) = primary()?;
+        let (root_key, old, rows) = stopped.checked(primary())?;
         let load = || engine::load_tree(&rows, &versions, Target::Tree);
         #[cfg(feature = "testkit")]
         let load = || observations.load(load);
         #[cfg(feature = "store-metrics")]
         let load = || super::metrics_open::timed(|p| &mut p.tree, load);
-        let tree = load()?;
+        let tree = stopped.checked(load())?;
         #[cfg(feature = "testkit")]
         super::crash::barrier(Point::OpenTreeInstall);
         let scans = || {
@@ -165,7 +169,7 @@ fn open_locked(
         };
         #[cfg(feature = "store-metrics")]
         let scans = || super::metrics_open::timed(|p| &mut p.scans, scans);
-        let (held, retained_bytes) = scans()?;
+        let (held, retained_bytes) = stopped.checked(scans())?;
         (root_key, old, tree, held, retained_bytes)
     };
     let mut store = Store {
@@ -181,7 +185,7 @@ fn open_locked(
         entropy: options.entropy,
         tree,
         held,
-        stopped: Default::default(),
+        stopped,
         hot: super::hot::Hot::new(options.replica_budget),
         command_reads: Default::default(),
         anchor_timer: None,
@@ -218,6 +222,7 @@ fn open_locked(
 fn connect_existing(
     directory: &Path,
     lock: File,
+    stopped: &Arc<Stop>,
     #[cfg(feature = "testkit")] lock_fault: Option<super::LockFault>,
     #[cfg(any(feature = "testkit", feature = "store-metrics"))] io: &std::sync::Arc<
         super::backend::Counts,
@@ -239,6 +244,8 @@ fn connect_existing(
     super::crash::barrier(Point::RedbOpenBefore);
     let db = connect(
         file,
+        Some(directory),
+        stopped,
         #[cfg(feature = "testkit")]
         lock_fault,
         #[cfg(any(feature = "testkit", feature = "store-metrics"))]
@@ -287,22 +294,26 @@ pub(super) fn recover(directory: &Path, pin: RepoId, options: Options<'_>) -> Re
     let versions = Versions::new(options)?;
     let directory = directory.canonicalize().map_err(missing)?;
     unused(&directory)?;
+    let stopped = Arc::new(Stop::default());
     let db = connect_existing(
         &directory,
         publication_lock(&directory)?,
+        &stopped,
         #[cfg(feature = "testkit")]
         options.lock_fault,
         #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         &Default::default(),
     )?;
-    {
+    let check = || -> Result<()> {
         let txn = db.begin_read()?;
         binding(&txn, pin)?;
         for tab in Tab::PRIMARY {
             tab.open(&txn)?;
         }
-    }
-    super::rebuild::rebuild(
+        Ok(())
+    };
+    stopped.checked(check())?;
+    stopped.checked(super::rebuild::rebuild(
         &db,
         &versions,
         options.entropy,
@@ -310,13 +321,14 @@ pub(super) fn recover(directory: &Path, pin: RepoId, options: Options<'_>) -> Re
         None,
         #[cfg(feature = "testkit")]
         false,
-    )?;
-    db.close()?;
-    Ok(())
+    ))?;
+    stopped.checked(db.close().map_err(StoreError::from))
 }
 
 fn connect(
     file: File,
+    directory: Option<&Path>,
+    stopped: &Arc<Stop>,
     #[cfg(feature = "testkit")] lock_fault: Option<super::LockFault>,
     #[cfg(any(feature = "testkit", feature = "store-metrics"))] io: &std::sync::Arc<
         super::backend::Counts,
@@ -351,8 +363,12 @@ fn connect(
     lock()?;
     #[cfg(any(feature = "testkit", feature = "store-metrics"))]
     let backend = super::backend::ObservedFile::new(backend, io.clone());
+    let (backend, full, proof) = guard::Guard::new(backend, directory, stopped.clone())?;
     let mut builder = Builder::new();
     builder.set_cache_size(CACHE_BYTES);
+    #[cfg(feature = "testkit")]
+    super::damage::configure(&mut builder);
+    builder.set_check_integrity_on_open(full);
     #[cfg(feature = "testkit")]
     super::crash::configure(&mut builder);
     #[cfg(feature = "store-metrics")]
@@ -360,7 +376,7 @@ fn connect(
     let connect = || builder.create_with_backend(backend);
     #[cfg(feature = "store-metrics")]
     let connect = || super::metrics_open::timed(|p| &mut p.redb, connect);
-    connect().map_err(|e| match e {
+    let db = stopped.checked(connect().map_err(|e| match e {
         redb::DatabaseError::DatabaseAlreadyOpen => StoreError::StoreLocked,
         redb::DatabaseError::Storage(redb::StorageError::Corrupted(_)) => {
             StoreError::StoreCorrupt("redb")
@@ -369,12 +385,14 @@ fn connect(
         // `InvalidData`, and only while it opens one. Later that kind is the
         // storage's own, so `class` does not read it.
         redb::DatabaseError::Storage(redb::StorageError::Io(ref error))
-            if error.kind() == io::ErrorKind::InvalidData =>
+            if error.kind() == io::ErrorKind::InvalidData && stopped.disk.get().is_none() =>
         {
             StoreError::StoreCorrupt("redb")
         }
         other => other.into(),
-    })
+    }))?;
+    proof.opened();
+    Ok(db)
 }
 
 fn initialize(
@@ -395,16 +413,48 @@ fn initialize(
     #[cfg(feature = "testkit")]
     super::crash::barrier(Point::TempCreateAfter);
     let temp = Temp(path);
+    let stopped = Arc::new(Stop::default());
     let db = connect(
         file,
+        None,
+        &stopped,
         #[cfg(feature = "testkit")]
         options.lock_fault,
         #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         &Default::default(),
     )?;
+    stopped.checked(initialize_meta(&db, descriptor, pin, options))?;
+    #[cfg(feature = "testkit")]
+    super::crash::barrier(Point::TempCloseBefore);
+    stopped.checked(db.close().map_err(StoreError::from))?;
+    #[cfg(feature = "testkit")]
+    super::crash::barrier(Point::TempCloseAfter);
+    // In particular, a table left in a directory whose ledger was removed
+    // cannot become the witness of a newly published database.
+    guard::table::remove(directory)?;
+    #[cfg(feature = "testkit")]
+    super::crash::barrier(Point::LinkBefore);
+    fs::hard_link(&temp.0, directory.join(FINAL))?;
+    #[cfg(feature = "testkit")]
+    super::crash::barrier(Point::LinkAfter);
+    fs::remove_file(&temp.0)?;
+    #[cfg(feature = "testkit")]
+    super::crash::barrier(Point::UnlinkAfter);
+    sync_directory(directory)?;
+    #[cfg(feature = "testkit")]
+    super::crash::barrier(Point::CreateDirectorySyncAfter);
+    Ok(())
+}
+
+fn initialize_meta(
+    db: &Database,
+    descriptor: &Descriptor,
+    pin: RepoId,
+    options: Options<'_>,
+) -> Result<()> {
     #[cfg(feature = "testkit")]
     super::crash::begin();
-    let txn = immediate(&db)?;
+    let txn = immediate(db)?;
     {
         let mut rows = WriteRows::write(&txn)?;
         let mut value = bytes::writer(49);
@@ -419,24 +469,7 @@ fn initialize(
     }
     #[cfg(feature = "testkit")]
     super::crash::content(super::CrashContent::Meta, &|| None);
-    super::commit(txn)?;
-    #[cfg(feature = "testkit")]
-    super::crash::barrier(Point::TempCloseBefore);
-    db.close()?;
-    #[cfg(feature = "testkit")]
-    super::crash::barrier(Point::TempCloseAfter);
-    #[cfg(feature = "testkit")]
-    super::crash::barrier(Point::LinkBefore);
-    fs::hard_link(&temp.0, directory.join(FINAL))?;
-    #[cfg(feature = "testkit")]
-    super::crash::barrier(Point::LinkAfter);
-    fs::remove_file(&temp.0)?;
-    #[cfg(feature = "testkit")]
-    super::crash::barrier(Point::UnlinkAfter);
-    sync_directory(directory)?;
-    #[cfg(feature = "testkit")]
-    super::crash::barrier(Point::CreateDirectorySyncAfter);
-    Ok(())
+    super::commit(txn)
 }
 
 struct Temp(PathBuf);
@@ -464,7 +497,7 @@ fn remove_leftovers(directory: &Path) -> Result<()> {
     Ok(())
 }
 
-fn sync_directory(directory: &Path) -> io::Result<()> {
+pub(super) fn sync_directory(directory: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;

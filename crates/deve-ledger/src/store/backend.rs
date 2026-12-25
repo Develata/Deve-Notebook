@@ -159,6 +159,7 @@ impl StorageBackend for ObservedFile {
         let result = self.inner.read(offset, out);
         #[cfg(feature = "testkit")]
         if result.is_ok() {
+            super::damage::read(offset);
             self.observe_header(offset, out, false);
         }
         result
@@ -192,6 +193,9 @@ impl StorageBackend for ObservedFile {
         self.counts
             .written_bytes
             .fetch_add(data.len() as u64, Relaxed);
+        #[cfg(feature = "testkit")]
+        let result = super::damage::write(&self.inner, offset, data);
+        #[cfg(not(feature = "testkit"))]
         let result = self.inner.write(offset, data);
         #[cfg(feature = "store-metrics")]
         if result.is_ok() && self.counts.trace_enabled.load(Relaxed) {
@@ -237,6 +241,7 @@ impl StorageBackend for ObservedFile {
             // have not switched the primary. The shrink (:1884) and any
             // later I/O are already published.
             if result.is_ok() {
+                super::damage::synced();
                 super::crash::synced();
             }
             super::crash::barrier(Point::SyncDataAfter);

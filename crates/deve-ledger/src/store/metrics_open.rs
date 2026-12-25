@@ -103,6 +103,7 @@ impl Store {
                 .to_vec();
             table.insert(b"schema".as_slice(), value.as_slice())?;
         }
-        txn.commit().map_err(super::StoreError::Commit)
+        self.stopped
+            .checked(txn.commit().map_err(super::StoreError::from))
     }
 }

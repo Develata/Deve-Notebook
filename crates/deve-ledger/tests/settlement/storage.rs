@@ -14,6 +14,11 @@ const CLAIMS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("claim_ops");
 const COUNTERS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("counters");
 
 fn edit_store(path: &Path, edit: impl FnOnce(&WriteTransaction)) {
+    // This edit models what a writer could commit through redb alone.
+    let sums = path.join("ledger.sums");
+    if sums.try_exists().unwrap() {
+        std::fs::remove_file(sums).unwrap();
+    }
     let db = Database::open(path.join("ledger.redb")).unwrap();
     let txn = db.begin_write().unwrap();
     edit(&txn);

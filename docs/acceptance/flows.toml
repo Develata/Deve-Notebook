@@ -5415,6 +5415,23 @@ features = ["deve-ledger/store", "deve-ledger/testkit"]
 tests = [{ binary = "deve::ipc_fatal", test = "ipc_redb_corruption_stop" }, { binary = "deve-ledger", test = "store::tests::errors_redb_finds_are_classed_as_its_own" }, { binary = "deve-ledger::command", test = "transaction::corruption_redb_finds_stops_a_commit" }, { binary = "deve-ledger::integrity", test = "checks::corruption_redb_finds_stops_a_rebuild" }, { binary = "deve-ledger::integrity", test = "checks::corruption_redb_finds_stops_an_identity_read" }, { binary = "deve-ledger::command", test = "view_updates::command_view_update_errors_keep_class_and_leave_the_stop_to_the_caller" }, { binary = "deve-ledger::store_reference", test = "store_cases::lifecycle::a_table_of_another_definition_is_corruption" }, { binary = "deve-ledger::store_reference", test = "store_cases::lifecycle::a_file_that_is_no_database_is_corruption" }, { binary = "deve-core::views", test = "streams::a_page_that_fails_ends_like_any_read" }, { binary = "deve::host", test = "a_table_of_another_definition_fails_the_start_as_corruption" }]
 
 [[flows]]
+id = "ipc_damaged_page_stops_host"
+outcome = "A changed receipt page makes the host report StoreCorrupt to the reader, reject the queued write with StoreStopped, close both connections and stop without committing that write."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P8"
+spec = "docs/work/2-damaged-store.md#The work"
+quote = "a row for a damaged page under the host, which reports `StoreCorrupt` and stops"
+covers = ["D119", "fatal", "StoreCorrupt", "request.status"]
+state = "required"
+mode = "automated"
+lane = "linux+macos"
+features = ["deve-ledger/store", "deve-ledger/testkit"]
+tests = [{ binary = "deve::ipc_fatal", test = "ipc_damaged_page_stops_host" }]
+control = { spec = "docs/work/2-damaged-store.md#The work", quote = "without the disk it must find wrong answers" }
+
+[[flows]]
 id = "ipc_stale_socket"
 outcome = "When a stale socket file exists, only the process holding the matching database lock can remove it and publish the endpoint, while a file, or a listener that holds no database lock, at the name gets EndpointRefused:NameInUse and stays."
 surface = "ipc"

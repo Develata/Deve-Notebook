@@ -1,0 +1,234 @@
+//! Assertions on the storage boundary, independent of redb's page cache.
+use super::*;
+use crate::store::{ErrorClass, tests::Directory};
+use proptest::prelude::*;
+use redb::backends::InMemoryBackend;
+use std::fs;
+
+fn open_memory(dir: &Path) -> (Guard<InMemoryBackend>, bool, Proof) {
+    let file = InMemoryBackend::new();
+    file.set_len(2 * BLOCK as u64).unwrap();
+    file.write(12, &GEOMETRY).unwrap();
+    Guard::new(file, Some(dir), Arc::default()).unwrap()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+    #[test]
+    fn matches_bytes_across_partial_writes_and_regrowth(
+        steps in prop::collection::vec((0..4u8, any::<u16>(), any::<u16>(), any::<u8>()), 1..60)
+    ) {
+        let (disk, _, _) = Guard::new(InMemoryBackend::new(), None, Arc::default()).unwrap();
+        let mut model = vec![0; 3 * BLOCK];
+        disk.set_len(model.len() as u64).unwrap();
+        for (op, a, b, value) in steps {
+            let at = a as usize % (model.len() + 1);
+            let n = b as usize % (model.len() + 1 - at);
+            match op {
+                0 => {
+                    let len = (a as usize % 7) * BLOCK;
+                    disk.set_len(len as u64).unwrap();
+                    model.resize(len, 0);
+                }
+                1 | 2 => {
+                    disk.write(at as u64, &vec![value; n]).unwrap();
+                    model[at..at+n].fill(value);
+                }
+                _ => {
+                    let mut out = vec![0; n];
+                    disk.read(at as u64, &mut out).unwrap();
+                    prop_assert_eq!(out, &model[at..at+n]);
+                }
+            }
+            let mut bytes = vec![0; model.len()];
+            disk.read(0, &mut bytes).unwrap();
+            prop_assert_eq!(&bytes, &model);
+        }
+    }
+}
+
+#[test]
+fn first_header_and_length_are_remembered_before_redb_reads() {
+    for change_length in [false, true] {
+        let dir = Directory::new();
+        let (disk, full, proof) = open_memory(&dir.0);
+        assert!(full);
+        if change_length {
+            disk.inner.set_len(BLOCK as u64).unwrap();
+        } else {
+            // Even a short read checks the rest of the enclosing block.
+            disk.inner.write(222, &[1]).unwrap();
+        }
+        let error = disk.read(0, &mut [0; 16]).unwrap_err();
+        let first = StoreError::from(redb::Error::from(error));
+        assert!(matches!(first, StoreError::StoreCorrupt(_)));
+        assert_eq!(
+            disk.stop.checked(Ok(())).unwrap_err().class(),
+            ErrorClass::Corrupt
+        );
+        assert!(disk.write(0, &[7]).is_err());
+        assert!(disk.set_len(0).is_err());
+        assert!(disk.sync_data().is_err());
+        proof.opened();
+        disk.close().unwrap();
+        assert!(!dir.0.join("ledger.sums").exists());
+    }
+}
+
+#[test]
+fn partial_write_does_not_bless_damaged_neighbouring_bytes() {
+    let dir = Directory::new();
+    let (disk, _, _) = open_memory(&dir.0);
+    disk.write(BLOCK as u64, &[1; BLOCK]).unwrap();
+    disk.inner.write((BLOCK + 123) as u64, &[2]).unwrap();
+    assert!(disk.write((BLOCK - 1) as u64, &[3, 3]).is_err());
+    let mut out = [0; 2];
+    disk.inner.read((BLOCK - 1) as u64, &mut out).unwrap();
+    assert_eq!(out, [0, 1]);
+}
+
+#[test]
+fn no_table_before_success_or_after_unwinding() {
+    let dir = Directory::new();
+    let (disk, _, _) = open_memory(&dir.0);
+    disk.close().unwrap();
+    assert!(!dir.0.join("ledger.sums").exists());
+    let (disk, _, proof) = open_memory(&dir.0);
+    proof.opened();
+    struct Unwind<'a>(&'a Guard<InMemoryBackend>);
+    impl Drop for Unwind<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.write(0, &[3]);
+        }
+    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _write_on_drop = Unwind(&disk);
+        panic!("test unwind")
+    }));
+    assert!(disk.len().is_err());
+    disk.close().unwrap();
+    assert!(!dir.0.join("ledger.sums").exists());
+}
+
+#[derive(Debug)]
+struct Full(InMemoryBackend);
+impl StorageBackend for Full {
+    fn len(&self) -> Result<u64, BackendError> {
+        self.0.len()
+    }
+    fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), BackendError> {
+        self.0.read(offset, out)
+    }
+    fn set_len(&self, len: u64) -> Result<(), BackendError> {
+        self.0.set_len(len)
+    }
+    fn sync_data(&self) -> Result<(), BackendError> {
+        self.0.sync_data()
+    }
+    fn write(&self, _: u64, _: &[u8]) -> Result<(), BackendError> {
+        Err(io::Error::from(io::ErrorKind::StorageFull).into())
+    }
+}
+
+#[test]
+fn a_full_disk_stays_the_cause_even_for_previous_io() {
+    let (disk, _, _) = Guard::new(Full(InMemoryBackend::new()), None, Arc::default()).unwrap();
+    disk.set_len(BLOCK as u64).unwrap();
+    for result in [
+        disk.write(0, &[1; BLOCK]),
+        disk.read(0, &mut [0]),
+        disk.sync_data(),
+    ] {
+        assert_eq!(
+            io::Error::from(result.unwrap_err()).kind(),
+            io::ErrorKind::StorageFull
+        );
+    }
+    for suppressed in [
+        Ok(()),
+        Err(redb::StorageError::PreviousIo.into()),
+        Err(redb::CommitError::Storage(redb::StorageError::PreviousIo).into()),
+        Err(redb::CommitError::TransactionPoisoned.into()),
+    ] {
+        let error = disk.stop.read_result(suppressed).unwrap_err();
+        assert!(matches!(error, StoreError::Io(e) if e.kind() == io::ErrorKind::StorageFull));
+    }
+    assert!(matches!(disk.stop.active(), Err(StoreError::StoreStopped)));
+}
+
+#[test]
+fn concurrent_partial_writes_and_the_first_disk_error_are_serialized() {
+    let dir = Directory::new();
+    let (disk, _, proof) = open_memory(&dir.0);
+    proof.opened();
+    let base = BLOCK as u64;
+    std::thread::scope(|scope| {
+        for i in 0..8_u8 {
+            let disk = &disk;
+            scope.spawn(move || {
+                for value in 0..16 {
+                    disk.write(base + u64::from(i), &[i + value]).unwrap();
+                }
+            });
+        }
+    });
+    let mut out = [0; 8];
+    disk.read(base, &mut out).unwrap();
+    assert_eq!(out, [15, 16, 17, 18, 19, 20, 21, 22]);
+    disk.inner.write(base, &[99]).unwrap();
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                let fault = disk.read(base, &mut [0; 1]).unwrap_err();
+                let err = StoreError::from(redb::Error::from(fault));
+                assert!(matches!(
+                    err,
+                    StoreError::StoreCorrupt("changed ledger block")
+                ));
+                assert!(disk.write(base, &[4; BLOCK]).is_err());
+            });
+        }
+    });
+    disk.inner.read(base, &mut out).unwrap();
+    assert_eq!(out[0], 99);
+    disk.close().unwrap();
+    assert!(!dir.0.join("ledger.sums").exists());
+}
+
+#[test]
+fn os_errors_do_not_become_corruption_or_lose_their_errno() {
+    for error in [
+        io::Error::from_raw_os_error(28),
+        io::Error::from(io::ErrorKind::InvalidData),
+    ] {
+        let kind = error.kind();
+        let errno = error.raw_os_error();
+        let first = Failure::from(error);
+        let store = StoreError::from(redb::Error::from(first.backend()));
+        assert_eq!(store.class(), ErrorClass::Other);
+        let StoreError::Io(copy) = first.store() else {
+            panic!()
+        };
+        assert_eq!((copy.kind(), copy.raw_os_error()), (kind, errno));
+    }
+}
+
+#[test]
+fn a_failed_table_write_costs_only_the_next_scan() {
+    let dir = Directory::new();
+    let (disk, full, proof) = open_memory(&dir.0);
+    assert!(full);
+    proof.opened();
+    fs::create_dir(dir.0.join(".ledger.sums.tmp")).unwrap();
+    disk.close().unwrap();
+    assert!(!dir.0.join("ledger.sums").exists());
+    fs::remove_dir(dir.0.join(".ledger.sums.tmp")).unwrap();
+    let (disk, full, proof) = open_memory(&dir.0);
+    assert!(full);
+    proof.opened();
+    disk.close().unwrap();
+    let (disk, full, _) = open_memory(&dir.0);
+    assert!(!full);
+    assert!(!dir.0.join("ledger.sums").exists());
+    disk.close().unwrap();
+}

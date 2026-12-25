@@ -49,6 +49,14 @@ A store that fails under a running host stops it with `StoreCorrupt`, `StoreIo` 
 - After `StoreIo`, look at the disk, then start again.
 - After `StoreCorrupt`, copy the store directory first, since opening a store can rewrite its header, then start again once. If the same code returns, rebuild the derived tables or restore a backup, as below.
 
+## When the files disagree
+
+The ledger is `ledger.redb`. After a clean shutdown you will usually see `ledger.sums` beside it. It holds the checksums the host uses to detect changed pages. Opening consumes the file. If it is missing, unreadable or damaged, the next start checks the ledger in full and can take longer. A file called `.ledger.sums.tmp` left by an interrupted shutdown is ignored.
+
+A complete checksum file that disagrees with the ledger's size or header stops both startup and `deve recover` with `StoreCorrupt`. Keep a copy of the directory as found. If the files may have been damaged, restore a known good backup. Rebuilding derived tables cannot repair a damaged ledger page.
+
+If you know the ledger is the one you want and the checksum file is stale, for example because you copied only the ledger over another store or opened it with an older build, stop the host and move **only `ledger.sums`** out of the working directory after making that copy. Start once more. A full check may select an earlier complete commit. It cannot prove that the last acknowledged write survived. This can also happen after a crash.
+
 ## When the host does not start
 
 The command prints the code and exits 1. After `StoreCorrupt` or `DerivedMissing` it adds what to do, for example:
@@ -76,13 +84,13 @@ It exits 0 after a rebuild and 1 with a code otherwise, `StoreLocked` while a ho
 
 ## Backing up
 
-A backup is a copy of the whole store directory, taken while no host runs: stop the host, copy, and run no `deve` command on the store until the copy is done. A copy taken under a running host is not consistent.
+Stop the host and copy the whole store directory into an empty folder. Include `ledger.sums` if present. Run no `deve` command on the store until the copy is done. A copy taken under a running host is not consistent.
 
 ## Restoring a backup
 
 1. Stop the host.
 2. Move the damaged store directory aside. Do not delete it.
-3. Put the copy at the same path. The host knows a store by its real path.
+3. Put the entire copy in a new, empty directory at the same path. The host knows a store by its real path.
 4. Start the host.
 
 **What came after the backup is gone.** The restored store numbers its commits from where the copy stood, so the numbers of the lost writes are used again. A client that resumes a stream is told that its position no longer matches and takes a new snapshot. The numbers belong to this store alone: sync between repositories, which comes in Phase 5, compares operations by their hashes and not by commit numbers. What else has to deal with numbers that are used again is Phase 3's question (D98).

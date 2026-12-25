@@ -655,7 +655,7 @@ impl Store {
         let result = (|| {
             let txn = super::immediate(&self.db)?;
             edit(&mut super::disk::WriteRows::write(&txn)?)?;
-            txn.commit().map_err(StoreError::Commit)
+            txn.commit().map_err(StoreError::from)
         })();
         self.write_exit(result.is_err());
         result
@@ -729,7 +729,7 @@ impl Store {
         let txn = super::immediate(&self.db)?;
         txn.delete_table(redb::TableDefinition::<&[u8], &[u8]>::new(name))?;
         txn.open_table(redb::TableDefinition::<u64, u64>::new(name))?;
-        txn.commit().map_err(StoreError::Commit)
+        txn.commit().map_err(StoreError::from)
     }
 
     /// Rewrites the state of an existing primary record for a fixture.

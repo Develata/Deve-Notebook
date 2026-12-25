@@ -184,7 +184,7 @@ fn ipc_invalid_cursor_snapshot() {
             (cursor, fingerprint, scene.doc)
         };
         // The same repository at another path is another instance.
-        for name in ["ledger.redb", ".ledger.redb.lock"] {
+        for name in ["ledger.redb", "ledger.sums", ".ledger.redb.lock"] {
             fs::copy(f.store.join(name), elsewhere.path().join(name)).unwrap();
         }
         f.store = elsewhere.path().to_owned();
@@ -203,13 +203,12 @@ fn ipc_invalid_cursor_snapshot() {
 fn ipc_restore_reused_number() {
     run(async {
         let f = Fixture::initialized();
-        let ledger = f.store.join("ledger.redb");
         let (doc, made) = {
             let host = f.start();
             let scene = scene(&f, &host).await;
             (scene.doc, scene.head)
         };
-        let backup = fs::read(&ledger).unwrap();
+        let backup = f.backup();
         let (cursor, fingerprint) = {
             let host = f.start();
             let mut scene = again(&f, &host, 100, doc, made).await;
@@ -219,7 +218,7 @@ fn ipc_restore_reused_number() {
             (follower.cursor, follower.fingerprint)
         };
         // Written over in place: the same file, the same generation.
-        fs::write(&ledger, backup).unwrap();
+        f.restore(&backup);
         let host = f.start();
         let call = resume(Scope::Doc(doc), cursor, fingerprint);
         let mut peer = peer(&host).await;
