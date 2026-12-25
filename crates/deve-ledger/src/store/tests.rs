@@ -330,7 +330,12 @@ fn late_disk_failure_does_not_advance_delivery() {
         };
         let id = deliver(&mut store, &grant, 1);
         let reader = store.reader();
-        let groups = [(Target::Tree, BranchId::MAIN); 2];
+        let groups = [
+            (Target::Tree, BranchId::MAIN),
+            (Target::Repository, BranchId::MAIN),
+            (Target::Tree, BranchId([7; 16])),
+            (Target::Tree, BranchId::MAIN),
+        ];
         let mut heads = reader.delivery_tip_heads(&groups).unwrap();
         let at = heads.position();
         let before = heads.heads().to_vec();
@@ -360,18 +365,26 @@ fn late_disk_failure_does_not_advance_delivery() {
             .unwrap()
             .unwrap();
         assert_eq!(step.admissions, [added]);
-        assert_eq!(step.before, [(0, Frontier::root()), (1, Frontier::root())]);
+        assert_eq!(
+            step.before,
+            [
+                (0, Frontier::root()),
+                (2, Frontier::root()),
+                (3, Frontier::root())
+            ]
+        );
         assert_eq!(step.position.number, at.number + 1);
         assert_eq!(control.position(), step.position);
-        assert!(
-            control
-                .heads()
-                .iter()
-                .all(|h| h == &Frontier::from([added]))
+        let new = Frontier::from([added]);
+        assert_eq!(
+            control.heads(),
+            &[new.clone(), Frontier::root(), new.clone(), new]
         );
 
         // Model a concurrent failure recorded after admission. A cached read
         // can succeed all the way to Stop::read_result.
+        let discarded = &store.stopped.discarded_read;
+        assert!(!discarded.load(Ordering::Relaxed));
         let shared = store.stopped.clone();
         let injected = fault.clone();
         let result = with_point_observer(
@@ -381,6 +394,10 @@ fn late_disk_failure_does_not_advance_delivery() {
                 }
             },
             || reader.advance_delivery(&mut heads),
+        );
+        assert!(
+            discarded.load(Ordering::Relaxed),
+            "the snapshot must succeed before the final disk check fails"
         );
         match (fault, result) {
             (Failure::Corrupt(msg), Err(StoreError::StoreCorrupt(actual))) => {

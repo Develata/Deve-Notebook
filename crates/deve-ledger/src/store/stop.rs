@@ -11,6 +11,9 @@ pub(super) struct Stop {
     // redb can discard an early write error and return PreviousIo later.
     // Record the actual failure before releasing the backend's lock.
     pub(super) disk: OnceLock<Failure>,
+    // Unit tests distinguish a discarded success from an early read error.
+    #[cfg(all(test, feature = "testkit"))]
+    pub(super) discarded_read: AtomicBool,
 }
 
 impl Stop {
@@ -53,7 +56,13 @@ impl Stop {
     }
 
     pub(super) fn read_result<T>(&self, result: Result<T>) -> Result<T> {
+        #[cfg(all(test, feature = "testkit"))]
+        let success = result.is_ok();
         let result = self.checked(result);
+        #[cfg(all(test, feature = "testkit"))]
+        if success && result.is_err() {
+            self.discarded_read.store(true, Ordering::Relaxed);
+        }
         self.set_if(matches!(&result, Err(error) if error.class() == ErrorClass::Corrupt));
         result
     }
