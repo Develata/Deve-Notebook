@@ -446,6 +446,7 @@ The editor sends it
 - one interval after the content first differed from the last backup. If it is the same again by then, there is nothing to send, so an edit that is typed and answered within a second is never written;
 - at once when a draft is made, put back or discarded, and when an edit with text is refused. An undo or redo that is refused has none, and what else waits keeps its time.
 - before a later submission could pass an unsent deletion that was in the file and that others did in full. Both requests could otherwise be `unknown` after a crash and only the deletion would have the mark. The editor asks for this write when it skips one or more such edits and both backups have pending text. Duty 6 orders the write before the submission.
+- on closing if the last backup still held pending text. A closed editor asks for no timer, so the last write also clears edits that cancelled without leaving a draft.
 
 **Why nothing comes back twice.** The number says whose a text is. If the edit is in the document, so is its text, and the host leaves the entry out. A text that is put back gets the number of its new edit, and that backup is on the disk before the edit leaves (duty 6). Its first edit may still arrive, and the mark says so for as long as the text exists. So at no moment does the disk offer as "not in the document" a text that is on its way there.
 
@@ -1123,6 +1124,8 @@ Codex reviewed the repairs through `0288e6fbc`. Four controls failed on that rev
 | `putting_back_a_long_draft_joins_neighbours` | Restoring 1 MiB in 16 and 256 edits allocated 26,016,296 and 403,708,200 bytes. Pairing neighbours and applying the result once brought these totals to 9,660,152 and 16,107,128 on macOS arm64. These are cumulative allocation requests. |
 
 On this editor branch the 152 crate tests and host clippy passed. Both portable targets compiled. The dependency check found only the permitted crates. B10's two hand-built replies above still need a real ledger check. Workspace gates and the integration of E2's fixes are separate.
+
+**Follow-up on `f15950ee8`.** The read-only Qwen4-Max review through Qoder found no blocking issue in the changes. It pointed out that a queue can cancel on the last call, after which there is no timer to clear the file. `closing_clears_cancelled_edits_without_a_timer` failed before the fix. The editor now asks for a final backup if the last one still held text of the view. Explicit close and snapshot timeout both clear the cancelled edits, once. All 153 crate tests and host clippy passed. This review did not exercise a host or a disk.
 
 ## Record: `E2`
 
