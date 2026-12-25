@@ -12,6 +12,27 @@ fn open_memory(dir: &Path) -> (Guard<InMemoryBackend>, bool, Proof) {
     Guard::new(file, Some(dir), Arc::default()).unwrap()
 }
 
+#[test]
+fn a_computed_checksum_cannot_be_the_unseen_marker() {
+    assert!(matches!(remembered(UNSEEN), Err(Failure::Corrupt(_))));
+    let mut present = UNSEEN;
+    present[15] = 1;
+    assert_eq!(remembered(present).unwrap(), present);
+}
+
+#[test]
+fn the_checksum_vector_does_not_retain_spare_entries() {
+    let mut sums = vec![];
+    const GIB: usize = (1 << 30) / BLOCK;
+    // Pinned toolchain, Vec payload only. This makes no claim about
+    // allocator overhead, temporary reallocation peaks or elapsed time.
+    for n in [1, 2, 3, 5, 10, GIB - 1, GIB, GIB, GIB - 1, 1, 0] {
+        resize(&mut sums, n, UNSEEN).unwrap();
+        assert_eq!(sums.len(), n);
+        assert_eq!(sums.capacity() * size_of::<Sum>(), 16 * n);
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
     #[test]

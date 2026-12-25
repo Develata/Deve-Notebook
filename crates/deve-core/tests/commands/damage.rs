@@ -209,6 +209,14 @@ impl Case {
     // One coherent version across all answers, even if the first open or
     // commit failed. No table after a kill can promise freshness (D119).
     fn reopened(&self, dir: &Path, may_have_written: bool) {
+        let mut allowed = vec![&self.current, &self.old];
+        if may_have_written {
+            allowed.push(&self.after);
+        }
+        self.reopened_from(dir, &allowed);
+    }
+
+    fn reopened_from(&self, dir: &Path, allowed: &[&Rows]) {
         for _ in 0..2 {
             let mut e = match open(dir) {
                 Ok(e) => e,
@@ -221,10 +229,7 @@ impl Case {
                     continue;
                 }
             };
-            let mut versions = vec![&self.current, &self.old];
-            if may_have_written {
-                versions.push(&self.after);
-            }
+            let mut versions = allowed.to_vec();
             for (i, t) in TABLES.iter().enumerate() {
                 match e.test_store().table_rows(t) {
                     Ok(rows) => {
@@ -384,37 +389,56 @@ fn a_damaged_unreadable_or_missing_table_costs_one_full_check() {
 
 #[test]
 fn a_whole_foreign_table_refuses_open_and_recovery_in_place() {
+    use deve_ledger::store::{Point, with_point_observer};
+    use std::{cell::OnceCell, rc::Rc};
+
     let c = Case::build();
-    for changed_length in [true, false] {
+    let db = c.image.copy();
+    let mut e = open(db.0.path()).unwrap();
+    assert_eq!(write(&mut e, &c.frame).unwrap(), c.ack);
+    // Capture what the newly published table witnesses while the backend
+    // still has the lock. Closing redb must leave that image unchanged.
+    let published = Rc::new(OnceCell::new());
+    let captured = published.clone();
+    let path = db.0.path().join("ledger.redb");
+    with_point_observer(
+        move |point, _| {
+            if point == Point::SumsPublishAfter {
+                captured.set(fs::read(&path).unwrap()).unwrap();
+            }
+        },
+        || e.close().unwrap(),
+    );
+    let newer = Image::take(&db);
+    assert_eq!(published.get().unwrap(), &newer.ledger);
+    let mut extended = c.image.ledger.clone();
+    extended.extend([0; BLOCK]);
+    // Wrong length, restored backup under a newer table, and the reverse:
+    // a late write to the ledger after publication of the old table.
+    for (foreign, left, sound, expected) in [
+        (&extended, &c.image.sums, &c.image.ledger, &c.current),
+        (&c.image.ledger, &newer.sums, &c.image.ledger, &c.current),
+        (&newer.ledger, &c.image.sums, &newer.ledger, &c.after),
+    ] {
         let db = c.image.copy();
         let dir = db.0.path();
         let path = dir.join("ledger.redb");
-        let mut foreign = c.image.ledger.clone();
-        if changed_length {
-            foreign.extend([0; BLOCK]);
-        } else {
-            // A real backup restored over a more recent closed ledger,
-            // retaining the more recent table by mistake.
-            let mut e = open(dir).unwrap();
-            assert_eq!(write(&mut e, &c.frame).unwrap(), c.ack);
-            e.close().unwrap();
-        }
-        let left = fs::read(dir.join("ledger.sums")).unwrap();
-        fs::write(&path, &foreign).unwrap();
+        fs::write(&path, foreign).unwrap();
+        fs::write(dir.join("ledger.sums"), left).unwrap();
         for _ in 0..2 {
             assert!(matches!(open(dir), Err(StoreError::StoreCorrupt(_))));
             assert!(matches!(
                 Store::recover_derived(dir, repo("R1"), Options::default()),
                 Err(StoreError::StoreCorrupt(_))
             ));
-            assert_eq!(fs::read(&path).unwrap(), foreign);
-            assert_eq!(fs::read(dir.join("ledger.sums")).unwrap(), left);
+            assert_eq!(&fs::read(&path).unwrap(), foreign);
+            assert_eq!(&fs::read(dir.join("ledger.sums")).unwrap(), left);
         }
-        fs::write(&path, &c.image.ledger).unwrap();
+        fs::write(&path, sound).unwrap();
         fs::remove_file(dir.join("ledger.sums")).unwrap();
         let (mut e, full) = repaired(dir);
         assert!(full);
-        assert_eq!(dump(&mut e), c.current);
+        assert_eq!(&dump(&mut e), expected);
         e.close().unwrap();
     }
 }
@@ -571,6 +595,50 @@ fn faults_at_rest() {
 #[test]
 fn faults_after_open() {
     damage_case(true)
+}
+
+#[test]
+fn faults_inside_a_transaction_losing_each_header_write() {
+    let c = Case::build();
+    let db = c.image.copy();
+    let mut e = open(db.0.path()).unwrap();
+    let (answer, trace_info) = trace(&[], || write(&mut e, &c.frame));
+    assert_eq!(answer.unwrap(), c.ack);
+    e.close().unwrap();
+    assert!(!trace_info.headers.is_empty());
+    eprintln!("transaction header writes: {:?}", trace_info.headers);
+    for n in trace_info.headers {
+        let db = c.image.copy();
+        let dir = db.0.path();
+        let mut e = open(dir).unwrap();
+        let (answer, seen) = trace(&[(n, Damage::Lose)], || write(&mut e, &c.frame));
+        assert_eq!(seen.hits, 1);
+        assert!(seen.headers.contains(&n));
+        match answer {
+            Ok(ack) => assert_eq!(ack, c.ack),
+            Err(error) => {
+                assert_eq!(error.class(), ErrorClass::Corrupt, "{error:?}");
+                assert!(matches!(
+                    e.test_store().initialized(),
+                    Err(StoreError::StoreStopped)
+                ));
+            }
+        }
+        // Snapshot before shutdown can rewrite the header. Only the
+        // previously committed version and the new one are candidates.
+        let killed = Db(tempfile::tempdir().unwrap());
+        fs::copy(dir.join("ledger.redb"), killed.0.path().join("ledger.redb")).unwrap();
+        if let Err(error) = e.close() {
+            assert_eq!(error.class(), ErrorClass::Corrupt, "{error:?}");
+        }
+        if seen.headers.len() == 1 {
+            // No header naming this commit reached the captured file.
+            c.reopened_from(killed.0.path(), &[&c.current]);
+        } else {
+            c.reopened_from(killed.0.path(), &[&c.current, &c.after]);
+        }
+        c.reopened_from(dir, &[&c.current, &c.after]);
+    }
 }
 
 #[test]

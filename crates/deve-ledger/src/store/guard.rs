@@ -16,7 +16,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-const BLOCK: usize = 4096;
+pub(super) const BLOCK: usize = 4096;
 type Sum = [u8; 16];
 const UNSEEN: Sum = [0; 16];
 
@@ -70,7 +70,10 @@ impl Failure {
 }
 
 fn checksum(block: &[u8]) -> Result<Sum, Failure> {
-    let sum = Sha256::digest(block)[..16].try_into().unwrap();
+    remembered(Sha256::digest(block)[..16].try_into().unwrap())
+}
+
+fn remembered(sum: Sum) -> Result<Sum, Failure> {
     // Never turn a remembered block back into an unchecked one.
     if sum == UNSEEN {
         return Err(Corrupt("reserved block checksum"));

@@ -1,5 +1,6 @@
 //! D119 testkit. Observe actual unsynced writes below the comparing disk.
 //! The scope is local to the writer thread, including on unwind.
+use super::guard::BLOCK;
 use redb::{BackendError, StorageBackend, backends::FileBackend};
 use std::{
     cell::RefCell,
@@ -7,7 +8,7 @@ use std::{
     io,
 };
 
-/// A fault on a one-based, non-header write in this scope.
+/// A fault on a one-based, nonempty write in this scope.
 #[derive(Clone, Copy)]
 pub enum Damage {
     /// Flip one bit of the given byte (modulo the write size).
@@ -18,10 +19,13 @@ pub enum Damage {
     Full,
 }
 
-/// The non-header writes read back before the next sync.
+/// Physical writes observed during this scope.
 #[derive(Default)]
 pub struct Trace {
-    /// One-based write ordinals, in sorted order.
+    /// Writes touching the header block, including the commit selector.
+    pub headers: BTreeSet<usize>,
+    /// Writes whose blocks were read before the next sync. A later write
+    /// may have overwritten some or all of the original bytes.
     pub reread: BTreeSet<usize>,
     /// Number of injected faults that actually ran.
     pub hits: usize,
@@ -31,7 +35,7 @@ pub struct Trace {
 struct Probe {
     plan: Vec<(usize, Damage)>,
     writes: usize,
-    pending: BTreeMap<u64, usize>,
+    pending: BTreeMap<u64, Vec<usize>>,
     trace: Trace,
 }
 
@@ -63,12 +67,25 @@ pub(super) fn configure(builder: &mut redb::Builder) {
     }
 }
 
-pub(super) fn read(offset: u64) {
+// Guard has already checked the end against the current file length.
+fn blocks(offset: u64, len: usize) -> std::ops::Range<u64> {
+    let first = offset / BLOCK as u64;
+    let after = if len == 0 {
+        first
+    } else {
+        (offset + len as u64).div_ceil(BLOCK as u64)
+    };
+    first..after
+}
+
+pub(super) fn read(offset: u64, len: usize) {
     PROBE.with_borrow_mut(|probe| {
-        if let Some(probe) = probe
-            && let Some(n) = probe.pending.get(&offset)
-        {
-            probe.trace.reread.insert(*n);
+        if let Some(probe) = probe {
+            for block in blocks(offset, len) {
+                if let Some(ordinals) = probe.pending.remove(&block) {
+                    probe.trace.reread.extend(ordinals);
+                }
+            }
         }
     });
 }
@@ -84,11 +101,16 @@ pub(super) fn synced() {
 pub(super) fn write(file: &FileBackend, offset: u64, data: &[u8]) -> Result<(), BackendError> {
     let fault = PROBE.with_borrow_mut(|probe| {
         let probe = probe.as_mut()?;
-        if offset == 0 || data.is_empty() {
+        if data.is_empty() {
             return None;
         }
         probe.writes += 1;
-        probe.pending.insert(offset, probe.writes);
+        if offset < BLOCK as u64 {
+            probe.trace.headers.insert(probe.writes);
+        }
+        for block in blocks(offset, data.len()) {
+            probe.pending.entry(block).or_default().push(probe.writes);
+        }
         let (_, fault) = probe.plan.iter().find(|(i, _)| *i == probe.writes)?;
         probe.trace.hits += 1;
         Some(*fault)
@@ -102,5 +124,47 @@ pub(super) fn write(file: &FileBackend, offset: u64, data: &[u8]) -> Result<(), 
         }
         Some(Damage::Lose) => Ok(()),
         Some(Damage::Full) => Err(io::Error::from(io::ErrorKind::StorageFull).into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn backend(dir: &crate::store::tests::Directory) -> FileBackend {
+        let file = std::fs::File::create_new(dir.0.join("disk")).unwrap();
+        file.set_len(8192).unwrap();
+        FileBackend::new(file)
+    }
+
+    #[test]
+    fn the_header_is_a_fault_target() {
+        let dir = crate::store::tests::Directory::new();
+        let file = backend(&dir);
+        let ((), seen) = trace(&[(1, Damage::Lose)], || write(&file, 0, &[1]).unwrap());
+        assert_eq!(seen.hits, 1);
+        assert_eq!(seen.headers, [1].into());
+        let mut byte = [1];
+        file.read(0, &mut byte).unwrap();
+        assert_eq!(byte, [0]);
+    }
+
+    #[test]
+    fn reread_tracks_overlapping_blocks() {
+        let dir = crate::store::tests::Directory::new();
+        let file = backend(&dir);
+        let ((), seen) = trace(&[], || {
+            write(&file, 4095, &[1; 2]).unwrap();
+            read(4096, 1);
+            write(&file, 4096, &[1]).unwrap();
+            write(&file, 4097, &[2]).unwrap();
+            read(4095, 2);
+            write(&file, 4098, &[3]).unwrap();
+            read(0, 4096);
+            read(4098, 0);
+            synced();
+            read(4098, 1);
+        });
+        assert_eq!(seen.reread, [1, 2, 3].into());
     }
 }

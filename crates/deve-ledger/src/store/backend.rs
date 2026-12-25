@@ -159,7 +159,7 @@ impl StorageBackend for ObservedFile {
         let result = self.inner.read(offset, out);
         #[cfg(feature = "testkit")]
         if result.is_ok() {
-            super::damage::read(offset);
+            super::damage::read(offset, out.len());
             self.observe_header(offset, out, false);
         }
         result
