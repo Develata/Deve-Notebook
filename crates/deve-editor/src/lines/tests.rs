@@ -54,7 +54,7 @@ fn a_line_break_makes_one_line_more() {
                 if start == end && whole.is_inside_break(gap.start) {
                     inside += 1;
                 }
-                let new = whole.line_break(gap);
+                let new = whole.line_break(gap).unwrap();
                 let (left, right) = (&before[..start], &before[end..]);
                 let more = |text: &str| {
                     let count = lines(&format!("{left}{right}")).len();
@@ -76,6 +76,20 @@ fn a_line_break_makes_one_line_more() {
         }
     }
     assert_eq!((cases, inside), (6652, 142));
+}
+
+/// Check the position arithmetic without a four-gigabyte fixture.
+#[test]
+fn enter_near_the_last_position_does_not_overflow() {
+    for (first, after, at) in [
+        ("\n", None, u32::MAX),
+        ("\r\n", None, u32::MAX - 1),
+        ("\r", Some('\n'), u32::MAX - 1),
+    ] {
+        assert_eq!(Break::at(Pos(at), first, after), Err(ChangeError::TooLong));
+        let new = Break::at(Pos(at - 1), first, after).unwrap();
+        assert_eq!(new.behind, Pos(u32::MAX));
+    }
 }
 
 /// Every place of a text is in one line. One between a CR and its LF is in the
@@ -163,7 +177,7 @@ fn other_signs_end_no_line() {
         assert_eq!(whole.line_end(Pos(0)), Pos(3));
         assert_eq!(whole.line_start(Pos(3)), Pos(0));
         let alone = text(&format!("a{sign}b"));
-        assert_eq!(alone.line_break(Pos(1)..Pos(1)).text, "\n");
+        assert_eq!(alone.line_break(Pos(1)..Pos(1)).unwrap().text, "\n");
         assert_eq!(alone.whole_lines(Pos(0)..Pos(0)), Pos(0)..Pos(3));
     }
 }

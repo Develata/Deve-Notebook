@@ -39,20 +39,30 @@ impl Text {
         }
     }
 
-    /// Up to where a deletion from `at` goes. A word or a line does not go over
-    /// the edge of the line. At the edge, only the line break goes.
+    /// Up to where a deletion goes from the caret set at `at`. A word or a line
+    /// does not go over the edge of the line. At the edge, only the break goes.
     pub fn reach(&self, at: Pos, unit: Unit, direction: Direction) -> Pos {
-        if matches!(unit, Unit::Cluster | Unit::Document) {
-            return self.step(at, unit, direction);
-        }
-        let edge = self.step(at, Unit::Line, direction);
-        if edge == at {
-            return self.step(at, Unit::Cluster, direction);
+        let at = self.caret_at(at);
+        if unit == Unit::Word {
+            let to = self.word_edge(at, direction, true);
+            return match direction {
+                Direction::Back => self.floor_grapheme(to),
+                Direction::Forward => self.ceil_grapheme(to),
+            };
         }
         let to = self.step(at, unit, direction);
-        match direction {
-            Direction::Back => to.max(edge),
-            Direction::Forward => to.min(edge),
+        if unit == Unit::Line && to == at {
+            return self.step(at, Unit::Cluster, direction);
+        }
+        to
+    }
+
+    /// A caret set by the user goes before a CRLF or behind any other cluster.
+    pub(crate) fn caret_at(&self, at: Pos) -> Pos {
+        if self.is_inside_break(at) {
+            Pos(at.0 - 1)
+        } else {
+            self.ceil_grapheme(at)
         }
     }
 }

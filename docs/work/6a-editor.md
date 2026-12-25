@@ -1,6 +1,6 @@
 # Phase 6a: `deve-editor`, the model of editing one document
 
-- **Status:** `E0` and `E1` are built ([record](#record-e1)). The code of `E1` had one cross-model review, which is answered ([below](#the-review-of-the-code)). That answer and the code of `E2` have had none. Three cross-model reviews of the interface found 14, 12 and 13 blockers, and this version answers the last ([record](#record-the-reviews-of-2026-12-25)). The owner decided its questions (D126), also that there is no fourth review: each rule of the editor that the third one changed has a test and a control, and the rules for the adapter wait for `E5`. The host interface below is the contract, and `E1` is its code.
+- **Status:** `E0` through `E2` are built. The code of `E1` had one cross-model review, which is answered ([below](#the-review-of-the-code)). That answer awaits review. The [first code review of `E2`](#first-code-review-of-e2) led to repairs that await independent review. Three cross-model reviews of the interface found 14, 12 and 13 blockers, and this version answers the last ([record](#record-the-reviews-of-2026-12-25)). The owner decided its questions (D126), also that there is no fourth review: each rule of the editor that the third one changed has a test and a control, and the rules for the adapter wait for `E5`. The host interface below is the contract, and `E1` is its code.
 - **Phase:** 6a ([roadmap](../roadmap.md)). The sibling item for layout and rendering is `6a-render.md`.
 - **Base:** `main` at `4341751f6`, merged with `b8da0602c`.
 
@@ -33,7 +33,7 @@
 | Crate | Why | Memory |
 |---|---|---|
 | `ropey` 1.6.1, already in the workspace | Text with O(log n) edits, indexed by Unicode scalar, the ledger's frozen unit (F1). `clone` is O(1) and shares nodes, which the step after an answer relies on. | The text once, plus the tree's overhead. A clone adds only the nodes that differ. |
-| `unicode-segmentation` 1, new | Grapheme and word boundaries (UAX #29) on the chunks of a rope, without joining them. Written by hand it would be the same tables. It has no dependencies of its own. | Static tables in the binary, no heap |
+| `unicode-segmentation` 1, new | Grapheme and word boundaries (UAX #29). Grapheme queries use rope chunks directly. Word queries need a contiguous string for each [part](#units). | Static tables in the binary. The editor joins a part only if it spans chunks. |
 | `thiserror` 2, already in the workspace | Library errors | — |
 | `proptest`, development only | Property tests | — |
 
@@ -493,7 +493,10 @@ With `n` the length of the document, `k` the pieces of a change set, `e` the edi
 
 | Event | Work | Allocations |
 |---|---|---|
-| A key | O(log n) in the rope, and a look at each piece that is pending or in a draft | the nodes on one path, and now and then the batch's text growing |
+| Typing one scalar | O(log n) in the rope, plus the context needed for the grapheme and a look at each piece that is pending or in a draft | the nodes on one path, and now and then the batch's text growing |
+| Enter and line commands | Enter scans the first line for the preferred break. Line commands scan the lines in question. Either can read the whole document. | The scans use rope iterators. |
+| A word | O(log n) rope access and a scan per part visited, plus the grapheme check at the target. Deletion stops at the line break. | At most one contiguous part at a time. A line without a safe cut can be as long as the document. |
+| A syntax command with `k` replacements | O(k log n) for the positions, then the work of one edit if accepted | O(k) positions and references. A rejection for access or either byte limit copies no replacement text. |
 | A submission | O(q) | the splices and their text |
 | A change set | O(k log k + (k + q) · e) for the algebra, since each edit that waits is carried over all of it, O((k + q) log n) in the rope, and a few looks at each chunk of names. If others have done a part of what waits, or an undo is answered: O(s) | proportional to `(k + q) · e`, and two new lists of chunks, 24 bytes for each chunk |
 | A snapshot | O(n + m log m), once | the text and its names |
@@ -502,7 +505,7 @@ With `n` the length of the document, `k` the pieces of a change set, `e` the edi
 | A backup | O(the texts in it, what was deleted included), at most once in an interval and once for each draft or refusal | the same |
 | A frame | nothing: the renderer reads the chunks it shows from the view | — |
 
-No call takes or returns the whole text except a snapshot. Tests count allocations at two document sizes, and the looks at chunks of names for a snapshot and for a change set with many pieces. In a document of 2,000,000 scalars a key that goes on in the open batch makes 4 allocations with 299 bytes, as in one of 2,000. No time is measured before acceptance (D68).
+Tests count allocations at two document sizes, and the looks at chunks of names for a snapshot and for a change set with many pieces. In `the_editor_does_not_see_the_length`, typing one more `字` in the open batch allocated 296 bytes in three calls for both 2,000 and 2,000,000 scalars. No time is measured before acceptance (D68).
 
 `S` and the view are two ropes that share nodes. After an answer the view is made again from a clone of `S`, so copies do not pile up.
 
@@ -632,6 +635,9 @@ A line ends at LF, CR or CRLF, and at nothing else (ADR 0022 §2). `ropey` also 
 | `Line` | the end or the start of the source line | the same |
 | `Document` | the end or the start of the text | the same |
 
+**A word** is a UAX #29 segment with at least one alphanumeric scalar. The editor looks at the part around the query and visits further parts as needed. Each line break is a part of its own (WB3, WB3a, WB3b). Within a line it can cut between two ASCII characters when exactly one is a space. Of the ASCII pairs involving a space, only two spaces stay together (WB3d). These cuts preserve the segments on both sides. A fixed margin would lose the only letter in `a` followed by a long run of underscores, or the context of an apostrophe after many combining marks.
+
+- **`Text::reach`** takes the same starting caret that `Editor::select` would set at the given position. This includes a position inside a CRLF, inside another cluster or beyond the text.
 - **`go` by a cluster with something selected** goes to the edge of the selection in that direction. By any other unit it starts at the head.
 - **`erase` with something selected** deletes that, whatever the unit.
 - **`erase` by a word or a line at the edge of a line** deletes the line break there, and nothing else. So no key deletes a word that is on another line than the caret.
@@ -644,7 +650,7 @@ A line ends at LF, CR or CRLF, and at nothing else (ADR 0022 §2). `ropey` also 
 `break_line` is the primitive of ADR 0022 §2, for a caret and for a selection. It needs nothing but the characters beside the place, and the first line break of the text, which is read before the selection goes.
 
 - **The bytes and the caret** are the ADR's: the first of the preferred break, CRLF and LF that makes exactly one line more, and the caret behind the break that the new characters are in.
-- **It ends the step and begins the next one,** and what is typed after it goes on with it. So an undo takes back at most one line, and a break costs no edit of its own. CodeMirror and VS Code also stop there.
+- **It ends the step and begins the next one,** and what is typed after it goes on with it. The two usually share an edit. In `\rX\n` with `X` selected, Enter inserts a CR that joins the surviving LF. The next letter goes after that LF, so it needs another edit in the same step.
 - **A caret that the user sets between a CR and its LF** goes before the CR, as the ADR says, and not behind the cluster like any other. `select` did not do that in `E1` and does now. An end of a selection there grows to the whole line break, as before. A caret that a change by others leaves there still goes forward (["Positions"](#positions)), and so does the one behind a new break: the ADR's own example ends there.
 - **A structural Enter is `apply`.** The shell first asks the renderer whether Enter has a structure to continue or to leave. If not, it calls `break_line`.
 
@@ -659,6 +665,7 @@ A line ends at LF, CR or CRLF, and at nothing else (ADR 0022 §2). `ropey` also 
 ADR 0022 §6: such a command is an intent for a state, and it changes only what the state needs. The renderer computes that. `apply` takes the version of the view that it was computed for, the replacements as ranges of UTF-8 bytes in that text, and where the caret goes.
 
 - **Another version is refused as `Stale`,** and nothing changes. The shell gives the renderer the new text and asks again. `Editor::version` is the number to give the renderer as its `TextRevision`. The version and the places are looked at first, so a document that cannot be written may answer `Stale` too.
+- **The text stays borrowed** while the editor checks the ranges, access and both byte limits. Two insertions in the same gap keep their order. One change set updates the view, and the selection is computed against that view.
 - **It is one edit and one step.** If there is nothing to replace, there is no edit and no step, and the open batch goes on. So an intent that is repeated does nothing, and a conversion that is rejected as a whole leaves nothing to undo.
 - **The caret** is either carried over the change like over one by others (`CaretTo::Carried`: ticking a task, converting), or it stays where it is, but behind what comes in there, and nothing is selected any more (`CaretTo::Behind`: Enter in a list). It is not "behind the last text that came in": when an empty item leaves its list, what changes is the indent before the caret, and the caret belongs behind the marker. R7's `Plan` does not say which. The shell knows the command it asked for, so it can say it.
 
@@ -1128,7 +1135,7 @@ All 38 are caught. Two more were tried for B11, which left out one end each. The
 | Suite | New | Content |
 |---|---|---|
 | Unit tests | 4 | the line break in all 6,652 cases; the lines that go, for every range in every text up to length 7; every place of every text up to length 6 is in one line; what ends no line |
-| `tests/replay/commands.rs` | 23 | Enter for every caret and every selection in every text up to length 5; three properties of movement and deletion on 3,000 random texts each; `apply`; steps; refusals; 3,000 random sessions of up to 70 events, and 400 of 100 events with a count that each command occurs at least 20 times |
+| `tests/replay/commands.rs` | 23 | Enter for every caret and every selection in every text up to length 5; three properties of movement and deletion on 3,000 random texts each; `apply`; steps; refusals; 3,000 random sessions of up to 70 events, and 400 of 100 events with a count for each of the five commands that write |
 | `tests/replay/typing.rs` | 1 | the fault above |
 
 The random sessions of `E1` get the same events as before, so its controls still say what they said.
@@ -1190,6 +1197,24 @@ The 19 controls of `E1` that change `src/editor/input.rs` ran again at `610fecd2
 **Ran:** the six [acceptance commands](#acceptance-commands), all without findings.
 
 **Not run:** a cross-model review of this code, the other 109 controls of `E1` on this version, the workspace gates (the orchestrator's) with their Linux clippy, the tests on Linux, wasm or iOS (the last two were only checked by the compiler), and anything against a real host or a real renderer.
+
+### First code review of `E2`
+
+Codex reviewed Claude's `0288e6fbc` on 2026-12-25. The review was read-only. Codex then reproduced the findings in tests before changing the code. The old implementation served as the negative control.
+
+| Case | Before | Check after repair |
+|---|---|---|
+| `a`, 65 underscores, ` b`, forward from 65 | Reached 68 and would delete `_ b` | `a_word_can_have_its_only_letter_at_either_end` reaches 66 and deletes just `_`. It checks both directions and selection too. |
+| A long run before a letter or an apostrophe | Back from 3 reached 0 instead of 2. In `a` with 256 accents followed by `'b`, the apostrophe stood alone. | `word_motion_and_segments_see_past_long_runs` compares both directions and the segment with the whole string. The fixed window and its margin test are gone. |
+| A raw position inside `a\r\nb` | `reach` forward by word from 2 returned 1 | `a_deletion_reaches_from_the_caret_the_editor_would_set` gets 3 and checks every unit in both directions. |
+| Delete the only dot on a line beside two million dots | The search copied the other line. | `erasing_a_word_reads_only_its_line` bounds allocations on both sides. `word_motion_between_spaces_does_not_copy_the_line` preserves the short read on a long ASCII line. |
+| Refuse 32 insertions borrowing one 8 KiB string, or refuse a paste | `apply` allocated 1,078,560 bytes before `TooLarge`. Paste copied all 8 KiB. | `a_refused_command_does_not_copy_its_replacements` and `a_refused_paste_does_not_copy_the_clipboard` each require less than one copy. |
+| Enter near `u32::MAX` | The caret addition panicked with overflow checks on. | `enter_near_the_last_position_does_not_overflow` checks the last position and `TooLong` for LF, CRLF and CR joining LF. It tests the arithmetic without a 4 GiB document. |
+| Random command counts | `extend` had no counter. | `the_commands_are_not_empty` now checks all nine commands. The four selection counts were 2,546 for `go`, 2,485 for `extend`, 960 for `select_lines` and 314 for `select_all`. |
+
+**Local checks.** `cargo test --locked -p deve-editor` passed 158 tests. The package's formatting check and host Clippy with all targets and warnings denied passed. No dependency or public signature changed.
+
+**Pending.** Independent review of the repairs, workspace gates including Linux Clippy, the other targets, and the old mutation suites on this version. The real renderer and host remain with R7 and `E5`.
 
 ## Record: the reviews of 2026-12-25
 

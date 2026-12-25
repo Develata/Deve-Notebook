@@ -5,8 +5,9 @@
 #![allow(unsafe_code)]
 
 use deve_editor::{
-    Answer, Builder, Changes, Confirmed, Editor, First, HostEvent, Name, NameRun, Names, Pos,
-    Request, Revision, Role, RunId, Selection, Splice, Start, Text, rebase,
+    Access, Answer, Builder, Byte, CaretTo, Changes, Confirmed, Direction, Editor, First,
+    HostEvent, InputError, Name, NameRun, Names, Pos, Request, Revision, Role, RunId, Selection,
+    Splice, Start, Text, Unit, rebase,
 };
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -222,7 +223,83 @@ fn moving_by_clusters_allocates_nothing() {
         (text.prev_grapheme(next), text.is_grapheme_boundary(next))
     });
     assert_eq!(moved, (0, 0));
-    // The word rules take one string: a window, never the text.
+    // These words are on short lines, also in the larger document.
     let (word, _) = cost(|| (text.next_word_end(middle), text.prev_word_start(middle)));
     assert!(word.1 < 16 * 1024, "{word:?}");
+}
+
+/// A word deletion in a line of one dot stops at its break. There can be a
+/// long stretch without another word on the other side.
+#[test]
+fn erasing_a_word_reads_only_its_line() {
+    for n in [SMALL, LARGE] {
+        let dots = ".".repeat(n as usize);
+        for (source, at, to, direction) in [
+            (format!(".\n{dots}"), 0, 1, Direction::Forward),
+            (format!("{dots}\r\n."), n + 3, n + 2, Direction::Back),
+        ] {
+            let text = Text::try_from(source.as_str()).unwrap();
+            let (used, reached) = cost(|| text.reach(Pos(at), Unit::Word, direction));
+            assert_eq!(reached, Pos(to));
+            assert!(used.1 < 16 * 1024, "{direction:?} {n} {used:?}");
+        }
+    }
+}
+
+/// Ordinary words in a long paragraph need only their neighbours.
+#[test]
+fn word_motion_between_spaces_does_not_copy_the_line() {
+    let paragraph = "one two ".repeat(25_000);
+    let text = Text::try_from(paragraph.as_str()).unwrap();
+    let at = Pos(100_000);
+    let (used, targets) = cost(|| {
+        (
+            text.next_word_end(at),
+            text.prev_word_start(at),
+            text.segment_at(at),
+            text.reach(at, Unit::Word, Direction::Forward),
+        )
+    });
+    assert_eq!(
+        targets,
+        (Pos(100_003), Pos(99_996), at..Pos(100_003), Pos(100_003))
+    );
+    assert!(used.1 < 16 * 1024, "{used:?}");
+}
+
+/// The caller may give the same string at many places. Refusing it takes no
+/// copy of those strings or of the text they would have made.
+#[test]
+fn a_refused_command_does_not_copy_its_replacements() {
+    let text = "x".repeat(8192);
+    let edits = vec![(Byte(0)..Byte(0), text.as_str()); 32];
+    for refused in [InputError::TooLarge, InputError::Full, InputError::ReadOnly] {
+        let mut start = Start::new(Revision(0), Text::default(), Names::new([]).unwrap());
+        match refused {
+            InputError::TooLarge => start.max_edit = 1,
+            InputError::Full => start.max_pending = 1,
+            InputError::ReadOnly => start.access = Access::ReadOnly("offline".into()),
+            _ => unreachable!(),
+        }
+        let mut editor = Editor::open(start, 0).unwrap();
+        for caret in [CaretTo::Carried, CaretTo::Behind] {
+            let (used, result) = cost(|| editor.apply(0, 0, &edits, caret));
+            assert_eq!(result, Err(refused));
+            assert!(used.1 < 8 * 1024, "{refused:?} {caret:?} {used:?}");
+        }
+        assert!(editor.view().is_empty());
+        assert!(!editor.can_undo());
+        assert!(editor.requests().is_empty());
+    }
+}
+
+#[test]
+fn a_refused_paste_does_not_copy_the_clipboard() {
+    let mut start = Start::new(Revision(0), Text::default(), Names::new([]).unwrap());
+    start.max_edit = 1;
+    let mut editor = Editor::open(start, 0).unwrap();
+    let text = "x".repeat(8192);
+    let (used, result) = cost(|| editor.paste(0, &text));
+    assert_eq!(result, Err(InputError::TooLarge));
+    assert!(used.1 < text.len(), "{used:?}");
 }

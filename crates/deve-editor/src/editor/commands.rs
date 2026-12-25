@@ -3,7 +3,8 @@
 
 use super::Editor;
 use super::input::{How, InputError, Kind};
-use crate::{Byte, ChangeError, Changes, Direction, Pos, Role, Selection, Splice, Unit};
+use crate::{Byte, ChangeError, Changes, Direction, Pos, Role, Selection, Unit};
+use std::iter::once;
 use std::ops::Range;
 
 /// Where the caret goes when a command has changed the text.
@@ -75,10 +76,10 @@ impl Editor {
     pub fn break_line(&mut self, now: u64) -> Result<Changes, InputError> {
         self.pass(now);
         let gap = self.selected();
-        let new = self.view.line_break(gap.clone());
-        let splice = splice(&gap, new.text);
+        let new = self.view.line_break(gap.clone())?;
+        let splice = (gap.start, gap.end.0 - gap.start.0, new.text);
         let how = How::Begins(Kind::Insert);
-        self.write(how, &[splice], |_| Selection::caret(new.behind))
+        self.write(how, once(splice), |_, _| Selection::caret(new.behind))
     }
 
     /// Puts a text over the selection, with the bytes it has, as one step.
@@ -90,8 +91,10 @@ impl Editor {
     /// Deletes the lines that the selection touches. The caret goes to the
     /// start of the line behind them, or to the end of the text.
     pub fn delete_lines(&mut self, now: u64) -> Result<Changes, InputError> {
+        self.pass(now);
         let (gone, behind) = self.view.without_lines(self.selected());
-        self.edit(now, &[splice(&gone, "")], Selection::caret(behind))
+        let splice = (gone.start, gone.end.0 - gone.start.0, "");
+        self.write(How::Command, once(splice), |_, _| Selection::caret(behind))
     }
 
     /// A command that somebody else has computed, for a version of the view
@@ -109,33 +112,27 @@ impl Editor {
             return Err(InputError::Stale);
         }
         let mut splices = Vec::with_capacity(edits.len());
+        let mut previous = Pos(0);
         for (range, text) in edits {
             let (start, end) = (self.view.pos_of(range.start)?, self.view.pos_of(range.end)?);
-            if start > end {
+            if start < previous || start > end {
                 return Err(ChangeError::OutOfOrder.into());
             }
-            splices.push(splice(&(start..end), text));
+            previous = end;
+            splices.push((start, end.0 - start.0, *text));
         }
-        let changes = Changes::from_splices(self.view.len(), &splices)?;
-        let selection = match caret {
-            CaretTo::Carried => {
-                let after = self.view.changed(&changes)?;
-                self.selection.carried(&changes, &after)
-            }
-            CaretTo::Behind => Selection::caret(changes.map(self.selection.end(), Role::Start)),
-        };
-        self.edit(now, &splices, selection)
+        let selection = self.selection;
+        self.write(
+            How::Command,
+            splices.iter().copied(),
+            |changes, after| match caret {
+                CaretTo::Carried => selection.carried(changes, after),
+                CaretTo::Behind => Selection::caret(changes.map(selection.end(), Role::Start)),
+            },
+        )
     }
 
     fn selected(&self) -> Range<Pos> {
         self.selection.start()..self.selection.end()
-    }
-}
-
-fn splice(gone: &Range<Pos>, text: &str) -> Splice {
-    Splice {
-        at: gone.start,
-        len: gone.end.0 - gone.start.0,
-        text: text.to_owned(),
     }
 }

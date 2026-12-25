@@ -2,10 +2,10 @@
 
 use super::*;
 use proptest::prelude::*;
+use proptest::test_runner::RngSeed;
 
 /// Pieces that make long and short clusters, words with signs inside, and
-/// every kind of line break. No run of marks is longer than the small margin
-/// used below.
+/// every kind of line break.
 const PIECES: &[&str] = &[
     "a",
     "word",
@@ -32,12 +32,14 @@ const PIECES: &[&str] = &[
     "नि",
     "각",
     "שלום",
+    "\u{ad}",
+    "\u{301}",
+    "\u{200d}",
+    "_",
+    "'",
+    "🇨",
+    "\u{3000}",
 ];
-
-const SMALL: Window = Window {
-    first: 8,
-    margin: 8,
-};
 
 fn joined() -> impl Strategy<Value = String> {
     prop::collection::vec(prop::sample::select(PIECES), 0..40).prop_map(|all| all.concat())
@@ -60,7 +62,12 @@ fn boundaries<'a>(segments: impl Iterator<Item = &'a str>) -> Vec<u32> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(200))]
+    #![proptest_config(ProptestConfig {
+        cases: 200,
+        rng_seed: RngSeed::Fixed(0x6a_e2_05),
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
 
     #[test]
     fn clusters_match_one_string(string in long()) {
@@ -84,9 +91,8 @@ proptest! {
     }
 
     #[test]
-    fn words_match_one_string(string in joined(), wide in any::<bool>()) {
+    fn words_match_one_string(string in joined()) {
         let text = Text::try_from(string.as_str()).unwrap();
-        let window = if wide { WINDOW } else { SMALL };
         let ends = boundaries(string.split_word_bounds());
         let segments: Vec<_> = string
             .split_word_bounds()
@@ -96,18 +102,18 @@ proptest! {
         for at in 0..=text.len() {
             let next = segments.iter().find(|(_, end, word)| *word && *end > at);
             let next = next.map_or(text.len(), |segment| segment.1);
-            prop_assert_eq!(text.next_word_end_in(Pos(at), window), Pos(next), "end from {}", at);
+            prop_assert_eq!(text.next_word_end(Pos(at)), Pos(next), "end from {}", at);
             let previous = segments.iter().rfind(|(start, _, word)| *word && *start < at);
             let previous = previous.map_or(0, |segment| segment.0);
-            prop_assert_eq!(text.prev_word_start_in(Pos(at), window), Pos(previous), "start from {}", at);
+            prop_assert_eq!(text.prev_word_start(Pos(at)), Pos(previous), "start from {}", at);
             let around = segments.iter().find(|(start, end, _)| *start <= at && at < *end);
             let around = around.map_or((at, at), |segment| (segment.0, segment.1));
-            prop_assert_eq!(text.segment_at_in(Pos(at), window), Pos(around.0)..Pos(around.1));
+            prop_assert_eq!(text.segment_at(Pos(at)), Pos(around.0)..Pos(around.1));
         }
     }
 }
 
-/// A word longer than any first window ends where it ends.
+/// A word can span many chunks of the rope.
 #[test]
 fn a_word_may_be_long() {
     let string = format!("a {} b", "y".repeat(5000));
@@ -115,6 +121,79 @@ fn a_word_may_be_long() {
     assert_eq!(text.next_word_end(Pos(3)), Pos(5002));
     assert_eq!(text.prev_word_start(Pos(5002)), Pos(2));
     assert_eq!(text.segment_at(Pos(2500)), Pos(2)..Pos(5002));
+}
+
+/// Segmentation takes place on the whole string for the reference. Marks and
+/// format characters can stand between two letters, or around punctuation.
+#[test]
+fn word_motion_and_segments_see_past_long_runs() {
+    for n in [64, 65, 256, 257, 1024] {
+        let marks = "\u{301}".repeat(n);
+        let format = "\u{ad}".repeat(n);
+        let flags = "🇨\u{301}🇳".repeat(n);
+        for source in [
+            format!("a{marks}_ b"),
+            format!("b {format}a"),
+            format!("b {}a", "_".repeat(n)),
+            format!("a{marks}'b c"),
+            format!("3.{format}14"),
+            format!("🇨{flags}🇳"),
+            format!("א{format}\"ב"),
+            format!("👨{marks}\u{200d}👩"),
+        ] {
+            let text = Text::try_from(source.as_str()).unwrap();
+            let segments = source.split_word_bounds().collect::<Vec<_>>();
+            let ends = boundaries(segments.iter().copied());
+            let words: Vec<_> = ends
+                .windows(2)
+                .zip(&segments)
+                .filter(|(_, s)| s.chars().any(char::is_alphanumeric))
+                .map(|(pair, _)| pair)
+                .collect();
+            for at in (0..text.len()).filter(|at| *at < 4 || *at % 61 == 0 || text.len() - at <= 4)
+            {
+                let forward = words
+                    .iter()
+                    .find(|pair| pair[1] > at)
+                    .map_or(text.len(), |pair| pair[1]);
+                let back = words
+                    .iter()
+                    .rfind(|pair| pair[0] < at)
+                    .map_or(0, |pair| pair[0]);
+                let here = ends.windows(2).find(|pair| pair[1] > at).unwrap();
+                assert_eq!(
+                    text.next_word_end(Pos(at)),
+                    Pos(forward),
+                    "forward from {at} n={n}"
+                );
+                assert_eq!(
+                    text.prev_word_start(Pos(at)),
+                    Pos(back),
+                    "back from {at} n={n}"
+                );
+                assert_eq!(
+                    text.segment_at(Pos(at)),
+                    Pos(here[0])..Pos(here[1]),
+                    "at {at} n={n}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_word_can_begin_before_an_apostrophe_and_a_long_accent_run() {
+    let source = format!("a{}'b", "\u{301}".repeat(256));
+    let text = Text::try_from(source.as_str()).unwrap();
+    assert_eq!(source.split_word_bounds().count(), 1);
+    assert_eq!(text.segment_at(Pos(257)), Pos(0)..text.end());
+}
+
+#[test]
+fn a_word_can_end_with_the_first_letter_after_a_long_run() {
+    let source = format!("a {}b", "_".repeat(65));
+    let text = Text::try_from(source.as_str()).unwrap();
+    assert_eq!(text.prev_word_start(Pos(3)), Pos(2));
 }
 
 #[test]
@@ -126,21 +205,4 @@ fn positions_outside_the_text_go_to_its_end() {
     assert_eq!(text.prev_word_start(Pos(9)), Pos(3));
     assert_eq!(text.segment_at(Pos(9)), Pos(4)..Pos(4));
     assert!(!text.is_grapheme_boundary(Pos(9)));
-}
-
-/// Near the longest text there can be, what is too close to a cut is still not
-/// trusted.
-#[test]
-fn the_margin_ends_where_positions_end() {
-    let read = Read {
-        text: String::new(),
-        range: u32::MAX - 500..u32::MAX - 10,
-        whole: u32::MAX,
-        margin: 64,
-    };
-    assert!(read.trusts(u32::MAX - 74));
-    assert!(!read.trusts(u32::MAX - 73));
-    assert!(!read.trusts(u32::MAX - 20));
-    assert!(read.trusts(u32::MAX - 436));
-    assert!(!read.trusts(u32::MAX - 437));
 }

@@ -5,7 +5,7 @@
 //! feature `unicode_lines` on. So none of its functions that count lines is
 //! used here.
 
-use crate::{Pos, Text};
+use crate::{ChangeError, Pos, Text};
 use std::ops::Range;
 
 /// A line break to put in, and the place behind it.
@@ -13,6 +13,20 @@ use std::ops::Range;
 pub(crate) struct Break {
     pub text: &'static str,
     pub behind: Pos,
+}
+
+impl Break {
+    fn at(start: Pos, text: &'static str, after: Option<char>) -> Result<Self, ChangeError> {
+        // A final CR and the LF behind it make a single break. The position
+        // must fit even before the editor has checked the new text's length.
+        let joins = text.ends_with('\r') && after == Some('\n');
+        let advance = text.len() as u32 + u32::from(joins);
+        let behind = start.0.checked_add(advance).ok_or(ChangeError::TooLong)?;
+        Ok(Self {
+            text,
+            behind: Pos(behind),
+        })
+    }
 }
 
 /// Whole lines, next to each other.
@@ -53,7 +67,7 @@ impl Text {
     /// The line break that makes one line more in place of `gap`: the first
     /// one of the text if it does, or else CRLF, or else LF. Beside a CR or an
     /// LF, some of them make none or two.
-    pub(crate) fn line_break(&self, gap: Range<Pos>) -> Break {
+    pub(crate) fn line_break(&self, gap: Range<Pos>) -> Result<Break, ChangeError> {
         let first = self.break_at(self.line_end(Pos(0))).unwrap_or("\n");
         let (before, after) = (self.char_before(gap.start), self.char_at(gap.end));
         let lines = |text: &str| breaks(before.into_iter().chain(text.chars()).chain(after));
@@ -61,13 +75,7 @@ impl Text {
             .into_iter()
             .find(|text| lines(text) == lines("") + 1)
             .expect("one of the three always does");
-        // Its last CR and an LF behind it are one break.
-        let joins = text.ends_with('\r') && after == Some('\n');
-        let behind = gap.start.0 + text.len() as u32 + u32::from(joins);
-        Break {
-            text,
-            behind: Pos(behind),
-        }
+        Break::at(gap.start, text, after)
     }
 
     /// The lines that a range touches, with the line break of the last one.
