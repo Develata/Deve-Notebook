@@ -16,8 +16,9 @@ mod fixtures;
 #[cfg(test)]
 mod tests;
 
+use files::Opened;
 pub use files::Patience;
-use files::{Opened, Publication};
+pub(crate) use files::Publication;
 pub use format::{Entry, EntryId, Form, Head, Rejection, Target, TargetKind};
 
 #[cfg(test)]
@@ -364,6 +365,9 @@ pub enum Want<'a> {
 pub enum Status {
     /// It has no record of it.
     Unknown,
+    /// The same, for a command that was made under a key which is not the host's now. Only
+    /// a session under the host's key sends one (S2 §1.3), so this one goes nowhere.
+    Stranded,
     /// It waits for a dependency.
     Waiting,
     /// A committed receipt.
@@ -455,6 +459,11 @@ impl<'j> Work<'j> {
         self.file.is_some()
     }
 
+    /// The state root that the journal is in.
+    pub fn root(&self) -> &'j StateRoot {
+        self.journal.root
+    }
+
     /// Where the rejected record is that this work published.
     pub fn record(&self) -> Option<&Path> {
         self.recorded.as_deref()
@@ -506,6 +515,7 @@ impl<'j> Work<'j> {
         let event = match reply {
             Reply::Status(status) => Event::Host(match status {
                 Status::Unknown => Answer::Unknown,
+                Status::Stranded => Answer::Stranded,
                 Status::Waiting => Answer::Waiting,
                 Status::Committed => Answer::Committed,
                 Status::Conflict => Answer::Conflict,
@@ -578,7 +588,7 @@ impl<'j> Work<'j> {
                 Event::Done
             }
             // Its name is gone and its result was given. So this error is one to tell, and
-            // not the end of the work (B02 of part 4's review: the owner decides).
+            // not the end of the work (D116).
             Step::SyncGone(_) => {
                 self.unsynced = journal.entries.sync().err();
                 Event::Done

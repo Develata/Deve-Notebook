@@ -191,8 +191,8 @@ Alternatives considered:
      - **unsent:** not signed or not persisted, still on screen.
    - **Sign and persist as one step.**
      - The device signs the entry's ops and its delivery proof, durably writes them with the request ID to the outbox, and only then sends it.
-     - A process death before that write completes loses only that window's last edit. This is D26 as narrowed by D30: nothing that reached the outbox is lost.
-     - Each window has its own composition, so several windows killed together may each lose their own last edit.
+     - A process death before that write completes loses at most about the last second of typing in that window (D126). This is D26 as narrowed by D30: nothing that reached the outbox is lost.
+     - Each window has its own composition, so several windows killed together may each lose that much.
      - If quota, signing or persistence fails, the text stays on screen as unsent, with retry, copy and abandon.
    - **One entry per command.**
      - An entry holds every op a command produces, and its request ID.
