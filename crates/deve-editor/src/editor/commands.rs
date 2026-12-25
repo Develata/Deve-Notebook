@@ -105,7 +105,6 @@ impl Editor {
         caret: CaretTo,
     ) -> Result<Changes, InputError> {
         self.pass(now);
-        self.can_write()?;
         if version != self.version {
             return Err(InputError::Stale);
         }

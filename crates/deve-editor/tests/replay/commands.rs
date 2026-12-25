@@ -429,8 +429,9 @@ fn lines_are_selected_with_their_breaks() {
     assert_eq!(ends(&session), (0, 14));
 }
 
-/// The line of the caret goes, in every short text. Ranges, and where the caret
-/// is then, have their test beside the function.
+/// The line of the caret goes, in every short text, and the caret is at the
+/// start of the next one or at the end. Ranges have their test beside the
+/// function.
 #[test]
 fn a_deleted_line_is_one_step() {
     for text in texts(&["a", "\r", "\n"], 5) {
@@ -441,13 +442,23 @@ fn a_deleted_line_is_one_step() {
             let mut session = open(&text);
             select(&mut session, at as u32, at as u32);
             let mut left = lines(&text);
-            left.remove(lines(&text[..at]).len() - 1);
+            let number = lines(&text[..at]).len() - 1;
+            left.remove(number);
             if left.is_empty() {
                 left.push("");
             }
             session.call(Editor::delete_lines).unwrap();
             session.check();
-            assert_eq!(lines(&session.view()), left, "{text:?} {at}");
+            let after = session.view();
+            assert_eq!(lines(&after), left, "{text:?} {at}");
+            let caret = ends(&session).0 as usize;
+            let before = &after[..caret];
+            if number + 1 < lines(&text).len() {
+                assert_eq!(lines(before).len() - 1, number, "{text:?} {at}");
+                assert!(caret == 0 || before.ends_with(['\r', '\n']));
+            } else {
+                assert_eq!(caret, after.len());
+            }
         }
     }
     let mut session = open("one\ntwo\nthree");
