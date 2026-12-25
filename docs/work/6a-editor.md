@@ -909,6 +909,8 @@ The longer sessions also found three faults of the reference itself: what the ed
 
 127 of 128 are caught.
 
+**Findings without a control:** C1, D1, D4, D6, D7 and D13 are limits, and D7 has a test. C5 is gone, and D11 needed no change. C8, C9, D3 and D12 are rules for the adapter, which is `E5`. Until then the engine checks stand in for C8 and C9. The controls for C11, D8 and D10 change the adapter of the crash test, which is test code. `E5` has to repeat them against the real adapter.
+
 ## Record: the reviews of 2026-12-25
 
 **The first review** read `0a74fabc6` and found 14 blockers. Its answer, with a table and controls, is in this file at `0bc201781`. The second review calls ten of the fourteen closed. It calls B6 and B7 open, and B8 and B9 closed by a false sentence. These four are part of the table below.
@@ -950,7 +952,7 @@ The longer sessions also found three faults of the reference itself: what the ed
 | B8 | A host could let a backup wait behind a slow submission | Duty 6 says what waits for what, and that only the newest backup is written |
 | B9 | A text without an answer lost its mark when it was put back and refused | The mark sticks. `a_text_that_may_be_there_keeps_its_mark`, `a_mark_survives_a_refusal_and_a_crash` |
 | B10 | After a crash nobody could tell which text of a long queue had been sent | The status of every entry is asked for, in order. Undos and redos that were not sent are lost, and this is said. |
-| B11 | The age of a batch behind an edit in flight | The text here was right. D126 (4) is corrected. |
+| B11 | The age of a batch behind an edit in flight | The text here was right. D126 (4) is corrected. `E1` added that a queued edit before the batch counts like one in flight. |
 | B12 | A commit that names an edit's op was taken for the edit's own | It is evidence of inclusion only. The names of the text do not rest on it. |
 | B13 | In device-signed mode the first-report duty contradicts duty 4 | Said under ["Device-signed mode is open"](#device-signed-mode-is-open) |
 | F1 | A plain host that decides badly moves a selection | Said under ["Which character is which"](#which-character-is-which) |
