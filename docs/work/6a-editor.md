@@ -455,7 +455,7 @@ They are ledger operations (D30): an undo is an op by its author, and takes back
 - **An undo takes back what of its step is in the text it is based on.** An edit that the user gave up does not belong to its step any more. If it is in the document after all, its text stays there, and a draft says that it may be there (`an_edit_that_was_given_up_is_not_undone_with_its_step`). The user deletes it like any other text.
 - **A step stays in the list as long as something of it is in the document, or may be.** A step can be half accepted: its first batch is in, the second was refused. Undo then takes back the first. A step leaves the list when all of it became a draft that is not in the document, when nothing of it was left to submit, or when its undo was refused. What the user types after that is a new step, also without a pause.
 - **An undo can get lost,** and left nothing on screen. So the editor keeps the reasons for the shell (`lost_undos`). One that was refused is used up. One without an answer, or one that never left, counts as not asked for, and can be tried again, also if the user typed on meanwhile. For a redo there is one difference. It may have been done, so a step whose redo got lost is one to undo again as soon as a new text ends the redos.
-- **A limit:** if an undo without an answer was done after all, a second undo of the step adds nothing, and a redo takes back only the second. The text then comes back only from the history view.
+- **A limit:** if an undo without an answer was done after all, a second undo of the step adds nothing, and a redo takes back only the second. The text then comes back only from the history view. This follows from how the ledger builds an undo. No test has run it, and `E5` checks it.
 - **After its own undo or redo, the caret goes to the end of the last change,** which the answer gives as `place`, unless the user has typed, selected or undone something since. Without a `place` it stays.
 - **The lists begin empty** when a document is opened. Undoing older work belongs to the history view, which can name intents.
 
@@ -711,7 +711,7 @@ D126, 2026-12-25, every point as recommended. The reasons are at the places name
 | 1 | Every edit that a person types goes with `merge: true` | ["Deve's adapter"](#deves-adapter) |
 | 2 | While an edit is in flight, others' changes wait for its answer | ["Why wait"](#the-rule-for-concurrent-changes) |
 | 3 | A refused edit leaves the text with everything typed after it, as a draft, in two parts where nobody can say whether it is in the document | ["Drafts"](#drafts) |
-| 4 | When a batch closes, and that its age counts only when it could leave: no edit is before it, in flight or queued, and no snapshot is missing. An undo step ends at all of it but the age. The numbers are a start. | ["Batches"](#batches) |
+| 4 | When a batch closes, and that its age counts only when nothing is in flight. An undo step ends at all of it but the age. The numbers are a start. `E1` goes a little further ([below](#record-e1)). | ["Batches"](#batches) |
 | 5 | A kill loses at most about the last second of typing, by a backup file alone. Requests are kept only while the editor runs. Text of about that second can come back marked. | ["What a crash can lose"](#what-a-crash-can-lose), "After a crash" |
 | 6 | Undo shows nothing before the ledger answers | ["Undo and redo"](#undo-and-redo) |
 | 7 | The tests do not depend on `deve-crdt`; `E5` tests against the whole host | ["Tests"](#tests) |
@@ -745,17 +745,28 @@ D126, 2026-12-25, every point as recommended. The reasons are at the places name
 
 ## Record: `E1`
 
-**Commits:** `07d794a0b`, `1293bbd2c`, `44e22583e`.
+**Commits:** `07d794a0b`, `1293bbd2c`, `44e22583e`, `396979784`.
+
+**What the code settled beyond the signed text,** for the owner to confirm. Each is written at its place above.
+
+| Rule | Signed | Built |
+|---|---|---|
+| The age of a batch (D126 (4)) | counts when nothing is in flight | also not behind a queued edit, and not inside a gap. The reason is the same: it could only wait. |
+| What else closes a batch | a pause, the caret, a command, the other kind | `Paused` too. A deletion continues only where the caret is. |
+| The limit for pending text | no more input at the limit | It counts inserted text, and a deletion always fits. |
+| An undo or a redo that is refused | the undo leaves the list | the same for a redo |
+| An undo or a redo without an answer | not said | It can be tried again. After a lost redo and a new text, the step is one to undo. |
+| Two cells of the table of states | "refused, again" and "time for a backup" waited in the queue | The edit leaves in the same call. Nothing keeps it. |
 
 **What there is.** `Editor` with its shell's side, `src/host.rs` with the messages, and one module each for the user's input, the host's events, drafts, undo steps and backups. The rules are the ones that the model session had, moved into the crate. What is new are batches, the two limits, codes and reasons, and the lists of undos and redos. The crate has no new dependency, and depends on no other Deve crate.
 
-**Tests, all with fixed seeds:** 107 pass.
+**Tests, all with fixed seeds:** 108 pass.
 
 | Suite | Tests | Content |
 |---|---|---|
 | Unit tests | 7 | conversion of positions; clusters and words against the same rules on one string; the looks at chunks of names |
 | `tests/algebra.rs` | 27 | 11 properties, 16 examples |
-| `tests/replay` | 68 | 3,000 random sessions of up to 70 events; 1,200 more of 100 events, with a count that each case of the rule occurs at least 20 times; the life table and 28 named cases; 31 cases of batches, limits, the clock, backups and undo; two hosts, four tests; the client killed at every moment, two tests |
+| `tests/replay` | 69 | 3,000 random sessions of up to 70 events; 1,200 more of 100 events, with a count that each case of the rule occurs at least 20 times; the life table and 28 named cases; 32 cases of batches, limits, the clock, backups and undo; two hosts, four tests; the client killed at every moment, two tests |
 | `tests/allocations.rs` | 5 | a key, an answer and the movements, in documents of 2,000 and 2,000,000 scalars; the same for a key and an answer in the `Editor`; the memory of the names |
 
 60,000 more random sessions of up to 140 events with another seed ran once on this version, without a finding.
@@ -767,6 +778,7 @@ D126, 2026-12-25, every point as recommended. The reasons are at the places name
 - If the user typed on behind an undo, and the undo then got lost, no undo reached its step any more. A redo that got lost could not be tried again, and it hid an undo that was asked for behind it. An internal look at the finished code found these. The random sessions could not, because their reference made the same mistake. It now follows the history of what was asked, and no longer the editor's way of keeping it.
 - A deletion away from the caret went on with the step.
 - A batch closed for its age behind a queued edit, where it could only wait. A negative control that survived led to it. Four other controls survived too, each for a case that no test had, and these cases are tests now.
+- With that change the check went that a batch is still open. A refused batch that waits again inside a gap then took the next key. A second look at the change found it, and it has a case and a control.
 
 The longer sessions also found three faults of the reference itself: what the edit in flight deletes, the step of an edit that others had done, and the numbers of steps.
 
@@ -855,6 +867,7 @@ The longer sessions also found three faults of the reference itself: what the ed
 | D10 | Every text with a number may be in the document | `a_crash_loses_only_the_last_moment` |
 | D10 | A record under another digest says nothing | `a_crash_loses_only_the_last_moment` |
 | D10 | The digest never comes to the disk by itself | `a_crash_loses_only_the_last_moment` |
+| E1 | A batch that is over still grows | `a_refused_batch_does_not_grow` |
 | E1 | A batch closes for its age behind a queued edit | `a_batch_behind_a_queued_edit_goes_on_growing` |
 | E1 | What others have done is dropped after the look at the batch | `a_batch_behind_an_edit_that_is_done_leaves` |
 | E1 | A pause does not end a batch | replay, `a_batch_behind_a_queued_edit_goes_on_growing`, `a_pause_ends_the_batch_and_the_step` |
@@ -907,9 +920,9 @@ The longer sessions also found three faults of the reference itself: what the ed
 | none | A word is looked up in the whole text | allocations |
 | none | A word window trusts its cut | unit tests |
 
-127 of 128 are caught.
+127 of 128 are caught at `44e22583e`. After `396979784`, the controls for batches ran again, and one more for its change. All of them are caught, so it is 128 of 129.
 
-**Findings without a control:** C1, D1, D4, D6, D7 and D13 are limits, and D7 has a test. C5 is gone, and D11 needed no change. C8, C9, D3 and D12 are rules for the adapter, which is `E5`. Until then the engine checks stand in for C8 and C9. The controls for C11, D8 and D10 change the adapter of the crash test, which is test code. `E5` has to repeat them against the real adapter.
+**Findings without a control:** C1, D1, D4, D6, D7 and D13 are limits, and D7 has a test. C5 is gone, and D11 needed no change. C8, C9, D3 and D12 are rules for the adapter, which is `E5`. Until then the engine checks stand in for C8 and C9. The controls for D8 and D10 and one for C11 change the adapter of the crash test, which is test code. `E5` has to repeat them against the real adapter.
 
 ## Record: the reviews of 2026-12-25
 
