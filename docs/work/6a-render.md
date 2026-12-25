@@ -279,7 +279,7 @@ Equation numbers run through the document, and `\ref` and `\eqref` name them (D1
 
 - **It is filled from the top.** What stands before the first formula that is not read is final. A number is known if every formula before its own is read, and a label if its formula's number is. That a label does not exist is known only when every formula is read.
 - **Only a formula that can take part is read for it:** one with `\begin` or `\tag` in its source, or every one if the macros have such a command. The others have no number and no label.
-- **`update` reads the next 64** that are not read, in order, beside those on screen. So a document with few equations has all its numbers in the first frame, and an edit far away does not empty the numbers on screen for a moment. The rest is `advance`'s, which reads all formulas before it lays out a block, because heights depend on them. In its portions a block that is read counts like one that is laid out. The 64 is a constant that 6a's measurement checks.
+- **`update` reads the next 64** that are not read, in order. It reads those on screen too, to draw them, and finds them again when their turn comes. So a document with few equations has all its numbers in the first frame, and an edit far away does not empty the numbers on screen for a moment. The rest is `advance`'s, which reads all formulas before it lays out a block, because heights depend on them. In its portions a block that is read counts like one that is laid out. The 64 is a constant that 6a's measurement checks.
 - **`unread`,** in the report and in the progress, is how many are left. While it is not 0, some numbers are missing.
 - **It counts what the text says, not what is on screen.** A formula that is shown as source keeps its numbers, and its companion shows them. `Source` draws no formula, reads none for this, and reports 0.
 
@@ -293,8 +293,17 @@ Equation numbers run through the document, and `\ref` and `\eqref` name them (D1
 | Two labels in one row | Both name its number, and the formula has the error mark, since `amsmath` reports an error |
 | **A label that is defined twice** | **The first one counts.** Every formula that defines it again has the error mark |
 | A number, a `\tag` or an environment with numbers in a line of text | It takes no number, and the formula has the error mark. LaTeX reports an error |
+| `\tag{\ref{a}$'$}`, a reference inside of a `\tag` | As everywhere. But where this tag is itself referred to, it names only labels that are defined before it, and others are red |
 
-LaTeX was asked for these cases (TeX Live 2026, 2026-12-25). It differs in two, and complains about both. Of two labels in one row it forgets the first. Of two equal labels it takes the last; here the first counts, as for link definitions and footnotes in Markdown. Then a reference is final as soon as the first label is read, and does not change when `advance` comes to another one. **A `\tag` takes no number from the count:** after (2) and (T) comes (3).
+LaTeX was asked for these cases (TeX Live 2026, 2026-12-25). What differs:
+
+- **Two labels in one row:** LaTeX reports an error and forgets the first.
+- **Two equal labels:** LaTeX warns and takes the last. Here the first counts, as for link definitions and footnotes in Markdown. Then a reference is final as soon as the first label is read, and does not change when `advance` comes to another one.
+- **References inside of tags:** LaTeX follows them in both directions, over several runs. Here every value is made of earlier ones, so there is no circle and one pass is enough.
+- **A label in `equation` with `\notag`** names nothing here, as in the other environments. LaTeX gives it the number that the next equation gets too.
+- **An empty row after the last `\\`** takes a number in LaTeX and is drawn. Here it does not exist, as in KaTeX, unless it has a label or a `\tag`.
+
+**A `\tag` takes no number from the count:** after (2) and (T) comes (3).
 
 **When a number changes,** an `update` lays out again:
 
@@ -587,6 +596,8 @@ an image by https: never in wanted; Blocked, with a load action; on the gesture
 - **Showing newer source while a parse or a formula is late** (D66) is *not offered,* and no such delay is reported. `edit` returns when the blocks are there, and `update` when every formula on screen is read and laid out; until then the old text is on screen. `Document` does not know `View` or `Resources`, so a host can run `edit` on another thread, but it cannot show the new text meanwhile.
 - **An edited diagram outside of its companion** has the size of a placeholder until its new picture is there, so the text below moves twice. This is what the other pane of split mode shows. Only the companion keeps the last picture.
 - **A link in a formula whose box is empty** has no rectangle, such as `\href{u}{\smash{x}}` and `\href{u}{\mathllap{x}}`: the sign is drawn and links to nothing. RaTeX's display list does not say which signs lie in which rectangle, so the ink cannot stand in for the box without a pass of its own.
+- **A long `\tag` names nothing:** one of more than 1,024 nodes, or nested deeper than 32. The references of one formula put in 16,384 nodes together, and the others are red. Otherwise a long tag and some thousand references to it would take gigabytes.
+- **A label between a sign and its exponent,** as in `x\label{a}^2`, sets the exponent beside an empty group. The place is slightly another one.
 - **Glyph measurements from the host** (ADR 0026, "One layout") are *not offered.*
 
 Newer source and glyph measurements are promises of accepted decisions. D127 has put them off: the first waits for 6a's measurement (it reads D66 so), the second for a host that needs it (it reads ADR 0026 so).
@@ -894,7 +905,7 @@ A Fenwick tree over the blocks, each node with a height and with the number of e
 
 **Heights are whole multiples of 1/64,** and the tree adds integers. With `f32` a tree that was updated would differ from a fresh one, and a long document would lose the last pixel. A block that shows nothing has the height 0 and is never laid out, so a frame passes over 100,000 definitions in one step.
 
-A layout is kept under the `BlockId`, for the settings and the width it was made with. The palette is not among these. What R5 and R8 add (revealed ranges, sizes of images, numbers and references) belongs to the key of the block that has them.
+A layout is kept under the `BlockId`, for the settings and the width it was made with. The palette is not among these. What R5 adds (revealed ranges, sizes of images) belongs to the key of the block that has it. For numbers and references a block remembers which ones it used ("R8").
 
 ### The steps of an update
 
@@ -924,14 +935,64 @@ They need fonts that every machine has. A small builder in the test code makes t
 - No panic: no fonts, a width of 0, each of the seven characters that separate paragraphs in UAX 9 (compared with cosmic-text's own reading over the first 65,536 characters), a mark behind a formula. In a line of any width, 0 included, every place is a finite number; before 2026-12-25 a display with a number had none in a line without width.
 - **Negative controls:** 96 defects were planted by a script one at a time (2026-12-25): heights, stops, rows, shaping, fonts, displayed text, blocks, the view, the queries, and displays over the line. 85 were caught at once, and one made `advance` run without end. Ten passed at first and have a test each since then, which catches them: a protected blank beside a plain one, the width of a sign that no font has, the bound on the kept choices of faces, a font with absurd heights, NUL in `Source`, lines of a block below the screen, a point in a gap, a point beside an object, the rule above a text between rows, and a last row that ends in the empty cells of `\multicolumn`.
 
-## R4 to R8
+## R8: numbers, labels and references
+
+Written before its code (2026-12-25). "Numbers, labels and references" says what is shown and when; this is how.
+
+| Module | What it does |
+|---|---|
+| `math/names.rs` | What one formula says about itself (its *census*), and putting numbers and references into it |
+| `numbers.rs` | The list of the formulas that take part, and the table that is made from it: the first number of each, and what each label names |
+| `view.rs` | Reads in portions, and finds the blocks that read otherwise |
+
+**From the source to the census.** `\label`, `\ref` and `\eqref` leave a mark in the formula: a node that draws nothing or the red key, with the place of its key in a list. The macro table holds the list, as it holds the open environments, so no character of a key matters. After the reading one pass takes the labels out and gives each to the `\tag` or the number of its row: the innermost row that can have one, or else the `\tag` outside of every environment. This comes before the texts between rows are taken out and before a repaired formula is judged, so that no rule about "the last node" or "an empty cell" sees a label. RaTeX wants `\tag` and `\notag` at the end of their row, so these two read the labels behind them first and put them in front.
+
+The census is how many numbers there are, for each label the k-th of them or the content of its `\tag`, and the keys that are referred to. It is made from what is drawn: after the one number of `multline` and the rows that are gone. References are still marks then, so no `3` in a tag is taken for a number of RaTeX's. A formula that cannot be read has an empty census.
+
+**The store** of `Limits::formulas` gives an eighth to the censuses. They go with their definitions, like the formulas.
+
+**One reading serves both** while one types: the last formula that was read is kept until it is laid out. The others are read once for the census and once for the drawing, since a tree of RaTeX is far larger than its source and holding thousands of them is no choice for a small server.
+
+**What a drawing depends on,** beside the source, the macros and the style:
+
+- its *place:* how many numbers stand before it, or that this is not known, and whether one of its labels was defined before;
+- the value of each key in it.
+
+These are parts of its key in the store, but only where the census says that they matter. So a matrix is the same formula under any number.
+
+**A value** is not known, missing, a number, or a tag. A tag is its nodes together with their text without places in the source. The nodes of RaTeX cannot be compared, and the text can: a tag is the same if another part of its formula changes. The references inside of it are replaced when the table is made.
+
+**The list** has the display formulas that can take part, in the order of the text, each with its census if it is read. A new text takes the censuses of the blocks that are the same from the old list, O(blocks), beside the list of blocks that is made anyway. The list does not depend on the mode or the width: `Source` keeps it, reads nothing and reports 0.
+
+**The table** is made from the list in one pass from the top to the first formula that is not read, O(formulas + labels). It is made only if a formula came, went, moved or was read, so typing in a paragraph does not touch it. A table never changes; a new one takes its place. That is all that R5 needs to hold it while the pointer is down.
+
+**Each block remembers what it used:** the places of its formulas and the values of its keys, as long as its height is known. When a new table comes, the blocks that would read otherwise lose their layout, and their height becomes an estimate again. That is one pass over the blocks, before anything is laid out.
+
+**Under one stamp** `advance` puts what it reads into the list, where no answer sees it. When everything is read it makes the next table, and lays out blocks with that one: those with an estimate, and those that read otherwise there. `prepare` uses the table of the stamp, since its answers belong to it. So the two can disagree about one block, and its height then counts only if it is right for the newest table. The next `update` makes its table from the same list, and everything that agrees with it stays.
+
+**When `advance` has nothing left,** the next `update` is exact, if the text, the settings and the width are the same.
+
+### Steps of an update, with numbers
+
+Between the new list of blocks and the line that stays: up to 64 formulas are read, the table is made if the list changed, and the blocks that read otherwise become estimates. All that follows is as before.
+
+### Tests of R8
+
+- **Against LaTeX,** `math/tests/names.txt` from `scripts/latex-names.py`: how many numbers each display takes and what each label names, by the `.aux` file that LaTeX writes. The differences above are listed in the test.
+- **The census is what is drawn:** it counts as many numbers as the drawing shows, over the corpus and over random pieces. The list of a document has exactly the displays that the layout asks for.
+- **The table against a new one** that is filled at once: after any edits, in any portions, at any place and in any mode, everything on screen is what a new view of the same text shows, and every height that is known is the right one.
+- **Ends:** `advance` with nothing left is followed by an exact `update`, for any size of the portions.
+- **Under one stamp** no answer changes while `advance` and `prepare` read.
+- **Counted:** a key in a paragraph reads no formula, one in a formula reads that one once, and a number that changes lays out the blocks that show it and no others.
+- **No panic and no gigabytes:** tags that refer to tags, thousands of references to a long one, keys with any characters.
+
+## R4 to R7
 
 Each gets its section here before its code. What is fixed now:
 
 - **R5:** a pure function of the inputs. The preview interval is one constant, set by trial.
 - **R6:** breaking is compared with a plain reference over random heights. Every page takes at least one line or object, so no input makes empty pages without end. Columns, zoom and scrolling are a map from page to screen and never reach the breaker.
 - **R7,** after R3: the gate cases of ADR 0022 ("Delimiter conversion", "Edits").
-- **R8,** after R3: "Numbers, labels and references". The parse of a formula does not depend on its first number, so one reading serves the table and the drawing. The table equals one that is filled at once, after any edits and in any portions.
 
 ## Boundaries
 
