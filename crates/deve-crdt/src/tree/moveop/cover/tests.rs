@@ -526,7 +526,7 @@ fn bad_answers_never_panic() {
         let events = tree_undo_history(&mut rng, &config);
         let order = random_delivery_order(&events, &mut rng);
         let events: Vec<TreeEvent> = order.into_iter().map(|i| events[i].clone()).collect();
-        with_listed(seed as usize % 3, || {
+        crate::listed::with_listed(seed as usize % 3, || {
             let mut truth = MoveTree::default();
             let mut past = Past::of(&events);
             for e in &events {

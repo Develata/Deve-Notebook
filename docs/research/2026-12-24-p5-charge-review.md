@@ -79,7 +79,7 @@ With one intent for all ops the last input has 245,886,468 bytes.
 
 ## N3: the proposal
 
-Accepted by the owner as D114. The tree is built: "N3: the tree, built" below. The text is not. This section is as it was decided.
+Accepted by the owner as D114. Both parts are built: "N3: the tree, built" and "N3: the text, built" below. This section is as it was decided.
 
 Three forms were compared: a short list with a pass, ends on chains, and **a cover known by its size**, which an independent Codex study (`gpt-6.3-astra`, max) proposed. The third is recommended, with two changes to it: the order in the tree, and what stands behind it when the sizes differ.
 
@@ -258,4 +258,38 @@ Of `251aa0030`, by `gpt-6.3-astra`, read-only; it ran nothing. It finds no count
 
 **Gates,** on macOS: fmt, both clippies of the workspace and three of single crates with their features, and the tests of the changed crates and of `deve-core`, which reads the charge: `deve-crdt` 366, `deve-ledger` 804 with `store-metrics`, `deve-core` 382. **Still to run,** when the machine is free: the workspace tests, the heavy suites of `deve-crdt` and `deve-ledger`, and the matrix `check`.
 
-**Left:** the text (K = 64); one start at 12,000 × 12,000, in a line and forked, in the container; the bound on the work of a load.
+## N3: the text, built (2026-12-25, D114)
+
+In `crates/deve-crdt/src/text/egwalker/cover.rs` and `store.rs`. No change of op v1, the rows, a result or the public surface. **Not reviewed yet.**
+
+**Where it differs from the decided text, or says more:**
+
+- **A long cover keeps both ends,** its oldest op as well as its newest, 8 bytes in place of 4. The pass can then stop at the oldest covered op. `low`, where the decided text ends it, is a bound on *characters*: a cover with one delete of old text has the `low` of that text, and each pass would go down to it. **This waits for the owner.**
+- **What is stored says which form it is:** two entries for a cover of more than two ops are its ends. No flag, and the length was in the record already.
+- **The newest undo of each intent** is 4 bytes in the row that names its newest op: 28 bytes a bucket in place of 24.
+- **An undo turned on or off reads its cover again,** from the list of the intent, and with a pass if the cover is not complete. That is in the effect version, in the prepare version, and each time the state moves across it. So one `Revert` on such an undo makes two passes.
+- **K for both kernels** is in `crates/deve-crdt/src/listed.rs`, with one switch for the tests. The tree's file lost its own.
+- **Size:** 140 lines in the new file, half of them comments, and about 120 more in `store.rs`. The estimate was 130 lines of code.
+
+**What the two reviews of the tree ask of the text:**
+
+- **A wrong answer about one op** of a long cover, B2 and finding 1. The order here is that of arrival, so no late op enters a cover: whether a wrong member can be noticed is settled when the undo is stored. A wrong insert is an error at once, and so is a wrong delete unless something else in the past of the undo deletes its characters. Otherwise the next event that reads the cover finds the wrong length, or nothing ever does: a wrong "no" about the oldest or the newest op only moves the end that is stored. `apply_checked_text_wrong_member_of_a_long_cover` holds the five cases. D121 (3) names the tree's code; that it covers the text too **waits for the owner**.
+- **The bound,** B3 and finding 2: O((P + E + b) log n), in parent links. There is no term for a search: the newest op is stored, and the chain of the intent leads down from it, so no later op is read.
+- **Counts of 32 bits,** B1, are right here. A count is at most the number of events, and a replica refuses the event that would make them 2³² − 1 (`CapacityExceeded`). The tree has no such bound. The list ends are `u64`, since the lists can be longer in all.
+- **A load that fails,** S1. A text's load has no end of its own: each event is applied as it is read, and the passes are counted then. `hot_a1_a_failed_text_load_reports_its_passes` holds it with a wrong row in a store.
+- **The charge of a clone that grows,** finding 3. The text's charge is not a formula: `heap_bytes` reads the capacities, those of a clone too (D106). `heap_is_exact_in_a_clone_that_goes_on_with_undos` clones after 0 to 33 undos and passes the next two doublings, with covers known by their ends and with lists, and compares every length with the allocator: exact but for the maps, whose bounds are held apart.
+
+**Tests, besides these:**
+
+- `long_covers_agree` (`tests/text_differential.rs`): 24 histories of 70 steps in two orders, for lists of at most 0 and 3 ops. After every event, `apply` with and without the optimizations, the reference interpreter and the generator's model agree, and so do `apply_checked` and `apply_admitted`, which ask exactly what a second computation says and walk nothing to judge.
+- `a_late_insert_then_cancelled_and_in_force_again`: an undo of 64 and of 65 inserts, reverted, in force again, reverted, with a concurrent insert at seven places. A pass is made exactly for 65 with the late insert before the last covered one.
+- `cover/tests.rs`: what is stored and asked, by shape; how far a pass goes, and that its work is parent links; one wrong answer, two in a row and one failure, for every question of 40 histories.
+- `apply_checked_text_wrong_inherited_cover`, as in the tree.
+- `hot_a1_repeated_undos_of_one_text_intent` (`deve-ledger`): the A3 gate through a store.
+- `heap_is_exact_with_covers_and_a_retained_state`: both forms against the allocator.
+
+**Controls,** 24, each a source mutant, all caught, restored and compared. Of the cover: no test of the size; the size off by one; a cover taken over without the question; a question about a parent; no question about the earlier undo; the first undo in place of the newest; an incomplete cover taken over; no check of the length; a pass that ends one op too high, and one that goes to the start; the oldest end wrong; a pass not counted; a report counted; lists of 65 and of 63. Of the moved limit: product builds with 65 and with 9 (they do not compile), and tree lists of 9 and of 7. Of the heap: the lists left out; the newest events left out; a chunk counted by its length; a clone that doubles past a chunk. And a failed load that does not report its passes.
+
+**Gates,** on macOS: fmt, both clippies of the workspace and four of single crates (`deve-crdt` also as a product builds it), and the tests of `deve-crdt` (375), `deve-ledger` (806 with `store-metrics`) and `deve-core` (382). **Still to run,** when the machine is free: the workspace tests, the heavy suites of `deve-crdt` and `deve-ledger`, and the matrix `check`.
+
+**Left:** one start at 12,000 × 12,000, in a line and forked, in the container; the bound on the work of a load.

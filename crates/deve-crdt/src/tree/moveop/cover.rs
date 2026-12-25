@@ -3,7 +3,7 @@
 //! An `Undo` covers every move of its intent key in its replay past
 //! (`docs/work/1b-undo.md` §1). `m` undos of one intent of `n` moves would
 //! keep `n · m` IDs if each kept its list, though the graph has only
-//! `n + m` ops. So a cover of more than [`LISTED`] moves keeps two things:
+//! `n + m` ops. So a cover of more than [`listed::TREE`] moves keeps two things:
 //! its newest move and its length.
 //!
 //! That is enough. Let `C` be the cover, `x` its newest move in timestamp
@@ -24,56 +24,16 @@
 
 use super::{ControlOp, MoveTree, Timestamp};
 use crate::replay::{ApplyError, Entry, ReplayMetrics, Step, WalkSource};
-use crate::{LogCorrupt, ReplayError, ReplayPast};
+use crate::{LogCorrupt, ReplayError, ReplayPast, listed};
 use deve_model::{IntentKey, OpId, TreeEvent};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
-
-/// The longest cover that is kept as a list.
-const LISTED: usize = 8;
-
-#[cfg(not(feature = "testkit"))]
-const fn listed() -> usize {
-    LISTED
-}
-
-// The tests run with `testkit`, so they cannot see what a product build uses.
-#[cfg(not(feature = "testkit"))]
-const _: () = assert!(listed() == 8);
-
-#[cfg(feature = "testkit")]
-pub(crate) use limit::{listed, with_listed};
-
-#[cfg(feature = "testkit")]
-mod limit {
-    use std::cell::Cell;
-
-    thread_local! {
-        static LIMIT: Cell<usize> = const { Cell::new(super::LISTED) };
-    }
-
-    pub(crate) fn listed() -> usize {
-        LIMIT.get()
-    }
-
-    /// Runs `f` with another [`super::LISTED`] on this thread.
-    pub(crate) fn with_listed<T>(limit: usize, f: impl FnOnce() -> T) -> T {
-        struct Restore(usize);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                LIMIT.set(self.0);
-            }
-        }
-        let _restore = Restore(LIMIT.replace(limit));
-        f()
-    }
-}
 
 /// The cover of an applied `Undo`. A function of the graph, whatever the
 /// order of arrival.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) enum Cover {
-    /// At most [`LISTED`] moves, in ascending timestamp order.
+    /// At most [`listed::TREE`] moves, in ascending timestamp order.
     Listed(Vec<OpId>),
     /// More. Boxed, so that every other control op stays small.
     Counted(Box<Counted>),
@@ -232,7 +192,7 @@ impl MoveTree {
     /// What is kept of a non-empty cover.
     pub(super) fn keep(&self, fresh: &Fresh) -> Cover {
         let mut ordered = fresh.moves(&self.by_intent);
-        if fresh.len() <= listed() {
+        if fresh.len() <= listed::listed(listed::TREE) {
             // Room for exactly these moves.
             let mut list = Vec::with_capacity(fresh.len());
             list.extend(ordered);

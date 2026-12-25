@@ -22,7 +22,7 @@ mod trusted {
     use deve_crdt::text::{EgWalkerText, TextReplica};
     use deve_crdt::tree::{MoveTree, TreeLoad, TreeReplica};
     use deve_crdt::{LogCorrupt, ReplayError};
-    use deve_model::{NodeId, OpId, TextEvent, TextOp, TreeEvent};
+    use deve_model::{NodeId, OpId, TextEvent, TreeEvent};
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -1024,16 +1024,18 @@ mod trusted {
     }
 
     /// Group B over group A's histories: the entry's judgments and walks
-    /// stay 0 (in `text_run` and `tree_run`), and every question it asks is
-    /// about a candidate of the event's intent or a listed target. The tree
-    /// asks about the newest `Undo` of the intent first (D114).
+    /// stay 0 (in `text_run` and `tree_run`), and it asks exactly what a
+    /// second computation says: about the newest `Undo` of the intent (D114),
+    /// about the candidates that one's cover does not answer, and about the
+    /// listed targets.
     #[test]
     fn trusted_questions_are_candidates_or_targets() {
         for seed in 0..10 {
             let events = &text_histories(seed)[1];
             let mut r = EgWalkerText::new();
             let mut past = RefPast::default();
-            for e in events {
+            let mut applied = Applied::default();
+            for (k, e) in events.iter().enumerate() {
                 past.add_text(e);
                 past.asked.clear();
                 let before = counters_t(&r).past_questions;
@@ -1042,20 +1044,10 @@ mod trusted {
                     counters_t(&r).past_questions - before,
                     past.asked.len() as u64
                 );
-                for &(ev, cand) in &past.asked {
-                    assert_eq!(ev, e.id);
-                    let candidate = events.iter().find(|x| x.id == cand).unwrap();
-                    match &e.op {
-                        TextOp::Undo { target } => {
-                            assert!(
-                                candidate.author == target.author
-                                    && candidate.intent == target.intent
-                            );
-                        }
-                        TextOp::Revert { targets } => assert!(targets.contains(&cand)),
-                        _ => panic!("a primary op asked a question"),
-                    }
-                }
+                let want = text_questions(&applied, &events[..k], e);
+                assert_eq!(asked_since(&past, 0), want);
+                let parents: Vec<OpId> = e.text_parents.iter().copied().collect();
+                applied.push(e.id, &parents);
             }
             let tevents = &tree_histories(seed)[1];
             let mut t = MoveTree::default();

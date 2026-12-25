@@ -77,9 +77,11 @@
 
 mod common;
 
+use common::replay_past::{Applied, RefPast, asked_since, text_questions_listing};
+use common::undo_fixtures::{insert, op, revert, undo};
 use deve_crdt::testkit::{
     Rng, TextHistoryConfig, TextUndoConfig, UNDO_KEYS, UndoTextModel, delivery_orders,
-    random_delivery_order, text_history, text_stats, text_undo_history,
+    random_delivery_order, text_history, text_stats, text_undo_history, with_listed_covers,
 };
 use deve_crdt::text::{EgWalkerText, ReferenceText, TextReplica, VisibleChar};
 use deve_crdt::{ControlState, UndoneOp};
@@ -330,6 +332,136 @@ fn compare_undo_in_4_orders(events: &[TextEvent], order_seed: u64) -> bool {
         );
     }
     filled
+}
+
+/// The entries that are given the past agree with `apply` on `order` after
+/// every event, ask what a kernel that lists covers of at most `limit` ops
+/// has to ask, and walk nothing to judge. Returns the links that the passes
+/// for stored covers followed.
+fn compare_checked(events: &[TextEvent], order: &[usize], limit: usize) -> u64 {
+    let mut past = RefPast::of_text(events);
+    let (mut applied, mut kept) = (Applied::default(), Vec::new());
+    let mut replicas = [(); 3].map(|()| EgWalkerText::new());
+    let mut plain = EgWalkerText::without_optimizations();
+    for &i in order {
+        let e = &events[i];
+        let want = text_questions_listing(limit, &applied, &kept, e);
+        let [walked, checked, admitted] = &mut replicas;
+        walked.apply(e).unwrap();
+        let from = past.asked.len();
+        checked.apply_checked(e, &mut past).unwrap().unwrap();
+        assert_eq!(asked_since(&past, from), want, "{order:?}: {:?}", e.id);
+        let from = past.asked.len();
+        admitted.apply_admitted(e, &mut past).unwrap();
+        assert_eq!(asked_since(&past, from), want, "{order:?}: {:?}", e.id);
+        plain.apply_admitted(e, &mut past).unwrap();
+        let steps = walked.replay_counters().stored_cover_steps;
+        for r in [&*checked, &*admitted] {
+            assert_eq!(output(r), output(walked), "{order:?}: {:?}", e.id);
+            let counters = r.replay_counters();
+            assert_eq!(counters.past_walk_steps.total(), 0, "{:?}", e.id);
+            assert_eq!(counters.stored_cover_steps, steps, "{:?}", e.id);
+        }
+        assert_eq!(output(&plain), output(walked), "{order:?}: {:?}", e.id);
+        let parents: Vec<OpId> = e.text_parents.iter().copied().collect();
+        applied.push(e.id, &parents);
+        kept.push(e.clone());
+    }
+    let steps = replicas[0].replay_counters().stored_cover_steps;
+    for r in replicas.iter().chain([&plain]) {
+        r.check_invariants().unwrap();
+    }
+    steps
+}
+
+/// Long covers (D114): with covers of at most 0 and 3 ops listed, every
+/// entry gives the reference's output after every event of histories that
+/// undo one or two intents again and again, in creation order and in random
+/// ones.
+#[test]
+fn long_covers_agree() {
+    const KEYS: [&[IntentKey]; 2] = [&[UNDO_KEYS[0]], &[UNDO_KEYS[0], UNDO_KEYS[2]]];
+    for limit in [0, 3] {
+        let mut passes = 0;
+        with_listed_covers(limit, || {
+            for seed in 0..24 {
+                let cfg = TextUndoConfig {
+                    text: TextHistoryConfig {
+                        replicas: 2 + seed as usize % 3,
+                        steps: 70,
+                        ..TextHistoryConfig::default()
+                    },
+                    keys: KEYS[seed as usize % 2],
+                    ..TextUndoConfig::default()
+                };
+                let events = text_undo_history(&mut Rng::new(0xd114_3000 + seed), &cfg);
+                let random = random_delivery_order(&events, &mut Rng::new(seed + 1));
+                let creation: Vec<usize> = (0..events.len()).collect();
+                let want = compare_undo(&events, &creation);
+                assert_eq!(compare_undo(&events, &random), want);
+                for order in [creation, random] {
+                    passes += compare_checked(&events, &order, limit);
+                }
+            }
+        });
+        assert!(passes > 0, "{limit}");
+    }
+}
+
+/// The sequence that needs every part of D114 at once: an undo of 65
+/// inserts, cancelled, in force again and cancelled again, and a concurrent
+/// insert of the same intent that arrives at every place. If that is before
+/// the last covered insert, the undo is known by its ends alone and its
+/// cover takes a pass; later ones come after the cover. Of 64 inserts the
+/// undo keeps a list. The numbers are those of D114, not the constant's.
+#[test]
+fn a_late_insert_then_cancelled_and_in_force_again() {
+    for inserts in [64, 65] {
+        let undoes = inserts + 1;
+        let chain = (1..=inserts).map(|i| {
+            let parents: Vec<u64> = (i > 1).then(|| i - 1).into_iter().collect();
+            insert(i, 1, 7, &parents, 0, "x")
+        });
+        let mut line: Vec<TextEvent> = chain.collect();
+        line.push(undo(undoes, 2, 50, &[inserts], 1, 7));
+        for i in 1..=3 {
+            let last = undoes + i - 1;
+            line.push(revert(undoes + i, 2, 50 + i, &[last], &[last]));
+        }
+        // Beside the second insert.
+        let late = insert(90, 1, 7, &[1], 1, "late");
+        for place in [
+            1,
+            2,
+            inserts - 1,
+            inserts,
+            inserts + 1,
+            inserts + 2,
+            inserts + 4,
+        ] {
+            let mut events = line.clone();
+            events.insert(place as usize, late.clone());
+            let order: Vec<usize> = (0..events.len()).collect();
+            let (visible, undone, _) = compare_undo(&events, &order);
+            assert!(undone.is_empty());
+            assert_eq!(visible.len() as u64, inserts + 4);
+            let passes = compare_checked(&events, &order, 64);
+            let needed = inserts == 65 && place < inserts;
+            assert_eq!(
+                passes > 0,
+                needed,
+                "{inserts} inserts, at {place}: {passes}"
+            );
+            // In force: all but the late one are undone.
+            let in_force = &events[..events.len() - 1];
+            let mut text = EgWalkerText::new();
+            in_force.iter().for_each(|e| text.apply(e).unwrap());
+            if place < inserts + 4 {
+                assert_eq!(text.visible().len(), 4);
+                assert!(text.undone().iter().all(|u| u.op != op(90)));
+            }
+        }
+    }
 }
 
 /// The pinned proptest configuration of the undo gate (see "Random

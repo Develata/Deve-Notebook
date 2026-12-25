@@ -16,7 +16,8 @@
 //!   application order (a topological order, since delivery is causal);
 //!   events are named by their index in that order, and inserted
 //!   characters by a running number (store module docs, "Numbering"). It
-//!   also holds what undo needs: intent chains, the cover of each `Undo`,
+//!   also holds what undo needs: intent chains, the cover of each `Undo`
+//!   (a long one by its two ends, [`cover`] module docs),
 //!   the targets of each `Revert`, and the bound `low` (store module docs,
 //!   "Undo records");
 //! - the **document** ([`doc::Doc`]): the visible characters of the whole
@@ -118,7 +119,9 @@
 //! **Validation** (spec V1, from the replay past only). An `Undo` covers the
 //! inserts and deletes of its target intent key in `Events(parents)`: the
 //! intent chain lists the candidates, and membership is "below `k*`" or one
-//! graph search above it ([`Past`]). No cover is `EmptyUndo`. A `Revert`'s
+//! graph search above it ([`Past`]). The entries that are given the past
+//! take over the cover of the intent's newest `Undo` if that is in it
+//! ([`Store::cover`]). No cover is `EmptyUndo`. A `Revert`'s
 //! targets must be non-empty, strictly ascending by ID, stored, control
 //! ops, and in `Events(parents)`; otherwise `InvalidRevert`. Every target
 //! reaches a non-empty set, so under rules v1 a valid `Revert` acts on all
@@ -274,7 +277,9 @@
 //!   both bounded by `D`.
 //! - **Control op:** validation walks the target intent's chain (`O(ops of
 //!   the intent)` plus at most one graph search above `k*`); propagation as
-//!   in the `control` module docs; the effect change is `O(F log F + P log
+//!   in the `control` module docs, where reading the list of an `Undo` of
+//!   more than 64 ops that misses an earlier op of its intent takes a pass
+//!   over its past ([`Store::covered`]); the effect change is `O(F log F + P log
 //!   U + P' log P' + U)` (`Walker::apply_eff_flips`: the active delete
 //!   ranges meeting the redone ones are merged before they are intersected,
 //!   so no pair of ranges produces its own piece) plus record updates per
@@ -323,9 +328,9 @@
 //! (store module docs), one intent-map entry per distinct intent key, 4
 //! bytes per event of effect counts, 12 bytes per critical prefix plus 4
 //! per frontier element, and 8 bytes per document span. A control op adds
-//! 12 bytes plus 4 per entry of its cover or target list (store module
-//! docs, "Memory"); the list offsets are `u64`, so the lists' total length
-//! is no capacity bound. The internal state holds
+//! 12 bytes plus 4 per entry of its cover or target list; a cover of more
+//! than 64 ops takes 8 in all (store module docs, "Memory"). The list
+//! offsets are `u64`, so the lists' total length is no capacity bound. The internal state holds
 //! a 56-byte record per run of characters with equal states, a keymap
 //! entry per record, and 4 bytes of prepare counts per event after its
 //! base; it is dropped whenever the frontier is a single event, except
@@ -340,6 +345,7 @@
 //! plus a heap `Vec` and `String` each, a `BTreeMap` entry per event, and a
 //! `Vec` per critical prefix.
 mod control;
+mod cover;
 mod doc;
 mod heap;
 mod reporting;
@@ -597,7 +603,9 @@ impl EgWalkerText {
     #[cfg(feature = "testkit")]
     #[doc(hidden)]
     pub fn replay_counters(&self) -> crate::testkit::ReplayCounters {
-        self.replay_metrics.0
+        let mut counters = self.replay_metrics.0;
+        counters.stored_cover_steps = self.store.cover_steps();
+        counters
     }
 
     /// The heads of the full applied replica.
@@ -1221,6 +1229,7 @@ impl EgWalkerText {
             len: 0,
             text: String::new(),
             ctl: Vec::new(),
+            target: None,
             low: 0,
         };
         match &event.op {
@@ -1261,16 +1270,10 @@ impl EgWalkerText {
                     supplied,
                     WalkSource::Cover,
                 );
-                let mut cover = Vec::new();
-                for candidate in self.store.intent_ops(&target.author, &target.intent) {
-                    if past.contains(candidate, metrics)? {
-                        cover.push(candidate);
-                    }
-                }
+                let cover = self.store.cover(target, &mut past, metrics)?;
                 if admission {
                     metrics.judgment();
                 }
-                cover.reverse();
                 pending.low = cover
                     .iter()
                     .map(|&o| self.store.low(o))
@@ -1279,6 +1282,7 @@ impl EgWalkerText {
                         invalid(ReplayError::EmptyUndo(event.id), "text cover: empty cover")
                     })?;
                 (pending.kind, pending.ctl) = (Kind::Undo, cover);
+                pending.target = Some(*target);
             }
             TextOp::Revert { targets } => {
                 // V1: one or more distinct control ops in the replay past,
@@ -1775,7 +1779,8 @@ impl TextReplica for EgWalkerText {
 
     /// Every op undone in the whole version (count > 0), with the effective
     /// `Undo`s covering it: every `Undo` with count 0 contributes to the ops
-    /// it covers. `O(total cover size + output log output)`.
+    /// it covers. `O(total cover size + output log output)`, and a pass for
+    /// each long cover that is not complete ([`Store::covered`]).
     fn undone(&self) -> Vec<UndoneOp> {
         let mut by_op: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for k in 0..self.store.control_count() {

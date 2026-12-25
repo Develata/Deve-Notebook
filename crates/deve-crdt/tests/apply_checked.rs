@@ -1282,6 +1282,192 @@ fn apply_checked_tree_wrong_inherited_cover() {
     });
 }
 
+/// A wrong answer about one delete of a long cover, in a text. The tree's
+/// form is [`apply_checked_tree_wrong_member_of_a_long_cover`]. Here the order
+/// is that of arrival, so no later op enters a cover, and what is stored
+/// decides at once whether a later event can notice.
+///
+/// An insert, something beside it so that every question is asked, a delete
+/// of another intent, then deletes of one intent in a line, which `U` undoes
+/// and a `Revert` cancels.
+///
+/// - **A wrong "yes"** about a delete beside the line. If nothing else in the
+///   past of `U` deletes that character, `U` is an error at once. Here the
+///   delete of the other intent does. Then nothing notices, if the line and
+///   the wrong one are all of the intent. With one more delete that is
+///   rightly left out, the `Revert` finds 65 for 66 and answers `LogCorrupt`.
+/// - **A wrong "no"** about a delete in the middle: 66 for 65, `LogCorrupt`.
+///   About the newest or the oldest one it moves the end that is stored, and
+///   nothing notices, then or later.
+#[test]
+fn apply_checked_text_wrong_member_of_a_long_cover() {
+    const X: u64 = 101;
+    const Y: u64 = 102;
+    const U: u64 = 200;
+    const R: u64 = 201;
+    // `line` deletes, from op 4 on; `beside` arrive after the first of them.
+    // How many ops the replica then calls undone, which it reads from the
+    // graph for an incomplete cover, and the answer to the `Revert`.
+    let run = |line: u64, beside: &[u64], about: u64, wrong: bool| {
+        let last = line + 3;
+        let mut events = vec![
+            insert(1, A, 1, &[], 0, &"x".repeat(line as usize + 2)),
+            insert(2, A, 2, &[1], 0, "y"),
+            delete(3, A, 3, &[1], 0, 1),
+        ];
+        events.extend((4..=last).map(|i| delete(i, A, 7, &[i - 1], 0, 1)));
+        let others = beside.iter().map(|&i| delete(i, A, 7, &[1], 0, 1));
+        events.splice(4..4, others);
+        events.push(undo(U, A, 50, &[last], A, 7));
+        let cancel = revert(R, A, 51, &[U], &[U]);
+        let mut past = WrongPast::default();
+        for e in events.iter().chain([&cancel]) {
+            past.exact.add_text(e);
+        }
+        assert_eq!(past.exact.in_past(op(U), op(about)), !wrong);
+        past.set(op(U), op(about), wrong);
+        let (mut sound, mut broken) = (EgWalkerText::new(), EgWalkerText::new());
+        for e in &events {
+            sound.apply_checked(e, &mut past.exact).unwrap().unwrap();
+            broken.apply_checked(e, &mut past).unwrap().unwrap();
+        }
+        assert_eq!(sound.undone().len() as u64, line);
+        let undone = broken.undone().len();
+        sound
+            .apply_checked(&cancel, &mut past.exact)
+            .unwrap()
+            .unwrap();
+        assert!(sound.undone().is_empty());
+        let answer = broken.apply_checked(&cancel, &mut past.exact);
+        if answer.is_ok() {
+            assert!(broken.undone().is_empty());
+        }
+        (undone, answer)
+    };
+    let noticed = |(undone, answer): (usize, _), size| {
+        assert_eq!(undone, size);
+        let reason = corrupt(answer, op(R));
+        assert_eq!(reason, "store control: length of a stored cover");
+    };
+    within(60, move || {
+        assert_eq!(run(65, &[X], X, true), (66, Ok(Ok(()))));
+        noticed(run(65, &[X, Y], X, true), 65);
+        noticed(run(66, &[], 30, false), 66);
+        assert_eq!(run(66, &[], 69, false), (65, Ok(Ok(()))));
+        assert_eq!(run(66, &[], 4, false), (65, Ok(Ok(()))));
+    });
+}
+
+/// The text's form of [`apply_checked_tree_wrong_inherited_cover`]. It
+/// records what happens, and does not say that it should.
+///
+/// An insert of 66 characters. Branch one: 65 deletes of one intent, `U`
+/// undoes them, a `Revert` cancels `U`. Branch two: one delete of 65
+/// characters, of another intent, a delete of the last one, of the first
+/// intent, and `V` undoes the first intent there. `V` covers one delete. With
+/// a wrong "yes" for `(V, U)` it takes over the 65 of the other branch too.
+///
+/// - `V` is accepted, since every character has another delete there, and a
+///   `Revert` of `V` cancels the same wrong cover: nothing is noticed.
+/// - If a delete of the intent that neither branch has seen arrives between
+///   them, the wrong cover is not all that came before its last delete. The
+///   `Revert` looks for it in the graph, finds one delete, and answers
+///   `LogCorrupt`.
+/// - Where branch two has no delete of the intent, `V` is accepted, and an
+///   exact past refuses it (`EmptyUndo`).
+/// - If the ops are inserts, `V` is an error at once: their characters are
+///   not in its past.
+#[test]
+fn apply_checked_text_wrong_inherited_cover() {
+    const N: u64 = 65;
+    const U: u64 = 100;
+    const V: u64 = 210;
+    /// All but the `Revert` of `V`. The last delete of branch two is of
+    /// `intent`.
+    fn branches(intent: u64, between: bool) -> Vec<TextEvent> {
+        let mut events = vec![insert(1, A, 1, &[], 0, &"x".repeat(N as usize + 1))];
+        events.extend((2..N + 2).map(|i| delete(i, A, 7, &[i - 1], 0, 1)));
+        events.push(undo(U, A, 50, &[N + 1], A, 7));
+        events.push(revert(U + 1, A, 51, &[U], &[U]));
+        if between {
+            events.push(delete(150, A, 7, &[1], 0, 1));
+        }
+        events.push(delete(200, A, 8, &[1], 0, N as u32));
+        events.push(delete(201, A, intent, &[200], 0, 1));
+        events.push(undo(V, A, 52, &[201], A, 7));
+        events
+    }
+    fn source(events: &[TextEvent]) -> WrongPast {
+        let mut past = WrongPast::default();
+        for e in events {
+            past.exact.add_text(e);
+        }
+        past.set(op(V), op(U), true);
+        past
+    }
+    let undone = |t: &EgWalkerText| -> Vec<OpId> { t.undone().into_iter().map(|u| u.op).collect() };
+    within(60, move || {
+        for between in [false, true] {
+            let events = branches(7, between);
+            let cancel = revert(220, A, 53, &[V], &[V]);
+            let mut past = source(&events);
+            past.exact.add_text(&cancel);
+            let (mut sound, mut broken) = (EgWalkerText::new(), EgWalkerText::new());
+            for e in &events {
+                sound.apply_checked(e, &mut past.exact).unwrap().unwrap();
+                broken.apply_checked(e, &mut past).unwrap().unwrap();
+            }
+            assert_eq!(undone(&sound), vec![op(201)]);
+            assert_eq!(sound.apply_checked(&cancel, &mut past.exact), Ok(Ok(())));
+            assert_eq!(undone(&sound), vec![]);
+            let answer = broken.clone().apply_checked(&cancel, &mut past.exact);
+            if between {
+                assert_eq!(
+                    corrupt(answer, op(220)),
+                    "store control: length of a stored cover"
+                );
+            } else {
+                assert_eq!(undone(&broken).len() as u64, N + 1);
+                assert_eq!(answer, Ok(Ok(())));
+            }
+        }
+
+        // Nothing of the intent in `V`'s past.
+        let events = branches(130, false);
+        let (last, before) = events.split_last().unwrap();
+        let mut past = source(&events);
+        let mut text = EgWalkerText::new();
+        for e in before {
+            text.apply_checked(e, &mut past.exact).unwrap().unwrap();
+        }
+        let refused = Ok(Err(ReplayError::EmptyUndo(op(V))));
+        assert_eq!(text.clone().apply_checked(last, &mut past.exact), refused);
+        assert_eq!(text.apply_checked(last, &mut past), Ok(Ok(())));
+        assert_eq!(undone(&text).len() as u64, N);
+
+        // Inserts in place of the deletes.
+        let mut events: Vec<TextEvent> = (1..=N)
+            .map(|i| {
+                let parents: Vec<u64> = (i > 1).then(|| i - 1).into_iter().collect();
+                insert(i, A, 7, &parents, 0, "x")
+            })
+            .collect();
+        events.push(undo(U, A, 50, &[N], A, 7));
+        events.push(insert(201, A, 7, &[], 0, "y"));
+        let last = undo(V, A, 52, &[201], A, 7);
+        events.push(last.clone());
+        let mut past = source(&events);
+        let mut text = EgWalkerText::new();
+        for e in &events[..events.len() - 1] {
+            text.apply_checked(e, &mut past.exact).unwrap().unwrap();
+        }
+        assert_eq!(
+            corrupt(text.apply_checked(&last, &mut past), op(V)),
+            "walker prepare flips: insert absent"
+        );
+    });
+}
+
 // ----------------------------------------------------------------------
 // Question order
 // ----------------------------------------------------------------------

@@ -2078,7 +2078,8 @@ pub(super) fn counted_closure(
     walk_closure(store, parents, floor, || metrics.visit(source))
 }
 
-fn walk_closure(
+/// [`closure_above`], calling `visit` for every parent link it follows.
+pub(super) fn walk_closure(
     store: &Store,
     parents: &[u32],
     floor: u32,
@@ -2112,6 +2113,7 @@ mod tests {
             len,
             text: text.into(),
             ctl: Vec::new(),
+            target: None,
             low: 0,
         }
     }

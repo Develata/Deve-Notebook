@@ -184,6 +184,60 @@ fn hot_a1_repeated_undos_of_one_intent() {
     assert_eq!(c.kernel_stored_cover_steps, passes as u64);
 }
 
+/// The same in a text, where a cover is known by its ends from 65 ops on. A
+/// second root keeps the critical prefix away, so the index is asked, and an
+/// insert of the intent beside the line keeps the covers incomplete.
+#[test]
+fn hot_a1_repeated_undos_of_one_text_intent() {
+    const INSERTS: usize = 65;
+    const UNDOS: usize = 10;
+    let dir = Directory::new();
+    let world = World::build();
+    let mut store = start(&dir, hot_options(u64::MAX));
+    seed(&mut store, &world, &["g1", "c0"]);
+    let c0 = world.id("c0");
+    let text = |parents: &[OpId], payload, intent| {
+        let deps: &[OpId] = if parents.is_empty() { &[c0] } else { &[] };
+        text_op(&world, "c0", payload, parents, deps, intent)
+    };
+    let mut line = vec![text(&[], insert(0, "x"), 1000)];
+    // Of the same intent, in no one's past, before the others arrive.
+    let root = text(&[], insert(0, "late"), 1000);
+    for _ in 1..INSERTS {
+        let last = line.last().unwrap().id;
+        line.push(text(&[last], insert(0, "x"), 1000));
+    }
+    let mut history = line.clone();
+    history.insert(1, root);
+    ingest(&mut store, &history);
+    store.set_a3_counting(true);
+    let mut last = line.last().unwrap().id;
+    let mut undos = Vec::new();
+    for i in 0..UNDOS {
+        let undo = text(&[last], undo_for(&line[0]), 2000 + i as u64);
+        admit(&mut store, &undo);
+        let c = store.take_a3_counters();
+        gate(&c, 0);
+        // The first asks about every insert. Its cover cannot be read
+        // without a pass, so the next ones ask about them again.
+        assert_eq!(c.judgment_kernel_questions, INSERTS as u64 + 1);
+        assert_eq!(c.judgment_kernel_stored_cover_steps, 0);
+        last = undo.id;
+        undos.push(undo);
+    }
+    let revert = Payload::Revert {
+        targets: vec![undos[0].id],
+    };
+    let revert = text(&[last], revert, 3000);
+    admit(&mut store, &revert);
+    let c = store.take_a3_counters();
+    gate(&c, 0);
+    assert_eq!(c.judgment_kernel_questions, 1);
+    // The first undo is turned off in the effect version and in the prepare
+    // version, and each takes a pass over the inserts.
+    assert_eq!(c.judgment_kernel_stored_cover_steps, 2 * INSERTS as u64);
+}
+
 /// A load that ends in an error still reports the passes it made. The error
 /// is that of one wrong row of the index: `V` takes over what `U` covers on
 /// another branch, and a late move then shows that the length is wrong (the
@@ -237,6 +291,63 @@ fn hot_a1_a_failed_load_reports_its_passes() {
     let c = store.take_a3_counters();
     assert_eq!((c.kernel_judgments, c.kernel_past_walk_steps), (0, 0));
     assert_eq!(c.kernel_stored_cover_steps, 10);
+}
+
+/// The same in a text: `V` takes over the 65 deletes of `U`, on the other
+/// branch. A delete that neither has seen came before `V`'s own, so the
+/// `Revert` of `V` looks for the cover in the graph and finds one delete.
+#[test]
+fn hot_a1_a_failed_text_load_reports_its_passes() {
+    const DELETES: usize = 65;
+    let dir = Directory::new();
+    let world = World::build();
+    let mut store = start(&dir, hot_options(u64::MAX));
+    seed(&mut store, &world, &["g1", "c0"]);
+    let c0 = world.id("c0");
+    let text = |parent: OpId, payload, intent| {
+        let (parents, deps): (&[OpId], &[OpId]) = match parent == c0 {
+            true => (&[], &[c0]),
+            false => (&[parent], &[]),
+        };
+        text_op(&world, "c0", payload, parents, deps, intent)
+    };
+    let delete = |len| Payload::Delete { pos: 0, len };
+    let cancel = |u: &Signed| Payload::Revert {
+        targets: vec![u.id],
+    };
+    let root = text(c0, insert(0, &"x".repeat(DELETES + 1)), 1);
+    let mut history = vec![root.clone()];
+    for _ in 0..DELETES {
+        let last = history.last().unwrap().id;
+        history.push(text(last, delete(1), 1000));
+    }
+    let target = history[1].clone();
+    let u = text(history[DELETES].id, undo_for(&target), 3000);
+    let not_u = text(u.id, cancel(&u), 3001);
+    let between = text(root.id, delete(2), 1000);
+    let other = text(root.id, delete(DELETES as u32), 2000);
+    let own = text(other.id, delete(1), 1000);
+    let v = text(own.id, undo_for(&target), 3002);
+    let not_v = text(v.id, cancel(&v), 3003);
+    let (u_id, other_id) = (u.id, other.id);
+    history.extend([u, not_u, between, other, own, v, not_v]);
+    ingest(&mut store, &history);
+    store.set_a3_counting(true);
+    let doc = first_doc(&world);
+    store.test_load_text(doc).unwrap();
+    // `U`'s cover is all of its intent up to there, and `V` has a list.
+    assert_eq!(store.take_a3_counters().kernel_stored_cover_steps, 0);
+
+    store.test_swap_replay_row(u_id, other_id).unwrap();
+    let error = store.test_load_text(doc).unwrap_err();
+    assert!(
+        matches!(error, StoreError::StoreCorrupt("text replay")),
+        "{error:?}"
+    );
+    // The two deletes of `V`'s branch.
+    let c = store.take_a3_counters();
+    assert_eq!((c.kernel_judgments, c.kernel_past_walk_steps), (0, 0));
+    assert_eq!(c.kernel_stored_cover_steps, 2);
 }
 
 #[test]

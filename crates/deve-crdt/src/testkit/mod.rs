@@ -50,7 +50,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// `limit` ops and keeping a longer one by its size (D114), so that small
 /// histories reach the paths of long covers.
 pub fn with_listed_covers<T>(limit: usize, f: impl FnOnce() -> T) -> T {
-    crate::tree::with_listed(limit, f)
+    crate::listed::with_listed(limit, f)
 }
 
 /// A small deterministic random number generator (xorshift64*), so that

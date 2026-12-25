@@ -45,9 +45,6 @@
 
 mod cover;
 
-#[cfg(feature = "testkit")]
-pub(crate) use cover::with_listed;
-
 use super::{TreeEntry, TreeReplica};
 use crate::replay::{ApplyError, Entry, ReplayMetrics, Step, WalkSource, checked_result};
 use crate::{ControlState, LogCorrupt, ReplayError, ReplayPast, UndoneOp};
