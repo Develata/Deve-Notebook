@@ -1,7 +1,7 @@
 # Phase 6a: `deve-render`
 
 - **Phase:** 6a, the library half that D112 starts beside the main line. The other half is `deve-editor` (`6a-editor.md`).
-- **Status:** R1 through R5 and R8 are built. R6 and R7 are left. The heavy suites have not run since the repairs after the second review. Those of R3 (four), R8 (one) and R5 (two) have not run in release at all. The interface below is accepted, and the owner's questions are answered (D127, 2026-12-25; "Decided by the owner"). It gets no third review of its own: the review of 6a's final code covers it, and the repairs after the second review with it. "Numbers, labels and references" was written after D127 and before its code. Two reviews so far, both on 2026-12-25:
+- **Status:** R1 through R6 and R8 are built. R7 is left. The heavy suites have not run since the repairs after the second review. Those of R3 (four), R8 (one) and R5 (two) have not run in release at all. The interface below is accepted, and the owner's questions are answered (D127, 2026-12-25; "Decided by the owner"). It gets no third review of its own: the review of 6a's final code covers it, and the repairs after the second review with it. "Numbers, labels and references" was written after D127 and before its code. Two reviews so far, both on 2026-12-25:
   - Codex on `ecb8b36c9`: 18 blockers, eight of them in the interface.
   - Two fresh Opus agents on `03e086ce5`, one for the interface and one for the code. The one for the interface found two blockers, the one for the code four (a panic, the end of a comment, `\providecommand`, unfinished definitions). Each of the four failed a new test first. All findings are taken in below, but for one that is a known limit now. **This was no cross-model review:** the agents are of the same model family as the author. Codex's safety filter had stopped its run after nine minutes, without a report.
 - **Decided before this spec,** and cited here, not restated: ADR 0020 (the stack), ADR 0021 with D82 to D84 (live rendering, tables, previews, partial math), ADR 0022 §4 to §6 (dialect, activation, edits), ADR 0023 (platform conventions), ADR 0026 (the boundary, one layout, batched calls), D21 (math delimiters), D60 (pages), D66 (clicks and Backspace on a formula, late results), D68 (no measurement before 6a's acceptance), D87 (LaTeX is the reference), D127 (what this crate draws, and with what).
@@ -61,7 +61,7 @@ The set compiles for `wasm32-unknown-unknown` and `aarch64-apple-ios` with the p
 
 ## Interface
 
-This section is what `deve-editor` and other hosts build on. Signatures are Rust in outline. No type of comrak, cosmic-text, tiny-skia or RaTeX appears in one. The signatures for pages and editing actions await R6 and R7. "Sequences" shows for each blocker of the reviews which calls went wrong and what they give now.
+This section is what `deve-editor` and other hosts build on. Signatures are Rust in outline. No type of comrak, cosmic-text, tiny-skia or RaTeX appears in one. The signatures for editing actions await R7. "Sequences" shows for each blocker of the reviews which calls went wrong and what they give now.
 
 ### Four objects, one authority each
 
@@ -1222,12 +1222,93 @@ tests), including all seven `d130` tests and the random edits. Crate fmt
 and host clippy passed. The 15 ignored tests and the integration gates
 remain for acceptance.
 
-## R6 and R7
+## R6: pages
 
-Each gets its section here before its code. What is fixed now:
+Written before its code (2026-12-25). ADR 0021 and the interface under
+"Pages" apply in all three modes. The same view can change flows.
 
-- **R6:** breaking is compared with a plain reference over random heights. Every page takes at least one line or object, so no input makes empty pages without end. Columns, zoom and scrolling are a map from page to screen and never reach the breaker.
-- **R7,** after R3: the gate cases of ADR 0022 ("Delimiter conversion", "Edits").
+**Input.** `Settings::flow` is `Flow::Scroll` or `Flow::Pages(Paper)`.
+The host supplies a sheet size, four margins, the number of columns, the
+space between sheets and the zoom. Construction refuses an empty text
+area, no columns and a nonpositive or nonfinite zoom. `Scroll::Page(n)` in
+the scrolling flow gives `NoPages` before anything changes. The count and
+the jump are optional fields of `ScrollState`. Pages are numbered from 0.
+The size and margins are in logical units before zoom. A gap is measured
+on screen. `Paper::new` takes a positive zoom within the range of a
+`Length` and counts only whole units of 1/64 in the available height.
+
+**Breaking.** A block contributes the top and source position of each
+possible cut, taken from the layout. Cuts lie between visual lines of
+paragraphs and code and between bands of a table. A display, a picture
+and a companion each stand whole. There is no repeated header. Padding
+goes with the adjacent line. The breaker fills a page in order, moving
+the next unit to a new page if it does not fit. A unit higher than an
+empty page takes that page, scaled to its height. Thus a nonempty input
+always advances. Blank space alone cannot force another empty page.
+
+**Reflow.** A second height index counts in units of 1/64 over the text
+areas of sheets placed end to end, including the room left over before a
+break. A block remembers its cuts and where its parts begin in that index
+relative to its own start. The sole input from the preceding block is how
+much of a sheet it used, modulo the sheet height. A change starts reflow
+at that block. The next unchanged block with the same input ends it, even
+if every page number after it changed. A new width discards the layout.
+Columns, zoom, gap and pan change only where each sheet stands.
+The view keeps the layouts of visible sheets and about one screen on
+each side for keyboard movement. A gap that fills the viewport takes
+its hits from the nearest sheets.
+
+**Work off screen.** Unmeasured blocks have estimates. The table keeps
+compact cuts after a block leaves the screen, with the same invalidation
+as its height. `advance` finds cuts with heights in portions, kept aside
+until `update`. It does not keep the glyphs of the whole document. A page
+outside the table gives `NotBroken` until the count is exact. A page
+with known breaks can still need blocks to paint it. One `prepare` with
+that `Need` supplies those blocks for the same stamp. The page range
+uses the source positions at consecutive breaks. A late image, number,
+reveal or edit can move breaks on the next update.
+
+**One map.** A part of a block maps its own y interval to one page and
+from there to the viewport. The queries, previews and display list use
+that map. Inverting it gives the local point for a hit. Vertical movement
+keeps x in the unzoomed text area. `paint_page` maps just that page to
+its own paper, without the screen arrangement. A jump follows its page
+through successive estimates while the scroll request is `Keep`.
+A jump arrives when the start is known. An image later on the page
+may still move its end, and then `Page::exact` is false. Otherwise an
+edit follows the same anchor as in scrolling text, including its column
+if the line moves to another sheet.
+
+**Tests.** Compare breaks with a plain walk over random heights, including
+an over-height first or last line. Compare reflow after edits with a new
+layout. Check late sizes, page jumps past the estimate, a held selection,
+source ranges, links and carets on both sides of a cut, several columns,
+a zoom about a point and the pixels of one page on its own.
+
+**Record, 2026-12-25.** The first two tests failed to compile without the
+page queries and jump state. Cases that failed during development and
+now pass include a suppressed gap changing an exact range, a hit at a
+block boundary, a caret changing column after an edit, and rebreaking
+an unchanged block after the deletion of whole sheets. Preparing a page
+after a picture changed from 20 to 100 high used to combine the new
+picture with the old breaks. It now shows 20 until the next update.
+A change of zoom from `1e-20` about a point in a margin exposed an
+overflow. Positions now use the bounded conversion of the layout.
+
+All 32 page tests passed. These include the plain splitter, 64 generated
+edit sequences against fresh views, a held selection, a zoomed companion,
+a tall formula, a diagram, tables, soft wraps, late numbers and a pixel
+comparison of a sheet in the viewport and on its own. Crate fmt, host
+clippy with `--all-targets -- -D warnings`, `cargo test --locked -p deve-render`
+(368 unit and seven integration tests), the dependency check and its
+self-test passed. The 15 ignored tests, portable builds, workspace gates
+and independent review remain for acceptance. No shell, PDF writer or
+timing measurements were involved.
+
+## R7
+
+R7 gets its section here before its code. It follows R3 and covers the
+gate cases of ADR 0022 ("Delimiter conversion", "Edits").
 
 ## Boundaries
 

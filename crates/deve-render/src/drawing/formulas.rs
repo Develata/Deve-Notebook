@@ -86,7 +86,7 @@ impl Pen<'_> {
 }
 
 impl Segment {
-    fn placed(self, x: f32, y: f32, em: f32) -> Self {
+    pub(super) fn placed(self, x: f32, y: f32, em: f32) -> Self {
         let at = |[a, b]: [f32; 2]| [x + a * em, y + b * em];
         match self {
             Self::Move(p) => Self::Move(at(p)),

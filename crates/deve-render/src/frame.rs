@@ -94,6 +94,9 @@ pub enum UpdateError {
         /// The first one that was found.
         offset: usize,
     },
+    /// A page was requested in scrolling text.
+    #[error("there are no pages in this flow")]
+    NoPages,
     /// A range of [`Input::reveal`] ends before it begins.
     #[error("the range {index} to reveal ends before it begins")]
     Backwards {
@@ -141,6 +144,8 @@ pub enum Scroll {
     },
     /// What is under this point stays there, for a zoom.
     Around(Point),
+    /// To a page, starting at zero. [`ScrollState::jump`] reports progress.
+    Page(u32),
 }
 
 /// A time in milliseconds. It counts from anywhere, and is only compared with
@@ -186,6 +191,10 @@ pub enum Anchor {
 /// Where the viewport is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScrollState {
+    /// The count or its estimate, in paged text.
+    pub pages: Option<crate::Pages>,
+    /// A jump, until the next movement.
+    pub jump: Option<crate::Jump>,
     /// The size of all that can be scrolled to.
     pub content: Size,
     /// The upper left corner of the viewport in it.

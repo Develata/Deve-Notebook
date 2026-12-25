@@ -6,12 +6,13 @@
 use std::{ops::Range, sync::Arc};
 
 use crate::{
-    block::{Laid, Units, length, units},
+    block::{Laid, Units, units},
     changes::{Affinity, Pos},
     document::Document,
     externals::ExternalId,
     frame::Stamp,
     geometry::{Point, Rect},
+    pages::{Map, Page, Part},
     preview::{Picture, PreviewState},
     shown::Thing,
     stops::Stop,
@@ -26,6 +27,10 @@ pub enum QueryError {
     /// and the same question then has an answer.
     #[error("a block is not laid out")]
     NotLaidOut(Need),
+    /// The requested breaks need more work. Call [`View::advance`] and
+    /// then [`View::update`].
+    #[error("this page has not been broken yet")]
+    NotBroken,
     /// The offset is outside of the text or inside of a character, or the
     /// document shows nothing at all.
     #[error("there is no such place")]
@@ -44,6 +49,7 @@ enum Question {
     /// Of `snap`, `caret`, `line` and `beside`.
     Spot(Pos),
     Step(Pos, Step),
+    Page(u32),
 }
 
 impl Need {
@@ -51,11 +57,20 @@ impl Need {
         &self.stamp
     }
 
+    /// A known page needs exactly the blocks of its pieces.
+    pub(crate) fn page(&self) -> Option<u32> {
+        match self.question {
+            Question::Page(number) => Some(number),
+            _ => None,
+        }
+    }
+
     /// The next block that has to be laid out for an answer.
     pub(crate) fn missing(&self, view: &View) -> Option<usize> {
         let answer = match self.question {
             Question::Spot(at) => view.spot(at),
             Question::Step(from, step) => view.step(from, step),
+            Question::Page(_) => return None,
         };
         match answer {
             Err(Miss::Block(block)) => Some(block),
@@ -207,6 +222,12 @@ impl View {
         self.laid(block).ok_or(Miss::Block(block))
     }
 
+    /// A measured paragraph gap has no stops. It can have height in the
+    /// continuous column even when pagination suppresses it at a break.
+    fn is_gap(&self, block: usize) -> bool {
+        self.sheets.as_ref().is_some_and(|s| s.breaks.is_gap(block))
+    }
+
     /// The next block with a line, below `block` or above it. O(log blocks) for
     /// each block that has a height and no line.
     fn next_lines(&self, mut block: usize, below: bool) -> Result<Option<usize>, Miss> {
@@ -216,7 +237,7 @@ impl View {
                 false => self.heights().above(block),
             };
             let Some(next) = next else { return Ok(None) };
-            if !self.look(next)?.lines.is_empty() {
+            if !self.is_gap(next) && !self.look(next)?.lines.is_empty() {
                 return Ok(Some(next));
             }
             block = next;
@@ -230,7 +251,7 @@ impl View {
         }
         let block = self.block_at(at.offset);
         // One without height shows nothing, and that is known without a layout.
-        if self.heights().get(block).height > 0 {
+        if self.heights().get(block).height > 0 && !self.is_gap(block) {
             let laid = self.look(block)?;
             if !laid.lines.is_empty() {
                 let offset = at.offset - self.slots()[block].at as usize;
@@ -361,6 +382,40 @@ impl View {
     /// The nearest line to `point` on the screen, and there the nearest stop.
     /// `None` if there is no line at all.
     pub(crate) fn hit(&self, point: Point) -> Option<Found> {
+        if let Some(s) = &self.sheets {
+            // A page margin belongs to the closest text area. Within it
+            // use the same vertical search and cell choice as in Scroll.
+            let distance = |Part { block, map }: Part| {
+                let laid = self.laid(block).filter(|laid| !laid.lines.is_empty())?;
+                let (x, y) = map.local(point);
+                let row = laid.row_at(x, y.clamp(map.start, map.end - 1));
+                let line = laid.lines[row];
+                if !(map.start..map.end).contains(&line.top) {
+                    return None;
+                }
+                let gap = |n: f32, a: f32, b: f32| f64::from(n - n.clamp(a, b));
+                let dx = gap(point.x(), map.x, map.left(s.paper.width()));
+                let dy = gap(point.y(), map.at(line.top), map.at(line.top + line.height));
+                let (stop, cell) = laid.hit(row, x);
+                Some((
+                    dx * dx + dy * dy,
+                    !(map.at(line.top)..map.at(line.top + line.height)).contains(&point.y()),
+                    Found {
+                        spot: Spot { block, stop },
+                        row,
+                        cell,
+                    },
+                ))
+            };
+            let visible = s.visible();
+            let empty = s.visible().next().is_none();
+            let neighbours = empty.then(|| s.near()).into_iter().flatten();
+            let parts = visible.chain(neighbours).flat_map(|n| s.parts(n, false));
+            return parts
+                .filter_map(distance)
+                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+                .map(|p| p.2);
+        }
         let y = units(point.y()).clamp(0, self.screen()) + self.top();
         let x = point.x() - self.left();
         let total = self.heights().total().height;
@@ -412,8 +467,7 @@ struct OnScreen<'a> {
     block: usize,
     row: usize,
     laid: &'a Laid,
-    /// The upper edge of the block on the screen.
-    top: Units,
+    map: Map,
 }
 
 impl<'a> Layout<'a> {
@@ -449,17 +503,21 @@ impl<'a> Layout<'a> {
         let first = heights.at(self.view.top()).unwrap_or(block);
         let (from, to) = (block.min(first), block.max(first));
         let between = heights.before(to) - heights.before(from);
-        let top = heights.before(block).height - self.view.top();
+        let map = self.view.row_map(block, line.top);
         let x = laid.x_of(stop);
         Ok(Caret {
-            rect: Rect {
-                x: self.view.left() + x,
-                y: length(top + line.baseline - line.ascent),
-                width: 0.0,
-                height: length(line.ascent + line.descent),
-            },
+            rect: map.rect(
+                x,
+                line.baseline - line.ascent,
+                0.0,
+                line.ascent + line.descent,
+            ),
             x,
-            exact: between.is_exact(),
+            exact: if self.view.sheets.is_some() {
+                self.view.prefix_exact(block + 1)
+            } else {
+                between.is_exact()
+            },
         })
     }
 
@@ -487,7 +545,7 @@ impl<'a> Layout<'a> {
             block,
             row: laid.row_of(stop),
             laid,
-            top: self.view.heights().before(block).height - self.view.top(),
+            map: self.view.row_map(block, laid.lines[laid.row_of(stop)].top),
         }))
     }
 
@@ -535,7 +593,7 @@ impl<'a> Layout<'a> {
             block,
             row: found.row,
             laid,
-            top: self.view.heights().before(block).height - self.view.top(),
+            map: self.view.row_map(block, laid.lines[found.row].top),
         });
         let (object, link) = row.map_or((None, None), |row| self.under(row, found.cell, point));
         Hit { at, object, link }
@@ -571,17 +629,21 @@ impl<'a> Layout<'a> {
     fn hit_companion(&self, point: Point) -> Option<Hit<'a>> {
         let (picture, _) = self.view.companion()?;
         let shot = picture.shot()?;
-        let top = self.view.companion_top()?;
-        let y = units(point.y()).clamp(0, self.view.screen()) - top;
+        let map = self.view.companion_map()?;
+        let (x, y) = map.local(point);
         if !(0..shot.laid.height).contains(&y) {
             return None;
         }
-        let x = point.x() - self.view.left();
+        if let Some(s) = &self.view.sheets
+            && !(0.0..s.paper.width()).contains(&x)
+        {
+            return None;
+        }
         let row = OnScreen {
             block: picture.place.block,
             row: shot.laid.row_at(x, y),
             laid: &shot.laid,
-            top,
+            map,
         };
         let (stop, cell) = shot.laid.hit(row.row, x);
         let Pos { offset, affinity } = shot.laid.name(stop);
@@ -628,7 +690,9 @@ impl<'a> Layout<'a> {
     /// table cell by cell.
     pub fn lines(&self) -> impl Iterator<Item = Line<'a>> + use<'a> {
         let layout = *self;
-        self.rows().map(move |row| layout.line_at(row))
+        self.rows()
+            .map(move |row| layout.line_at(row))
+            .filter(move |line| layout.across(line.rect))
     }
 
     /// The links on screen, each once for every line that it is on. One inside
@@ -655,6 +719,8 @@ impl<'a> Layout<'a> {
             let mut links = Vec::new();
             layout.links_of(row, &mut links);
             links
+                .into_iter()
+                .filter(move |link| layout.across(link.rect))
         })
     }
 
@@ -722,7 +788,74 @@ impl<'a> Layout<'a> {
     /// Fills both layers for this viewport. The list keeps its storage for the
     /// next frame. Draw the host's selections between them and the caret last.
     pub fn paint(&self, out: &mut crate::DisplayList) {
-        out.paint(self.view, self.visible().map(|(_, top, laid)| (top, laid)));
+        if self.view.sheets.is_some() {
+            out.paint_sheets(self.view, None);
+        } else {
+            out.paint(self.view, self.visible().map(|(_, top, laid)| (top, laid)));
+        }
+    }
+
+    /// A sheet in viewport coordinates. Its breaks can still move when a
+    /// height above it or an image size becomes known.
+    ///
+    /// # Errors
+    ///
+    /// [`QueryError::NotBroken`] until this sheet is known, or
+    /// [`QueryError::NoSuchPlace`] past the end or in scrolling text.
+    pub fn page(&self, number: u32) -> Result<Page, QueryError> {
+        let s = self.view.sheets.as_ref().ok_or(QueryError::NoSuchPlace)?;
+        if number >= s.breaks.count() {
+            return Err(if s.exact {
+                QueryError::NoSuchPlace
+            } else {
+                QueryError::NotBroken
+            });
+        }
+        if s.breaks
+            .blocks(number)
+            .any(|i| self.view.heights().get(i).guesses != 0)
+        {
+            return Err(QueryError::NotBroken);
+        }
+        Ok(Page {
+            number,
+            range: s.breaks.source(
+                number,
+                |i| self.view.slots()[i].at as usize,
+                self.doc.text().len(),
+            ),
+            rect: s.rect(number),
+            exact: s.exact || self.view.prefix_exact(s.breaks.through(number)),
+        })
+    }
+
+    /// The sheets visible in the viewport, in reading order.
+    pub fn pages(&self) -> impl Iterator<Item = Page> + use<'a> {
+        let layout = *self;
+        self.view
+            .sheets
+            .iter()
+            .flat_map(|s| s.visible())
+            .filter_map(move |n| layout.page(n).ok())
+    }
+
+    /// One whole sheet from its upper left, without the viewport or zoom.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::page`], and [`QueryError::NotLaidOut`] if a block on this
+    /// page has left the view. An error leaves the display list alone.
+    pub fn paint_page(&self, number: u32, out: &mut crate::DisplayList) -> Result<(), QueryError> {
+        self.page(number)?;
+        let s = self.view.sheets.as_ref().ok_or(QueryError::NoSuchPlace)?;
+        if let Some(part) = s
+            .parts(number, true)
+            .find(|part| self.view.laid(part.block).is_none())
+        {
+            return Err(self.error(Miss::Block(part.block), Question::Page(number)));
+        }
+        out.paint_sheets(self.view, Some(number));
+        Ok(())
     }
 
     /// The blocks on screen, also when only their padding is visible.
@@ -739,15 +872,29 @@ impl<'a> Layout<'a> {
     /// The rows on screen.
     fn rows(&self) -> impl Iterator<Item = OnScreen<'a>> + use<'a> {
         let view = self.view;
-        self.visible().flat_map(move |(block, top, laid)| {
-            laid.rows_in(-top..view.screen() - top)
-                .map(move |row| OnScreen {
-                    block,
-                    row,
-                    laid,
-                    top,
-                })
-        })
+        let scrolling = self
+            .visible()
+            .take(if view.sheets.is_none() { usize::MAX } else { 0 })
+            .map(move |(block, top, _)| Part {
+                block,
+                map: Map::scroll(view.left(), top, view.screen()),
+            });
+        let pages = view
+            .sheets
+            .iter()
+            .flat_map(|s| s.visible().flat_map(|n| s.parts(n, false)));
+        scrolling
+            .chain(pages)
+            .filter_map(move |Part { block, map }| Some((block, map, view.laid(block)?)))
+            .flat_map(move |(block, map, laid)| {
+                laid.rows_in(map.in_view(view.screen()))
+                    .map(move |row| OnScreen {
+                        block,
+                        row,
+                        laid,
+                        map,
+                    })
+            })
     }
 
     /// The rows of the companion that are on screen, if it shows this text.
@@ -756,28 +903,32 @@ impl<'a> Layout<'a> {
         let shown = view.companion().and_then(|(picture, _)| {
             let is_current = picture.state() == Some(PreviewState::Current);
             let shot = picture.shot().filter(|_| is_current)?;
-            Some((picture.place.block, &*shot.laid, view.companion_top()?))
+            Some((picture.place.block, &*shot.laid, view.companion_map()?))
         });
-        shown.into_iter().flat_map(move |(block, laid, top)| {
-            let rows = laid.rows_in(-top..view.screen() - top);
+        shown.into_iter().flat_map(move |(block, laid, map)| {
+            let rows = laid.rows_in(map.in_view(view.screen()));
             rows.map(move |row| OnScreen {
                 block,
                 row,
                 laid,
-                top,
+                map,
             })
+        })
+    }
+
+    /// A page may be panned fully beyond its text while its paper still
+    /// meets the viewport. Empty lines count at their caret.
+    fn across(&self, rect: Rect) -> bool {
+        self.view.sheets.as_ref().is_none_or(|s| {
+            rect.x < s.viewport.width()
+                && (rect.x + rect.width > 0.0 || rect.x == 0.0 && rect.width == 0.0)
         })
     }
 
     /// The part of a row from `left` to `right` in the text area.
     fn rect(&self, row: OnScreen<'_>, left: f32, right: f32) -> Rect {
         let line = row.laid.lines[row.row];
-        Rect {
-            x: self.view.left() + left,
-            y: length(row.top + line.top),
-            width: right - left,
-            height: length(line.height),
-        }
+        row.map.rect(left, line.top, right - left, line.height)
     }
 
     fn source(&self, block: usize, range: &Range<u32>) -> Range<usize> {
@@ -826,7 +977,7 @@ impl<'a> Layout<'a> {
         let rects = parts
             .iter()
             .map(|(left, right)| self.rect(row, *left, *right));
-        out.extend(rects);
+        out.extend(rects.filter(|r| self.across(*r)));
     }
 
     /// The links of a row, inner ones first.
@@ -840,7 +991,7 @@ impl<'a> Layout<'a> {
             let Thing::Formula(formula) = &object.thing else {
                 continue;
             };
-            let baseline = length(row.top + laid.lines[row.row].baseline);
+            let baseline = row.map.at(laid.lines[row.row].baseline);
             out.extend(formula.links.iter().map(|link| {
                 let [x, y] = laid.places[(set.places.start + link.piece) as usize];
                 let [left, top, right, bottom] = link.place;
@@ -851,10 +1002,10 @@ impl<'a> Layout<'a> {
                     class: link.class,
                     target: &link.target,
                     rect: Rect {
-                        x: self.view.left() + left,
-                        y: baseline + top,
-                        width: right - left,
-                        height: bottom - top,
+                        x: row.map.left(left),
+                        y: baseline + top * row.map.scale,
+                        width: (right - left) * row.map.scale,
+                        height: (bottom - top) * row.map.scale,
                     },
                 }
             }));

@@ -16,6 +16,7 @@ mod geometry;
 mod heights;
 mod math;
 mod numbers;
+mod pages;
 mod preview;
 mod query;
 pub mod raster;
@@ -43,6 +44,7 @@ pub use frame::{
 };
 pub use geometry::{Delta, Length, Point, Rect, Size};
 pub use math::Segment;
+pub use pages::{Flow, Jump, JumpState, Margins, Page, Pages, Paper};
 pub use preview::PreviewState;
 pub use query::{
     Caret, Hit, Layout, Line, Link, Need, Object, ObjectKind, Preview, QueryError, Step,
