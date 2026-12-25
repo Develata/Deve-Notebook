@@ -78,6 +78,26 @@ fn a_line_break_makes_one_line_more() {
     assert_eq!((cases, inside), (6652, 142));
 }
 
+/// Every place of a text is in one line. One between a CR and its LF is in the
+/// line that they end, and one behind the text is in the last line.
+#[test]
+fn a_place_is_in_one_line() {
+    for before in texts(&["a", "\r", "\n"], 6) {
+        let whole = text(&before);
+        for at in 0..=before.len() + 1 {
+            let place = Pos(at as u32);
+            let at = at.min(before.len());
+            let at = at - usize::from(whole.is_inside_break(Pos(at as u32)));
+            let number = lines(&before[..at]).len() - 1;
+            let (start, end) = (whole.line_start(place), whole.line_end(place));
+            let (start, end) = (start.0 as usize, end.0 as usize);
+            assert!((start..=end).contains(&at), "{before:?} {at}");
+            assert_eq!(before[start..end], *lines(&before)[number]);
+            assert_eq!(lines(&before[..start]).len() - 1, number);
+        }
+    }
+}
+
 /// Without some lines, the others are left in their order, and the caret is at
 /// the start of the one behind them, or at the end.
 #[test]
