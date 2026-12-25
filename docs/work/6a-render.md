@@ -1268,10 +1268,25 @@ enum SyntaxError { Range, NotTask, NotItem, NonIdempotent }
   from a toolbar, what a key does in a quote, or how a plain Enter works.
   The byte examples are ADR 0022 §2 and `RENDER-RICH-003`.
 
-**Implementation record.** The first change adds the plan and
-`set_checked`. The other two commands follow separately. The public tests in
+**List positions.** The command handles an item that opens on its own
+line, including an indented one. It uses the document's block path and
+task mark. Continue inserts the first separator of the base (LF if none),
+the written indent and marker, with an unchecked box for a task. It copies
+any written digits and leaves numbering policy to the host. At the same
+gap a break followed by that prefix already meets the target. Exit drops
+the prefix of an empty item, refusing one with a continuation. If that
+would fuse a preceding CR with a surviving LF, a single LF completes the
+CR to keep two breaks. Reissuing Exit at the resulting gap is a no-op.
+Ordinary Enter, Tab, moves, formatting and proposed key bindings are
+outside this list operation.
+
+**Implementation record.** The first changes add the plan,
+`set_checked` and the two list actions. Conversion follows separately.
+The public tests in
 `tests/syntax.rs` use another document at the same revision, an intervening
 edit or reset, a false positive in code and an upper-case X as controls.
+They check both steps of `RENDER-RICH-003`, including a preceding heading,
+and the bytes around a split, a CR next to an LF and a nested item.
 `cargo test --locked -p deve-render --test syntax` has not run yet.
 
 ## Boundaries

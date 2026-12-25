@@ -1,6 +1,6 @@
 //! The renderer side of ADR 0022 §6. Every range is in the unedited text.
 
-use deve_render::{Document, Edit, Plan, Stale, SyntaxError, TextRevision};
+use deve_render::{Document, Edit, ListAction, Plan, Stale, SyntaxError, TextRevision};
 
 fn document(source: &str) -> Document {
     Document::new(source.to_owned(), TextRevision(7)).unwrap()
@@ -111,5 +111,128 @@ fn only_the_exact_range_of_a_task_mark_is_a_target() {
     let two = 2;
     for bad in [3..two, 7..8, 0..usize::MAX] {
         assert_eq!(doc.set_checked(bad, false).unwrap_err(), SyntaxError::Range);
+    }
+}
+
+#[test]
+fn rich_003_continue_once_then_clear_the_empty_marker() {
+    for (prefix, sep) in [
+        ("", "\n"),
+        ("# intro\n", "\n"),
+        ("🙂\r\n\r\n", "\r\n"),
+        ("a\r\r", "\r"),
+    ] {
+        let mut doc = document(&format!("{prefix}- [ ] "));
+        let gap = doc.text().len();
+        let next = doc.list_enter(gap, ListAction::Continue).unwrap();
+        assert_eq!(
+            next.edits(&doc).unwrap(),
+            [Edit {
+                range: gap..gap,
+                text: &format!("{sep}- [ ] ")
+            }]
+        );
+        apply(&mut doc, &next);
+        assert_eq!(doc.text(), format!("{prefix}- [ ] {sep}- [ ] "));
+        let repeated = doc.list_enter(gap, ListAction::Continue).unwrap();
+        assert!(repeated.edits(&doc).unwrap().is_empty());
+        let end = doc.text().len();
+        let leave = doc.list_enter(end, ListAction::Exit).unwrap();
+        assert_eq!(
+            leave.edits(&doc).unwrap(),
+            [Edit {
+                range: end - 6..end,
+                text: ""
+            }]
+        );
+        apply(&mut doc, &leave);
+        assert_eq!(doc.text(), format!("{prefix}- [ ] {sep}"));
+        assert!(
+            doc.list_enter(doc.text().len(), ListAction::Exit)
+                .unwrap()
+                .edits(&doc)
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn structural_enter_keeps_the_other_bytes_and_does_not_renumber() {
+    for (left, right, inserted) in [
+        ("+ one", "🙂\rnext", "\r+ "),
+        ("* [X] a", "bc", "\n* [ ] "),
+        ("007)  a", "b\r\n008)  c", "\r\n007)  "),
+        ("- a\n  - b", "c", "\n  - "),
+        ("h\r\n\r\n- a", "b\n\n", "\r\n- "),
+    ] {
+        let mut doc = document(&format!("{left}{right}"));
+        let gap = left.len();
+        let plan = doc.list_enter(gap, ListAction::Continue).unwrap();
+        assert_eq!(
+            plan.edits(&doc).unwrap(),
+            [Edit {
+                range: gap..gap,
+                text: inserted
+            }]
+        );
+        apply(&mut doc, &plan);
+        assert_eq!(doc.text(), format!("{left}{inserted}{right}"));
+        assert!(
+            doc.list_enter(gap, ListAction::Continue)
+                .unwrap()
+                .edits(&doc)
+                .unwrap()
+                .is_empty()
+        );
+    }
+    let mut doc = document("- a\r- [ ] \n- next");
+    let gap = doc.text().find('\n').unwrap();
+    let plan = doc.list_enter(gap, ListAction::Exit).unwrap();
+    apply(&mut doc, &plan);
+    assert_eq!(doc.text(), "- a\r\n\n- next");
+}
+
+#[test]
+fn list_actions_require_a_real_item_and_a_caret_after_the_marker() {
+    let doc = document("- [ ] 🙂\r\nnot a marker");
+    for at in [0, 1, 3, 5, 11, doc.text().len()] {
+        assert_eq!(
+            doc.list_enter(at, ListAction::Continue).unwrap_err(),
+            SyntaxError::NotItem
+        );
+    }
+    for at in [7, usize::MAX] {
+        assert_eq!(
+            doc.list_enter(at, ListAction::Continue).unwrap_err(),
+            SyntaxError::Range
+        );
+    }
+    assert_eq!(
+        doc.list_enter(6, ListAction::Exit).unwrap_err(),
+        SyntaxError::NotItem
+    );
+    for after in ["\n  continued", "\n  - child", "\n\n  paragraph"] {
+        let doc = document(&format!("- [ ] {after}"));
+        assert_eq!(
+            doc.list_enter(6, ListAction::Exit).unwrap_err(),
+            SyntaxError::NotItem
+        );
+    }
+    for text in [
+        "---\n- [ ] \n---\n",
+        "~~~\n- [ ] \n~~~",
+        "    - [ ] ",
+        "prefix - [ ] ",
+    ] {
+        let doc = document(text);
+        let at = text.find("[ ] ").unwrap() + 4;
+        for action in [ListAction::Continue, ListAction::Exit] {
+            assert_eq!(
+                doc.list_enter(at, action).unwrap_err(),
+                SyntaxError::NotItem,
+                "{text:?}"
+            );
+        }
     }
 }

@@ -1,5 +1,9 @@
 //! Syntax-aware edits on the source bytes (ADR 0022 §§2, 6).
 
+mod list;
+
+pub use list::ListAction;
+
 use std::{borrow::Cow, ops::Range};
 
 use crate::{

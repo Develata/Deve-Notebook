@@ -50,6 +50,6 @@ pub use query::{
 };
 pub use resources::{Limits, Resources};
 pub use settings::{Color, Metrics, Mode, Palette, Settings, TableSource, Type};
-pub use syntax::{Plan, SkipReason, Skipped, SyntaxError};
+pub use syntax::{ListAction, Plan, SkipReason, Skipped, SyntaxError};
 pub use target::TargetClass;
 pub use view::View;
