@@ -45,3 +45,5 @@ x\label{a} ;; \begin{equation}b\label{b}\end{equation}	1 a= b=1
 \begin{equation}a\label{a}\end{equation} ;; \begin{equation}b\tag{\ref{a}$'$}\label{b}\end{equation}	1 a=1 b=\ref {a}$'$
 \begin{equation}a\tag{}\label{a}\end{equation} ;; \begin{equation}b\label{b}\end{equation}	1 a= b=1
 \begin{equation}a\tag{A 1}\label{a b}\end{equation}	0 a b=A 1
+\begin{equation}a\tag{T\label{a}}\end{equation} ;; \begin{equation}b\label{b}\end{equation}	1 a=T b=1
+x\tag{T\label{a}}	0 a=T

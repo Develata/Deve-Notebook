@@ -987,6 +987,8 @@ Between the new list of blocks and the line that stays: up to 64 formulas are re
 - **Under one stamp** no answer changes while `advance` and `prepare` read.
 - **Counted:** a key in a paragraph reads no formula, one in a formula reads that one once, and a number that changes lays out the blocks that show it and no others.
 - **Bounds:** tags that refer to tags, hundreds of references to a long one, keys with any characters.
+- **Negative controls:** a script plants 83 defects one at a time (2026-12-25): in the list, the table, what a block remembers, the view, the census, the values, the store and the commands. All are caught. At first 16 were not. Two stood in code that was not needed, which is gone, and one changed nothing that can be seen. Two showed that a stamp could stand for two reports, one `exact` and one not; a new table is news since then. The others have a test now: the random test had compared the table with one made by the same code, and it had never called `prepare` and `advance` under one stamp.
+- `heavy_numbers_after_anything` is the random test with 150,000 texts, for the acceptance. **Not run yet.**
 
 ## R4 to R7
 

@@ -147,6 +147,23 @@ fn a_key_reads_what_it_changes() {
     assert_eq!(remaining as u64 + blocks, 100);
 }
 
+/// A tag is the same if another part of its formula changes, wherever its signs
+/// stand in the source then.
+#[test]
+fn a_tag_is_what_it_reads() {
+    let text = "$\\ref{t}$\n\n$$x\\tag{T$^2$ b}\\label{t}$$";
+    let mut pane = Pane::new(text, Live, 100.0, 100.0);
+    pane.update(Scroll::Keep);
+    let mut key = |at: &str, new: &str| {
+        let (at, work) = (pane.doc.text().find(at).unwrap(), pane.view.work());
+        pane.edit(at..at, new);
+        pane.update(Scroll::Keep);
+        (pane.view.work() - work, drawn(&pane)[0].clone())
+    };
+    assert_eq!(key("x\\tag", "yy"), (1, "T2b".to_owned()));
+    assert_eq!(key(" b}", "a"), (2, "T2ab".to_owned()));
+}
+
 /// Another width or another mode does not take the numbers away, however many
 /// there are.
 #[test]

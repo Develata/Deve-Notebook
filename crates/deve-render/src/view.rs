@@ -885,7 +885,7 @@ impl View {
         heights.retain(|block, (_, used)| self.agrees(&table, *block, used));
         let is_guess = |block: &usize| self.heights.get(*block).guesses > 0;
         aside.known = heights.keys().filter(|block| is_guess(block)).count();
-        aside.next = 0;
+        debug_assert_eq!(aside.next, 0, "no estimate was looked for before");
         let blocks = 0..self.slots.len();
         let wrong = blocks.filter(|block| !self.agrees(&table, *block, &self.used[*block]));
         aside.doubts = wrong.filter(|block| !heights.contains_key(block)).collect();

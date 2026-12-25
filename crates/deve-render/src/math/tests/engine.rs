@@ -154,6 +154,7 @@ fn the_formulas_of_old_definitions_go_with_them() {
         let before = engine.work().layouts;
         let formula = engine.formula(ask(&definitions, r"\a"), &bare);
         assert_eq!(signs(&formula.items), n.to_string());
+        assert!(engine.census(&definitions, r"\ref{\a}", true).is_some());
         engine.work().layouts - before
     };
     let all = |range: std::ops::Range<usize>| vec![1; range.len()];
@@ -166,7 +167,7 @@ fn the_formulas_of_old_definitions_go_with_them() {
     (2..8).for_each(|n| assert_eq!(layouts(&mut engine, n), 0));
     assert_eq!((layouts(&mut engine, 0), layouts(&mut engine, 8)), (0, 1));
     assert_eq!(engine.definitions.len(), 8);
-    // No key of a formula holds the text any more.
+    // No key of a formula or a census holds the text any more.
     assert_eq!(
         (newest.strong_count() > 0, second.strong_count()),
         (true, 0)
