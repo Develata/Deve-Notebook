@@ -1255,6 +1255,14 @@ On 2026-12-25 the E1 fixes at `f15950ee8` were exercised with P6 at `fa7983ca9`.
 
 **Formula and timer controls (2026-12-25).** With the receipt names in build order instead of document order the editor stayed at revision 1 when the two sides should have reached 2. Targeting an unrelated intent returned `EmptyUndo`. Holding the second empty plan just before the deadline left the request list empty when a tick submitted the batch. All three controls failed their intended tests. Restoring the exact sources, the 11 IPC flow tests, 182 editor tests, package formatting and targeted clippy on both macOS and the Linux target passed. The formula case uses a prefix committed before the command reaches the host. It checks selection positions on that update, and text and identity on reopening. It makes no claim about persisting the selection.
 
+At `39e691bb9`, `check --no-reuse --row ipc_edit_round_trip` passed on
+macOS and Linux arm64. On each OS a separate read of the matrix, the four
+bindings, their pass record and its JUnit report found the same four
+successful test names in `deve::ipc_flows`, including the formula round
+trip. The row has no command artifacts. The first Linux copy of the
+evidence tried to collect such a directory too. Collecting only what
+the row binds succeeded.
+
 This fixture checks the editor's requests and their order. It does not write an E5 backup file, exercise a production adapter, kill the client OS process, or check Phase 3 publication. Those checks stay with their owning items.
 
 ### First code review of `E2`

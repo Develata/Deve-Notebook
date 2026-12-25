@@ -727,7 +727,13 @@ paragraph and literal brackets at EOF.
 On macOS arm64, all 51 ordinary `source::tests` passed, including the
 conformance counts above. The release rerun of `heavy_as_comrak` passed
 with the same seed, 2,000,000 generated cases and the same exclusions.
-The 412 ordinary crate tests, formatting, host clippy and the Linux-target clippy passed. The Linux rerun remains for acceptance.
+The 412 ordinary crate tests, formatting, host clippy and the Linux-target
+clippy passed. At `39e691bb9`, the same generator passed on Linux arm64.
+The release run of all 13 heavy checks on that platform passed in 848.45 s
+with four test threads and `MALLOC_ARENA_MAX=2`. Its container recorded
+`memory.peak` of 43,081,728 bytes under a 512,000,000-byte cap, zero swap
+and no OOM. The two ignored tools that write a table and draw sample
+pictures were outside the selection.
 
 ## R2: math
 
