@@ -1,5 +1,8 @@
 //! Publication, locking and opening checks (S1 §1).
 
+#[cfg(unix)]
+pub(super) mod check;
+
 #[cfg(feature = "testkit")]
 use super::Point;
 use super::bytes::{self, Reader};
@@ -364,6 +367,12 @@ fn connect(
     #[cfg(any(feature = "testkit", feature = "store-metrics"))]
     let backend = super::backend::ObservedFile::new(backend, io.clone());
     let (backend, full, proof) = guard::Guard::new(backend, directory, stopped.clone())?;
+    let db = open_guarded(backend, full, stopped)?;
+    proof.opened();
+    Ok(db)
+}
+
+fn open_guarded(backend: impl StorageBackend, full: bool, stopped: &Stop) -> Result<Database> {
     let mut builder = Builder::new();
     builder.set_cache_size(CACHE_BYTES);
     #[cfg(feature = "testkit")]
@@ -376,7 +385,7 @@ fn connect(
     let connect = || builder.create_with_backend(backend);
     #[cfg(feature = "store-metrics")]
     let connect = || super::metrics_open::timed(|p| &mut p.redb, connect);
-    let db = stopped.checked(connect().map_err(|e| match e {
+    stopped.checked(connect().map_err(|e| match e {
         redb::DatabaseError::DatabaseAlreadyOpen => StoreError::StoreLocked,
         redb::DatabaseError::Storage(redb::StorageError::Corrupted(_)) => {
             StoreError::StoreCorrupt("redb")
@@ -390,9 +399,7 @@ fn connect(
             StoreError::StoreCorrupt("redb")
         }
         other => other.into(),
-    }))?;
-    proof.opened();
-    Ok(db)
+    }))
 }
 
 fn initialize(

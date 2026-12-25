@@ -255,7 +255,7 @@ The values are the code's defaults. Those marked * are provisional until P6's pa
 
 **Stopping:** close the listener, take no new jobs, settle the accepted writes, close the store. The connections have 5 s to take their answers; the writes have no such limit. A host started by a command stops by itself after 10 minutes without a client or work.
 
-**Who opens a store in the product:** the host, and `deve recover` when no host runs. `apps/deve/src/identity_store.rs` can also open one directly; no command does.
+**Who opens a store in the product.** The host and the offline `deve recover` open the real database. The offline [`deve check`](../guide/host.md#checking-a-store-offline) locks the source read-only and opens a private copy. `apps/deve/src/identity_store.rs` can also open a store directly.
 
 Specs: [P6](../work/2-p6.md), "The pieces", "Order and fairness", "Limits".
 

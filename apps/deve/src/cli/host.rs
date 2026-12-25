@@ -1,5 +1,5 @@
-//! `deve host` and `deve recover`, with P6's own texts: a spawner and the user's guide
-//! rely on them.
+//! The host and offline store commands. A spawner and the user's guide
+//! rely on their messages.
 
 use super::{
     error::{advice, told},
@@ -29,6 +29,17 @@ fn line(failure: &StartFailure) -> String {
         line.push_str(&more);
     }
     line
+}
+
+/// Check the store offline. Neither the host nor an identity is needed.
+pub(super) fn check(store: &Path, repo: RepoId) -> Result<(), Said> {
+    host::check(store, repo).map_err(|failure| format!("deve check: {}", line(&failure)))?;
+    writeln!(
+        io::stdout(),
+        "Checked a private copy. The original store was unchanged. This check cannot \
+         establish freshness or full logical consistency."
+    )
+    .map_err(|e| format!("deve check: {}", output::line(&e.to_string())))
 }
 
 /// Rebuild the derived tables of a store that no host holds (D98).

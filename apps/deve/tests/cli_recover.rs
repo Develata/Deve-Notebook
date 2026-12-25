@@ -5,6 +5,9 @@
 #[allow(dead_code)]
 mod common;
 
+#[path = "cli_recover/check.rs"]
+mod check;
+
 use common::{
     Fixture, Running, WAIT, async_test, deve, failed,
     host::{grant::grant, raw_to, result},

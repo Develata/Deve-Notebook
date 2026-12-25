@@ -485,6 +485,21 @@ impl Store {
         lifecycle::recover(directory, pin, options)
     }
 
+    /// Check a stopped store without writing to it. Verify the recorded
+    /// checksums, redb's committed pages and the repository binding, schema
+    /// and counts. A pass cannot establish freshness or logical consistency.
+    ///
+    /// After locking, ask for a private, empty, unlinked read/write file
+    /// outside the given canonical store. The caller must keep no alias.
+    #[cfg(unix)]
+    pub fn check(
+        directory: &Path,
+        pin: RepoId,
+        scratch: impl FnOnce(&Path) -> io::Result<std::fs::File>,
+    ) -> Result<()> {
+        lifecycle::check::store(directory, pin, scratch)
+    }
+
     /// The caller's validated repository pin.
     pub fn repo(&self) -> RepoId {
         self.repo

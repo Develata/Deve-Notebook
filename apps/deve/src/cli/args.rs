@@ -23,6 +23,13 @@ use std::{ffi::OsString, path::PathBuf, time::Duration};
 pub enum Command {
     /// Serve a store.
     Host(Box<host::Config>),
+    /// Check a stopped store on a private copy.
+    Check {
+        /// The store.
+        store: PathBuf,
+        /// Its repository.
+        repo: RepoId,
+    },
     /// Rebuild a store's derived tables.
     Recover {
         /// The store.
@@ -188,6 +195,10 @@ fn command(matches: &ArgMatches, store: Option<OsString>) -> Result<Command, Fai
             config.descriptor = args.get_one("descriptor").copied();
             Command::Host(Box::new(config))
         }
+        ("check", args) => Command::Check {
+            store: required(args, "store"),
+            repo: repo(args),
+        },
         ("recover", args) => Command::Recover {
             store: required(args, "store"),
             repo: repo(args),
@@ -609,6 +620,12 @@ fn tree() -> Clap {
             ),
         )
         .subcommand(
+            Clap::new("check")
+                .about("Check a stopped store on a private copy. Allow space for one more ledger")
+                .arg(store())
+                .arg(pin().required(true)),
+        )
+        .subcommand(
             Clap::new("recover")
                 .about("Rebuild the derived tables of a store no host holds")
                 .arg(store())
@@ -874,6 +891,7 @@ mod tests {
             ("repo status --store /s --spawned", "repo status", false),
             ("host --store /s", "host", false),
             ("recover --json", "recover", true),
+            ("check --json", "check", true),
         ] {
             let (named, form, text) = wrong(line);
             assert_eq!((&named[..], form), (words, json), "{line:?}");

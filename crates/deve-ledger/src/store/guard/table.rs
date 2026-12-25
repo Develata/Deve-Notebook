@@ -45,13 +45,28 @@ fn read(path: &Path, expected: usize, sums: &mut Vec<Sum>) -> io::Result<Option<
     Ok((input.read(&mut [0])? == 0 && hash.finalize()[..16] == entry).then_some(n))
 }
 
+pub(super) enum Damaged {
+    Recheck,
+    #[cfg(unix)]
+    Refuse,
+}
+
 pub(super) fn load(
     directory: &Path,
     expected: usize,
     sums: &mut Vec<Sum>,
     header: Sum,
+    damaged: Damaged,
 ) -> Result<bool> {
-    let whole = read(&directory.join(TABLE), expected, sums).unwrap_or(None);
+    // An ordinary open can discard an unusable table and check the database.
+    // An offline check must report a present but unreadable or torn witness.
+    let whole = match read(&directory.join(TABLE), expected, sums) {
+        Ok(Some(n)) => Some(n),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        _ if matches!(damaged, Damaged::Recheck) => None,
+        Ok(None) => return Err(StoreError::StoreCorrupt("invalid checksum table")),
+        Err(e) => return Err(e.into()),
+    };
     #[cfg(feature = "testkit")]
     barrier(Point::SumsReadAfter);
     let Some(n) = whole else { return Ok(false) };

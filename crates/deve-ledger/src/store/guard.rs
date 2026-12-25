@@ -130,44 +130,54 @@ impl<B: StorageBackend> Guard<B> {
         directory: Option<&Path>,
         stop: Arc<Stop>,
     ) -> super::Result<(Self, bool, Proof)> {
+        let (sums, full) = if let Some(dir) = directory {
+            let witness = Self::witness(&inner, dir, table::Damaged::Recheck)?;
+            table::remove(dir)?;
+            witness
+        } else {
+            let len = inner.len().map_err(io::Error::from)?;
+            if blocks(len).map_err(|e| e.store())? != 0 {
+                return Err(StoreError::StoreCorrupt("nonempty temporary ledger"));
+            }
+            (Vec::new(), false)
+        };
+        let guard = Self::guarded(inner, sums, stop, directory);
+        let proof = Proof(guard.opened.clone());
+        Ok((guard, full, proof))
+    }
+
+    // Read the witness without consuming it. Only a normal open consumes it.
+    fn witness(inner: &B, dir: &Path, damaged: table::Damaged) -> super::Result<(Vec<Sum>, bool)> {
         let len = inner.len().map_err(io::Error::from)?;
         let n = blocks(len).map_err(|e| e.store())?;
-        let mut sums = Vec::new();
-        let mut full = false;
-        if let Some(dir) = directory {
-            if n == 0 {
-                return Err(StoreError::StoreCorrupt("empty ledger"));
-            }
-            let mut head = [0; BLOCK];
-            inner.read(0, &mut head).map_err(io::Error::from)?;
-            if head[12..24] != GEOMETRY {
-                return Err(StoreError::StoreCorrupt("redb"));
-            }
-            let header = checksum(&head).map_err(|e| e.store())?;
-            full = !table::load(dir, n, &mut sums, header)?;
-            if full {
-                resize(&mut sums, n, UNSEEN)?;
-                sums.fill(UNSEEN);
-                // redb must observe the very same header whose sizes we checked.
-                sums[0] = header;
-            }
-            table::remove(dir)?;
-        } else if n != 0 {
-            return Err(StoreError::StoreCorrupt("nonempty temporary ledger"));
+        if n == 0 {
+            return Err(StoreError::StoreCorrupt("empty ledger"));
         }
-        let opened = Arc::new(AtomicBool::new(false));
-        let proof = Proof(opened.clone());
-        Ok((
-            Self {
-                inner,
-                sums: Mutex::new(sums),
-                stop,
-                opened,
-                directory: directory.map(Path::to_owned),
-            },
-            full,
-            proof,
-        ))
+        let mut head = [0; BLOCK];
+        inner.read(0, &mut head).map_err(io::Error::from)?;
+        if head[12..24] != GEOMETRY {
+            return Err(StoreError::StoreCorrupt("redb"));
+        }
+        let header = checksum(&head).map_err(|e| e.store())?;
+        let mut sums = Vec::new();
+        let full = !table::load(dir, n, &mut sums, header, damaged)?;
+        if full {
+            resize(&mut sums, n, UNSEEN)?;
+            sums.fill(UNSEEN);
+            // redb must observe the very same header whose sizes we checked.
+            sums[0] = header;
+        }
+        Ok((sums, full))
+    }
+
+    fn guarded(inner: B, sums: Vec<Sum>, stop: Arc<Stop>, directory: Option<&Path>) -> Self {
+        Self {
+            inner,
+            sums: Mutex::new(sums),
+            stop,
+            opened: Arc::new(AtomicBool::new(false)),
+            directory: directory.map(Path::to_owned),
+        }
     }
 
     fn call<T>(
@@ -210,8 +220,13 @@ impl<B: StorageBackend> Guard<B> {
         Ok(&mut sums[first..after])
     }
 
-    fn read_blocks(&self, sums: &mut [Sum], from: u64, bytes: &mut [u8]) -> Result<(), Failure> {
-        self.inner.read(from, bytes)?;
+    fn read_blocks(
+        inner: &B,
+        sums: &mut [Sum],
+        from: u64,
+        bytes: &mut [u8],
+    ) -> Result<(), Failure> {
+        inner.read(from, bytes)?;
         for (known, block) in sums.iter_mut().zip(bytes.chunks_exact(BLOCK)) {
             let got = checksum(block)?;
             if *known != UNSEEN && *known != got {
@@ -230,8 +245,48 @@ impl<B: StorageBackend> Guard<B> {
             .checked_mul(BLOCK)
             .ok_or(Corrupt("ledger access size"))?;
         let mut bytes = vec![0; size];
-        self.read_blocks(sums, offset - within, &mut bytes)?;
+        Self::read_blocks(&self.inner, sums, offset - within, &mut bytes)?;
         Ok((bytes, within as usize))
+    }
+}
+
+#[cfg(unix)]
+impl Guard<redb::backends::FileBackend> {
+    /// The source stays read-only and locked. Move its one checksum vector to
+    /// the private copy after filling in unseen blocks during the copy.
+    pub(super) fn checked_copy(
+        source: &redb::backends::FileBackend,
+        directory: &Path,
+        mut scratch: std::fs::File,
+        stop: Arc<Stop>,
+    ) -> super::Result<Self> {
+        use std::io::{Seek, Write};
+        use std::os::unix::fs::MetadataExt;
+        let meta = scratch.metadata()?;
+        if !meta.is_file() || meta.nlink() != 0 || meta.len() != 0 {
+            return Err(io::Error::other("expected an empty, unlinked scratch file").into());
+        }
+        scratch.rewind()?;
+        let (mut sums, _) = Self::witness(source, directory, table::Damaged::Refuse)?;
+        const CHUNK: usize = 16;
+        let mut buf = vec![0; CHUNK * BLOCK];
+        let mut offset = 0;
+        for chunk in sums.chunks_mut(CHUNK) {
+            let bytes = &mut buf[..chunk.len() * BLOCK];
+            Self::read_blocks(source, chunk, offset, bytes).map_err(|e| e.store())?;
+            scratch.write_all(bytes)?;
+            offset += bytes.len() as u64;
+        }
+        if source.len().map_err(io::Error::from)? != offset {
+            return Err(StoreError::StoreCorrupt("changed ledger length"));
+        }
+        // No publication path. Even a successful close can only modify scratch.
+        Ok(Self::guarded(
+            redb::backends::FileBackend::new(scratch),
+            sums,
+            stop,
+            None,
+        ))
     }
 }
 
@@ -244,7 +299,7 @@ impl<B: StorageBackend> StorageBackend for Guard<B> {
         self.call(|sums| {
             let sums = self.range(sums, offset, out.len())?;
             if offset.is_multiple_of(BLOCK as u64) && out.len().is_multiple_of(BLOCK) {
-                return self.read_blocks(sums, offset, out);
+                return Self::read_blocks(&self.inner, sums, offset, out);
             }
             let (bytes, at) = self.around(sums, offset)?;
             out.copy_from_slice(&bytes[at..at + out.len()]);

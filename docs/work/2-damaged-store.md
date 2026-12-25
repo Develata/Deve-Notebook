@@ -272,3 +272,74 @@ other mappings and the file cache. The first open with D119 had to
 check the file in full. These single observations give no latency
 percentile or host memory bound. A post-crash open on the final host
 needs its own measurement.
+
+### Checking a stopped store without changing it
+
+D117 G5 and D135 add `deve check --store <dir> --repo <hex>` on Unix.
+Check the recorded blocks and the selected commit on a private copy.
+Leave the original files in place on success and on every refusal.
+The command needs no host, device, journal or wire change. Both flags
+are required. It follows the offline text and exit conventions of
+`recover` without giving recovery advice. Exit 0 means the check
+completed, 1 a refusal and 2 a usage error.
+
+**Lock order.** Take a nonblocking shared lock over the whole ledger
+through redb's own file backend. Probe the existing publication file
+with a shared lock and release that probe immediately. No lock file is
+created. A writer already past its database lock excludes the first
+step. A writer between its earlier probe and real lock still holds the
+publication lock and excludes the second. A later writer, including
+one that has to create the publication file, cannot pass its exclusive
+range probe. The checker never waits while holding one lock for the
+other. The ledger descriptor lives through the copy's close. This
+relies on the same working file locks and stable store names as D119.
+
+**One image.** Read the header and table under those locks. A missing
+table leaves only the header known. A present unreadable or invalid
+table refuses the diagnostic, even when an ordinary open would fall
+back to a scan. Read every source block in order and check each known
+sum before copying that block. The same read records each unseen sum.
+Check the final length. Retain that one vector for the copy, with no
+publication directory. Under H1 a later scratch read must therefore
+agree with those bytes or with a later guarded scratch write, or fail.
+The checksum payload costs 16 bytes per block plus a 64 KiB copy buffer.
+The normal cache and redb's repair work are additional. The file takes
+about one ledger of temporary disk space, including space for sparse
+regions. No dependency is added.
+
+**Private scratch.** The host layer uses its existing descriptor-relative
+directory operations, file mode and ACL checks. It refuses a temporary
+directory inside the store. It unlinks the empty file before returning
+its descriptor to the ledger. The ledger also rejects a linked or
+nonempty file. A process kill before unlink can leave an empty file.
+No ledger bytes go into a named scratch file.
+
+**What passes.** On that copy force redb 5.0.0's
+`set_check_integrity_on_open(true)`. In redb's `src/db.rs` this runs
+the committed-page check and can write allocator and repair state.
+A read-only redb open skips that check. Read the selected commit, verify
+the descriptor, pinned ID, schema, limits, required tables and the
+frame and admission counts. Check the close too. This does not establish
+the latest commit after a crash or verify every application-level
+relation. In particular, compensating count faults can survive, as in
+[STORE-003a](2-p8.md#execution-of-the-cited-tests).
+
+**Control.** Skip a recorded block after the header, skip the full page
+walk, or open the original normally. The respective tests must catch
+the wrong success or changed original. Check a live host, the gap under
+the publication lock and a crash. Compare the source with its complete
+before image on refusals as well as successful checks.
+
+On macOS arm64, the four product cases on the previous binary each
+failed at an assertion after the CLI rejected the unknown subcommand.
+With the change, all five new tests in `cli_recover`, the three existing
+tests in that target, the 21 tests in `cli_frame` and 11 guard tests
+passed. One guard test compares both a recorded and an unseen final
+block against a raw image for 2, 15, 16, 17 and 33 blocks. Changing the
+scratch copy after the transfer has to fail even for an initially
+unseen block. The product cases also cover an opaque value damaged in
+both commit roots with no checksum file. Formatting, the two crates'
+host and Linux target clippy checks, the host binary's clippy without
+the owner feature and the matrix lint passed. The new row is
+`cli_check_offline`. Execution receipts and the joint review are
+separate from these development checks.

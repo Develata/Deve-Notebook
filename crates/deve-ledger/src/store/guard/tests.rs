@@ -96,6 +96,66 @@ fn first_header_and_length_are_remembered_before_redb_reads() {
     }
 }
 
+// Model the table independently, including a short final copy buffer. A
+// changed source block is admissible only if it had no recorded checksum.
+// Even then the copy must remember the bytes it actually received.
+#[cfg(unix)]
+#[test]
+fn check_copy_matches_the_raw_image_and_keeps_its_own_witness() {
+    use redb::backends::FileBackend;
+    use std::fs::File;
+    for n in [2, 15, 16, 17, 33] {
+        let mut data: Vec<_> = (0..n * BLOCK).map(|i| (i / BLOCK) as u8).collect();
+        data[12..24].copy_from_slice(&GEOMETRY);
+        let recorded: Vec<u8> = data
+            .chunks_exact(BLOCK)
+            .flat_map(|b| Sha256::digest(b).into_iter().take(16))
+            .collect();
+        let last = data.len() - 1;
+        data[last] ^= 1;
+        let dir = Directory::new();
+        let ledger = dir.0.join("ledger.redb");
+        let witness = dir.0.join("ledger.sums");
+        fs::write(&ledger, &data).unwrap();
+        let source = FileBackend::new(File::open(&ledger).unwrap());
+        for known in [false, true] {
+            let mut table = recorded.clone();
+            if !known {
+                table[16 * (n - 1)..].fill(0);
+            }
+            let tail = Sha256::digest(&table);
+            table.extend_from_slice(&tail[..16]);
+            fs::write(&witness, &table).unwrap();
+            let path = dir.0.join("scratch");
+            let scratch = File::options()
+                .create_new(true)
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap();
+            fs::remove_file(path).unwrap();
+            let copy = Guard::checked_copy(&source, &dir.0, scratch, Arc::default());
+            if known {
+                assert!(matches!(copy, Err(StoreError::StoreCorrupt(_))));
+            } else {
+                let disk = copy.unwrap();
+                let mut read = vec![0; data.len()];
+                disk.read(0, &mut read).unwrap();
+                assert_eq!(read, data);
+                disk.inner.write(last as u64, &[data[last] ^ 2]).unwrap();
+                assert!(disk.read(last as u64, &mut [0]).is_err());
+                assert_eq!(
+                    disk.stop.checked(Ok(())).unwrap_err().class(),
+                    ErrorClass::Corrupt
+                );
+                disk.close().unwrap();
+            }
+            assert_eq!(fs::read(&ledger).unwrap(), data);
+            assert_eq!(fs::read(&witness).unwrap(), table);
+        }
+    }
+}
+
 #[test]
 fn partial_write_does_not_bless_damaged_neighbouring_bytes() {
     let dir = Directory::new();

@@ -18,7 +18,7 @@ deve host --store <dir> --repo <hex> --device-dir <dir>
 
 Both take `--runtime-dir <dir>`, a private directory for the socket and the log. The default is `.deve/run` under your account's home directory.
 
-`StoreLocked` means that a host, or a running `deve recover`, already holds the store.
+`StoreLocked` means that a host, `deve recover` or an offline check holds the store.
 
 ## Your private directories
 
@@ -65,6 +65,30 @@ The command prints the code and exits 1. After `StoreCorrupt` or `DerivedMissing
 deve repo status: DerivedMissing
 copy the store directory, then run `deve recover --store '/path/to/store' --repo <hex>`
 ```
+
+## Checking a store offline
+
+Stop the host. Allow space for about one more copy of the ledger in the
+system temporary directory, outside the store. Run
+
+```bash
+deve check --store <dir> --repo <hex>
+```
+
+The command locks the original for reading and keeps every file in place.
+It verifies all the block checksums in `ledger.sums` when present. It
+checks the committed pages and the repository identity and tables on a
+private copy. A successful check exits with 0. After a crash the copy
+may open at an earlier commit. A pass cannot tell you whether the last
+edit survived or whether all application data agree.
+
+On refusal the command exits with 1 and reports the reason on stderr.
+For `StoreLocked`, stop the other process first. For `PinMismatch`,
+check the path and repository ID. For `StoreIo`, check read access and
+temporary space. An unreadable or malformed checksum file fails this
+diagnostic even if startup could proceed without it. For `StoreCorrupt`,
+preserve the directory and see [When the files disagree](#when-the-files-disagree).
+An argument error exits with 2.
 
 ## Rebuilding the derived tables
 
