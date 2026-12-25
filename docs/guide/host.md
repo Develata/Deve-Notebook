@@ -51,6 +51,8 @@ A store that fails under a running host stops it with `StoreCorrupt`, `StoreIo` 
 
 ## When the host does not start
 
+If the command reports `HostStartTimeout` with `ConnectionLimit`, the last attempt reached a running host whose connection slots were full. The host returns HTTP 503 before opening a new session. The command waits and retries up to its start deadline. Close any clients you no longer need, let large writes finish, then try again. Even a client that has already disconnected can occupy a slot until the host processes the close.
+
 The command prints the code and exits 1. After `StoreCorrupt` or `DerivedMissing` it adds what to do, for example:
 
 ```text
