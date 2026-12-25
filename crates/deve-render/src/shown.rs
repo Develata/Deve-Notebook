@@ -161,6 +161,8 @@ pub(crate) struct Around<'a> {
     pub alerts: &'a [Arc<str>; 5],
     /// In [`Mode::Live`].
     pub reveal: &'a Reveal,
+    /// Shows only this part, which is a formula in the text.
+    pub only: Option<Range<u32>>,
     /// Lays out a formula that starts here in the block, in display style or in
     /// that of a line.
     pub formula: &'a mut dyn FnMut(u32, &str, bool) -> Arc<Formula>,
@@ -192,6 +194,7 @@ impl Shown {
             body,
             mode: around.mode,
             reveal: around.reveal,
+            only: around.only.clone(),
             prefix: 0,
             out: Self {
                 len: body.len,
@@ -307,6 +310,7 @@ struct Builder<'a> {
     body: &'a Body,
     mode: Mode,
     reveal: &'a Reveal,
+    only: Option<Range<u32>>,
     /// Of the last line that is source and has syntax before its text: how many
     /// bytes.
     prefix: usize,
@@ -338,6 +342,12 @@ impl Builder<'_> {
             | Kind::FrontMatter
             | Kind::Source => Base::Code,
         };
+        if let Some(only) = self.only.clone() {
+            let only = only.start as usize..only.end as usize;
+            self.nothing(0..only.start);
+            self.spans(only.clone(), around);
+            return self.nothing(only.end..len);
+        }
         match self.body.kind {
             Kind::Blank { lines } => self.blank(lines),
             _ if self.mode == Mode::Source => self.literal(0..len, Break::Line),

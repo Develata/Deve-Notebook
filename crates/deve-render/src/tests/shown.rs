@@ -52,6 +52,7 @@ pub(super) fn touched(text: &str, mode: Mode, touches: &[Range<usize>]) -> Vec<S
             mode,
             alerts: &alerts,
             reveal: &reveal,
+            only: None,
             formula: &mut formula,
             external: &mut external,
         };

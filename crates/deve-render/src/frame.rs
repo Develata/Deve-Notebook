@@ -143,9 +143,16 @@ pub enum Scroll {
     Around(Point),
 }
 
+/// A time in milliseconds. It counts from anywhere, and is only compared with
+/// others of the same clock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Millis(pub u64);
+
 /// All that a view depends on beside the document and the resources.
 #[derive(Clone, Copy, Debug)]
 pub struct Input<'a> {
+    /// For previews, which are not drawn anew for each letter that is typed.
+    pub now: Millis,
     /// The text that the offsets below are of.
     pub revision: TextRevision,
     /// Compared with those of the last update.
@@ -192,6 +199,9 @@ pub struct Report {
     pub anchor: Anchor,
     /// Where the viewport is.
     pub scroll: ScrollState,
+    /// When to update again, also if nothing happens until then: a preview waits
+    /// for its next turn.
+    pub next_update: Option<Millis>,
     /// How many blocks have a height that is an estimate.
     pub remaining: usize,
     /// How many formulas are not read yet for their equation numbers. While there

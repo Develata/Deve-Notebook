@@ -14,6 +14,7 @@ mod geometry;
 mod heights;
 mod math;
 mod numbers;
+mod preview;
 mod query;
 mod resources;
 mod reveal;
@@ -33,11 +34,14 @@ pub use document::{Document, DocumentError, DocumentId, Edit, Heading, TextRevis
 pub use externals::{External, ExternalError, ExternalId, ExternalKind, ExternalState};
 pub use fonts::{Font, FontData, FontError, FontFault};
 pub use frame::{
-    Align, Anchor, Input, Progress, Report, Scroll, ScrollState, Selection, Stale, Stamp,
+    Align, Anchor, Input, Millis, Progress, Report, Scroll, ScrollState, Selection, Stale, Stamp,
     UpdateError,
 };
 pub use geometry::{Delta, Length, Point, Rect, Size};
-pub use query::{Caret, Hit, Layout, Line, Link, Need, Object, ObjectKind, QueryError, Step};
+pub use preview::PreviewState;
+pub use query::{
+    Caret, Hit, Layout, Line, Link, Need, Object, ObjectKind, Preview, QueryError, Step,
+};
 pub use resources::{Limits, Resources};
 pub use settings::{Metrics, Mode, Settings, TableSource, Type};
 pub use target::TargetClass;

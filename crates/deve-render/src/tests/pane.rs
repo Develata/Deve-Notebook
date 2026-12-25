@@ -9,7 +9,7 @@ use crate::{
     changes::{Affinity, Pos},
     document::{Document, Edit, TextRevision},
     externals::ExternalState,
-    frame::{Input, Report, Scroll, Selection},
+    frame::{Input, Millis, Report, Scroll, Selection},
     geometry::{Delta, Point, Rect, Size},
     query::Layout,
     resources::{Limits, Resources},
@@ -54,6 +54,9 @@ pub(super) struct Pane {
     pub size: Size,
     pub selections: Vec<Selection>,
     pub reveal: Vec<std::ops::Range<usize>>,
+    pub now: Millis,
+    /// The time from one update to the next.
+    pub pause: u64,
 }
 
 impl Pane {
@@ -84,11 +87,15 @@ impl Pane {
             size: Size::new(width, height).unwrap(),
             selections: Vec::new(),
             reveal: Vec::new(),
+            now: Millis(0),
+            pause: 1_000,
         }
     }
 
     pub fn update(&mut self, scroll: Scroll) -> Report {
+        self.now.0 += self.pause;
         let input = Input {
+            now: self.now,
             revision: self.doc.revision(),
             settings: &self.settings,
             viewport: self.size,

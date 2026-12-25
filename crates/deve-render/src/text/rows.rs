@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use super::{
-    Cell, Glyph, Needs, Placed, Room, Row, Sheet,
+    Cell, Glyph, Needs, Placed, Row, Sheet, Space,
     shape::{Kind, Shaped},
 };
 use crate::source::model::Align;
@@ -162,7 +162,7 @@ pub(super) fn in_sight(levels: &[u8], order: &mut Vec<usize>) {
 }
 
 /// Adds the rows to `out`. The first one begins `beside` further left.
-pub(super) fn place(shaped: &Shaped, rows: &[Filled], beside: f32, room: &Room, out: &mut Sheet) {
+pub(super) fn place(shaped: &Shaped, rows: &[Filled], beside: f32, room: &Space, out: &mut Sheet) {
     let paragraph = u8::from(shaped.rtl);
     let mut order = Vec::new();
     let mut levels = Vec::new();

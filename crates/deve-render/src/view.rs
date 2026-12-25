@@ -7,23 +7,25 @@ use std::{
 };
 
 use crate::{
-    block::{Area, Basis, Given, Guess, Laid, Units, lay_out, length, units},
+    block::{Area, Basis, Given, Guess, Laid, Room, Units, lay_out, length, units},
     changes::{Affinity, Pos},
     document::{Block, BlockId, Document, DocumentId, TextRevision},
     externals::{ExternalId, Externals},
     frame::{
-        Align, Anchor, Input, Progress, Report, Scroll, ScrollState, Stale, Stamp, UpdateError,
-        ViewId,
+        Align, Anchor, Input, Millis, Progress, Report, Scroll, ScrollState, Stale, Stamp,
+        UpdateError, ViewId,
     },
-    geometry::{Point, Size},
+    geometry::{Point, Rect, Size},
     heights::{Heights, Stretch},
     math::Definitions,
     numbers::{List, Numbers, Table},
+    preview::{Picture, Place, PreviewState, Shot, Subject},
     query::{Layout, Need, Spot},
     resources::Resources,
     reveal::Reveal,
     settings::{Mode, Settings, TableSource},
-    source::model::What,
+    source::model::{Body, What},
+    stops::Stop,
 };
 
 /// How many formulas an update reads for their numbers, beside those that it
@@ -91,6 +93,11 @@ struct Aside {
     doubts: BTreeSet<usize>,
 }
 
+/// Whether all images and diagrams still look as they did in this layout.
+fn is_now(basis: &Basis, externals: &Externals) -> bool {
+    basis.externals.iter().all(|seen| externals.is_now(seen))
+}
+
 /// How one pane shows one document.
 ///
 /// It belongs to one document for life. It keeps the layout of what is on screen
@@ -127,6 +134,14 @@ pub struct View {
     touches: Vec<Range<usize>>,
     reveals: Vec<(usize, Reveal)>,
     revealed: Vec<Range<usize>>,
+    /// Of what the main selection is inside of: below its source, and beside the
+    /// line. They are of the text of the last update.
+    companion: Option<Picture>,
+    float: Option<Picture>,
+    /// Whether that one stands above its line.
+    is_above: bool,
+    /// The block with a room for the companion.
+    room: Option<(usize, Room)>,
     laid: HashMap<BlockId, Arc<Laid>>,
     /// The blocks that the last frame needs.
     near: HashSet<BlockId>,
@@ -182,6 +197,10 @@ impl View {
             touches: Vec::new(),
             reveals: Vec::new(),
             revealed: Vec::new(),
+            companion: None,
+            float: None,
+            is_above: false,
+            room: None,
             laid: HashMap::new(),
             near: HashSet::new(),
             top: 0,
@@ -254,6 +273,7 @@ impl View {
         }
         self.look_again(&res.externals);
         self.count(doc, res);
+        self.previews(doc, res, input);
         if let Scroll::By(delta) = input.scroll
             && let Hold::Top(top) = &mut stay.hold
         {
@@ -277,6 +297,7 @@ impl View {
         }
         self.place(doc, res, stay);
         self.is_news |= self.top != old;
+        self.choose_side();
         self.drop_far();
 
         self.revision = have;
@@ -298,6 +319,7 @@ impl View {
                 offset: Point::new(0.0, length(self.top)).unwrap_or_default(),
                 exact: total.is_exact() && unread == 0,
             },
+            next_update: self.both().filter_map(Picture::next).min(),
             remaining: total.guesses as usize,
             unread,
             wanted: self.wanted(&res.externals),
@@ -322,6 +344,7 @@ impl View {
         self.revision = doc.revision();
         self.stamp = None;
         self.laid = HashMap::new();
+        (self.companion, self.float) = (None, None);
         self.aside = Aside::default();
         Ok(anchor)
     }
@@ -480,7 +503,7 @@ impl View {
             assert!(!is_guess || basis.used.is_empty() && basis.externals.is_empty());
             assert!(self.agrees(&self.table, block, basis), "{block}");
             let waits = self.heights.get(block).waits;
-            assert_eq!(waits, u32::from(basis.is_waiting()), "{block}");
+            assert_eq!(waits, u32::from(!is_guess && basis.is_waiting()), "{block}");
             if let Some(laid) = self.laid(block) {
                 assert!(self.agrees(&self.table, block, &laid.basis), "{block}");
             }
@@ -492,6 +515,12 @@ impl View {
             }
         }
         assert_eq!((known, &doubts), (self.aside.known, &self.aside.doubts));
+    }
+
+    /// Whether a preview shows something from before.
+    #[cfg(test)]
+    pub(crate) fn is_past(&self) -> bool {
+        self.both().any(Picture::is_past)
     }
 
     /// The blocks that are laid out, for tests.
@@ -594,6 +623,7 @@ impl View {
         (self.area, self.viewport) = (area, input.viewport);
         if anew {
             self.laid.clear();
+            (self.companion, self.float) = (None, None);
         }
         let is_other = anew || self.listed != Some(doc.revision());
         if is_other {
@@ -659,6 +689,8 @@ impl View {
             (before, &*block.body)
         });
         self.list = List::new(&self.list, area.definitions, blocks);
+        let mut rooms = bases.iter().enumerate();
+        self.room = rooms.find_map(|(block, basis)| Some((block, basis.room?)));
         self.bases = bases;
         self.heights = Heights::new(own);
         let slots = new.iter().map(|b| Slot { id: b.id, at: b.at });
@@ -713,6 +745,7 @@ impl View {
             }
             self.bases[block] = Basis {
                 reveal: part_of(&new, block).clone(),
+                room: self.room_of(block),
                 ..Basis::default()
             };
             self.laid.remove(&self.slots[block].id);
@@ -803,6 +836,7 @@ impl View {
         self.heights.doubt(block);
         self.bases[block] = Basis {
             reveal: std::mem::take(&mut self.bases[block].reveal),
+            room: self.bases[block].room,
             ..Basis::default()
         };
     }
@@ -815,7 +849,7 @@ impl View {
             return;
         }
         self.pictures = externals.version();
-        let is_now = |basis: &Basis| basis.externals.iter().all(|seen| externals.is_now(seen));
+        let is_now = |basis: &Basis| is_now(basis, externals);
         for block in 0..self.slots.len() {
             if !is_now(&self.bases[block]) {
                 self.doubt(block);
@@ -827,6 +861,272 @@ impl View {
         self.is_news |= self.laid.len() < before;
     }
 
+    fn both(&self) -> impl Iterator<Item = &Picture> {
+        self.companion.iter().chain(&self.float)
+    }
+
+    /// Finds what the main selection is inside of, and draws the previews of it.
+    /// The block of the companion then has a room for it.
+    fn previews(&mut self, doc: &Document, res: &mut Resources, input: &Input<'_>) {
+        let subjects = match (input.settings.mode, input.selections.first()) {
+            (Mode::Live, Some(main)) if !self.slots.is_empty() => {
+                let (a, b) = (main.anchor.offset, main.head.offset);
+                self.subjects(doc, &(a.min(b)..a.max(b)))
+            }
+            _ => [None, None],
+        };
+        let [below, beside] = subjects;
+        let [was_below, was_beside] = [self.companion.take(), self.float.take()];
+        let looks = [&was_below, &was_beside].map(|one| one.as_ref().map(Picture::look));
+        let width = self.area.1;
+        let panel = (width - 2.0 * input.settings.metrics.padding.get()).max(0.0);
+        self.companion = self.picture(doc, res, was_below, below, input.now, width);
+        self.float = self.picture(doc, res, was_beside, beside, input.now, panel);
+        let new = [&self.companion, &self.float].map(|one| one.as_ref().map(Picture::look));
+        self.is_news |= looks != new;
+
+        let line = units(input.settings.metrics.text.line);
+        let room = self.companion.as_ref().and_then(|one| {
+            let state = one.state()?;
+            let room = Room {
+                after: one.place.subject.range.end,
+                height: one.shot().map_or(line, |shot| shot.laid.height),
+                // In a table that is shown an image can wait.
+                is_waiting: state == PreviewState::Waiting || one.last().basis.is_waiting(),
+            };
+            Some((one.place.block, room))
+        });
+        let old = std::mem::replace(&mut self.room, room);
+        for block in [old, room].into_iter().flatten().map(|(block, _)| block) {
+            let room = self.room_of(block);
+            if self.bases[block].room != room {
+                self.doubt(block);
+                self.bases[block].room = room;
+                self.laid.remove(&self.slots[block].id);
+                self.is_news = true;
+            }
+        }
+    }
+
+    /// The subject of the companion and that of the float.
+    fn subjects(&self, doc: &Document, main: &Range<usize>) -> [Option<Place>; 2] {
+        let block = self.block_at(main.start);
+        let own = &doc.blocks()[block];
+        let (source, body, at) = (doc.source(own), &own.body, own.at as usize);
+        let reveal = part_of(&self.reveals, block);
+        let place = |subject| Place {
+            subject,
+            block,
+            id: own.id,
+            at,
+            depth: body.path.len(),
+        };
+        [
+            Subject::companion(source, body, reveal, at, main).map(place),
+            Subject::float(body, at, main).map(place),
+        ]
+    }
+
+    /// The preview for a subject, of which `old` was the one of the last update.
+    /// It is laid out if its source is another one and its time has come, or if
+    /// something else of it changed. O(1) else, beside the length of its source.
+    fn picture(
+        &mut self,
+        doc: &Document,
+        res: &mut Resources,
+        old: Option<Picture>,
+        place: Option<Place>,
+        now: Millis,
+        width: f32,
+    ) -> Option<Picture> {
+        let place = place?;
+        let source = &doc.text()[place.range()];
+        // It is the same one if the old one, brought along, meets it.
+        let old = old.filter(|old| {
+            let range = old.place.range();
+            let map = |offset, affinity| doc.map(self.revision, Pos { offset, affinity });
+            let start = map(range.start, Affinity::Before);
+            let end = map(range.end, Affinity::After);
+            let meets = start.zip(end).is_some_and(|(start, end)| {
+                let new = place.range();
+                start.offset <= new.end && new.start <= end.offset
+            });
+            meets && old.place.subject.of == place.subject.of
+        });
+        // What the host says of the last try counts, also if the source is newer.
+        let old = old.map(|old| match &old.asked {
+            Some((block, body))
+                if !old.is_of(source) && !is_now(&old.last().basis, &res.externals) =>
+            {
+                let laid = self.lay_alone(res, &place, block, body, width);
+                old.answered(laid)
+            }
+            _ => old,
+        });
+        let own = &doc.blocks()[place.block];
+        let block = doc.source(own);
+        let old = match old {
+            Some(old) if !old.is_of(source) && !old.is_due(now) => return Some(old.wait(place)),
+            Some(old) if old.is_of(source) && self.holds(&old, &place, res) => {
+                return Some(old.stay(place, doc.revision()));
+            }
+            old => old,
+        };
+        let laid = self.lay_alone(res, &place, block, &own.body, width);
+        let last = Shot {
+            revision: doc.revision(),
+            at: place.at,
+            laid: Arc::new(laid),
+        };
+        Some(Picture::new(old, place, (block, &own.body), now, last))
+    }
+
+    /// Whether the last try would lead to the same now, if the source is the same.
+    fn holds(&self, picture: &Picture, place: &Place, res: &Resources) -> bool {
+        let basis = &picture.last().basis;
+        let numbers = Numbers {
+            list: &self.list,
+            table: &self.table,
+            block: place.block,
+        };
+        let is_same = |old: &Place| (old.id, &old.subject) == (place.id, &place.subject);
+        is_same(&picture.place)
+            && (basis.used.is_empty() || numbers.agree(&basis.used))
+            && is_now(basis, &res.externals)
+    }
+
+    /// Lays out a subject by itself.
+    fn lay_alone(
+        &mut self,
+        res: &mut Resources,
+        place: &Place,
+        source: &str,
+        body: &Body,
+        width: f32,
+    ) -> Laid {
+        self.work += 1;
+        let given = Given {
+            document: &self.document,
+            numbers: Numbers {
+                list: &self.list,
+                table: &self.table,
+                block: place.block,
+            },
+            reveal: &Reveal::Nothing,
+            room: None,
+            only: Some(&place.subject),
+        };
+        let area = Area {
+            width,
+            ..self.area()
+        };
+        lay_out(res, &area, &given, source, body)
+    }
+
+    /// Where the float stands: it keeps its side while it fits there, and is below
+    /// if it fits nowhere.
+    fn choose_side(&mut self) {
+        let fits = |rect: Rect| {
+            let (top, bottom) = (units(rect.y), units(rect.y + rect.height));
+            top >= 0 && bottom <= self.screen()
+        };
+        let [below, above] = [false, true].map(|is_above| self.float_at(is_above).map(fits));
+        let is_above = above == Some(true) && (self.is_above || below != Some(true));
+        self.is_news |= is_above != self.is_above;
+        self.is_above = is_above;
+    }
+
+    /// The rectangle of the float on the screen, above its source or below it.
+    /// `None` if no line of the source is on screen.
+    fn float_at(&self, is_above: bool) -> Option<Rect> {
+        let float = self.float.as_ref()?;
+        float.state()?;
+        let Place { subject, block, .. } = &float.place;
+        let (area, laid) = (self.area(), self.laid(*block)?);
+        let metrics = &area.settings.metrics;
+
+        let shown = laid.shown.cover(subject.range.clone());
+        let row = |at, side| laid.row_of(Stop { at, side });
+        let rows = [
+            row(shown.start, Affinity::After),
+            row(shown.end, Affinity::Before),
+        ];
+        let top = self.heights.before(*block).height - self.top;
+        let upper = top + laid.lines[rows[0]].top;
+        let lower = top + laid.lines[rows[1]].top + laid.lines[rows[1]].height;
+        if lower <= 0 || upper >= self.screen() {
+            return None;
+        }
+
+        let padding = metrics.padding.get();
+        // A mark is as wide as it is high.
+        let mark = metrics.text.line;
+        let (width, height) = float.shot().map_or((mark, mark), |shot| {
+            let row = &shot.laid.sheet.rows[0];
+            (row.right - row.left, length(shot.laid.height))
+        });
+        let width = (width + 2.0 * padding).min(area.width);
+        let cells = laid.cells(rows[usize::from(!is_above)]).iter();
+        let own = cells.filter(|cell| shown.contains(&cell.start));
+        let left = own.map(|cell| cell.left).fold(f32::INFINITY, f32::min);
+        let left = if left.is_finite() { left } else { 0.0 };
+        Some(Rect {
+            x: self.left() + left.min(area.width - width).max(0.0),
+            y: match is_above {
+                true => length(upper) - height,
+                false => length(lower),
+            },
+            width,
+            height,
+        })
+    }
+
+    /// What the blocks are set with now.
+    fn area(&self) -> Area<'_> {
+        let (settings, definitions) = self.settings.as_ref().expect("the view was updated");
+        Area {
+            settings,
+            definitions,
+            width: self.area.1,
+        }
+    }
+
+    /// The float with its rectangle, if it is on screen.
+    pub(crate) fn float(&self) -> Option<(&Picture, Rect)> {
+        let rect = self.float_at(self.is_above)?;
+        let is_on = units(rect.y) < self.screen() && units(rect.y + rect.height) > 0;
+        self.float.as_ref().filter(|_| is_on).map(|one| (one, rect))
+    }
+
+    /// The block with the room for the companion, and the room.
+    pub(crate) fn room(&self) -> Option<(usize, Room)> {
+        self.room
+    }
+
+    /// Where the room for the companion begins on the screen, if its block is laid
+    /// out.
+    pub(crate) fn companion_top(&self) -> Option<Units> {
+        let (block, _) = self.room?;
+        let room = self.laid(block)?.room;
+        Some(self.heights.before(block).height - self.top + room)
+    }
+
+    /// The companion with its rectangle, if it is on screen.
+    pub(crate) fn companion(&self) -> Option<(&Picture, Rect)> {
+        let (_, room) = self.room?;
+        let top = self.companion_top()?;
+        let is_on = top < self.screen() && top + room.height > 0;
+        let picture = self.companion.as_ref().filter(|_| is_on)?;
+        let (left, width) = self.area().column(picture.place.depth);
+        let rect = Rect {
+            x: self.left() + left,
+            y: length(top),
+            width,
+            height: length(room.height),
+        };
+        Some((picture, rect))
+    }
+
     /// What the host should load, first what is on screen.
     fn wanted(&self, externals: &Externals) -> Vec<ExternalId> {
         let blocks = self.heights.at(self.top);
@@ -834,7 +1134,9 @@ impl View {
         let end = self.top + self.screen();
         let blocks = blocks.take_while(|block| self.heights.before(*block).height < end);
         let seen = blocks.flat_map(|block| self.bases[block].externals.iter());
-        let first = seen.map(|seen| seen.id).collect();
+        let own = self.companion().into_iter();
+        let own = own.flat_map(|(one, _)| one.last().basis.externals.iter());
+        let first = seen.chain(own).map(|seen| seen.id).collect();
         externals.wanted(&self.document, &first)
     }
 
@@ -844,6 +1146,13 @@ impl View {
         let numbers = Numbers { list, table, block };
         (basis.used.is_empty() || numbers.agree(&basis.used))
             && basis.reveal == *part_of(&self.reveals, block)
+            && basis.room == self.room_of(block)
+    }
+
+    /// The room for the companion, if it is in this block.
+    fn room_of(&self, block: usize) -> Option<Room> {
+        let own = self.room.filter(|(of, _)| *of == block);
+        own.map(|(_, room)| room)
     }
 
     /// The table that the next update will have, as far as that is known.
@@ -891,6 +1200,8 @@ impl View {
                 block,
             },
             reveal: part_of(&self.reveals, block),
+            room: self.room_of(block),
+            only: None,
         };
         let (settings, definitions) = self.settings.as_ref().expect("the view was updated");
         let area = Area {

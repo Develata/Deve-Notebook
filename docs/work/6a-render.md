@@ -254,7 +254,7 @@ The view decides this, from the selections and the block structure. The editor n
 |---|---|---|
 | Of | The block with the caret: display math, a diagram, or a table shown as whole source | The inline formula with the caret, in a line or in a table |
 | Place | Below its source, and takes space | Below the last visual line of the formula's source, or above the first; takes no space |
-| Pointer | Its links and images can be hit. Another place in it is the place in the source that it shows | None. `hit` looks through it |
+| Questions | `hit`: its links and images, and else the place in the source that it shows. `links`: its links, where its source ends. No other question leads into it, so `Up` and `Down` pass it by | None. `hit` looks through it |
 | Composition | Stays | Hidden |
 
 **A preview is there while the main selection lies inside of its object.** That is how "while the caret is inside" (ADR 0021) is meant (D127): a selection has its head there too, and selecting a letter of a formula with the keyboard must not take the preview away and move the text below. **One exception:** a selection that is not empty and not inside of one cell has no table preview (D84). A caret keeps it anywhere in the table, also where there is no cell, as in the line `|---|` or before the first `|`.
@@ -1066,19 +1066,23 @@ The text in place of an image stands between U+2068 and U+2069, which isolate it
 
 ### Previews
 
-**The companion is the object laid out by itself:** the same function with the same inputs, only that nothing is source and nothing else of the block is shown. So its numbers, its links and its places in the source need no code of their own.
+**A preview is the object laid out by itself:** the same function with the same inputs, only that nothing is source and nothing else of the block is shown, also no bullet and no bar. So its numbers, its links and its places in the source need no code of their own. The companion and the float differ only in where they stand.
 
-- **Every display formula has one,** also in the middle of a paragraph. It stands below the last line of the source of its object, and the block has room for it there.
-- **The float** belongs to a formula in a line. It begins at the left end of the source in the row beside it, and is moved to the left, or made smaller, if it does not fit. It keeps its side while it fits there; if neither side has room, it is below.
+- **Every display formula has a companion,** also in the middle of a paragraph. It stands below the last line of the source of its object. A display formula **in a cell of a table** has the float instead, since a cell has no room below its source.
+- **The block has a room** for its companion, and depends on it through three things only: where the source ends, how high the preview is, and whether it still waits for a size. So a letter that leaves the height as it is moves nothing and lays out no other block. The room is below the panel of a fence, and the bars of quotes go on beside it.
+- **The float** has a panel with padding at its left and right. It begins at the left end of the source in the row beside it, and is moved to the left, or made smaller, if it does not fit. It keeps its side while it fits there; if neither side has room, it is below.
+- **Only the main selection** has previews, and only in `Live`. A formula in an alternative text has none, since it is not drawn there either.
 - **"Inside"** counts both ends of the object: a click on a formula puts the caret at one of them, and so does typing the last `$`.
 
 **When it is made anew.** A preview knows the source and the time of its last try. If the source is the same, everything else applies at once: a number, a size, a setting. If it is another one, there is a new try as soon as the interval since the last one is over, and `next_update` is that time. So the first change after a pause is shown at once, there is at most one try in an interval, and the last change is always shown. The interval is one constant, 100 ms until 6a has tried it.
+
+Only `update` tries. `prepare` and `advance` take the room as it is. Another width or other settings begin anew, with no earlier picture, and so does a pane that was hidden.
 
 `now` is only compared with earlier values of itself. One that is before the last try counts as after the interval, so a clock that was set back stops no preview.
 
 | The last try | Shown | State |
 |---|---|---|
-| Drew something | It | `Current`, or `Waiting` if the source is another one by now |
+| Drew something, also if a part of it is red | It | `Current`, or `Waiting` if the source is another one by now |
 | Is a diagram without a result | The last good one, or a box of the size for these | `Waiting` |
 | Drew nothing | The last good one | `Dimmed` |
 | Drew nothing, and there is no good one | A mark, one line high | `Failed` |
@@ -1086,7 +1090,9 @@ The text in place of an image stands between U+2068 and U+2069, which isolate it
 
 **After an edit it is the same preview** if its object, brought along by `Document::map`, meets the new one and is of the same kind. If not, it begins anew.
 
-While a diagram is typed, only the newest try counts. An answer for an earlier one changes nothing on screen.
+While a diagram is typed, only the newest try counts. An answer for an earlier one changes nothing on screen. The answer for the newest one counts also if the source is another one by then: a host is seldom faster than the next letter, and without this rule nothing new would be shown until the typing stops.
+
+A table shows its source as soon as it is laid out, so it is `Current` also while an image in it has no size. Its height waits then, and `exact` is false.
 
 Composition is not an input yet ("Open: composition"), so what it does to the float comes with it.
 

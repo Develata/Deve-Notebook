@@ -509,6 +509,8 @@ fn numbers_are_those_of_the_text(seed: u64, cases: u32) {
             size: pane.size,
             selections: Vec::new(),
             reveal: Vec::new(),
+            now: pane.now,
+            pause: pane.pause,
         };
         std::mem::swap(&mut new.doc, &mut pane.doc);
         new.update(Scroll::Keep);

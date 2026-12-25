@@ -45,8 +45,8 @@ fn objects(text: &str, width: f32) -> Vec<Extent> {
     text.match_indices(OBJECT).map(at).collect()
 }
 
-fn room(width: f32) -> Room {
-    Room {
+fn room(width: f32) -> Space {
+    Space {
         at: 0,
         left: 0.0,
         width,
@@ -510,7 +510,7 @@ fn the_start_of_a_text_hangs() {
             },
         );
         let needs = shaped.needs(hang, 10.0);
-        let room = Room {
+        let room = Space {
             left: 100.0,
             align,
             hang,
@@ -562,7 +562,7 @@ fn a_row_stands_where_it_is_told() {
             },
         );
         let mut out = Sheet::default();
-        let room = Room {
+        let room = Space {
             align,
             ..room(30.0)
         };
@@ -599,7 +599,7 @@ fn a_row_stands_where_it_is_told() {
             },
         );
         let mut out = Sheet::default();
-        let room = Room {
+        let room = Space {
             behind,
             ..room(10.0)
         };

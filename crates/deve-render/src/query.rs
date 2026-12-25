@@ -12,6 +12,7 @@ use crate::{
     externals::ExternalId,
     frame::Stamp,
     geometry::{Point, Rect},
+    preview::{Picture, PreviewState},
     shown::Thing,
     stops::Stop,
     target::TargetClass,
@@ -139,6 +140,17 @@ pub enum ObjectKind {
     Image(ExternalId),
     /// A Mermaid diagram, or its source.
     Diagram(ExternalId),
+}
+
+/// What something looks like, beside its source.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preview {
+    /// Its source.
+    pub range: Range<usize>,
+    /// The space that it takes, in the viewport.
+    pub rect: Rect,
+    /// Whether it shows that source.
+    pub state: PreviewState,
 }
 
 /// A link on one line. The host decides what it does.
@@ -375,6 +387,14 @@ impl View {
     }
 }
 
+fn preview((picture, rect): (&Picture, Rect)) -> Option<Preview> {
+    Some(Preview {
+        range: picture.place.range(),
+        rect,
+        state: picture.state()?,
+    })
+}
+
 /// What a view shows, to be asked about places in the text and on screen.
 ///
 /// All rectangles and points are in the viewport, and in logical units. No
@@ -492,9 +512,13 @@ impl<'a> Layout<'a> {
     }
 
     /// What is at a point, or nearest to it. In a document that shows nothing it
-    /// is the start of the text.
+    /// is the start of the text. In the companion it is the place in the source
+    /// that is shown there.
     #[must_use]
     pub fn hit(&self, point: Point) -> Hit<'a> {
+        if let Some(hit) = self.hit_companion(point) {
+            return hit;
+        }
         let Some(found) = self.view.hit(point) else {
             return Hit {
                 at: Pos {
@@ -507,30 +531,97 @@ impl<'a> Layout<'a> {
         };
         let Spot { block, .. } = found.spot;
         let at = self.view.name(found.spot);
-        let is_at = |rect: &Rect| {
-            let (x, y) = (point.x() - rect.x, point.y() - rect.y);
-            (0.0..rect.width).contains(&x) && (0.0..rect.height).contains(&y)
-        };
         let row = self.view.laid(block).map(|laid| OnScreen {
             block,
             row: found.row,
             laid,
             top: self.view.heights().before(block).height - self.view.top(),
         });
-        let object = row.zip(found.cell).and_then(|(row, cell)| {
+        let (object, link) = row.map_or((None, None), |row| self.under(row, found.cell, point));
+        Hit { at, object, link }
+    }
+
+    /// The object in a cell of a row and the link there, if `point` is on them.
+    fn under(
+        &self,
+        row: OnScreen<'a>,
+        cell: Option<usize>,
+        point: Point,
+    ) -> (Option<Object>, Option<Link<'a>>) {
+        let is_at = |rect: &Rect| {
+            let (x, y) = (point.x() - rect.x, point.y() - rect.y);
+            (0.0..rect.width).contains(&x) && (0.0..rect.height).contains(&y)
+        };
+        let object = cell.and_then(|cell| {
             let cell = row.laid.cells(row.row)[cell];
             let is_here = is_at(&self.rect(row, cell.left, cell.right));
             let objects = &row.laid.shown.objects;
             let object = objects.get(objects.partition_point(|o| o.shown.end <= cell.start));
             let object = object.filter(|o| is_here && o.shown.start <= cell.start);
-            object.map(|object| self.object(block, object))
+            object.map(|object| self.object(row.block, object))
         });
         let mut links = Vec::new();
-        if let Some(row) = row {
-            self.links_of(row, &mut links);
+        self.links_of(row, &mut links);
+        (object, links.into_iter().find(|link| is_at(&link.rect)))
+    }
+
+    /// The same as [`Self::hit`], if the point is in the companion and that shows
+    /// something. One of an earlier text is a picture: it has places, and no
+    /// objects and links.
+    fn hit_companion(&self, point: Point) -> Option<Hit<'a>> {
+        let (picture, _) = self.view.companion()?;
+        let shot = picture.shot()?;
+        let top = self.view.companion_top()?;
+        let y = units(point.y()).clamp(0, self.view.screen()) - top;
+        if !(0..shot.laid.height).contains(&y) {
+            return None;
         }
-        let link = links.into_iter().find(|link| is_at(&link.rect));
-        Hit { at, object, link }
+        let x = point.x() - self.view.left();
+        let row = OnScreen {
+            block: picture.place.block,
+            row: shot.laid.row_at(x, y),
+            laid: &shot.laid,
+            top,
+        };
+        let (stop, cell) = shot.laid.hit(row.row, x);
+        let Pos { offset, affinity } = shot.laid.name(stop);
+        let at = Pos {
+            offset: shot.at + offset,
+            affinity,
+        };
+        let is_current = picture.state() == Some(PreviewState::Current);
+        let now = match is_current {
+            true => Some(at),
+            false => self.doc.map(shot.revision, at),
+        };
+        let at = now.unwrap_or(Pos {
+            offset: picture.place.at,
+            affinity: Affinity::After,
+        });
+        let at = self.view.name(self.view.spot(at).ok()?);
+        let (object, link) = match is_current {
+            true => self.under(row, cell, point),
+            false => (None, None),
+        };
+        Some(Hit { at, object, link })
+    }
+
+    /// The preview below the source of what the main selection is inside of: a
+    /// display formula, a diagram, or a table that is all source. `None` if there
+    /// is none on screen.
+    ///
+    /// Its links are among [`Self::links`]. No other question leads into it.
+    #[must_use]
+    pub fn companion(&self) -> Option<Preview> {
+        self.view.companion().and_then(preview)
+    }
+
+    /// The preview beside the line, of the formula in it that the main selection
+    /// is inside of. It covers other text, and [`Self::hit`] looks through it.
+    /// `None` if there is none on screen.
+    #[must_use]
+    pub fn float(&self) -> Option<Preview> {
+        self.view.float().and_then(preview)
     }
 
     /// The lines on screen, in the order of the text: from top to bottom, and in a
@@ -544,7 +635,23 @@ impl<'a> Layout<'a> {
     /// of another comes first.
     pub fn links(&self) -> impl Iterator<Item = Link<'a>> + use<'a> {
         let layout = *self;
-        self.rows().flat_map(move |row| {
+        let mut own = self.companion_rows().peekable();
+        // They come where their source ends.
+        let after = self.view.room().map(|(block, room)| (block, room.after));
+        let mut rows = self.rows().peekable();
+        let rows = std::iter::from_fn(move || {
+            let is_before = |row: &OnScreen<'_>| {
+                let end = row.laid.sheet.rows[row.row].text.start;
+                after.is_none_or(|(block, after)| {
+                    let after = || row.laid.shown.place(after, Affinity::Before);
+                    row.block < block || row.block == block && end <= after()
+                })
+            };
+            rows.next_if(is_before)
+                .or_else(|| own.next())
+                .or_else(|| rows.next())
+        });
+        rows.flat_map(move |row| {
             let mut links = Vec::new();
             layout.links_of(row, &mut links);
             links
@@ -629,6 +736,25 @@ impl<'a> Layout<'a> {
                     laid,
                     top,
                 })
+        })
+    }
+
+    /// The rows of the companion that are on screen, if it shows this text.
+    fn companion_rows(&self) -> impl Iterator<Item = OnScreen<'a>> + use<'a> {
+        let view = self.view;
+        let shown = view.companion().and_then(|(picture, _)| {
+            let is_current = picture.state() == Some(PreviewState::Current);
+            let shot = picture.shot().filter(|_| is_current)?;
+            Some((picture.place.block, &*shot.laid, view.companion_top()?))
+        });
+        shown.into_iter().flat_map(move |(block, laid, top)| {
+            let rows = laid.rows_in(-top..view.screen() - top);
+            rows.map(move |row| OnScreen {
+                block,
+                row,
+                laid,
+                top,
+            })
         })
     }
 

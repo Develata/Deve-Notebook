@@ -285,6 +285,8 @@ fn image_b_in_the_place_of_image_a() {
         size: left.size,
         selections: Vec::new(),
         reveal: Vec::new(),
+        now: left.now,
+        pause: left.pause,
     };
     assert!(right.update(Scroll::Keep).wanted.is_empty());
     std::mem::swap(&mut left.doc, &mut right.doc);

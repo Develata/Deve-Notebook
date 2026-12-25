@@ -77,7 +77,7 @@ pub(crate) struct Unit<'a> {
 
 /// Where the rows of a unit go.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Room {
+pub(crate) struct Space {
     /// What is added to every offset in the result.
     pub at: u32,
     pub left: f32,
@@ -210,7 +210,7 @@ impl Shaped {
     ///
     /// A text from right to left does not hang. O(clusters), with the number of
     /// levels of direction as a factor.
-    pub fn place(mut self, room: &Room, out: &mut Sheet) {
+    pub fn place(mut self, room: &Space, out: &mut Sheet) {
         let shaped = &mut self.0;
         let beside = match shaped.rtl {
             true => 0.0,

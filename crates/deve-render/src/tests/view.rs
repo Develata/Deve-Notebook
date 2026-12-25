@@ -12,7 +12,7 @@ use crate::{
     changes::{Affinity, Pos},
     document::{Document, Edit, TextRevision},
     externals::{ExternalKind, ExternalState},
-    frame::{Align, Anchor, Input, Scroll, Stale, Stamp, UpdateError},
+    frame::{Align, Anchor, Input, Millis, Scroll, Stale, Stamp, UpdateError},
     geometry::{Length, Rect, Size},
     query::{QueryError, Step},
     resources::{Limits, Resources},
@@ -57,6 +57,7 @@ fn a_stamp_says_what_an_answer_is_good_for() {
     assert_eq!(first.document(), a.doc.id());
     assert_eq!(first.revision(), a.doc.revision());
     let input = Input {
+        now: Millis(0),
         revision: b.doc.revision(),
         settings: &b.settings,
         viewport: b.size,
@@ -422,6 +423,7 @@ fn an_offset_that_is_none_is_refused_and_nothing_changes() {
     let res = Rc::clone(&pane.res);
     let mut refused = |scroll, selections: &[_], reveal: &[_]| {
         let input = Input {
+            now: Millis(0),
             revision: pane.doc.revision(),
             settings: &pane.settings,
             viewport: pane.size,
@@ -481,6 +483,7 @@ enum Act {
     Touch(Touches),
     State(prop::sample::Index, ExternalState),
     Advance(usize),
+    Pause(u64),
     Follow,
 }
 
@@ -506,6 +509,7 @@ fn acts() -> impl Strategy<Value = Act> {
         2 => any_touches().prop_map(Act::Touch),
         2 => (any::<prop::sample::Index>(), any_state()).prop_map(|(i, s)| Act::State(i, s)),
         1 => (0usize..5).prop_map(Act::Advance),
+        2 => prop::sample::select(vec![0, 30, 99, 100, 1_000]).prop_map(Act::Pause),
         1 => Just(Act::Follow),
     ]
 }
@@ -547,6 +551,7 @@ fn act(pane: &mut Pane, act: &Act) -> Scroll {
             let res = &mut res.borrow_mut();
             pane.view.advance(&pane.doc, res, *blocks).unwrap();
         }
+        Act::Pause(pause) => pane.pause = *pause,
         Act::Follow => {
             pane.view.follow(&pane.doc).unwrap();
         }
@@ -568,7 +573,11 @@ fn seen(pane: &Pane) -> String {
     let carets: Vec<_> = hits.iter().map(|h| layout.caret(h.at)).collect();
     let carets = carets.iter().map(|c| c.as_ref().map(|c| (c.rect, c.x)));
     let carets: Vec<_> = carets.collect();
-    format!("{lines:#?} {links:?} {rects:?} {hits:?} {carets:?}")
+    // On which side the float stands depends on where it was.
+    let float = layout.float();
+    let float = float.map(|f| (f.range, f.state, f.rect.width, f.rect.height));
+    let previews = (layout.companion(), float);
+    format!("{lines:#?} {links:?} {rects:?} {hits:?} {carets:?} {previews:?}")
 }
 
 fn a_view_is_as_a_new_one(seed: u64, cases: u32) {
@@ -582,9 +591,9 @@ fn a_view_is_as_a_new_one(seed: u64, cases: u32) {
         for one in &all {
             let scroll = act(&mut pane, one);
             pane.view.assert_sound();
-            let report = pane.update(scroll);
+            let mut report = pane.update(scroll);
             pane.view.assert_sound();
-            let now = seen(&pane);
+            let mut now = seen(&pane);
             // Only what the text shows is asked for.
             for id in &report.wanted {
                 let (res, text) = (pane.res.borrow(), pane.doc.text());
@@ -598,6 +607,15 @@ fn a_view_is_as_a_new_one(seed: u64, cases: u32) {
             // The same name for the same answers.
             let is_same = report.stamp == last;
             prop_assert!(!is_same || now == shown, "{:?}", one);
+            if report.next_update.is_some() {
+                // Then every preview has its turn, and nothing is late.
+                let pause = std::mem::replace(&mut pane.pause, 100);
+                report = pane.update(Scroll::Keep);
+                pane.view.assert_sound();
+                now = seen(&pane);
+                pane.pause = pause;
+            }
+            prop_assert_eq!(report.next_update, None);
             let scroll = report.scroll;
             let high = scroll.content.height().max(pane.size.height());
             let bottom = scroll.offset.y() + pane.size.height();
@@ -612,9 +630,16 @@ fn a_view_is_as_a_new_one(seed: u64, cases: u32) {
                 size: pane.size,
                 selections: pane.selections.clone(),
                 reveal: pane.reveal.clone(),
+                now: pane.now,
+                pause: pane.pause,
             };
             std::mem::swap(&mut new.doc, &mut pane.doc);
             new.update(Scroll::Keep);
+            if pane.view.is_past() {
+                std::mem::swap(&mut new.doc, &mut pane.doc);
+                (last, shown) = (report.stamp, now);
+                continue;
+            }
             prop_assert_eq!(&seen(&new), &now, "after {:?}", one);
             prop_assert_eq!(new.view.held(), pane.view.held());
             // What is known is right. What is not is the estimate, or a height with

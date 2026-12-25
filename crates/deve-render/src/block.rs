@@ -7,19 +7,21 @@
 use std::{ops::Range, sync::Arc};
 
 use crate::{
+    changes::Affinity,
     document::DocumentId,
     externals::{Look as State, Of, Seen},
     fonts::{Fonts, Wanted, WantedId},
     geometry::{Length, Size},
     math::{Definitions, Request, Uses},
     numbers::{Numbers, Used},
+    preview::Subject,
     resources::Resources,
     reveal::Reveal,
     settings::{Metrics, Mode, Settings, Type},
     shown::{Around, Base, Cells, Look, Shown, Thing, Unit, is_silent},
     source::model::{Alert, Align, Body, Kind, What, Within},
     table::{self, Grid},
-    text::{self, Cell, Extent, Needs, Room, Row, Run, Shaped, Sheet, Style},
+    text::{self, Cell, Extent, Needs, Row, Run, Shaped, Sheet, Space, Style},
 };
 
 /// 1/64 of a logical unit.
@@ -113,6 +115,8 @@ pub(crate) struct Laid {
     pub height: Units,
     /// Of a table that is not shown as source.
     pub grid: Option<Grid>,
+    /// The upper edge of its [`Room`].
+    pub room: Units,
     pub basis: Basis,
 }
 
@@ -124,12 +128,24 @@ pub(crate) struct Basis {
     pub reveal: Reveal,
     /// Its images, or its diagram.
     pub externals: Arc<[Seen]>,
+    pub room: Option<Room>,
+}
+
+/// The space for a preview, below the row that shows the end of its source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Room {
+    /// The end of the source, in the block.
+    pub after: u32,
+    pub height: Units,
+    /// The preview can still get another height by itself.
+    pub is_waiting: bool,
 }
 
 impl Basis {
     /// Whether the size of something is not known yet.
     pub fn is_waiting(&self) -> bool {
         self.externals.iter().any(|seen| seen.look == State::Open)
+            || self.room.is_some_and(|room| room.is_waiting)
     }
 }
 
@@ -139,6 +155,9 @@ pub(crate) struct Given<'a> {
     pub document: &'a DocumentId,
     pub numbers: Numbers<'a>,
     pub reveal: &'a Reveal,
+    pub room: Option<Room>,
+    /// Lays out this part by itself, as a preview of it.
+    pub only: Option<&'a Subject>,
 }
 
 /// What all blocks of a view are set with.
@@ -171,6 +190,12 @@ impl Area<'_> {
             Base::Code => &metrics.code,
             Base::Heading(level) => &metrics.headings[usize::from(level.clamp(1, 6)) - 1],
         }
+    }
+
+    /// The left edge and the width of a block in `depth` containers.
+    pub fn column(&self, depth: usize) -> (f32, f32) {
+        let left = self.indent(depth) * depth as f32;
+        (left, self.width - left)
     }
 
     /// The indentation for each container, for `depth` of them.
@@ -268,6 +293,10 @@ pub(crate) fn lay_out(
         mode: settings.mode,
         alerts: &settings.alerts,
         reveal: given.reveal,
+        only: given
+            .only
+            .filter(|only| only.is_inline(body))
+            .map(|only| only.range.clone()),
         formula: &mut formula,
         external: &mut external,
     };
@@ -280,6 +309,7 @@ pub(crate) fn lay_out(
             used: used.into(),
             reveal: given.reveal.clone(),
             externals,
+            room: given.room,
         },
         ..Laid::default()
     };
@@ -289,9 +319,7 @@ pub(crate) fn lay_out(
         }
         return laid;
     }
-    let step = area.indent(body.path.len());
-    let mut left = step * body.path.len() as f32;
-    let mut width = area.width - left;
+    let (mut left, mut width) = area.column(body.path.len());
     // A diagram that is drawn has no panel.
     let is_code = matches!(body.kind, Kind::Code { .. })
         && settings.mode != Mode::Source
@@ -306,6 +334,13 @@ pub(crate) fn lay_out(
     left += beside;
     width -= 2.0 * beside;
     laid.height = units(padding.get());
+    // The unit with the end of what the room is for.
+    let last = laid.shown.units.len() - 1;
+    let above = given.room.map(|room| {
+        let end = laid.shown.place(room.after, Affinity::Before);
+        let units = &laid.shown.units;
+        units.partition_point(|unit| unit.shown.end < end).min(last)
+    });
     let mut setter = Setter {
         fonts,
         area,
@@ -324,8 +359,8 @@ pub(crate) fn lay_out(
     if table.columns > 0 {
         setter.table(&table);
     } else {
-        for unit in 0..setter.laid.shown.units.len() {
-            let unit = setter.laid.shown.units[unit].clone();
+        for number in 0..=last {
+            let unit = setter.laid.shown.units[number].clone();
             match unit.alone {
                 Some(object) => setter.alone(object),
                 None => {
@@ -333,12 +368,19 @@ pub(crate) fn lay_out(
                     setter.text(cut, &unit, Align::None);
                 }
             }
+            if above == Some(number) && number < last {
+                setter.room(given.room);
+            }
         }
     }
     setter.laid.shown.table = table;
     setter.laid.height += units(padding.get());
-    if settings.mode != Mode::Source {
-        setter.containers(body, step, !given.reveal.at(0).0);
+    let panel = setter.laid.height;
+    if above == Some(last) {
+        setter.room(given.room);
+    }
+    if settings.mode != Mode::Source && given.only.is_none() {
+        setter.containers(body, area.indent(body.path.len()), !given.reveal.at(0).0);
     }
     let mut laid = setter.laid;
     let drawn = match body.kind {
@@ -351,7 +393,7 @@ pub(crate) fn lay_out(
         x: text_left,
         width: text_width,
         top: 0,
-        height: laid.height,
+        height: panel,
     }));
     laid
 }
@@ -392,6 +434,12 @@ struct Setter<'a> {
 }
 
 impl Setter<'_> {
+    /// Leaves the space for a preview.
+    fn room(&mut self, room: Option<Room>) {
+        self.laid.room = self.laid.height;
+        self.laid.height += room.map_or(0, |room| room.height);
+    }
+
     fn wanted(&mut self, family: &Type, style: Style) -> WantedId {
         self.fonts.wanted(&Wanted {
             family: family.family.clone(),
@@ -621,7 +669,7 @@ impl Setter<'_> {
             }
         }
         let first = self.laid.sheet.rows.len();
-        let room = Room {
+        let room = Space {
             at: unit.shown.start,
             left: self.left,
             width: self.width,
@@ -819,7 +867,7 @@ impl Setter<'_> {
             runs: &[run],
             objects: &[],
         };
-        let room = Room {
+        let room = Space {
             at: 0,
             left: 0.0,
             width: f32::INFINITY,

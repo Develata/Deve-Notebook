@@ -210,6 +210,8 @@ fn another_width_moves_the_parts_and_reads_nothing() {
             document: document.id(),
             numbers,
             reveal: &Reveal::Nothing,
+            room: None,
+            only: None,
         };
         let block = lay_out(&mut res, &area, &given, &text, body);
         let work = res.math.work();
