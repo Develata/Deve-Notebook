@@ -15,16 +15,33 @@ use super::{Draw, ExternalRect, Glyph, GlyphRun, Pen, rect};
 
 impl Pen<'_> {
     pub(super) fn block(&mut self, laid: &Laid, left: f32, top: Units) {
-        let screen = units(self.out.viewport.height());
-        let visible = -top..screen - top;
+        let local = |y| units((y - self.origin[1]) / self.scale) - top;
+        let rows = local(0.0)..local(self.out.viewport.height());
+        self.part(laid, left, top, rows);
+    }
+
+    pub(super) fn part(
+        &mut self,
+        laid: &Laid,
+        left: f32,
+        top: Units,
+        visible: std::ops::Range<Units>,
+    ) {
         let palette = self.settings.palette;
         let em = self.settings.metrics.text.size;
         for frame in &laid.frames {
             if frame.top >= visible.end || frame.top + frame.height <= visible.start {
                 continue;
             }
-            let (x, y) = (left + frame.x, length(top + frame.top));
-            let (w, h) = (frame.width, length(frame.height));
+            let (start, end) = match frame.drawn {
+                Drawn::Code | Drawn::Quote(_) => (
+                    frame.top.max(visible.start),
+                    (frame.top + frame.height).min(visible.end),
+                ),
+                _ => (frame.top, frame.top + frame.height),
+            };
+            let (x, y) = (left + frame.x, length(top + start));
+            let (w, h) = (frame.width, length(end - start));
             match frame.drawn {
                 Drawn::Code => self.background(rect(x, y, w, h), palette.panel),
                 Drawn::Quote(alert) => {
@@ -66,7 +83,7 @@ impl Pen<'_> {
             }
         }
         if let Some(grid) = &laid.grid {
-            self.grid(grid, left, top, screen);
+            self.grid(grid, left, top, visible.clone());
         }
         for row in laid.rows_in(visible) {
             let line = laid.lines[row];
@@ -86,13 +103,16 @@ impl Pen<'_> {
         }
     }
 
-    fn grid(&mut self, grid: &Grid, left: f32, top: Units, screen: Units) {
+    fn grid(&mut self, grid: &Grid, left: f32, top: Units, visible: std::ops::Range<Units>) {
         let p = self.settings.palette;
         let thickness = self.settings.metrics.text.size * 0.06;
-        let x = left + grid.edges[0];
-        let width = grid.edges[grid.edges.len() - 1] - grid.edges[0];
-        let first = grid.bands.partition_point(|b| b.end <= -top);
-        let last = grid.bands.partition_point(|b| b.start < screen - top);
+        let (Some(first), Some(last)) = (grid.edges.first(), grid.edges.last()) else {
+            return;
+        };
+        let x = left + first;
+        let width = last - first;
+        let first = grid.bands.partition_point(|b| b.end <= visible.start);
+        let last = grid.bands.partition_point(|b| b.start < visible.end);
         if first >= last {
             return;
         }
@@ -282,7 +302,7 @@ impl Pen<'_> {
             .push(Draw::External(self.out.externals.len()));
         self.out.externals.push(ExternalRect {
             id: seen.id,
-            rect,
+            rect: self.placed(rect),
             ready,
             opacity: self.opacity,
         });
@@ -290,6 +310,8 @@ impl Pen<'_> {
 
     pub(super) fn preview(&mut self, picture: &Picture, area: Rect, left: f32, floating: bool) {
         let p = self.settings.palette;
+        // The only overlay is a single formula. The row decoration pass
+        // assumes that code panels can go to the background layer.
         self.overlay = floating;
         if floating {
             self.fill(area, p.floating);
@@ -319,7 +341,9 @@ impl Pen<'_> {
         };
         let laid = &shot.laid;
         let origin = if floating {
-            let row = &laid.sheet.rows[0];
+            let Some(row) = laid.sheet.rows.first() else {
+                return;
+            };
             area.x + (area.width - (row.right - row.left)) * 0.5 - row.left
         } else {
             left

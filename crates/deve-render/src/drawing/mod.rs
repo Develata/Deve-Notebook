@@ -7,7 +7,7 @@ use std::{ops::Range, sync::Arc};
 
 use crate::{
     Color, ExternalId, FaceId, Font, Rect, Segment, Settings, Size, View,
-    block::{Laid, Units},
+    block::{Laid, Units, length, units},
     fonts::Book,
 };
 
@@ -178,12 +178,8 @@ impl DisplayList {
         &self.externals
     }
 
-    pub(crate) fn paint<'a>(
-        &mut self,
-        view: &View,
-        blocks: impl Iterator<Item = (Units, &'a Laid)>,
-    ) {
-        let (settings, viewport, book) = view.painting();
+    fn begin<'a>(&'a mut self, view: &'a View, viewport: Size) -> Option<Pen<'a>> {
+        let (settings, _, book) = view.painting();
         self.viewport = viewport;
         self.book = Some(Arc::clone(book));
         self.background.clear();
@@ -196,14 +192,27 @@ impl DisplayList {
         self.externals.clear();
         self.spans.clear();
         if viewport.width() == 0.0 || viewport.height() == 0.0 {
-            return;
+            return None;
         }
-        let mut pen = Pen {
+        Some(Pen {
             out: self,
             settings,
             book,
             opacity: 255,
             overlay: false,
+            origin: [0.0, 0.0],
+            scale: 1.0,
+        })
+    }
+
+    pub(crate) fn paint<'a>(
+        &mut self,
+        view: &View,
+        blocks: impl Iterator<Item = (Units, &'a Laid)>,
+    ) {
+        let (settings, viewport, _) = view.painting();
+        let Some(mut pen) = self.begin(view, viewport) else {
+            return;
         };
         pen.background(
             rect(0.0, 0.0, viewport.width(), viewport.height()),
@@ -217,6 +226,57 @@ impl DisplayList {
         }
         if let Some((picture, rect)) = view.float() {
             pen.preview(picture, rect, view.left(), true);
+        }
+    }
+
+    pub(crate) fn paint_sheets(&mut self, view: &View, export: Option<u32>) {
+        let sheets = view.sheets.as_ref().expect("paged flow");
+        let viewport = if export.is_some() {
+            sheets.paper.size()
+        } else {
+            view.painting().1
+        };
+        let Some(mut pen) = self.begin(view, viewport) else {
+            return;
+        };
+        let visible = sheets.visible().take_while(|_| export.is_none());
+        for n in export.into_iter().chain(visible) {
+            let page = if export.is_some() {
+                rect(0.0, 0.0, viewport.width(), viewport.height())
+            } else {
+                sheets.rect(n)
+            };
+            pen.place(0.0, 0.0, 1.0);
+            pen.background(page, pen.settings.palette.paper);
+            for part in sheets.parts(n, export.is_some()) {
+                let map = part.map;
+                let laid = view.laid(part.block).expect("the sheet is laid out");
+                let rows = map.in_view(units(viewport.height()));
+                if rows.is_empty() {
+                    continue;
+                }
+                pen.place(map.x, map.y, map.scale);
+                pen.part(laid, 0.0, -map.start, rows);
+                if view.room().is_some_and(|(block, _)| block == part.block)
+                    && (map.start..map.end).contains(&laid.room)
+                    && let Some((picture, mut panel)) = view.panel()
+                {
+                    panel.y = length(laid.room - map.start);
+                    pen.preview(picture, panel, 0.0, false);
+                }
+            }
+        }
+        if export.is_none()
+            && let Some((picture, area)) = view.float()
+        {
+            let zoom = sheets.paper.zoom();
+            pen.place(area.x, area.y, zoom);
+            pen.preview(
+                picture,
+                rect(0.0, 0.0, area.width / zoom, area.height / zoom),
+                0.0,
+                true,
+            );
         }
     }
 }
@@ -237,9 +297,26 @@ struct Pen<'a> {
     opacity: u8,
     /// The panel of the float lies above the rest of the content.
     overlay: bool,
+    origin: [f32; 2],
+    scale: f32,
 }
 
 impl Pen<'_> {
+    fn place(&mut self, x: f32, y: f32, scale: f32) {
+        self.origin = [x, y];
+        self.scale = scale;
+        self.opacity = 255;
+        self.overlay = false;
+    }
+
+    fn placed(&self, r: Rect) -> Rect {
+        rect(
+            self.origin[0] + r.x * self.scale,
+            self.origin[1] + r.y * self.scale,
+            r.width * self.scale,
+            r.height * self.scale,
+        )
+    }
     fn color(&self, [r, g, b, a]: Color) -> Color {
         [
             r,
@@ -262,6 +339,7 @@ impl Pen<'_> {
             return;
         }
         let color = self.color(color);
+        let rect = self.placed(rect);
         let index = self.out.rectangles.len();
         self.out.rectangles.push(Rectangle { rect, color });
         let order = if behind {
@@ -282,7 +360,11 @@ impl Pen<'_> {
         let color = self.color(color);
         let out = &mut self.out;
         let start = out.segments.len();
-        out.segments.extend(parts);
+        let [x, y] = self.origin;
+        let scale = self.scale;
+        out.segments
+            .extend(parts.into_iter().map(|part| part.placed(x, y, scale)));
+        let stroke = stroke.map(|w| w * scale);
         let segments = start..out.segments.len();
         out.content.push(Draw::Path(out.paths.len()));
         out.paths.push(Path {
@@ -293,7 +375,10 @@ impl Pen<'_> {
         });
     }
 
-    fn glyph(&mut self, glyph: Glyph, mut run: GlyphRun) {
+    fn glyph(&mut self, mut glyph: Glyph, mut run: GlyphRun) {
+        glyph.x = self.origin[0] + glyph.x * self.scale;
+        glyph.y = self.origin[1] + glyph.y * self.scale;
+        run.size *= self.scale;
         if run.size <= 0.0 {
             return;
         }

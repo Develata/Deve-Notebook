@@ -5,12 +5,13 @@ use std::{ops::Range, sync::Arc};
 
 use super::{View, part_of};
 use crate::{
-    block::{Area, Given, Laid, Room, Units, lay_out, length, units},
+    block::{Area, Given, Laid, Room, lay_out, length, units},
     changes::{Affinity, Pos},
     document::Document,
     frame::Millis,
     geometry::Rect,
     numbers::Numbers,
+    pages::Map,
     preview::{Picture, Place, PreviewState, Shot, Subject},
     resources::Resources,
     reveal::Reveal,
@@ -230,33 +231,61 @@ impl View {
             row(shown.start, Affinity::After),
             row(shown.end, Affinity::Before),
         ];
-        let top = self.heights.before(*block).height - self.top;
-        let upper = top + laid.lines[rows[0]].top;
-        let lower = top + laid.lines[rows[1]].top + laid.lines[rows[1]].height;
-        if lower <= 0 || upper >= self.screen() {
-            return None;
-        }
+        let edge = |row: usize| {
+            let line = laid.lines[row];
+            let map = self.row_map(*block, line.top);
+            (map, map.at(line.top), map.at(line.top + line.height))
+        };
+        let visible = |(map, top, bottom): &(Map, f32, f32)| {
+            *bottom > 0.0
+                && *top < self.viewport.height()
+                && map.x < self.viewport.width()
+                && map.left(area.width) > 0.0
+        };
+        let index = usize::from(!is_above);
+        let ends = rows.map(edge);
+        let (index, map, upper, lower) = if self.sheets.is_none() {
+            // In continuous text the float borders the whole source,
+            // even when its first or last line is outside the viewport.
+            let (upper, lower) = (ends[0].1, ends[1].2);
+            if lower <= 0.0 || upper >= length(self.screen()) {
+                return None;
+            }
+            (index, ends[index].0, upper, lower)
+        } else {
+            let index = if visible(&ends[index]) {
+                index
+            } else {
+                1 - index
+            };
+            let (map, upper, lower) = *ends.get(index).filter(|e| visible(e))?;
+            (index, map, upper, lower)
+        };
 
         let padding = metrics.padding.get();
         // A mark is as wide as it is high.
         let mark = metrics.text.line;
-        let (width, height) = float.shot().map_or((mark, mark), |shot| {
-            let row = &shot.laid.sheet.rows[0];
+        let (width, height) = if let Some(shot) = float.shot() {
+            let row = shot.laid.sheet.rows.first()?;
             (row.right - row.left, length(shot.laid.height))
-        });
+        } else {
+            (mark, mark)
+        };
         let width = (width + 2.0 * padding).min(area.width);
-        let cells = laid.cells(rows[usize::from(!is_above)]).iter();
+        let cells = laid.cells(rows[index]).iter();
         let own = cells.filter(|cell| shown.contains(&cell.start));
         let left = own.map(|cell| cell.left).fold(f32::INFINITY, f32::min);
         let left = if left.is_finite() { left } else { 0.0 };
+        let zoom = self.sheets.as_ref().map_or(1.0, |s| s.paper.zoom());
         Some(Rect {
-            x: self.left() + left.min(area.width - width).max(0.0),
-            y: match is_above {
-                true => length(upper) - height,
-                false => length(lower),
+            x: map.left(left.min(area.width - width).max(0.0)),
+            y: if is_above {
+                upper - height * zoom
+            } else {
+                lower
             },
-            width,
-            height,
+            width: width * zoom,
+            height: height * zoom,
         })
     }
 
@@ -273,7 +302,9 @@ impl View {
     /// The float with its rectangle, if it is on screen.
     pub(crate) fn float(&self) -> Option<(&Picture, Rect)> {
         let rect = self.float_at(self.is_above)?;
-        let is_on = units(rect.y) < self.screen() && units(rect.y + rect.height) > 0;
+        let across =
+            self.sheets.is_none() || rect.x < self.viewport.width() && rect.x + rect.width > 0.0;
+        let is_on = across && units(rect.y) < self.screen() && units(rect.y + rect.height) > 0;
         self.float.as_ref().filter(|_| is_on).map(|one| (one, rect))
     }
 
@@ -282,27 +313,41 @@ impl View {
         self.room
     }
 
-    /// Where the room for the companion begins on the screen, if its block is laid
-    /// out.
-    pub(crate) fn companion_top(&self) -> Option<Units> {
-        let (block, _) = self.room?;
-        let room = self.laid(block)?.room;
-        Some(self.heights.before(block).height - self.top + room)
-    }
-
-    /// The companion with its rectangle, if it is on screen.
-    pub(crate) fn companion(&self) -> Option<(&Picture, Rect)> {
-        let (_, room) = self.room?;
-        let top = self.companion_top()?;
-        let is_on = top < self.screen() && top + room.height > 0;
-        let picture = self.companion.as_ref().filter(|_| is_on)?;
+    /// The place of the room in the block, independent of pan and zoom.
+    pub(crate) fn panel(&self) -> Option<(&Picture, Rect)> {
+        let (block, room) = self.room?;
+        let picture = self.companion.as_ref()?;
         let (left, width) = self.area().column(picture.place.depth);
         let rect = Rect {
-            x: self.left() + left,
-            y: length(top),
+            x: left,
+            y: length(self.laid(block)?.room),
             width,
             height: length(room.height),
         };
         Some((picture, rect))
+    }
+
+    pub(crate) fn companion_map(&self) -> Option<Map> {
+        let (block, room) = self.room?;
+        let top = self.laid(block)?.room;
+        let map = self.row_map(block, top);
+        Some(Map {
+            start: 0,
+            end: room.height,
+            y: map.at(top),
+            ..map
+        })
+    }
+
+    /// The companion with its rectangle, if it is on screen.
+    pub(crate) fn companion(&self) -> Option<(&Picture, Rect)> {
+        let (picture, area) = self.panel()?;
+        let map = self.companion_map()?;
+        let rect = map.rect(area.x, 0, area.width, map.end);
+        let visible = rect.y < self.viewport.height()
+            && rect.y + rect.height > 0.0
+            && rect.x < self.viewport.width()
+            && rect.x + rect.width > 0.0;
+        visible.then_some((picture, rect))
     }
 }

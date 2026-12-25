@@ -116,6 +116,8 @@ pub enum TableSource {
 /// What a host chooses for a view. A change applies with the next update.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
+    /// A scrolling column or fixed sheets.
+    pub flow: crate::Flow,
     /// Every colour.
     pub palette: Palette,
     /// How much of the source is shown.

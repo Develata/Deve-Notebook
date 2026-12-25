@@ -6,6 +6,7 @@ mod drawing;
 mod externals;
 pub(crate) mod font;
 mod numbers;
+mod pages;
 mod pane;
 mod pointer;
 mod preview;
@@ -37,6 +38,7 @@ pub(crate) fn settings(mode: Mode) -> Settings {
     let length = |n| Length::new(n).unwrap();
     let heading = |size| Type::new("Text", size, 2.0 * size, 700).unwrap();
     Settings {
+        flow: crate::Flow::Scroll,
         palette: drawing::palette(),
         mode,
         table: TableSource::Cell,

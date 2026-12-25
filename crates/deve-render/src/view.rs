@@ -1,5 +1,6 @@
 //! How one pane shows one document.
 
+mod paged;
 mod press;
 mod previews;
 
@@ -16,14 +17,12 @@ use crate::{
     document::{Block, BlockId, Document, DocumentId, TextRevision},
     externals::{ExternalId, Externals},
     fonts::Book,
-    frame::{
-        Align, Anchor, Input, Progress, Report, Scroll, ScrollState, Stale, Stamp, UpdateError,
-        ViewId,
-    },
+    frame::{Align, Anchor, Input, Progress, Report, Scroll, Stale, Stamp, UpdateError, ViewId},
     geometry::{Point, Size},
     heights::{Heights, Stretch},
     math::Definitions,
     numbers::{List, Numbers, Table},
+    pages::{Cuts, Flow, Sheets},
     preview::Picture,
     query::{Layout, Need, Spot},
     resources::Resources,
@@ -50,6 +49,8 @@ pub(crate) struct Slot {
 struct Stay {
     at: Pos,
     hold: Hold,
+    /// Where its text area stood. None when no line of a page was on screen.
+    left: Option<f32>,
 }
 
 /// Where on the screen the line of a place goes.
@@ -59,6 +60,8 @@ enum Hold {
     Top(Units),
     /// The point that has this part of its height above it.
     Part {
+        /// Its unzoomed x in this text area.
+        x: f32,
         y: Units,
         part: f32,
     },
@@ -70,7 +73,9 @@ impl Hold {
     fn top(self, height: Units, screen: Units) -> Units {
         match self {
             Self::Top(top) => top,
-            Self::Part { y, part } => y - (height as f32 * part) as Units,
+            // In a margin the fraction can be arbitrarily large. Use
+            // the usual bounded conversion before adding a coordinate.
+            Self::Part { y, part, .. } => y - units(length(height) * part),
             Self::Align(Align::Start | Align::Nearest) => 0,
             Self::Align(Align::Center) => (screen - height) / 2,
             Self::Align(Align::End) => screen - height,
@@ -87,6 +92,7 @@ struct Aside {
     /// By [`View::prepare`], for the table of the view.
     laid: HashMap<usize, Arc<Laid>>,
     heights: HashMap<usize, (Units, Basis)>,
+    cuts: HashMap<usize, Cuts>,
     /// How many of these are estimates in the view.
     known: usize,
     /// Every estimate before this block is in `heights`.
@@ -122,6 +128,7 @@ pub struct View {
     slots: Vec<Slot>,
     listed: Option<TextRevision>,
     heights: Heights,
+    pub(crate) sheets: Option<Sheets>,
     /// What the height of a block was found with. If that is an estimate, no
     /// numbers and no images.
     bases: Vec<Basis>,
@@ -174,6 +181,7 @@ const START: Stay = Stay {
         affinity: Affinity::After,
     },
     hold: Hold::Top(0),
+    left: None,
 };
 
 impl View {
@@ -187,6 +195,7 @@ impl View {
             stamp: None,
             revision: doc.revision(),
             settings: None,
+            sheets: None,
             book: None,
             viewport: Size::default(),
             area: (0.0, 0.0),
@@ -262,7 +271,11 @@ impl View {
             return Err(UpdateError::Backwards { index });
         }
 
+        if matches!(input.scroll, Scroll::Page(_)) && input.settings.flow == Flow::Scroll {
+            return Err(UpdateError::NoPages);
+        }
         let (mut stay, anchor) = self.stay(doc, input);
+        let without_anchor = self.listed.is_none() || self.sheets.is_some() && stay.left.is_none();
         self.is_news = self.stamp.is_none() || self.revision != have;
         if input.pointer_down {
             self.begin();
@@ -290,29 +303,37 @@ impl View {
         self.look_again(&res.externals);
         self.count(doc, res);
         self.previews(doc, res, input.now, is_anew);
-        if let Scroll::By(delta) = input.scroll
-            && let Hold::Top(top) = &mut stay.hold
-        {
-            *top -= units(delta.y());
-        }
-        let old = self.top;
-        if let Scroll::To { at, align } = input.scroll {
-            let mut hold = Hold::Align(align);
-            if align == Align::Nearest {
-                let (block, top, height) = self.line_of(doc, res, at);
-                self.place(doc, res, stay);
-                let top = self.heights.before(block).height + top - self.top;
-                let below = top + height - self.screen();
-                hold = match (top < 0, below > 0) {
-                    (true, _) => Hold::Align(Align::Start),
-                    (false, true) => Hold::Align(Align::End),
-                    (false, false) => Hold::Top(top),
+        if self.sheets.is_some() {
+            self.place_pages(doc, res, input.scroll, stay, without_anchor);
+        } else {
+            if let Scroll::By(delta) = input.scroll
+                && let Hold::Top(top) = &mut stay.hold
+            {
+                *top -= units(delta.y());
+            }
+            let old = self.top;
+            if let Scroll::To { at, align } = input.scroll {
+                let mut hold = Hold::Align(align);
+                if align == Align::Nearest {
+                    let (block, top, height) = self.line_of(doc, res, at);
+                    self.place(doc, res, stay);
+                    let top = self.heights.before(block).height + top - self.top;
+                    let below = top + height - self.screen();
+                    hold = match (top < 0, below > 0) {
+                        (true, _) => Hold::Align(Align::Start),
+                        (false, true) => Hold::Align(Align::End),
+                        (false, false) => Hold::Top(top),
+                    };
+                }
+                stay = Stay {
+                    at,
+                    hold,
+                    left: None,
                 };
             }
-            stay = Stay { at, hold };
+            self.place(doc, res, stay);
+            self.is_news |= self.top != old;
         }
-        self.place(doc, res, stay);
-        self.is_news |= self.top != old;
         self.choose_side();
         self.drop_far();
 
@@ -330,11 +351,7 @@ impl View {
         Ok(Report {
             stamp,
             anchor,
-            scroll: ScrollState {
-                content: Size::of(self.viewport.width(), length(total.height)),
-                offset: Point::new(0.0, length(self.top)).unwrap_or_default(),
-                exact: total.is_exact() && unread == 0 && !self.has_other_numbers(),
-            },
+            scroll: self.scroll_state(total, unread),
             next_update: match self.press {
                 Some(_) => None,
                 None => self.both().filter_map(Picture::next).min(),
@@ -383,12 +400,35 @@ impl View {
     ) -> Result<(), Stale> {
         self.check(doc, need.stamp())?;
         res.fonts.trim();
-        while let Some(block) = need.missing(self) {
-            let laid = self.lay_out(doc, res, block, false);
-            self.set_aside(block, &laid);
-            self.aside.laid.insert(block, Arc::new(laid));
+        if let Some(number) = need.page() {
+            let s = self
+                .sheets
+                .as_ref()
+                .expect("the page belongs to this stamp");
+            let missing: Vec<_> = s
+                .parts(number, true)
+                .map(|p| p.block)
+                .filter(|i| self.laid(*i).is_none())
+                .collect();
+            for block in missing {
+                self.prepare_block(doc, res, block);
+            }
+        } else {
+            while let Some(block) = need.missing(self) {
+                self.prepare_block(doc, res, block);
+            }
         }
         Ok(())
+    }
+
+    fn prepare_block(&mut self, doc: &Document, res: &mut Resources, block: usize) {
+        let laid = self.lay_out(doc, res, block, false);
+        // A page prepared for painting already has its cuts. Rebuilding
+        // just the glyphs need not start a reflow at the next update.
+        if self.sheets.is_none() || self.heights.get(block).guesses > 0 {
+            self.set_aside(block, &laid);
+        }
+        self.aside.laid.insert(block, Arc::new(laid));
     }
 
     /// Reads what is left of the formulas that can have a number, and then finds
@@ -630,13 +670,16 @@ impl View {
     /// Takes what was found out since the last update. If something is held, only
     /// what goes with that.
     fn take_aside(&mut self, externals: &Externals) {
-        let aside = std::mem::take(&mut self.aside);
+        let mut aside = std::mem::take(&mut self.aside);
         self.is_news |= !aside.laid.is_empty();
         for (block, (height, basis)) in aside.heights {
             if !self.fits(block, &basis, externals) {
                 continue;
             }
             self.is_news |= self.heights.set(block, height, basis.is_waiting());
+            if let Some(sheets) = &mut self.sheets {
+                sheets.breaks.change(block, aside.cuts.remove(&block));
+            }
             self.bases[block] = basis;
         }
         for (block, laid) in aside.laid {
@@ -664,7 +707,29 @@ impl View {
         let wide = input.viewport.width();
         let room = (wide - 2.0 * metrics.margin.get()).max(0.0);
         let width = room.min(metrics.column.get());
-        let area = ((wide - width) / 2.0, width);
+        let area = match input.settings.flow {
+            Flow::Scroll => {
+                self.sheets = None;
+                ((wide - width) * 0.5, width)
+            }
+            Flow::Pages(paper) => {
+                match &mut self.sheets {
+                    Some(s)
+                        if s.paper.width() == paper.width()
+                            && s.paper.height() == paper.height() =>
+                    {
+                        self.is_news |= s.paper != paper;
+                        s.paper = paper;
+                        s.viewport = input.viewport;
+                        if let Some((settings, _)) = &mut self.settings {
+                            settings.flow = input.settings.flow;
+                        }
+                    }
+                    _ => self.sheets = Some(Sheets::new(paper, input.viewport)),
+                }
+                (0.0, paper.width())
+            }
+        };
         // A change of ink changes the answer to paint, never a height or a shot.
         if let Some((settings, _)) = &mut self.settings {
             self.is_news |= settings.palette != input.settings.palette;
@@ -745,10 +810,17 @@ impl View {
                 }
                 None => {
                     let guess = area.guess(doc.source(block), &block.body, &Reveal::Nothing);
-                    own.push(guess.into());
+                    own.push(self.guess(guess).into());
                     bases.push(Basis::default());
                 }
             }
+        }
+        if let Some(sheets) = &mut self.sheets {
+            let from = new
+                .iter()
+                .enumerate()
+                .map(|pair| before(pair).filter(|_| !anew));
+            sheets.breaks.reorder(from, &own);
         }
         let before = |i| before((i, &new[i])).filter(|_| !says_other);
         let blocks = new.iter().enumerate();
@@ -809,10 +881,13 @@ impl View {
             (i, area.guess(doc.source(block), &block.body, reveal))
         });
         for (block, guess) in changed.collect::<Vec<_>>() {
-            match guess {
+            if let Some(sheets) = &mut self.sheets {
+                sheets.breaks.change(block, None);
+            }
+            match self.guess(guess) {
                 // What it was is nearer than a guess.
                 Guess::About(_) if self.heights.get(block).height > 0 => self.heights.doubt(block),
-                _ => self.heights.guessed(block, guess),
+                next => self.heights.guessed(block, next),
             }
             self.bases[block] = Basis {
                 reveal: part_of(&new, block).clone(),
@@ -909,6 +984,9 @@ impl View {
 
     /// Makes the height of a block an estimate.
     fn doubt(&mut self, block: usize) {
+        if let Some(sheets) = &mut self.sheets {
+            sheets.breaks.change(block, None);
+        }
         self.heights.doubt(block);
         self.bases[block] = Basis {
             reveal: std::mem::take(&mut self.bases[block].reveal),
@@ -943,6 +1021,14 @@ impl View {
         let blocks = std::iter::successors(blocks, |block| self.heights.below(*block));
         let end = self.top + self.screen();
         let blocks = blocks.take_while(|block| self.heights.before(*block).height < end);
+        let paged = self
+            .sheets
+            .iter()
+            .flat_map(|s| s.visible().flat_map(|n| s.parts(n, false)))
+            .map(|part| part.block);
+        let blocks = blocks
+            .take(if self.sheets.is_some() { 0 } else { usize::MAX })
+            .chain(paged);
         let seen = blocks.flat_map(|block| self.bases[block].externals.iter());
         let own = self.companion().into_iter();
         let own = own.flat_map(|(one, _)| one.last().basis.externals.iter());
@@ -1000,6 +1086,20 @@ impl View {
         is_ahead: bool,
     ) -> Laid {
         self.work += 1;
+        // A late answer may have changed the size of an image since the
+        // update that broke this page. Recreate an evicted layout with the
+        // sizes that made those cuts. The next update sees the new sizes.
+        let saved = (!is_ahead
+            && self.sheets.is_some()
+            && self.press.is_none()
+            && self.pictures != res.externals.version())
+        .then(|| {
+            self.bases[block]
+                .externals
+                .iter()
+                .map(|seen| (seen.id, seen.look))
+                .collect()
+        });
         let given = Given {
             document: &self.document,
             numbers: Numbers {
@@ -1012,7 +1112,7 @@ impl View {
             },
             reveal: part_of(&self.reveals, block),
             room: self.room_of(block),
-            looks: self.looks(),
+            looks: self.looks().or(saved.as_ref()),
             only: None,
         };
         let (settings, definitions) = self.settings.as_ref().expect("the view was updated");
@@ -1047,6 +1147,9 @@ impl View {
         if self.heights.get(block).guesses > 0 {
             let is_waiting = laid.basis.is_waiting();
             self.is_news |= self.heights.set(block, laid.height, is_waiting);
+            if let Some(sheets) = &mut self.sheets {
+                sheets.breaks.change(block, Some(Cuts::of(&laid)));
+            }
             self.bases[block] = laid.basis.clone();
         }
         laid
@@ -1175,6 +1278,9 @@ impl View {
         if !self.agrees(self.newest(), block, &laid.basis) {
             return;
         }
+        if self.sheets.is_some() {
+            self.aside.cuts.insert(block, Cuts::of(laid));
+        }
         let own = (laid.height, laid.basis.clone());
         let is_new = self.aside.heights.insert(block, own).is_none();
         let is_guess = self.heights.get(block).guesses > 0;
@@ -1207,16 +1313,32 @@ impl View {
         let spot = self.spot(at).ok()?;
         let laid = self.laid(spot.block)?;
         let line = laid.lines[laid.row_of(spot.stop)];
-        let top = self.heights.before(spot.block).height + line.top - self.top;
-        let is_on = top + line.height > 0 && top < self.screen().max(1);
+        let map = self.row_map(spot.block, line.top);
+        let top = units(map.at(line.top));
+        let is_on = units(map.at(line.top + line.height)) > 0
+            && top < self.screen().max(1)
+            && map.x < self.viewport.width().max(1.0)
+            && map.left(self.area.1) >= 0.0;
         is_on.then(|| Stay {
             at: self.name(spot),
             hold: Hold::Top(top),
+            left: Some(map.x),
         })
     }
 
     /// The first line that is on screen, or the block at the upper edge.
     fn first_line(&self) -> Stay {
+        if let Some(sheets) = &self.sheets {
+            for part in sheets.visible().flat_map(|n| sheets.parts(n, false)) {
+                if let Some(laid) = self.laid(part.block)
+                    && let Some(row) = laid.rows_in(part.map.in_view(self.screen())).next()
+                    && let Some(stay) = self.line(part.block, row)
+                {
+                    return stay;
+                }
+            }
+            return START;
+        }
         let mut next = self.heights.at(self.top);
         while let Some(block) = next {
             let top = self.heights.before(block).height - self.top;
@@ -1243,6 +1365,7 @@ impl View {
                 affinity: Affinity::After,
             },
             hold: Hold::Top(self.heights.before(block).height - self.top),
+            left: None,
         })
     }
 
@@ -1250,10 +1373,13 @@ impl View {
     fn line(&self, block: usize, row: usize) -> Option<Stay> {
         let laid = self.laid(block)?;
         let [stop, _] = laid.row_ends(row);
-        let top = self.heights.before(block).height - self.top;
+        let y = laid.lines[laid.row_of(stop)].top;
+        let map = self.row_map(block, y);
+        let top = units(map.at(y));
         Some(Stay {
             at: self.name(Spot { block, stop }),
-            hold: Hold::Top(top + laid.lines[laid.row_of(stop)].top),
+            hold: Hold::Top(top),
+            left: Some(map.x),
         })
     }
 
@@ -1266,13 +1392,16 @@ impl View {
         let Some(line) = laid.map(|laid| laid.lines[laid.row_of(found.spot.stop)]) else {
             return self.first_line();
         };
-        let top = self.heights.before(found.spot.block).height + line.top - self.top;
+        let map = self.row_map(found.spot.block, line.top);
+        let top = units(map.at(line.top));
         let y = units(point.y()).clamp(0, self.screen());
         Stay {
             at: self.name(found.spot),
+            left: Some(map.x),
             hold: Hold::Part {
+                x: map.local(point).0,
                 y,
-                part: (y - top) as f32 / line.height as f32,
+                part: (y - top) as f32 / (line.height as f32 * map.scale),
             },
         }
     }
