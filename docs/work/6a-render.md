@@ -1276,7 +1276,8 @@ any written digits and leaves numbering policy to the host. At the same
 gap a break followed by that prefix already meets the target. Exit drops
 the prefix of an empty item, refusing one with a continuation. If that
 would fuse a preceding CR with a surviving LF, a single LF completes the
-CR to keep two breaks. Reissuing Exit at the resulting gap is a no-op.
+CR to keep two breaks. Reissuing Exit at the resulting gap is a no-op,
+also when clearing the first line leaves just the original BOM.
 Ordinary Enter, Tab, moves, formatting and proposed key bindings are
 outside this list operation.
 

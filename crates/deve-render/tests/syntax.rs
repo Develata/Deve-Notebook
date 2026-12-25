@@ -236,3 +236,25 @@ fn list_actions_require_a_real_item_and_a_caret_after_the_marker() {
         }
     }
 }
+
+#[test]
+fn leaving_the_first_item_keeps_a_bom_and_repeats_on_the_empty_line() {
+    for before in ["", "\u{feff}"] {
+        let mut doc = document(&format!("{before}- [ ] "));
+        let leave = doc.list_enter(doc.text().len(), ListAction::Exit).unwrap();
+        apply(&mut doc, &leave);
+        assert_eq!(doc.text(), before);
+        let end = doc.text().len();
+        assert!(
+            doc.list_enter(end, ListAction::Exit)
+                .unwrap()
+                .edits(&doc)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            doc.list_enter(end, ListAction::Continue).unwrap_err(),
+            SyntaxError::NotItem,
+        );
+    }
+}

@@ -36,14 +36,14 @@ impl Document {
         let start = left.rfind(['\r', '\n']).map_or(0, |i| i + 1);
         let end = at + right.find(['\r', '\n']).unwrap_or(right.len());
         let mut plan = Plan::new(self);
-        if action == ListAction::Exit && start == end {
-            return Ok(plan);
-        }
         let first = if start == 0 && text.starts_with('\u{feff}') {
             '\u{feff}'.len_utf8()
         } else {
             start
         };
+        if first == end && action == ListAction::Exit && at == first {
+            return Ok(plan);
+        }
         let block = block_at(self, start);
         let body = &block.body;
         let item = body.path.last().filter(|c| c.opens).map(|c| c.kind);
