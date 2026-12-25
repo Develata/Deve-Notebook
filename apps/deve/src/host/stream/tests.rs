@@ -499,12 +499,7 @@ fn an_offset_core_did_not_give_resets_one_stream_and_logs_it() {
     );
 }
 
-/// Two streams of the tree at one position. The first goes two commits ahead
-/// before the second asks for its first `commit.end`, whose version the kept
-/// step holds: no delivery rows are scanned for it.
-#[test]
-fn an_overtaken_stream_scans_no_delivery_rows_for_its_commit_end() {
-    let dir = tempfile::tempdir().unwrap();
+fn granted_engine(dir: &tempfile::TempDir, cache: u64) -> (Engine, RepoId, deve_core::Session) {
     let keys = dir.path().join("keys");
     let host = DeviceKey::open_or_create(&keys).unwrap().public_key();
     let descriptor = Descriptor {
@@ -531,25 +526,141 @@ fn an_overtaken_stream_scans_no_delivery_rows_for_its_commit_end() {
     writing.close().unwrap();
     let store = Store::open(dir.path(), repo, Options::default(), clock).unwrap();
     let device = Box::new(DeviceKey::open(&keys).unwrap());
-    // A cache that keeps the followers' entries.
-    let cache = 8 << 20;
-    let mut engine = Engine::new(store, dir.path(), cache, device, Box::new(|| Some(1))).unwrap();
-    let before = engine.delivery_position();
+    let engine = Engine::new(store, dir.path(), cache, device, Box::new(|| Some(1))).unwrap();
     let session = engine.open_session(host).unwrap();
-    for (n, name) in [(2_u8, "one"), (3, "two")] {
-        let create = Command::DocCreate {
-            parent: NodeId::ROOT,
-            name,
-            base: CommandBase {
-                branch: BranchId::MAIN,
-                intent: IntentId([n; 16]),
-                base: Frontier::root(),
-            },
+    (engine, repo, session)
+}
+
+fn create_doc(engine: &mut Engine, repo: RepoId, session: &deve_core::Session, n: u8, name: &str) {
+    let create = Command::DocCreate {
+        parent: NodeId::ROOT,
+        name,
+        base: CommandBase {
+            branch: BranchId::MAIN,
+            intent: IntentId([n; 16]),
+            base: Frontier::root(),
+        },
+    };
+    let command = CommandV1::new(grant::AUTHOR, create).unwrap();
+    let form = RequestForm::Command(command);
+    let request = RequestV1 { repo, form };
+    engine.command(session, [n; 16], &request).unwrap();
+}
+
+/// Width alone can force retries even with a full message of credit.
+/// Count actual encoded bytes, including the envelope and JSON escapes.
+#[test]
+fn tree_snapshot_units_against_a_message() {
+    let units = ReadLimits::default().units.view;
+    let room = MESSAGE_BYTES - BEGIN_ROOM;
+    eprintln!(
+        "core node: {}, wire node: {}",
+        size_of::<Node>(),
+        size_of::<wire::Node<'_>>()
+    );
+    for (name, fits) in [
+        ("x".to_string(), 8192),
+        ("x".repeat(255), 4096),
+        (name().into_owned(), 1024),
+    ] {
+        let mut count = units;
+        let mut built = 0;
+        loop {
+            let nodes = (0..count)
+                .map(|i| Node {
+                    id: NodeId(OpId::from_u64(i as u64 + 1).0),
+                    parent: NodeId::ROOT,
+                    name: name.clone(),
+                    kind: NodeKind::Doc,
+                })
+                .collect();
+            built += count;
+            let bytes = len(&Push::SnapshotPart(SnapshotPart {
+                subscription: WIDEST,
+                message: u64::MAX,
+                part: 0,
+                content: snapshot_content(WidePart::Tree(nodes)).unwrap(),
+            }));
+            eprintln!("{count} nodes take {bytes} encoded bytes");
+            if bytes <= room {
+                assert_eq!(count, fits);
+                assert_eq!(built, 2 * units - fits);
+                break;
+            }
+            assert!(count > 1);
+            count /= 2;
+        }
+    }
+}
+
+/// Force the same halving path on a small real tree with the least
+/// configurable window. A later commit makes the snapshot historical.
+#[test]
+fn tree_snapshot_retries_count_visits_and_replays() {
+    for (cache, expected_loads) in [(0, [11, 11]), (80 << 20, [1, 0])] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut engine, repo, session) = granted_engine(&dir, cache);
+        for n in 2..34 {
+            create_doc(&mut engine, repo, &session, n, &format!("{n:0255}"));
+        }
+        let (at, version) = engine.stream_open(BranchId::MAIN, Scope::Tree).unwrap();
+        create_doc(&mut engine, repo, &session, 34, "later");
+        let limits = ReadLimits::default();
+        let mut reads = Reads::new(limits).unwrap();
+        let binding = Binding {
+            instance_hash: ID,
+            repo,
+            generation: at.generation,
         };
-        let command = CommandV1::new(grant::AUTHOR, create).unwrap();
-        let form = RequestForm::Command(command);
-        let request = RequestV1 { repo, form };
-        engine.command(&session, [n; 16], &request).unwrap();
+        let mut streams = Streams {
+            engine: &mut engine,
+            reads: &mut reads,
+            binding: &binding,
+            snapshot_bytes: 32 << 20,
+            units: limits.units.view,
+            log: None,
+        };
+        let pull = Pull {
+            branch: BranchId::MAIN,
+            scope: StreamScope::Tree,
+            ..pull(2, MIN_WINDOW_BYTES as usize)
+        };
+        streams.engine.test_take_tree_entries();
+        streams.engine.take_view_work();
+        for expected in expected_loads {
+            let Ok(Some((Push::SnapshotPart(part), SnapshotNext::Tree(_)))) =
+                streams.content(&pull, 2, 0, &version, SnapshotNext::Start)
+            else {
+                panic!("expected a tree part")
+            };
+            let SnapshotContent::Tree(nodes) = part.content else {
+                panic!("expected nodes")
+            };
+            let visits = streams.engine.test_take_tree_entries();
+            let loads = streams.engine.take_view_work().loads;
+            eprintln!(
+                "cache={cache} part={} visits={visits} loads={loads}",
+                nodes.len()
+            );
+            assert_eq!(nodes.len(), 16);
+            // 16,384 down to 32: ten attempts build the whole tree.
+            // The last builds 16 nodes and looks ahead by one ID.
+            assert_eq!(visits, 10 * 32 + 16 + 1);
+            assert_eq!(loads, expected);
+        }
+    }
+}
+
+/// Two streams of the tree at one position. The first goes two commits ahead
+/// before the second asks for its first `commit.end`, whose version the kept
+/// step holds: no delivery rows are scanned for it.
+#[test]
+fn an_overtaken_stream_scans_no_delivery_rows_for_its_commit_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut engine, repo, session) = granted_engine(&dir, 8 << 20);
+    let before = engine.delivery_position();
+    for (n, name) in [(2_u8, "one"), (3, "two")] {
+        create_doc(&mut engine, repo, &session, n, name);
     }
     assert_eq!(engine.delivery_position().number, before.number + 2);
     let mut reads = Reads::new(ReadLimits::default()).unwrap();

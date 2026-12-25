@@ -580,6 +580,31 @@ async fn holding(f: &Fixture, host: &Host<'_>, most: u32) -> Peer {
 }
 
 #[test]
+fn the_default_windows_fill_a_connection_before_the_subscription_count() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let mut sub = peer(&host).await;
+        let minimum = host.limits.wire.window_min_bytes;
+        assert_eq!(minimum, WINDOW);
+        assert_eq!(host.limits.subscriptions, 8);
+        let call = open(Scope::Tree, minimum);
+        let first = subscribe(&mut sub, &call).await;
+        for _ in 1..4 {
+            subscribe(&mut sub, &call).await;
+        }
+        refused(
+            &mut sub,
+            &call,
+            Error::ResourceExhaustedSubscriptions(Empty {}),
+        )
+        .await;
+        accepted(&mut sub, &close(first)).await;
+        subscribe(&mut sub, &call).await;
+    });
+}
+
+#[test]
 fn ipc_subscription_limits() {
     let full = Error::ResourceExhaustedSubscriptions(Empty {});
     let (by_count, by_total) = (full.clone(), full);

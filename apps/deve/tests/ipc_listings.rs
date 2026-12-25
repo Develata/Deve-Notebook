@@ -711,6 +711,77 @@ fn an_anchor_page_larger_than_a_message_is_asked_again_with_fewer_rows() {
     });
 }
 
+#[test]
+fn anchor_pages_count_the_listing_version_and_distinct_frontiers() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut c, _) = host.client().await;
+        let doc = make(&f, &mut c, 2, NodeKind::Doc, NodeId::ROOT, "a", &[]).await;
+        // Each anchor names a different state of the same document.
+        // One more edit leaves the listing itself at a distinct cut.
+        let mut previous = doc;
+        let mut ids = Vec::new();
+        for n in (3..259).step_by(2) {
+            ids.push(anchor(&f, &mut c, n, BranchId::MAIN, previous, ("chain", "")).await);
+            previous = splice(&f, &mut c, n + 1, node(doc), previous, (0, 0), "x").await;
+        }
+        for n in 259..323 {
+            anchor(&f, &mut c, n, BranchId::MAIN, doc, ("same", "")).await;
+        }
+        drop(c);
+        drop(host);
+
+        for (slots, rows) in [(64, 63), (65, 64), (128, 64), (129, 64)] {
+            let host = f.start_with(|config, _| config.reads.versions.entries = slots);
+            let (mut c, _) = host.client().await;
+            let call = anchors_call(BranchId::MAIN, At::Tip, Some("chain"), None);
+            let Response::Result(Reply::AnchorList(first)) = c.call(&call).await.unwrap() else {
+                panic!("expected anchors")
+            };
+            assert_eq!(first.anchors.len(), rows, "{slots} slots");
+            let first_ids: Vec<_> = first.anchors.iter().map(|a| a.id).collect();
+            assert_eq!(first_ids, ids[..rows]);
+            let old = first.anchors[0].frontier.frontier_ref;
+            let version = first.version;
+            let next = first.next.expect("a second page");
+            let at = At::FrontierRef(version.frontier_ref);
+            let second = anchors(
+                &mut c,
+                BranchId::MAIN,
+                at.clone(),
+                Some("chain"),
+                Some(next),
+            )
+            .await;
+            assert_eq!(second.version, version);
+            let listed = |page: &Listed| page.rows.iter().map(|r| r.0).collect::<Vec<_>>();
+            assert_eq!(listed(&second), ids[rows..2 * rows]);
+            assert_eq!(second.next.is_none(), rows == 64);
+            if slots < 129 {
+                let call = Call::FrontierHeads(FrontierHeads {
+                    frontier_ref: old,
+                    page: 0,
+                });
+                refused(&mut c, &call, Error::FrontierRefExpired(Empty {})).await;
+            } else {
+                assert_eq!(heads_of(&mut c, old).await, [doc]);
+            }
+            if let Some(page) = second.next {
+                let tail = anchors(&mut c, BranchId::MAIN, at, Some("chain"), Some(page)).await;
+                assert_eq!(tail.version, version);
+                assert_eq!(listed(&tail), ids[2 * rows..]);
+                assert!(tail.next.is_none());
+            }
+            // All 64 repeated sets share one slot beside the listing's.
+            let same = anchors(&mut c, BranchId::MAIN, At::Tip, Some("same"), None).await;
+            assert_eq!(same.rows.len(), 64);
+            assert!(same.next.is_none());
+            assert!(same.rows.iter().all(|row| row.3 == [doc]));
+        }
+    });
+}
+
 // ---------------------------------------------------------------- aliases
 
 async fn resolve(peer: &mut Peer, name: &str) -> Option<BranchId> {

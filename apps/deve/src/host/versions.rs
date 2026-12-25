@@ -359,6 +359,40 @@ mod tests {
     }
 
     #[test]
+    fn two_independent_anchor_pages_and_one_version_per_live_stream() {
+        // A capacity example for part 9's 12 clients, not a retention promise.
+        let limits = deve_protocol::limits::HostLimits::default();
+        let windows = limits.window_total_bytes / u64::from(limits.wire.window_min_bytes);
+        let streams = windows.min(u64::from(limits.subscriptions)) as usize;
+        assert_eq!(streams, 4);
+        let page = 1 + crate::host::PageUnits::default().anchors;
+        let demand = 2 * page + 12 * streams;
+        assert_eq!(demand, 178);
+        eprintln!("version slot: {} bytes", size_of::<Slot>());
+
+        // Distinct singleton sets isolate slot pressure from ID bytes. Pins
+        // cover only one page. No later request refreshes the oldest ref.
+        for slots in [demand - 1, demand] {
+            let mut registry = cache(slots, demand);
+            let mut refs = Vec::new();
+            for _ in 0..2 {
+                let start = refs.len();
+                for _ in 0..page {
+                    let held = registry
+                        .register_pinned(ids(&[refs.len() as u64]), &refs[start..])
+                        .unwrap();
+                    refs.push(held.fref);
+                }
+            }
+            for _ in 0..12 * streams {
+                let held = registry.register(ids(&[refs.len() as u64])).unwrap();
+                refs.push(held.fref);
+            }
+            assert_eq!(chain(&registry), refs[demand - slots..]);
+        }
+    }
+
+    #[test]
     fn the_lru_links_survive_head_tail_and_sole_evictions() {
         // The only entry is both ends of the chain.
         let mut v = cache(1, 10);
