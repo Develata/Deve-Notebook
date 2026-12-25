@@ -43,6 +43,8 @@ RUN export DEVE_BUILD_COMMIT="$(git rev-parse HEAD)" \
  && cp target/release/deve-proto-bench /usr/local/bin/spike2 \
  && cargo build --locked --release -p deve-proto-bench --features wire --bin wire \
  && cp target/release/wire /usr/local/bin/wire \
- && cargo build --locked --release -p deve \
+ && cargo build --locked --release -p deve --no-default-features --bin deve \
  && cp target/release/deve /usr/local/bin/deve \
+ && cargo build --locked --release -p deve --features owner --example key_evidence \
+ && cp target/release/examples/key_evidence /usr/local/bin/key_evidence \
  && test -z "$(git status --porcelain --untracked-files=all)"

@@ -946,6 +946,24 @@ target/release/wire load --corpus "$CORPUS" --work "$NEW_DIR" \
   makes the directory on the shared volume and prints the repository to pin. `load`
   then takes `--attach PID` instead of `--host`, and needs the host's PID namespace to
   read its binary and its memory.
+- For H12 add `--key-evidence EXE --joint-out NEW_FILE` together. Build the owner
+  example separately with `cargo build --locked --release -p deve --features owner --example key_evidence`.
+  The driver calls `seal17` on a fresh file in the private work directory before the
+  workload. After it has checked the watched versions and imports it calls `open17`
+  once in another process, before stress. The example uses the public P4 fixtures and
+  takes the OS account's normal unlock lock, even on a smoke. No owner key is needed.
+
+The H12 record repeats the load's build, host SHA-256, workload and command. It adds
+`inputs_sha256.owner_binary`, `owner_fixture` and `load` (the final load JSON), both
+PIDs and `workload.log_n`. Each item of `samples` holds `begin_ns` and `end_ns` on one
+monotonic clock from owner launch and the paired `host_rss` and `unlock_rss` in bytes.
+Linux reads both `/proc/PID/status` files and records `host_hwm` and `unlock_hwm`
+separately. macOS uses one `ps` for both PIDs and leaves the high-water fields null.
+There is a 2 ms pause before each pair. Discard a pair the owner exited during.
+`host_peak` and `unlock_peak` are maxima of the two RSS columns during this window.
+`joint_peak` is the largest **row sum**. Samples can miss a short peak and the two
+reads can differ in time by up to the recorded interval. The sum counts pages shared
+by the processes twice. R2 uses the host alone.
 
 A command counts as resolved once a viewer has published its op, so a generator never
 takes a version that lacks its own edit. `latency.answer` is from an op's scheduled
@@ -1054,6 +1072,12 @@ P2D_AC_POWER=yes P2D_NO_POWER_AUTOMATION=yes \
 crates/deve-proto-bench/run-wire-container.sh remove "$DIR"
 ```
 
+On Linux run A uses the server build (`--no-default-features`). The owner example
+runs in the driver's container outside the host's memory limit. The runner checks
+both records and on `full` publishes `p6/ipc_host_tail_latency.json` and
+`p6/linux/ipc_joint_unlock_measurement.json`. A failed command, fewer than two usable
+pairs, a failed load or stress, a digest mismatch or a wrong peak stops publication.
+
 A run leaves its store in `DIR/<run>/work`, which `--from` takes; the volume keeps the
 run until the copies of its artifact and store match. The host's cgroup is in the
 artifact before and after the last step. `full` is D40's 12 clients, and the shipped host takes four: it needs the candidate
@@ -1067,8 +1091,10 @@ publishes it under `target/acceptance/<commit>/p6/linux` or `macos`.
 - **linux** takes the `DIR` that `run-wire-container.sh prepare` made, so run A's image and
   volume. One container with the memory limit of A's host (`WIRE_MEMORY` replaces it), no
   swap; it holds the driver too. The host is on CPUs 0 and 1, the driver on the others.
-- **macos** builds `wire` and `deve` from a fresh clone at the commit and records their
-  digests; nothing limits or places the processes.
+- **macos** builds `wire`, `deve` and `key_evidence` from a fresh clone at the commit and
+  records their digests. For H12, `joint` runs the same load natively from the pristine
+  corpus. Only its `ipc_joint_unlock_measurement.json` is a macOS row. The companion
+  `load.json` stays with its evidence. Nothing limits or places the processes.
 
 `FROM` is a run directory of run A, whose store the run starts from: `full` needs it for
 `writer` and `ready`, on macOS too.
@@ -1078,6 +1104,9 @@ crates/deve-proto-bench/run-wire-rows.sh linux "$DIR" writer smoke
 P2D_AC_POWER=yes P2D_NO_POWER_AUTOMATION=yes \
   crates/deve-proto-bench/run-wire-rows.sh linux "$DIR" writer full "$DIR/full-…"
 crates/deve-proto-bench/run-wire-rows.sh prepare-macos . "$COMMIT" crates/deve-proto-bench/traces "$MAC"
+crates/deve-proto-bench/run-wire-rows.sh macos "$MAC" joint smoke
+P2D_AC_POWER=yes P2D_NO_POWER_AUTOMATION=yes \
+  crates/deve-proto-bench/run-wire-rows.sh macos "$MAC" joint full
 P2D_AC_POWER=yes P2D_NO_POWER_AUTOMATION=yes \
   crates/deve-proto-bench/run-wire-rows.sh macos "$MAC" writer full "$DIR/full-…"
 ```
@@ -1092,4 +1121,5 @@ the artifact all the same.
 ```sh
 cargo test --locked -p deve-proto-bench --features wire
 cargo clippy --locked -p deve-proto-bench --all-targets --features wire -- -D warnings
+bash crates/deve-proto-bench/tests/wire_joint.sh
 ```

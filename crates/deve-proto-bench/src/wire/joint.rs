@@ -1,0 +1,267 @@
+//! H12: one owner unlock at the end of the checked load, before stress.
+//! Neither child belongs to the other. In the Linux runner the owner is
+//! beside the driver, outside the server's memory cgroup (D104).
+
+use super::{artifact, process::Host};
+use crate::{args::Args, spike2::corpus::sha256_file};
+use anyhow::{Context, Result, ensure};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+const PAUSE: Duration = Duration::from_millis(2);
+
+/// Both RSS readings are taken within one interval of the same clock. Each
+/// high-water mark, where available, includes time before that interval.
+#[derive(Default, Serialize)]
+struct Sample {
+    begin_ns: u64,
+    end_ns: u64,
+    host_rss: u64,
+    unlock_rss: u64,
+    host_hwm: Option<u64>,
+    unlock_hwm: Option<u64>,
+}
+
+fn peaks(readings: &[Sample]) -> Result<(u64, u64, u64)> {
+    ensure!(
+        readings.len() >= 2,
+        "too few paired RSS samples during open17"
+    );
+    let (mut host, mut owner, mut joint) = (0, 0, 0);
+    for s in readings {
+        ensure!(s.host_rss > 0 && s.unlock_rss > 0, "missing RSS");
+        host = host.max(s.host_rss);
+        owner = owner.max(s.unlock_rss);
+        joint = joint.max(
+            s.host_rss
+                .checked_add(s.unlock_rss)
+                .context("RSS overflow")?,
+        );
+    }
+    Ok((host, owner, joint))
+}
+
+#[cfg(target_os = "linux")]
+fn read(host: &Host, owner: u32) -> Result<Sample> {
+    let server = host.memory().context("missing host memory")?;
+    let unlock = Host::Attached(owner)
+        .memory()
+        .context("missing owner memory")?;
+    Ok(Sample {
+        host_rss: server.resident,
+        unlock_rss: unlock.resident,
+        host_hwm: server.high_water,
+        unlock_hwm: unlock.high_water,
+        ..Sample::default()
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read(host: &Host, owner: u32) -> Result<Sample> {
+    // A single ps for both processes. Never rely on its output order.
+    let ids = format!("{},{}", host.pid(), owner);
+    let out = Command::new("ps")
+        .args(["-o", "pid=,rss=", "-p", &ids])
+        .output()?;
+    ensure!(out.status.success(), "ps did not report {ids}");
+    let rows = std::str::from_utf8(&out.stdout)?;
+    let rss = |pid| -> Result<u64> {
+        let mut fields = rows
+            .lines()
+            .map(str::split_whitespace)
+            .find(|line| line.clone().next().and_then(|s| s.parse::<u32>().ok()) == Some(pid))
+            .context("missing pid in ps")?;
+        fields
+            .nth(1)
+            .context("missing RSS in ps")?
+            .parse::<u64>()?
+            .checked_mul(1024)
+            .context("RSS overflow")
+    };
+    Ok(Sample {
+        host_rss: rss(host.pid())?,
+        unlock_rss: rss(owner)?,
+        ..Sample::default()
+    })
+}
+
+/// Retain only readings completed while the same child was alive. If the
+/// exit races a read, even a failed read is discarded. Always reap the child.
+fn observe<T>(
+    command: &mut Command,
+    mut sample: impl FnMut(u32) -> Result<T>,
+) -> Result<(u32, Vec<T>)> {
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::null()).spawn()?;
+    let pid = child.id();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let result = (|| {
+        let mut readings = Vec::new();
+        loop {
+            thread::sleep(PAUSE);
+            let reading = sample(pid);
+            if let Some(status) = child.try_wait()? {
+                ensure!(status.success(), "owner command failed: {status}");
+                return Ok((pid, readings));
+            }
+            ensure!(Instant::now() < deadline, "owner command timed out");
+            readings.push(reading?);
+        }
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+
+pub(super) struct Joint {
+    helper: PathBuf,
+    fixture: PathBuf,
+    out: PathBuf,
+}
+
+impl Joint {
+    pub fn options(args: &Args, work: &Path, load: &Path) -> Result<Option<Self>> {
+        if args.get("joint-out").is_none() && args.get("key-evidence").is_none() {
+            return Ok(None);
+        }
+        let out = PathBuf::from(args.get("joint-out").context("missing --joint-out")?);
+        let helper = args.get("key-evidence").context("missing --key-evidence")?;
+        ensure!(
+            out != load
+                && out.with_extension("writing") != load
+                && load.with_extension("writing") != out,
+            "--joint-out and --out must be distinct"
+        );
+        for file in [load, &out] {
+            ensure!(!file.try_exists()?, "{} already exists", file.display());
+        }
+        Ok(Some(Self {
+            helper: Path::new(helper)
+                .canonicalize()
+                .context("finding --key-evidence")?,
+            fixture: work.join("owner-fixture.age"),
+            out,
+        }))
+    }
+
+    /// Only the public P4 example's freshly sealed fixture is ever opened.
+    /// Seal before the host's workload, well outside the observation.
+    pub fn seal(&self, head: &mut Value) -> Result<()> {
+        ensure!(!self.fixture.try_exists()?, "owner fixture already exists");
+        let mut command = Command::new(&self.helper);
+        command.arg("seal17").arg(&self.fixture);
+        observe(&mut command, |_| Ok(())).context("seal17")?;
+        head["inputs_sha256"]["owner_binary"] = json!(sha256_file(&self.helper)?);
+        head["inputs_sha256"]["owner_fixture"] = json!(sha256_file(&self.fixture)?);
+        Ok(())
+    }
+
+    pub fn measure(&self, head: &Value, host: &mut Host) -> Result<Value> {
+        ensure!(
+            head["inputs_sha256"]["owner_binary"] == sha256_file(&self.helper)?
+                && head["inputs_sha256"]["owner_fixture"] == sha256_file(&self.fixture)?,
+            "owner binary or sealed fixture changed"
+        );
+        let mut command = Command::new(&self.helper);
+        command.arg("open17").arg(&self.fixture);
+        let start = Instant::now();
+        let (pid, samples) = observe(&mut command, |pid| {
+            let begin_ns = start.elapsed().as_nanos() as u64;
+            let mut pair = read(host, pid)?;
+            pair.begin_ns = begin_ns;
+            pair.end_ns = start.elapsed().as_nanos() as u64;
+            Ok(pair)
+        })
+        .context("open17")?;
+        host.running()?;
+        let (host_peak, unlock_peak, joint_peak) = peaks(&samples)?;
+        Ok(json!({
+            "host_pid": host.pid(), "unlock_pid": pid,
+            "host_peak": host_peak, "unlock_peak": unlock_peak, "joint_peak": joint_peak,
+            "samples": samples,
+        }))
+    }
+
+    /// Finish after the load has its final status and digest. An interrupted
+    /// or failed load cannot leave a successful companion observation.
+    pub fn finish(
+        self,
+        mut head: Value,
+        load: &Path,
+        ok: bool,
+        measured: Result<Value>,
+    ) -> Result<()> {
+        head["scenario"] = json!("joint_unlock");
+        head["workload"]["log_n"] = json!(17);
+        head["workload"]["unlock"] = json!("one open17 after verification, before stress");
+        head["workload"]["sampling_pause_ms"] = json!(PAUSE.as_millis());
+        head["inputs_sha256"]["load"] = json!(sha256_file(load)?);
+        let passed = ok && measured.is_ok();
+        let mut fields = match measured {
+            Ok(fields) => fields,
+            Err(e) => json!({"error": format!("{e:#}"), "samples": []}),
+        };
+        fields["load_ok"] = json!(ok);
+        fields["exit_code"] = json!(u8::from(!passed));
+        // Two initially absent paths may have named the same destination
+        // through different parent aliases. Do not replace the load record.
+        ensure!(
+            !self.out.try_exists()?,
+            "{} already exists",
+            self.out.display()
+        );
+        artifact::write(&self.out, head, fields)?;
+        ensure!(passed, "joint unlock failed: see {}", self.out.display());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pair(host_rss: u64, unlock_rss: u64) -> Sample {
+        Sample {
+            host_rss,
+            unlock_rss,
+            ..Sample::default()
+        }
+    }
+
+    #[test]
+    fn separate_highs_do_not_coincide() {
+        let readings = [pair(100, 5), pair(51, 92), pair(72, 80)];
+        // The joint maximum is at neither process's own maximum.
+        assert_eq!(peaks(&readings).unwrap(), (100, 92, 152));
+    }
+
+    #[test]
+    fn a_missing_pair_zero_and_overflow_are_not_evidence() {
+        assert!(peaks(&[]).is_err());
+        assert!(peaks(&[pair(4, 5)]).is_err());
+        for bad in [pair(0, 5), pair(4, 0), pair(u64::MAX, 1)] {
+            assert!(peaks(&[pair(4, 5), bad]).is_err());
+        }
+    }
+
+    #[test]
+    fn a_failed_owner_command_is_reported_even_after_good_samples() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 0.1; exit 7"]);
+        let mut calls = 0;
+        let failed = observe(&mut command, |_| {
+            calls += 1;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(calls > 1);
+        assert!(failed.to_string().contains("7"), "{failed}");
+    }
+}

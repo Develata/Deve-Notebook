@@ -192,10 +192,32 @@ fn load_runs_the_workload_through_the_host() {
     let data = dir.join("corpus");
     corpus(&data, dir);
     let out = dir.join("load.json");
+    // Exercise the second process and real RSS readers without opening a
+    // user's unlock.lock in the automated suite. Only a smoke uses this stub.
+    use std::os::unix::fs::PermissionsExt;
+    let helper = dir.join("helper");
+    fs::write(
+        &helper,
+        r#"#!/bin/sh
+set -eu
+case "$1" in
+    seal17) echo fixture > "$2" ;;
+    open17) test "$(cat "$2")" = fixture && exec sleep 0.3 ;;
+    *) exit 7 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    let joint = dir.join("joint.json");
     let mut load = Command::new(env!("CARGO_BIN_EXE_wire"));
     load.args(["load", "--smoke", "--people", "2", "--agents", "2"])
         // A line no host can meet: the run still ends well, and says so.
         .args(["--memory-limit", "768000000", "--peak-line", "1"])
+        .arg("--key-evidence")
+        .arg(&helper)
+        .arg("--joint-out")
+        .arg(&joint)
         .arg("--corpus")
         .arg(&data)
         .arg("--work")
@@ -207,6 +229,34 @@ fn load_runs_the_workload_through_the_host() {
     finish(load, "wire load");
 
     let v: Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
+    let j = artifact(&joint, "ipc_joint_unlock_measurement");
+    assert_eq!(j["workload"]["log_n"], 17);
+    assert_eq!(
+        j["inputs_sha256"]["owner_binary"],
+        sha256_file(&helper).unwrap()
+    );
+    assert_eq!(j["inputs_sha256"]["load"], sha256_file(&out).unwrap());
+    assert_eq!(j["binary_identity"], v["binary_identity"]);
+    assert_ne!(j["host_pid"], j["unlock_pid"]);
+    let samples = j["samples"].as_array().unwrap();
+    assert!(samples.len() >= 2);
+    let rss = |row: &Value, name: &str| row[name].as_u64().filter(|&x| x > 0).unwrap();
+    assert_eq!(
+        j["host_peak"],
+        samples.iter().map(|s| rss(s, "host_rss")).max().unwrap()
+    );
+    assert_eq!(
+        j["unlock_peak"],
+        samples.iter().map(|s| rss(s, "unlock_rss")).max().unwrap()
+    );
+    assert_eq!(
+        j["joint_peak"],
+        samples
+            .iter()
+            .map(|s| rss(s, "host_rss") + rss(s, "unlock_rss"))
+            .max()
+            .unwrap()
+    );
     assert_eq!(v["exit_code"], 0);
     assert_eq!(v["peak_line_verdict"], "missed");
     assert_eq!(v["scale"], "smoke");
@@ -301,6 +351,35 @@ fn load_runs_the_workload_through_the_host() {
     }
     assert!(v["memory"]["readings"].as_u64().unwrap() > 0);
     assert!(v["memory"]["host_resident_peak"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn joint_arguments_are_paired_and_outputs_are_distinct() {
+    for (extra, why) in [
+        (vec!["--key-evidence", "file"], "--joint-out"),
+        (vec!["--joint-out", "joint.json"], "--key-evidence"),
+        (
+            vec!["--key-evidence", "file", "--joint-out", "load.json"],
+            "distinct",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_wire"))
+            .args([
+                "load",
+                "--corpus",
+                "none",
+                "--work",
+                "unused",
+                "--out",
+                "load.json",
+            ])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(why), "{error}");
+    }
 }
 
 /// What the load reaches only by chance, sent through the driver's own client.

@@ -5,7 +5,8 @@
 # linux: in one container on the image and volume run-wire-container.sh
 # prepared, so with run A's binary: the container's memory limited as run A's
 # host is, the host on CPUs 0,1 and the driver on the others.
-# macos: natively, from a fresh clone at the commit.
+# macos: natively, from a fresh clone at the commit. Also runs the load
+# for the macOS half of H12. Linux does H12 in run-wire-container.sh.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P)
 # shellcheck source=container-common.sh
@@ -19,7 +20,7 @@ usage() {
     cat >&2 <<'USAGE'
 Usage: run-wire-rows.sh linux DIR writer|ready|idle full|smoke [FROM]
        run-wire-rows.sh prepare-macos REPO COMMIT TRACES NEW_DIR
-       run-wire-rows.sh macos DIR writer|ready|idle full|smoke [FROM]
+       run-wire-rows.sh macos DIR writer|ready|idle|joint full|smoke [FROM]
   linux takes the DIR of `run-wire-container.sh prepare`, which also removes it.
   FROM is a run directory of run A, whose store the run starts from. full needs
   it for writer and ready (on macOS too: the same file), and needs
@@ -91,13 +92,15 @@ prepare_macos() {
         cp "$dir/cargo/release/wire" "$dir/bin/wire"
         cargo build --locked --release -p deve
         cp "$dir/cargo/release/deve" "$dir/bin/deve"
+        cargo build --locked --release -p deve --features owner --example key_evidence
+        cp "$dir/cargo/release/examples/key_evidence" "$dir/bin/key_evidence"
     ) 2>&1 | tee "$dir/build.log"
     "$dir/bin/spike2" spike2-setup --backend ledger --seed 182 --out-dir "$dir/corpus" \
         --trace-dir "$traces" --sha-file "$dir/src/crates/deve-proto-bench/traces.sha256" \
         > "$dir/setup.json" 2> "$dir/setup.log" || { cat "$dir/setup.log" >&2; exit 1; }
     test -z "$(git -C "$dir/src" status --porcelain --untracked-files=all)"
     rm -rf "$dir/cargo/release"
-    (cd "$dir/bin" && shasum -a 256 spike2 wire deve) > "$dir/bin.sha256"
+    (cd "$dir/bin" && shasum -a 256 spike2 wire deve key_evidence) > "$dir/bin.sha256"
     jq -n --arg commit "$commit" --arg repo "$repo" --arg traces "$traces" \
         '{commit:$commit, repo:$repo, traces:$traces}' > "$dir/run.json"
     echo "Ready: $dir (commit $commit)"
@@ -107,7 +110,18 @@ macos() {
     [[ $# = 3 || $# = 4 ]] || usage
     local dir row=$2 mode=$3 from=${4:-} commit repo evidence corpus code work name
     local host_sha store_sha=''
-    choose "$row" "$mode" "$from"
+    if [[ $row = joint ]]; then
+        [[ -z $from && $(uname -s) = Darwin ]] || usage
+        files=(ipc_joint_unlock_measurement)
+        args=(load)
+        case $mode in
+            full) [[ ${P2D_AC_POWER:-} = yes && ${P2D_NO_POWER_AUTOMATION:-} = yes ]] || usage ;;
+            smoke) args+=(--smoke --people 2 --agents 2) ;;
+            *) usage ;;
+        esac
+    else
+        choose "$row" "$mode" "$from"
+    fi
     dir=$(cd "$1" && pwd -P)
     [[ -f $dir/run.json ]] || { echo "$dir: prepare did not finish" >&2; exit 1; }
     commit=$(jq -er .commit "$dir/run.json")
@@ -137,7 +151,11 @@ macos() {
             --sha-file "$dir/src/crates/deve-proto-bench/traces.sha256" \
             > "$out/setup.json" 2> "$out/setup.log"
     fi
-    args+=(--out "$out/${files[0]}.json")
+    if [[ $row = joint ]]; then
+        args+=(--key-evidence "$dir/bin/key_evidence" --joint-out "$out/${files[0]}.json" --out "$out/load.json")
+    else
+        args+=(--out "$out/${files[0]}.json")
+    fi
     [[ $row != idle ]] || args+=(--latency-out "$out/${files[1]}.json")
     # The host's socket needs a short path.
     work=$(mktemp -d /tmp/dwr.XXXXXX)
@@ -160,11 +178,17 @@ macos() {
     for name in "${files[@]}"; do
         check_row "$out/$name.json" "$commit" "$mode" "$host_sha" "$store_sha"
     done
+    local beside=("$host"/* "$out/driver.log")
+    if [[ $row = joint ]]; then
+        check_joint "$out/load.json" "$out/${files[0]}.json" \
+            "$(shasum -a 256 "$dir/bin/key_evidence" | cut -d' ' -f1)" macos
+        beside+=("$out/load.json")
+    fi
     if [[ $mode = full ]]; then
         "$dir/bin/wire" host-check --host-evidence "$host" --held native \
             || fail "$row is no evidence"
         for name in "${files[@]}"; do
-            publish "$evidence" "$name" "$out/$name.json" "$host"/* "$out/driver.log"
+            publish "$evidence" "$name" "$out/$name.json" "${beside[@]}"
         done
     fi
     echo "$row passed. Its results are in $out"
