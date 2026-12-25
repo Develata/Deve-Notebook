@@ -279,3 +279,73 @@ on other activity.
 |---|---|
 | `p6/macos/ipc_joint_unlock_measurement.json` | `05fc303acd3fe77e32d89cf60d5e7d7ea1f22434a5d35d0fe00a00f7668d43f6` |
 | Accompanying `load.json` | `e744189402bcda9dae1d463823def14ffecd32f00fc1d2acff754f8012bced4e` |
+
+## F, counts on macOS
+
+The three full runs on 2026-12-25 UTC used the same release build of
+`p5` at `6fb684615`, seed 182. The desktop was busy. Counts and
+allocations are the evidence here. No latency decision uses these times.
+
+**A3.** For each history length H in 1,000, 10,000 and 100,000, there
+were 100 warm-up appends and 1,000 measured append/read pairs per mode.
+Write B = 1,000(H + 100) + 499,500 for the sum of lengths before the
+measured appends and A = B + 1,000 for the sum after. Both members of
+each pair of counters had the value in the table.
+
+| Mode | Judgment rows and trusted replay | Command scanned and fed | View scanned and fed |
+|---|---:|---:|---:|
+| Warm | 0 | 0 | 0 |
+| Cold | B | B | A |
+| Deliberately stale | 0 | A | A |
+
+All 54 counts agreed. Across 9,000 measured pairs no forbidden work
+was recorded. A warm append still does the work of the new operation.
+
+**Charge.** Each cache in this experiment had 96 MiB. The two 96 MiB
+budgets differ from A's 96 and 80 MiB. On the 31 charged samples,
+charge divided by bytes freed ranged from 1.000109 to 1.146324.
+This covers hot text, text with undo, multiple views and the main
+tree view. It supplies no bound for untested inputs. At a history of
+10,000, a commit updated 1, 3 or 10 branch views respectively. The
+judging replica and those views together were charged 3,349,398,
+6,699,762 and 18,426,036 bytes before the update.
+
+| Tree observation | 10,000 nodes | 1,000,000 nodes |
+|---|---:|---:|
+| Freed by dropping one reloaded judging tree | 12,047,438 | 1,101,537,686 |
+| Freed by dropping one reloaded MAIN view | 12,047,438 | 1,101,537,686 |
+| MAIN view charge | 13,675,344 | 1,262,718,672 |
+| Two node maps | 2,821,038 | 287,392,542 |
+| Allocator peak including fixture setup | 50,974,253 | 3,662,704,081 |
+| Process high-water RSS | 77,021,184 | 4,497,702,912 |
+| Export pages at 4,096 nodes | 3 | 245 |
+
+Each failed trial returned `OutOfRange` and restored the tree once.
+The setup includes a separate calibration copy. A single reloaded
+tree at a million nodes already exceeds the D104 container. Sharing
+the judging tree with MAIN could save one copy at the cost of proving
+that changes on other branches and all failed trials leave MAIN correct.
+The two maps were measured before D133's net-change implementation.
+Their size cannot establish how much that implementation saves.
+
+**Tables.** After 1,000,000 text operations, rebuilding the derived
+tables preserved the checked answers, including 1,004 sampled membership
+queries with their candidates. The 19 tables occupied 114,492 pages of
+4,096 bytes. Stored data (337,001,367), metadata (46,110,333) and
+fragmentation (85,847,532) sum to 468,959,232 bytes. The rebuild made
+4,000,013 reach-index puts. Its 7,886,138 page writes included 7,771,347
+rewrites of pages already touched. The single append before the rebuild
+wrote 47 distinct pages once each. Rebuild time on the busy machine was
+94,828.847 ms. These figures describe the workload before D119.
+
+The raw records and published copies agreed byte for byte. For each run,
+separate checks rejected a missing case, a wrong sample count and an
+inconsistent measurement. The A3 counter control also changed its
+recorded reference.
+
+| File | SHA-256 |
+|---|---|
+| `p5` executable | `d7332d875e08bcf74e4d861594cd852182f26ed4b08ab9c6666a90c9eb88bcf5` |
+| `p5/a3.json` | `4cfa92db7be7c2dcadfe1a48f5389298654e2e57b9660901a83308ff0346c4d4` |
+| `p5/charge.json` | `36a1c5cdfcd286f356db2f89ecd1cd3ddd64a4f8b656fde69a3b3c22f08a3e01` |
+| `p5/tables.json` | `a111a357fdfee495b4454979e7b0f22f862b83afb22f54533f6adc82b40db220` |
