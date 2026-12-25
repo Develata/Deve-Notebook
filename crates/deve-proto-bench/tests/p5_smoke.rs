@@ -123,14 +123,17 @@ fn check_contract(scenario: &str, stem: &str, v: &mut Value) {
         .unwrap_or_else(|| panic!("missing {id} contract"));
     assert!(!fields.is_empty());
     check_fields(fields, v).unwrap_or_else(|field| panic!("{id}: absent or null {field}"));
-    if stem == "diff-grid" {
-        for field in ["diff_trace", "phase_timings"] {
+    if matches!(stem, "diff" | "diff-grid") {
+        for field in ["diff_trace", "phase_timings", "trace_replays"] {
             let saved = v.as_object_mut().unwrap().remove(field).unwrap();
             assert_eq!(
                 check_fields(fields, v),
                 Err(field),
                 "{id} must require {field}"
             );
+            v[field] = saved;
+            let saved = v[field].take();
+            assert_eq!(check_fields(fields, v), Err(field));
             v[field] = saved;
         }
     }
@@ -726,6 +729,14 @@ fn p5_diff_needs_its_pair_and_traces() {
 #[test]
 fn p5_diff_grid_and_trace_hash() {
     let v = smoke("diff", &["--grid"]);
+    let replay = &v["trace_replays"]["sequential.json"];
+    assert_eq!(replay["basis"], "fixture-prefix");
+    assert_eq!(replay["id_scheme"], "trace");
+    assert_eq!(replay["snapshots"], 3);
+    assert_eq!(replay["edits"], 3);
+    assert_eq!(replay.get("end_content_match"), Some(&Value::Null));
+    assert_eq!(v["correctness"]["exact_replays"], 0);
+    assert_eq!(v["correctness"]["timing_only"], 0);
     assert_eq!(
         v["inputs_sha256"]["sequential.json"],
         deve_proto_bench::b3::sha256::hex(include_bytes!("fixtures/sequential.json"))
@@ -736,6 +747,8 @@ fn p5_diff_grid_and_trace_hash() {
     let mut pairs = BTreeSet::new();
     for row in v["candidates"].as_array().unwrap() {
         assert_eq!(row["edits"], 3);
+        assert_eq!(row["matched"]["edits"], 0);
+        assert_eq!(row["matched"].get("fallback_share"), Some(&Value::Null));
         assert_eq!(row["fallback_share"], 0.0);
         assert!(row["joint_writer_hold_ns"].is_u64());
         let d = row["D_max"].as_u64().unwrap();

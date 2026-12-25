@@ -598,6 +598,16 @@ into `cases` to avoid duplicating detailed reports.
   files of `traces.sha256`, in this crate's `traces/` or in `--traces DIR`. It
   checks them before the first case and fails if one is missing or differs. A
   smoke replays the first three transactions of `tests/fixtures/sequential.json`.
+  See [P5-7](../../docs/work/2-p5.md) for the input pins. The seven exact
+  replays must match `endContent` in trace order. Only A2 uses B1's
+  agent-ascending order for timing. Its transaction images must match
+  a second replay's fixed digest and its terminal mismatch stays visible
+  in `trace_replays`. Read `fallback_share` for all eight workloads and
+  `matched.fallback_share` for the seven that match the exporter. A smoke
+  prefix has no end check and a null matched share. The per-pair distances
+  and timings cover all eight inputs. The trace process peak includes the
+  replay state and A2's 102,720-byte digest buffer. Only the synthetic
+  command cases measure the diff working bound.
 
   The grid-only `shifted` case transforms `a^n` into `b^k a^n c^k` with
   k = 128 (smoke 4) and n = ⌈W_max/k⌉ + k. Neither end trims. The length

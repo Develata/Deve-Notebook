@@ -4532,7 +4532,7 @@ kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5/diff.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "cases", "correctness", "diff_trace", "phase_timings", "allocator_peak", "vmhwm"] }
+external = { artifact = "target/acceptance/{source_sha}/p5/diff.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "cases", "correctness", "diff_trace", "trace_replays", "phase_timings", "allocator_peak", "vmhwm"] }
 
 [[flows]]
 id = "engine_diff_limit_grid"
@@ -4548,7 +4548,7 @@ kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5/diff-grid.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "cases", "correctness", "diff_trace", "phase_timings", "candidates", "allocator_peak", "vmhwm"] }
+external = { artifact = "target/acceptance/{source_sha}/p5/diff-grid.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "cases", "correctness", "diff_trace", "trace_replays", "phase_timings", "candidates", "allocator_peak", "vmhwm"] }
 
 [[flows]]
 id = "engine_hidden_order_measurement"

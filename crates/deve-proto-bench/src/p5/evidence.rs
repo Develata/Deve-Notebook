@@ -271,6 +271,14 @@ fn diff(out: &mut Value, cases: &[Value]) -> Result<u64> {
     for (i, c) in cases.iter().enumerate() {
         let name = c["case"].as_str().unwrap();
         if name == "traces" {
+            out["trace_replays"] = c["replays"].clone();
+            out["correctness"]["trace_end_content"] = json!("/trace_replays");
+            let replays = c["replays"]
+                .as_object()
+                .context("missing replay evidence")?;
+            let count = |basis: &str| replays.values().filter(|v| v["basis"] == basis).count();
+            out["correctness"]["exact_replays"] = json!(count("end-content"));
+            out["correctness"]["timing_only"] = json!(count("timing-only"));
             for pair in c["pairs"].as_array().unwrap() {
                 samples += pair["edits"].as_u64().unwrap();
             }
