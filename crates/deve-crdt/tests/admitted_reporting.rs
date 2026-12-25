@@ -209,6 +209,17 @@ fn visible_values_cross_inserts_and_store_chunks_without_source_lookups() {
             .eq(head.chars().take(4094).chain(tail.chars().skip(2)))
     );
     assert_eq!(text.char_lookups(), before);
+    text.apply(&undo(4, H, 4, &[3], B, 3)).unwrap();
+    let before = text.char_lookups();
+    assert!(text.visible_values().eq(head.chars().chain(tail.chars())));
+    assert_eq!(text.char_lookups(), before);
+    text.apply(&revert(5, H, 5, &[4], &[4])).unwrap();
+    let before = text.char_lookups();
+    assert!(
+        text.visible_values()
+            .eq(head.chars().take(4094).chain(tail.chars().skip(2)))
+    );
+    assert_eq!(text.char_lookups(), before);
 }
 
 #[test]

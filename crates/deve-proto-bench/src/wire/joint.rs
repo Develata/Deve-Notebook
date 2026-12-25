@@ -297,8 +297,13 @@ mod tests {
 
     #[test]
     fn macos_can_report_an_exiting_child_before_wait() {
-        let rows = "62608 17776 S 488807696\n63433 0 ?E 0\n";
-        assert!(ps_pair(rows, 62608, 63433).unwrap().is_none());
+        for state in ["?E", "?E+"] {
+            let rows = format!("62608 17776 S 488807696\n63433 0 {state} 0\n");
+            assert!(ps_pair(&rows, 62608, 63433).unwrap().is_none());
+            let live = format!("62608 17776 S 488807696\n63433 23 {state} 2596\n");
+            let reading = ps_pair(&live, 62608, 63433).unwrap().unwrap();
+            assert_eq!(reading.unlock_rss, 23 * 1024);
+        }
         let live = " 63433 7 S 9999\n 62608 23 R+ 23456\n";
         let sample = ps_pair(live, 62608, 63433).unwrap().unwrap();
         assert_eq!((sample.host_rss, sample.unlock_rss), (23 * 1024, 7 * 1024));
@@ -309,6 +314,9 @@ mod tests {
         for row in [
             "63433 0 S 0",
             "63433 0 ?E 100",
+            "63433 0 ?E+ 100",
+            "63433 23 ?E+ 0",
+            "63433 0 ?E++ 0",
             "63433 0 ?E",
             "63433 0 ?E ?",
             "63433 0 ?E 0 trailing",
