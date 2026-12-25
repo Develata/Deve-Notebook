@@ -70,11 +70,15 @@ pub(super) struct Typing {
 
 impl Editor {
     /// Sets the selection. Ends that are not allowed move: a caret inside a
-    /// grapheme cluster goes behind it, a selection grows to whole clusters,
-    /// and what is behind the text goes to its end.
+    /// grapheme cluster goes behind it, but one between a CR and its LF before
+    /// both (ADR 0022 §2). A selection grows to whole clusters, and what is
+    /// behind the text goes to its end.
     pub fn select(&mut self, now: u64, selection: Selection) {
         self.pass(now);
-        let selection = self.allowed(selection);
+        let selection = match selection.is_empty() && self.view.is_inside_break(selection.head) {
+            true => Selection::caret(self.view.prev_grapheme(selection.head)),
+            false => self.allowed(selection),
+        };
         if selection != self.selection {
             self.end_typing();
             self.selection = selection;

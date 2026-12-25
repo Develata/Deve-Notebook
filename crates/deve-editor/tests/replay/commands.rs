@@ -140,6 +140,32 @@ fn enter_over_a_letter_between_a_cr_and_an_lf() {
     assert_eq!(ends(&session), (3, 3));
 }
 
+/// ADR 0022 §2: between the CR and the LF of one line break is no place for a
+/// caret. One that is set there goes before the CR, and so does the line break
+/// that is typed then. A caret that a change by others leaves there goes behind
+/// the LF, so that it stays behind the CR that the user typed.
+#[test]
+fn a_caret_that_is_set_inside_a_line_break_goes_before_it() {
+    let mut session = open("a\r\nb");
+    select(&mut session, 2, 2);
+    assert_eq!(ends(&session), (1, 1));
+    session.call(Editor::break_line).unwrap();
+    assert_eq!(session.view(), "a\r\n\r\nb");
+    assert_eq!(ends(&session), (3, 3));
+    // A selection has whole clusters, on both sides.
+    select(&mut session, 2, 4);
+    assert_eq!(ends(&session), (1, 5));
+
+    let mut host = Memory::new("", None);
+    let mut session = Session::open(&host.file, 0);
+    session.replace("\r", true);
+    let edit = session.submit().unwrap();
+    session.take(host.write(&edit));
+    session.take(host.other(1, "\n"));
+    session.check();
+    assert_eq!((session.view(), ends(&session)), ("\r\n".into(), (2, 2)));
+}
+
 /// A line break ends the step, and what is typed behind it goes on with its
 /// own.
 #[test]
