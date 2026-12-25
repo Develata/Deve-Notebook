@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/deve", "crates/deve-model", "crates/deve-crdt", "crates/deve-ledger", "crates/deve-core", "crates/deve-proto-bench", "crates/deve-protocol"]
+members = ["apps/deve", "crates/deve-model", "crates/deve-crdt", "crates/deve-ledger", "crates/deve-core", "crates/deve-proto-bench", "crates/deve-protocol", "crates/deve-editor"]
 # Evidence tools with heavy dependencies stay out of the workspace gates.
 exclude = ["tools/loro-diff"]
 resolver = "3"
@@ -75,7 +75,12 @@ redb = "5.0.0"
 # Product viewer: each text entry with live interest keeps a rope (roughly its
 # UTF-8 bytes plus a small tree overhead per chunk), charged to the view budget.
 # Rope positions count Unicode scalars, matching F1.
+# deve-editor holds two: the host's text and the text on screen. They share
+# nodes, so the second costs only the nodes that differ (docs/work/6a-editor.md).
 ropey = "1.6.1"
+# Grapheme and word boundaries (UAX #29) for deve-editor. Static tables in the
+# binary, no heap, no dependencies of its own.
+unicode-segmentation = "1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
