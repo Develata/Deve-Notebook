@@ -2,6 +2,7 @@
 // Left out: the limit on the number of entries, and the leases. Added: the order
 // of use, and `retain`.
 //! A store of a fixed size in bytes that drops what was used longest ago.
+//! Formulas and glyphs have separate stores and separate budgets.
 
 use std::{
     collections::{BTreeMap, HashMap},

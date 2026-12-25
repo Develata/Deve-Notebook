@@ -4,6 +4,40 @@ use std::sync::Arc;
 
 use crate::geometry::{Length, Size};
 
+/// Red, green, blue and opacity. Channels are straight, from 0 to 255.
+pub type Color = [u8; 4];
+
+/// Every paint of a view. None influences the size or position of anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Palette {
+    /// Behind the whole viewport.
+    pub paper: Color,
+    /// Ordinary text and formulas.
+    pub text: Color,
+    /// Syntax and addresses.
+    pub faint: Color,
+    /// Links in text and formulas.
+    pub link: Color,
+    /// Inline and block code.
+    pub code: Color,
+    /// Behind code and table headings.
+    pub panel: Color,
+    /// Rules, grid lines and bars of plain quotes.
+    pub rule: Color,
+    /// Errors in the source or its preview.
+    pub error: Color,
+    /// Task boxes and bullets.
+    pub accent: Color,
+    /// In the order of [`Settings::alerts`].
+    pub alerts: [Color; 5],
+    /// An external that has no size yet.
+    pub placeholder: Color,
+    /// The panel of a floating preview.
+    pub floating: Color,
+    /// Opacity of the last good preview when the current one failed.
+    pub dimmed: u8,
+}
+
 /// How much of the source a view shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Mode {
@@ -82,6 +116,8 @@ pub enum TableSource {
 /// What a host chooses for a view. A change applies with the next update.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
+    /// Every colour.
+    pub palette: Palette,
     /// How much of the source is shown.
     pub mode: Mode,
     /// In [`Mode::Live`].

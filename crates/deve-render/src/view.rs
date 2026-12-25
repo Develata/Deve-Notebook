@@ -15,6 +15,7 @@ use crate::{
     changes::{Affinity, Pos},
     document::{Block, BlockId, Document, DocumentId, TextRevision},
     externals::{ExternalId, Externals},
+    fonts::Book,
     frame::{
         Align, Anchor, Input, Progress, Report, Scroll, ScrollState, Stale, Stamp, UpdateError,
         ViewId,
@@ -114,6 +115,7 @@ pub struct View {
     /// The text of the last update or [`View::follow`].
     revision: TextRevision,
     settings: Option<(Settings, Definitions)>,
+    book: Option<Arc<Book>>,
     viewport: Size,
     /// The text area: its left edge in the viewport, and its width.
     area: (f32, f32),
@@ -185,6 +187,7 @@ impl View {
             stamp: None,
             revision: doc.revision(),
             settings: None,
+            book: None,
             viewport: Size::default(),
             area: (0.0, 0.0),
             slots: Vec::new(),
@@ -465,6 +468,15 @@ impl View {
 
     // ---- What the queries read ----
 
+    pub(crate) fn painting(&self) -> (&Settings, Size, &Arc<Book>) {
+        let (settings, _) = self.settings.as_ref().expect("the view was updated");
+        (
+            settings,
+            self.viewport,
+            self.book.as_ref().expect("the view was updated"),
+        )
+    }
+
     pub(crate) fn slots(&self) -> &[Slot] {
         &self.slots
     }
@@ -653,10 +665,20 @@ impl View {
         let room = (wide - 2.0 * metrics.margin.get()).max(0.0);
         let width = room.min(metrics.column.get());
         let area = ((wide - width) / 2.0, width);
+        // A change of ink changes the answer to paint, never a height or a shot.
+        if let Some((settings, _)) = &mut self.settings {
+            self.is_news |= settings.palette != input.settings.palette;
+            settings.palette = input.settings.palette;
+        }
+        let same_fonts = self
+            .book
+            .as_ref()
+            .is_some_and(|b| Arc::ptr_eq(b, &res.fonts.book));
         let has_same = |old: &(Settings, Definitions)| old.0 == *input.settings;
-        let is_set = self.settings.as_ref().is_some_and(has_same);
+        let is_set = same_fonts && self.settings.as_ref().is_some_and(has_same);
         let mut says_other = false;
         if !is_set {
+            self.book = Some(Arc::clone(&res.fonts.book));
             let definitions = res.math.definitions(&input.settings.macros);
             let is_same = |old: &(Settings, Definitions)| old.1.is(&definitions);
             says_other = !self.settings.as_ref().is_some_and(is_same);

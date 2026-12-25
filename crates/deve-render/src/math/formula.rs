@@ -122,12 +122,18 @@ pub(crate) enum Face {
     Host(char),
 }
 
+/// One step of a drawing path. Points are pairs of x and y coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Segment {
+pub enum Segment {
+    /// Begin a subpath at the point.
     Move([f32; 2]),
+    /// Draw a straight line to the point.
     Line([f32; 2]),
+    /// Draw a quadratic Bézier with a control point and an end point.
     Quad([f32; 2], [f32; 2]),
+    /// Draw a cubic Bézier with two control points and an end point.
     Cubic([f32; 2], [f32; 2], [f32; 2]),
+    /// Return to the start of the subpath.
     Close,
 }
 
@@ -216,7 +222,6 @@ impl Formula {
     }
 
     /// Its pieces with their items.
-    #[cfg(test)]
     pub(crate) fn parts(&self) -> impl Iterator<Item = (&Piece, &[Item])> {
         let ends = self.pieces.iter().skip(1).map(|piece| piece.from as usize);
         let ends = ends.chain([self.items.len()]);

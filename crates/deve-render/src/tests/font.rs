@@ -142,8 +142,20 @@ impl Made {
         }
         if self.has_colours {
             let mut colr = Out::default();
-            colr.u16(0).u16(0).u32(14).u32(14).u16(0);
+            // One layer in the first glyph. All the rest are plain outlines.
+            colr.u16(0).u16(1).u32(14).u32(20).u16(1);
+            colr.u16(1).u16(0).u16(1).u16(1).u16(0);
+            let mut cpal = Out::default();
+            // One palette with one translucent red in BGRA order.
+            cpal.u16(0)
+                .u16(1)
+                .u16(1)
+                .u16(1)
+                .u32(14)
+                .u16(0)
+                .u32(0x0020_ff80);
             tables.insert(0, (*b"COLR", colr));
+            tables.insert(0, (*b"CPAL", cpal));
         }
         tables.sort_by_key(|t| t.0);
         let mut file = Out::default();

@@ -274,6 +274,7 @@ pub(crate) fn lay_out(
         fonts,
         math,
         externals,
+        ..
     } = res;
     let host = &*fonts;
     let (mut used, nothing) = (Vec::new(), Uses::default());

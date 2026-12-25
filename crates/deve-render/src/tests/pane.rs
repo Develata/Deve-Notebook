@@ -19,7 +19,14 @@ use crate::{
 };
 
 pub(super) fn resources() -> Resources {
-    Resources::new(font::fonts(), Limits { formulas: 1 << 20 }).unwrap()
+    Resources::new(
+        font::fonts(),
+        Limits {
+            formulas: 1 << 20,
+            glyphs: 1 << 20,
+        },
+    )
+    .unwrap()
 }
 
 pub(super) fn before(offset: usize) -> Pos {

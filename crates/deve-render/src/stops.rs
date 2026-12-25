@@ -192,6 +192,26 @@ impl Laid {
         &self.sheet.cells[cells.start as usize..cells.end as usize]
     }
 
+    /// The spans of the cells that begin in `shown` in one row, in visual
+    /// order. A mark, a selection and the background of code all need the
+    /// same joins, also where the text changes direction.
+    pub fn spans(&self, row: usize, shown: &Range<u32>, parts: &mut Vec<(f32, f32)>) {
+        let cells = self.cells(row);
+        let from = cells.partition_point(|c| c.start < shown.start);
+        let to = cells.partition_point(|c| c.start < shown.end);
+        let selected = cells[from..to.max(from)].iter();
+        parts.clear();
+        parts.extend(selected.map(|cell| (cell.left, cell.right)));
+        parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        parts.dedup_by(|next, last| {
+            let meets = next.0 <= last.1;
+            if meets {
+                last.1 = last.1.max(next.1);
+            }
+            meets
+        });
+    }
+
     /// Where cell `cell` of a row ends in the text.
     pub fn cell_end(&self, row: usize, cell: usize) -> u32 {
         let next = self.cells(row).get(cell + 1);

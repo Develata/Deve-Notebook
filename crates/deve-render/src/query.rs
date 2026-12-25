@@ -719,16 +719,27 @@ impl<'a> Layout<'a> {
         laid.map(|laid| &**laid).ok_or(QueryError::NoSuchPlace)
     }
 
-    /// The rows on screen.
-    fn rows(&self) -> impl Iterator<Item = OnScreen<'a>> + use<'a> {
+    /// Fills both layers for this viewport. The list keeps its storage for the
+    /// next frame. Draw the host's selections between them and the caret last.
+    pub fn paint(&self, out: &mut crate::DisplayList) {
+        out.paint(self.view, self.visible().map(|(_, top, laid)| (top, laid)));
+    }
+
+    /// The blocks on screen, also when only their padding is visible.
+    fn visible(&self) -> impl Iterator<Item = (usize, Units, &'a Laid)> + use<'a> {
         let view = self.view;
         let below = |y: Units| y < view.screen();
         let first = view.heights().at(view.top());
         let blocks = std::iter::successors(first, |block| view.heights().below(*block));
         let blocks = blocks.map(|block| (block, view.heights().before(block).height - view.top()));
         let blocks = blocks.take_while(move |(_, top)| below(*top));
-        let blocks = blocks.filter_map(move |(block, top)| Some((block, top, view.laid(block)?)));
-        blocks.flat_map(move |(block, top, laid)| {
+        blocks.filter_map(move |(block, top)| Some((block, top, view.laid(block)?.as_ref())))
+    }
+
+    /// The rows on screen.
+    fn rows(&self) -> impl Iterator<Item = OnScreen<'a>> + use<'a> {
+        let view = self.view;
+        self.visible().flat_map(move |(block, top, laid)| {
             laid.rows_in(-top..view.screen() - top)
                 .map(move |row| OnScreen {
                     block,
@@ -810,19 +821,8 @@ impl<'a> Layout<'a> {
     /// The rectangles of the cells of a row that begin in `shown`, from left to
     /// right. Neighbours are one.
     fn parts(&self, row: OnScreen<'_>, shown: &Range<u32>, out: &mut Vec<Rect>) {
-        let cells = row.laid.cells(row.row);
-        let from = cells.partition_point(|c| c.start < shown.start);
-        let to = cells.partition_point(|c| c.start < shown.end);
-        let parts = cells[from..to.max(from)].iter();
-        let mut parts: Vec<(f32, f32)> = parts.map(|cell| (cell.left, cell.right)).collect();
-        parts.sort_by(|a, b| a.0.total_cmp(&b.0));
-        parts.dedup_by(|next, last| {
-            let meets = next.0 <= last.1;
-            if meets {
-                last.1 = last.1.max(next.1);
-            }
-            meets
-        });
+        let mut parts = Vec::new();
+        row.laid.spans(row.row, shown, &mut parts);
         let rects = parts
             .iter()
             .map(|(left, right)| self.rect(row, *left, *right));

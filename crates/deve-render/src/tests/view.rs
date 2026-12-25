@@ -450,7 +450,7 @@ fn an_offset_that_is_none_is_refused_and_nothing_changes() {
 /// With nothing to draw with and nowhere to draw.
 #[test]
 fn no_fonts_and_no_room() {
-    let limits = Limits { formulas: 0 };
+    let limits = Limits::default();
     let none = Resources::new(Vec::new(), limits).unwrap();
     let none = Rc::new(RefCell::new(none));
     let text = "# a中\n\n- $x^2$ word\n\n$$\\frac{a}{b}$$\n\n> אב c\n";

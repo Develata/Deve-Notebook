@@ -1,5 +1,10 @@
 //! The host's fonts, and which of them draws a character.
 
+mod book;
+pub(crate) use book::Book;
+#[cfg(test)]
+pub(crate) use book::MATH;
+
 use std::{collections::HashMap, sync::Arc};
 
 use cosmic_text::{
@@ -74,9 +79,9 @@ const MOST_CHOICES: usize = 1 << 14;
 /// Kinds of text that are known at once. A set of metrics has at most 32.
 const MOST_WANTED: usize = 256;
 
-/// The place of a face in [`Fonts`].
+/// A face in a [`crate::DisplayList`], valid with that list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) struct FaceId(pub u16);
+pub struct FaceId(pub(crate) u16);
 
 /// The place of a [`Wanted`] in [`Fonts`]. Good until [`Fonts::trim`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -104,8 +109,7 @@ pub(crate) struct Choice {
 
 struct Face {
     id: fontdb::ID,
-    data: FontData,
-    index: u32,
+    font: Font,
     /// Its name for cosmic-text, which no other face has.
     name: Box<str>,
     slanted: bool,
@@ -143,10 +147,8 @@ pub(crate) struct Work {
 /// - cosmic-text can load every face. It would panic otherwise.
 /// - The last family is the built-in one, so there is always a face.
 pub(crate) struct Fonts {
-    system: FontSystem,
-    faces: Vec<Face>,
-    /// In the order of the host's list, by the first face of each.
-    families: Vec<Family>,
+    pub(crate) system: FontSystem,
+    pub(crate) book: Arc<Book>,
     /// The first built-in face, which knows the levels and words of a text.
     reader: FaceId,
     wanted: Vec<Wanted>,
@@ -206,8 +208,7 @@ impl Fonts {
         }
         Ok(Self {
             system,
-            faces,
-            families,
+            book: Arc::new(Book::new(faces, families)),
             reader,
             wanted: Vec::new(),
             chosen: HashMap::new(),
@@ -248,7 +249,10 @@ impl Fonts {
         });
         let face = Face {
             id,
-            index,
+            font: Font {
+                data: Arc::clone(&data),
+                index,
+            },
             name: name.into(),
             slanted: info.style != Slant::Normal,
             weight: info.weight.0,
@@ -259,7 +263,6 @@ impl Fonts {
             em,
             ascent: sizes.ascent / em,
             descent: -sizes.descent / em,
-            data: Arc::clone(&data),
         };
         Ok((face, names))
     }
@@ -303,7 +306,7 @@ impl Fonts {
         let whole = match picture {
             true => {
                 let mut coloured = self.in_order(wanted).filter(|c| {
-                    let face = &self.faces[c.face.0 as usize];
+                    let face = &self.book.faces[c.face.0 as usize];
                     face.has_colours && has_all(self, *c)
                 });
                 coloured.next().or_else(|| all.next())
@@ -332,7 +335,7 @@ impl Fonts {
     fn family(&self, wanted: WantedId) -> usize {
         let name = &self.wanted[wanted.0 as usize].family;
         let is_it = |f: &Family| f.names.iter().any(|n| n.eq_ignore_ascii_case(name));
-        self.families.iter().position(is_it).unwrap_or(0)
+        self.book.families.iter().position(is_it).unwrap_or(0)
     }
 
     /// The nearest face of each family: of the one that is wanted, and then of
@@ -340,7 +343,7 @@ impl Fonts {
     fn in_order(&self, wanted: WantedId) -> impl Iterator<Item = Choice> + '_ {
         let first = self.family(wanted);
         std::iter::once(first)
-            .chain((0..self.families.len()).filter(move |f| *f != first))
+            .chain((0..self.book.families.len()).filter(move |f| *f != first))
             .map(move |f| self.nearest(f, wanted))
     }
 
@@ -353,16 +356,16 @@ impl Fonts {
             None => face.weight,
         };
         let distance = |id: &&FaceId| {
-            let face = &self.faces[id.0 as usize];
+            let face = &self.book.faces[id.0 as usize];
             let slant = face.slanted != wanted.slanted;
             (slant, weight(face).abs_diff(wanted.weight))
         };
-        let id = *self.families[family]
+        let id = *self.book.families[family]
             .faces
             .iter()
             .min_by_key(distance)
             .expect("no family is empty");
-        let face = &self.faces[id.0 as usize];
+        let face = &self.book.faces[id.0 as usize];
         Choice {
             face: id,
             weight: weight(face),
@@ -372,8 +375,8 @@ impl Fonts {
     }
 
     fn font(&self, face: FaceId) -> FontRef<'_> {
-        let face = &self.faces[face.0 as usize];
-        FontRef::from_index((*face.data).as_ref(), face.index).expect("read once already")
+        let face = &self.book.faces[face.0 as usize];
+        FontRef::from_index((*face.font.data).as_ref(), face.font.index).expect("read once already")
     }
 
     fn has(&self, face: FaceId, c: char) -> bool {
@@ -385,14 +388,14 @@ impl Fonts {
         let font = self.font(face);
         let sizes = font.glyph_metrics(Size::unscaled(), LocationRef::default());
         let width = sizes.advance_width(glyph(&font, c)?)?;
-        Some(width / self.faces[face.0 as usize].em)
+        Some(width / self.book.faces[face.0 as usize].em)
     }
 
     /// Above and below the baseline for the lines of `wanted`, in em. It is that
     /// of the family and not of the face that a character comes from.
     pub(crate) fn extent(&self, wanted: WantedId) -> (f32, f32) {
         let choice = self.nearest(self.family(wanted), wanted);
-        let face = &self.faces[choice.face.0 as usize];
+        let face = &self.book.faces[choice.face.0 as usize];
         // A font may say anything here. The line keeps its height in any case.
         let sane = |size: f32| size.clamp(0.0, 2.0);
         (sane(face.ascent), sane(face.descent))
@@ -407,17 +410,17 @@ impl Fonts {
     /// The face that cosmic-text took a glyph from. It is `expected`, but for a
     /// mark that no face has together with its character.
     pub(crate) fn face_of(&self, id: fontdb::ID, expected: FaceId) -> FaceId {
-        if self.faces[expected.0 as usize].id == id {
+        if self.book.faces[expected.0 as usize].id == id {
             return expected;
         }
-        let at = self.faces.iter().position(|f| f.id == id);
+        let at = self.book.faces.iter().position(|f| f.id == id);
         at.map_or(expected, |at| FaceId(at as u16))
     }
 
     /// The size of a glyph for a formula, which asks for no family.
     pub(crate) fn host_glyph(&self, c: char) -> Option<HostGlyph> {
         let id = self.host_face(c)?;
-        let face = &self.faces[id.0 as usize];
+        let face = &self.book.faces[id.0 as usize];
         Some(HostGlyph {
             width: self.width(id, c)?,
             ascent: face.ascent,
@@ -427,14 +430,18 @@ impl Fonts {
 
     /// The first face of the list that has `c`.
     pub(crate) fn host_face(&self, c: char) -> Option<FaceId> {
-        let faces = self.families.iter().flat_map(|f| &f.faces);
-        faces.copied().find(|face| self.has(*face, c))
+        self.book.host_face(c)
+    }
+
+    pub(crate) fn color_face(&self, id: FaceId) -> Option<fontdb::ID> {
+        let face = self.book.faces.get(usize::from(id.0))?;
+        face.has_colours.then_some(face.id)
     }
 
     /// The levels of `text` and its words, without glyphs to draw. `text` must
     /// have no character that separates paragraphs.
     pub(crate) fn words(&mut self, text: &str) -> ShapeLine {
-        let name = &self.faces[self.reader.0 as usize].name;
+        let name = &self.book.faces[self.reader.0 as usize].name;
         let attrs = AttrsList::new(&Attrs::new().family(Name::Name(name)));
         ShapeLine::new(&mut self.system, text, &attrs, Shaping::Basic, 1)
     }
@@ -450,7 +457,7 @@ impl Fonts {
     ) -> Vec<ShapeGlyph> {
         self.work.shaped += 1;
         self.work.bytes += range.len() as u64;
-        let face = &self.faces[choice.face.0 as usize];
+        let face = &self.book.faces[choice.face.0 as usize];
         let attrs = Attrs::new()
             .family(Name::Name(&face.name))
             .weight(Weight(choice.weight))
@@ -466,7 +473,7 @@ impl Fonts {
     }
 
     fn stretch(&self, face: FaceId) -> Stretch {
-        let id = self.faces[face.0 as usize].id;
+        let id = self.book.faces[face.0 as usize].id;
         self.system
             .db()
             .face(id)
