@@ -13,7 +13,7 @@ use crate::{
     externals::{ExternalKind, ExternalState},
     frame::{Anchor, Millis, Scroll, Selection},
     geometry::Size,
-    preview::PreviewState::{Current, Waiting},
+    preview::PreviewState::{self, Current, Waiting},
     settings::{
         Mode::{Live, Preview, Source},
         TableSource,
@@ -188,6 +188,24 @@ fn after_too_many_edits_it_is_pressed_anew() {
     assert_eq!(revealed(&pane), 3..5);
 }
 
+/// Heights that are found while the numbers are held are for those numbers, and so
+/// the next update takes them.
+#[test]
+fn heights_are_found_once_while_numbers_are_held() {
+    let equation = "$$\\begin{equation}a\\end{equation}$$\n\n";
+    let mut pane = Pane::new(&equation.repeat(9), Live, 300.0, 40.0);
+    pane.update(Scroll::Keep);
+    pane.is_down = true;
+    pane.update(Scroll::Keep);
+    pane.edit(0..0, equation);
+    pane.update(Scroll::Keep);
+    pane.finish();
+    pane.update(Scroll::Keep);
+    let work = pane.view.work();
+    pane.finish();
+    assert_eq!(pane.view.work(), work);
+}
+
 /// The formulas of the blocks that stay keep their numbers, others have none, and
 /// all are counted at the release.
 #[test]
@@ -249,6 +267,70 @@ fn numbers_wait_for_the_release() {
     assert_eq!(shown(&pane)[..3], [one, two, three]);
 }
 
+/// What `advance` found before the press can be of a new size, and is not taken
+/// then.
+#[test]
+fn what_was_found_before_the_press_is_not_taken() {
+    let many = "x\n\n".repeat(200);
+    let text = format!("![a](a.png)\n\n{many}![a](a.png)");
+    let mut pane = Pane::new(&text, Live, 300.0, 300.0);
+    let a = pane.update(Scroll::Keep).wanted[0];
+    pane.res.borrow_mut().set_external(a, ready(90.0)).unwrap();
+    pane.finish();
+    pane.is_down = true;
+    for scroll in [Scroll::Keep, by(1.0e6)] {
+        pane.update(scroll);
+        pane.view.assert_sound();
+    }
+    assert!(pane.screen().last().unwrap().1.height < 90.0);
+}
+
+/// There is nothing to hold before the first update, nor after a pane was hidden.
+#[test]
+fn the_first_update_takes_its_inputs() {
+    let mut pane = Pane::new("a\n\nb", Live, 300.0, 300.0);
+    pane.is_down = true;
+    for at in [0, 3] {
+        pane.selections = vec![caret(after(at))];
+        for _ in 0..2 {
+            pane.update(Scroll::Keep);
+            assert_eq!(revealed(&pane).start, at);
+        }
+        pane.view.follow(&pane.doc).unwrap();
+    }
+}
+
+/// What is not on screen at a new width is held as before.
+#[test]
+fn a_new_width_ends_nothing() {
+    let text = format!("{}![a](a.png)", "x\n\n".repeat(50));
+    let mut pane = Pane::new(&text, Live, 300.0, 100.0);
+    pane.update(Scroll::Keep);
+    pane.finish();
+    let a = pane.update(Scroll::Keep).wanted[0];
+    pane.is_down = true;
+    pane.update(Scroll::Keep);
+    pane.res.borrow_mut().set_external(a, ready(90.0)).unwrap();
+    pane.size = Size::new(200.0, 100.0).unwrap();
+    pane.update(Scroll::Keep);
+    pane.update(by(1.0e6));
+    assert!(pane.screen().last().unwrap().1.height < 90.0);
+}
+
+#[test]
+fn text_at_an_end_of_a_selection_is_outside() {
+    let mut pane = Pane::new("a\n\nb\n\nc", Live, 300.0, 300.0);
+    pane.selections = select(3, 4);
+    pane.update(Scroll::Keep);
+    pane.is_down = true;
+    for (at, text) in [(4, "\n\nx"), (3, "x\n\n")] {
+        pane.edit(at..at, text);
+        pane.update(Scroll::Keep);
+        let own = revealed(&pane);
+        assert_eq!(pane.doc.text()[own].trim_end(), "b");
+    }
+}
+
 /// An image that was not shown before comes with the state that it has, and keeps
 /// that.
 #[test]
@@ -289,26 +371,67 @@ fn named(pane: &Pane) -> String {
     seen
 }
 
-/// A view with the pointer down shows the same as one that gets nothing but the
-/// inputs from before.
-#[test]
-fn a_held_view_is_as_before() {
+/// The same page without equation numbers.
+fn plain(text: &str) -> String {
+    let more = [
+        (r"\begin{equation}", ""),
+        (r"\end{equation}", ""),
+        (r"\label{a}", ""),
+        (r"\label{b}", ""),
+        (r"\tag{T}", ""),
+        (r"\eqref{a}", "x"),
+        (r"\ref{b}+\ref{a}", "y"),
+    ];
+    let text = text.to_owned();
+    more.iter()
+        .fold(text, |text, (old, new)| text.replace(old, new))
+}
+
+/// Takes the selections of `one`, but with the head of `free`, since the line of the
+/// head is the one that stays, also while the pointer is down.
+fn drag(held: &mut Pane, free: &Pane, one: &Act) {
+    act(held, one);
+    let Some(main) = free.selections.first() else {
+        return held.selections.clear();
+    };
+    match held.selections.first_mut() {
+        Some(first) => first.head = main.head,
+        None => held.selections.push(*main),
+    }
+}
+
+/// A view with the pointer down shows the same as a twin that gets the same edits,
+/// movements and settings, and nothing of the selections and states since the press.
+fn a_held_view_is_as_its_twin(seed: u64, cases: u32) {
     let modes = prop::sample::select(vec![Live, Live, Preview, Source]);
-    let one = || prop::collection::vec(acts(), 0..8);
-    let input = (any_page(20), modes, one(), any::<bool>(), one());
-    let run = runner(0x6a_0061, 500).run(&input, |(text, mode, first, is_known, second)| {
+    let few = || prop::collection::vec(acts(), 0..8);
+    let start = (any_page(20), modes, any::<[bool; 2]>());
+    let run = runner(seed, cases).run(&(start, few(), few()), |(start, first, second)| {
+        // Edits change numbers, which the twin does not hold.
+        let (text, mode, [is_known, has_edits]) = start;
+        let text = if has_edits { plain(&text) } else { text };
         let new = || Pane::with(&Rc::new(RefCell::new(resources())), &text, mode, 80.0, 60.0);
         let mut both = [new(), new()];
         for pane in &mut both {
             pane.update(Scroll::Keep);
             for one in &first {
-                if !matches!(one, Act::Pointer(_)) {
-                    let scroll = act(pane, one);
-                    pane.update(scroll);
-                }
+                let one = match one {
+                    Act::Pointer(_) => continue,
+                    Act::Edit(a, l, text) if has_edits => &Act::Edit(*a, *l, plain(text)),
+                    one => one,
+                };
+                let scroll = act(pane, one);
+                pane.update(scroll);
             }
             if is_known {
                 pane.finish();
+            }
+            // They follow an edit as what is held does.
+            for selection in &mut pane.selections {
+                let ends = [selection.anchor.offset, selection.head.offset];
+                let (start, end) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
+                selection.head = after(start);
+                selection.anchor = if start < end { before(end) } else { after(end) };
             }
             // Every preview has its turn before the press.
             pane.pause = 100;
@@ -316,37 +439,75 @@ fn a_held_view_is_as_before() {
         }
         let [held, free] = &mut both;
         prop_assert_eq!(named(held), named(free));
+        let shown = held.view.externals();
         held.is_down = true;
         held.update(Scroll::Keep);
+        let mut is_edited = false;
         for one in &second {
             let mut scroll = Scroll::Keep;
             match one {
-                Act::Caret(_) | Act::Touch(_) => _ = act(held, one),
+                Act::Caret(_) | Act::Touch(_) => drag(held, free, one),
                 Act::State(which, state) => {
                     let mut res = held.res.borrow_mut();
                     let all = res.externals(held.doc.id());
-                    let all: Vec<_> = all.filter(|id| held.view.is_held(*id)).collect();
+                    let all: Vec<_> = all
+                        .filter(|id| shown.contains(id) || held.view.is_held(*id))
+                        .collect();
                     if !all.is_empty() {
                         let _ = res.set_external(all[which.index(all.len())], *state);
                     }
                 }
-                // Far away the heights are estimates, and then it counts from which
-                // line one goes.
-                Act::Move(y) if !is_known && y.abs() > held.size.height() => {}
-                Act::Move(_) | Act::Around(..) | Act::To(..) | Act::Advance(_) => {
+                Act::Edit(..) | Act::Type(_) if has_edits => {
+                    is_edited = true;
+                    // What is typed goes to the place that both have.
+                    let head = free.selections.first().map(|main| main.head.offset);
+                    for pane in [&mut *held, &mut *free] {
+                        match (one, head) {
+                            (Act::Edit(at, len, text), _) => {
+                                act(pane, &Act::Edit(*at, *len, plain(text)));
+                            }
+                            (Act::Type(text), Some(at)) => pane.edit(at..at, text),
+                            _ => {}
+                        }
+                    }
+                    // One that was replaced is a caret behind the new text.
+                    for selection in &mut free.selections {
+                        if selection.anchor.offset < selection.head.offset {
+                            selection.anchor = selection.head;
+                        }
+                    }
+                }
+                Act::Edit(..) | Act::Type(_) | Act::Pause(_) | Act::Pointer(_) | Act::Follow => {}
+                _ => {
                     act(held, one);
                     scroll = act(free, one);
                 }
-                _ => {}
             }
             held.update(scroll);
             free.update(scroll);
             held.view.assert_sound();
+            // The twin draws the previews of another source.
+            let is_current = |one: &Option<PreviewState>| one.is_none_or(|one| one == Current);
+            let [own, other] = [held.view.states(), free.view.states()];
+            if is_edited && !(own == other && own.iter().all(is_current)) {
+                return Ok(());
+            }
             prop_assert_eq!(named(held), named(free), "after {:?}", one);
         }
         Ok(())
     });
     run.unwrap();
+}
+
+#[test]
+fn a_held_view_is_as_before() {
+    a_held_view_is_as_its_twin(0x6a_0061, 500);
+}
+
+#[test]
+#[ignore = "heavy: run in release at acceptance"]
+fn heavy_a_held_view_is_as_before() {
+    a_held_view_is_as_its_twin(0x6a_0063, 50_000);
 }
 
 /// A point that is not on the text any more is no reason to move.

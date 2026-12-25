@@ -29,10 +29,6 @@ impl Reveal {
         cells: bool,
     ) -> Self {
         let len = body.len as usize;
-        let is_around = |t: &Range<usize>| t.start <= at && t.end >= at + len;
-        if touches.iter().any(is_around) && len > 0 {
-            return Self::All;
-        }
         let own = |t: &Range<usize>| t.start.saturating_sub(at)..t.end.saturating_sub(at).min(len);
         match body.kind {
             Kind::Paragraph | Kind::Blank { .. } => {

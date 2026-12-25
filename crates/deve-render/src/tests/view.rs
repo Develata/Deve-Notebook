@@ -475,6 +475,8 @@ fn no_fonts_and_no_room() {
 #[derive(Clone, Debug)]
 pub(super) enum Act {
     Edit(f64, f64, String),
+    /// At the head of the main selection.
+    Type(&'static str),
     Move(f32),
     To(f64, Affinity, Align),
     Around(f32, f32),
@@ -500,8 +502,10 @@ pub(super) fn acts() -> impl Strategy<Value = Act> {
     let around = (-10.0..100.0f32, -10.0..100.0f32);
     let size = (0.0..150.0f32, 0.0..90.0f32);
     let mode = prop::sample::select(vec![Live, Preview, Source]);
+    let typed = vec!["x", "+y", "$", "$$", "\\", "\\foo ", " ", "\n", "|", "*"];
     prop_oneof![
         4 => (0.0..1.0f64, 0.0..0.3f64, any_page(4)).prop_map(|(a, l, t)| Act::Edit(a, l, t)),
+        4 => prop::sample::select(typed).prop_map(Act::Type),
         3 => (-150.0..150.0f32).prop_map(Act::Move),
         2 => to.prop_map(|(at, side, align)| Act::To(at, side, align)),
         1 => around.prop_map(|(x, y)| Act::Around(x, y)),
@@ -524,6 +528,12 @@ pub(super) fn act(pane: &mut Pane, act: &Act) -> Scroll {
     match act {
         Act::Edit(start, len, new) => {
             pane.edit(at(*start)..at((start + len).min(0.999)), new);
+        }
+        Act::Type(new) => {
+            if let Some(main) = pane.selections.first() {
+                let at = main.head.offset;
+                pane.edit(at..at, new);
+            }
         }
         Act::Move(y) => return by(*y),
         Act::To(part, affinity, align) => {
@@ -582,7 +592,8 @@ pub(super) fn seen(pane: &Pane) -> String {
     let float = layout.float();
     let float = float.map(|f| (f.range, f.state, f.rect.width, f.rect.height));
     let previews = (layout.companion(), float);
-    format!("{lines:#?} {links:?} {rects:?} {hits:?} {carets:?} {previews:?}")
+    let revealed = layout.revealed();
+    format!("{lines:#?} {links:?} {rects:?} {hits:?} {carets:?} {previews:?} {revealed:?}")
 }
 
 fn a_view_is_as_a_new_one(seed: u64, cases: u32) {
@@ -615,12 +626,23 @@ fn a_view_is_as_a_new_one(seed: u64, cases: u32) {
             if report.next_update.is_some() {
                 // Then every preview has its turn, and nothing is late.
                 let pause = std::mem::replace(&mut pane.pause, 100);
+                let old = report.stamp;
                 report = pane.update(Scroll::Keep);
                 pane.view.assert_sound();
-                now = seen(&pane);
+                let next = seen(&pane);
+                prop_assert!(report.stamp != old || next == now, "{:?}", one);
+                now = next;
                 pane.pause = pause;
             }
             prop_assert_eq!(report.next_update, None);
+            // The previews are within the text area.
+            let width = (pane.size.width() - 20.0).clamp(0.0, 400.0);
+            let left = (pane.size.width() - width) / 2.0;
+            let previews = [pane.show().companion(), pane.show().float()];
+            for rect in previews.into_iter().flatten().map(|one| one.rect) {
+                let is_in = rect.x > left - 0.01 && rect.x + rect.width < left + width + 0.01;
+                prop_assert!(is_in, "{:?}", rect);
+            }
             if pane.is_down {
                 // It shows what was before the press, and again the same for
                 // nothing.

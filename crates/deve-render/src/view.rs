@@ -519,10 +519,12 @@ impl View {
             let is_guess = self.heights.get(block).guesses > 0;
             assert!(!is_guess || basis.used.is_empty() && basis.externals.is_empty());
             assert!(self.agrees(&self.table, block, basis), "{block}");
+            assert!(self.is_as_held(basis), "{block}");
             let waits = self.heights.get(block).waits;
             assert_eq!(waits, u32::from(!is_guess && basis.is_waiting()), "{block}");
             if let Some(laid) = self.laid(block) {
                 assert!(self.agrees(&self.table, block, &laid.basis), "{block}");
+                assert!(self.is_as_held(&laid.basis), "{block}");
             }
             if let Some((_, basis)) = self.aside.heights.get(&block) {
                 assert!(self.agrees(self.newest(), block, basis), "{block}");
@@ -538,6 +540,12 @@ impl View {
     #[cfg(test)]
     pub(crate) fn is_past(&self) -> bool {
         self.both().any(Picture::is_past)
+    }
+
+    /// The states of the companion and the float, also if they are not on screen.
+    #[cfg(test)]
+    pub(crate) fn states(&self) -> [Option<crate::PreviewState>; 2] {
+        [&self.companion, &self.float].map(|one| one.as_ref().and_then(Picture::state))
     }
 
     /// The blocks that are laid out, for tests.

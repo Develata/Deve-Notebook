@@ -2,9 +2,10 @@
 //! source. The columns are 4 at either side wider than their text, and the rows 2
 //! above and below.
 
-use super::pane::{Pane, after, before, caret, point};
+use super::pane::{Pane, after, before, by, caret, point};
 use crate::{
     frame::{Scroll, Selection},
+    geometry::Size,
     query::Step,
     settings::{
         Mode::{self, Live, Preview, Source},
@@ -306,4 +307,14 @@ fn the_whole_table_is_source() {
     pane.settings.table = TableSource::Whole;
     pane.update(Scroll::Keep);
     assert_eq!(texts(&pane), source);
+}
+
+/// One cell can be off the screen beside another one that is on it.
+#[test]
+fn only_the_lines_on_screen_are_there() {
+    let mut pane = pane("|a<br>b<br>c|d|\n|-|-|\n", Live, 200.0);
+    pane.size = Size::new(220.0, 30.0).unwrap();
+    pane.update(by(25.0));
+    let text: Vec<_> = lines(&pane).into_iter().map(|line| line.0).collect();
+    assert_eq!(text, ["b", "c"]);
 }

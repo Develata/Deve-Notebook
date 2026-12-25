@@ -1,7 +1,7 @@
 # Phase 6a: `deve-render`
 
 - **Phase:** 6a, the library half that D112 starts beside the main line. The other half is `deve-editor` (`6a-editor.md`).
-- **Status:** R1, R2 and R3 are built; R8 is next. The heavy suites have not run since the repairs after the second review, and the four of R3 (displayed text, queries, and two of the view) not at all in release. The interface below is accepted, and the owner's questions are answered (D127, 2026-12-25; "Decided by the owner"). It gets no third review of its own: the review of 6a's final code covers it, and the repairs after the second review with it. "Numbers, labels and references" was written after D127 and before its code. Two reviews so far, both on 2026-12-25:
+- **Status:** R1, R2, R3, R5 and R8 are built; R4, R6 and R7 are left. The heavy suites have not run since the repairs after the second review. Those of R3 (four), R8 (one) and R5 (two) have not run in release at all. The interface below is accepted, and the owner's questions are answered (D127, 2026-12-25; "Decided by the owner"). It gets no third review of its own: the review of 6a's final code covers it, and the repairs after the second review with it. "Numbers, labels and references" was written after D127 and before its code. Two reviews so far, both on 2026-12-25:
   - Codex on `ecb8b36c9`: 18 blockers, eight of them in the interface.
   - Two fresh Opus agents on `03e086ce5`, one for the interface and one for the code. The one for the interface found two blockers, the one for the code four (a panic, the end of a comment, `\providecommand`, unfinished definitions). Each of the four failed a new test first. All findings are taken in below, but for one that is a known limit now. **This was no cross-model review:** the agents are of the same model family as the author. Codex's safety filter had stopped its run after nine minutes, without a report.
 - **Decided before this spec,** and cited here, not restated: ADR 0020 (the stack), ADR 0021 with D82 to D84 (live rendering, tables, previews, partial math), ADR 0022 §4 to §6 (dialect, activation, edits), ADR 0023 (platform conventions), ADR 0026 (the boundary, one layout, batched calls), D21 (math delimiters), D60 (pages), D66 (clicks and Backspace on a formula, late results), D68 (no measurement before 6a's acceptance), D87 (LaTeX is the reference), D127 (what this crate draws, and with what).
@@ -1099,7 +1099,7 @@ Composition is not an input yet ("Open: composition"), so what it does to the fl
 
 ### While the pointer is down
 
-**The update does not take the new inputs,** and that is all: the selections that reveal, the main selection of the previews, the table of the numbers and the states of the images stay those of the last update. What depends on them stays by itself, and what comes into view is laid out with them.
+**The update does not take the new inputs,** and that is all: the selections that reveal, the main selection of the previews, the table of the numbers and the states of the images stay those of the last update. What depends on them stays by itself, and what comes into view is laid out with them. The line that stays is still that of the head that the input names, so a drag scrolls around the pointer.
 
 - **The states** of images can change meanwhile, by the host or for another view. So at the press the view notes the ones that its blocks show, O(blocks). One that comes into view and is not among them has its state of now, which is then noted too.
 - **A preview** is not drawn anew, also not when its interval is over, and `next_update` is `None`: the release is an update anyway. If somebody else changes its source or its block, it stays as a picture, `Waiting`. Another width or other settings apply at once, so the previews of the held selection are then made anew.
@@ -1114,9 +1114,9 @@ Composition is not an input yet ("Open: composition"), so what it does to the fl
 - **The parts against a plain second reading** that marks lines one by one until nothing changes, over random texts and selections. Nothing is shown in half, and a paragraph with everything revealed shows its source.
 - **Every place** in a revealed block, a table and a cell has a caret and a name that leads back, by the tests of R3 with random selections. The row at a point of a table is found by a plain search over all rows.
 - **The columns** against a search for the level by halving.
-- **What is on screen equals what a new view shows** after any edits, movements, selections, states of images and settings, if no pointer is down and no preview waits or is dimmed.
-- **While the pointer is down,** the view equals a twin that got the same movements, and nothing of the selections and states since the press.
-- **A companion** equals the same block in `Preview`: its height, and what a `hit` finds at each of its points.
+- **What is on screen equals what a new view shows** after any edits, movements, selections, states of images and settings, if no pointer is down and no preview waits or is dimmed. Some of the edits type at the caret. Two updates with one stamp show the same, only what is shown is asked for, and a preview is never beside the text area.
+- **While the pointer is down,** the view equals a twin that gets the same edits, movements and settings, and nothing of the selections and states since the press. Pages with edits have no equation numbers there, and after an edit nothing is compared any more once a preview waits for the release; both have cases of their own.
+- **A companion** equals the same block in `Preview`: its height, and what a `hit` finds at a hundred of its points.
 - **The time** against a plain second model over random clocks: at most one try in an interval, `next_update` is later than `now`, and a host that only follows `next_update` sees the last change after one call.
 - The sequences B3, B4, "A caret between the cells" and "Image B in the place of image A".
 - Negative controls: planted defects, as for R3 and R8.

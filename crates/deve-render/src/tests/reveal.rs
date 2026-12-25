@@ -45,6 +45,10 @@ fn a_line_is_source_if_a_caret_touches_it() {
     assert_eq!(units("*a*\n¦\n*b*\n"), "a//b/");
     assert_eq!(units("*a*¦\n\n*b*\n"), "*a*//b/");
     assert_eq!(units("*a*\n\n¦*b*\n"), "a//*b*/");
+    // A line ending of two bytes is one, also with a caret inside of it.
+    assert_eq!(units("*a*\r¦\n*b*"), "*a*|b");
+    assert_eq!(units("*a*\r\n¦*b*"), "a|*b*");
+    assert_eq!(units("*a*\r¦*b*"), "a|*b*");
     // The blanks and the sign of a hard line ending are there too.
     assert_eq!(units("a¦  \nb"), "a  |b");
     assert_eq!(units("a¦\\\nb"), "a\\|b");
@@ -93,6 +97,19 @@ fn blocks_are_source_as_a_whole() {
     assert_eq!(units("- [x] a¦\n- *b*"), "- [x] a/b");
     assert_eq!(units("> *a*\n>¦\n> *b*"), "a/>/b");
     assert_eq!(units("¦- a\n\n***\n<!-- b -->\n¦"), "- a//***/<!-- b -->/");
+}
+
+/// An edit elsewhere lays out nothing but its own block.
+#[test]
+fn source_that_stays_is_not_laid_out_again() {
+    let mut pane = Pane::new("a\n\n*b*\n\nc", Live, 100.0, 500.0);
+    pane.selections = vec![caret(after(4))];
+    pane.update(Scroll::Keep);
+    let work = pane.view.work();
+    pane.edit(0..1, "x\n\ny");
+    pane.update(Scroll::Keep);
+    assert_eq!(pane.show().revealed(), [6..10]);
+    assert_eq!(pane.view.work(), work + 3);
 }
 
 #[test]

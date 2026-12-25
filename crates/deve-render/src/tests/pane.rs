@@ -126,8 +126,9 @@ impl Pane {
             }
         }
         for range in &mut self.reveal {
-            let [start, end] = [range.start, range.end].map(|at| self.doc.map(from, after(at)));
-            *range = start.unwrap().offset..end.unwrap().offset;
+            let map = |at| self.doc.map(from, at).unwrap().offset;
+            let start = map(after(range.start));
+            *range = start..map(before(range.end)).max(start);
         }
     }
 

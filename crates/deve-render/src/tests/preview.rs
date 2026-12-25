@@ -166,6 +166,123 @@ fn a_fence_has_its_companion_below_the_panel() {
     assert_eq!(companion(&pane).rect.height, 20.0);
 }
 
+/// A selection that goes on behind the block is not inside of it.
+#[test]
+fn a_selection_over_blocks_has_no_companion() {
+    let mut pane = pane("```mermaid\nx\n```\n\nb", Live, 200.0);
+    select(&mut pane, 11..16);
+    assert_eq!(states(&pane), [Some(Waiting), None]);
+    select(&mut pane, 11..19);
+    assert_eq!(states(&pane), [None, None]);
+}
+
+/// Its diagram is on screen, and so the host loads it before what is not.
+#[test]
+fn the_diagram_of_a_companion_comes_first() {
+    let many = "x\n\n".repeat(5);
+    let text = format!("![a](a.png)\n\n{many}```mermaid\ny\n```\n");
+    let mut pane = pane(&text, Live, 200.0);
+    pane.size = Size::new(220.0, 200.0).unwrap();
+    let a = pane.update(Scroll::Keep).wanted[0];
+    let at = text.find('y').unwrap();
+    pane.selections = vec![caret(after(at))];
+    let report = pane.update(super::pane::by(1.0e6));
+    assert_eq!((report.wanted.len(), report.wanted[1]), (2, a));
+}
+
+/// An edit before the block moves it with its room, and lays out nothing of it.
+#[test]
+fn a_companion_that_moves_is_not_laid_out_again() {
+    let mut pane = pane("a\n\n$$x$$\n\nb", Live, 200.0);
+    go(&mut pane, 4);
+    let work = pane.view.work();
+    pane.edit(0..1, "x\n\ny");
+    pane.update(Scroll::Keep);
+    assert_eq!(states(&pane), [Some(Current), None]);
+    assert_eq!(pane.view.work(), work + 3);
+}
+
+/// The stamp names all answers, and this one changes without anything else.
+#[test]
+fn a_float_that_is_drawn_late_is_news() {
+    let mut pane = pane("$x$ a", Live, 200.0);
+    pane.pause = 0;
+    pane.now = Millis(1_000);
+    go(&mut pane, 2);
+    pane.now.0 += 10;
+    pane.edit(2..2, "y");
+    let old = pane.update(Scroll::Keep);
+    assert_eq!(states(&pane), [None, Some(Waiting)]);
+    pane.now = old.next_update.unwrap();
+    let new = pane.update(Scroll::Keep);
+    assert_eq!(states(&pane), [None, Some(Current)]);
+    assert_ne!(old.stamp, new.stamp);
+}
+
+/// A source that shows nothing ends the picture before it, also if only the host
+/// can say so.
+#[test]
+fn a_blocked_diagram_forgets_the_last_picture() {
+    let mut pane = pane("```mermaid\na\n```\n\nb", Live, 200.0);
+    let state = |pane: &Pane, id, state| pane.res.borrow_mut().set_external(id, state).unwrap();
+    let size = Size::new(50.0, 100.0).unwrap();
+    let first = go(&mut pane, 11).wanted[0];
+    let room = companion(&pane).rect.height;
+    state(&pane, first, ExternalState::Ready { size });
+    pane.update(Scroll::Keep);
+    let height = companion(&pane).rect.height;
+    assert!(height > room);
+    pane.edit(11..11, "x");
+    let second = pane.update(Scroll::Keep).wanted[0];
+    assert_eq!(companion(&pane).rect.height, height);
+    state(&pane, second, ExternalState::Blocked);
+    pane.update(Scroll::Keep);
+    assert_eq!(states(&pane), [None, None]);
+    pane.edit(11..11, "y");
+    pane.update(Scroll::Keep);
+    let own = companion(&pane);
+    assert_eq!((own.state, own.rect.height), (Waiting, room));
+}
+
+/// The room goes with the companion, also if the text changes at the same time.
+#[test]
+fn a_block_without_the_caret_has_no_room() {
+    let text = "a\n\n$$x$$\n\nb";
+    let mut pane = pane(text, Live, 200.0);
+    go(&mut pane, 4);
+    pane.edit(0..1, "c");
+    go(&mut pane, 0);
+    pane.view.assert_sound();
+    let y = pane.y("b");
+    let mut new = self::pane(pane.doc.text(), Live, 200.0);
+    go(&mut new, 0);
+    assert_eq!(y, new.y("b"));
+}
+
+/// The image of a table is loaded for the companion alone. With another address
+/// nobody shows the first one.
+#[test]
+fn a_companion_lets_go_of_the_one_before() {
+    let text = "|![](a.png)|\n|-|\n";
+    let mut pane = pane(text, Live, 200.0);
+    pane.settings.table = TableSource::Whole;
+    let a = go(&mut pane, 6).wanted;
+    pane.edit(6..6, "b");
+    let b = pane.update(Scroll::Keep).wanted;
+    assert_eq!((a.len(), b.len()), (1, 1));
+    assert_ne!(a, b);
+}
+
+/// In a text area without a width a line from right to left is beside it.
+#[test]
+fn a_float_is_never_left_of_the_text() {
+    let mut pane = pane("\u{5d0}\u{5d1}$x$", Live, 0.0);
+    for at in 4..7 {
+        go(&mut pane, at);
+        assert_eq!(float(&pane).rect.x, 10.0);
+    }
+}
+
 /// Another place in it is the place in the source that it shows. Its links and
 /// images are there, and no other question leads into it.
 #[test]
@@ -319,11 +436,10 @@ fn a_companion_has_the_number_of_its_equation() {
 
 /// It is what the block shows in `Preview`: as high, and with the same places,
 /// objects and links at each point.
-#[test]
-fn a_companion_is_the_block_by_itself() {
+fn a_companion_is_the_same_as_its_block(seed: u64, cases: u32) {
     let found = std::cell::Cell::new(0);
     let input = (any_page(8), any_state(), 0.0..1.0f64, 40.0..300.0f32);
-    let run = runner(0x6a_0062, 1_500).run(&input, |(text, state, part, width)| {
+    let run = runner(seed, cases).run(&input, |(text, state, part, width)| {
         let res = Rc::new(RefCell::new(resources()));
         let [mut pane, mut alone] =
             [Live, Mode::Preview].map(|mode| Pane::with(&res, &text, mode, width, 5_000.0));
@@ -341,7 +457,8 @@ fn a_companion_is_the_block_by_itself() {
         let block = pane.view.block_at(own.range.start);
         let at = pane.view.slots()[block].at as usize;
         let source = pane.doc.source(&pane.doc.blocks()[block]);
-        if own.state != Current || own.range != (at..at + source.trim_end().len()) {
+        let end = at + source.trim_ascii_end().len();
+        if own.state != Current || own.range != (at..end) {
             return Ok(());
         }
         found.set(found.get() + 1);
@@ -350,7 +467,8 @@ fn a_companion_is_the_block_by_itself() {
         let down = own.rect.y - length(heights.before(block).height - alone.view.top());
         for i in 0..100 {
             let x = (i % 10) as f32 * width / 10.0;
-            let y = own.rect.y + ((i / 10) as f32 + 0.5) * own.rect.height / 10.0;
+            // Not at whole units: an edge that is one is rounded otherwise further down.
+            let y = own.rect.y + ((i / 10) as f32 + 0.4871) * own.rect.height / 10.0;
             let (hit, want) = (
                 pane.show().hit(point(x, y)),
                 alone.show().hit(point(x, y - down)),
@@ -364,7 +482,31 @@ fn a_companion_is_the_block_by_itself() {
         Ok(())
     });
     run.unwrap();
-    assert!(found.get() > 100, "{found:?}");
+    assert!(found.get() > cases / 15, "{found:?}");
+}
+
+#[test]
+fn a_companion_is_the_block_by_itself() {
+    a_companion_is_the_same_as_its_block(0x6a_0062, 1_500);
+}
+
+#[test]
+#[ignore = "heavy: run in release at acceptance"]
+fn heavy_a_companion_is_the_block_by_itself() {
+    a_companion_is_the_same_as_its_block(0x6a_0064, 50_000);
+}
+
+/// The links come in the order of the text, and those of the companion where its
+/// source ends.
+#[test]
+fn links_come_in_the_order_of_the_text() {
+    let text = "[a](1)\n\n[b](2)\n$$\\href{3}{c}$$\n[d](4)\n\n[e](5)";
+    let mut pane = pane(text, Live, 300.0);
+    for at in [text.find("$$").unwrap(), 0] {
+        go(&mut pane, at);
+        let links: Vec<_> = pane.show().links().map(|link| link.target).collect();
+        assert_eq!(links, ["1", "2", "3", "4", "5"]);
+    }
 }
 
 // ---- The float ----
@@ -461,6 +603,8 @@ fn a_float_is_not_wider_than_the_text() {
         go(&mut pane, before.len());
         let own = float(&pane).rect;
         assert_eq!((own.x, (own.width * 64.0).round() / 64.0), want, "{text}");
+        let row = &pane.view.float().unwrap().0.last().sheet.rows[0];
+        assert!((own.width - 8.0 - (row.right - row.left)).abs() < 0.01);
     }
 }
 
@@ -618,6 +762,9 @@ fn another_subject_and_other_settings_begin_anew() {
     let head = pane.selections[0].head.offset;
     assert_eq!(go(&mut pane, head).next_update, None);
     // A hidden pane forgets them.
+    pane.edit(head..head, "x");
+    let head = pane.selections[0].head.offset;
+    assert!(go(&mut pane, head).next_update.is_some());
     pane.view.follow(&pane.doc).unwrap();
     assert_eq!(go(&mut pane, head).next_update, None);
     assert_eq!(states(&pane), [None, Some(Current)]);

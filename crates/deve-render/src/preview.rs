@@ -180,7 +180,8 @@ pub(crate) struct Picture {
     /// Of a diagram: the source and the body of its block at the last try, since
     /// the host answers later, and often after the next letter.
     pub asked: Option<(String, Box<Body>)>,
-    /// What was good before that, if it was not good itself.
+    /// What was good before that, if it was not good itself. Else it would hold
+    /// images that nobody sees.
     good: Option<Shot>,
     /// The subject has another source now.
     is_late: bool,

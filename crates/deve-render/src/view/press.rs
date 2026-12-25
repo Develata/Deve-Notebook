@@ -99,6 +99,24 @@ impl View {
         })
     }
 
+    /// The images and diagrams that the blocks and previews show.
+    #[cfg(test)]
+    pub(crate) fn externals(&self) -> Vec<ExternalId> {
+        let own = self.both().map(|one| &one.last().basis);
+        let all = self.bases.iter().chain(own);
+        all.flat_map(|basis| basis.externals.iter().map(|seen| seen.id))
+            .collect()
+    }
+
+    /// Whether what a layout shows is what is held.
+    #[cfg(test)]
+    pub(super) fn is_as_held(&self, basis: &Basis) -> bool {
+        self.looks().is_none_or(|looks| {
+            let mut all = basis.externals.iter();
+            all.all(|seen| looks.get(&seen.id) == Some(&seen.look))
+        })
+    }
+
     /// Whether the look of this one is held.
     #[cfg(test)]
     pub(crate) fn is_held(&self, id: ExternalId) -> bool {
