@@ -211,3 +211,9 @@ cargo test --locked -p deve-ledger --features store,testkit,store-metrics --test
 ```
 
 Matrix lint checks the binding only. Linux, complete crate and workspace suites, lane execution and completion of the joint review are for integration. Commit, open, close and memory measurements are reserved for acceptance. For `B` ledger blocks, the checksum payload is `16 × B` bytes and the file holds `16 × (B + 1)` bytes including its checksum. This excludes allocator overhead, temporary resize space, I/O buffers and scratch for unaligned requests.
+
+### The old-store check, 2026-12-25
+
+Qwen4-Max via Qoder (xhigh requested) read the code and its H1–H3 arguments together, including the follow-up through `c54e15564`. The reviewer found no remaining blocker in the supplied code under those hypotheses. The review was static. Resource and environment checks need execution. On macOS arm64, `check --no-reuse --row ipc_damaged_page_stops_host` ran the required host case at that commit. An independent read checked the one binding, pass record and JUnit report.
+
+The wider Linux arm64 run exposed a mismatch in P4b's pre-P2b fixture. Repeating it on macOS gave the same `StoreCorrupt`. It had put a pre-P2b database next to the new store's checksum table. The test now checks that this pair is refused and both files remain byte-for-byte intact. It then installs the old database without a table for each of the three original opens. They must give `DerivedMissing` and preserve every table, row and other file, as in [P4b](2-p4b.md). The redb open itself succeeded in these cases. Closing it adds the new checksum file. The 15 initialization tests and `cargo clippy --locked -p deve --all-targets -- -D warnings` passed on macOS arm64. This changes the test alone.
