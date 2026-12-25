@@ -42,11 +42,19 @@ The other cases (one word, one paragraph, the last line break, an item in a list
 
 - **ADR 0022 asks** that a change of line breaks changes nothing but line breaks. The script asserts this of `lines` in all five such cases, and that the change is the smallest there is: for every pair of runs of up to four breaks, and for 3,000 random texts. `chars` fails it for a long file.
 - **One limit, also with a check:** 5,000 CR and then 5,000 LF, in one gap between two letters, become 5,000 LF and then 5,000 CR by the smallest change, which is 10,000 characters. With 5,001 of each it is above the bound, and the run is replaced whole. Nothing but breaks changes there either.
-- **The work of the save does not bound this search.** If it did, 3,000 of each would be replaced whole, 12,000 characters in place of 6,000: the search takes 1.8·10⁷ steps. The script keeps that rule as a control. What bounds it instead is the sum over all gaps of a save: at most 100,000 breaks changed, where a run that is replaced counts as 10,000. More are `TooManyChanges`. `exact` finds the same moves as diff v1's search on the 3,000 random pairs.
+- **The work of the save does not bound this search.** If it did, 3,000 of each would be replaced whole, 12,000 characters in place of 6,000: the search takes 1.8·10⁷ steps. The script keeps that rule as a control. The [limit approved after the third review](../../work/3.md#decided) is the sum of CR and LF insertions and deletions over searched gaps. A search that gives up counts as 10,000. A gap needing no search adds zero. `exact` finds the same moves as diff v1's search on the 3,000 random pairs.
 - **`histogram` is not worth a second algorithm.** Its results are those of `lines` in every case, at half the work in some.
 - **A text written anew costs the most.** The bound on the work holds there: what is left when it is reached is replaced whole.
 
 **Not covered:** the cases are made by a generator with an even mix of words, not taken from real notes. The bound of 4 characters was chosen by looking at these cases.
+
+### The search limit for one save
+
+Run `python3 -I -B -c 'import runpy; runpy.run_path("diffs.py")["check_save_break_limit"]()'` in this directory. In each of 4,999 gaps, ten CR followed by ten LF become ten LF followed by ten CR. The longest common subsequence has length ten, so each gap contributes 20. In the last gap, nine, ten or eleven LF precede the ten CR, giving distances of 19, 20 and 21. A separate insertion of 100,001 CR before an LF needs no search.
+
+At sums of **99,999 and 100,000**, replay gave the exact saved UTF-8 bytes, including a BOM and the letters between runs. Only CR and LF changed. At **100,001** the model raised `TooManyChanges` without returning a partial edit. Five controls failed as expected when we rejected equality, allowed one extra change, counted only the last gap, counted the direct conversion or returned only the first edit.
+
+This checks the diff. The model has no folder or durable store. [Phase 3's planned `folder_too_many_changes` row](../../work/3-rows.md#what-this-spec-adds) will check that only this document's projection pauses and that the saved file and export retain the bytes after restart.
 
 ## Against which version
 

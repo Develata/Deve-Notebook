@@ -624,6 +624,28 @@ def smallest_breaks(a, b):
     return sum(v1.indel(x, y) for x, y in zip(cut(a), cut(b), strict=True))
 
 
+def check_save_break_limit():
+    """Exercise the actual per-save limit independently of the number of ops."""
+    cr, lf = "\r" * 10, "\n" * 10
+    old = "\ufeff\n文" + (cr + lf + "字") * 5_000
+    # The first gap takes 100,001 insertions without a search. In each of the next
+    # 4,999 gaps the longest common subsequence has length 10, so the distance is 20.
+    prefix = "\ufeff" + "\r" * 100_001 + "\n文" + (lf + cr + "字") * 4_999
+    for last, expected in ((9, 99_999), (10, 100_000), (11, 100_001)):
+        saved = (prefix + "\n" * last + cr + "字").encode()
+        budget = Budget()
+        try:
+            hunks = lines(old, saved.decode(), budget)
+        except TooManyChanges:
+            assert expected == 100_001, expected
+        else:
+            assert expected <= 100_000, expected
+            assert v1.replay(old, hunks).encode() == saved
+            assert all(set(old[p:p + g] + t) <= set("\r\n") for p, g, t in hunks)
+            assert sum(g + len(t) for _, g, t in hunks) == 100_001 + expected
+        assert budget.breaks == expected, (budget.breaks, expected)
+
+
 def check_breaks():
     """Line breaks alone: the count is the smallest, on all short texts, on random long ones, and with the
     bound on lines so low that only characters would be compared."""
@@ -658,11 +680,13 @@ def check_breaks():
     BREAKS_MAX, bound = 100, BREAKS_MAX
     ten = [turned(10) for _ in range(6)]
     for many, d, over in ((5, 99, False), (6, 99, True), (5, 19, False), (6, 19, True)):
+        budget = Budget(d=d)
         try:
-            lines("".join(a for a, _ in ten[:many]), "".join(b for _, b in ten[:many]), Budget(d=d))
+            lines("".join(a for a, _ in ten[:many]), "".join(b for _, b in ten[:many]), budget)
             assert not over
         except TooManyChanges:
             assert over
+        assert budget.breaks == many * min(20, d)
     BREAKS_MAX = bound
     # The same while a line is changed elsewhere: the smallest change of the whole, by the full table.
     for _ in range(300):
@@ -681,6 +705,8 @@ def check_breaks():
 def main():
     check_reference()
     print("diff v1 here equals the reference on 3,000 random pairs, and all three replay to the draft")
+    check_save_break_limit()
+    print("searched CR/LF changes per save: 99,999 and 100,000 replay, 100,001 raises TooManyChanges")
     print(f"line breaks alone: the smallest change in {check_breaks():,} cases, by lines and by characters\n")
     wanted = sys.argv[1:] or list(CASES)
     print("| Case (characters) | Way | Lost | False | Hunks | Islands | Work | Gave up |")
