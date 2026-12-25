@@ -260,6 +260,12 @@ pub struct MoveTree {
     replay_metrics: ReplayMetrics,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often a timestamp was looked up, for the bound of a search.
+    static TIMESTAMPS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 impl MoveTree {
     /// Borrows the current placement of `id`, or `None` for a reserved or unplaced node.
     pub fn node(&self, id: NodeId) -> Option<&TreeEntry> {
@@ -647,6 +653,8 @@ impl MoveTree {
     }
 
     fn ts(&self, op: OpId) -> Timestamp {
+        #[cfg(test)]
+        TIMESTAMPS_READ.set(TIMESTAMPS_READ.get() + 1);
         (self.events[&op].lamport, op)
     }
 
@@ -1027,8 +1035,8 @@ impl TreeReplica for MoveTree {
     ///   reaches through `Revert` chains, then the bits of the moves of the
     ///   changed `Undo`s, then a replay as for a move, or none. Each changed
     ///   `Undo` with a long cover that is no longer complete takes one walk
-    ///   of its past, O((P + E + b) log n) with `b` the moves of its intent up
-    ///   to the newest covered one ([`MoveTree::covered`]).
+    ///   of its past, O((P + E + b + log n) log n) with `b` the moves of its
+    ///   intent up to the newest covered one ([`MoveTree::covered`]).
     ///
     /// Worst cases the bounds above do not make small (derived from the
     /// loops, not measured):

@@ -16,9 +16,11 @@
 //!
 //! All of this needs right answers from [`ReplayPast`]. A pass that finds
 //! another length than the stored one is an error, but a right length does
-//! not prove the moves right, and one wrong "yes" about an earlier `Undo`
-//! takes over all that it covers. That is a limit of this form, until the
-//! checksums below the store (D119) make a wrong answer an error (D121).
+//! not prove the moves right: a move that a wrong "no" left out stays out.
+//! So a wrong answer is found at a later event, or never. And one wrong
+//! "yes" about an earlier `Undo` takes over all that it covers. That is a
+//! limit of this form, until the checksums below the store (D119) make a
+//! wrong answer an error (D121).
 
 use super::{ControlOp, MoveTree, Timestamp};
 use crate::replay::{ApplyError, Entry, ReplayMetrics, Step, WalkSource};
@@ -255,7 +257,8 @@ impl MoveTree {
     }
 
     /// The moves among which a stored cover lies: those of its intent up to
-    /// its newest one.
+    /// its newest one. It reads O(log n) of the intent's moves to find the
+    /// end, newer ones among them.
     fn up_to_newest(&self, cover: &Counted) -> &[OpId] {
         let moves = self.moves(&cover.target);
         let newest = self.ts(cover.newest);
@@ -266,10 +269,13 @@ impl MoveTree {
     /// order. A replica that broke an invariant gets what the graph says.
     ///
     /// Cost of a long cover that is not complete, with `b` the moves of the
-    /// intent up to its newest one: O((P + E + b) log n), where `P` is the
-    /// number of the `Undo`'s parents and `E` that of the parent edges of the
-    /// ops in its past above the oldest covered move. Edges, not ops: `k`
-    /// ops that each name `k` below them are `k²` ([`MoveTree::past_from`]).
+    /// intent up to its newest one: O((P + E + b + log n) log n), where `P`
+    /// is the number of the `Undo`'s parents and `E` that of the parent edges
+    /// of the ops in its past above the oldest covered move. Edges, not ops:
+    /// `k` ops that each name `k` below them are `k²`
+    /// ([`MoveTree::past_from`]). The last term finds the newest one
+    /// ([`MoveTree::up_to_newest`]): how many moves are newer counts by its
+    /// logarithm alone.
     pub(super) fn covered(
         &self,
         undo: OpId,
@@ -343,13 +349,20 @@ impl MoveTree {
             }
         }
         for (target, ends) in ends {
-            let mut count = 0;
-            for (at, end) in ends.into_iter().enumerate().rev() {
-                let o = self.moves(&target)[at];
-                let corrupt = |reason| LogCorrupt { event: o, reason };
-                add(&mut count, end).map_err(corrupt)?;
-                self.undone_by(o, count).map_err(corrupt)?;
-            }
+            self.sweep(&target, ends)?;
+        }
+        Ok(())
+    }
+
+    /// Counts the covers of `target` that are prefixes of its moves: `ends[i]`
+    /// of them are the first `i + 1` moves.
+    fn sweep(&mut self, target: &IntentKey, ends: Vec<usize>) -> Result<(), LogCorrupt> {
+        let mut count = 0;
+        for (at, end) in ends.into_iter().enumerate().rev() {
+            let o = self.moves(target)[at];
+            let corrupt = |reason| LogCorrupt { event: o, reason };
+            add(&mut count, end).map_err(corrupt)?;
+            self.undone_by(o, count).map_err(corrupt)?;
         }
         Ok(())
     }

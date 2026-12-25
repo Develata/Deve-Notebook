@@ -2,6 +2,7 @@
 //! wrong answer of `past` does. The results against the definitional oracle
 //! are in `tests/tree_moveop.rs`.
 
+use super::super::TIMESTAMPS_READ;
 use super::*;
 use crate::testkit::{
     Rng, TreeHistoryConfig, TreeUndoConfig, UNDO_KEYS, random_delivery_order, tree_undo_history,
@@ -373,7 +374,8 @@ fn a_late_move_inside_a_cover_makes_it_incomplete() {
 
 /// The work of one pass is the parent edges it follows, not the events it
 /// finds: layers of `b` undos, each naming the whole layer below, make `b²`
-/// of them. What it does not grow with are the moves after the cover.
+/// of them. Of the moves after the cover it reads as many as a binary search
+/// does.
 #[test]
 fn a_pass_costs_edges_and_the_moves_up_to_the_newest() {
     for b in [2, 4, 8] {
@@ -394,7 +396,7 @@ fn a_pass_costs_edges_and_the_moves_up_to_the_newest() {
         assert_eq!(got.revert, of[2]);
     }
 
-    for newer in [0, 1_000] {
+    for newer in [0, 1_014] {
         let mut h = History::line(9, 1);
         let undo = h.undo(&[8], 0);
         h.mv(&[0], 0);
@@ -415,13 +417,19 @@ fn a_pass_costs_edges_and_the_moves_up_to_the_newest() {
         assert_eq!(tree.moves(&counted.target).len(), 10 + newer);
         assert_eq!(tree.up_to_newest(counted).len(), 10);
         let mut metrics = ReplayMetrics::default();
+        let read = TIMESTAMPS_READ.get();
         let covered = tree.covered(h.id(undo), cover, &mut metrics);
         assert_eq!((covered.len(), metrics.0.stored_cover_steps), (9, 9));
+        // The newest covered move itself, then the search among them all.
+        let read = TIMESTAMPS_READ.get() - read;
+        let search = u64::from((10 + newer).ilog2()) + 2;
+        assert!(read <= 1 + search, "{newer} newer moves: {read} reads");
     }
 }
 
 /// The number of undos of a move goes on past 2³², in every place that
-/// counts it. The histories are short: the count starts high.
+/// counts it. The histories are short: the counts start high.
+#[cfg(target_pointer_width = "64")]
 #[test]
 fn undo_counts_have_no_32_bit_limit() {
     const HIGH: usize = u32::MAX as usize;
@@ -453,6 +461,19 @@ fn undo_counts_have_no_32_bit_limit() {
             }
         }
     }
+    // The covers that end at each move, and their sum on the way down.
+    let mut h = History::line(3, 1);
+    h.undo(&[2], 0);
+    let mut tree = MoveTree::default();
+    for e in &h.0[..3] {
+        tree.apply(e).unwrap();
+    }
+    let TreeOp::Undo { target } = &h.0[3].op else {
+        panic!("not an undo")
+    };
+    tree.sweep(target, vec![HIGH, HIGH, 1]).unwrap();
+    let counts = [0, 1, 2].map(|i| tree.events[&h.id(i)].undone_by);
+    assert_eq!(counts, [2 * HIGH + 1, HIGH + 1, 1]);
     // No replica gets there. If one did, it is an error, not a panic.
     let mut count = usize::MAX - 1;
     assert_eq!(add(&mut count, 1), Ok(()));
