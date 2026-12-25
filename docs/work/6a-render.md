@@ -1368,14 +1368,82 @@ also when clearing the first line leaves just the original BOM.
 Ordinary Enter, Tab, moves, formatting and proposed key bindings are
 outside this list operation.
 
-**Implementation record.** The first changes add the plan,
-`set_checked` and the two list actions. Conversion follows separately.
-The public tests in
+**Delimiter conversion.** Read math spans from the document's R1 parse.
+The raw bytes decide whether a span has `\(` and `\)`, `\[` and `\]`, or
+another spelling. Use the display flag and the actual TeX of each span
+for the comparison, including in tables, lists and references. There is
+no new inline parser.
+
+1. **Find possible seams.** A line of just `=`, with optional ASCII spaces
+   and tabs, needs a non-empty line on both sides. Look in paragraphs and
+   level-one headings, with the preceding line in the same block except
+   for consecutive equals. In particular an ATX heading followed by a new
+   paragraph beginning with `=` is no invitation to join. Consider all
+   three line endings. A shared seam is one deletion. Each deletion ends
+   before or starts after the `=` itself.
+2. **Establish a formula.** A setext underline can split the formula, so
+   try the deletions in a scratch document first. Lift each R1 math span
+   over the deleted bytes to its original extent. For each deletion keep
+   its old end and its new position. Their difference is the cumulative
+   length removed through that deletion. A deletion at the start is
+   before the span and one at the end is after it. Only a complete
+   selected formula with the original delimiters can own the seams.
+   Recognized dollar formulas keep their bytes. A `$$` pair split by an
+   underline can be restored (D24). Code forms and fences stay as written.
+3. **Join rule.** The body between the delimiters may contain alphanumerics,
+   `+-*/=().,:<>`, spaces, tabs and physical line breaks. In that subset
+   the whitespace is math spacing ignored by TeX, and keeping `=` between
+   the two sides prevents them from becoming one token. Outside that
+   subset no join is established. This deliberately excludes even harmless
+   control words, as well as text arguments, comments, explicit breaks and
+   environments. If only some seams qualify, read just that result again.
+   Each set of seams must still belong to the same formula. An unsafe join
+   is reported even if R1 could already read the original delimiters and
+   the next step can change them.
+4. **Replace and check.** Try the new delimiters together in context.
+   Require a math span at the exact mapped range with identical TeX and
+   display flag. Withdraw a failed formula's entire group, including its
+   seams, then check any survivors together again. Conflicting extents
+   and an unstable batch refuse the command. Reuse the checked text for
+   the second pass over the mapped scope. A nonempty result from that
+   pass refuses the whole original command, including unrelated successes.
+
+The ordinary case of changing delimiters with no seams or failures needs
+one new R1 parse for the batch. Each of the two passes takes at most two
+parses for joins and two for replacements, independent of formula count.
+Scratch texts and parses can span the entire document even for a selection.
+Apart from parsing, work is linear in the bytes plus binary searches on
+the ordered blocks, seams and math spans and a sort of the skips. Scratch
+space is linear in the bytes and R1 output. The editor model and the ledger
+still have to check the base before one submission of the edits.
+
+**Checks on 2026-12-25.** The public tests in
 `tests/syntax.rs` use another document at the same revision, an intervening
 edit or reset, a false positive in code and an upper-case X as controls.
 They check both steps of `RENDER-RICH-003`, including a preceding heading,
 and the bytes around a split, a CR next to an LF and a nested item.
-`cargo test --locked -p deve-render --test syntax` has not run yet.
+`tests/conversion.rs` compares the exact replacements in the base and
+the resulting bytes for the ADR examples. One case failed first because
+a heading starting with `#` and the following paragraph were joined.
+The same-block check above fixes it. Also checked are code math with
+the right extent but different content, shared seams, skips beside a
+success, both rejection samples and 512 generated fragment sequences
+with a fixed seed, each with a selection and without one.
+
+The first 18 public tests passed with
+`cargo test --locked -p deve-render --lib --test syntax --test conversion`
+(336 library tests passed and 15 heavy ones were left out).
+`cargo clippy --locked -p deve-render --lib --test syntax --test conversion -- -D warnings`
+passed too. Six independent defects were planted and all six failed
+their named tests. They allowed an old revision, rewrote the entire task
+box, repeated a list prefix, joined inside a text argument, ignored
+changed TeX, or accepted a failed second pass. The restored sources
+matched the originals before the test run.
+
+These are renderer checks. Exact edit ranges show that body characters
+outside the seams are untouched. Actual authors, Frontier, submission
+and undo still need the editor and ledger journey. No UI policy or new
+acceptance row follows from this library change (D86).
 
 ## Boundaries
 

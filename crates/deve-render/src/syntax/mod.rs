@@ -1,5 +1,6 @@
 //! Syntax-aware edits on the source bytes (ADR 0022 §§2, 6).
 
+mod convert;
 mod list;
 
 pub use list::ListAction;
