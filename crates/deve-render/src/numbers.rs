@@ -71,6 +71,8 @@ impl List {
                     What::Math { display: true, tex } => Some((span.start, body.get(tex))),
                     _ => None,
                 });
+                let mut in_images = body.in_images();
+                let formulas = formulas.filter(|(at, _)| !in_images(*at));
                 let part = formulas.filter(|(_, tex)| definitions.can_count(tex));
                 list.entries
                     .extend(part.map(|(at, _)| Entry { at, census: None }));

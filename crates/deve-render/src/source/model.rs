@@ -264,6 +264,20 @@ impl Body {
         }
     }
 
+    /// Says of places that ascend whether they are in the alternative text of an
+    /// image. Nothing in there is a link, and no formula has a number.
+    pub fn in_images(&self) -> impl FnMut(u32) -> bool {
+        let is_image = |m: &&Mark| matches!(m.kind, MarkKind::Image { .. });
+        let mut images = self.marks.iter().filter(is_image).peekable();
+        let mut end = 0;
+        move |at| {
+            while let Some(image) = images.next_if(|image| image.start <= at) {
+                end = end.max(image.end);
+            }
+            at < end
+        }
+    }
+
     /// Says which invariant is broken, if one is. `source` is the text of the
     /// block.
     #[cfg(test)]

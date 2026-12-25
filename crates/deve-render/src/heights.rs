@@ -10,13 +10,26 @@ pub(crate) struct Stretch {
     pub height: Units,
     /// How many of its blocks have a height that is an estimate.
     pub guesses: u32,
+    /// How many of the others wait for the size of an image or a diagram.
+    pub waits: u32,
+}
+
+impl Stretch {
+    pub fn is_exact(self) -> bool {
+        (self.guesses, self.waits) == (0, 0)
+    }
 }
 
 impl From<Guess> for Stretch {
     fn from(guess: Guess) -> Self {
-        match guess {
-            Guess::Exact(height) => Self { height, guesses: 0 },
-            Guess::About(height) => Self { height, guesses: 1 },
+        let (height, guesses) = match guess {
+            Guess::Exact(height) => (height, 0),
+            Guess::About(height) => (height, 1),
+        };
+        Self {
+            height,
+            guesses,
+            waits: 0,
         }
     }
 }
@@ -25,6 +38,7 @@ impl AddAssign for Stretch {
     fn add_assign(&mut self, other: Self) {
         self.height += other.height;
         self.guesses += other.guesses;
+        self.waits += other.waits;
     }
 }
 
@@ -35,6 +49,7 @@ impl Sub for Stretch {
         Self {
             height: self.height - other.height,
             guesses: self.guesses - other.guesses,
+            waits: self.waits - other.waits,
         }
     }
 }
@@ -89,9 +104,15 @@ impl Heights {
         sum
     }
 
-    /// Whether this is news. O(log blocks).
-    pub fn set(&mut self, block: usize, height: Units) -> bool {
-        self.replace(block, Stretch { height, guesses: 0 })
+    /// Takes the height that a layout has found, and whether something in it
+    /// waits for its size. Whether this is news. O(log blocks).
+    pub fn set(&mut self, block: usize, height: Units, is_waiting: bool) -> bool {
+        let new = Stretch {
+            height,
+            guesses: 0,
+            waits: u32::from(is_waiting),
+        };
+        self.replace(block, new)
     }
 
     /// Takes a height that was not found by a layout. O(log blocks).
@@ -102,8 +123,12 @@ impl Heights {
     /// Makes the height of a block an estimate, if it has one. O(log blocks).
     pub fn doubt(&mut self, block: usize) {
         let height = self.own[block].height;
-        let guesses = u32::from(height > 0);
-        self.replace(block, Stretch { height, guesses });
+        let new = Stretch {
+            height,
+            guesses: u32::from(height > 0),
+            waits: 0,
+        };
+        self.replace(block, new);
     }
 
     fn replace(&mut self, block: usize, new: Stretch) -> bool {
@@ -113,6 +138,7 @@ impl Heights {
             let node = &mut self.tree[i];
             node.height += new.height - old.height;
             node.guesses = node.guesses - old.guesses + new.guesses;
+            node.waits = node.waits - old.waits + new.waits;
             i += i & i.wrapping_neg();
         }
         old != new
@@ -170,6 +196,7 @@ mod tests {
         Stretch {
             height,
             guesses: u32::from(is_guess && height > 0),
+            waits: 0,
         }
     }
 
@@ -210,12 +237,15 @@ mod tests {
         #[test]
         fn the_index_says_what_a_list_says(
             own in prop::collection::vec((0i64..4, any::<bool>()), 0..40),
-            changes in prop::collection::vec((any::<prop::sample::Index>(), -1i64..6), 0..12),
+            changes in prop::collection::vec(
+                (any::<prop::sample::Index>(), -1i64..6, any::<bool>()),
+                0..12,
+            ),
         ) {
             let mut own: Vec<_> = own.iter().map(|(h, g)| stretch(*h, *g)).collect();
             let mut heights = Heights::new(own.clone());
             check(&heights, &own);
-            for (block, height) in changes {
+            for (block, height, is_waiting) in changes {
                 if own.is_empty() {
                     break;
                 }
@@ -224,9 +254,13 @@ mod tests {
                     heights.doubt(block);
                     own[block] = stretch(own[block].height, true);
                 } else {
-                    let news = own[block] != stretch(height, false);
-                    prop_assert_eq!(heights.set(block, height), news);
-                    own[block] = stretch(height, false);
+                    let new = Stretch {
+                        waits: u32::from(is_waiting),
+                        ..stretch(height, false)
+                    };
+                    let is_news = own[block] != new;
+                    prop_assert_eq!(heights.set(block, height, is_waiting), is_news);
+                    own[block] = new;
                 }
                 check(&heights, &own);
                 prop_assert_eq!(&heights, &Heights::new(own.clone()));

@@ -3,15 +3,14 @@
 
 use std::ops::Range;
 
-use super::{document, font, laid, numbered, settings};
+use super::{document, laid, numbered, settings};
 use crate::{
     block::{Area, Drawn, Frame, Given, Guess, Laid, Units, lay_out, units},
-    fonts::Fonts,
     math::Engine,
     numbers::Numbers,
     reveal::Reveal,
     settings::Mode::{Live, Preview, Source},
-    shown::{Thing, is_silent},
+    shown::is_silent,
     source::tests::{any_text, runner},
     table::Grid,
     text::{Cell, OBJECT},
@@ -190,9 +189,8 @@ fn a_display_formula_stands_in_the_middle() {
 #[test]
 fn another_width_moves_the_parts_and_reads_nothing() {
     let settings = settings(Live);
-    let mut fonts = Fonts::new(font::fonts()).unwrap();
-    let mut math = Engine::new(1 << 20);
-    let definitions = math.definitions("");
+    let mut res = super::pane::resources();
+    let definitions = res.math.definitions("");
     let mut lay = |tex: &str, width| {
         let text = format!("$${tex}$$");
         let area = Area {
@@ -202,18 +200,19 @@ fn another_width_moves_the_parts_and_reads_nothing() {
         };
         let document = document(&text);
         let body = &document.blocks()[0].body;
-        let (list, table) = numbered(&document, &mut math, &definitions);
+        let (list, table) = numbered(&document, &mut res.math, &definitions);
         let numbers = Numbers {
             list: &list,
             table: &table,
             block: 0,
         };
         let given = Given {
+            document: document.id(),
             numbers,
             reveal: &Reveal::Nothing,
         };
-        let block = lay_out(&mut fonts, &mut math, &area, &given, &text, body);
-        let work = math.work();
+        let block = lay_out(&mut res, &area, &given, &text, body);
+        let work = res.math.work();
         ((work.parses, work.layouts), block)
     };
     // 4 em and 2 em, with 1 em between them at least.
@@ -372,9 +371,9 @@ fn check(block: &Laid) {
             .chain(block.sheet.glyphs.iter().map(|g| g.x))
             .all(f32::is_finite)
     );
-    // Every object but a number of a footnote has its place.
+    // Every object that is no text has its place.
     let objects = block.shown.objects.iter().enumerate();
-    let objects = objects.filter(|(_, o)| o.thing != Thing::Footnote);
+    let objects = objects.filter(|(_, o)| !super::shown::is_text(&o.thing));
     let sets = block.sets.iter().map(|s| s.object as usize);
     assert!(objects.map(|(i, _)| i).eq(sets));
     for set in &block.sets {

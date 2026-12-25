@@ -7,6 +7,7 @@
 mod block;
 mod changes;
 mod document;
+mod externals;
 mod fonts;
 mod frame;
 mod geometry;
@@ -29,6 +30,7 @@ mod view;
 
 pub use changes::{Affinity, Pos};
 pub use document::{Document, DocumentError, DocumentId, Edit, Heading, TextRevision};
+pub use externals::{External, ExternalError, ExternalId, ExternalKind, ExternalState};
 pub use fonts::{Font, FontData, FontError, FontFault};
 pub use frame::{
     Align, Anchor, Input, Progress, Report, Scroll, ScrollState, Selection, Stale, Stamp,

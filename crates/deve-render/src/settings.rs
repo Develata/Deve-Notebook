@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::geometry::Length;
+use crate::geometry::{Length, Size};
 
 /// How much of the source a view shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -61,6 +61,8 @@ pub struct Metrics {
     pub padding: Length,
     /// The least space between a formula and the upper and lower edge of its line.
     pub space: Length,
+    /// Of an image or a diagram whose size is not known yet.
+    pub placeholder: Size,
     /// The least space at the left and at the right.
     pub margin: Length,
     /// The widest text. In a wider viewport it stands in the middle.

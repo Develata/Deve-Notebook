@@ -8,6 +8,7 @@ use super::{document, font, settings};
 use crate::{
     changes::{Affinity, Pos},
     document::{Document, Edit, TextRevision},
+    externals::ExternalState,
     frame::{Input, Report, Scroll, Selection},
     geometry::{Delta, Point, Rect, Size},
     query::Layout,
@@ -136,6 +137,17 @@ impl Pane {
         self.selections = ranges.into_iter().map(selection).collect();
     }
 
+    /// Gives the images and diagrams these states, as far as each may have its own.
+    /// How many there are.
+    pub fn answer(&mut self, states: &[ExternalState]) -> usize {
+        let mut res = self.res.borrow_mut();
+        let all: Vec<_> = res.externals(self.doc.id()).collect();
+        for (id, state) in all.iter().zip(states.iter().cycle()) {
+            let _ = res.set_external(*id, *state);
+        }
+        all.len()
+    }
+
     /// Lays out everything, so that no height is an estimate.
     pub fn finish(&mut self) {
         let res = &mut self.res.borrow_mut();
@@ -166,6 +178,20 @@ pub(super) type Touches = Vec<(f64, f64)>;
 pub(super) fn any_touches() -> impl Strategy<Value = Touches> {
     let long = prop_oneof![Just(0.0), 0.0..0.2f64, 0.0..1.0f64];
     prop::collection::vec((0.0..1.0f64, long), 0..4)
+}
+
+/// How far a host can be with an image.
+pub(super) fn any_state() -> impl Strategy<Value = ExternalState> {
+    let size = (0.0..120.0f32, 0.0..60.0f32);
+    prop_oneof![
+        1 => Just(ExternalState::Wanted),
+        1 => Just(ExternalState::Loading),
+        1 => Just(ExternalState::Failed),
+        1 => Just(ExternalState::Blocked),
+        4 => size.prop_map(|(w, h)| ExternalState::Ready {
+            size: Size::new(w, h).unwrap()
+        }),
+    ]
 }
 
 /// The place in a text at a part of it.
@@ -208,6 +234,13 @@ pub(super) fn any_page(pieces: usize) -> impl Strategy<Value = String> {
         "\n\n|a $\\frac{a}{b}$ words|x|\n|-|-:|\n||`b\\|c`|d|\n|e<br>f| |\n",
         "\n> |*a* wordless|אב|$$x$$|\n> |:-|---|:-:|\n> | d | e",
         "|",
+        "![b *c*](a.png)",
+        "[![b](b.png) c](u)",
+        "![a $x$ [b](c)](https://a)",
+        "![](#a)",
+        "\n\n```mermaid\na\n```\n\n",
+        "\n- ```mermaid\n  b\n  c\n  ```\n",
+        "\n\n|![](a.png)|![c](c.png) d|\n|-|-|\n",
         "\u{fffc}",
         "一二三四五。",
     ];

@@ -809,8 +809,6 @@ Written before its code (2026-12-25).
 
 R8 has added `unread` to `Report` and `Progress`.
 
-Until the images of R5 are there, an image is shown as its alternative text.
-
 ```rust
 pub struct Font { pub data: Arc<dyn AsRef<[u8]> + Send + Sync>, pub index: u32 }
 impl Resources {
@@ -1056,7 +1054,7 @@ Its text, the settings and the width, and now also: the parts that are source, t
 | `Blocked` | Its alternative text and, faint, its address | Its source, as code |
 | `Failed` | Its source, marked as an error | The same |
 
-It is one object in each state, so a `hit` names it for a gesture. An address or a source of an image is cut after 256 characters, with `…`: an image can be written as megabytes of `data:`.
+It is one object in each state, so a `hit` names it for a gesture. An address or a source of an image is cut after 256 characters, with `…`: an image can be written as megabytes of `data:`. Of the alternative text only the letters count: a link in it leads nowhere, an image in it is not loaded, and a formula in it has no number. A Mermaid fence without a text is code.
 
 **An entry begins when a view shows it,** in `update` or in `advance`. An image in a line that is source has none, so typing an address asks for no file. Each block that shows an entry holds it, and so does a preview. `wanted` lists the entries of the document that are held and still `Wanted`. One that nobody holds stays for an undo; of these the last 1,024 are kept.
 

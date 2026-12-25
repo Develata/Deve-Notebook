@@ -2,6 +2,7 @@
 //! need all below them.
 
 mod blocks;
+mod externals;
 pub(crate) mod font;
 mod numbers;
 mod pane;
@@ -16,8 +17,7 @@ use std::sync::Arc;
 use crate::{
     block::{Area, Given, Laid, lay_out},
     document::{Document, TextRevision},
-    fonts::Fonts,
-    geometry::Length,
+    geometry::{Length, Size},
     math::{Definitions, Engine},
     numbers::{List, Numbers, Table},
     reveal::Reveal,
@@ -40,6 +40,7 @@ pub(crate) fn settings(mode: Mode) -> Settings {
             text: Type::new("Text", 10.0, 20.0, 400).unwrap(),
             code: Type::new("Code", 10.0, 16.0, 400).unwrap(),
             headings: [30.0, 25.0, 20.0, 15.0, 12.0, 10.0].map(heading),
+            placeholder: Size::new(50.0, 30.0).unwrap(),
             gap: length(12.0),
             indent: length(20.0),
             padding: length(4.0),
@@ -76,16 +77,15 @@ pub(crate) fn numbered(
 
 /// The blocks of a text in a text area of `width`.
 pub(crate) fn laid(text: &str, settings: &Settings, width: f32) -> Vec<Laid> {
-    let mut fonts = Fonts::new(font::fonts()).unwrap();
-    let mut math = Engine::new(1 << 20);
-    let definitions = math.definitions(&settings.macros);
+    let mut res = pane::resources();
+    let definitions = res.math.definitions(&settings.macros);
     let document = document(text);
     let area = Area {
         settings,
         definitions: &definitions,
         width,
     };
-    let (list, table) = numbered(&document, &mut math, &definitions);
+    let (list, table) = numbered(&document, &mut res.math, &definitions);
     let blocks = document.blocks().iter().enumerate().map(|(i, block)| {
         let source = &text[block.at as usize..][..block.body.len as usize];
         let numbers = Numbers {
@@ -94,10 +94,11 @@ pub(crate) fn laid(text: &str, settings: &Settings, width: f32) -> Vec<Laid> {
             block: i,
         };
         let given = Given {
+            document: document.id(),
             numbers,
             reveal: &Reveal::Nothing,
         };
-        lay_out(&mut fonts, &mut math, &area, &given, source, &block.body)
+        lay_out(&mut res, &area, &given, source, &block.body)
     });
     blocks.collect()
 }

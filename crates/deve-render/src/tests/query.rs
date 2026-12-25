@@ -4,10 +4,11 @@ use std::{cell::RefCell, collections::BTreeSet, ops::Range, rc::Rc};
 
 use proptest::prelude::*;
 
-use super::pane::{Pane, after, any_page, any_touches, before, point, resources};
+use super::pane::{Pane, after, any_page, any_state, any_touches, before, point, resources};
 use crate::{
     changes::Affinity,
     changes::Pos,
+    frame::Scroll,
     geometry::Rect,
     query::{Layout, ObjectKind, QueryError, Step},
     settings::Mode::{self, Live, Preview, Source},
@@ -404,8 +405,9 @@ fn beyond(shelves: &[Shelf], row: usize, x: f32, is_down: bool) -> Option<usize>
     })
 }
 
-/// Checks all answers about one text that is laid out as a whole.
-fn check(pane: &Pane) {
+/// Checks all answers about one text that is laid out as a whole. `is_exact` says
+/// that no image waits for its size.
+fn check(pane: &Pane, is_exact: bool) {
     let (view, layout) = (&pane.view, pane.show());
     let text = pane.doc.text();
     let lines: Vec<_> = layout.lines().collect();
@@ -491,14 +493,15 @@ fn check(pane: &Pane) {
 
     let is_ltr = !text.contains(|c| ('\u{590}'..'\u{600}').contains(&c));
     // The half of a replacement at the end of a row has a stop on one side only.
-    // Between signs of the other direction, that is not the side it looks like.
-    let is_cut = !is_ltr && text.contains("&fjlig;");
+    // Between signs of the other direction, that is not the side it looks like. And
+    // the text for an image can have parts of both directions.
+    let is_cut = !is_ltr && (text.contains("&fjlig;") || text.contains("!["));
     names.dedup();
     // A row in the middle of a long replacement has no stop, and is passed over.
     let rows: BTreeSet<usize> = names.iter().map(|at| row_of(*at)).collect();
     for at in names {
         let caret = layout.caret(at).unwrap();
-        assert!(caret.exact);
+        assert!(caret.exact || !is_exact);
         assert_eq!(caret.rect.x, caret.x + view.left());
         let row = row_of(at);
         let shelf = shelves.iter().position(|s| s.rows.contains(&row)).unwrap();
@@ -576,13 +579,21 @@ fn all_answers_agree(seed: u64, cases: u32) {
     let res = Rc::new(RefCell::new(resources()));
     let modes = prop::sample::select(vec![Live, Preview, Source]);
     let width = prop::sample::select(vec![0.0, 30.0, 45.0, 90.0, 300.0]);
-    let input = (any_page(12), modes, width, any_touches());
-    let run = runner(seed, cases).run(&input, |(text, mode, width, touches)| {
+    let states = prop::collection::vec(any_state(), 1..5);
+    let input = (any_page(12), modes, width, any_touches(), states);
+    let run = runner(seed, cases).run(&input, |(text, mode, width, touches, states)| {
         let mut pane = Pane::with(&res, &text, mode, width, 60_000.0);
         pane.touch(&touches);
-        let report = pane.update(crate::frame::Scroll::Keep);
-        prop_assert!(report.scroll.exact);
-        check(&pane);
+        let mut report = pane.update(Scroll::Keep);
+        if pane.answer(&states) > 0 {
+            report = pane.update(Scroll::Keep);
+        }
+        let blocks = 0..pane.view.slots().len();
+        let is_waiting = |i| pane.view.laid(i).is_some_and(|l| l.basis.is_waiting());
+        let is_waiting = { blocks }.any(is_waiting);
+        prop_assert_eq!(report.remaining, 0);
+        prop_assert_eq!(report.scroll.exact, !is_waiting);
+        check(&pane, !is_waiting);
         Ok(())
     });
     run.unwrap();

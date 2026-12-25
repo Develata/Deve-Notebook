@@ -7,13 +7,16 @@
 use std::{ops::Range, sync::Arc};
 
 use crate::{
+    document::DocumentId,
+    externals::{Look as State, Of, Seen},
     fonts::{Fonts, Wanted, WantedId},
-    geometry::Length,
-    math::{Definitions, Engine, Request, Uses},
+    geometry::{Length, Size},
+    math::{Definitions, Request, Uses},
     numbers::{Numbers, Used},
+    resources::Resources,
     reveal::Reveal,
     settings::{Metrics, Mode, Settings, Type},
-    shown::{Around, Base, Cells, Look, Object, Shown, Thing, Unit, is_silent},
+    shown::{Around, Base, Cells, Look, Shown, Thing, Unit, is_silent},
     source::model::{Alert, Align, Body, Kind, What, Within},
     table::{self, Grid},
     text::{self, Cell, Extent, Needs, Room, Row, Run, Shaped, Sheet, Style},
@@ -64,7 +67,7 @@ pub(crate) struct Set {
     pub object: u32,
     pub row: u32,
     pub x: f32,
-    /// Of one em.
+    /// Of one em; of an image or a diagram, how many times as large as it is.
     pub size: f32,
     /// Those of the pieces of a formula in [`Laid::places`].
     pub places: Range<u32>,
@@ -119,11 +122,21 @@ pub(crate) struct Basis {
     /// The formulas that depend on others of the document.
     pub used: Arc<[Used]>,
     pub reveal: Reveal,
+    /// Its images, or its diagram.
+    pub externals: Arc<[Seen]>,
+}
+
+impl Basis {
+    /// Whether the size of something is not known yet.
+    pub fn is_waiting(&self) -> bool {
+        self.externals.iter().any(|seen| seen.look == State::Open)
+    }
 }
 
 /// What a view gives to a block, beside the settings and the width.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Given<'a> {
+    pub document: &'a DocumentId,
     pub numbers: Numbers<'a>,
     pub reveal: &'a Reveal,
 }
@@ -223,14 +236,18 @@ impl Area<'_> {
 
 /// Sets a block. `source` is its text. O(its size), beside its formulas.
 pub(crate) fn lay_out(
-    fonts: &mut Fonts,
-    math: &mut Engine,
+    res: &mut Resources,
     area: &Area<'_>,
     given: &Given<'_>,
     source: &str,
     body: &Body,
 ) -> Laid {
     let settings = area.settings;
+    let Resources {
+        fonts,
+        math,
+        externals,
+    } = res;
     let host = &*fonts;
     let (mut used, nothing) = (Vec::new(), Uses::default());
     let mut formula = |at, tex: &str, display| {
@@ -246,18 +263,23 @@ pub(crate) fn lay_out(
         used.extend(own.filter(Used::is_open));
         formula
     };
+    let mut external = |of: Of<'_>| externals.find(given.document, of);
     let mut around = Around {
         mode: settings.mode,
         alerts: &settings.alerts,
         reveal: given.reveal,
         formula: &mut formula,
+        external: &mut external,
     };
     let shown = Shown::new(source, body, &mut around);
+    let seen = shown.objects.iter().filter_map(|o| o.thing.external());
+    let externals = seen.cloned().collect();
     let mut laid = Laid {
         shown,
         basis: Basis {
             used: used.into(),
             reveal: given.reveal.clone(),
+            externals,
         },
         ..Laid::default()
     };
@@ -270,7 +292,10 @@ pub(crate) fn lay_out(
     let step = area.indent(body.path.len());
     let mut left = step * body.path.len() as f32;
     let mut width = area.width - left;
-    let is_code = matches!(body.kind, Kind::Code { .. }) && settings.mode != Mode::Source;
+    // A diagram that is drawn has no panel.
+    let is_code = matches!(body.kind, Kind::Code { .. })
+        && settings.mode != Mode::Source
+        && laid.shown.base == Base::Code;
     let padding = match is_code {
         true => settings.metrics.padding,
         false => Length::ZERO,
@@ -301,8 +326,8 @@ pub(crate) fn lay_out(
     } else {
         for unit in 0..setter.laid.shown.units.len() {
             let unit = setter.laid.shown.units[unit].clone();
-            match unit.formula {
-                Some(object) => setter.formula(object),
+            match unit.alone {
+                Some(object) => setter.alone(object),
                 None => {
                     let cut = setter.shape(unit.shown.clone());
                     setter.text(cut, &unit, Align::None);
@@ -420,8 +445,8 @@ impl Setter<'_> {
         for (i, cell) in table.cells.iter().enumerate() {
             for unit in cell.units.clone() {
                 let unit = self.laid.shown.units[unit].clone();
-                let cut = unit.formula.is_none().then(|| self.shape(unit.shown));
-                let own = match (&cut, unit.formula) {
+                let cut = unit.alone.is_none().then(|| self.shape(unit.shown));
+                let own = match (&cut, unit.alone) {
                     (Some(cut), _) => cut.shaped.needs(unit.hang, tab),
                     (None, Some(object)) => self.needs(object),
                     (None, None) => Needs::default(),
@@ -452,9 +477,9 @@ impl Setter<'_> {
                 for unit in cell.units.clone() {
                     let cut = cuts[unit].take();
                     let unit = self.laid.shown.units[unit].clone();
-                    match (cut, unit.formula) {
+                    match (cut, unit.alone) {
                         (Some(cut), _) => self.text(cut, &unit, cell.align),
-                        (None, Some(object)) => self.formula(object),
+                        (None, Some(object)) => self.alone(object),
                         (None, None) => {}
                     }
                 }
@@ -487,13 +512,12 @@ impl Setter<'_> {
         bottom
     }
 
-    /// The width of a formula that stands alone.
+    /// The width of a formula or a diagram that stands alone.
     fn needs(&mut self, object: u32) -> Needs {
         self.object = object as usize + 1;
-        let width = match &self.laid.shown.objects[object as usize].thing {
-            Thing::Formula(formula) => formula.width * self.base.size,
-            _ => 0.0,
-        };
+        let size = self.base.size;
+        let (em, width) = self.wide(object, size).unwrap_or_default();
+        let width = em * width;
         Needs {
             least: width,
             most: width,
@@ -526,15 +550,12 @@ impl Setter<'_> {
         while let Some(object) = self.laid.shown.objects.get(self.object)
             && object.shown.start < range.end
         {
-            let at = object.shown.start - range.start;
+            // Only a text can begin before the unit.
+            let at = object.shown.start.saturating_sub(range.start);
             let run = self.runs.partition_point(|r| r.start <= at).max(1) - 1;
             let size = self.runs[run].size;
-            let set = match &object.thing {
-                Thing::Formula(formula) => Some((size, formula.width * size)),
-                Thing::TaskBox { .. } => Some((size, TASK_BOX * size)),
-                Thing::Footnote => None,
-            };
-            if let Some((em, width)) = set {
+            if let Some((em, width)) = self.wide(self.object as u32, size) {
+                let width = width * em;
                 self.extents.push(Extent { at, width });
                 sizes.push((self.object as u32, em));
             }
@@ -548,6 +569,30 @@ impl Setter<'_> {
         Cut {
             shaped: text::shape(self.fonts, &unit),
             sizes,
+        }
+    }
+
+    fn thing(&self, object: u32) -> &Thing {
+        &self.laid.shown.objects[object as usize].thing
+    }
+
+    /// One em of an object in a text of `size`, and its width in em. For a picture
+    /// this is 1, and it has a size of its own. `None` if it is text.
+    fn wide(&self, object: u32, size: f32) -> Option<(f32, f32)> {
+        match self.thing(object) {
+            Thing::Formula(formula) => Some((size, formula.width)),
+            Thing::TaskBox { .. } => Some((size, TASK_BOX)),
+            Thing::Footnote => None,
+            Thing::Image(seen) | Thing::Diagram(seen) => Some((1.0, self.picture(seen)?.width())),
+        }
+    }
+
+    /// How large an image or a diagram is drawn, if it is drawn.
+    fn picture(&self, seen: &Seen) -> Option<Size> {
+        match seen.look {
+            State::Open => Some(self.area.metrics().placeholder),
+            State::Ready(size) => Some(size),
+            State::Failed | State::Blocked => None,
         }
     }
 
@@ -565,12 +610,14 @@ impl Setter<'_> {
             mut sizes,
         } = cut;
         for (number, (object, em)) in (0..).zip(&mut sizes) {
-            if let Thing::Formula(formula) = &self.laid.shown.objects[*object as usize].thing {
-                let part = fit(self.width, formula.width * *em);
-                if part < 1.0 {
-                    *em *= part;
-                    shaped.resize(number, formula.width * *em);
-                }
+            let Some((_, width)) = self.wide(*object, *em) else {
+                continue;
+            };
+            let is_box = matches!(self.thing(*object), Thing::TaskBox { .. });
+            let part = fit(self.width, width * *em);
+            if part < 1.0 && !is_box {
+                *em *= part;
+                shaped.resize(number, width * *em);
             }
         }
         let first = self.laid.sheet.rows.len();
@@ -588,38 +635,52 @@ impl Setter<'_> {
         for row in first..self.laid.sheet.rows.len() {
             let objects = self.laid.sheet.rows[row].objects.clone();
             let mut formulas = (0.0f32, 0.0f32);
-            for placed in &mut self.laid.sheet.objects[objects.start as usize..objects.end as usize]
-            {
+            for placed in objects.start as usize..objects.end as usize {
+                let placed = &mut self.laid.sheet.objects[placed];
                 let (object, size) = sizes[placed.object as usize];
                 placed.object = object;
-                let places = &mut self.laid.places;
-                let from = places.len() as u32;
-                let thing = &self.laid.shown.objects[object as usize].thing;
-                if let Thing::Formula(formula) = thing {
-                    let down = formula.place(formula.width, places).down;
-                    formulas.0 = formulas.0.max(formula.ascent * size);
-                    formulas.1 = formulas.1.max((formula.descent + down) * size);
+                let x = placed.x;
+                let from = self.laid.places.len() as u32;
+                match &self.laid.shown.objects[object as usize].thing {
+                    Thing::Formula(formula) => {
+                        let down = formula.place(formula.width, &mut self.laid.places).down;
+                        formulas.0 = formulas.0.max(formula.ascent * size);
+                        formulas.1 = formulas.1.max((formula.descent + down) * size);
+                    }
+                    Thing::Image(seen) | Thing::Diagram(seen) => {
+                        let picture = self.picture(seen).unwrap_or_default();
+                        formulas.0 = formulas.0.max(picture.height() * size);
+                    }
+                    Thing::TaskBox { .. } | Thing::Footnote => {}
                 }
                 self.laid.sets.push(Set {
                     object,
                     row: row as u32,
-                    x: placed.x,
+                    x,
                     size,
-                    places: from..places.len() as u32,
+                    places: from..self.laid.places.len() as u32,
                 });
             }
             self.line(formulas);
         }
     }
 
-    /// Sets the row of a display formula, which takes the whole line.
-    fn formula(&mut self, object: u32) {
+    /// Sets the row of a display formula or of a diagram, which takes the whole
+    /// line.
+    fn alone(&mut self, object: u32) {
         self.object = object as usize + 1;
-        let Object { shown, thing, .. } = &self.laid.shown.objects[object as usize];
-        let Thing::Formula(formula) = thing else {
-            return;
+        let formula = match self.thing(object) {
+            Thing::Formula(formula) => formula.clone(),
+            Thing::Image(seen) | Thing::Diagram(seen) => {
+                let picture = self.picture(seen).unwrap_or_default();
+                let size = fit(self.width, picture.width());
+                let width = picture.width() * size;
+                let left = self.left + (self.width - width) / 2.0;
+                self.row(object, left, [left, left + width], size, 0..0);
+                return self.line((picture.height() * size, 0.0));
+            }
+            Thing::TaskBox { .. } | Thing::Footnote => return,
         };
-        let (shown, formula) = (shown.clone(), formula.clone());
         let size = self.base.size;
         let needs = formula.width * size;
         // What is made smaller stands as in the narrowest line that has room for
@@ -632,7 +693,17 @@ impl Setter<'_> {
         let from = places.len() as u32;
         let extent = formula.place(line, places);
         let places = from..places.len() as u32;
-        let [left, right] = [extent.left, extent.right].map(|x| self.left + x * size);
+        let ends = [extent.left, extent.right].map(|x| self.left + x * size);
+        self.row(object, self.left, ends, size, places);
+        let descent = formula.descent + extent.down;
+        self.line((formula.ascent * size, descent * size));
+    }
+
+    /// Adds the row of an object that stands alone, from `left` to `right`. It
+    /// begins at `x`, which for a formula is the start of the line.
+    fn row(&mut self, object: u32, x: f32, ends: [f32; 2], size: f32, places: Range<u32>) {
+        let [left, right] = ends;
+        let shown = self.laid.shown.objects[object as usize].shown.clone();
         let sheet = &mut self.laid.sheet;
         let (cells, row) = (sheet.cells.len() as u32, sheet.rows.len() as u32);
         let (glyphs, objects) = (sheet.glyphs.len() as u32, sheet.objects.len() as u32);
@@ -656,12 +727,10 @@ impl Setter<'_> {
         self.laid.sets.push(Set {
             object,
             row,
-            x: self.left,
+            x,
             size,
             places,
         });
-        let descent = formula.descent + extent.down;
-        self.line((formula.ascent * size, descent * size));
     }
 
     /// Adds the place of the next row. `formulas` is how far its formulas reach

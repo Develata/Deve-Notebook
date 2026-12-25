@@ -10,6 +10,7 @@ use crate::{
     block::{Area, Basis, Given, Guess, Laid, Units, lay_out, length, units},
     changes::{Affinity, Pos},
     document::{Block, BlockId, Document, DocumentId, TextRevision},
+    externals::{ExternalId, Externals},
     frame::{
         Align, Anchor, Input, Progress, Report, Scroll, ScrollState, Stale, Stamp, UpdateError,
         ViewId,
@@ -115,8 +116,10 @@ pub struct View {
     listed: Option<TextRevision>,
     heights: Heights,
     /// What the height of a block was found with. If that is an estimate, no
-    /// numbers.
+    /// numbers and no images.
     bases: Vec<Basis>,
+    /// The version of the images that `bases` are of.
+    pictures: u64,
     list: List,
     table: Table,
     /// What the last update showed as source: the ranges that were asked for, the
@@ -173,6 +176,7 @@ impl View {
             listed: None,
             heights: Heights::default(),
             bases: Vec::new(),
+            pictures: 0,
             list: List::default(),
             table: Table::default(),
             touches: Vec::new(),
@@ -248,6 +252,7 @@ impl View {
         if is_other || touches != self.touches {
             self.reveal(doc, touches);
         }
+        self.look_again(&res.externals);
         self.count(doc, res);
         if let Scroll::By(delta) = input.scroll
             && let Hold::Top(top) = &mut stay.hold
@@ -291,10 +296,11 @@ impl View {
             scroll: ScrollState {
                 content: Size::of(self.viewport.width(), length(total.height)),
                 offset: Point::new(0.0, length(self.top)).unwrap_or_default(),
-                exact: total.guesses == 0 && unread == 0,
+                exact: total.is_exact() && unread == 0,
             },
             remaining: total.guesses as usize,
             unread,
+            wanted: self.wanted(&res.externals),
         })
     }
 
@@ -381,6 +387,7 @@ impl View {
         Ok(Progress {
             remaining: guesses + self.aside.doubts.len(),
             unread,
+            wanted: self.wanted(&res.externals),
         })
     }
 
@@ -470,7 +477,7 @@ impl View {
         for block in 0..self.slots.len() {
             let basis = &self.bases[block];
             let is_guess = self.heights.get(block).guesses > 0;
-            assert!(!is_guess || basis.used.is_empty(), "{block}");
+            assert!(!is_guess || basis.used.is_empty() && basis.externals.is_empty());
             assert!(self.agrees(&self.table, block, basis), "{block}");
             if let Some(laid) = self.laid(block) {
                 assert!(self.agrees(&self.table, block, &laid.basis), "{block}");
@@ -556,7 +563,7 @@ impl View {
         let aside = std::mem::take(&mut self.aside);
         self.is_news |= !aside.laid.is_empty();
         for (block, (height, basis)) in aside.heights {
-            self.is_news |= self.heights.set(block, height);
+            self.is_news |= self.heights.set(block, height, basis.is_waiting());
             self.bases[block] = basis;
         }
         for (block, laid) in aside.laid {
@@ -779,8 +786,7 @@ impl View {
         self.is_news = true;
         for block in 0..self.slots.len() {
             if !self.agrees(&self.table, block, &self.bases[block]) {
-                self.bases[block].used = Arc::default();
-                self.heights.doubt(block);
+                self.doubt(block);
             }
             let id = self.slots[block].id;
             let laid = self.laid.get(&id);
@@ -788,6 +794,46 @@ impl View {
                 self.laid.remove(&id);
             }
         }
+    }
+
+    /// Makes the height of a block an estimate.
+    fn doubt(&mut self, block: usize) {
+        self.heights.doubt(block);
+        self.bases[block] = Basis {
+            reveal: std::mem::take(&mut self.bases[block].reveal),
+            ..Basis::default()
+        };
+    }
+
+    /// Finds the blocks with an image or a diagram that looks otherwise now. They
+    /// lose their layout, and their height becomes an estimate. O(blocks) if one
+    /// looks otherwise anywhere, else O(1).
+    fn look_again(&mut self, externals: &Externals) {
+        if self.pictures == externals.version() {
+            return;
+        }
+        self.pictures = externals.version();
+        let is_now = |basis: &Basis| basis.externals.iter().all(|seen| externals.is_now(seen));
+        for block in 0..self.slots.len() {
+            if !is_now(&self.bases[block]) {
+                self.doubt(block);
+                self.is_news = true;
+            }
+        }
+        let before = self.laid.len();
+        self.laid.retain(|_, laid| is_now(&laid.basis));
+        self.is_news |= self.laid.len() < before;
+    }
+
+    /// What the host should load, first what is on screen.
+    fn wanted(&self, externals: &Externals) -> Vec<ExternalId> {
+        let blocks = self.heights.at(self.top);
+        let blocks = std::iter::successors(blocks, |block| self.heights.below(*block));
+        let end = self.top + self.screen();
+        let blocks = blocks.take_while(|block| self.heights.before(*block).height < end);
+        let seen = blocks.flat_map(|block| self.bases[block].externals.iter());
+        let first = seen.map(|seen| seen.id).collect();
+        externals.wanted(&self.document, &first)
     }
 
     /// Whether a block that was drawn with `basis` is the same with `table`.
@@ -833,6 +879,7 @@ impl View {
     ) -> Laid {
         self.work += 1;
         let given = Given {
+            document: &self.document,
             numbers: Numbers {
                 list: &self.list,
                 table: match is_ahead {
@@ -852,7 +899,7 @@ impl View {
         let block = &doc.blocks()[block];
         let source = doc.source(block);
         let body = &block.body;
-        lay_out(&mut res.fonts, &mut res.math, &area, &given, source, body)
+        lay_out(res, &area, &given, source, body)
     }
 
     /// The layout of a block, which is made if there is none.
@@ -869,7 +916,8 @@ impl View {
         };
         // One that was prepared can be here without its height.
         if self.heights.get(block).guesses > 0 {
-            self.is_news |= self.heights.set(block, laid.height);
+            let is_waiting = laid.basis.is_waiting();
+            self.is_news |= self.heights.set(block, laid.height, is_waiting);
             self.bases[block] = laid.basis.clone();
         }
         laid

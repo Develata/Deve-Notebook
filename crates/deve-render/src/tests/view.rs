@@ -5,11 +5,13 @@ use std::{cell::RefCell, ops::Range, rc::Rc};
 use proptest::prelude::*;
 
 use super::pane::{
-    Pane, Touches, after, any_page, any_touches, before, by, caret, offset, point, resources,
+    Pane, Touches, after, any_page, any_state, any_touches, before, by, caret, offset, point,
+    resources,
 };
 use crate::{
     changes::{Affinity, Pos},
     document::{Document, Edit, TextRevision},
+    externals::{ExternalKind, ExternalState},
     frame::{Align, Anchor, Input, Scroll, Stale, Stamp, UpdateError},
     geometry::{Length, Rect, Size},
     query::{QueryError, Step},
@@ -477,6 +479,7 @@ enum Act {
     Letters(f32),
     Caret(Option<f64>),
     Touch(Touches),
+    State(prop::sample::Index, ExternalState),
     Advance(usize),
     Follow,
 }
@@ -501,6 +504,7 @@ fn acts() -> impl Strategy<Value = Act> {
         1 => (5.0..30.0f32).prop_map(Act::Letters),
         2 => prop::option::of(0.0..1.0f64).prop_map(Act::Caret),
         2 => any_touches().prop_map(Act::Touch),
+        2 => (any::<prop::sample::Index>(), any_state()).prop_map(|(i, s)| Act::State(i, s)),
         1 => (0usize..5).prop_map(Act::Advance),
         1 => Just(Act::Follow),
     ]
@@ -530,6 +534,14 @@ fn act(pane: &mut Pane, act: &Act) -> Scroll {
             pane.selections = carets.collect();
         }
         Act::Touch(touches) => pane.touch(touches),
+        Act::State(which, state) => {
+            let mut res = pane.res.borrow_mut();
+            let all: Vec<_> = res.externals(pane.doc.id()).collect();
+            if !all.is_empty() {
+                // Some may not be loaded.
+                let _ = res.set_external(all[which.index(all.len())], *state);
+            }
+        }
         Act::Advance(blocks) => {
             let res = Rc::clone(&pane.res);
             let res = &mut res.borrow_mut();
@@ -573,6 +585,15 @@ fn a_view_is_as_a_new_one(seed: u64, cases: u32) {
             let report = pane.update(scroll);
             pane.view.assert_sound();
             let now = seen(&pane);
+            // Only what the text shows is asked for.
+            for id in &report.wanted {
+                let res = pane.res.borrow();
+                let is_there = match res.external(*id).unwrap().kind {
+                    ExternalKind::Image { target, .. } => pane.doc.text().contains(target),
+                    ExternalKind::Diagram { .. } => pane.doc.text().contains("mermaid"),
+                };
+                prop_assert!(is_there && pane.settings.mode != Source, "{:?}", one);
+            }
             // The same name for the same answers.
             let is_same = report.stamp == last;
             prop_assert!(!is_same || now == shown, "{:?}", one);

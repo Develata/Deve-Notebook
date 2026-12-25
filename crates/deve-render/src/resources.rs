@@ -1,6 +1,8 @@
 //! What all views of a process share.
 
 use crate::{
+    document::DocumentId,
+    externals::{External, ExternalError, ExternalId, ExternalState, Externals},
     fonts::{Font, FontError, Fonts},
     math::Engine,
 };
@@ -13,10 +15,12 @@ pub struct Limits {
     pub formulas: usize,
 }
 
-/// The fonts, and the store of the formulas. One serves all views of a process.
+/// The fonts, the store of the formulas, and the images and diagrams. One serves
+/// all views of a process.
 pub struct Resources {
     pub(crate) fonts: Fonts,
     pub(crate) math: Engine,
+    pub(crate) externals: Externals,
 }
 
 impl Resources {
@@ -31,6 +35,39 @@ impl Resources {
         Ok(Self {
             fonts: Fonts::new(fonts)?,
             math: Engine::new(limits.formulas),
+            externals: Externals::default(),
         })
+    }
+
+    /// What is known of an image or a diagram. `None` if it is gone.
+    #[must_use]
+    pub fn external(&self, id: ExternalId) -> Option<External<'_>> {
+        self.externals.get(id)
+    }
+
+    /// All images and diagrams of a document that a view has shown, in the order
+    /// in which they were first shown. Of those that no view shows now the oldest
+    /// can be missing.
+    pub fn externals(&self, document: &DocumentId) -> impl Iterator<Item = ExternalId> {
+        self.externals.of(document)
+    }
+
+    /// Says how far the host is with an image or a diagram. The next update of
+    /// each view shows it.
+    ///
+    /// # Errors
+    ///
+    /// [`ExternalError`]. Nothing has changed then.
+    pub fn set_external(
+        &mut self,
+        id: ExternalId,
+        state: ExternalState,
+    ) -> Result<(), ExternalError> {
+        self.externals.set(id, state)
+    }
+
+    /// Drops the images and diagrams of a document that is closed.
+    pub fn forget(&mut self, document: &DocumentId) {
+        self.externals.forget(document);
     }
 }

@@ -5,6 +5,7 @@ use std::{ops::Range, sync::Arc};
 use super::{document, settings};
 use crate::{
     changes::{Affinity, Pos},
+    externals::{Externals, Look as State, Of, Seen},
     math::{Engine, Formula, Uses},
     reveal::Reveal,
     settings::Mode::{self, Live, Preview, Source},
@@ -33,6 +34,8 @@ pub(super) fn touched(text: &str, mode: Mode, touches: &[Range<usize>]) -> Vec<S
     };
     let alerts = settings(mode).alerts;
     let document = document(text);
+    let mut externals = Externals::default();
+    let mut external = |of: Of<'_>| externals.find(document.id(), of);
     let blocks = document.blocks().iter().map(|block| {
         let (at, len) = (block.at as usize, block.body.len as usize);
         let is_last = at + len == text.len();
@@ -50,6 +53,7 @@ pub(super) fn touched(text: &str, mode: Mode, touches: &[Range<usize>]) -> Vec<S
             alerts: &alerts,
             reveal: &reveal,
             formula: &mut formula,
+            external: &mut external,
         };
         let shown = Shown::new(source, &block.body, &mut around);
         let is_silent = is_silent(&block.body, mode, &reveal);
@@ -337,7 +341,7 @@ pub(super) fn check(source: &str, shown: &Shown) {
             assert!(shown.text[at..].is_empty() || shown.text[at..].starts_with('\n'));
             assert!(source.is_char_boundary(unit.home as usize));
         }
-        if let Some(object) = unit.formula {
+        if let Some(object) = unit.alone {
             assert_eq!(shown.objects[object as usize].shown, unit.shown);
             assert_eq!(text, "\u{fffc}");
         }
@@ -345,9 +349,17 @@ pub(super) fn check(source: &str, shown: &Shown) {
     assert_eq!(at, shown.text.len());
     for object in &shown.objects {
         let text = &shown.text[object.shown.start as usize..object.shown.end as usize];
-        let is_number = matches!(object.thing, Thing::Footnote);
-        assert!(is_number || text == "\u{fffc}");
+        assert!(is_text(&object.thing) || text == "\u{fffc}");
         assert_eq!(shown.cover(object.source.clone()), object.shown);
+    }
+}
+
+/// Whether it is shown as text, and not as an [`OBJECT`].
+pub(super) fn is_text(thing: &Thing) -> bool {
+    let drawn = |seen: &Seen| matches!(seen.look, State::Open | State::Ready(_));
+    match thing {
+        Thing::Footnote => true,
+        thing => thing.external().is_some_and(|seen| !drawn(seen)),
     }
 }
 

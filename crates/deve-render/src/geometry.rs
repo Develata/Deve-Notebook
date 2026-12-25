@@ -29,6 +29,12 @@ pub struct Size {
 }
 
 impl Size {
+    #[cfg(test)]
+    pub(crate) const ZERO: Self = Self {
+        width: 0.0,
+        height: 0.0,
+    };
+
     /// A size, unless one of the numbers is no [`Length`]. One in an answer can
     /// be larger.
     #[must_use]

@@ -7,10 +7,11 @@ use std::{ops::Range, sync::Arc};
 
 use crate::{
     changes::{Affinity, Pos},
-    math::{Formula, State},
+    externals::{Look as State, Of, Seen},
+    math::{self, Formula},
     reveal::Reveal,
     settings::Mode,
-    source::model::{Alert, Align, Body, Break, Kind, Mark, MarkKind, Str, What, Within},
+    source::model::{Alert, Align, Body, Break, Fence, Kind, Mark, MarkKind, Str, What, Within},
     text::{OBJECT, Style},
 };
 
@@ -32,6 +33,9 @@ pub(crate) struct Piece {
     pub shown: u32,
     pub way: Way,
 }
+
+/// Of an address, or of the source of an image, so many characters are shown.
+const LONGEST: usize = 256;
 
 /// The type that a block is set in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -65,8 +69,21 @@ pub(crate) enum Thing {
     TaskBox {
         checked: bool,
     },
-    /// The number of a footnote. It is text, and the others are [`OBJECT`]s.
+    /// The number of a footnote. It is text.
     Footnote,
+    /// An image. It is text if it cannot be drawn, and so is a diagram. All others
+    /// are [`OBJECT`]s.
+    Image(Seen),
+    Diagram(Seen),
+}
+
+impl Thing {
+    pub fn external(&self) -> Option<&Seen> {
+        match self {
+            Self::Image(seen) | Self::Diagram(seen) => Some(seen),
+            _ => None,
+        }
+    }
 }
 
 /// A link of the text. Those inside of a formula are in the formula.
@@ -82,8 +99,8 @@ pub(crate) struct Link {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Unit {
     pub shown: Range<u32>,
-    /// The object that it consists of, if it is a display formula.
-    pub formula: Option<u32>,
+    /// The object that it consists of: a display formula or a diagram.
+    pub alone: Option<u32>,
     /// The place in the source of an empty one.
     pub home: u32,
     /// So many bytes at its start are the syntax before a line that is shown as
@@ -141,6 +158,8 @@ pub(crate) struct Around<'a> {
     /// Lays out a formula that starts here in the block, in display style or in
     /// that of a line.
     pub formula: &'a mut dyn FnMut(u32, &str, bool) -> Arc<Formula>,
+    /// Asks for an image or a diagram.
+    pub external: &'a mut dyn FnMut(Of<'_>) -> Seen,
 }
 
 /// Whether a block shows nothing at all. O(spans).
@@ -330,6 +349,10 @@ impl Builder<'_> {
                 self.spans(0..len, around);
                 self.links();
             }
+            Kind::Code {
+                fence: Fence::Mermaid,
+                ..
+            } if !is_source => self.diagram(around),
             Kind::Paragraph
             | Kind::Heading { .. }
             | Kind::Code { .. }
@@ -549,6 +572,85 @@ impl Builder<'_> {
         self.line = Line::Ended;
     }
 
+    fn diagram(&mut self, around: &mut Around<'_>) {
+        let len = self.source.len();
+        let mut text = String::new();
+        for (range, what) in self.body.spans() {
+            self.body.display(self.source, range, what, &mut text);
+        }
+        if text.trim().is_empty() {
+            return self.spans(0..len, around);
+        }
+        let seen = (around.external)(Of::Diagram(&text));
+        let end = self.source.trim_end_matches(['\n', '\r']).len();
+        match seen.look {
+            State::Open | State::Ready(_) => {
+                self.out.base = Base::Text;
+                self.whole(0..end, OBJECT.encode_utf8(&mut [0; 4]));
+                self.object(0..end, Thing::Diagram(seen));
+                let unit = self.out.units.last_mut().expect("just written");
+                unit.alone = Some(0);
+                self.end();
+                self.line = Line::Formula;
+                self.nothing(end..len);
+            }
+            State::Failed | State::Blocked => {
+                if seen.look == State::Failed {
+                    self.style = Style::ERROR;
+                }
+                self.spans(0..len, around);
+                self.out.objects.push(Object {
+                    source: 0..end as u32,
+                    shown: 0..self.out.text.len() as u32,
+                    thing: Thing::Diagram(seen),
+                });
+            }
+        }
+    }
+
+    /// Shows an image: its box, or as text what one can know of it.
+    fn image(&mut self, range: Range<usize>, url: Str, around: &mut Around<'_>) {
+        let target = self.body.get(url);
+        let seen = (around.external)(Of::Image(target));
+        let style = self.style;
+        match seen.look {
+            State::Open | State::Ready(_) => {
+                self.whole(range.clone(), OBJECT.encode_utf8(&mut [0; 4]));
+            }
+            State::Failed => {
+                self.style = style.with(Style::ERROR);
+                self.whole(range.clone(), &line_of(&self.source[range.clone()]));
+            }
+            State::Blocked => {
+                let mut text = String::new();
+                for (own, what) in self.body.spans_from(range.start) {
+                    let own = own.start.max(range.start)..own.end.min(range.end);
+                    if own.is_empty() {
+                        break;
+                    }
+                    self.body.display(self.source, own, what, &mut text);
+                }
+                let mut text = line_of(&text);
+                let address = line_of(target);
+                if !(text.is_empty() || address.is_empty()) {
+                    text.push(' ');
+                }
+                let faint = text.len();
+                text.push_str(&address);
+                self.whole(range.clone(), &text);
+                if faint < text.len() {
+                    // It is one piece, and its end has another look.
+                    let start = (self.out.text.len() - text.len() + faint) as u32;
+                    let style = style.with(Style::FAINT);
+                    self.out.looks.push(Look { start, style });
+                } else if text.is_empty() {
+                    return;
+                }
+            }
+        }
+        self.object(range, Thing::Image(seen));
+    }
+
     /// Shows the part `within` of the source. No text goes beyond it.
     fn spans(&mut self, within: Range<usize>, around: &mut Around<'_>) {
         let body = self.body;
@@ -558,44 +660,71 @@ impl Builder<'_> {
         // The marks around, with the style inside of each.
         let mut open: Vec<(Mark, Style)> = Vec::new();
         let plain = self.style;
+        // An image can end inside of a span.
+        let mut at = within.start;
         for (range, what) in body.spans_from(within.start) {
-            let range = range.start.max(within.start)..range.end.min(within.end);
-            if range.is_empty() {
+            if range.start >= within.end {
                 break;
             }
+            let range = range.start.max(at)..range.end.min(within.end);
+            if range.is_empty() {
+                continue;
+            }
             let start = range.start as u32;
+            at = range.end;
             // Every line is source or not. Only hidden syntax can go on from one
-            // into the next.
-            let (is_source, until) = self.reveal.at(start);
-            // A task is hidden, and its box stands inside of the hidden span.
+            // into the next. What it hides begins with it or inside of it.
+            let (is_source, _) = self.reveal.at(start);
             if what == What::Hidden {
-                let task = |m: &&Mark| m.kind == MarkKind::Task && (m.end as usize) <= range.end;
-                let task = marks
-                    .next_if(task)
-                    .map(|m| m.start as usize..m.end as usize);
-                self.style = plain;
-                if is_source {
+                let mut from = range.start;
+                while from < range.end {
+                    let (is_source, until) = self.reveal.at(from as u32);
                     let end = range.end.min(until as usize);
-                    self.source(range.start..end, what, task.map(|task| task.start));
-                    self.nothing(end..range.end);
-                } else if let Some(task) = task {
-                    self.nothing(range.start..task.start);
-                    self.task(task.clone());
-                    self.nothing(task.end..range.end);
-                } else {
-                    let end = range.end.min(until as usize);
-                    self.nothing(range.start..end);
+                    let next = marks.next_if(|m| (m.start as usize) < end);
                     self.style = plain;
-                    self.source(end..range.end, what, None);
+                    match next.map(|m| (m.kind, m.start as usize..m.end as usize)) {
+                        Some((MarkKind::Task, task)) if is_source => {
+                            self.source(from..end, what, Some(task.start));
+                            from = end;
+                        }
+                        Some((MarkKind::Task, task)) => {
+                            self.nothing(from..task.start);
+                            self.task(task.clone());
+                            from = task.end;
+                        }
+                        Some((MarkKind::Image { url, .. }, image)) if !is_source => {
+                            self.nothing(from..image.start);
+                            enter(&mut open, image.start as u32);
+                            self.style = open.last().map_or(plain, |o| o.1);
+                            self.image(image.clone(), url, around);
+                            // Its text is in it.
+                            while marks.next_if(|m| (m.start as usize) < image.end).is_some() {}
+                            from = image.end;
+                        }
+                        Some(_) => {
+                            let mark = next.expect("matched");
+                            enter(&mut open, mark.start);
+                            let around = open.last().map_or(plain, |o| o.1);
+                            open.push((*mark, around.with(style_of(mark.kind))));
+                        }
+                        None => {
+                            match is_source {
+                                true => self.source(from..end, what, None),
+                                false => self.nothing(from..end),
+                            }
+                            from = end;
+                        }
+                    }
                 }
+                at = from;
                 continue;
             }
             while let Some(mark) = marks.next_if(|m| m.start <= start) {
-                while open.pop_if(|(o, _)| o.end <= mark.start).is_some() {}
+                enter(&mut open, mark.start);
                 let around = open.last().map_or(plain, |o| o.1);
                 open.push((*mark, around.with(style_of(mark.kind))));
             }
-            while open.pop_if(|(o, _)| o.end <= start).is_some() {}
+            enter(&mut open, start);
             self.style = open.last().map_or(plain, |o| o.1);
             if is_source {
                 self.source(range, what, None);
@@ -622,8 +751,11 @@ impl Builder<'_> {
 
     /// The links, when everything is shown.
     fn links(&mut self) {
+        let mut in_images = self.body.in_images();
         for mark in &self.body.marks {
-            if let MarkKind::Link { url, .. } = mark.kind {
+            if let MarkKind::Link { url, .. } = mark.kind
+                && !in_images(mark.start)
+            {
                 let source = mark.start..mark.end;
                 let shown = self.out.cover(source.clone());
                 if !shown.is_empty() {
@@ -645,13 +777,13 @@ impl Builder<'_> {
     }
 
     fn formula(&mut self, range: Range<usize>, formula: Arc<Formula>, display: bool) {
-        if matches!(formula.state, State::Blank | State::Failed) {
+        if matches!(formula.state, math::State::Blank | math::State::Failed) {
             // As it is written, in the type of code.
             match self.body.kind {
                 Kind::Math => self.out.base = Base::Code,
                 _ => self.style = self.style.with(Style::CODE),
             }
-            if formula.state == State::Failed {
+            if formula.state == math::State::Failed {
                 self.style = self.style.with(Style::ERROR);
             }
             let kind = if display { Break::Line } else { Break::Soft };
@@ -664,7 +796,7 @@ impl Builder<'_> {
         self.object(range, Thing::Formula(formula));
         if display {
             let unit = self.out.units.last_mut().expect("just written");
-            unit.formula = Some(self.out.objects.len() as u32 - 1);
+            unit.alone = Some(self.out.objects.len() as u32 - 1);
             self.end();
             self.line = Line::Formula;
         }
@@ -750,7 +882,7 @@ impl Builder<'_> {
     fn unit(&mut self, start: usize, home: usize) {
         self.out.units.push(Unit {
             shown: start as u32..start as u32,
-            formula: None,
+            alone: None,
             home: home as u32,
             hang: 0,
         });
@@ -814,6 +946,20 @@ impl Builder<'_> {
             self.empty(content.end);
         }
     }
+}
+
+/// Leaves the marks that end before `at` or there.
+fn enter(open: &mut Vec<(Mark, Style)>, at: u32) {
+    while open.pop_if(|(mark, _)| mark.end <= at).is_some() {}
+}
+
+/// `text` in one line, and not more of it than anybody reads: an image can be
+/// written as megabytes of `data:`.
+fn line_of(text: &str) -> String {
+    let end = text.char_indices().nth(LONGEST).map_or(text.len(), |c| c.0);
+    let line = text[..end].chars();
+    let line = line.map(|c| if c.is_control() { ' ' } else { c });
+    line.chain((end < text.len()).then_some('…')).collect()
 }
 
 fn style_of(mark: MarkKind) -> Style {

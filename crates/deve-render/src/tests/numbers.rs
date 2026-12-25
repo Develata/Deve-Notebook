@@ -485,7 +485,9 @@ fn numbers_are_those_of_the_text(seed: u64, cases: u32) {
         let stamp = pane.view.stamp().cloned();
         let mut most = 4 * (pane.view.slots().len() + pane.doc.text().len()) + 1;
         loop {
-            let Progress { remaining, unread } = advance(&mut pane, portion);
+            let Progress {
+                remaining, unread, ..
+            } = advance(&mut pane, portion);
             pane.view.assert_sound();
             if (remaining, unread) == (0, 0) {
                 break;

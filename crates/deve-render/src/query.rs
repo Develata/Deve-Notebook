@@ -9,6 +9,7 @@ use crate::{
     block::{Laid, Units, length, units},
     changes::{Affinity, Pos},
     document::Document,
+    externals::ExternalId,
     frame::Stamp,
     geometry::{Point, Rect},
     shown::Thing,
@@ -107,7 +108,8 @@ pub struct Line<'a> {
     pub range: Range<usize>,
     /// From where its text begins to where it ends, in the viewport.
     pub rect: Rect,
-    /// What it shows. U+FFFC stands for a formula and for the box of a task.
+    /// What it shows. U+FFFC stands for a formula, an image, a diagram and the box
+    /// of a task.
     pub text: &'a str,
 }
 
@@ -132,6 +134,10 @@ pub enum ObjectKind {
     },
     /// The number of a footnote.
     Footnote,
+    /// An image, or the text in its place.
+    Image(ExternalId),
+    /// A Mermaid diagram, or its source.
+    Diagram(ExternalId),
 }
 
 /// A link on one line. The host decides what it does.
@@ -432,7 +438,7 @@ impl<'a> Layout<'a> {
                 height: length(line.ascent + line.descent),
             },
             x,
-            exact: between.guesses == 0,
+            exact: between.is_exact(),
         })
     }
 
@@ -661,6 +667,8 @@ impl<'a> Layout<'a> {
                 Thing::Formula(_) => ObjectKind::Formula,
                 Thing::TaskBox { checked } => ObjectKind::TaskBox { checked },
                 Thing::Footnote => ObjectKind::Footnote,
+                Thing::Image(ref seen) => ObjectKind::Image(seen.id),
+                Thing::Diagram(ref seen) => ObjectKind::Diagram(seen.id),
             },
         }
     }

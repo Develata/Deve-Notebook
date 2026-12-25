@@ -5,6 +5,7 @@ use std::{ops::Range, sync::Arc};
 use crate::{
     changes::Pos,
     document::{DocumentId, TextRevision},
+    externals::ExternalId,
     geometry::{Delta, Point, Size},
     settings::Settings,
 };
@@ -177,8 +178,8 @@ pub struct ScrollState {
     pub content: Size,
     /// The upper left corner of the viewport in it.
     pub offset: Point,
-    /// Whether no height is an estimate any more, and every equation number is in
-    /// its place.
+    /// Whether no height is an estimate any more, no image or diagram waits for its
+    /// size, and every equation number is in its place.
     pub exact: bool,
 }
 
@@ -196,15 +197,20 @@ pub struct Report {
     /// How many formulas are not read yet for their equation numbers. While there
     /// are any, some numbers and references are empty.
     pub unread: usize,
+    /// The images and diagrams that a view of this document shows and that nobody
+    /// has begun to load, those on screen first.
+    pub wanted: Vec<ExternalId>,
 }
 
 /// What [`View::advance`](crate::View::advance) has left. If that is nothing, the next update of the same
 /// text in the same settings and width is exact.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Progress {
     /// How many blocks have a height that is an estimate, as far as it is known.
     /// It can grow when the last formula is read.
     pub remaining: usize,
     /// How many formulas are not read yet for their equation numbers.
     pub unread: usize,
+    /// As in [`Report::wanted`].
+    pub wanted: Vec<ExternalId>,
 }
