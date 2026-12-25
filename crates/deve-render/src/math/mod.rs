@@ -6,7 +6,6 @@
 //! a store of the results (`cache`).
 //! No type of its parser or its layout leaves this module.
 
-mod cache;
 mod formula;
 mod macros;
 mod names;
@@ -25,9 +24,10 @@ use std::{
 
 use ratex_parser::ParseNode;
 
-use cache::ByteLru;
+use crate::cache::ByteLru;
 use formula::Item;
-pub(crate) use formula::{Formula, HostGlyph, Ink, State};
+pub use formula::Segment;
+pub(crate) use formula::{Face, Formula, HostGlyph, Ink, Shape, State};
 pub(crate) use names::{Census, Named, Place, Uses, Value};
 use spread::Spread;
 

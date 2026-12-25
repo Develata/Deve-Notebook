@@ -5,8 +5,10 @@
 //! `docs/work/6a-render.md`.
 
 mod block;
+mod cache;
 mod changes;
 mod document;
+mod drawing;
 mod externals;
 mod fonts;
 mod frame;
@@ -16,6 +18,7 @@ mod math;
 mod numbers;
 mod preview;
 mod query;
+pub mod raster;
 mod resources;
 mod reveal;
 mod settings;
@@ -31,18 +34,20 @@ mod view;
 
 pub use changes::{Affinity, Pos};
 pub use document::{Document, DocumentError, DocumentId, Edit, Heading, TextRevision};
+pub use drawing::{DisplayList, Draw, ExternalRect, Glyph, GlyphRun, Layer, Path, Rectangle};
 pub use externals::{External, ExternalError, ExternalId, ExternalKind, ExternalState};
-pub use fonts::{Font, FontData, FontError, FontFault};
+pub use fonts::{FaceId, Font, FontData, FontError, FontFault};
 pub use frame::{
     Align, Anchor, Input, Millis, Progress, Report, Scroll, ScrollState, Selection, Stale, Stamp,
     UpdateError,
 };
 pub use geometry::{Delta, Length, Point, Rect, Size};
+pub use math::Segment;
 pub use preview::PreviewState;
 pub use query::{
     Caret, Hit, Layout, Line, Link, Need, Object, ObjectKind, Preview, QueryError, Step,
 };
 pub use resources::{Limits, Resources};
-pub use settings::{Metrics, Mode, Settings, TableSource, Type};
+pub use settings::{Color, Metrics, Mode, Palette, Settings, TableSource, Type};
 pub use target::TargetClass;
 pub use view::View;

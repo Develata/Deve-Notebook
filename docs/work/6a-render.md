@@ -1,7 +1,7 @@
 # Phase 6a: `deve-render`
 
 - **Phase:** 6a, the library half that D112 starts beside the main line. The other half is `deve-editor` (`6a-editor.md`).
-- **Status:** R1, R2, R3, R5 and R8 are built; R4, R6 and R7 are left. The heavy suites have not run since the repairs after the second review. Those of R3 (four), R8 (one) and R5 (two) have not run in release at all. The interface below is accepted, and the owner's questions are answered (D127, 2026-12-25; "Decided by the owner"). It gets no third review of its own: the review of 6a's final code covers it, and the repairs after the second review with it. "Numbers, labels and references" was written after D127 and before its code. Two reviews so far, both on 2026-12-25:
+- **Status:** R1 through R5 and R8 are built. R6 and R7 are left. The heavy suites have not run since the repairs after the second review. Those of R3 (four), R8 (one) and R5 (two) have not run in release at all. The interface below is accepted, and the owner's questions are answered (D127, 2026-12-25; "Decided by the owner"). It gets no third review of its own: the review of 6a's final code covers it, and the repairs after the second review with it. "Numbers, labels and references" was written after D127 and before its code. Two reviews so far, both on 2026-12-25:
   - Codex on `ecb8b36c9`: 18 blockers, eight of them in the interface.
   - Two fresh Opus agents on `03e086ce5`, one for the interface and one for the code. The one for the interface found two blockers, the one for the code four (a panic, the end of a comment, `\providecommand`, unfinished definitions). Each of the four failed a new test first. All findings are taken in below, but for one that is a known limit now. **This was no cross-model review:** the agents are of the same model family as the author. Codex's safety filter had stopped its run after nine minutes, without a report.
 - **Decided before this spec,** and cited here, not restated: ADR 0020 (the stack), ADR 0021 with D82 to D84 (live rendering, tables, previews, partial math), ADR 0022 §4 to §6 (dialect, activation, edits), ADR 0023 (platform conventions), ADR 0026 (the boundary, one layout, batched calls), D21 (math delimiters), D60 (pages), D66 (clicks and Backspace on a formula, late results), D68 (no measurement before 6a's acceptance), D87 (LaTeX is the reference), D127 (what this crate draws, and with what).
@@ -61,7 +61,7 @@ The set compiles for `wasm32-unknown-unknown` and `aarch64-apple-ios` with the p
 
 ## Interface
 
-This section is what `deve-editor` and other hosts build on. Signatures are Rust in outline. No type of comrak, cosmic-text, tiny-skia or RaTeX appears in one. `Document` with its positions, `TargetClass`, and what "R3: layout" names under "What it makes real" exist; the rest is accepted and not built. "Sequences" shows for each blocker of the reviews which calls went wrong and what they give now.
+This section is what `deve-editor` and other hosts build on. Signatures are Rust in outline. No type of comrak, cosmic-text, tiny-skia or RaTeX appears in one. The signatures for pages and editing actions await R6 and R7. "Sequences" shows for each blocker of the reviews which calls went wrong and what they give now.
 
 ### Four objects, one authority each
 
@@ -716,7 +716,7 @@ New spans are written to one reused buffer and compared with the old block found
 | `tree.rs` | Corrects what RaTeX accepts and would draw wrongly, between its parser and its layout |
 | `recover.rs`, `structure.rs` | Reads a formula with errors (D84) |
 | `formula.rs` | From RaTeX's display list to ours: colours as roles, equation numbers apart, glyphs of the host's fonts, a box for a missing one |
-| `cache.rs` | Results by definitions, source, style and equation number, with a budget in bytes; the one used longest ago goes first. Ported from StickyMD (MIT, `licenses/LICENSE-StickyMD`) |
+| `../cache.rs` | Results by definitions, source, style and equation number, with a budget in bytes. The one used longest ago goes first. Ported from StickyMD (MIT, `licenses/LICENSE-StickyMD`) |
 | `../target.rs` | The class of a target by ADR 0022 §5, for the links of Markdown and of math |
 
 The rest is written for this crate. One function, the walk over RaTeX's tree in `tree.rs`, follows RaTeX's own (MIT, `licenses/LICENSE-RaTeX`).
@@ -1122,7 +1122,81 @@ Composition is not an input yet ("Open: composition"), so what it does to the fl
 - **Negative controls:** a script plants 129 defects one at a time (2026-12-25): in what is source, the tables, the store, what has a preview, its time and its place, the questions, and the pointer. All are caught. At first 22 were not. One stood in a rule that was not needed, which is gone. The others have a case now, and the random tests got wider: they type at the caret, make several changes before one update, and the twin gets edits and settings too.
 - `heavy_a_held_view_is_as_before` and `heavy_a_companion_is_the_block_by_itself` are for the acceptance, with 50,000 cases each. **Not run yet.**
 
-## R4, R6 and R7
+## R4: drawing
+
+Written before its code (2026-12-25).
+
+**One layout.** `Layout::paint(&mut DisplayList)` takes the blocks on screen.
+It reads the same rows, baselines, cells and pieces as `lines`, `rects` and
+`links`. A table contributes the bands on screen. It neither shapes a word
+nor reads a formula. A preview uses the shot that the view is showing, also
+when it waits for a later one. A float has its own panel, last in the content.
+
+**One list for either painter.** The host keeps a `DisplayList`. Painting
+clears its lengths and fills its arrays again. A layer has a sequence of
+indices into the runs of glyphs, rectangles, paths and external rectangles.
+One run names a face, a weight, synthetic bold and slant, a size and colour
+and a stretch of the glyph array. Each glyph has its number in the face and
+its origin on screen. The bytes and face index are available without copying
+a font. A path names a stretch of the segment array. Coordinates are logical,
+from the upper left of the viewport, with y down. The viewport clips both
+layers. The host draws an external by its id and rectangle. Only one that
+has no size yet gets a placeholder. Blocked and failed objects already have
+their text in the layout.
+
+**Colours.** `Settings::palette` supplies straight RGBA bytes. A change gives
+a new stamp and keeps the layout. A colour written in a formula stays as
+written. A partial formula keeps the good ink and gets an error mark. A
+dimmed preview uses the opacity of the palette. Paper, panels, highlights
+and the table header go behind the host's marks and selection. The host
+uses `rects` there, then draws the content, then its caret.
+
+**Raster.** `raster::draw` draws one layer over tightly packed premultiplied
+RGBA bytes with tiny-skia. A target says which layer, the dimensions in
+pixels and the scale. Invalid dimensions, slice length, scale or resources
+are refused before a pixel changes. The glyph store belongs to `Resources`.
+`Limits::glyphs` budgets its entries separately from formulas. Zero, the
+default, turns retention off. An outline counts its points, verbs and fixed
+entry storage, a colour image its bytes and fixed storage. The estimate
+leaves out allocator and index overhead, temporary work and the host's
+buffers. A large entry can be drawn without being retained.
+
+The list holds one reference to the immutable faces of its `Resources`.
+The raster reads outlines in those files with skrifa. Position, colour,
+synthetic slant and emboldening enter at draw time. A colour glyph uses
+Swash at the requested pixel size rounded up, at most 512 pixels per em
+for the intermediate bitmap. The surface still uses the requested scale.
+A larger surface than the viewport needs one byte per pixel for the clip.
+External pixels remain the host's. A host using the raster can supply them
+after the selection and before the content, leaving the float on top.
+
+### Tests of R4
+
+- Compare the runs and objects with the measured rows, including text in two
+  directions, formula baselines, references and external ids. Change the
+  palette without changing a place. Reuse the list after scrolling.
+- Check pixels on both sides of the host's selection pass, with clipping
+  and scale, on paths and glyphs, in panels and previews. Compare a warm
+  store with a cold one and with no store.
+- Negative controls include wrong resource identity, invalid targets,
+  missing glyphs, bad math and a late external answer.
+
+**Record, 2026-12-25.** The two initial tests failed to compile before R4.
+A later control found six separate fills behind one run of inline code.
+Decorations now use the same joined spans as `rects`. A strike goes over
+the object it crosses. A partially visible line is part of the drawing.
+At an antialiased edge a clip mask may add one rounding step to RGB.
+
+All 20 tests in `tests::drawing` passed, including actual paths and pixels,
+a two-colour face (a colour layer and an ordinary outline), font replacement,
+40 varied pages, clipping, selection order and the negative controls above.
+`cargo fmt -p deve-render --check`, host clippy with `--all-targets -- -D warnings`,
+`cargo test --locked -p deve-render` (329 unit and seven integration tests)
+and the dependency boundary script and its self-test passed. The 15 ignored
+tests, portable builds, workspace gates and independent review are pending.
+No shell or comparison by eye was run here.
+
+## R6 and R7
 
 Each gets its section here before its code. What is fixed now:
 

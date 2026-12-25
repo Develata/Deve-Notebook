@@ -5,14 +5,18 @@ use crate::{
     externals::{External, ExternalError, ExternalId, ExternalState, Externals},
     fonts::{Font, FontError, Fonts},
     math::Engine,
+    raster::Glyphs,
 };
 
 /// How much memory the stores may take.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Limits {
     /// Bytes for formulas that are laid out, and for what formulas say about
     /// numbers and labels. What is on screen is held beside them.
     pub formulas: usize,
+    /// Bytes for glyph outlines and colour images, excluding the index and
+    /// scratch space. Zero (the default) keeps none between draws.
+    pub glyphs: usize,
 }
 
 /// The fonts, the store of the formulas, and the images and diagrams. One serves
@@ -21,6 +25,7 @@ pub struct Resources {
     pub(crate) fonts: Fonts,
     pub(crate) math: Engine,
     pub(crate) externals: Externals,
+    pub(crate) glyphs: Glyphs,
 }
 
 impl Resources {
@@ -36,6 +41,7 @@ impl Resources {
             fonts: Fonts::new(fonts)?,
             math: Engine::new(limits.formulas),
             externals: Externals::default(),
+            glyphs: Glyphs::new(limits.glyphs),
         })
     }
 

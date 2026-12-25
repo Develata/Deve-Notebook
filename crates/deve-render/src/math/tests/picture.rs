@@ -1,7 +1,7 @@
 //! Pictures of formulas, for the comparison with LaTeX by eye.
 //!
-//! This is not the painter of the crate, which comes with R4. It draws enough
-//! to judge a layout, and it checks that every built-in glyph exists.
+//! An independent picture of the formula before it enters a line of text.
+//! This also checks that every built-in glyph exists.
 
 use cosmic_text::skrifa::{
     FontRef, MetadataProvider,
@@ -13,27 +13,7 @@ use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Trans
 
 use super::{corpus::formulas, *};
 
-const FONTS: [FontId; 19] = [
-    FontId::AmsRegular,
-    FontId::CaligraphicRegular,
-    FontId::FrakturRegular,
-    FontId::FrakturBold,
-    FontId::MainBold,
-    FontId::MainBoldItalic,
-    FontId::MainItalic,
-    FontId::MainRegular,
-    FontId::MathBoldItalic,
-    FontId::MathItalic,
-    FontId::SansSerifBold,
-    FontId::SansSerifItalic,
-    FontId::SansSerifRegular,
-    FontId::ScriptRegular,
-    FontId::Size1Regular,
-    FontId::Size2Regular,
-    FontId::Size3Regular,
-    FontId::Size4Regular,
-    FontId::TypewriterRegular,
-];
+use crate::fonts::MATH as FONTS;
 
 fn file(font: FontId) -> std::borrow::Cow<'static, [u8]> {
     let name = format!("KaTeX_{}.ttf", font.as_str());
