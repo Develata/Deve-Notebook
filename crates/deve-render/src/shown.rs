@@ -37,6 +37,12 @@ pub(crate) struct Piece {
 /// Of an address, or of the source of an image, so many characters are shown.
 const LONGEST: usize = 256;
 
+/// The text in place of an image stands between these, which have no width. So its
+/// letters stay together, whatever direction they and those around them have, and
+/// the caret beside it is not among them.
+const ISOLATE: char = '\u{2068}';
+const END: char = '\u{2069}';
+
 /// The type that a block is set in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Base {
@@ -619,7 +625,8 @@ impl Builder<'_> {
             }
             State::Failed => {
                 self.style = style.with(Style::ERROR);
-                self.whole(range.clone(), &line_of(&self.source[range.clone()]));
+                let text = line_of(&self.source[range.clone()]);
+                self.whole(range.clone(), &format!("{ISOLATE}{text}{END}"));
             }
             State::Blocked => {
                 let mut text = String::new();
@@ -635,16 +642,19 @@ impl Builder<'_> {
                 if !(text.is_empty() || address.is_empty()) {
                     text.push(' ');
                 }
+                if text.is_empty() && address.is_empty() {
+                    return self.nothing(range);
+                }
+                text.insert(0, ISOLATE);
                 let faint = text.len();
                 text.push_str(&address);
+                text.push(END);
                 self.whole(range.clone(), &text);
-                if faint < text.len() {
+                if !address.is_empty() {
                     // It is one piece, and its end has another look.
                     let start = (self.out.text.len() - text.len() + faint) as u32;
                     let style = style.with(Style::FAINT);
                     self.out.looks.push(Look { start, style });
-                } else if text.is_empty() {
-                    return;
                 }
             }
         }

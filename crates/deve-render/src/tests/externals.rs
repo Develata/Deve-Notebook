@@ -3,7 +3,7 @@
 
 use std::{ops::Range, rc::Rc};
 
-use super::pane::{Pane, after, by, caret, point};
+use super::pane::{Pane, after, before, by, caret, point};
 use crate::{
     block::length,
     changes::Affinity,
@@ -150,9 +150,9 @@ fn what_cannot_be_drawn_is_text() {
     set(&pane, "a.png", State::Blocked);
     let report = pane.update(Scroll::Keep);
     assert!(report.scroll.exact && report.wanted.is_empty());
-    assert_eq!(texts(&pane), ["x b c a.png y"]);
+    assert_eq!(texts(&pane), ["x \u{2068}b c a.png\u{2069} y"]);
     let faint = plain.with(Style::FAINT);
-    assert_eq!(styles(&pane, 0), [(0, plain), (6, faint), (11, plain)]);
+    assert_eq!(styles(&pane, 0), [(0, plain), (9, faint), (17, plain)]);
     // It is one piece, and one object.
     let end = text.find(" y").unwrap();
     let step = pane.show().step(after(2), Step::Next).unwrap();
@@ -167,17 +167,27 @@ fn what_cannot_be_drawn_is_text() {
 
     set(&pane, "a.png", State::Failed);
     pane.update(Scroll::Keep);
-    assert_eq!(texts(&pane), ["x ![*b* c](a.png) y"]);
+    assert_eq!(texts(&pane), ["x \u{2068}![*b* c](a.png)\u{2069} y"]);
     let error = plain.with(Style::ERROR);
     assert_eq!(styles(&pane, 0)[1], (2, error));
 
     let long = "é".repeat(300);
     let mut pane = self::pane(&format!("![](data:{long}) ![](https://a)"), Live, 400.0);
     let text = texts(&pane).concat();
-    assert_eq!(text, format!("data:{}… https://a", "é".repeat(251)));
+    assert_eq!(
+        text,
+        format!(
+            "\u{2068}data:{}…\u{2069} \u{2068}https://a\u{2069}",
+            "é".repeat(251)
+        )
+    );
     set(&pane, "https://a", State::Failed);
     pane.update(Scroll::Keep);
-    assert!(texts(&pane).concat().ends_with(" ![](https://a)"));
+    assert!(
+        texts(&pane)
+            .concat()
+            .ends_with(" \u{2068}![](https://a)\u{2069}")
+    );
 
     let mut pane = self::pane("```mermaid\nx\n```", Live, 400.0);
     let id = id(&pane, "x\n");
@@ -189,6 +199,28 @@ fn what_cannot_be_drawn_is_text() {
         assert_eq!(pane.view.laid(0).unwrap().frames.len(), 1);
         let object = pane.show().beside(after(11), Affinity::After).unwrap();
         assert_eq!(object.unwrap().kind, ObjectKind::Diagram(id));
+    }
+}
+
+/// Whatever direction its letters and those around it have, they stay together and
+/// the caret stands at either side of them.
+#[test]
+fn the_text_of_an_image_is_one_piece_on_screen() {
+    for (text, is_rtl) in [
+        ("אב![גד](https://a) ה", true),
+        ("a ![גד](https://a)ב", false),
+    ] {
+        let pane = pane(text, Live, 400.0);
+        let start = text.find('!').unwrap();
+        let end = text.find(')').unwrap() + 1;
+        let [left, width, ..] = place(&pane, start..end);
+        let caret = |at| pane.show().caret(at).unwrap().x;
+        let ends = [caret(after(start)), caret(before(end))];
+        let mut want = [left, left + width];
+        if is_rtl {
+            want.reverse();
+        }
+        assert_eq!(ends, want, "{text}");
     }
 }
 

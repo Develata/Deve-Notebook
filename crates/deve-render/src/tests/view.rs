@@ -587,10 +587,11 @@ fn a_view_is_as_a_new_one(seed: u64, cases: u32) {
             let now = seen(&pane);
             // Only what the text shows is asked for.
             for id in &report.wanted {
-                let res = pane.res.borrow();
+                let (res, text) = (pane.res.borrow(), pane.doc.text());
+                let is_literal = !text.contains(['\\', '&']);
                 let is_there = match res.external(*id).unwrap().kind {
-                    ExternalKind::Image { target, .. } => pane.doc.text().contains(target),
-                    ExternalKind::Diagram { .. } => pane.doc.text().contains("mermaid"),
+                    ExternalKind::Image { target, .. } => !is_literal || text.contains(target),
+                    ExternalKind::Diagram { .. } => text.contains("mermaid"),
                 };
                 prop_assert!(is_there && pane.settings.mode != Source, "{:?}", one);
             }

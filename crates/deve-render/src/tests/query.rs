@@ -368,7 +368,7 @@ fn shelves(view: &View) -> Vec<Shelf> {
                 band: i / columns,
                 left,
                 right,
-                is_narrow: right <= left || cells.any(|c| c.left < left || c.right >= right),
+                is_narrow: right <= left || cells.any(|c| c.left <= left || c.right >= right),
             });
         }
     }
@@ -492,10 +492,6 @@ fn check(pane: &Pane, is_exact: bool) {
     assert_eq!(back, forth);
 
     let is_ltr = !text.contains(|c| ('\u{590}'..'\u{600}').contains(&c));
-    // The half of a replacement at the end of a row has a stop on one side only.
-    // Between signs of the other direction, that is not the side it looks like. And
-    // the text for an image can have parts of both directions.
-    let is_cut = !is_ltr && (text.contains("&fjlig;") || text.contains("!["));
     names.dedup();
     // A row in the middle of a long replacement has no stop, and is passed over.
     let rows: BTreeSet<usize> = names.iter().map(|at| row_of(*at)).collect();
@@ -512,8 +508,16 @@ fn check(pane: &Pane, is_exact: bool) {
         let hit = layout.hit(point(caret.rect.x, middle)).at;
         assert_eq!(layout.snap(hit), Ok(hit));
         let same = layout.caret(hit).unwrap().rect;
+        // The half of a replacement at the end of a row has a stop on one side only.
+        // Between signs of the other direction, that is not the side it looks like.
+        let spot = view.spot(at).unwrap();
+        let laid = view.laid(spot.block).unwrap();
+        let text_of = &laid.sheet.rows[laid.row_of(spot.stop)].text;
+        let ends = [text_of.start, text_of.end];
+        let [cut_start, cut_end] = ends.map(|at| laid.shown.whole_around(at).is_some());
         // What is wider than its column stands in the next one too.
-        let is_cut = is_cut || shelves[shelf].is_narrow;
+        let is_narrow = shelves[shelf].is_narrow;
+        let is_cut = !is_ltr && (cut_start || cut_end) || is_narrow;
         assert!(is_cut || same == caret.rect, "{at:?}, {hit:?}, {text:?}");
 
         // Movements within a row and to the next one.
@@ -524,7 +528,8 @@ fn check(pane: &Pane, is_exact: bool) {
         assert!(rect(start).x <= caret.rect.x || !is_ltr);
         assert!(rect(end).x >= caret.rect.x || !is_ltr);
         let range = &lines[row].range;
-        assert!(range.start == start.offset || range.end == end.offset);
+        assert!(cut_start || range.start == start.offset);
+        assert!(cut_end || range.end == end.offset);
         assert!(range.start <= start.offset && end.offset <= range.end);
         for (is_down, step) in [
             (true, Step::Down { x: caret.x }),

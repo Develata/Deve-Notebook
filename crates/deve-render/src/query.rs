@@ -104,7 +104,8 @@ pub struct Caret {
 /// A line on screen.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line<'a> {
-    /// The source of what it shows.
+    /// The source of what it shows. It has all of a replacement that goes on in
+    /// another line.
     pub range: Range<usize>,
     /// From where its text begins to where it ends, in the viewport.
     pub rect: Rect,
@@ -651,10 +652,9 @@ impl<'a> Layout<'a> {
         let OnScreen { block, laid, .. } = row;
         let of = &laid.sheet.rows[row.row];
         let name = |stop| self.view.name(Spot { block, stop }).offset;
-        let [start, end] = laid.row_ends(row.row).map(name);
-        // All of a replacement that is longer than the row.
+        let [start, end] = laid.row_around(row.row).map(name);
         Line {
-            range: start.min(end)..end.max(start),
+            range: start..end,
             rect: self.rect(row, of.left, of.right),
             text: &laid.shown.text[of.text.start as usize..of.text.end as usize],
         }
@@ -681,20 +681,22 @@ impl<'a> Layout<'a> {
         shown.cover(within(range.start)..within(range.end))
     }
 
-    /// The rectangles of the cells of a row that begin in `shown`. Neighbours are
-    /// one.
+    /// The rectangles of the cells of a row that begin in `shown`, from left to
+    /// right. Neighbours are one.
     fn parts(&self, row: OnScreen<'_>, shown: &Range<u32>, out: &mut Vec<Rect>) {
         let cells = row.laid.cells(row.row);
         let from = cells.partition_point(|c| c.start < shown.start);
         let to = cells.partition_point(|c| c.start < shown.end);
-        let mut parts: Vec<(f32, f32)> = Vec::new();
-        for cell in &cells[from..to.max(from)] {
-            match parts.last_mut() {
-                Some(last) if last.1 == cell.left => last.1 = cell.right,
-                Some(last) if last.0 == cell.right => last.0 = cell.left,
-                _ => parts.push((cell.left, cell.right)),
+        let parts = cells[from..to.max(from)].iter();
+        let mut parts: Vec<(f32, f32)> = parts.map(|cell| (cell.left, cell.right)).collect();
+        parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        parts.dedup_by(|next, last| {
+            let meets = next.0 <= last.1;
+            if meets {
+                last.1 = last.1.max(next.1);
             }
-        }
+            meets
+        });
         let rects = parts
             .iter()
             .map(|(left, right)| self.rect(row, *left, *right));

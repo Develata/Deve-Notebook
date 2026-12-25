@@ -479,6 +479,8 @@ impl View {
             let is_guess = self.heights.get(block).guesses > 0;
             assert!(!is_guess || basis.used.is_empty() && basis.externals.is_empty());
             assert!(self.agrees(&self.table, block, basis), "{block}");
+            let waits = self.heights.get(block).waits;
+            assert_eq!(waits, u32::from(basis.is_waiting()), "{block}");
             if let Some(laid) = self.laid(block) {
                 assert!(self.agrees(&self.table, block, &laid.basis), "{block}");
             }

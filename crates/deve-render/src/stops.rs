@@ -75,6 +75,21 @@ impl Laid {
         })
     }
 
+    /// The stops around all that a row shows, also a part of. If it cuts a
+    /// replacement, they are in other rows.
+    pub fn row_around(&self, row: usize) -> [Stop; 2] {
+        let text = &self.sheet.rows[row].text;
+        let start = Stop {
+            at: self.nearest(text.start, Affinity::Before),
+            side: Affinity::After,
+        };
+        let end = Stop {
+            at: self.nearest(text.end, Affinity::After),
+            side: Affinity::Before,
+        };
+        [start, end]
+    }
+
     /// The last stop of the unit that a stop is in, or the first one.
     pub fn end(&self, stop: Stop, is_last: bool) -> Stop {
         let unit = &self.shown.units[self.unit_of(stop)].shown;
@@ -245,12 +260,15 @@ impl Laid {
             (left.min(c.left), right.max(c.right))
         });
         let is_right = x >= f32::midpoint(left, right);
+        // It goes the way that it begins, whatever is inside of it.
+        let first = cells.iter().find(|c| range.contains(&c.start));
+        let rtl = first.unwrap_or(cell).rtl;
         // One that goes on in another row has only one end in this one.
         let text = &self.sheet.rows[row].text;
         let is_end = match (range.start >= text.start, range.end <= text.end) {
             (true, false) => false,
             (false, true) => true,
-            _ => is_right != cell.rtl,
+            _ => is_right != rtl,
         };
         let stop = match is_end {
             true => Stop {
