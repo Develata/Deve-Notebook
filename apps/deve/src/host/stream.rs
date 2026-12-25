@@ -210,7 +210,9 @@ impl Streams<'_> {
     /// would build it, at most one commit a call of core.
     pub fn run(&mut self, pull: &Pull) -> Result<Vec<Page>, StoreError> {
         let mut pull = *pull;
-        let mut pages = Vec::new();
+        // The first push into an empty Vec allocates four slots. For a
+        // one-push limit that alone exceeds the 512 bytes for bookkeeping.
+        let mut pages = Vec::with_capacity(usize::from(pull.pushes == 1));
         let mut bytes = 0;
         for _ in 0..pull.pushes {
             let loads = self.engine.view_loads();

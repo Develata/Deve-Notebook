@@ -13,6 +13,8 @@ mod stream;
 #[cfg(test)]
 #[path = "../../tests/common/grant.rs"]
 mod test_grant;
+#[cfg(test)]
+mod test_probe;
 mod token;
 mod versions;
 mod write;

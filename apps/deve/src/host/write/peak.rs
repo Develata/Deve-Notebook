@@ -1,120 +1,21 @@
 //! D76: one I/O thread, from the complete text through the retained write.
-#![allow(unsafe_code)]
 
 use super::*;
+pub(super) use crate::host::test_probe::{KEY, REPO};
+use crate::host::test_probe::{count as allocations, ready};
 use deve_model::{
     ActorId, BranchId, Frontier, IntentId, NodeId,
     json::{Encode, Outgoing},
     request::{Command, CommandBase, CommandV1, EditInput, RequestForm, Splice},
-    wire::{Bytes, Bytes32, Call, CommandCall, Frames, MESSAGE_BYTES, Signature},
+    wire::{Call, CommandCall, Frames, MESSAGE_BYTES},
 };
-use deve_protocol::{
-    limits::DECODE_PEAK_BYTES,
-    server::{Admission, Context, Host, Input, Session},
-};
-use std::{
-    alloc::{GlobalAlloc, Layout, System},
-    cell::Cell,
-};
-
-struct Counting;
-#[global_allocator]
-static ALLOCATOR: Counting = Counting;
-thread_local! {
-    static LIVE: Cell<usize> = const { Cell::new(0) };
-    static PEAK: Cell<usize> = const { Cell::new(0) };
-}
-
-// SAFETY: Forward unchanged pointers and layouts. The default realloc counts
-// both blocks during growth. Only the synchronous test thread enables counting.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let ptr = unsafe { System.alloc(layout) };
-        if !ptr.is_null() && PEAK.get() != 0 {
-            let live = LIVE.get() + layout.size();
-            LIVE.set(live);
-            PEAK.set(PEAK.get().max(live));
-        }
-        ptr
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        if PEAK.get() != 0 {
-            LIVE.set(LIVE.get().saturating_sub(layout.size()));
-        }
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
-
-pub(super) const REPO: RepoId = RepoId([1; 32]);
-pub(super) const KEY: SignerKey = SignerKey([2; 32]);
-
-// Let Session parse, decode and issue a real Ticket. Keep the job on this
-// thread so its canonical bytes remain charged when we read the counters.
-#[derive(Default)]
-struct Capture(Option<Job>, Option<Ticket>);
-
-impl Host for Capture {
-    fn open(&mut self, ticket: Ticket) {
-        self.1 = Some(ticket);
-    }
-    fn call(&mut self, ticket: Ticket, _: &str, call: Call<'_>) {
-        self.0 = Some(match call {
-            Call::EntrySubmit(e) => super::entry(1, ticket, REPO, e),
-            Call::Command(c) => super::command(1, ticket, REPO, c),
-            _ => unreachable!(),
-        });
-    }
-    fn verify(&mut self, _: SignerKey, _: &[u8; 99], _: &Signature) -> bool {
-        unreachable!()
-    }
-    fn bind(&mut self, _: Ticket, _: SignerKey) {
-        unreachable!()
-    }
-    fn finish(&mut self, _: Ticket, _: Payload) {
-        unreachable!()
-    }
-    fn pull(&mut self, _: deve_protocol::server::Pull) {
-        unreachable!()
-    }
-    fn applied(
-        &mut self,
-        _: &deve_model::wire::Token,
-        _: deve_model::BranchId,
-        _: deve_protocol::server::StreamScope,
-    ) -> Option<u64> {
-        unreachable!()
-    }
-    fn reply_free(&mut self) {}
-    fn closed(&mut self) {}
-}
-
-fn ready() -> Session<Capture> {
-    let permit = Admission::new(Default::default())
-        .unwrap()
-        .reserve()
-        .unwrap();
-    let context = Context {
-        repo: REPO,
-        host_key: KEY,
-        instance: Bytes(vec![]),
-        root_key: SignerKey([3; 32]),
-        challenge: Bytes32([4; 32]),
-    };
-    let mut session = Session::new(permit, context, Capture::default()).unwrap();
-    let hello = r#"{"jsonrpc":"2.0","id":"h","method":"hello","params":{"version":1,"client":{"name":"","version":""},"required_capabilities":[]}}"#;
-    session.receive(0, Input::Text(hello)).unwrap();
-    let ticket = session.host_mut().1.take().unwrap();
-    session.opened(ticket, None).unwrap();
-    session.take_reply().unwrap();
-    session
-}
+use deve_protocol::{limits::DECODE_PEAK_BYTES, server::Input};
 
 pub(super) fn capture(call: &Call<'_>) -> Job {
-    let mut session = ready();
+    let mut session = ready(Default::default());
     let text = Outgoing::Call("1", call).to_json();
     session.receive(1, Input::Text(&text)).unwrap();
-    session.host_mut().0.take().unwrap()
+    session.host_mut().job.take().unwrap()
 }
 
 fn message() -> (String, usize) {
@@ -140,18 +41,15 @@ fn message() -> (String, usize) {
 
 #[test]
 fn empty_frames_decode_peak() {
-    PEAK.set(1);
-    let mut session = ready();
+    let mut session = ready(Default::default());
     let (text, count) = message();
-    let base = LIVE.get();
-    PEAK.set(base);
-    session.receive(1, Input::Text(&text)).unwrap();
-    let peak = PEAK.replace(0) - base;
-    let live = LIVE.get() - base;
+    let (_, used) = allocations(|| session.receive(1, Input::Text(&text)).unwrap());
+    let peak = used.peak;
+    let live = usize::try_from(used.net).unwrap();
     let Some(Job::Write {
         source: Source::Bytes(bytes),
         ..
-    }) = &session.host_mut().0
+    }) = &session.host_mut().job
     else {
         panic!("expected a retained entry write")
     };
@@ -223,16 +121,13 @@ fn command_decode_peak() {
         ("plain", edit_message(|f| f.to_owned())),
     ];
     for (name, text) in &cases {
-        PEAK.set(1);
-        let mut session = ready();
-        let base = LIVE.get();
-        PEAK.set(base);
-        session.receive(1, Input::Text(text)).unwrap();
-        let peak = PEAK.replace(0) - base;
+        let mut session = ready(Default::default());
+        let (_, used) = allocations(|| session.receive(1, Input::Text(text)).unwrap());
+        let peak = used.peak;
         let Some(Job::Write {
             source: Source::Bytes(bytes),
             ..
-        }) = &session.host_mut().0
+        }) = &session.host_mut().job
         else {
             panic!("{name}: expected a retained command write")
         };
