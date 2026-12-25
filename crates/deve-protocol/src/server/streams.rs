@@ -1,6 +1,7 @@
 //! Subscriptions of one connection: numbering, credit, acknowledgements and
 //! what each stream asks the host for next. No content passes through here but
-//! the pushes that are about to go, one message of them at most.
+//! the pushes that are about to go, one message of them at most, and a
+//! `stream.reset` that ends their run.
 //!
 //! A paused stream holds its scope, its cursor, its counters and the sizes of
 //! what is not yet acknowledged (S2 §5.4). A push that does not fit the credit
@@ -196,6 +197,7 @@ const _: () =
 /// The subscriptions of one connection.
 #[derive(Default)]
 pub(super) struct Streams {
+    /// In the order of the round: one that is served goes to the end.
     list: Vec<Stream>,
     /// The last number handed out.
     last: u32,
@@ -203,15 +205,24 @@ pub(super) struct Streams {
     pulling: Option<u32>,
     /// The pushes waiting for the transport, and whose each is.
     out: VecDeque<(u32, String)>,
+    /// A run's `stream.reset`, which goes after the queue and does not count
+    /// against its bounds. It ends the run, and none is asked for while it
+    /// waits, so there is one at most.
+    ended: Option<(u32, String)>,
     /// The stream holding the one snapshot slot.
     snapshot: Option<u32>,
-    /// Where the round robin goes on.
-    turn: usize,
     /// The last commit's number, as last told.
     tip: u64,
 }
 
 impl Streams {
+    /// What waits for the transport never starts. The subscriptions stand:
+    /// the connection is closed next.
+    pub(super) fn drop_queued(&mut self) {
+        self.out.clear();
+        self.ended = None;
+    }
+
     pub(super) fn tip(&mut self, number: u64) {
         self.tip = self.tip.max(number);
     }
@@ -342,6 +353,7 @@ impl Streams {
     pub(super) fn close(&mut self, id: u32) -> Result<(), Error<'static>> {
         self.get(id)?;
         self.out.retain(|(owner, _)| *owner != id);
+        self.ended.take_if(|(owner, _)| *owner == id);
         self.end(id);
         Ok(())
     }
@@ -358,36 +370,34 @@ impl Streams {
     /// The next run to ask for, if the last one has been dealt with and a
     /// stream has credit and something to send.
     pub(super) fn next_pull(&mut self, limits: &HostLimits) -> Option<Pull> {
-        if self.pulling.is_some() || !self.out.is_empty() {
+        if self.pulling.is_some() || !self.out.is_empty() || self.ended.is_some() {
             return None;
         }
         // The slot goes to the earliest subscription that waits for it.
         if self.snapshot.is_none() {
-            self.snapshot = self.list.iter().find(|s| s.snapshotting()).map(|s| s.id);
+            let waiting = self.list.iter().filter(|s| s.snapshotting());
+            self.snapshot = waiting.map(|s| s.id).min();
         }
-        let count = self.list.len();
-        for offset in 0..count {
-            let i = (self.turn + offset) % count;
-            let s = &self.list[i];
+        let ready = |s: &Stream| {
             let waits_for_slot = s.snapshotting() && self.snapshot != Some(s.id);
             let caught_up = s.caught_up.is_some_and(|n| n >= self.tip);
-            if waits_for_slot || caught_up || s.credit() < s.need {
-                continue;
-            }
-            self.turn = i + 1;
-            self.pulling = Some(s.id);
-            return Some(Pull {
-                subscription: s.id,
-                branch: s.branch,
-                scope: s.scope,
-                cursor: s.cursor,
-                message: s.sent + 1,
-                room: (limits.wire.message_bytes.min(s.window)) as usize,
-                pushes: limits.run_pushes,
-                bytes: s.credit().min(limits.wire.message_bytes.into()) as usize,
-            });
-        }
-        None
+            !(waits_for_slot || caught_up || s.credit() < s.need)
+        };
+        let i = self.list.iter().position(ready)?;
+        // The one served goes to the end of the round.
+        self.list[i..].rotate_left(1);
+        let s = self.list.last().expect("just moved");
+        self.pulling = Some(s.id);
+        Some(Pull {
+            subscription: s.id,
+            branch: s.branch,
+            scope: s.scope,
+            cursor: s.cursor,
+            message: s.sent + 1,
+            room: (limits.wire.message_bytes.min(s.window)) as usize,
+            pushes: limits.run_pushes,
+            bytes: s.credit().min(limits.wire.message_bytes.into()) as usize,
+        })
     }
 
     /// Take the host's run, page by page as far as it can be taken. What is
@@ -472,11 +482,66 @@ impl Streams {
         let text = Outgoing::Push(&push).to_json();
         self.end(id);
         // Behind the pushes of its run, which are numbered before it.
-        self.out.push_back((id, text));
+        self.ended = Some((id, text));
     }
 
     /// Hand the next waiting push to the transport.
     pub(super) fn take(&mut self) -> Option<String> {
-        self.out.pop_front().map(|(_, text)| text)
+        let next = self.out.pop_front().or_else(|| self.ended.take());
+        next.map(|(_, text)| text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The queue's bounds hold when a run ends in a reset behind a full queue.
+    #[test]
+    fn a_reset_is_not_counted_into_a_full_queue() {
+        let limits = HostLimits {
+            run_pushes: 1,
+            ..HostLimits::default()
+        };
+        let message = limits.wire.message_bytes;
+        let mut streams = Streams::default();
+        for _ in 0..2 {
+            let mut open = |from| streams.add(BranchId::MAIN, &Scope::Tree, message, from);
+            open(Some(Position {
+                generation: [0; 16],
+                number: 0,
+                prefix: [0; 32],
+            }));
+        }
+        let pull = streams.next_pull(&limits).expect("a run");
+        let full = Page::Push {
+            text: "x".repeat(message as usize),
+            next: pull.cursor,
+            installs: None,
+        };
+        let reset = Page::Reset {
+            code: ErrorCode::CursorInvalidEvicted,
+            limit: None,
+        };
+        streams.pages(1, [full, reset], &limits);
+        let queued: usize = streams.out.iter().map(|(_, text)| text.len()).sum();
+        assert_eq!((streams.out.len(), queued), (1, message as usize));
+        // The reset follows its run, and nothing is asked for before it has.
+        assert!(streams.next_pull(&limits).is_none());
+        assert_eq!(streams.take().map(|t| t.len()), Some(message as usize));
+        assert!(streams.next_pull(&limits).is_none());
+        assert!(streams.take().is_some_and(|t| t.contains("stream.reset")));
+        assert_eq!(streams.next_pull(&limits).map(|p| p.subscription), Some(2));
+        // A close drops a reset that still waits, as it drops what is queued.
+        streams.pages(
+            2,
+            [Page::Reset {
+                code: ErrorCode::CursorInvalidEvicted,
+                limit: None,
+            }],
+            &limits,
+        );
+        assert!(streams.close(2).is_ok());
+        assert!(streams.take().is_none());
     }
 }

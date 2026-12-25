@@ -1,5 +1,7 @@
 //! P6 N1. Compare every prefix with raw cuts and with the signed input graph.
 #![cfg(all(feature = "store", feature = "testkit"))]
+#[path = "common/allocations.rs"]
+mod allocations;
 mod common;
 mod harness;
 mod support;
@@ -12,7 +14,7 @@ mod group_f;
 use deve_ledger::store::codec::RequestKey;
 use deve_ledger::store::{
     Clock, CommitInfo, DeliveryBudget, DeliveryHeads, DeliveryPosition, DeliverySliceLimits,
-    LiveCutInvalid, Options, Reader, Store, StoreError,
+    LiveCutInvalid, Options, Reader, Store, StoreError, frontier_heap_bytes,
 };
 use deve_ledger::{Response, State};
 use deve_model::{BranchId, Frontier, IntentId, NodeId, Op, OpId, Target, request::RequestV1};
@@ -312,6 +314,10 @@ fn every_prefix_matches_both_models() {
             assert_eq!(fresh.heads(), state.heads());
             drop(fresh); // Reopen at this same position on the next iteration.
             let Some(commit) = next else {
+                // The read of the tip's position and heads in one.
+                let tip = reader.delivery_tip_heads(&groups).unwrap();
+                assert_eq!(tip.position(), at, "the tip of seed {seed}");
+                assert_eq!(tip.heads(), expected, "the tip of seed {seed}");
                 assert!(step.is_none() && resumed.is_none());
                 assert_eq!(state.position(), at);
                 assert_eq!(state.heads(), expected);
@@ -481,6 +487,49 @@ fn prefix_is_rechecked_even_at_tip() {
     );
     assert_eq!(state.position(), at);
     assert_eq!(state.heads(), &[Frontier::from([w.id("c0")])]);
+}
+
+/// The sets the ledger makes, collected and cloned, hold no more than their
+/// bound. The bound is for the emptiest a tree can be.
+#[test]
+fn a_frontiers_bound_covers_what_it_frees() {
+    let name = |i: u64| {
+        let mut id = [0; 32];
+        id[..8].copy_from_slice(&i.to_be_bytes());
+        OpId(id)
+    };
+    for n in 0..200 {
+        let set: Frontier = (0..n).map(name).collect();
+        for set in [set.clone(), set] {
+            let bound = frontier_heap_bytes(&set);
+            let before = allocations::snapshot().live;
+            drop(set);
+            let held = before.wrapping_sub(allocations::snapshot().live);
+            assert!(held <= bound, "{n} names hold {held}, over {bound}");
+        }
+    }
+}
+
+/// What the delivery heads say they hold covers what dropping them frees.
+#[test]
+fn delivery_heads_say_what_they_hold() {
+    let w = World::build();
+    let (_dir, mut store) = create(DeliveryBudget::default());
+    let reader = store.reader();
+    let at = deliver(&mut store, &[w.get("g1"), w.get("c0")]).position();
+    let groups = [
+        (Target::Tree, branch("B")),
+        (Target::Tree, MAIN),
+        (w.get("t0").op.target, branch("B")),
+    ];
+    for some in 0..=groups.len() {
+        let state = open(&reader, at, &groups[..some]);
+        let said = state.heap_bytes();
+        let before = allocations::snapshot().live;
+        drop(state);
+        let freed = before.wrapping_sub(allocations::snapshot().live);
+        assert!(freed <= said, "{some} groups hold {freed}, over {said}");
+    }
 }
 
 #[test]

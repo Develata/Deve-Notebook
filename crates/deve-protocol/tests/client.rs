@@ -10,7 +10,7 @@ use deve_protocol::{
     client::{Client, Failure, Response, Session},
     limits::HostLimits,
     parts::{Identity, UploadPlan},
-    server::{self, Admission, Completion, Stop},
+    server::{self, Admission, Completion},
 };
 use io_support::*;
 
@@ -482,7 +482,7 @@ fn local_size() {
             ));
         };
         futures_util::future::join(host, peer).await;
-        tx.send(Completion::Close(Stop::Clean)).unwrap();
+        tx.send(Completion::Close(None)).unwrap();
         task.await.unwrap().unwrap();
     });
 }
@@ -493,10 +493,10 @@ fn local_size() {
 fn a_close_says_why() {
     use deve_protocol::transport::Error as TransportError;
     over_pair(async {
-        for (stop, code, reason) in [
-            (Stop::Clean, 1001, ""),
-            (Stop::StoreCorrupt, 1011, "StoreCorrupt"),
-            (Stop::StoreIo, 1011, "StoreIo"),
+        for (cause, code, reason) in [
+            (None, 1001, ""),
+            (Some(ErrorCode::StoreCorrupt), 1011, "StoreCorrupt"),
+            (Some(ErrorCode::StoreIo), 1011, "StoreIo"),
         ] {
             let (io, other) = tokio::net::UnixStream::pair().unwrap();
             let limits = HostLimits::default();
@@ -513,7 +513,10 @@ fn a_close_says_why() {
                 };
                 tx.send(Completion::Opened(t, None)).unwrap();
                 assert!(matches!(jobs.recv().await, Some(Job::Call(..))));
-                tx.send(Completion::Close(stop)).unwrap();
+                if let Some(cause) = cause {
+                    tx.send(Completion::Halt(Some(cause))).unwrap();
+                }
+                tx.send(Completion::Close(cause)).unwrap();
             };
             let peer = async {
                 c.call(&hello()).await.unwrap();
@@ -652,7 +655,7 @@ fn unix_bind_and_uploads() {
             });
             tx.send(Completion::Answer(t.answer(Ok(&reply)).ok().unwrap()))
                 .unwrap();
-            tx.send(Completion::Close(Stop::Clean)).unwrap();
+            tx.send(Completion::Close(None)).unwrap();
         };
         let peer = async {
             assert!(matches!(

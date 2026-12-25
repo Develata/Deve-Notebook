@@ -28,6 +28,7 @@ pub enum Job {
     Proof(SignerKey, [u8; 99], Signature),
     Call(Ticket),
     Finish(Ticket, Payload),
+    Pull(Pull),
     Free,
     Closed,
 }
@@ -54,8 +55,8 @@ impl Host for Fake {
     fn finish(&mut self, t: Ticket, p: Payload) {
         self.0.try_send(Job::Finish(t, p)).unwrap();
     }
-    fn pull(&mut self, _: deve_protocol::server::Pull) {
-        unreachable!("these tests open no stream");
+    fn pull(&mut self, pull: Pull) {
+        self.0.try_send(Job::Pull(pull)).unwrap();
     }
     fn applied(
         &mut self,

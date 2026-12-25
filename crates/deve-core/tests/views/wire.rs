@@ -1128,3 +1128,35 @@ fn wire_anchor_cap_and_empty_repository_pages() {
     assert_eq!(tail.items, local.items[64..]);
     assert!(tail.next.is_none());
 }
+
+/// A page of a tree starts at its position: it reads its own nodes and the
+/// one after them, not those before.
+#[test]
+fn a_tree_page_reads_no_node_before_its_position() {
+    let w = World::build();
+    let (_dir, mut e) = engine(u64::MAX);
+    bootstrap(&mut e, &w);
+    admit_names(&mut e, &w, &["c0", "m1", "m2", "m3", "m4", "m5", "m7"]);
+    let mut version = None;
+    e.test_take_tree_entries();
+    let (mut at, mut pages) = (None, 0);
+    loop {
+        let start = match (&version, at) {
+            (Some(v), Some(p)) => Start::Continue(v, p),
+            _ => Start::At(&At::Tip),
+        };
+        let page = e
+            .view_get_page(MAIN, start, Scope::Tree, NonZeroUsize::MIN)
+            .unwrap();
+        pages += 1;
+        assert!(e.test_take_tree_entries() <= 2, "page {pages}");
+        at = page.next;
+        let seen = page.version.into_owned();
+        if at.is_none() {
+            break;
+        }
+        version = Some(seen);
+        assert!(pages < 100);
+    }
+    assert!(pages > 3, "{pages}");
+}

@@ -1,10 +1,10 @@
 use crate::harness::{descriptor, frame, insert, node, text_op};
 use crate::persistent::{Directory, NO_TIME, table_value, versioned};
 use crate::support::{World, repo};
-use deve_ledger::store::{Limits, Options, Store, StoreError};
+use deve_ledger::store::{ErrorClass, Limits, Options, Store, StoreError};
 use deve_ledger::{Descriptor, Hold, LedgerError, Response, State, repo_id};
 use deve_model::SignerKey;
-use redb::{Database, TableDefinition};
+use redb::{Database, MultimapTableDefinition, TableDefinition};
 use std::fs;
 use std::path::Path;
 use std::sync::Barrier;
@@ -108,6 +108,13 @@ fn open_refusals_and_create_cleanup() {
         Store::open(path, pin, options, NO_TIME),
         Err(StoreError::StoreCorrupt(_))
     ));
+    // A stored key of small order that hashes to the stored repository.
+    let weak = repo_id(&SignerKey([0; 32]), &[0; 16]);
+    overwrite_meta(path, b"repo", &versioned(&weak.0));
+    assert!(matches!(
+        Store::open(path, weak, options, NO_TIME),
+        Err(StoreError::StoreCorrupt("descriptor root key"))
+    ));
     let invalid = Descriptor {
         root_key: SignerKey([0; 32]),
         nonce: [0; 16],
@@ -122,6 +129,53 @@ fn open_refusals_and_create_cleanup() {
             NO_TIME
         ),
         Err(StoreError::Descriptor(LedgerError::InvalidRootKey))
+    ));
+}
+
+/// Every table definition is fixed, so a stored table of other types or of
+/// another kind is damage, at an open and at a recovery.
+#[test]
+fn a_table_of_another_definition_is_corruption() {
+    const ALIASES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("aliases");
+    let pin = repo("R1");
+    for multimap in [false, true] {
+        let directory = Directory::new();
+        let path = &directory.0;
+        initialized(path, Options::default()).close().unwrap();
+        let db = Database::open(path.join("ledger.redb")).unwrap();
+        let txn = db.begin_write().unwrap();
+        assert!(txn.delete_table(ALIASES).unwrap());
+        if multimap {
+            let other = MultimapTableDefinition::<&[u8], &[u8]>::new("aliases");
+            txn.open_multimap_table(other).unwrap();
+        } else {
+            let other = TableDefinition::<u64, u64>::new("aliases");
+            txn.open_table(other).unwrap();
+        }
+        txn.commit().unwrap();
+        db.close().unwrap();
+        let opened = Store::open(path, pin, Options::default(), NO_TIME).err();
+        let recovered = Store::recover_derived(path, pin, Options::default()).err();
+        for found in [opened, recovered] {
+            let found = found.unwrap();
+            assert_eq!(found.class(), ErrorClass::Corrupt, "{multimap} {found:?}");
+        }
+    }
+}
+
+/// A file that is no database is corruption, at an open and at a recovery.
+#[test]
+fn a_file_that_is_no_database_is_corruption() {
+    let directory = Directory::new();
+    let path = &directory.0;
+    fs::write(path.join("ledger.redb"), [7; 4096]).unwrap();
+    assert!(matches!(
+        Store::open(path, repo("R1"), Options::default(), NO_TIME),
+        Err(StoreError::StoreCorrupt("redb"))
+    ));
+    assert!(matches!(
+        Store::recover_derived(path, repo("R1"), Options::default()),
+        Err(StoreError::StoreCorrupt("redb"))
     ));
 }
 

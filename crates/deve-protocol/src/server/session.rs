@@ -68,6 +68,13 @@ pub trait Host {
     fn reply_free(&mut self);
     /// No further calls. Already queued writes still settle.
     fn closed(&mut self);
+    /// Asked before a message is taken: whether a drain has begun. From then
+    /// on no call is taken (P6, "Starting a host", state 8).
+    fn draining(&self) -> bool {
+        false
+    }
+    /// A message came while [Host::draining], and was dropped.
+    fn refused(&mut self) {}
 }
 
 /// Transport framing verdict.
@@ -169,6 +176,8 @@ pub struct Session<H: Host> {
     author: Option<ActorId>,
     phase: Phase,
     halted: bool,
+    /// [Session::fail] was called: the store has failed.
+    failed: bool,
     sent_bind: bool,
     wrote: bool,
     flights: Flights,
@@ -199,6 +208,7 @@ impl<H: Host> Session<H> {
             author: None,
             phase: Phase::AwaitHello,
             halted: false,
+            failed: false,
             sent_bind: false,
             wrote: false,
             flights: Flights::default(),
@@ -252,6 +262,16 @@ impl<H: Host> Session<H> {
     pub fn halt(&mut self) {
         self.halted = true;
     }
+    /// [halt](Self::halt) for a store that has failed: from here on no message
+    /// is taken and no run is asked for, and the pushes that wait never start.
+    /// Call it where the cause arrives among the engine's completions, so that
+    /// the connection sees a prefix of the engine's order (P6, "Failures"). The
+    /// cause itself comes with the engine's Close.
+    pub fn fail(&mut self) {
+        self.halt();
+        self.streams.drop_queued();
+        self.failed = true;
+    }
     /// Next deadline, also while reads are paused.
     pub fn deadline(&self) -> Option<u64> {
         self.assembly.deadline()
@@ -288,9 +308,9 @@ impl<H: Host> Session<H> {
     }
     /// The engine's run of pushes, or what else it found. Pages of a
     /// subscription that has ended are dropped, as is every page after one that
-    /// cannot be taken.
+    /// cannot be taken, and every page after [fail](Self::fail).
     pub fn pages(&mut self, subscription: u32, pages: impl IntoIterator<Item = Page>) {
-        if self.phase != Phase::Closed {
+        if self.phase != Phase::Closed && !self.failed {
             self.streams
                 .pages(subscription, pages, self.reservation.limits());
             self.pump();
@@ -443,6 +463,11 @@ impl<H: Host> Session<H> {
         self.expire(now);
         if !self.can_read() {
             return Err(SessionError::Paused);
+        }
+        if self.host.draining() {
+            // No answer and no effect: the Close says why.
+            self.host.refused();
+            return Ok(());
         }
         match input {
             Input::Text(s) if s.len() <= self.max() => self.text(now, s),

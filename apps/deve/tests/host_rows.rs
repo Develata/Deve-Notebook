@@ -407,6 +407,12 @@ fn ipc_stale_socket() {
 
     // Also swap in a socket, so merely checking the file type cannot pass.
     for regular in [false, true] {
+        // The name is stale once the listener dropped just before is closed
+        // everywhere: a child that another test's thread is starting holds a
+        // copy until it execs, and a host finds the name alive for that long.
+        until(Instant::now() + WAIT, || {
+            UnixStream::connect(&path).is_err_and(|e| e.raw_os_error() == Some(libc::ECONNREFUSED))
+        });
         let mut host = Host::start(&f, "stale");
         assert_eq!(host.next(), "@unlink");
         let replacement = f.run.join("replacement");

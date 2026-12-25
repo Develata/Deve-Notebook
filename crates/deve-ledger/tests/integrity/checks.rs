@@ -5,7 +5,7 @@ use crate::support::{World, key, repo};
 use deve_ledger::store::codec::Section;
 use deve_ledger::store::identity::{Cut, Grants, IdentityError};
 use deve_ledger::store::{
-    CrashEvent, Settlement, SettlementFault, Store, StoreError, with_commit_failure,
+    CrashEvent, ErrorClass, Settlement, SettlementFault, Store, StoreError, with_commit_failure,
     with_crash_observer,
 };
 use deve_ledger::{Hold, Rejection, State};
@@ -360,6 +360,42 @@ fn integrity_i5_rebuild_ordinary_commit_and_reload_errors() {
     assert!(committed.get(), "rebuild failed before publishing");
     corrupt(answer, "DAG replay sequence");
     stopped(store.rebuild_derived());
+}
+
+/// Corruption that redb finds in a rebuild stops the store before anything of
+/// the rebuild is kept.
+#[test]
+fn corruption_redb_finds_stops_a_rebuild() {
+    let world = World::build();
+    let options = hot_options(u64::MAX);
+    let dir = Directory::new();
+    let mut store = start(&dir, options);
+    seed(&mut store, &world, &["g1", "c0", "t0"]);
+    let generation = table_value(&store, "counters", b"generation");
+    store.fail_rebuild_with_redb_corruption();
+    let found = store.rebuild_derived().unwrap_err();
+    assert!(matches!(found, StoreError::Redb(_)), "{found:?}");
+    assert_eq!(found.class(), ErrorClass::Corrupt);
+    stopped(store.state(&world.id("t0")));
+    store.close().unwrap();
+    let store = open(&dir, options);
+    assert_eq!(table_value(&store, "counters", b"generation"), generation);
+}
+
+/// Corruption redb finds while identity state is read stops the store.
+#[test]
+fn corruption_redb_finds_stops_an_identity_read() {
+    let world = World::build();
+    let dir = Directory::new();
+    let mut store = start(&dir, hot_options(u64::MAX));
+    seed(&mut store, &world, &["g1", "c0", "t0"]);
+    store.test_retype_table("aliases").unwrap();
+    let found = store.identity_closure(&Cut::Tip).unwrap_err();
+    assert!(
+        matches!(&found, IdentityError::Store(e) if e.class() == ErrorClass::Corrupt),
+        "{found:?}"
+    );
+    stopped(store.identity_empty());
 }
 
 #[test]

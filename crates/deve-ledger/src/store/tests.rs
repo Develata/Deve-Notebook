@@ -139,7 +139,7 @@ fn delivery_commit_error_latches_the_store() {
         #[cfg(feature = "testkit")]
         observations: Default::default(),
         #[cfg(feature = "testkit")]
-        rebuild_fault: false,
+        rebuild_fault: None,
     };
     let body = grant_body(repo, root_key, 1);
     let frame = encode_frame(&body, &sign_op(&secret, &body));
@@ -257,3 +257,37 @@ fn retained_delivery_bytes_match_a_scan_after_writes_and_reopen() {
 pub(super) mod allocations;
 #[cfg(feature = "testkit")]
 pub(super) mod observation;
+
+#[test]
+fn errors_redb_finds_are_classed_as_its_own() {
+    use redb::{CommitError, StorageError};
+    let invalid = || io::Error::from(io::ErrorKind::InvalidData);
+    let failed = || io::Error::other("the disk");
+    let found = || StorageError::Corrupted("page".into());
+    let corrupt = [
+        StoreError::StoreCorrupt("row"),
+        found().into(),
+        StoreError::Commit(CommitError::Storage(found())),
+        redb::Error::TableIsMultimap("aliases".into()).into(),
+    ];
+    for error in corrupt {
+        assert_eq!(error.class(), ErrorClass::Corrupt, "{error:?}");
+    }
+    let other = [
+        StoreError::Io(invalid()),
+        StorageError::Io(failed()).into(),
+        // Only an open reads this kind as a file that is no database.
+        StorageError::Io(invalid()).into(),
+        StoreError::Commit(CommitError::Storage(StorageError::Io(invalid()))),
+        StoreError::Descriptor(crate::LedgerError::NoDecoder(2)),
+        StorageError::PreviousIo.into(),
+        StoreError::Commit(CommitError::Storage(StorageError::Io(failed()))),
+        StoreError::Commit(CommitError::TransactionPoisoned),
+        StoreError::StoreStopped,
+    ];
+    for error in other {
+        assert_eq!(error.class(), ErrorClass::Other, "{error:?}");
+    }
+    let overflow = StoreError::CounterOverflow.class();
+    assert_eq!(overflow, ErrorClass::CounterOverflow);
+}

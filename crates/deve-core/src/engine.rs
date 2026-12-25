@@ -1,6 +1,7 @@
 //! The repository's single writer and its product read handle.
 
 use crate::cache::{Loads, ViewWork, Views};
+use crate::events::CommitEvent;
 use crate::{CommandAnswer, CommandError, DeviceSigner, Session, command};
 #[cfg(feature = "testkit")]
 use crate::{Scope, Subscription};
@@ -47,6 +48,11 @@ pub struct Engine {
     skip_commit_info: bool,
     #[cfg(feature = "testkit")]
     fail_next_diff_check: bool,
+    /// Stream pages that offered a step a commit recorded.
+    #[cfg(feature = "testkit")]
+    pub(crate) recorded_served: u64,
+    #[cfg(feature = "testkit")]
+    pub(crate) spoil_record: bool,
 }
 
 impl Engine {
@@ -74,6 +80,10 @@ impl Engine {
             skip_commit_info: false,
             #[cfg(feature = "testkit")]
             fail_next_diff_check: false,
+            #[cfg(feature = "testkit")]
+            recorded_served: 0,
+            #[cfg(feature = "testkit")]
+            spoil_record: false,
         })
     }
 
@@ -86,18 +96,31 @@ impl Engine {
         }
         #[cfg(feature = "testkit")]
         let _events = crate::Point::EventsBegin.enter();
-        let events = match self.views.update(&self.reader, commit) {
+        let tip = self.views.tip();
+        let events = match self.update_views(commit) {
             Ok(events) => events,
             Err(error) => {
                 // Covers all reads in Views::update, including the live cut,
-                // delivery proofs and placements outside replica updates.
+                // delivery proofs and placements outside replica updates, and
+                // the steps kept from it.
                 self.reader.stop_after_commit_error(&error);
                 self.views.clear();
+                // No view holds the failed commit: the tip stays before it.
+                self.views.restore_tip(tip);
                 return Err(error);
             }
         };
         self.views.interest.publish(events, commit);
         Ok(())
+    }
+
+    /// All the maintenance of a commit that comes before its events.
+    fn update_views(&mut self, commit: &CommitInfo) -> Result<CommitEvent> {
+        let (events, recorded) = self.views.update(&self.reader, commit)?;
+        for record in recorded {
+            self.keep_step(record)?;
+        }
+        Ok(events)
     }
 
     /// Testkit: subscribes to future commit boundaries and changes of the given
@@ -340,6 +363,12 @@ impl Engine {
     /// Take and reset the store's A3 counters. Enable Options::a3_counting at open.
     pub fn test_take_a3_counters(&self) -> deve_ledger::store::Counters {
         self.store.take_a3_counters()
+    }
+
+    /// The tree entries the wide pages of this thread have read since last
+    /// taken.
+    pub fn test_take_tree_entries(&self) -> u64 {
+        crate::wide::take_entries()
     }
 
     /// Snapshot the resident view charges without touching LRU order.

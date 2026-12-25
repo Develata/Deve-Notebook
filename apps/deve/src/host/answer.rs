@@ -1,9 +1,10 @@
 //! The protocol borrows input for one callback. Only owned jobs cross to
 //! the writer. Flights retains the byte charge until handoff. `hello` is
-//! answered here, from the session the writer published.
+//! answered here, from the session the writer published; one that finds the
+//! store failed is the writer's to answer.
 use super::{
     Point,
-    engine::{self, Job, Opening, Queue},
+    engine::{Job, Opening, Queue},
     read,
     stream::Binding,
     write,
@@ -48,24 +49,20 @@ impl Host for Connection {
     }
     fn open(&mut self, ticket: Ticket) {
         let tx = self.opening.take().expect("one hello");
-        // A draining host answers nothing new.
-        if self.queue.draining.get() {
-            self.queue.hooks.reached(Point::Dropped);
-            return;
-        }
         let session = *self.hello.borrow();
-        let (reply, keep) = match session {
-            Ok(session) => (Completion::Opened(ticket, session.author()), Some(session)),
+        match session {
+            Ok(session) => {
+                // The driver that called is the receiver.
+                let sent = tx.send(Completion::Opened(ticket, session.author()));
+                debug_assert!(sent.is_ok(), "{sent:?}");
+                self.submit(Job::Open(self.conn, session));
+            }
+            // Through the writer, which may not have registered this
+            // connection yet: it says the cause first and the answer after.
             Err(cause) => {
                 let error = Error::StoreStopped(StopCause { cause });
-                (engine::answer(ticket, Err(&error)), None)
+                self.submit(Job::Refuse(self.conn, ticket, error));
             }
-        };
-        // The driver that called is the receiver.
-        let sent = tx.send(reply);
-        debug_assert!(sent.is_ok(), "{sent:?}");
-        if let Some(session) = keep {
-            self.submit(Job::Open(self.conn, session));
         }
     }
     fn bind(&mut self, ticket: Ticket, key: SignerKey) {
@@ -127,6 +124,12 @@ impl Host for Connection {
     }
     fn reply_free(&mut self) {
         self.queue.send(Job::ReplyFree(self.conn));
+    }
+    fn draining(&self) -> bool {
+        self.queue.draining.get()
+    }
+    fn refused(&mut self) {
+        self.queue.hooks.reached(Point::Dropped);
     }
     fn closed(&mut self) {
         if !self.closed {

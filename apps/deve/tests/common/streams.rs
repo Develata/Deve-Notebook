@@ -71,6 +71,20 @@ impl Watch {
         self.0.log.lock().unwrap().clone()
     }
 
+    /// Each of `conns` was told to stop before the last answer to `served`
+    /// was handed over: at a fatal stop, the failing one.
+    pub fn told_before_answer(&self, conns: &[u64], served: u64) {
+        let log = self.log();
+        let answer = log.iter().rposition(|p| *p == Point::Answer(served));
+        let answer = answer.expect("an answer");
+        for &conn in conns {
+            assert!(
+                log[..answer].contains(&Point::Halt(conn)),
+                "{conn}: {log:?}"
+            );
+        }
+    }
+
     pub async fn until(&self, point: Point, count: usize) {
         let deadline = Instant::now() + WAIT;
         while self.count(point) < count {
@@ -485,13 +499,15 @@ pub async fn install(peer: &mut Peer, done: &Installable) {
 
 /// Nothing arrives for a while.
 pub async fn quiet(peer: &mut Peer) {
-    if let Ok(event) = timeout(QUIET, peer.next_event()).await {
-        panic!("expected no push, got {event:?}");
-    }
+    let waited = peer.event_or(tokio::time::sleep(QUIET)).await;
+    assert!(
+        matches!(waited, Ok(None)),
+        "expected no push, got {waited:?}"
+    );
 }
 
 /// A document's text as a stream's client holds it.
-#[derive(Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct HeldText {
     pub scalars: Vec<(char, deve_model::OpId, u32, deve_model::ActorId)>,
 }
@@ -572,41 +588,72 @@ impl HeldText {
     }
 }
 
-/// A tree as a stream's client holds it: each node's parent and name.
-#[derive(Debug, Default, Eq, PartialEq)]
+/// A tree as a stream's client holds it: each node's kind, parent and name.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct HeldTree {
-    pub nodes: BTreeMap<NodeId, (NodeId, String)>,
+    pub nodes: BTreeMap<NodeId, (NodeKind, NodeId, String)>,
 }
 
 impl HeldTree {
+    /// The content of one push, applied as it comes.
+    pub fn push(&mut self, push: &Push<'_>) {
+        match push {
+            Push::SnapshotBegin(_) => self.nodes.clear(),
+            Push::SnapshotPart(p) => self.snapshot_part(&p.content),
+            Push::StreamPart(p) => self.changes(&p.content),
+            _ => {}
+        }
+    }
+
     pub fn apply(&mut self, content: &Content) {
         match content {
             Content::Snapshot(parts) => {
                 self.nodes.clear();
                 for part in parts {
-                    let SnapshotContent::Tree(nodes) = part else {
-                        panic!("a tree's snapshot holds nodes")
-                    };
-                    for n in nodes {
-                        self.nodes.insert(n.id, (n.parent, n.name.to_string()));
-                    }
+                    self.snapshot_part(part);
                 }
             }
             Content::Commit(parts) => {
                 for part in parts {
-                    let ChangeContent::Tree(changes) = part else {
-                        panic!("a tree's commit holds placements")
-                    };
-                    for change in changes {
-                        match &change.after {
-                            Some(p) => {
-                                self.nodes.insert(change.id, (p.parent, p.name.to_string()));
-                            }
-                            None => {
-                                self.nodes.remove(&change.id);
-                            }
-                        }
-                    }
+                    self.changes(part);
+                }
+            }
+        }
+    }
+
+    fn snapshot_part(&mut self, part: &SnapshotContent<'_>) {
+        let SnapshotContent::Tree(nodes) = part else {
+            panic!("a tree's snapshot holds nodes")
+        };
+        for n in nodes {
+            let held = (n.kind, n.parent, n.name.to_string());
+            self.nodes.insert(n.id, held);
+        }
+    }
+
+    /// Each change must start from what is held: its kind and where it was.
+    fn changes(&mut self, part: &ChangeContent<'_>) {
+        let ChangeContent::Tree(changes) = part else {
+            panic!("a tree's commit holds placements")
+        };
+        for change in changes {
+            let held = self.nodes.get(&change.id);
+            if let Some((kind, ..)) = held {
+                assert_eq!(change.kind, *kind, "{:?}", change.id);
+            }
+            let was = change
+                .before
+                .as_ref()
+                .map(|p| (p.parent, p.name.to_string()));
+            let had = held.map(|(_, parent, name)| (*parent, name.clone()));
+            assert_eq!(was, had, "where {:?} was", change.id);
+            match &change.after {
+                Some(p) => {
+                    let held = (change.kind, p.parent, p.name.to_string());
+                    self.nodes.insert(change.id, held);
+                }
+                None => {
+                    self.nodes.remove(&change.id);
                 }
             }
         }
@@ -671,7 +718,8 @@ pub async fn read_tree(peer: &mut Peer) -> HeldTree {
             panic!("a tree's view holds nodes")
         };
         for n in nodes {
-            tree.nodes.insert(n.id, (n.parent, n.name.to_string()));
+            let held = (n.kind, n.parent, n.name.to_string());
+            tree.nodes.insert(n.id, held);
         }
     })
     .await;

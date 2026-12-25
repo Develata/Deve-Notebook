@@ -15,9 +15,10 @@ use deve_app::host::Point;
 use deve_ledger::store::{
     RequestStatus, StoreError, ViewUpdateFault, ViewUpdatePoint,
     codec::{RequestKey, Section},
-    with_view_update_fault,
+    with_commit_failure, with_view_update_fault,
 };
 use deve_model::{BranchId, wire::*};
+use deve_protocol::client::Response;
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -84,9 +85,55 @@ fn ipc_fatal_idle_subscriber() {
     });
 }
 
-/// The opcodes of the whole frames in `bytes`, and whether one is cut short.
-fn frames(mut bytes: &[u8]) -> (Vec<u8>, bool) {
-    let mut opcodes = Vec::new();
+/// A step a commit records that names characters its view does not hold is
+/// corruption found after the commit: the write is answered `StoreCorrupt`,
+/// `StoreCorrupt` is what the host stops with, and the commit stands.
+#[test]
+fn ipc_recorded_step_corruption_stop() {
+    run(async {
+        let f = Fixture::initialized();
+        let prepared = prepare(&f).await;
+        let host = f.start_with(|_, env| {
+            env.tune_engine = Some(Box::new(|engine| engine.test_spoil_next_record()));
+        });
+        let (mut idle, _) = host.connected().await;
+        let mut follower = Follower::open(peer(&host).await, prepared.scope()).await;
+        let mut writer = peer(&host).await;
+        let mut head = prepared.head;
+        // The first commit after a page of the stream records a step: the
+        // second write at the latest.
+        let mut refused = None;
+        for n in 0..2 {
+            let call = splice_call(&f, 200 + n, prepared.doc, head, &[(0, 0, "new ")]);
+            let response = writer.call(&call).await.unwrap();
+            if let Response::Error(error) = &response {
+                let outcome = Some(FatalOutcome::Unknown);
+                let corrupt = Error::StoreCorrupt(FatalDetail { outcome });
+                assert_eq!(*error, corrupt);
+                refused = Some(request(&call));
+                break;
+            }
+            head = committed(response);
+            follower.commit().await;
+        }
+        let (id, digest) = refused.expect("no write recorded a step");
+        idle.close(1011, "StoreCorrupt").await;
+        let error = stopped_by(host);
+        assert!(
+            matches!(error, StoreError::StoreCorrupt("stream run")),
+            "{error:?}"
+        );
+
+        let host = f.start();
+        let found = lookup(&mut peer(&host).await, id, digest).await;
+        assert!(matches!(found, StatusOutcome::Receipt(_)), "{found:?}");
+    });
+}
+
+/// The opcode and length of each whole frame in `bytes`, and whether one is
+/// cut short.
+fn frames(mut bytes: &[u8]) -> (Vec<(u8, usize)>, bool) {
+    let mut whole = Vec::new();
     while !bytes.is_empty() {
         let (header, length) = match bytes.get(1) {
             Some(n @ 0..=125) => (2, u64::from(*n)),
@@ -96,16 +143,60 @@ fn frames(mut bytes: &[u8]) -> (Vec<u8>, bool) {
             Some(127) if bytes.len() >= 10 => {
                 (10, u64::from_be_bytes(bytes[2..10].try_into().unwrap()))
             }
-            _ => return (opcodes, true),
+            _ => return (whole, true),
         };
         let end = header + usize::try_from(length).unwrap();
         if bytes.len() < end {
-            return (opcodes, true);
+            return (whole, true);
         }
-        opcodes.push(bytes[0] & 0x0f);
+        whole.push((bytes[0] & 0x0f, end));
         bytes = &bytes[end..];
     }
-    (opcodes, false)
+    (whole, false)
+}
+
+/// After the cause no push that still waits may start (P6, "Failures"): a
+/// subscriber that has not read its run gets what was already being sent, and
+/// the Close.
+#[test]
+fn ipc_fatal_drops_queued_pushes() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let mut scene = Scene::new(&f, peer(&host).await).await;
+        // Six bytes a scalar on the wire: a run of parts far over what a
+        // socket holds.
+        scene.prepend(&"\u{1}".repeat(300_000)).await;
+        let (doc, head, scope) = (scene.doc, scene.head, scene.scope());
+        drop(scene);
+        drop(host);
+        let watch = Watch::default();
+        let host = f.start_with(|config, env| {
+            config.drain = Duration::from_secs(10);
+            env.hooks = Arc::new(watch.clone());
+            env.engine_scope = Some(Box::new(|run| with_commit_failure(run)));
+        });
+        let (mut subscriber, _) = host.connected().await;
+        raw_open(&mut subscriber, "open", scope, WINDOW).await;
+        // It reads nothing more: the whole run waits in the host.
+        watch.settled(Point::Page(0)).await;
+        let call = splice_call(&f, 300, doc, head, &[(0, 0, "x")]);
+        let mut writer = peer(&host).await;
+        let failed = writer.call(&call).await.unwrap();
+        assert!(
+            matches!(failed, Response::Error(Error::StoreIo(_))),
+            "{failed:?}"
+        );
+        let (frames, cut) = frames(&subscriber.rest().await);
+        assert!(!cut);
+        assert_eq!(frames.last().map(|f| f.0), Some(8), "no Close");
+        let sent: usize = frames.iter().filter(|f| f.0 == 1).map(|f| f.1).sum();
+        // What the socket held and the part it was taking: 8 KiB of socket on
+        // macOS, some 200 KiB on Linux, and a part of 100 KiB. The run that
+        // waited is some 1 MiB.
+        assert!((1..512 << 10).contains(&sent), "{sent} bytes of pushes");
+        stopped_by(host);
+    });
 }
 
 #[test]
@@ -146,8 +237,11 @@ fn ipc_fatal_blocked_subscriber() {
             "past the deadline"
         );
         received.extend(subscriber.rest().await);
-        let (opcodes, cut) = frames(&received);
-        assert!(!opcodes.contains(&8), "a Close reached a blocked writer");
+        let (frames, cut) = frames(&received);
+        assert!(
+            frames.iter().all(|f| f.0 != 8),
+            "a Close reached a blocked writer"
+        );
         assert!(cut || received.len() < large.len(), "all of it was sent");
 
         assert!(
@@ -240,6 +334,7 @@ fn ipc_corruption_stop() {
         });
         writer.error(Some("b"), stopped).await;
         writer.close(1011, "StoreCorrupt").await;
+        watch.told_before_answer(&[1, 2], 1);
         let error = stopped_by(host);
         assert!(matches!(error, StoreError::StoreCorrupt(_)), "{error:?}");
         assert_eq!(recorded(&f, &write), RequestStatus::Unknown);
@@ -250,6 +345,43 @@ fn ipc_corruption_stop() {
         let mut back = peer(&host).await;
         let (read, again) = read_text(&mut back, prepared.doc, At::Tip).await;
         assert_eq!((read, again.fingerprint), (whole, version.fingerprint));
+    });
+}
+
+/// Corruption that redb itself finds, in a read: the caller, the call queued
+/// behind it and both Closes name it as corruption this crate finds.
+#[test]
+fn ipc_redb_corruption_stop() {
+    run(async {
+        let f = Fixture::initialized();
+        let prepared = prepare(&f).await;
+        let watch = Watch::default();
+        let host = f.start_with(|_, env| {
+            env.hooks = Arc::new(watch.clone());
+            env.engine_scope = Some(Box::new(|run| {
+                let fault = ViewUpdateFault::RedbCorrupt;
+                with_view_update_fault(ViewUpdatePoint::LiveCut, fault, run)
+            }));
+        });
+        let read = resume(
+            prepared.scope(),
+            prepared.cursor.clone(),
+            prepared.fingerprint,
+        );
+        let write = prepared.write(&f, "new ");
+        let (mut reader, mut writer) = queued(&host, &watch, &read, &write).await;
+        let fatal = Error::StoreCorrupt(FatalDetail { outcome: None });
+        reader.error(Some("a"), fatal).await;
+        reader.close(1011, "StoreCorrupt").await;
+        let stopped = Error::StoreStopped(StopCause {
+            cause: ErrorCode::StoreCorrupt,
+        });
+        writer.error(Some("b"), stopped).await;
+        writer.close(1011, "StoreCorrupt").await;
+        watch.told_before_answer(&[1, 2], 1);
+        let error = stopped_by(host);
+        assert!(matches!(error, StoreError::Redb(_)), "{error:?}");
+        assert_eq!(recorded(&f, &write), RequestStatus::Unknown);
     });
 }
 
@@ -281,6 +413,7 @@ fn ipc_read_io_stop() {
         });
         writer.error(Some("b"), stopped).await;
         writer.close(1011, "StoreIo").await;
+        watch.told_before_answer(&[1, 2], 1);
         let error = stopped_by(host);
         assert!(matches!(error, StoreError::Io(_)), "{error:?}");
 

@@ -50,6 +50,7 @@ pub use command_cut::CommandFrontier;
 pub use command_cut::{AdmittedHeader, AdmittedKind, CommandCut, CommandReads};
 pub use commits::{
     Admission, CommitInfo, DeliveryHeads, DeliveryPosition, DeliveryStep, LiveCut, LiveCutInvalid,
+    frontier_heap_bytes,
 };
 #[cfg(feature = "testkit")]
 pub use crash::{
@@ -237,6 +238,43 @@ pub enum StoreError {
     Commit(#[source] redb::CommitError),
 }
 
+/// What a [StoreError] says of the store.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ErrorClass {
+    /// Stored data is wrong, whether this crate or redb found it.
+    Corrupt,
+    /// A persistent counter cannot advance.
+    CounterOverflow,
+    /// Anything else, a failure of the storage included.
+    Other,
+}
+
+impl StoreError {
+    /// The one sorting of store errors: whoever has to tell corruption from
+    /// another failure asks here. The error keeps what was found.
+    pub fn class(&self) -> ErrorClass {
+        let corrupt = match self {
+            Self::CounterOverflow => return ErrorClass::CounterOverflow,
+            Self::StoreCorrupt(_) => true,
+            // Every table definition is fixed in this crate, so a stored one
+            // that differs is damage too.
+            Self::Redb(
+                redb::Error::Corrupted(_)
+                | redb::Error::TableTypeMismatch(_)
+                | redb::Error::TableIsMultimap(_)
+                | redb::Error::TypeDefinitionChanged(_),
+            ) => true,
+            Self::Commit(redb::CommitError::Storage(redb::StorageError::Corrupted(_))) => true,
+            _ => false,
+        };
+        if corrupt {
+            ErrorClass::Corrupt
+        } else {
+            ErrorClass::Other
+        }
+    }
+}
+
 impl From<redb::Error> for StoreError {
     fn from(e: redb::Error) -> Self {
         Self::Redb(e)
@@ -385,7 +423,7 @@ pub struct Store {
     #[cfg(feature = "testkit")]
     observations: testkit::Observations,
     #[cfg(feature = "testkit")]
-    rebuild_fault: bool,
+    rebuild_fault: Option<testkit::RebuildFault>,
 }
 
 impl Store {

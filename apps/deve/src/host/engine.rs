@@ -11,13 +11,13 @@ use super::{
 };
 use deve_core::{Engine, Session};
 use deve_ledger::store::{
-    StoreError,
+    ErrorClass, StoreError,
     codec::{RequestKey, Section},
 };
 use deve_model::{RepoId, SignerKey, wire::*};
 use deve_protocol::{
     parts::Payload,
-    server::{CodecGuard, Completion, Pull, SendError, Sender, Stop, Ticket},
+    server::{CodecGuard, Completion, Pull, SendError, Sender, Ticket},
 };
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -262,6 +262,11 @@ impl Client {
     }
 
     fn send(&mut self, completion: Completion, hooks: &dyn Hooks) {
+        // The driver reads nothing behind it, and nothing is owed there: a call
+        // read once the stop has begun is dropped, those read before are in the
+        // list ahead of the Drain, and a list is retired only when empty, never
+        // between a job and its answer.
+        debug_assert!(!self.sent_close, "nothing follows a Close");
         let point = match &completion {
             Completion::Answer(_) | Completion::Resumed(..) => {
                 self.busy = true;
@@ -271,7 +276,7 @@ impl Client {
                 self.busy = true;
                 Point::Page(self.conn)
             }
-            Completion::Halt => Point::Halt(self.conn),
+            Completion::Halt(_) => Point::Halt(self.conn),
             Completion::Close(_) => {
                 self.sent_close = true;
                 Point::Close(self.conn)
@@ -309,6 +314,30 @@ struct Writer {
     closing: bool,
 }
 
+/// Testkit: a store error for one step of the engine thread, set from its
+/// scope. Each fires once.
+#[cfg(feature = "testkit")]
+pub(super) mod faults {
+    use deve_ledger::store;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// The read that builds a committed command's answer.
+        pub(in crate::host) static ANSWER: Cell<bool> = const { Cell::new(false) };
+        /// The read of the host key's session after a commit.
+        pub(in crate::host) static REFRESH: Cell<bool> = const { Cell::new(false) };
+        /// The read that builds a run of pushes of a stream.
+        pub(in crate::host) static PULL: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(in crate::host) fn fire(fault: &Cell<bool>) -> store::Result<()> {
+        match fault.take() {
+            true => Err(std::io::Error::other("engine test fault").into()),
+            false => Ok(()),
+        }
+    }
+}
+
 impl Writer {
     fn run(&mut self) {
         loop {
@@ -322,9 +351,13 @@ impl Writer {
                 self.ring.rotate_left(i);
                 let mut client = self.ring.pop_front().unwrap();
                 let job = client.jobs.pop_front().unwrap();
+                let healthy = self.failure.is_none();
                 let reply = self.perform(&mut client, job);
                 self.ring.push_back(client);
                 self.publish();
+                if healthy && self.failure.is_some() {
+                    self.stop_for_failure();
+                }
                 // A stop or disconnect may have arrived during the store call.
                 // Observe it before handing the answer to the driver.
                 let id = self.ring.back().unwrap().conn;
@@ -351,19 +384,47 @@ impl Writer {
     /// After a commit: wake the streams, and read the host key's session
     /// again, since only a commit changes its grants. It happens before the
     /// job's answer, so a client that has the answer finds the new session.
+    /// After a failure neither happens: core may hold a position that no view
+    /// was built for (P6, "Failures").
     fn publish(&mut self) {
+        if self.failure.is_some() {
+            return;
+        }
         let tip = self.engine.delivery_position().number;
         let committed = self
             .tip
             .send_if_modified(|seen| std::mem::replace(seen, tip) != tip);
-        if committed && self.failure.is_none() {
-            match self.engine.open_session(self.host) {
+        if committed {
+            let session = self.engine.open_session(self.host);
+            #[cfg(feature = "testkit")]
+            let session = session.and_then(|s| faults::REFRESH.with(faults::fire).map(|()| s));
+            match session {
                 Ok(session) => {
                     let _ = self.opening.send_replace(Ok(session));
                 }
                 Err(error) => self.fail(error),
             }
         }
+    }
+
+    /// Tell every open connection to take no more calls: for a drain, or
+    /// with the store's fatal cause. Nothing follows a Close.
+    fn halt(&mut self, cause: Option<ErrorCode>) {
+        for c in &mut self.ring {
+            if !c.closed && !c.sent_close {
+                c.send(Completion::Halt(cause), &*self.hooks);
+            }
+        }
+    }
+
+    /// The store has failed. Every connection, the one just served included,
+    /// has the cause before any answer that follows, and before the greeting's
+    /// watch and the host say it.
+    fn stop_for_failure(&mut self) {
+        let cause = self.cause();
+        self.halt(Some(cause));
+        let _ = self.opening.send_replace(Err(cause));
+        let _ = self.stop.take().unwrap().send(cause.name());
     }
 
     fn client(&mut self, id: u64) -> &mut Client {
@@ -375,16 +436,23 @@ impl Writer {
 
     fn receive(&mut self, job: Job) -> bool {
         match job {
-            Job::Register { conn, tx, guard } => self.ring.push_back(Client {
-                conn,
-                tx,
-                _guard: guard,
-                session: None,
-                jobs: VecDeque::new(),
-                busy: false,
-                closed: false,
-                sent_close: false,
-            }),
+            Job::Register { conn, tx, guard } => {
+                let mut client = Client {
+                    conn,
+                    tx,
+                    _guard: guard,
+                    session: None,
+                    jobs: VecDeque::new(),
+                    busy: false,
+                    closed: false,
+                    sent_close: false,
+                };
+                // It was in no broadcast: the cause is the first it hears.
+                if self.failure.is_some() {
+                    client.send(Completion::Halt(Some(self.cause())), &*self.hooks);
+                }
+                self.ring.push_back(client);
+            }
             Job::ReplyFree(id) => self.client(id).busy = false,
             Job::Closed(id) => {
                 let c = self.client(id);
@@ -395,11 +463,7 @@ impl Writer {
             Job::Drain(done) => {
                 self.closing = true;
                 self.drain = Some(done);
-                for c in &mut self.ring {
-                    if !c.closed {
-                        c.send(Completion::Halt, &*self.hooks);
-                    }
-                }
+                self.halt(None);
             }
             Job::Shutdown => return false,
             // No job of this connection can be ahead of it.
@@ -425,7 +489,7 @@ impl Writer {
     }
 
     fn retire(&mut self) {
-        let reason = self.reason();
+        let cause = self.failure.is_some().then(|| self.cause());
         self.ring.retain_mut(|c| {
             if c.jobs.is_empty() {
                 if c.closed {
@@ -435,7 +499,7 @@ impl Writer {
                     return false;
                 }
                 if self.closing && !c.sent_close {
-                    c.send(Completion::Close(reason), &*self.hooks);
+                    c.send(Completion::Close(cause), &*self.hooks);
                 }
             }
             true
@@ -444,15 +508,6 @@ impl Writer {
             && let Some(done) = self.drain.take()
         {
             let _ = done.send(());
-        }
-    }
-
-    fn reason(&self) -> Stop {
-        match self.failure {
-            None => Stop::Clean,
-            Some(StoreError::StoreCorrupt(_)) => Stop::StoreCorrupt,
-            Some(StoreError::CounterOverflow) => Stop::CounterOverflow,
-            Some(_) => Stop::StoreIo,
         }
     }
 
@@ -467,10 +522,10 @@ impl Writer {
         }
     }
 
+    /// Only records the failure: [Writer::stop_for_failure] says it, once the
+    /// served connection is back among the others.
     fn fail(&mut self, error: StoreError) {
         self.failure = Some(error);
-        let _ = self.opening.send_replace(Err(self.cause()));
-        let _ = self.stop.take().unwrap().send(self.cause().name());
     }
 
     /// One job. `None`: a pull whose store failed, which no call waits for.
@@ -479,7 +534,10 @@ impl Writer {
             if self.failure.is_some() {
                 return None;
             }
-            return match self.streams().run(&pull) {
+            let run = self.streams().run(&pull);
+            #[cfg(feature = "testkit")]
+            let run = run.and_then(|pages| faults::PULL.with(faults::fire).map(|()| pages));
+            return match run {
                 Ok(pages) => Some(Completion::Pages(pull.subscription, pages)),
                 Err(error) => {
                     self.fail(error);
@@ -655,9 +713,9 @@ impl Writer {
         let detail = FatalDetail {
             outcome: write.then_some(FatalOutcome::Unknown),
         };
-        let error = match self.reason() {
-            Stop::StoreCorrupt => Error::StoreCorrupt(detail),
-            Stop::CounterOverflow => Error::CounterOverflow(detail),
+        let error = match self.cause() {
+            ErrorCode::StoreCorrupt => Error::StoreCorrupt(detail),
+            ErrorCode::CounterOverflow => Error::CounterOverflow(detail),
             _ => Error::StoreIo(detail),
         };
         answer(ticket, Err(&error))
@@ -665,9 +723,9 @@ impl Writer {
 
     /// The code of the first cause, once there is one.
     fn cause(&self) -> ErrorCode {
-        match self.reason() {
-            Stop::StoreCorrupt => ErrorCode::StoreCorrupt,
-            Stop::CounterOverflow => ErrorCode::CounterOverflow,
+        match self.failure.as_ref().map(StoreError::class) {
+            Some(ErrorClass::Corrupt) => ErrorCode::StoreCorrupt,
+            Some(ErrorClass::CounterOverflow) => ErrorCode::CounterOverflow,
             _ => ErrorCode::StoreIo,
         }
     }

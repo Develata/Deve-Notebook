@@ -31,6 +31,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             socket: Some(socket),
             session: Session {
                 local_max: limits.wire.message_bytes as usize,
+                subscriptions: limits.subscriptions as usize,
                 ..Session::new(repo, instance)
             },
             text: None,
@@ -48,7 +49,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     pub fn limits(&self) -> Option<&Limits> {
         self.session.limits()
     }
-    /// Send one typed request.
+    /// Send one typed request. A `stream.open` or `stream.resume` is
+    /// [Failure::State], and not sent, while there are as many subscriptions
+    /// as the `subscriptions` given to [Client::connect]. One that ended
+    /// counts until its reset has been taken or it is closed. A reset keeps
+    /// nothing else of it, so at most that many resets wait.
     pub async fn call(&mut self, call: &Call<'_>) -> Result<Response<'_>, Failure> {
         let payload = self.session.start(call)?;
         self.round(payload).await
@@ -78,11 +83,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
 
     /// The next snapshot, commit or reset. Credit for staged parts is returned
     /// on the way, and with it that of the ends before them; the last end's
-    /// comes back with [Client::installed].
+    /// comes back with [Client::installed]. Past a version that came without
+    /// its heads the subscription offers nothing more until that call.
     ///
-    /// Cancelling may leave an acknowledgement in flight, and then the socket
-    /// is abandoned; while only waiting for a push nothing is lost. A caller
-    /// that also sends calls gives up the wait with [Client::event_or].
+    /// Dropping this future, as a timeout around it does, drops the
+    /// connection, as any error does: every later use is [Failure::State], and
+    /// nothing that was staged is offered.
+    /// A caller that gives up a wait and goes on uses [Client::event_or].
     pub async fn next_event(&mut self) -> Result<Event, Failure> {
         match self.event_or(std::future::pending()).await? {
             Some(event) => Ok(event),
@@ -92,22 +99,34 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
 
     /// [Client::next_event], given up when `stop` completes: `None`, and the
     /// connection stays usable. The acknowledgements owed are finished first,
-    /// and `stop` ends only the wait for a push. An event already staged is
-    /// returned even when `stop` has completed; `stop` is polled before the
-    /// socket is read, so one that is complete from the start reads nothing.
+    /// and `stop` ends only the wait for a push. They go one for each
+    /// subscription in turn, and no event that is ready waits for more than one
+    /// of each: at most as many round trips as there are subscriptions. That
+    /// bounds their number and not their time, so a host that does not answer
+    /// one holds the event back. An event already staged is returned even when
+    /// `stop` has completed; `stop` is polled before the socket is read for a
+    /// push, so one that is complete from the start waits for none.
+    /// A read deadline that has passed comes before `stop`.
     /// A message that is half received can wait as long as the caller stays
     /// away: its read deadline does not run meanwhile. The host's write
-    /// deadline does, and can close the connection.
+    /// deadline does, and can close the connection. `stop` is the only way to
+    /// give the wait up: dropping this future drops the connection, as at
+    /// [Client::next_event].
     pub async fn event_or(
         &mut self,
         stop: impl Future<Output = ()>,
     ) -> Result<Option<Event>, Failure> {
         let mut stop = pin!(stop);
+        // The last subscription acknowledged in this turn: each has one, in
+        // order, before an event is offered, so that none holds another's back.
+        let mut served = 0;
         loop {
-            if let Some(event) = self.session.event() {
-                return Ok(Some(event));
+            // A connection that is gone offers nothing, staged or not.
+            if self.socket.is_none() {
+                return Err(Failure::State);
             }
-            if let Some((subscription, consumed_message)) = self.session.streams.owed() {
+            if let Some((subscription, consumed_message)) = self.session.streams.owed(served) {
+                served = subscription;
                 let ack = Call::StreamAck(StreamAck {
                     subscription,
                     consumed_message,
@@ -115,32 +134,41 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                 });
                 if let Response::Error(_) = self.call(&ack).await? {
                     self.socket = None;
+                    self.session.close();
                     return Err(Failure::Protocol);
                 }
                 continue;
             }
-            let socket = self.socket.as_mut().ok_or(Failure::State)?;
-            let Some(text) = socket.message_or(stop.as_mut()).await? else {
+            if let Some(event) = self.session.event() {
+                return Ok(Some(event));
+            }
+            if self.session.streams.owed(0).is_some() {
+                served = 0;
+                continue;
+            }
+            // Held here while it is read, so that only a wait that returns
+            // gives it back: one that fails or is dropped can leave a read
+            // deadline running or a pong unsent.
+            let mut socket = self.socket.take().ok_or(Failure::State)?;
+            let text = socket.message_or(stop.as_mut()).await?;
+            self.socket = Some(socket);
+            let Some(text) = text else {
                 return Ok(None);
             };
             // With no call outstanding only a push is in order.
             if !matches!(self.session.staged(&text), Ok(true)) {
-                self.session.closed = true;
+                self.session.close();
                 self.socket = None;
                 return Err(Failure::Protocol);
             }
+            served = 0;
         }
     }
 
-    /// Acknowledge a snapshot or commit as installed.
+    /// Acknowledge a snapshot or commit as installed. It belongs to the
+    /// connection that gave it (see [Session::installed]).
     pub async fn installed(&mut self, done: &Installable) -> Result<Response<'_>, Failure> {
-        let ack = Call::StreamAck(StreamAck {
-            subscription: done.subscription,
-            consumed_message: done.message,
-            applied_cursor: Some(done.cursor.clone()),
-        });
-        let payload = self.session.start(&ack)?;
-        self.session.installing(done.message);
+        let payload = self.session.installed(done)?;
         self.round(payload).await
     }
 

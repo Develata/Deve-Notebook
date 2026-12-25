@@ -68,8 +68,8 @@ struct Pending {
     tree: bool,
     /// A `stream.ack`: its subscription and message.
     acks: Option<(u32, u64)>,
-    /// The end that this `stream.ack` installs, when `Client::installed`
-    /// sent it.
+    /// The end that this `stream.ack` installs, when [Session::installed]
+    /// made it.
     installs: Option<u64>,
 }
 
@@ -79,6 +79,8 @@ pub struct Session {
     instance: Bytes,
     peer: Option<Peer>,
     local_max: usize,
+    /// The most subscriptions at a time, ended ones not yet taken included.
+    subscriptions: usize,
     next: u64,
     pending: Option<Pending>,
     closed: bool,
@@ -94,6 +96,7 @@ impl Session {
             instance,
             peer: None,
             local_max: MESSAGE_BYTES,
+            subscriptions: HostLimits::default().subscriptions as usize,
             next: 1,
             pending: None,
             closed: false,
@@ -101,8 +104,12 @@ impl Session {
             streams: stage::Streams::default(),
         }
     }
-    /// The next snapshot, commit or reset that is complete.
+    /// The next snapshot, commit or reset that is complete. A closed session
+    /// offers none.
     pub fn event(&mut self) -> Option<Event> {
+        if self.closed {
+            return None;
+        }
         self.streams.event()
     }
     /// Limits negotiated by hello.
@@ -128,15 +135,30 @@ impl Session {
         self.closed
     }
 
-    /// The outstanding `stream.ack` installs the end `message`.
-    fn installing(&mut self, message: u64) {
+    /// The `stream.ack` that says `done` is installed. Once the host answers
+    /// it, what was kept past a version without heads is staged. A plain
+    /// `stream.ack` made with [Session::start] releases nothing. `done` belongs
+    /// to the connection that gave it: nothing checks that, and another's would
+    /// release this one's hold by its message number.
+    pub fn installed(&mut self, done: &Installable) -> Result<String, Failure> {
+        let payload = self.start(&Call::StreamAck(StreamAck {
+            subscription: done.subscription,
+            consumed_message: done.message,
+            applied_cursor: Some(done.cursor.clone()),
+        }))?;
         if let Some(pending) = &mut self.pending {
-            pending.installs = Some(message);
+            pending.installs = Some(done.message);
         }
+        Ok(payload)
     }
 
     /// Encode a single call. Use bind for proofs and the upload helpers
-    /// for write.finish (which also needs the original request method).
+    /// for write.finish (which also needs the original request method). A
+    /// `stream.ack` past the end of a snapshot or commit of its subscription
+    /// that [Session::event] has not given, or whose version came without its
+    /// heads and is not yet installed, is [Failure::State]. So with a host that
+    /// keeps to its credit a subscription holds at most one snapshot or commit
+    /// within `snapshot_bytes`, and after it one window of messages.
     pub fn start(&mut self, call: &Call<'_>) -> Result<String, Failure> {
         if matches!(call, Call::SessionBind(_) | Call::WriteFinish(_)) {
             return Err(Failure::State);
@@ -163,6 +185,22 @@ impl Session {
     fn begin(&mut self, call: &Call<'_>, original: Method) -> Result<String, Failure> {
         let method = call.method();
         if self.closed || self.pending.is_some() || (method == Method::Hello) != self.peer.is_none()
+        {
+            return Err(Failure::State);
+        }
+        if matches!(call, Call::StreamOpen(_) | Call::StreamResume(_))
+            && self.streams.count() >= self.subscriptions
+        {
+            return Err(Failure::State);
+        }
+        // Credit given back past what the application still owes would let the
+        // host send without end into the queue of events, or past the one
+        // window that is kept behind a version without heads.
+        if let Call::StreamAck(a) = call
+            && self
+                .streams
+                .owed_end(a.subscription)
+                .is_some_and(|end| a.consumed_message > end)
         {
             return Err(Failure::State);
         }
@@ -208,15 +246,20 @@ impl Session {
     fn reply<'a>(&mut self, text: &'a str) -> Result<Response<'a>, Failure> {
         let result = self.accept(text);
         if result.is_err() {
-            self.closed = true;
+            self.close();
         }
         result
+    }
+    /// No further calls, and what was staged is dropped with them.
+    fn close(&mut self) {
+        self.closed = true;
+        self.streams = Default::default();
     }
     /// Stage `text` if it is a push, so that it is parsed only once.
     fn staged(&mut self, text: &str) -> Result<bool, Failure> {
         let staged = self.stage_push(text);
         if staged.is_err() {
-            self.closed = true;
+            self.close();
         }
         staged
     }
@@ -228,7 +271,7 @@ impl Session {
             return Ok(false);
         };
         let limit = self.limits().ok_or(Failure::Protocol)?.snapshot_bytes;
-        self.streams.push(push, limit)?;
+        self.streams.push(push, text, limit)?;
         Ok(true)
     }
     fn accept<'a>(&mut self, text: &'a str) -> Result<Response<'a>, Failure> {
@@ -275,14 +318,17 @@ impl Session {
                         return Err(Failure::Identity);
                     }
                     Reply::StreamOpen(s) => {
-                        self.streams.add(s.subscription, true, pending.tree)?;
+                        self.streams
+                            .add(s.subscription, true, pending.tree, s.window_bytes)?;
                     }
                     Reply::StreamResume(s) => {
-                        self.streams.add(s.subscription, false, pending.tree)?;
+                        self.streams
+                            .add(s.subscription, false, pending.tree, s.window_bytes)?;
                     }
                     Reply::StreamAck(_) => {
                         let (id, message) = pending.acks.ok_or(Failure::Protocol)?;
-                        self.streams.acked(id, message, pending.installs);
+                        let limit = self.limits().ok_or(Failure::Protocol)?.snapshot_bytes;
+                        self.streams.acked(id, message, pending.installs, limit)?;
                     }
                     Reply::StreamClose(_) => self
                         .streams
@@ -301,7 +347,9 @@ impl Session {
             Incoming::Error(Some(id), e)
                 if id == pending.id && pending.check.error(&e, pending.method) =>
             {
-                self.closed = e.code().disposition().connection == Connection::Closed;
+                if e.code().disposition().connection == Connection::Closed {
+                    self.close();
+                }
                 Ok(Response::Error(e))
             }
             _ => Err(Failure::Protocol),

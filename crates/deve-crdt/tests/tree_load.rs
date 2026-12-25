@@ -242,3 +242,27 @@ fn an_empty_load_is_the_empty_tree() {
     assert!(tree == MoveTree::default());
     assert_eq!(tree.replayed_entries(), 0);
 }
+
+/// A range is the part of the whole iteration that lies in its bounds.
+#[test]
+fn a_range_is_the_part_of_the_tree_in_its_bounds() {
+    use std::ops::Bound::{Excluded, Included, Unbounded};
+    let mut sought = 0;
+    for seed in 0..20 {
+        for events in histories(seed) {
+            let tree = live(&events);
+            let ids: Vec<NodeId> = tree.iter().map(|(id, _)| id).collect();
+            for &at in ids.iter().chain([&ROOT, &NodeId([0xff; 32])]) {
+                for bounds in [(Included(at), Unbounded), (Excluded(at), Unbounded)] {
+                    let part: Vec<_> = tree.range(bounds).collect();
+                    let whole = tree
+                        .iter()
+                        .filter(|(id, _)| std::ops::RangeBounds::contains(&bounds, id));
+                    assert_eq!(part, whole.collect::<Vec<_>>(), "seed {seed}");
+                    sought += part.len();
+                }
+            }
+        }
+    }
+    assert!(sought > 0);
+}

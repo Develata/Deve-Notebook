@@ -1,7 +1,7 @@
 //! The delivery log and prefix chain (S1 §4, S2 §5.1).
 
 mod delivery;
-pub use delivery::{DeliveryHeads, DeliveryStep};
+pub use delivery::{DeliveryHeads, DeliveryStep, frontier_heap_bytes};
 
 #[cfg(feature = "testkit")]
 use super::Point;

@@ -8,7 +8,7 @@ use super::disk::{self, DocRow, Key, OpRecord, ReadRows, Rows, Tab, Value, Write
 use super::engine::{load_tree, project_admission, register};
 use super::lifecycle::Versions;
 use super::probes::{Context, decode_kept, dependencies};
-use super::{Result, Store, StoreError, immediate};
+use super::{ErrorClass, Result, Store, StoreError, immediate};
 use crate::{Hold, State, authz};
 use deve_model::{DocId, OpId, Payload, Target};
 use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata};
@@ -44,13 +44,14 @@ impl Store {
             &self.versions,
             self.entropy,
             #[cfg(feature = "testkit")]
-            std::mem::take(&mut self.rebuild_fault),
+            self.rebuild_fault.take(),
             #[cfg(feature = "testkit")]
             reverse_ready,
         );
         self.write_exit(matches!(
-            result,
-            Err(StoreError::Commit(_) | StoreError::StoreCorrupt(_))
+            &result,
+            Err(error) if matches!(error, StoreError::Commit(_))
+                || error.class() == ErrorClass::Corrupt
         ));
         self.held = result?;
         self.retained_delivery_bytes = 0;
@@ -76,7 +77,7 @@ pub(super) fn rebuild(
     db: &Database,
     versions: &Versions,
     entropy: fn(&mut [u8]) -> io::Result<()>,
-    #[cfg(feature = "testkit")] fail_before_commit: bool,
+    #[cfg(feature = "testkit")] fault: Option<super::testkit::RebuildFault>,
     #[cfg(feature = "testkit")] reverse_ready: bool,
 ) -> Result<BTreeSet<DocId>> {
     #[cfg(feature = "testkit")]
@@ -115,8 +116,8 @@ pub(super) fn rebuild(
         super::reads::held_docs(&rows)?
     };
     #[cfg(feature = "testkit")]
-    if fail_before_commit {
-        return Err(StoreError::InjectedRebuildFault);
+    if let Some(fault) = fault {
+        return Err(fault.error());
     }
     #[cfg(feature = "testkit")]
     super::crash::content(super::CrashContent::Rebuild, &|| None);

@@ -137,6 +137,8 @@ impl Writer<'_> {
                     Command::BranchAliasPut { .. } | Command::BranchAliasRemove { .. }
                 )
             {
+                #[cfg(feature = "testkit")]
+                super::engine::faults::ANSWER.with(super::engine::faults::fire)?;
                 base = Some(next_base(self.engine, self.reads, cmd, r)?);
             }
         }
