@@ -605,6 +605,19 @@ fn all_answers_agree(seed: u64, cases: u32) {
 }
 
 #[test]
+fn visual_step_returns_past_a_zero_width_cell_at_a_bidi_boundary() {
+    let pane = pane("אבג![](#a)a\u{feff}😀", Preview, 90.0);
+    let layout = pane.show();
+    let at = before("אבג".len());
+    let left = step(&pane, at, Step::Left);
+    let back = step(&pane, left, Step::Right);
+    let rect = |pos| layout.caret(pos).unwrap().rect;
+    assert!(rect(left).x < rect(at).x);
+    assert_eq!(rect(back), rect(at));
+    check(&pane, false);
+}
+
+#[test]
 fn answers() {
     all_answers_agree(0x6a_0040, 1_500);
 }

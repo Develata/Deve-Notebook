@@ -216,7 +216,7 @@ pub(super) fn place(shaped: &Shaped, rows: &[Filled], beside: f32, room: &Space,
                     start: room.at + start,
                     left,
                     right: left,
-                    rtl,
+                    level: levels[i],
                 });
             }
             let count = out.cells.len() - first;

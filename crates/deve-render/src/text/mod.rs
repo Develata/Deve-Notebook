@@ -116,14 +116,28 @@ pub(crate) struct Cell {
     pub start: u32,
     pub left: f32,
     pub right: f32,
-    /// It is read from right to left.
-    pub rtl: bool,
+    /// Resolved bidi level after wrapping, including trailing blanks.
+    pub level: u8,
 }
 
 impl Cell {
+    pub fn rtl(&self) -> bool {
+        self.level % 2 == 1
+    }
+
+    /// The very ordering used for placement. All cells of one cluster
+    /// share its level, so every reversal keeps them together and their
+    /// order inside the cluster reverses exactly for an odd level.
+    pub fn visual_order(cells: &[Cell]) -> Vec<usize> {
+        let levels: Vec<_> = cells.iter().map(|c| c.level).collect();
+        let mut order = Vec::new();
+        rows::in_sight(&levels, &mut order);
+        order
+    }
+
     /// The edge at its end in the text, or at its start.
     pub fn edge(&self, end: bool) -> f32 {
-        if end == self.rtl {
+        if end == self.rtl() {
             self.left
         } else {
             self.right

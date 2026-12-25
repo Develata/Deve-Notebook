@@ -768,7 +768,7 @@ impl Setter<'_> {
             start: shown.start,
             left,
             right,
-            rtl: false,
+            level: 0,
         });
         sheet.objects.push(text::Placed { object, x: left });
         sheet.rows.push(Row {

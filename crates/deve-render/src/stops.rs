@@ -282,7 +282,7 @@ impl Laid {
         let is_right = x >= f32::midpoint(left, right);
         // It goes the way that it begins, whatever is inside of it.
         let first = cells.iter().find(|c| range.contains(&c.start));
-        let rtl = first.unwrap_or(cell).rtl;
+        let rtl = first.unwrap_or(cell).rtl();
         // One that goes on in another row has only one end in this one.
         let text = &self.sheet.rows[row].text;
         let is_end = match (range.start >= text.start, range.end <= text.end) {
@@ -306,35 +306,32 @@ impl Laid {
     /// The next stop of a row to the right, or to the left. `None` if the caret
     /// leaves the row. Without `from`, it enters the row from the other side.
     ///
-    /// O(n log n) for the cells of the row.
+    /// Ordering takes O(n) per bidi level and O(n) scratch for n cells.
     pub fn beside(&self, row: usize, from: Option<Stop>, to_right: bool) -> Option<Stop> {
         let cells = self.cells(row);
-        let mut order: Vec<usize> = (0..cells.len()).collect();
-        order.sort_by(|&a, &b| {
-            let (one, two) = (&cells[a], &cells[b]);
-            let by_text = if one.rtl { b.cmp(&a) } else { a.cmp(&b) };
-            (one.left.total_cmp(&two.left))
-                .then(one.right.total_cmp(&two.right))
-                .then(by_text)
-        });
+        // Equal coordinates do not determine the order of zero-width cells.
+        let mut order = Cell::visual_order(cells);
         // How many cells are at the left of the caret.
         let place = |stop| {
             let (cell, is_end) = self.cell_of(row, stop)?;
             let at = order.iter().position(|c| *c == cell)?;
-            Some(at + usize::from(is_end != cells[cell].rtl))
+            Some(at + usize::from(is_end != cells[cell].rtl()))
         };
         let left = match from {
             Some(stop) => place(stop)?,
             None if to_right => 0,
             None => order.len(),
         };
-        let crossed: Vec<usize> = match to_right {
-            true => order[left..].to_vec(),
-            false => order[..left].iter().rev().copied().collect(),
+        let crossed = match to_right {
+            true => &order[left..],
+            false => {
+                order[..left].reverse();
+                &order[..left]
+            }
         };
-        let stops = crossed.into_iter().map(|cell| {
+        let stops = crossed.iter().map(|&cell| {
             // Behind it in the text, or before it.
-            match to_right != cells[cell].rtl {
+            match to_right != cells[cell].rtl() {
                 true => Stop {
                     at: self.cell_end(row, cell),
                     side: Affinity::Before,

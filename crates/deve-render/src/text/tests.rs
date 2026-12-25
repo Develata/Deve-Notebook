@@ -452,6 +452,33 @@ proptest! {
         prop_assert_eq!(order, want);
     }
 
+    #[test]
+    fn visual_steps_visit_clusters_in_paint_order(
+        clusters in prop::collection::vec((0u8..7, 1usize..5), 0..16)
+    ) {
+        // Even if the coordinates tell us nothing at all. A second reader
+        // orders clusters first, then walks each ligature in its direction.
+        let mut cells = Vec::new();
+        let mut parts = Vec::new();
+        let mut levels = Vec::new();
+        for (level, count) in clusters {
+            let first = cells.len();
+            for _ in 0..count {
+                cells.push(Cell { start: cells.len() as u32, left: 0.0, right: 0.0, level });
+            }
+            let mut part: Vec<_> = (first..cells.len()).collect();
+            if level % 2 == 1 {
+                part.reverse();
+            }
+            parts.push(part);
+            levels.push(level);
+        }
+        let mut order = Vec::new();
+        nested(&levels, 0, 0, &mut order);
+        let want: Vec<_> = order.iter().flat_map(|i| parts[*i].iter().copied()).collect();
+        prop_assert_eq!(Cell::visual_order(&cells), want);
+    }
+
     /// Whatever the text, nothing panics, and the invariants hold.
     #[test]
     fn any_text_has_rows(text in "\\PC{0,20}|(?s).{0,20}", width in 0f32..100.0) {
