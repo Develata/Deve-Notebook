@@ -383,21 +383,23 @@ impl Editor {
     /// The end of every call: a batch can be over, a backup can be due, and the
     /// next edit can leave. The backup goes first.
     fn settle_down(&mut self) {
-        self.drop_done();
+        let skipped = self.drop_done();
         self.end_batch_in_time();
-        self.save();
+        self.save(skipped);
         self.submit();
     }
 
     /// The first edits, if others have done all of them. The text below each is
     /// the same as the one above it.
-    fn drop_done(&mut self) {
+    fn drop_done(&mut self) -> bool {
+        let before = self.queue.len();
         while self.queue.front().is_some_and(Edit::is_done) {
             let done = self.queue.pop_front().expect("there is one");
             let below = self.flight.as_ref().filter(|edit| edit.changes().is_some());
             let below = below.map(|edit| edit.id);
             self.move_drafts(done.id, below);
         }
+        self.queue.len() != before
     }
 
     /// Whether an edit that is closed would leave now.

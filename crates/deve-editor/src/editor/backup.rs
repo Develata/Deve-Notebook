@@ -76,7 +76,7 @@ impl Editor {
     }
 
     /// Asks for a backup if it is time.
-    pub(super) fn save(&mut self) {
+    pub(super) fn save(&mut self, skipped: bool) {
         let has_text = |edit: &Edit| edit.changes().is_some() && !edit.is_done();
         let has_view = self.edits().any(has_text);
         let backups = &mut self.backups;
@@ -89,7 +89,11 @@ impl Editor {
         }
         let due = backups.due().is_some_and(|due| self.now >= due);
         let urgent = std::mem::take(&mut backups.urgent);
-        if backups.on && (urgent || due) {
+        // The first unknown number on disk can still be in flight after a
+        // crash. A skipped deletion would look unknown forever and hide
+        // the next one. A Submit waits for this backup (host duty 6).
+        let gap = skipped && backups.has_view && has_view;
+        if backups.on && (urgent || due || gap) {
             (backups.since, backups.has_view) = (None, has_view);
             let kept = self.backup();
             self.requests.push(Request::Backup(kept));

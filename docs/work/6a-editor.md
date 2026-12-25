@@ -438,13 +438,14 @@ The two numbers are a start (D126 (4)). 500 ms is CodeMirror's default for the s
 
 **A backup is every text that is not known to be in the document, as a whole:** the edit in flight, the queue and the drafts, edit by edit, each with its number if it has one and with its mark, and what an earlier session left. Its size has two parts:
 
-- **what was inserted.** The pending limit bounds this, drafts and earlier texts included;
-- **what was deleted.** The limit does not count this. The edits in the view delete each character at most once, so together they have at most the document and the pending text. Each draft can have as much again, and what an earlier session left has what it had. Nothing bounds the number of drafts but the user, who makes each and can discard it. A deletion of a million characters under a limit of one byte is a backup of a million characters, and it must be: this is the text that would be lost.
+- **what was inserted.** The limit counts drafts and earlier texts too. An earlier session may already have left more than today's limit. Further insertions then wait until they fit.
+- **what was deleted.** The pending limit counts no deletion. In the view each character can be deleted once, so what is gone fits in the document and the pending insertions together. A draft keeps the bytes deleted when it was made, even if the document is now empty. Add those bytes for every draft, and the deletions left by earlier sessions. A deletion of a million characters can fill a backup under a limit of one byte.
 
 The editor sends it
 
 - one interval after the content first differed from the last backup. If it is the same again by then, there is nothing to send, so an edit that is typed and answered within a second is never written;
-- at once when a draft is made, put back or discarded, and when an edit with text is refused. An undo that is refused has none, and what else waits keeps its time.
+- at once when a draft is made, put back or discarded, and when an edit with text is refused. An undo or redo that is refused has none, and what else waits keeps its time.
+- before a later submission could pass an unsent deletion that was in the file and that others did in full. Both requests could otherwise be `unknown` after a crash and only the deletion would have the mark. The editor asks for this write when it skips one or more such edits and both backups have pending text. Duty 6 orders the write before the submission.
 
 **Why nothing comes back twice.** The number says whose a text is. If the edit is in the document, so is its text, and the host leaves the entry out. A text that is put back gets the number of its new edit, and that backup is on the disk before the edit leaves (duty 6). Its first edit may still arrive, and the mark says so for as long as the text exists. So at no moment does the disk offer as "not in the document" a text that is on its way there.
 
@@ -496,10 +497,10 @@ With `n` the length of the document, `k` the pieces of a change set, `e` the edi
 | A key | O(log n) in the rope, and a look at each piece that is pending or in a draft | the nodes on one path, and now and then the batch's text growing |
 | A submission | O(q) | the splices and their text |
 | A change set | O(k log k + (k + q) · e) for the algebra, since each edit that waits is carried over all of it, O((k + q) log n) in the rope, and a few looks at each chunk of names. If others have done a part of what waits, or an undo is answered: O(s) | proportional to `(k + q) · e`, and two new lists of chunks, 24 bytes for each chunk |
-| A snapshot | O(n + m log m), once | the text and its names |
-| An edit that leaves the view, or a draft that goes back | O(q log e) to join the edits into one, two neighbours at a time, and O(s) | proportional to `q log e` |
+| A snapshot | O(n + m log m) to form and check the report, then the change set above if applied. Across e queued edits the report can carry Θ(n) new bytes each time. | the text and its names, plus the change set's allocations |
+| An edit that leaves the view, or a draft that goes back | Each join of e edits with q pieces and w inserted bytes costs O((e + q + w) log(e + 1)) by pairing neighbours. Add O(s) for steps, rope edits, the text copied for a draft and the cost of carrying it. A departing chain can join prefixes and suffixes again for each draft on it. | Each join allocates at most its work in bytes, in addition to the rope and the carries. |
 | A new step, an undo or a redo, and the question whether there is one | O(s). The editor keeps every step until it is undone and a new text follows. | none, or that of the lists |
-| A backup | O(the texts in it, what was deleted included), at most once in an interval and once for each draft or refusal | the same |
+| A backup | Walk the chain, apply its changes to a shared copy and copy the inserted and deleted text. A skip can bring a write forward as above. | the edits, text and changed rope nodes |
 | A frame | nothing: the renderer reads the chunks it shows from the view | — |
 
 No call takes or returns the whole text except a snapshot. Tests count allocations at two document sizes, and the looks at chunks of names for a snapshot and for a change set with many pieces. In a document of 2,000,000 scalars a key that goes on in the open batch makes 4 allocations with 299 bytes, as in one of 2,000. No time is measured before acceptance (D68).
@@ -826,11 +827,11 @@ D126, 2026-12-25, every point as recommended. The reasons are at the places name
 | 10 | An edit that is refused without a record stays in flight, and the document is read-only until the host succeeds or the user gives the edit up | ["Two ends"](#two-ends-two-owners) |
 | 11 | The third review was the last | [record](#record-the-reviews-of-2026-12-25) |
 
-**One thing is wider than point 5 says.** The text that a kill leaves in doubt is not always of the last second. It is the edit that was with the host or next in line, and on a slow link that one can be older. It is still at most one text that was never sent, beside those that the user gave up.
+**Point 5, clarified by the owner on 2026-12-25.** The text that a kill leaves in doubt can be older than the interval. On its own a kill marks at most one text that was never sent. A text the user gave up retains its own mark.
+
+**Late answers.** The owner confirmed the rule on the same day. After the user gives an edit up, the adapter may still learn its outcome. The editor ignores that answer and takes a later change as anyone's. The draft keeps its mark.
 
 ## Open, not blocking
-
-- **A late answer after the user gave up.** The adapter goes on with the request and may learn that it was committed. The editor takes the text as anyone's change. It could instead take the names of the answer, and then the second part of the draft would find what it replaced, and the first part would be known to be in the document. *Proposed:* leave it out. It is rare, the user sees both texts, and it can be added without a change of the messages.
 
 - **Words in Han text.** UAX #29 without a dictionary makes every Han character its own word. The systems' own editors segment with a dictionary. A shell could hand its segmentation in later. `E0` follows UAX #29.
 - **Showing a remote change early.** One that is not in a gap next to the edit in flight could be shown at once without a guess. It is left out until the delay is found to matter. It would also help in a long `Paused`.
@@ -853,7 +854,7 @@ D126, 2026-12-25, every point as recommended. The reasons are at the places name
 
 **Commits:** `07d794a0b`, `1293bbd2c`, `44e22583e`, `396979784`.
 
-**What the code settled beyond the signed text,** for the owner to confirm. Each is written at its place above.
+**The owner accepted these six rules on 2026-12-25.** Each is written at its place above.
 
 | Rule | Signed | Built |
 |---|---|---|
@@ -1109,6 +1110,19 @@ All 38 are caught. Two more were tried for B11, which left out one end each. The
 **Ran:** the six [acceptance commands](#acceptance-commands) at `54f775caa`, all without findings.
 
 **Not run:** a review of these fixes, the workspace gates, the tests on Linux, and anything against a real host.
+
+### Independent check of the E1 fixes, 2026-12-25
+
+Codex reviewed the repairs through `0288e6fbc`. Four controls failed on that revision and passed with the corrections.
+
+| Control | What it demonstrated |
+|---|---|
+| `a_skipped_deletion_cannot_hide_the_next_submission_after_a_crash` | With `p` in flight and a deletion and `b` in the file, the answer for `p` includes someone else's deletion. The backup drops the skipped request before `b` can go. Without backups the submission still goes. |
+| `cancelled_edits_leave_the_backup_while_an_answer_waits` | On becoming read-only, a queued insertion and its deletion cancel. A paused client with a request still in flight gets a deadline to remove both entries. |
+| `retrying_an_undo_does_not_bring_the_backup_forward` | Retrying a refused undo no longer forces a write of unrelated text. |
+| `putting_back_a_long_draft_joins_neighbours` | Restoring 1 MiB in 16 and 256 edits allocated 26,016,296 and 403,708,200 bytes. Pairing neighbours and applying the result once brought these totals to 9,660,152 and 16,107,128 on macOS arm64. These are cumulative allocation requests. |
+
+On this editor branch the 152 crate tests and host clippy passed. Both portable targets compiled. The dependency check found only the permitted crates. B10's two hand-built replies above still need a real ledger check. Workspace gates and the integration of E2's fixes are separate.
 
 ## Record: `E2`
 

@@ -155,11 +155,9 @@ impl Editor {
         // The user's own text keeps its place before what the user typed since.
         let mut edits = part.edits;
         let behind = carry(&mut edits, way, First::Queued);
-        let mut shown = self.nothing();
+        let shown = joined(self.view.len(), &edits);
+        self.view.apply(&shown).expect(FITS);
         for edit in edits {
-            let changes = edit.changes().expect("a draft has no undo");
-            self.view.apply(changes).expect(FITS);
-            shown = shown.then(changes).expect(FITS);
             let id = self.new_edit();
             self.queue.push_back(Edit {
                 id,
@@ -286,6 +284,10 @@ impl Editor {
         // Nothing on screen depends on an undo.
         let undos = edits.extract_if(.., |edit| edit.changes().is_none());
         self.lost_undos.extend(undos.map(|_| reason.clone()));
+        // They may cancel, leaving no draft but still changing the file.
+        if !edits.is_empty() {
+            self.backups.differs(self.now);
+        }
         let under = self.below_the_queue();
         let back = joined(under.len(), &edits).inverse(&under).expect(FITS);
         self.view = under.clone();

@@ -167,8 +167,10 @@ impl Editor {
             self.review_steps(&reason);
             return self.show_held();
         }
-        // The host is done with the old number.
-        self.backups.hurry();
+        // Only text has a number in the file.
+        if edit.changes().is_some() {
+            self.backups.hurry();
+        }
         let old = edit.id;
         (edit.id, edit.sent) = (self.new_edit(), false);
         self.move_drafts(old, Some(edit.id));

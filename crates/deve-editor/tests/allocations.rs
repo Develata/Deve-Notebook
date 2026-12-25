@@ -226,3 +226,41 @@ fn moving_by_clusters_allocates_nothing() {
     let (word, _) = cost(|| (text.next_word_end(middle), text.prev_word_start(middle)));
     assert!(word.1 < 16 * 1024, "{word:?}");
 }
+
+/// Keep the same text and split it into sixteen times as many edits.
+/// Joining a growing prefix copies it once for every later edit.
+#[test]
+fn putting_back_a_long_draft_joins_neighbours() {
+    use deve_editor::{Code, Half, Then};
+
+    let [few, many] = [16, 256].map(|edits| {
+        const BYTES: usize = 1 << 20;
+        let mut start = Start::new(Revision(0), document(0), named(0, 1));
+        start.max_edit = BYTES / edits;
+        start.backups = false;
+        let part = "x".repeat(start.max_edit);
+        let mut editor = Editor::open(start, 0).unwrap();
+        for _ in 0..edits {
+            editor.insert(0, &part).unwrap();
+        }
+        editor.end_step(0);
+        let [Request::Submit { edit, .. }] = editor.requests()[..] else {
+            panic!("first edit");
+        };
+        editor.take(
+            0,
+            HostEvent::Refused {
+                edit,
+                code: Code::from("no"),
+                then: Then::Draft,
+            },
+        );
+        let id = editor.drafts()[0].id();
+        let ((_, bytes), step) = cost(|| editor.put_back(0, id, Half::Rest).unwrap());
+        assert_eq!(step.inserted_len() as usize, BYTES);
+        assert_eq!(editor.pending().count(), edits);
+        bytes
+    });
+    println!("draft restore, cumulative bytes at 16 and 256 edits: {few}, {many}");
+    assert!(many <= 4 * few, "cumulative bytes {few} vs {many}");
+}

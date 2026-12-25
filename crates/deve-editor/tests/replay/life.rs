@@ -942,3 +942,101 @@ fn a_caret_in_a_text_that_was_given_up_goes_before_it() {
     assert_eq!(session.view(), "xy");
     assert_eq!(session.editor.selection().head, Pos(0));
 }
+
+/// Two unknown entries on disk after a crash. Only the second can still arrive.
+/// It cannot overtake the backup that removes the skipped deletion.
+#[test]
+fn a_skipped_deletion_cannot_hide_the_next_submission_after_a_crash() {
+    for backups in [true, false] {
+        let mut options = start(&text(&[(1, "a")]), 0);
+        options.backups = backups;
+        let mut session = Session::try_open(options, 0).unwrap();
+        write(&mut session, 0, 0, "p", false);
+        let first = session.submit().unwrap().edit;
+        session
+            .call(|e, now| e.delete(now, Pos(1), Pos(2)))
+            .unwrap();
+        session.replace("b", false);
+        session.call(Editor::end_step);
+        session.tick(BACKUP_AFTER);
+        if backups {
+            let Some(Request::Backup(file)) = session.requests.last() else {
+                panic!("a file with all three edits")
+            };
+            assert_eq!(file.len(), 3);
+            assert_eq!(file[1].words[0].gone, "a");
+            assert_eq!(file[2].words[0].come, "b");
+        }
+        session.requests.clear();
+        session.now += 1;
+        let both = report(1, 0, 1, "p", name(2, 0));
+        session.take(changed(0, both, answer(first, &[run(2, 0, 1)])));
+        assert_eq!(session.view(), "pb");
+        let Some((Request::Submit { edit, .. }, before)) = session.requests.split_last() else {
+            panic!("the insertion after the skipped deletion")
+        };
+        if backups {
+            let [Request::Backup(file)] = before else {
+                panic!("the backup that removes the skipped edit must go first")
+            };
+            assert_eq!(file.len(), 1);
+            assert_eq!(file[0].edit, Some(*edit));
+            assert_eq!(file[0].words[0].come, "b");
+        } else {
+            assert!(before.is_empty());
+        }
+    }
+}
+
+/// Even if nothing leaves for a draft, the file must forget both edits.
+#[test]
+fn cancelled_edits_leave_the_backup_while_an_answer_waits() {
+    let mut session = Session::open(&text(&[]), 0);
+    session.replace("p", false);
+    let first = session.submit().unwrap().edit;
+    session.replace("x", false);
+    session
+        .call(|e, now| e.delete(now, Pos(1), Pos(2)))
+        .unwrap();
+    session.tick(BACKUP_AFTER);
+    assert!(matches!(session.requests.last(), Some(Request::Backup(file)) if file.len() == 3));
+    session.requests.clear();
+    session.now += 1;
+    session.take(read_only());
+    assert!(session.drafts().is_empty());
+    assert_eq!(session.view(), "p");
+    session.take(paused());
+    if session.requests.is_empty() {
+        let due = session.editor.next_call().expect("the file still has x");
+        assert!(due <= session.now + BACKUP_AFTER);
+        session.tick(due);
+    }
+    let [Request::Backup(file)] = &session.requests[..] else {
+        panic!("only p remains")
+    };
+    assert_eq!(file.len(), 1);
+    assert_eq!(file[0].edit, Some(first));
+}
+
+#[test]
+fn retrying_an_undo_does_not_bring_the_backup_forward() {
+    let mut session = Session::open(&text(&[]), 0);
+    session.replace("p", false);
+    let first = session.submit().unwrap().edit;
+    let mine = report(0, 0, 0, "p", name(2, 0));
+    session.take(changed(0, mine, answer(first, &[run(2, 0, 1)])));
+    assert!(session.undo());
+    let undo = session.submit().unwrap().edit;
+    session.replace("b", false);
+    session.call(Editor::end_step);
+    session.requests.clear();
+    session.take(refused(undo, Then::Again));
+    assert!(matches!(
+        &session.requests[..],
+        [Request::Submit {
+            action: Action::Undo(_),
+            ..
+        }]
+    ));
+    assert_eq!(session.editor.next_call(), Some(BACKUP_AFTER));
+}
