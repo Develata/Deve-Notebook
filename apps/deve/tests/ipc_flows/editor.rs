@@ -1,5 +1,5 @@
 //! A real Editor on one side, the Unix host, ledger and a separate reader on
-//! the other. Only this fixture translates the small, single-op requests here.
+//! the other. Only this fixture translates the small requests here.
 //! Each editor revision names exactly the heads seen by that reader.
 use super::*;
 use crate::common::host::{Host, lookup};
@@ -168,8 +168,30 @@ impl<'a> Session<'a> {
             panic!("missing receipt")
         };
         assert_eq!(receipt.state, ReceiptState::Committed);
-        assert_eq!(receipt.op_count, 1);
+        assert_eq!(receipt.op_count, receipt.ops.len() as u64);
         assert_eq!(receipt.ops[0].op, op);
+        if let Action::Splices(edits) = &edit.action
+            && edits.len() > 1
+        {
+            // The only compound edit here replaces four delimiters. S2 §2.2
+            // builds right to left, each Delete followed by one short Insert.
+            // Predict names from this receipt, independently of the view.
+            assert_eq!(receipt.op_count, 8);
+            assert_eq!(edits.len(), 4);
+            assert!(edits.iter().all(|s| s.len == 2 && s.text == "$"));
+            let added = receipt
+                .ops
+                .chunks_exact(2)
+                .rev()
+                .map(|pair| names(pair[1].op, 0, 1))
+                .collect();
+            return Answer {
+                edit: edit.id,
+                names: added,
+                place: None,
+            };
+        }
+        assert_eq!(receipt.op_count, 1);
         let mut inserted = vec![];
         match &edit.action {
             Action::Splices(edits) => {
@@ -271,6 +293,132 @@ fn the_undo_base_decides_whether_an_abandoned_batch_is_covered() {
             s.show(0, Some(answer), "abcd").await;
             assert_eq!(s.editor.view().to_string(), "abcd");
         }
+    });
+}
+
+/// All delimiters change in one intent. A second connection adds a prefix
+/// after the editor prepares the edit and before the host commits it.
+#[test]
+fn a_formula_command_keeps_the_other_authors_text_through_undo_redo_and_reopen() {
+    const SOURCE: &str = r"字 \(a🦀\) and \(b\) end";
+    const CONVERTED: &str = "字 $a🦀$ and $b$ end";
+    const EDITED: &str = "前字 $a🦀$ and $b$ end";
+    const RESTORED: &str = r"前字 \(a🦀\) and \(b\) end";
+    run(async {
+        let f = Fixture::initialized();
+        let (doc, after, at) = {
+            let host = f.start();
+            let mut s = Session::open(&f, &host, "", 4).await;
+            let (other, grant) = second_author(&f, &mut s.writer).await;
+            let deps = (other, grant, [s.doc, grant].into());
+            let frame = signed_insert(&f, deps, s.doc, Frontier::root(), 0, SOURCE);
+            let typed = committed(
+                s.writer
+                    .call(&Call::EntrySubmit(f.entry(51, &frame)))
+                    .await
+                    .unwrap(),
+            );
+            s.show(0, None, SOURCE).await;
+            s.editor.select(
+                0,
+                Selection {
+                    anchor: Pos(6),
+                    head: Pos(4),
+                },
+            );
+            let plan = s
+                .editor
+                .frame()
+                .unwrap()
+                .document
+                .convert_delimiters(None)
+                .unwrap();
+            s.editor
+                .apply_plan(1, &plan, deve_editor::CaretTo::Carried)
+                .unwrap();
+            assert_eq!(s.editor.view().to_string(), CONVERTED);
+            assert_eq!(
+                s.editor.selection(),
+                Selection {
+                    anchor: Pos(5),
+                    head: Pos(3)
+                }
+            );
+            let edit = sent(&mut s.editor);
+            let Action::Splices(splices) = &edit.action else {
+                panic!("expected splices")
+            };
+            let positions: Vec<_> = splices
+                .iter()
+                .map(|e| (e.at.0, e.len, e.text.as_str()))
+                .collect();
+            assert_eq!(
+                positions,
+                [(2, 2, "$"), (6, 2, "$"), (13, 2, "$"), (16, 2, "$")]
+            );
+            let prefix = splice(&f, &mut s.reader, 73, node(s.doc), typed, (0, 0), "前").await;
+            let answer = s.commit(&edit).await;
+            let inserted = answer.names.clone();
+            s.show(2, Some(answer), EDITED).await;
+            assert_eq!(s.editor.view().to_string(), EDITED);
+            assert_eq!(
+                s.editor.selection(),
+                Selection {
+                    anchor: Pos(6),
+                    head: Pos(4)
+                }
+            );
+
+            let (_, after, _) = document(&mut s.reader, At::Tip, s.doc).await;
+            assert_eq!(after[0], (prefix, 0, 1, AUTHOR));
+            let kept = after
+                .iter()
+                .filter(|r| r.0 == typed)
+                .copied()
+                .collect::<Vec<_>>();
+            let expected = [(0, 2), (4, 2), (8, 5), (15, 1), (18, 4)]
+                .map(|(off, len)| (typed, off, len, other));
+            assert_eq!(kept, expected);
+            assert_eq!(after.len(), 10);
+            let ink: Vec<_> = after
+                .iter()
+                .skip(2)
+                .step_by(2)
+                .map(|&(op, off, len, _)| names(op, off, len))
+                .collect();
+            assert_eq!(ink, inserted);
+            assert!(
+                after
+                    .iter()
+                    .skip(2)
+                    .step_by(2)
+                    .all(|r| r.1 == 0 && r.2 == 1 && r.3 == AUTHOR)
+            );
+
+            assert!(s.editor.undo(3).unwrap());
+            let undo = sent(&mut s.editor);
+            assert_eq!(undo.action, Action::Undo(edit.step));
+            let answer = s.commit(&undo).await;
+            s.show(4, Some(answer), RESTORED).await;
+            assert_eq!(s.editor.view().to_string(), RESTORED);
+            assert!(!s.editor.can_undo());
+            let (_, original, _) = document(&mut s.reader, At::Tip, s.doc).await;
+            assert_eq!(original, [(prefix, 0, 1, AUTHOR), (typed, 0, 22, other)]);
+            assert!(s.editor.redo(5).unwrap());
+            let redo = sent(&mut s.editor);
+            assert_eq!(redo.action, Action::Redo(undo.step));
+            let answer = s.commit(&redo).await;
+            s.show(6, Some(answer), EDITED).await;
+            let (text, redone, heads) = document(&mut s.reader, At::Tip, s.doc).await;
+            assert_eq!((text.as_str(), &redone), (EDITED, &after));
+            (s.doc, after, heads)
+        };
+        let host = f.start();
+        let (mut reader, _) = host.client().await;
+        assert_eq!(
+            document(&mut reader, At::Tip, doc).await,
+            (EDITED.into(), after, at)
+        );
     });
 }
 

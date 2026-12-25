@@ -43,7 +43,7 @@ errno.workspace = true
 
 [dev-dependencies]
 # Exercise a real editor against the socket host without linking it into the server.
-deve-editor = { path = "../../crates/deve-editor", default-features = false }
+deve-editor = { path = "../../crates/deve-editor", default-features = false, features = ["layout"] }
 # Enables this crate's own `testkit` for its tests and unit tests, as deve-core does.
 # Without `default-features = false` it would also turn `owner` on under
 # `--no-default-features`. Under its own name, `--features deve/owner` would

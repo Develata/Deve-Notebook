@@ -5204,7 +5204,7 @@ tests = [{ binary = "deve::ipc_flows", test = "a_deleted_document_is_restored_by
 
 [[flows]]
 id = "ipc_edit_round_trip"
-outcome = "Given a document with known character IDs, an edit followed by undo of its intent and redo of the returned Undo ops produces the edited, original and edited text in sequence on a second connection, preserving the restored character IDs and authors. When an editor abandons a batch, undo covers exactly the batches in its base. A late prefix followed by the restored suffix reads in that order after reopening."
+outcome = "Given a document with known character IDs, an edit followed by undo of its intent and redo of the returned Undo ops produces the edited, original and edited text in sequence on a second connection, preserving the restored character IDs and authors. When an editor abandons a batch, undo covers exactly the batches in its base. A late prefix followed by the restored suffix reads in that order after reopening. Converting four formula delimiters carries a backward selection over a concurrent prefix. The prefix and original formula bodies keep their character identities through undo, redo and reopening."
 surface = "ipc"
 audience = "both"
 phase = "2"
@@ -5219,6 +5219,7 @@ tests = [
   { binary = "deve::ipc_flows", test = "an_edit_its_undo_and_its_redo_keep_the_characters_and_their_author" },
   { binary = "deve::ipc_flows", test = "editor::the_undo_base_decides_whether_an_abandoned_batch_is_covered" },
   { binary = "deve::ipc_flows", test = "editor::a_late_prefix_and_a_restored_suffix_survive_reopening_the_ledger" },
+  { binary = "deve::ipc_flows", test = "editor::a_formula_command_keeps_the_other_authors_text_through_undo_redo_and_reopen" },
 ]
 
 [[flows]]

@@ -17,6 +17,51 @@ fn name(id: u8) -> Name {
     }
 }
 
+#[test]
+fn a_current_empty_plan_advances_time_just_like_a_tick() {
+    let pending = || {
+        let mut editor = open("- [x] a");
+        editor.select(0, Selection::caret(Pos(7)));
+        editor.insert(1, "字").unwrap();
+        assert!(editor.requests().is_empty());
+        editor
+    };
+    let mut planned = pending();
+    let mut ticked = pending();
+    let due = planned.next_call().unwrap();
+    let plan = planned
+        .frame()
+        .unwrap()
+        .document
+        .set_checked(2..5, true)
+        .unwrap();
+    let version = planned.version();
+    assert!(
+        planned
+            .apply_plan(due.saturating_sub(1), &plan, CaretTo::Carried)
+            .unwrap()
+            .is_identity()
+    );
+    assert!(planned.requests().is_empty());
+    assert!(
+        planned
+            .apply_plan(10_000, &plan, CaretTo::Carried)
+            .unwrap()
+            .is_identity()
+    );
+    ticked.tick(10_000);
+    let expected = ticked.requests();
+    assert!(matches!(
+        &expected[..],
+        [deve_editor::Request::Submit { .. }]
+    ));
+    assert_eq!(planned.requests(), expected);
+    assert_eq!(planned.next_call(), ticked.next_call());
+    assert_eq!(planned.version(), version);
+    assert_eq!(planned.selection(), ticked.selection());
+    assert_eq!(planned.view().to_string(), "- [x] a字");
+}
+
 fn open(s: &str) -> Editor {
     let text = Text::try_from(s).unwrap();
     let run = (!text.is_empty()).then(|| NameRun::new(name(1), text.len()).unwrap());
