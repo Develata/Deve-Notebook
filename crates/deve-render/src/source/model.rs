@@ -240,6 +240,16 @@ impl Body {
             .map(|(s, end)| (s.start as usize..end as usize, s.what))
     }
 
+    /// The same from the span on that has the byte at `start`. O(log spans).
+    pub fn spans_from(&self, start: usize) -> impl Iterator<Item = (Range<usize>, What)> + '_ {
+        let next = self.spans.partition_point(|s| s.start as usize <= start);
+        let own = &self.spans[next.saturating_sub(1)..];
+        let ends = own.iter().skip(1).map(|s| s.start).chain([self.len]);
+        own.iter()
+            .zip(ends)
+            .map(|(s, end)| (s.start as usize..end as usize, s.what))
+    }
+
     /// Appends what is displayed for `what` to `out`. `source` is the text of
     /// the block. Formulas and footnotes give their source, breaks a newline.
     pub fn display(&self, source: &str, range: Range<usize>, what: What, out: &mut String) {

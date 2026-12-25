@@ -8,6 +8,7 @@ mod pane;
 mod query;
 mod reveal;
 mod shown;
+mod table;
 mod view;
 
 use std::sync::Arc;
@@ -20,7 +21,7 @@ use crate::{
     math::{Definitions, Engine},
     numbers::{List, Numbers, Table},
     reveal::Reveal,
-    settings::{Metrics, Mode, Settings, Type},
+    settings::{Metrics, Mode, Settings, TableSource, Type},
     source::model::What,
 };
 
@@ -34,6 +35,7 @@ pub(crate) fn settings(mode: Mode) -> Settings {
     let heading = |size| Type::new("Text", size, 2.0 * size, 700).unwrap();
     Settings {
         mode,
+        table: TableSource::Cell,
         metrics: Metrics {
             text: Type::new("Text", 10.0, 20.0, 400).unwrap(),
             code: Type::new("Code", 10.0, 16.0, 400).unwrap(),

@@ -21,7 +21,7 @@ use crate::{
     query::{Layout, Need, Spot},
     resources::Resources,
     reveal::Reveal,
-    settings::{Mode, Settings},
+    settings::{Mode, Settings, TableSource},
     source::model::What,
 };
 
@@ -663,6 +663,7 @@ impl View {
     fn reveal(&mut self, doc: &Document, touches: Vec<Range<usize>>) {
         let (settings, definitions) = self.settings.as_ref().expect("taken before");
         let mode = settings.mode;
+        let by_cell = settings.table == TableSource::Cell;
         let blocks = |i: usize| {
             let (first, last) = (touches[i].start, touches[i].end);
             self.block_at(first)..=self.block_at(last)
@@ -675,7 +676,7 @@ impl View {
             let block = &doc.blocks()[same[0].0];
             let own: Vec<_> = same.iter().map(|(_, i)| touches[*i].clone()).collect();
             let (source, at) = (doc.source(block), block.at as usize);
-            let reveal = Reveal::new(source, &block.body, at, &own, true);
+            let reveal = Reveal::new(source, &block.body, at, &own, by_cell);
             (same[0].0, reveal)
         });
         let new: Vec<_> = new
@@ -1045,12 +1046,11 @@ impl View {
             if top >= self.screen().max(1) {
                 break;
             }
-            let lines = self.laid(block).map(|laid| {
-                let lines = &laid.lines;
-                let row = lines.partition_point(|l| top + l.top + l.height <= 0);
-                (laid, row)
+            let found = self.laid(block).and_then(|laid| {
+                let row = laid.rows_in(-top..Units::MAX).next()?;
+                Some((laid, row))
             });
-            if let Some((laid, row)) = lines.filter(|(laid, row)| *row < laid.lines.len()) {
+            if let Some((laid, row)) = found {
                 let [stop, _] = laid.row_ends(row);
                 return Stay {
                     at: self.name(Spot { block, stop }),

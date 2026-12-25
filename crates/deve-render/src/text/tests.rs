@@ -4,7 +4,7 @@
 use proptest::{prelude::*, test_runner::RngSeed};
 
 use super::{
-    rows::{Filled, fill, in_sight},
+    rows::{Filled, fill, in_sight, needs},
     shape::{Kind, plain_text, shape},
     *,
 };
@@ -45,6 +45,23 @@ fn objects(text: &str, width: f32) -> Vec<Extent> {
     text.match_indices(OBJECT).map(at).collect()
 }
 
+fn room(width: f32) -> Room {
+    Room {
+        at: 0,
+        left: 0.0,
+        width,
+        align: Align::None,
+        tab: 10.0,
+        hang: 0,
+        beside: 0.0,
+        behind: 0.0,
+    }
+}
+
+fn lay_out(fonts: &mut Fonts, unit: &Unit<'_>, width: f32, out: &mut Sheet) {
+    super::shape(fonts, unit).place(&room(width), out);
+}
+
 fn sheet(fonts: &mut Fonts, text: &str, width: f32) -> Sheet {
     let runs = [run(0, text_type(fonts))];
     let objects = objects(text, 20.0);
@@ -52,11 +69,6 @@ fn sheet(fonts: &mut Fonts, text: &str, width: f32) -> Sheet {
         text,
         runs: &runs,
         objects: &objects,
-        tab: 10.0,
-        hang: 0,
-        room: 0.0,
-        at: 0,
-        left: 0.0,
     };
     let mut out = Sheet::default();
     lay_out(fonts, &unit, width, &mut out);
@@ -201,11 +213,6 @@ fn a_formula_is_a_letter_without_a_direction() {
         text: &x,
         runs: &runs,
         objects: &[],
-        tab: 10.0,
-        hang: 0,
-        room: 0.0,
-        at: 0,
-        left: 0.0,
     };
     let mut out = Sheet::default();
     lay_out(&mut fonts, &unit, 100.0, &mut out);
@@ -271,11 +278,6 @@ fn a_run_has_its_own_size_and_place() {
         text: "a1b",
         runs: &runs,
         objects: &[],
-        tab: 10.0,
-        hang: 0,
-        room: 0.0,
-        at: 0,
-        left: 0.0,
     };
     let mut out = Sheet::default();
     lay_out(&mut fonts, &unit, 100.0, &mut out);
@@ -404,7 +406,7 @@ proptest! {
         sheet(&mut fonts, &text, width);
         let runs = [run(0, text_type(&mut fonts))];
         let objects = objects(&text, 20.0);
-        let unit = Unit { text: &text, runs: &runs, objects: &objects, tab: 10.0, hang: 0, room: 0.0, at: 0, left: 0.0 };
+        let unit = Unit { text: &text, runs: &runs, objects: &objects, };
         let mut shaped = shape(&mut fonts, &unit);
         let filled = fill(&mut shaped, width, beside, 10.0);
         let widths: Vec<_> = shaped.clusters.iter().map(|c| c.width).collect();
@@ -419,7 +421,23 @@ proptest! {
             from = word.end as usize;
         }
         ends.push(widths.len());
-        prop_assert_eq!(filled, plainly(&widths, &ends, &blanks, width, beside));
+        prop_assert_eq!(&filled, &plainly(&widths, &ends, &blanks, width, beside));
+
+        // What it needs is enough, and hardly less is not.
+        let needs = needs(&shaped, 0, 10.0);
+        let rows = |width: f32| plainly(&widths, &ends, &blanks, width, 0.0);
+        // Blanks alone take no width. A tab depends on what is before it.
+        let most = rows(f32::INFINITY)[0].width;
+        prop_assert!((most..=most + 1.0 / 32.0).contains(&needs.most), "{:?}", needs);
+        prop_assert!(needs.least <= needs.most);
+        prop_assert_eq!(rows(needs.most).len(), 1);
+        let is_cut = |width| {
+            let rows = rows(width);
+            let mut rows = rows.iter();
+            rows.any(|row| !ends.contains(&row.clusters.end) || row.width > width)
+        };
+        prop_assert!(!is_cut(needs.least));
+        prop_assert!(needs.least < 1.0 || is_cut(needs.least - 1.0 / 16.0));
         prop_assert_eq!(
             shaped.clusters.iter().filter(|c| matches!(c.kind, Kind::Object(_))).count(),
             objects.len()
@@ -464,11 +482,6 @@ fn the_work_grows_with_the_text() {
             text: &text,
             runs: &runs,
             objects: &objects,
-            tab: 10.0,
-            hang: 0,
-            room: 0.0,
-            at: 0,
-            left: 0.0,
         };
         let mut out = Sheet::default();
         lay_out(&mut fonts, &unit, 100.0, &mut out);
@@ -478,4 +491,125 @@ fn the_work_grows_with_the_text() {
     // ab, cd and three blanks.
     assert_eq!(work(100), (500, 700));
     assert_eq!(work(400), (2000, 2800));
+}
+
+/// What hangs stands beside the text as far as there is room, and the first row
+/// is longer by it.
+#[test]
+fn the_start_of_a_text_hangs() {
+    let place = |text: &str, hang, beside, align, width| {
+        let mut fonts = fonts();
+        let runs = [run(0, text_type(&mut fonts))];
+        let (runs, objects) = (&runs[..], &[][..]);
+        let shaped = super::shape(
+            &mut fonts,
+            &Unit {
+                text,
+                runs,
+                objects,
+            },
+        );
+        let needs = shaped.needs(hang, 10.0);
+        let room = Room {
+            left: 100.0,
+            align,
+            hang,
+            beside,
+            ..room(width)
+        };
+        let mut out = Sheet::default();
+        shaped.place(&room, &mut out);
+        let rows: Vec<_> = out.rows.iter().map(|r| (r.left, r.right)).collect();
+        (needs.most.floor(), rows)
+    };
+    let (none, center, right) = (Align::None, Align::Center, Align::Right);
+    // "-" is 3 wide, and with the blank 5.5.
+    assert_eq!(
+        place("- ab", 2, 20.0, none, 50.0),
+        (10.0, vec![(94.5, 110.0)])
+    );
+    assert_eq!(place("- ab", 2, 4.0, none, 50.0).1, [(96.0, 111.5)]);
+    assert_eq!(place("- ab", 0, 20.0, none, 50.0).1, [(100.0, 115.5)]);
+    assert_eq!(
+        place("- ab ab", 2, 20.0, none, 12.0).1,
+        [(94.5, 110.0), (100.0, 110.0)]
+    );
+    // The text stands as if there was nothing beside it.
+    assert_eq!(place("- ab", 2, 20.0, center, 50.0).1, [(114.5, 130.0)]);
+    assert_eq!(place("- ab", 2, 20.0, right, 50.0).1, [(134.5, 150.0)]);
+    // A tab ends at a stop, seen from the start of the row.
+    assert_eq!(
+        place("-\tab", 2, 20.0, none, 50.0),
+        (10.0, vec![(90.0, 110.0)])
+    );
+    // From right to left there is no room at the start.
+    let hebrew = "- \u{5d0}\u{5d1}";
+    assert_eq!(place(hebrew, 2, 20.0, none, 50.0).1, [(132.5, 150.0)]);
+}
+
+#[test]
+fn a_row_stands_where_it_is_told() {
+    let place = |text: &str, align| {
+        let mut fonts = fonts();
+        let runs = [run(0, text_type(&mut fonts))];
+        let (runs, objects) = (&runs[..], &[][..]);
+        let shaped = super::shape(
+            &mut fonts,
+            &Unit {
+                text,
+                runs,
+                objects,
+            },
+        );
+        let mut out = Sheet::default();
+        let room = Room {
+            align,
+            ..room(30.0)
+        };
+        shaped.place(&room, &mut out);
+        (out.rows[0].left, out.cells.last().map(|c| c.right))
+    };
+    let all = [Align::None, Align::Left, Align::Center, Align::Right];
+    // The blank at the end is not counted, and does not leave the text.
+    let latin = all.map(|align| place("ab ", align));
+    let ends = [12.5, 12.5, 22.5, 30.0].map(Some);
+    assert_eq!(
+        latin,
+        [
+            (0.0, ends[0]),
+            (0.0, ends[1]),
+            (10.0, ends[2]),
+            (20.0, ends[3])
+        ]
+    );
+    let hebrew = all.map(|align| place("\u{5d0}\u{5d1}", align).0);
+    assert_eq!(hebrew, [18.0, 0.0, 9.0, 18.0]);
+    assert_eq!(all.map(|align| place("", align).0), [0.0, 0.0, 15.0, 30.0]);
+    // As far as they have room.
+    let behind = |text: &str, behind| {
+        let mut fonts = fonts();
+        let runs = [run(0, text_type(&mut fonts))];
+        let (runs, objects) = (&runs[..], &[][..]);
+        let shaped = super::shape(
+            &mut fonts,
+            &Unit {
+                text,
+                runs,
+                objects,
+            },
+        );
+        let mut out = Sheet::default();
+        let room = Room {
+            behind,
+            ..room(10.0)
+        };
+        shaped.place(&room, &mut out);
+        let last = out.cells.last().unwrap();
+        (last.left, last.right)
+    };
+    assert_eq!(behind("ab ", 4.0), (10.0, 12.5));
+    assert_eq!(behind("ab  ", 4.0), (12.5, 14.0));
+    assert_eq!(behind("ab ", 0.0), (10.0, 10.0));
+    assert_eq!(behind("\u{5d1} ", 4.0), (1.5, 4.0));
+    assert_eq!(behind("\u{5d1}  ", 0.0), (0.0, 1.5));
 }

@@ -3,9 +3,10 @@
 use std::ops::Range;
 
 use super::{
-    Cell, Glyph, Placed, Row, Sheet, Unit,
+    Cell, Glyph, Needs, Placed, Room, Row, Sheet,
     shape::{Kind, Shaped},
 };
+use crate::source::model::Align;
 
 /// The clusters of a row.
 #[derive(Clone, Debug, PartialEq)]
@@ -84,6 +85,36 @@ pub(super) fn fill(shaped: &mut Shaped, width: f32, beside: f32, tab: f32) -> Ve
     rows
 }
 
+/// The widths that a unit needs. Both are rounded up, since a sum of the same
+/// widths in another order can be a little more.
+pub(super) fn needs(shaped: &Shaped, hang: u32, tab: f32) -> Needs {
+    let up = |width: f32| ((width * 64.0).ceil() + 1.0) / 64.0;
+    let mut needs = Needs::default();
+    let hung = up_to(shaped, hang, tab);
+    let (mut x, mut word, mut from) = (0.0, 0.0, 0);
+    for one in &shaped.words {
+        let clusters = &shaped.clusters[from..one.end as usize];
+        from = one.end as usize;
+        if one.blank || one.opens {
+            word = 0.0;
+        }
+        for cluster in clusters {
+            let next = match cluster.kind {
+                Kind::Tab => stop_after(x, tab),
+                _ => x + cluster.width,
+            };
+            // What hangs is no part of a word.
+            word += if cluster.start < hang { 0.0 } else { next - x };
+            x = next;
+        }
+        if !one.blank {
+            needs.least = needs.least.max(up(word));
+            needs.most = up((x - hung).max(0.0));
+        }
+    }
+    needs
+}
+
 /// How wide the clusters are that start in the first `bytes`, if they are in one
 /// row. O(clusters).
 pub(super) fn up_to(shaped: &Shaped, bytes: u32, tab: f32) -> f32 {
@@ -130,16 +161,8 @@ pub(super) fn in_sight(levels: &[u8], order: &mut Vec<usize>) {
     }
 }
 
-/// Adds the rows of `unit` to `out`, in a text of `width`. The first one begins
-/// `beside` further left.
-pub(super) fn place(
-    shaped: &Shaped,
-    rows: &[Filled],
-    width: f32,
-    beside: f32,
-    unit: &Unit<'_>,
-    out: &mut Sheet,
-) {
+/// Adds the rows to `out`. The first one begins `beside` further left.
+pub(super) fn place(shaped: &Shaped, rows: &[Filled], beside: f32, room: &Room, out: &mut Sheet) {
     let paragraph = u8::from(shaped.rtl);
     let mut order = Vec::new();
     let mut levels = Vec::new();
@@ -154,16 +177,21 @@ pub(super) fn place(
             false => paragraph,
         }));
         in_sight(&levels, &mut order);
-        let outer = unit.left;
-        let left = match shaped.rtl {
-            true => outer + width - row.width,
-            false if number == 0 => outer - beside,
-            false => outer,
+        let beside = if number == 0 { beside } else { 0.0 };
+        let (outer, width) = (room.left, room.width);
+        let rest = width + beside - row.width;
+        let left = match (room.align, shaped.rtl) {
+            (Align::None, false) | (Align::Left, _) => outer - beside,
+            (Align::Center, _) => outer - beside + rest / 2.0,
+            (Align::None, true) | (Align::Right, _) => outer - beside + rest,
         };
         let right = left + row.width;
-        // Blanks at the end stand at the outer edge of the text at most.
+        // Blanks at the end stand at the outer edge at most.
         let blanks = row.blanks - row.clusters.start;
-        let outer = (left.min(outer), right.max(outer + width));
+        let outer = (
+            left.min(outer - room.behind),
+            right.max(outer + width + room.behind),
+        );
         let beyond: f32 = clusters[blanks..].iter().map(|c| c.width).sum();
         let mut x = match shaped.rtl {
             true => left - beyond,
@@ -185,7 +213,7 @@ pub(super) fn place(
             let first = out.cells.len();
             while let Some(start) = graphemes.next_if(|g| *g < end) {
                 out.cells.push(Cell {
-                    start: unit.at + start,
+                    start: room.at + start,
                     left,
                     right: left,
                     rtl,
@@ -215,7 +243,7 @@ pub(super) fn place(
         }
         let range = |from: usize, to: usize| from as u32..to as u32;
         out.rows.push(Row {
-            text: unit.at + text(row.clusters.start)..unit.at + text(row.clusters.end),
+            text: room.at + text(row.clusters.start)..room.at + text(row.clusters.end),
             cells: range(from[0], out.cells.len()),
             glyphs: range(from[1], out.glyphs.len()),
             objects: range(from[2], out.objects.len()),

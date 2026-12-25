@@ -20,6 +20,7 @@ mod settings;
 mod shown;
 mod source;
 mod stops;
+mod table;
 mod target;
 #[cfg(test)]
 mod tests;
@@ -36,6 +37,6 @@ pub use frame::{
 pub use geometry::{Delta, Length, Point, Rect, Size};
 pub use query::{Caret, Hit, Layout, Line, Link, Need, Object, ObjectKind, QueryError, Step};
 pub use resources::{Limits, Resources};
-pub use settings::{Metrics, Mode, Settings, Type};
+pub use settings::{Metrics, Mode, Settings, TableSource, Type};
 pub use target::TargetClass;
 pub use view::View;

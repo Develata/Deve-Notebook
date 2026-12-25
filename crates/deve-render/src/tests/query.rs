@@ -13,6 +13,7 @@ use crate::{
     settings::Mode::{self, Live, Preview, Source},
     source::tests::runner,
     target::TargetClass,
+    view::View,
 };
 
 fn step(pane: &Pane, from: Pos, step: Step) -> Pos {
@@ -312,18 +313,119 @@ fn pane_of_nothing() -> Pane {
     pane("[a]: b\n", Preview, 100.0)
 }
 
+/// Lines that stand one below the other: those of a block, or of a cell.
+struct Shelf {
+    /// By their numbers in the list of all lines.
+    rows: Range<usize>,
+    block: usize,
+    /// The row of a table.
+    band: usize,
+    /// From the left edge of the text area.
+    left: f32,
+    right: f32,
+    /// Something in it is as wide as it, or wider.
+    is_narrow: bool,
+}
+
+impl Shelf {
+    fn holds(&self, x: f32) -> bool {
+        self.left <= x && x < self.right
+    }
+}
+
+fn shelves(view: &View) -> Vec<Shelf> {
+    let mut shelves = Vec::new();
+    let mut at = 0;
+    for block in 0..view.slots().len() {
+        // One that shows nothing has no layout.
+        let Some(laid) = view.laid(block) else {
+            continue;
+        };
+        let from = at;
+        at += laid.lines.len();
+        let Some(grid) = &laid.grid else {
+            if at > from {
+                shelves.push(Shelf {
+                    rows: from..at,
+                    block,
+                    band: 0,
+                    left: f32::NEG_INFINITY,
+                    right: f32::INFINITY,
+                    is_narrow: false,
+                });
+            }
+            continue;
+        };
+        let columns = grid.edges.len() - 1;
+        for (i, rows) in grid.cells.iter().enumerate().filter(|c| !c.1.is_empty()) {
+            let (left, right) = (grid.edges[i % columns], grid.edges[i % columns + 1]);
+            let rows = rows.start as usize..rows.end as usize;
+            let mut cells = rows.clone().flat_map(|row| laid.cells(row));
+            shelves.push(Shelf {
+                rows: from + rows.start..from + rows.end,
+                block,
+                band: i / columns,
+                left,
+                right,
+                is_narrow: right <= left || cells.any(|c| c.left < left || c.right >= right),
+            });
+        }
+    }
+    shelves
+}
+
+/// The next line that is seen from `row` above or below, where `x` is.
+fn beyond(shelves: &[Shelf], row: usize, x: f32, is_down: bool) -> Option<usize> {
+    let own = shelves.iter().position(|s| s.rows.contains(&row)).unwrap();
+    let rows = &shelves[own].rows;
+    let next = if is_down {
+        row + 1
+    } else {
+        row.wrapping_sub(1)
+    };
+    if rows.contains(&next) {
+        return Some(next);
+    }
+    let level = |s: &Shelf| (s.block, s.band);
+    let here = level(&shelves[own]);
+    let mut others: Vec<_> = shelves.iter().map(level).collect();
+    others.dedup();
+    let there = match is_down {
+        true => others.into_iter().find(|level| *level > here),
+        false => others.into_iter().rfind(|level| *level < here),
+    }?;
+    // The last one that begins at the left of it, or else the first one.
+    let cells: Vec<_> = shelves.iter().filter(|s| level(s) == there).collect();
+    let cell = cells.iter().rfind(|s| s.left <= x).unwrap_or(&cells[0]);
+    Some(if is_down {
+        cell.rows.start
+    } else {
+        cell.rows.end - 1
+    })
+}
+
 /// Checks all answers about one text that is laid out as a whole.
 fn check(pane: &Pane) {
     let (view, layout) = (&pane.view, pane.show());
     let text = pane.doc.text();
     let lines: Vec<_> = layout.lines().collect();
-    for two in lines.windows(2) {
-        assert!(two[0].rect.y + two[0].rect.height <= two[1].rect.y);
+    let shelves = shelves(view);
+    assert_eq!(shelves.last().map_or(0, |s| s.rows.end), lines.len());
+    for shelf in &shelves {
+        for two in lines[shelf.rows.clone()].windows(2) {
+            assert!(two[0].rect.y + two[0].rect.height <= two[1].rect.y);
+        }
     }
-    let row_of = |rect: Rect| {
+    // The number of the line that a place is in.
+    let row_of = |at: Pos| {
+        let spot = view.spot(at).unwrap();
+        let row = view.laid(spot.block).unwrap().row_of(spot.stop);
+        let first = shelves.iter().find(|s| s.block == spot.block).unwrap();
+        let rect = layout.caret(at).unwrap().rect;
         let y = rect.y + rect.height / 2.0;
-        let is_in = |r: Rect| (r.y..r.y + r.height).contains(&y);
-        lines.iter().position(|line| is_in(line.rect)).unwrap()
+        let line = lines[first.rows.start + row].rect;
+        assert!((line.y..line.y + line.height).contains(&y));
+        first.rows.start + row
     };
     let offsets = (0..=text.len()).filter(|i| text.is_char_boundary(*i));
     let offsets: Vec<usize> = offsets.collect();
@@ -393,13 +495,13 @@ fn check(pane: &Pane) {
     let is_cut = !is_ltr && text.contains("&fjlig;");
     names.dedup();
     // A row in the middle of a long replacement has no stop, and is passed over.
-    let rows = names.iter().map(|at| layout.caret(*at).unwrap().rect);
-    let rows: BTreeSet<usize> = rows.map(row_of).collect();
+    let rows: BTreeSet<usize> = names.iter().map(|at| row_of(*at)).collect();
     for at in names {
         let caret = layout.caret(at).unwrap();
         assert!(caret.exact);
         assert_eq!(caret.rect.x, caret.x + view.left());
-        let row = row_of(caret.rect);
+        let row = row_of(at);
+        let shelf = shelves.iter().position(|s| s.rows.contains(&row)).unwrap();
         assert_eq!(layout.line(at).as_ref(), Ok(&lines[row]));
 
         // A click on a caret gives its place.
@@ -407,13 +509,15 @@ fn check(pane: &Pane) {
         let hit = layout.hit(point(caret.rect.x, middle)).at;
         assert_eq!(layout.snap(hit), Ok(hit));
         let same = layout.caret(hit).unwrap().rect;
+        // What is wider than its column stands in the next one too.
+        let is_cut = is_cut || shelves[shelf].is_narrow;
         assert!(is_cut || same == caret.rect, "{at:?}, {hit:?}, {text:?}");
 
         // Movements within a row and to the next one.
         let go = |step| layout.step(at, step).unwrap();
         let rect = |at| layout.caret(at).unwrap().rect;
         let (start, end) = (go(Step::LineStart), go(Step::LineEnd));
-        assert_eq!((row_of(rect(start)), row_of(rect(end))), (row, row));
+        assert_eq!((row_of(start), row_of(end)), (row, row));
         assert!(rect(start).x <= caret.rect.x || !is_ltr);
         assert!(rect(end).x >= caret.rect.x || !is_ltr);
         let range = &lines[row].range;
@@ -423,12 +527,10 @@ fn check(pane: &Pane) {
             (true, Step::Down { x: caret.x }),
             (false, Step::Up { x: caret.x }),
         ] {
-            let next = match is_down {
-                true => rows.range(row + 1..).next(),
-                false => rows.range(..row).next_back(),
-            };
-            match next {
-                Some(next) => assert_eq!(row_of(rect(go(step))), *next, "{text:?}"),
+            let next = |row: &usize| beyond(&shelves, *row, caret.x, is_down);
+            let mut all = std::iter::successors(next(&row), next);
+            match all.find(|row| rows.contains(row)) {
+                Some(next) => assert_eq!(row_of(go(step)), next, "{at:?} {step:?} {text:?}"),
                 None => assert_eq!(go(step), if is_down { end } else { start }),
             }
         }
@@ -438,7 +540,7 @@ fn check(pane: &Pane) {
         ] {
             let next = go(by);
             let to = rect(next);
-            if row_of(to) == row && stop(next) != stop(at) {
+            if row_of(next) == row && stop(next) != stop(at) {
                 let is_right = by == Step::Right;
                 assert!(to.x == caret.rect.x || (to.x > caret.rect.x) == is_right);
                 let back = rect(layout.step(next, back).unwrap());
@@ -457,10 +559,13 @@ fn check(pane: &Pane) {
     let mut all = Vec::new();
     layout.rects(0..text.len(), &mut all).unwrap();
     for (row, line) in lines.iter().enumerate() {
-        let parts = all.iter().filter(|r| row_of(**r) == row);
+        // In the same column, if it is in a table.
+        let shelf = shelves.iter().find(|s| s.rows.contains(&row)).unwrap();
+        let is_own = |r: &&Rect| r.y == line.rect.y && shelf.holds(r.x - view.left());
+        let parts = all.iter().filter(is_own);
         let ends = parts.map(|r| (r.x, r.x + r.width));
         let all = ends.fold((f32::MAX, f32::MIN), |a, b| (a.0.min(b.0), a.1.max(b.1)));
-        let is_empty = line.text.is_empty();
+        let is_empty = line.text.is_empty() || shelf.is_narrow;
         assert!(is_empty || all.0 <= line.rect.x + 0.01, "{line:?}");
         let right = line.rect.x + line.rect.width;
         assert!(is_empty || all.1 >= right - 0.01, "{line:?}");

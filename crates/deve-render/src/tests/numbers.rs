@@ -24,10 +24,7 @@ use crate::{
     query::QueryError,
     settings::Mode::{self, Live, Preview, Source},
     shown::Thing,
-    source::{
-        model::{Kind, What},
-        tests::runner,
-    },
+    source::{model::What, tests::runner},
 };
 
 /// The formulas that are laid out in a pane, in the order of the text: what is
@@ -259,11 +256,6 @@ fn the_list_has_what_is_drawn() {
             let used: Vec<_> = used.filter(speaks).collect();
             let mut said = list.said(block);
             said.retain(speaks);
-            if matches!(document.blocks()[block].body.kind, Kind::Table { .. }) {
-                // R5 draws them. Until then the source is there instead.
-                prop_assert!(used.is_empty());
-                continue;
-            }
             prop_assert_eq!(&said, &used);
             some.set(some.get() + used.len());
         }

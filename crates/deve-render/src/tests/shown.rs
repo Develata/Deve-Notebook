@@ -8,7 +8,7 @@ use crate::{
     math::{Engine, Formula, Uses},
     reveal::Reveal,
     settings::Mode::{self, Live, Preview, Source},
-    shown::{Around, Shown, Thing, Way, is_silent},
+    shown::{Around, Cells, Shown, Thing, Way, is_silent},
     source::tests::{any_text, runner},
     text::{OBJECT, Style},
 };
@@ -59,8 +59,9 @@ pub(super) fn touched(text: &str, mode: Mode, touches: &[Range<usize>]) -> Vec<S
     blocks.collect()
 }
 
-/// The units of all blocks, with `$` for an object. Blocks are separated by
-/// `/`.
+/// The units of all blocks, with `$` for an object. Units are separated by `|`,
+/// blocks by `/`, and in a table the cells by `&` and the rows by `=`. `~` is a
+/// cell that the source does not have.
 fn units(text: &str, mode: Mode) -> String {
     units_of(shown(text, mode))
 }
@@ -69,7 +70,24 @@ pub(super) fn units_of(blocks: Vec<Shown>) -> String {
     let blocks = blocks.into_iter().map(|shown| {
         let units = shown.units.iter();
         let units = units.map(|u| &shown.text[u.shown.start as usize..u.shown.end as usize]);
-        units.collect::<Vec<_>>().join("|").replace(OBJECT, "$")
+        let units: Vec<_> = units.collect();
+        let units = match shown.table.columns {
+            0 => units.join("|"),
+            columns => {
+                let cells = shown
+                    .table
+                    .cells
+                    .iter()
+                    .map(|cell| match cell.units.is_empty() {
+                        true => "~".to_owned(),
+                        false => units[cell.units.clone()].join("|"),
+                    });
+                let cells: Vec<_> = cells.collect();
+                let rows = cells.chunks(columns).map(|row| row.join("&"));
+                rows.collect::<Vec<_>>().join("=")
+            }
+        };
+        units.replace(OBJECT, "$")
     });
     blocks.collect::<Vec<_>>().join("/")
 }
@@ -107,7 +125,7 @@ fn nul_is_shown_as_the_sign_for_it() {
         assert_eq!(units(text, Source), shown, "{text:?}");
     }
     assert_eq!(units("a\0b", Live), "a\u{fffd}b");
-    assert_eq!(units("|\0|\n|-|", Live), "|\u{fffd}|||-|");
+    assert_eq!(units("|\0|\n|-|", Live), "\u{fffd}");
 }
 
 #[test]
@@ -121,7 +139,7 @@ fn every_kind_of_block_has_its_lines() {
     assert_eq!(units("> [!TIP]\n> a", Live), "Tip/a");
     assert_eq!(units("- [x] a\n- b", Live), "$a/b");
     assert_eq!(units("a[^1]\n\n[^1]: b", Live), "a1//b");
-    assert_eq!(units("|a|\n|-|\n|b|", Live), "|a|||-|||b|");
+    assert_eq!(units("|a|b|\n|-|-|\n|c|\n||d|e|", Live), "a&b=c&~=&d");
     assert_eq!(units("---\na: b\n---\n[c]: d", Live), "---|a: b|---/[c]: d");
     assert_eq!(units("---\na: b\n---\n[c]: d", Preview), "/");
     assert_eq!(units("a\n\n\n", Live), "a/||");
@@ -272,6 +290,19 @@ fn objects_and_links_know_their_source() {
 
 /// The invariants of [`Shown`].
 pub(super) fn check(source: &str, shown: &Shown) {
+    let Cells { columns, cells } = &shown.table;
+    if *columns > 0 {
+        assert_eq!(cells.len() % columns, 0);
+        let mut at = 0;
+        for (i, cell) in cells.iter().enumerate() {
+            assert_eq!(cell.units.start, at);
+            at = cell.units.end;
+            let is_after_none = i % columns > 0 && cells[i - 1].units.is_empty();
+            assert!(!is_after_none || cell.units.is_empty(), "{cells:?}");
+            assert!(i % columns > 0 || !cell.units.is_empty());
+        }
+        assert_eq!(at, shown.units.len());
+    }
     if shown.units.is_empty() {
         assert!(shown.text.is_empty() && shown.pieces.is_empty());
         return;

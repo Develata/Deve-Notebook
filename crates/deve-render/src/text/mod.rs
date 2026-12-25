@@ -12,7 +12,10 @@ pub(crate) mod tests;
 
 use std::ops::Range;
 
-use crate::fonts::{FaceId, Fonts, WantedId};
+use crate::{
+    fonts::{FaceId, Fonts, WantedId},
+    source::model::Align,
+};
 
 /// The character that stands for an object in the displayed text.
 pub(crate) const OBJECT: char = '\u{fffc}';
@@ -64,22 +67,30 @@ pub(crate) struct Extent {
 /// One unit. Offsets are bytes from its start.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Unit<'a> {
-    /// What is added to every offset in the result.
-    pub at: u32,
-    /// What is added to every place in the result.
-    pub left: f32,
     /// Without a line ending.
     pub text: &'a str,
     /// Ascending. The first one starts at 0.
     pub runs: &'a [Run],
     /// Ascending, each at an [`OBJECT`].
     pub objects: &'a [Extent],
+}
+
+/// Where the rows of a unit go.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Room {
+    /// What is added to every offset in the result.
+    pub at: u32,
+    pub left: f32,
+    pub width: f32,
+    pub align: Align,
     /// The distance of the tab stops. Greater than 0.
     pub tab: f32,
-    /// So many bytes at the start stand at the left of `left`, as far as they
-    /// have room.
+    /// So many bytes at the start stand at the left of the text, as far as they
+    /// have room there.
     pub hang: u32,
-    pub room: f32,
+    pub beside: f32,
+    /// So far beyond the text blanks at the end of a row can stand.
+    pub behind: f32,
 }
 
 /// A glyph in its place. `x` is from the left edge of the text, `y` up from the
@@ -159,21 +170,53 @@ pub(crate) struct Sheet {
     pub objects: Vec<Placed>,
 }
 
-/// Adds the rows of `unit` in a text of `width` to `out`. There is at least one.
-///
-/// O(n) for a unit of n bytes, with the number of levels of direction as a
-/// factor, and one lookup of a face for each character.
-///
-/// Every row takes at least one cluster. So one that is wider than the text, as
-/// in a text without width, stands out of it.
-///
-/// A text from right to left does not hang.
-pub(crate) fn lay_out(fonts: &mut Fonts, unit: &Unit<'_>, width: f32, out: &mut Sheet) {
-    let mut shaped = shape::shape(fonts, unit);
-    let beside = match shaped.rtl {
-        true => 0.0,
-        false => rows::up_to(&shaped, unit.hang, unit.tab).min(unit.room),
-    };
-    let rows = rows::fill(&mut shaped, width, beside, unit.tab);
-    rows::place(&shaped, &rows, width, beside, unit, out);
+/// How wide a unit has to be.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Needs {
+    /// For its longest word. An object is a word.
+    pub least: f32,
+    /// To be one row, without the blanks at its end.
+    pub most: f32,
+}
+
+/// A unit whose parts have a width.
+#[derive(Clone, Debug)]
+pub(crate) struct Shaped(shape::Shaped);
+
+/// O(n) for a unit of n bytes, with one lookup of a face for each character.
+pub(crate) fn shape(fonts: &mut Fonts, unit: &Unit<'_>) -> Shaped {
+    Shaped(shape::shape(fonts, unit))
+}
+
+impl Shaped {
+    /// Without what hangs. A row that is as wide as one of the two has room for
+    /// it. O(clusters).
+    pub fn needs(&self, hang: u32, tab: f32) -> Needs {
+        rows::needs(&self.0, hang, tab)
+    }
+
+    /// Gives an object, by its number in the unit, another width. O(clusters).
+    pub fn resize(&mut self, object: u32, width: f32) {
+        let mut clusters = self.0.clusters.iter_mut();
+        if let Some(cluster) = clusters.find(|c| c.kind == shape::Kind::Object(object)) {
+            cluster.width = width;
+        }
+    }
+
+    /// Adds the rows of the unit to `out`. There is at least one.
+    ///
+    /// Every row takes at least one cluster. So one that is wider than the text,
+    /// as in a text without width, stands out of it.
+    ///
+    /// A text from right to left does not hang. O(clusters), with the number of
+    /// levels of direction as a factor.
+    pub fn place(mut self, room: &Room, out: &mut Sheet) {
+        let shaped = &mut self.0;
+        let beside = match shaped.rtl {
+            true => 0.0,
+            false => rows::up_to(shaped, room.hang, room.tab).min(room.beside),
+        };
+        let rows = rows::fill(shaped, room.width, beside, room.tab);
+        rows::place(shaped, &rows, beside, room, out);
+    }
 }

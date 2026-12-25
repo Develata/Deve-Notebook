@@ -1,6 +1,8 @@
 //! Blocks to rows and frames. The sizes of the fonts are those of `font.rs`,
 //! and the metrics those of `settings`.
 
+use std::ops::Range;
+
 use super::{document, font, laid, numbered, settings};
 use crate::{
     block::{Area, Drawn, Frame, Given, Guess, Laid, Units, lay_out, units},
@@ -11,7 +13,8 @@ use crate::{
     settings::Mode::{Live, Preview, Source},
     shown::{Thing, is_silent},
     source::tests::{any_text, runner},
-    text::OBJECT,
+    table::Grid,
+    text::{Cell, OBJECT},
 };
 
 /// The rows of a block, with where they begin and how high they are.
@@ -277,21 +280,74 @@ fn a_text_from_right_to_left_stands_in_its_indentation() {
 }
 
 /// Everything that must hold for any block.
+/// The cells cover the rows, and stand in their columns. `stack` checks the lines
+/// of a cell, and says where the last one ends.
+fn check_grid(block: &Laid, grid: &Grid, stack: impl Fn(Range<usize>) -> Units) {
+    let columns = grid.edges.len() - 1;
+    assert_eq!(columns, block.shown.table.columns);
+    assert_eq!(grid.cells.len(), columns * grid.bands.len());
+    assert!(grid.edges.is_sorted());
+    let (mut row, mut top) = (0, 0);
+    for (band, cells) in grid.bands.iter().zip(grid.cells.chunks(columns)) {
+        assert_eq!(band.start, top);
+        top = band.end;
+        let above = units(2.0);
+        let mut bottom = 0;
+        let mut baselines = Vec::new();
+        for (column, rows) in cells.iter().enumerate() {
+            assert_eq!(rows.start, row);
+            row = rows.end;
+            let rows = rows.start as usize..rows.end as usize;
+            if rows.is_empty() {
+                assert!(column > 0);
+                continue;
+            }
+            assert!(block.lines[rows.start].top >= band.start + above);
+            baselines.push(block.lines[rows.start].baseline);
+            bottom = bottom.max(stack(rows.clone()));
+            // No row leaves its column, if it can be cut.
+            let (left, right) = (grid.edges[column] - 0.1, grid.edges[column + 1] + 0.1);
+            for row in rows {
+                let is_in = |c: &Cell| c.left >= left && c.right <= right;
+                let cells = block.cells(row);
+                assert!(
+                    cells.len() < 2 || cells.iter().all(is_in),
+                    "{cells:?} {grid:?}"
+                );
+            }
+        }
+        baselines.dedup();
+        assert_eq!(baselines.len(), 1, "they stand on one line");
+        assert_eq!(band.end, bottom + above);
+    }
+    assert_eq!((row as usize, top), (block.lines.len(), block.height));
+}
+
 fn check(block: &Laid) {
     assert_eq!(block.lines.len(), block.sheet.rows.len());
     let padding: Units = match block.frames.iter().any(|f| f.drawn == Drawn::Code) {
         true => units(4.0),
         false => 0,
     };
-    let mut top = padding;
-    for line in &block.lines {
-        assert_eq!(line.top, top);
-        assert!(line.height >= units(16.0));
-        assert!(line.top < line.baseline && line.baseline < top + line.height);
-        top += line.height;
-    }
-    if !block.lines.is_empty() {
-        assert_eq!(block.height, top + padding);
+    // From the first line of `rows` to the last one there is no gap.
+    let stack = |rows: Range<usize>| {
+        let mut top = block.lines[rows.start].top;
+        for line in &block.lines[rows] {
+            assert_eq!(line.top, top);
+            assert!(line.height >= units(16.0));
+            assert!(line.top < line.baseline && line.baseline < top + line.height);
+            top += line.height;
+        }
+        top
+    };
+    match &block.grid {
+        Some(grid) => check_grid(block, grid, stack),
+        None if block.lines.is_empty() => {}
+        None => {
+            assert_eq!(block.lines[0].top, padding);
+            let bottom = stack(0..block.lines.len());
+            assert_eq!(block.height, bottom + padding);
+        }
     }
     // The rows cover the units, and the cells the rows.
     let units = block.shown.units.iter();

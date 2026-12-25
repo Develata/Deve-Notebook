@@ -10,7 +10,7 @@ use crate::{
     math::{Formula, State},
     reveal::Reveal,
     settings::Mode,
-    source::model::{Alert, Body, Break, Kind, Mark, MarkKind, Str, What, Within},
+    source::model::{Alert, Align, Body, Break, Kind, Mark, MarkKind, Str, What, Within},
     text::{OBJECT, Style},
 };
 
@@ -91,6 +91,24 @@ pub(crate) struct Unit {
     pub hang: u32,
 }
 
+/// A cell of a table.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Cell {
+    pub align: Align,
+    /// None if the source does not have it.
+    pub units: Range<usize>,
+}
+
+/// The cells of a table, row by row.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Cells {
+    /// How many are in each row. 0 for a block that is no table, and for a table
+    /// that is shown as source.
+    pub columns: usize,
+    /// Those with units come first in their row.
+    pub cells: Vec<Cell>,
+}
+
 /// Offsets are relative to the block, in the source and in `text`.
 ///
 /// **Invariants:**
@@ -111,6 +129,7 @@ pub(crate) struct Shown {
     pub links: Vec<Link>,
     /// None for a block that shows nothing.
     pub units: Vec<Unit>,
+    pub table: Cells,
 }
 
 /// What the text of a block depends on beside its source.
@@ -281,13 +300,15 @@ impl Builder<'_> {
         self.out.base = match self.body.kind {
             _ if self.mode == Mode::Source => Base::Code,
             Kind::Heading { level } => Base::Heading(level),
-            Kind::Math if is_source => Base::Code,
-            Kind::Blank { .. } | Kind::Paragraph | Kind::Rule | Kind::AlertMarker | Kind::Math => {
-                Base::Text
-            }
+            Kind::Math | Kind::Table { .. } if is_source => Base::Code,
+            Kind::Blank { .. }
+            | Kind::Paragraph
+            | Kind::Rule
+            | Kind::AlertMarker
+            | Kind::Math
+            | Kind::Table { .. } => Base::Text,
             Kind::Code { .. }
             | Kind::Html
-            | Kind::Table { .. }
             | Kind::Definition
             | Kind::FrontMatter
             | Kind::Source => Base::Code,
@@ -295,8 +316,9 @@ impl Builder<'_> {
         match self.body.kind {
             Kind::Blank { lines } => self.blank(lines),
             _ if self.mode == Mode::Source => self.literal(0..len, Break::Line),
-            Kind::Table { .. } | Kind::Source => self.literal(0..len, Break::Line),
-            Kind::Math if is_source => self.literal(0..len, Break::Line),
+            Kind::Source => self.literal(0..len, Break::Line),
+            Kind::Math | Kind::Table { .. } if is_source => self.literal(0..len, Break::Line),
+            Kind::Table { .. } => self.table(around),
             Kind::AlertMarker if is_source => {
                 let start = self.source.find('[').unwrap_or(0);
                 self.source(0..start, What::Hidden, None);
@@ -305,14 +327,16 @@ impl Builder<'_> {
             Kind::AlertMarker => self.alert(around),
             Kind::Html | Kind::Definition | Kind::FrontMatter => {
                 self.style = Style::FAINT;
-                self.spans(around);
+                self.spans(0..len, around);
+                self.links();
             }
             Kind::Paragraph
             | Kind::Heading { .. }
             | Kind::Code { .. }
             | Kind::Math
             | Kind::Rule => {
-                self.spans(around);
+                self.spans(0..len, around);
+                self.links();
             }
         }
     }
@@ -447,13 +471,98 @@ impl Builder<'_> {
         self.nothing(end..self.source.len());
     }
 
-    fn spans(&mut self, around: &mut Around<'_>) {
+    /// Shows the cells of a table, each as units of its own.
+    fn table(&mut self, around: &mut Around<'_>) {
+        let marks = self.body.marks.iter();
+        let count = |kind: fn(&MarkKind) -> bool| marks.clone().filter(|m| kind(&m.kind)).count();
+        let rows = count(|kind| matches!(kind, MarkKind::Row { .. })).max(1);
+        let mut table = Cells {
+            columns: count(|kind| matches!(kind, MarkKind::Cell { .. })) / rows,
+            cells: Vec::new(),
+        };
+        let mut at = 0;
+        for mark in marks {
+            let align = match mark.kind {
+                MarkKind::Row { header } => {
+                    self.style = if header {
+                        Style::STRONG
+                    } else {
+                        Style::default()
+                    };
+                    continue;
+                }
+                MarkKind::Cell { align } => align,
+                _ => continue,
+            };
+            let (start, end) = (mark.start as usize, mark.end as usize);
+            let units = self.out.units.len();
+            let is_first = table.cells.len().is_multiple_of(table.columns);
+            // One that the source does not have is where the last one ends.
+            if is_first || start != at || end != at {
+                self.between(at..start, is_first);
+                self.cell(start..end, around);
+                at = end;
+            }
+            let units = units..self.out.units.len();
+            table.cells.push(Cell { align, units });
+        }
+        self.nothing(at..self.source.len());
+        self.links();
+        self.out.table = table;
+    }
+
+    /// Skips what is between two cells. The start of a line belongs to the cell
+    /// behind it.
+    fn between(&mut self, range: Range<usize>, is_first: bool) {
+        let mut at = range.start;
+        if !self.out.units.is_empty() {
+            let line = self.source[range.clone()].rfind(['\n', '\r']);
+            at = match line {
+                Some(line) if is_first => range.start + line + 1,
+                _ => range.end,
+            };
+            self.piece(range.start, Way::Whole);
+            self.out.text.push('\n');
+        }
+        self.nothing(at..range.end);
+    }
+
+    fn cell(&mut self, range: Range<usize>, around: &mut Around<'_>) {
+        let units = self.out.units.len();
+        let text = &self.source[range.clone()];
+        let plain = self.style;
+        let mut at = range.start;
+        if !text.is_empty() && self.reveal.at(at as u32).0 {
+            let blanks = text.len() - text.trim_start_matches([' ', '\t']).len();
+            self.style = plain.with(Style::FAINT);
+            self.hanging(at..at + blanks);
+            self.style = plain;
+            at += blanks;
+        }
+        self.spans(at..range.end, around);
+        self.style = plain;
+        if self.out.units.len() == units {
+            self.empty(range.start + text.len() / 2);
+        }
+        // A break at its end shows nothing.
+        self.waiting = None;
+        self.line = Line::Ended;
+    }
+
+    /// Shows the part `within` of the source. No text goes beyond it.
+    fn spans(&mut self, within: Range<usize>, around: &mut Around<'_>) {
         let body = self.body;
-        let mut marks = body.marks.iter().peekable();
+        let from = |start: u32| (start as usize) < within.start;
+        let first = body.marks.partition_point(|m| from(m.start));
+        let mut marks = body.marks[first..].iter().peekable();
         // The marks around, with the style inside of each.
         let mut open: Vec<(Mark, Style)> = Vec::new();
         let plain = self.style;
-        for (range, what) in body.spans() {
+        for (range, what) in body.spans_from(within.start) {
+            let range = range.start.max(within.start)..range.end.min(within.end);
+            if range.is_empty() {
+                break;
+            }
             let start = range.start as u32;
             // Every line is source or not. Only hidden syntax can go on from one
             // into the next.
@@ -509,7 +618,11 @@ impl Builder<'_> {
                 }
             }
         }
-        for mark in &body.marks {
+    }
+
+    /// The links, when everything is shown.
+    fn links(&mut self) {
+        for mark in &self.body.marks {
             if let MarkKind::Link { url, .. } = mark.kind {
                 let source = mark.start..mark.end;
                 let shown = self.out.cover(source.clone());

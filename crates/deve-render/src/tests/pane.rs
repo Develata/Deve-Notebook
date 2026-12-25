@@ -204,6 +204,10 @@ pub(super) fn any_page(pieces: usize) -> impl Strategy<Value = String> {
         "\n",
         "- [x] ",
         "\n\n***\n\n",
+        "\n\n| a | b |\n|:-:|--|\n| c |\n",
+        "\n\n|a $\\frac{a}{b}$ words|x|\n|-|-:|\n||`b\\|c`|d|\n|e<br>f| |\n",
+        "\n> |*a* wordless|אב|$$x$$|\n> |:-|---|:-:|\n> | d | e",
+        "|",
         "\u{fffc}",
         "一二三四五。",
     ];

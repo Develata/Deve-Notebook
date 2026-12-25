@@ -267,7 +267,7 @@ impl View {
                 let is_down = matches!(step, Step::Down { .. });
                 let mut at = (block, row);
                 loop {
-                    let Some(next) = self.next_row(at.0, at.1, is_down)? else {
+                    let Some(next) = self.next_row(at.0, at.1, x, is_down)? else {
                         break within(if is_down { end } else { start });
                     };
                     let laid = self.look(next.0)?;
@@ -327,35 +327,31 @@ impl View {
         &self,
         block: usize,
         row: usize,
+        x: f32,
         is_down: bool,
     ) -> Result<Option<(usize, usize)>, Miss> {
-        let rows = self.look(block)?.lines.len();
-        match is_down {
-            true if row + 1 < rows => return Ok(Some((block, row + 1))),
-            false if row > 0 => return Ok(Some((block, row - 1))),
-            _ => {}
+        if let Some(row) = self.look(block)?.next_row(row, x, is_down) {
+            return Ok(Some((block, row)));
         }
         let Some(next) = self.next_lines(block, is_down)? else {
             return Ok(None);
         };
-        let last = self.look(next)?.lines.len() - 1;
-        Ok(Some((next, if is_down { 0 } else { last })))
+        Ok(Some((next, self.look(next)?.outer_row(x, is_down))))
     }
 
     /// The nearest line to `point` on the screen, and there the nearest stop.
     /// `None` if there is no line at all.
     pub(crate) fn hit(&self, point: Point) -> Option<Found> {
         let y = units(point.y()).clamp(0, self.screen()) + self.top();
+        let x = point.x() - self.left();
         let total = self.heights().total().height;
         let block = self.heights().at(y.clamp(0, (total - 1).max(0)))?;
         // How far a block with lines is from the point.
         let away = |block: usize| {
             let laid = self.laid(block).filter(|laid| !laid.lines.is_empty())?;
             let y = y - self.heights().before(block).height;
-            let row = laid.row_at(y);
-            let line = laid.lines[row];
-            let away = (line.top - y).max(y - line.top - line.height).max(0);
-            Some((away, block, row))
+            let away = (-y).max(y - laid.height).max(0);
+            Some((away, block, laid.row_at(x, y)))
         };
         let here = away(block);
         let found = here.or_else(|| {
@@ -363,7 +359,7 @@ impl View {
             near.into_iter().flatten().filter_map(away).min()
         });
         let (_, block, row) = found?;
-        let (stop, cell) = self.laid(block)?.hit(row, point.x() - self.left());
+        let (stop, cell) = self.laid(block)?.hit(row, x);
         Some(Found {
             spot: Spot { block, stop },
             row,
@@ -530,7 +526,8 @@ impl<'a> Layout<'a> {
         Hit { at, object, link }
     }
 
-    /// The lines on screen, from top to bottom.
+    /// The lines on screen, in the order of the text: from top to bottom, and in a
+    /// table cell by cell.
     pub fn lines(&self) -> impl Iterator<Item = Line<'a>> + use<'a> {
         let layout = *self;
         self.rows().map(move |row| layout.line_at(row))
@@ -618,15 +615,13 @@ impl<'a> Layout<'a> {
         let blocks = blocks.take_while(move |(_, top)| below(*top));
         let blocks = blocks.filter_map(move |(block, top)| Some((block, top, view.laid(block)?)));
         blocks.flat_map(move |(block, top, laid)| {
-            let lines = &laid.lines;
-            let from = lines.partition_point(|l| top + l.top + l.height <= 0);
-            let to = lines.partition_point(|l| below(top + l.top));
-            (from..to).map(move |row| OnScreen {
-                block,
-                row,
-                laid,
-                top,
-            })
+            laid.rows_in(-top..view.screen() - top)
+                .map(move |row| OnScreen {
+                    block,
+                    row,
+                    laid,
+                    top,
+                })
         })
     }
 

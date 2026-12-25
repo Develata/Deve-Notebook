@@ -56,7 +56,8 @@ pub struct Metrics {
     pub gap: Length,
     /// Of a list item, a quote and a footnote.
     pub indent: Length,
-    /// Around code.
+    /// Around code, and at the left and right of each cell of a table. Above and
+    /// below a cell is half of it.
     pub padding: Length,
     /// The least space between a formula and the upper and lower edge of its line.
     pub space: Length,
@@ -66,11 +67,23 @@ pub struct Metrics {
     pub column: Length,
 }
 
+/// What of a table is shown as source if all selections in it are inside of cells.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TableSource {
+    /// These cells.
+    #[default]
+    Cell,
+    /// The whole table.
+    Whole,
+}
+
 /// What a host chooses for a view. A change applies with the next update.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     /// How much of the source is shown.
     pub mode: Mode,
+    /// In [`Mode::Live`].
+    pub table: TableSource,
     /// Every size.
     pub metrics: Metrics,
     /// Definitions that go before every formula, as TeX. If they have an error,

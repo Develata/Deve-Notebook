@@ -211,12 +211,6 @@ impl Laid {
         }
     }
 
-    /// The row at `y`, or the nearest one. There is one.
-    pub fn row_at(&self, y: i64) -> usize {
-        let next = self.lines.partition_point(|line| line.top <= y);
-        next.saturating_sub(1)
-    }
-
     /// The nearest stop to `x` in a row, and the cell there.
     ///
     /// It is on the side of the cell that is hit. O(cells of the row).

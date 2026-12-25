@@ -809,7 +809,7 @@ Written before its code (2026-12-25).
 
 R8 has added `unread` to `Report` and `Progress`.
 
-Until R5 a table is shown as its source and an image as its alternative text. The formulas in a table have their numbers already, and the labels in it are known.
+Until the images of R5 are there, an image is shown as its alternative text.
 
 ```rust
 pub struct Font { pub data: Arc<dyn AsRef<[u8]> + Send + Sync>, pub index: u32 }
@@ -983,7 +983,7 @@ Between the new list of blocks and the line that stays: up to 64 formulas are re
 ### Tests of R8
 
 - **Against LaTeX,** `math/tests/names.txt` from `scripts/latex-names.py`: how many numbers each display takes and what each label names, by the `.aux` file that LaTeX writes. The differences above are listed in the test.
-- **The census is what is drawn:** it counts as many numbers as the drawing shows, over the corpus and over random pieces. The list of a document has the displays that the layout asks for and no others, in its order. Until R5 those in tables are the exception: the list has them, and the layout shows their source.
+- **The census is what is drawn:** it counts as many numbers as the drawing shows, over the corpus and over random pieces. The list of a document has the displays that the layout asks for and no others, in its order.
 - **The table against a plain second one,** which reads the text from the top and knows neither the list nor the portions: after any edits, in any portions, at any place, with any macros and in any mode, each formula has its number and its values, or they are empty while something is unread. The invariants of the view are checked after each step. In the end everything on screen is what a new view of the same text shows, and every height is the right one.
 - **Ends:** `advance` with nothing left is followed by an exact `update`, for any size of the portions.
 - **Under one stamp** no answer changes while `advance` and `prepare` read.
@@ -1040,6 +1040,8 @@ Its text, the settings and the width, and now also: the parts that are source, t
 - **A cell that is source** shows everything between its `|`, blanks included, so that a blank can be typed at its end. Those before the text hang in the padding.
 
 **The columns.** Each has the width that it needs for every cell in one row, if they fit together. If not, the widest ones give way: there is one level, no column is wider than that, and those that need less keep what they need. No column goes below its longest word, unless even these do not fit together; then the same rule goes by the longest words, and what is too long is cut like any word. A formula or an image counts as a word, and becomes smaller with its column. So no table is wider than the text and nothing scrolls sideways, on a phone neither. O(cells + columns × log columns), and each cell is shaped once.
+
+**The padding** is that of code at the left and at the right, and half of it above and below. All of it together takes at most half of the width. A blank at the end of the widest cell stands in it, so one sees it when it is typed.
 
 **The rows.** In a row of the table, the first rows of text stand on one baseline, as in LaTeX's `tabular`. The header is bold. A column whose delimiter has no `:` follows the direction of each text.
 

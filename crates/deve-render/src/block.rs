@@ -13,9 +13,10 @@ use crate::{
     numbers::{Numbers, Used},
     reveal::Reveal,
     settings::{Metrics, Mode, Settings, Type},
-    shown::{Around, Base, Look, Object, Shown, Thing, is_silent},
-    source::model::{Alert, Body, Kind, What, Within},
-    text::{self, Cell, Extent, Row, Run, Sheet, Style},
+    shown::{Around, Base, Cells, Look, Object, Shown, Thing, Unit, is_silent},
+    source::model::{Alert, Align, Body, Kind, What, Within},
+    table::{self, Grid},
+    text::{self, Cell, Extent, Needs, Room, Row, Run, Shaped, Sheet, Style},
 };
 
 /// 1/64 of a logical unit.
@@ -107,6 +108,8 @@ pub(crate) struct Laid {
     /// The number of an item or of a footnote, on the baseline of the first row.
     pub number: Sheet,
     pub height: Units,
+    /// Of a table that is not shown as source.
+    pub grid: Option<Grid>,
     pub basis: Basis,
 }
 
@@ -177,10 +180,17 @@ impl Area<'_> {
             Kind::Blank { .. } | Kind::Paragraph | Kind::Math | Kind::Rule | Kind::AlertMarker => {
                 Base::Text
             }
+            Kind::Table { .. } if *reveal != Reveal::All => Base::Text,
             _ => Base::Code,
         };
         let line = self.type_of(base);
         let height = units(line.line);
+        if base == Base::Text && matches!(body.kind, Kind::Table { .. }) {
+            // Every cell in one row, and no row for the delimiters.
+            let rows = source.lines().count().saturating_sub(1).max(1);
+            let height = height + 2 * units(self.metrics().padding.get() / 2.0);
+            return Guess::About(rows as Units * height);
+        }
         match body.kind {
             Kind::Blank { .. } if mode == Mode::Preview => return Guess::Exact(gap),
             // One that is source can show blanks and the syntax of a container.
@@ -277,21 +287,30 @@ pub(crate) fn lay_out(
         base: area.type_of(laid.shown.base).clone(),
         left,
         width,
-        indent: left - beside,
+        beside: text_left,
+        behind: 0.0,
         laid,
         runs: Vec::new(),
         extents: Vec::new(),
-        sizes: Vec::new(),
         look: 0,
         object: 0,
     };
-    for unit in 0..setter.laid.shown.units.len() {
-        let unit = &setter.laid.shown.units[unit];
-        match (unit.formula, unit.shown.clone()) {
-            (Some(object), _) => setter.formula(object),
-            (None, shown) => setter.text(shown, unit.hang),
+    let table = std::mem::take(&mut setter.laid.shown.table);
+    if table.columns > 0 {
+        setter.table(&table);
+    } else {
+        for unit in 0..setter.laid.shown.units.len() {
+            let unit = setter.laid.shown.units[unit].clone();
+            match unit.formula {
+                Some(object) => setter.formula(object),
+                None => {
+                    let cut = setter.shape(unit.shown.clone());
+                    setter.text(cut, &unit, Align::None);
+                }
+            }
         }
     }
+    setter.laid.shown.table = table;
     setter.laid.height += units(padding.get());
     if settings.mode != Mode::Source {
         setter.containers(body, step, !given.reveal.at(0).0);
@@ -320,6 +339,13 @@ fn fit(width: f32, needs: f32) -> f32 {
     }
 }
 
+/// The text of a unit whose parts have a width.
+struct Cut {
+    shaped: Shaped,
+    /// The number of each of its objects in [`Shown::objects`], and its em.
+    sizes: Vec<(u32, f32)>,
+}
+
 struct Setter<'a> {
     fonts: &'a mut Fonts,
     area: &'a Area<'a>,
@@ -327,14 +353,14 @@ struct Setter<'a> {
     /// Of the rows.
     left: f32,
     width: f32,
-    /// The space at the left of the block, for what hangs in it.
-    indent: f32,
+    /// The space at the left of them, for what hangs in it.
+    beside: f32,
+    /// That at the right of them, for blanks at the end of a row.
+    behind: f32,
     laid: Laid,
     /// For the unit that is being set.
     runs: Vec<Run>,
     extents: Vec<Extent>,
-    /// The number of each of these in [`Shown::objects`], and its em.
-    sizes: Vec<(u32, f32)>,
     /// The next ones of the block.
     look: usize,
     object: usize,
@@ -379,11 +405,106 @@ impl Setter<'_> {
         }
     }
 
-    /// Sets the text of a unit. The first `hang` bytes of it hang.
-    fn text(&mut self, range: Range<u32>, hang: u32) {
+    /// Sets the cells of a table.
+    fn table(&mut self, table: &Cells) {
+        let (left, width, columns) = (self.left, self.width, table.columns);
+        // At least half of the width is for the text.
+        let padding = self.area.metrics().padding.get();
+        let padding = padding.min(width / (4 * columns) as f32);
+        let above = units(self.area.metrics().padding.get() / 2.0);
+
+        // Every cell is shaped once. What it needs says how wide its column is.
+        let mut needs = vec![Needs::default(); columns];
+        let mut cuts = Vec::with_capacity(self.laid.shown.units.len());
+        let tab = self.tab();
+        for (i, cell) in table.cells.iter().enumerate() {
+            for unit in cell.units.clone() {
+                let unit = self.laid.shown.units[unit].clone();
+                let cut = unit.formula.is_none().then(|| self.shape(unit.shown));
+                let own = match (&cut, unit.formula) {
+                    (Some(cut), _) => cut.shaped.needs(unit.hang, tab),
+                    (None, Some(object)) => self.needs(object),
+                    (None, None) => Needs::default(),
+                };
+                let needs = &mut needs[i % columns];
+                needs.least = needs.least.max(own.least);
+                needs.most = needs.most.max(own.most);
+                cuts.push(cut);
+            }
+        }
+        let room = width - 2.0 * padding * columns as f32;
+        let widths = table::columns(&needs, room);
+        let mut grid = Grid::default();
+        grid.edges.push(left);
+        for width in &widths {
+            let last = grid.edges[grid.edges.len() - 1];
+            grid.edges.push(last + width + 2.0 * padding);
+        }
+
+        (self.beside, self.behind) = (padding, padding);
+        for band in table.cells.chunks(columns) {
+            let top = self.laid.height;
+            let first = grid.cells.len();
+            for (column, cell) in band.iter().enumerate() {
+                (self.left, self.width) = (grid.edges[column] + padding, widths[column]);
+                self.laid.height = top + above;
+                let from = self.laid.lines.len() as u32;
+                for unit in cell.units.clone() {
+                    let cut = cuts[unit].take();
+                    let unit = self.laid.shown.units[unit].clone();
+                    match (cut, unit.formula) {
+                        (Some(cut), _) => self.text(cut, &unit, cell.align),
+                        (None, Some(object)) => self.formula(object),
+                        (None, None) => {}
+                    }
+                }
+                grid.cells.push(from..self.laid.lines.len() as u32);
+            }
+            let bottom = self.level(top + above, &grid.cells[first..]);
+            self.laid.height = bottom + above;
+            grid.bands.push(top..self.laid.height);
+        }
+        (self.left, self.width) = (left, width);
+        self.laid.grid = Some(grid);
+    }
+
+    /// Brings the first rows of `cells`, which begin at `top`, on one baseline.
+    /// Where the lowest one ends.
+    fn level(&mut self, top: Units, cells: &[Range<u32>]) -> Units {
+        let cells = cells.iter().filter(|rows| !rows.is_empty());
+        let cells = cells.map(|rows| rows.start as usize..rows.end as usize);
+        let lines = &mut self.laid.lines;
+        let first = cells.clone().map(|rows| lines[rows.start].baseline).max();
+        let mut bottom = top;
+        for rows in cells {
+            let down = first.unwrap_or(top) - lines[rows.start].baseline;
+            for line in &mut lines[rows] {
+                line.top += down;
+                line.baseline += down;
+                bottom = bottom.max(line.top + line.height);
+            }
+        }
+        bottom
+    }
+
+    /// The width of a formula that stands alone.
+    fn needs(&mut self, object: u32) -> Needs {
+        self.object = object as usize + 1;
+        let width = match &self.laid.shown.objects[object as usize].thing {
+            Thing::Formula(formula) => formula.width * self.base.size,
+            _ => 0.0,
+        };
+        Needs {
+            least: width,
+            most: width,
+        }
+    }
+
+    /// Gives the text of a unit its widths. The units come in their order.
+    fn shape(&mut self, range: Range<u32>) -> Cut {
         self.runs.clear();
         self.extents.clear();
-        self.sizes.clear();
+        let mut sizes = Vec::new();
         while let Some(look) = self.laid.shown.looks.get(self.look).copied()
             && look.start < range.end
         {
@@ -409,42 +530,67 @@ impl Setter<'_> {
             let run = self.runs.partition_point(|r| r.start <= at).max(1) - 1;
             let size = self.runs[run].size;
             let set = match &object.thing {
-                Thing::Formula(formula) => {
-                    let em = size * fit(self.width, formula.width * size);
-                    Some((em, formula.width * em))
-                }
+                Thing::Formula(formula) => Some((size, formula.width * size)),
                 Thing::TaskBox { .. } => Some((size, TASK_BOX * size)),
                 Thing::Footnote => None,
             };
             if let Some((em, width)) = set {
                 self.extents.push(Extent { at, width });
-                self.sizes.push((self.object as u32, em));
+                sizes.push((self.object as u32, em));
             }
             self.object += 1;
         }
-        let first = self.laid.sheet.rows.len();
-        let base = self.base.clone();
-        let blank = {
-            let wanted = self.wanted(&base, Style::default());
-            self.fonts.blank(wanted)
-        };
         let unit = text::Unit {
             text: &self.laid.shown.text[range.start as usize..range.end as usize],
-            at: range.start,
-            left: self.left,
             runs: &self.runs,
             objects: &self.extents,
-            tab: 4.0 * blank.max(0.1) * base.size,
-            hang,
-            room: self.indent,
         };
-        text::lay_out(self.fonts, &unit, self.width, &mut self.laid.sheet);
+        Cut {
+            shaped: text::shape(self.fonts, &unit),
+            sizes,
+        }
+    }
+
+    /// The distance of the tab stops: four blanks.
+    fn tab(&mut self) -> f32 {
+        let base = self.base.clone();
+        let wanted = self.wanted(&base, Style::default());
+        4.0 * self.fonts.blank(wanted).max(0.1) * base.size
+    }
+
+    /// Sets the text of a unit.
+    fn text(&mut self, cut: Cut, unit: &Unit, align: Align) {
+        let Cut {
+            mut shaped,
+            mut sizes,
+        } = cut;
+        for (number, (object, em)) in (0..).zip(&mut sizes) {
+            if let Thing::Formula(formula) = &self.laid.shown.objects[*object as usize].thing {
+                let part = fit(self.width, formula.width * *em);
+                if part < 1.0 {
+                    *em *= part;
+                    shaped.resize(number, formula.width * *em);
+                }
+            }
+        }
+        let first = self.laid.sheet.rows.len();
+        let room = Room {
+            at: unit.shown.start,
+            left: self.left,
+            width: self.width,
+            align,
+            tab: self.tab(),
+            hang: unit.hang,
+            beside: self.beside,
+            behind: self.behind,
+        };
+        shaped.place(&room, &mut self.laid.sheet);
         for row in first..self.laid.sheet.rows.len() {
             let objects = self.laid.sheet.rows[row].objects.clone();
             let mut formulas = (0.0f32, 0.0f32);
             for placed in &mut self.laid.sheet.objects[objects.start as usize..objects.end as usize]
             {
-                let (object, size) = self.sizes[placed.object as usize];
+                let (object, size) = sizes[placed.object as usize];
                 placed.object = object;
                 let places = &mut self.laid.places;
                 let from = places.len() as u32;
@@ -601,15 +747,20 @@ impl Setter<'_> {
         let from = sheet.glyphs.len();
         let unit = text::Unit {
             text: number,
-            at: 0,
-            left: 0.0,
             runs: &[run],
             objects: &[],
+        };
+        let room = Room {
+            at: 0,
+            left: 0.0,
+            width: f32::INFINITY,
+            align: Align::Left,
             tab: text.size,
             hang: 0,
-            room: 0.0,
+            beside: 0.0,
+            behind: 0.0,
         };
-        text::lay_out(self.fonts, &unit, f32::INFINITY, sheet);
+        text::shape(self.fonts, &unit).place(&room, sheet);
         let width = sheet.rows.last().map_or(0.0, |row| row.right);
         let x = right - self.fonts.blank(wanted) * text.size - width;
         for glyph in &mut sheet.glyphs[from..] {
