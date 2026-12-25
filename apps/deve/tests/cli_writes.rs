@@ -797,8 +797,22 @@ fn a_wrong_input_contacts_nobody() {
         let parent = "0a".repeat(32);
         let create = ["doc", "create"];
         let cases: [(&[&str], Vec<&str>, i32, &str); 16] = [
-            // The product's host takes none yet, so no request is made of one.
-            (&["doc", "edit"], edit("--file", &whole), 2, "InvalidParams"),
+            // Both kinds are supported, but a single edit chooses one.
+            (
+                &["doc", "edit"],
+                vec![
+                    "--path",
+                    "/a",
+                    "--base",
+                    "tip",
+                    "--file",
+                    &whole,
+                    "--splices",
+                    &object,
+                ],
+                2,
+                "Usage",
+            ),
             (
                 &["doc", "edit"],
                 edit("--file", "/none"),

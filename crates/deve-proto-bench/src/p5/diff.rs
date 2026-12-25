@@ -169,14 +169,15 @@ fn probe_units(shape: &str, trace: &Trace, base: &str, b: usize) -> Result<u64> 
     }
 }
 
-// The stopping round's values are allocated, but it is never pushed.
+// Count only completed, pushed rounds. DMax stops before allocating
+// values. WMax and success can allocate a final buffer without pushing it.
 // Vec<Round> starts at four slots and doubles on the pinned 64-bit build.
 fn round_metadata(trace: &Trace) -> u64 {
     let pushed = trace.d_stop.or(trace.d).unwrap_or(0);
     if pushed == 0 {
         0
     } else {
-        24 * u64::from(pushed.max(4).next_power_of_two())
+        24 * u64::from(pushed).max(4).next_power_of_two()
     }
 }
 

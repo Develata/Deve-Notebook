@@ -4433,16 +4433,16 @@ tests = [
   { binary = "deve-core::diff", test = "diff_v1_oracle::reference_random_inputs" },
 ]
 
-# Superseded by engine_diff_constants when P5-7 freezes V1.
+# D136. Keep the pre-v1 refusal as an explicit compatibility control.
 [[flows]]
 id = "engine_whole_before_v1"
-outcome = "Before DiffLimits::V1 exists, Engine::new refuses whole input with the unrecorded field error FieldError::Unsupported (InvalidParams, -32602, at the wire), never runs a diff and leaves no record on reread."
+outcome = "With whole-text support explicitly disabled in testkit, whole input gets the pre-v1 unrecorded field error FieldError::Unsupported without a diff or a record after reopening. Positional edits still reach the session check."
 surface = "engine"
 audience = "both"
 phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#Text (6b)"
-quote = "Until then, `Engine::new` answers a `whole` input"
+quote = "The pre-v1 refusal remains a testkit control"
 covers = ["doc.edit", "DiffLimits"]
 state = "required"
 mode = "automated"
@@ -4639,11 +4639,17 @@ audience = "both"
 phase = "2"
 due = "P5-7"
 spec = "docs/work/2-p5.md#Text (6b)"
-quote = "it reads `DiffLimits::V1`, which the constants commit adds"
+quote = "it reads `DiffLimits::V1`"
 covers = ["doc.edit", "DiffLimits"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+control = { spec = "docs/work/2-s2.md#2.2 Text edits", quote = "`D_max = 10,000`, `W_max = 10,000,000`" }
+tests = [
+  { binary = "deve-core::diff", test = "diff_v1::signed_search_boundaries" },
+  { binary = "deve-core::commands", test = "edit::text::signed_whole_keeps_the_middle_and_replays_the_receipt" },
+]
 
 [[flows]]
 id = "engine_diff_v1_rerun"

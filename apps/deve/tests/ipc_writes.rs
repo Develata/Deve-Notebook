@@ -1062,7 +1062,11 @@ fn ipc_server_build_host() {
 fn ipc_edit_builder_defect() {
     run(async {
         let f = Fixture::initialized();
-        let host = f.start();
+        // Exercise a host without whole-text support, then reopen with
+        // the product defaults and the same request ID.
+        let host = f.start_with(|_, env| {
+            env.tune_engine = Some(Box::new(|engine| engine.test_disable_whole_text()));
+        });
         let (mut peer, _) = host.client().await;
         let created = committed(&mut peer, &Call::Command(create(&f))).await;
         let op = created.ops[0].op;
@@ -1120,7 +1124,6 @@ fn ipc_edit_builder_defect() {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let host = f.start_with(|_, env| {
             env.tune_engine = Some(Box::new(move |engine| {
-                engine.test_enable_whole_text();
                 engine.test_fail_next_diff_check();
                 assert!(tx.send(engine.test_reader()).is_ok());
             }));

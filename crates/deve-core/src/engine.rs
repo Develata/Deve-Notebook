@@ -203,8 +203,8 @@ impl Engine {
     }
 
     /// Whether `doc.edit` accepts a whole text. It follows the diff limits:
-    /// true exactly when the engine has them, which no product engine has
-    /// until P5-7 fixes the diff's constants. The host copies this answer into
+    /// true for the signed limits installed by [`Engine::new`]. The host
+    /// copies this answer into
     /// the wire layer at start, and [`Engine::command`] refuses a whole text
     /// when it is false whatever the wire layer let through.
     pub fn accepts_whole_text(&self) -> bool {
@@ -333,10 +333,9 @@ impl Engine {
         Ok(engine)
     }
 
-    /// Enable whole-text edits with small fixed limits. A caller outside this
-    /// crate cannot choose limits here, since no file under `apps/` may.
-    pub fn test_enable_whole_text(&mut self) {
-        self.edit_limits.diff = Some(crate::diff::DiffLimits::for_tests(10, 100));
+    /// Exercise the pre-v1 field refusal without changing product defaults.
+    pub fn test_disable_whole_text(&mut self) {
+        self.edit_limits.diff = None;
     }
 
     /// Test seam: make the next whole-text edit to reach the builder's
@@ -485,8 +484,9 @@ mod tests {
             Box::new(clock),
         )
         .unwrap();
-        assert!(!engine.accepts_whole_text());
-        engine.test_enable_whole_text();
+        assert_eq!(engine.edit_limits.diff, Some(crate::diff::DiffLimits::V1));
         assert!(engine.accepts_whole_text());
+        engine.test_disable_whole_text();
+        assert!(!engine.accepts_whole_text());
     }
 }

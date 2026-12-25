@@ -312,6 +312,30 @@ fn ambiguous_slide_range_boundaries_anchors_and_merge() {
 }
 
 #[test]
+fn signed_whole_keeps_the_middle_and_replays_the_receipt() {
+    // Distance 3,002 with exactly one common scalar. The old 3,000
+    // candidate or a 10^6 work budget replaces the entire middle.
+    let old = format!("{}中b", "a".repeat(1500));
+    let draft = format!("{}中d", "c".repeat(1500));
+    let (db, base) = seed_db(&old);
+    let mut e = db.engine();
+    assert!(e.accepts_whole_text());
+    let request = whole(base, false, &draft);
+    let calls = deve_core::diff::calls_on_this_thread();
+    let r = success(&mut e, 1, &request, 4);
+    let mut e = db.reopen(e);
+    let page = read(&mut e);
+    assert_eq!(page.text, draft);
+    assert_eq!(ids(&page)[1500], (base, 1500));
+    persisted(&e, &r);
+    let signed = signatures();
+    e.test_fail_next_diff_check();
+    assert_eq!(receipt(run(&mut e, req("K", 1), &request)), r);
+    assert_eq!(signatures(), signed);
+    assert_eq!(deve_core::diff::calls_on_this_thread(), calls + 1);
+}
+
+#[test]
 fn diff_fallback_run_broken() {
     let (db, b) = seed_db("azzzb");
     let mut e = diff_engine(&db, 16);

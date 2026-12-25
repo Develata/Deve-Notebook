@@ -393,8 +393,7 @@ fn limits(scenario: &str, grid: bool, args: &Args) -> Result<Option<(u32, u64)>>
     let pair = (args.get("d-max"), args.get("w-max"));
     if scenario == "v1-rerun" && !args.switch("smoke") {
         ensure!(pair == (None, None), "a rerun takes the signed pair");
-        let signed = v1_rerun::SIGNED.context("DiffLimits::V1 is not set yet")?;
-        return Ok(Some(signed));
+        return Ok(Some(v1_rerun::SIGNED));
     }
     if !matches!(scenario, "diff" | "v1-rerun") || grid {
         ensure!(pair == (None, None), "--d-max and --w-max are for diff");

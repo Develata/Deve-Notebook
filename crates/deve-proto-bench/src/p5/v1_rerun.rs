@@ -14,10 +14,8 @@ use std::{
     process::Command,
 };
 
-/// The pair of `DiffLimits::V1`. The constants commit reads it from the type
-/// here, which needs an accessor there. Until then no rerun is evidence, and no
-/// argument can stand in for it.
-pub(super) const SIGNED: Option<(u32, u64)> = None;
+/// A full rerun takes its thresholds from the same type as the product.
+pub(super) const SIGNED: (u32, u64) = deve_core::diff::DiffLimits::V1.thresholds();
 
 /// `deve-core`'s test binaries and the tests that must pass in each: those of
 /// the matrix's P5-6 rows on the diff. `p5_v1_rerun_smoke` compares the two.
@@ -34,6 +32,7 @@ const TESTS: [(&str, &[&str]); 3] = [
             "diff_v1::properties_replay_and_distance",
             "diff_v1::quadratic_work_a_bm",
             "diff_v1::revisited_diagonal_abbaab_bba",
+            "diff_v1::signed_search_boundaries",
             "diff_v1::slide_aab_aaab",
             "diff_v1::slide_lf_splices",
             "diff_v1::snake_cap_w5",
@@ -52,6 +51,7 @@ const TESTS: [(&str, &[&str]); 3] = [
             "edit::text::diff_counterexample",
             "edit::text::diff_fallback_run_broken",
             "edit::text::diff_slide_lf",
+            "edit::text::signed_whole_keeps_the_middle_and_replays_the_receipt",
         ],
     ),
     (
@@ -82,10 +82,16 @@ const LONG: [&str; 2] = [
 /// Each test of the output with its outcome, if the wanted ones all passed. Cargo
 /// exits 0 when a filter matches nothing, so the names count, not the status.
 fn passed(stdout: &str, wanted: &[&str]) -> Result<Value> {
-    let tests: BTreeMap<_, _> = stdout
+    let mut tests = BTreeMap::new();
+    for (name, outcome) in stdout
         .lines()
         .filter_map(|line| line.strip_prefix("test ")?.split_once(" ... "))
-        .collect();
+    {
+        ensure!(
+            tests.insert(name, outcome).is_none(),
+            "duplicate test: {name}"
+        );
+    }
     for name in wanted {
         let outcome = tests.get(name).copied().unwrap_or("not run");
         ensure!(outcome == "ok", "{name}: {outcome}");
@@ -93,6 +99,10 @@ fn passed(stdout: &str, wanted: &[&str]) -> Result<Value> {
     ensure!(
         tests.values().all(|&outcome| outcome == "ok"),
         "not every test passed: {tests:?}"
+    );
+    ensure!(
+        tests.len() == wanted.len(),
+        "unexpected test set: {tests:?}"
     );
     Ok(json!(tests))
 }
@@ -131,6 +141,67 @@ fn cargo_test(binary: &str, wanted: &[&str]) -> Command {
     command
 }
 
+/// The same two pressure cases as in the grid (D104 and D136). A
+/// missing reading cannot disappear behind the other case's maximum.
+/// These are calibration checks on finished commands, never deadlines.
+fn check_pressure(diff: &Value) -> Result<()> {
+    let source = if cfg!(target_os = "linux") {
+        "VmHWM"
+    } else {
+        "ru_maxrss"
+    };
+    let cases = diff["cases"].as_array().context("no diff cases")?;
+    let (mut peak, mut hold) = (0, 0);
+    for shape in ["joint", "largest"] {
+        let mut selected = cases.iter().filter(|c| c["shape"] == shape);
+        let case = selected
+            .next()
+            .with_context(|| format!("missing {shape}"))?;
+        ensure!(selected.next().is_none(), "duplicate {shape}");
+        ensure!(
+            case["D_max"] == SIGNED.0 && case["W_max"] == SIGNED.1,
+            "wrong thresholds on {shape}"
+        );
+        let bytes = case[source].as_u64().unwrap_or(0);
+        let ns = case["command"]["writer_hold_ns"]["max"]
+            .as_u64()
+            .unwrap_or(0);
+        // Both disjoint middles use the full signed work budget in one
+        // command. Its search phase lies inside the writer interval.
+        let search = &case["command"]["phases"]["DiffSearch"];
+        let working = case["working_peak_bytes"].as_u64().unwrap_or(0);
+        let bound = case["working_bound_bytes"].as_u64().unwrap_or(0);
+        ensure!(
+            case["trace"]["reason"] == "WMax"
+                && case["trace"]["W"] == SIGNED.1
+                && search["calls"] == 1
+                && case["command"]["writer_hold_ns"]["count"] == 1
+                && (1..=ns).contains(&search["exclusive_ns"].as_u64().unwrap_or(0)),
+            "{shape}: inconsistent search or hold"
+        );
+        ensure!(
+            (1..=bound).contains(&working) && case["working_bound_exceeded"] == false,
+            "{shape}: inconsistent working memory"
+        );
+        ensure!(
+            (1..=512_000_000).contains(&bytes),
+            "{shape}: {source} {bytes} bytes"
+        );
+        ensure!(
+            (1..=1_000_000_000).contains(&ns),
+            "{shape}: writer hold {ns} ns"
+        );
+        peak = peak.max(bytes);
+        hold = hold.max(ns);
+    }
+    let summary = &diff["candidates"][0];
+    ensure!(
+        summary["joint_process_peak"][source] == peak && summary["joint_writer_hold_ns"] == hold,
+        "wrong pressure maxima"
+    );
+    Ok(())
+}
+
 /// `(d, w)` is [`SIGNED`], or a smoke's own pair.
 pub(super) fn run(
     mut out: Value,
@@ -140,6 +211,7 @@ pub(super) fn run(
     traces: &Path,
     smoke: bool,
 ) -> Result<()> {
+    ensure!(smoke || (d, w) == SIGNED, "a rerun takes the signed pair");
     let sha = out["source_sha"]
         .as_str()
         .context("missing source")?
@@ -201,9 +273,18 @@ pub(super) fn run(
             "the diff ran on another build"
         );
         ensure!(
-            v["candidates"][0]["D_max"] == d && v["candidates"][0]["W_max"] == w,
+            v["scenario"] == "diff" && v["scale"] == out["scale"] && v["exit_code"] == 0,
+            "the diff scenario did not finish at the required scale"
+        );
+        ensure!(
+            v["candidates"].as_array().is_some_and(|xs| xs.len() == 1)
+                && v["candidates"][0]["D_max"] == d
+                && v["candidates"][0]["W_max"] == w,
             "the diff ran at another pair"
         );
+        if !smoke {
+            check_pressure(&v)?;
+        }
         result["file"] = json!(evidence.strip_prefix(workspace()).unwrap_or(&evidence));
         result["sha256"] = json!(sha256::hex(&bytes));
         for field in ["scale", "correctness", "candidates", "vmhwm"] {
@@ -222,7 +303,7 @@ pub(super) fn run(
         .map(|r| json!({"command":r["command"], "exit_code":r["exit_code"]}))
         .collect();
     out["commands"] = json!(commands);
-    out["limits"] = json!({"D_max":d, "W_max":w, "signed":SIGNED == Some((d, w))});
+    out["limits"] = json!({"D_max":d, "W_max":w, "signed":!smoke});
     out["oracle_results"] = json!(done.remove("oracle_commands"));
     out["test_results"] = json!({"suites":done, "reference":reference, "left_out":if smoke { &LONG[..] } else { &[] }});
     out["scenario_evidence"] = scenario;
@@ -230,6 +311,83 @@ pub(super) fn run(
     // Every step above passed, or there is no file.
     out["verdict"] = json!("PASS");
     journal.publish(&out)
+}
+
+#[test]
+fn pressure_requires_both_readings_and_their_maxima() {
+    let source = if cfg!(target_os = "linux") {
+        "VmHWM"
+    } else {
+        "ru_maxrss"
+    };
+    let case = |name, bytes, ns| {
+        json!({
+            "shape":name, "D_max":SIGNED.0, "W_max":SIGNED.1,
+            (source):bytes,
+            "trace":{"reason":"WMax","W":SIGNED.1},
+            "working_peak_bytes":165_000_000, "working_bound_bytes":168_000_000,
+            "working_bound_exceeded":false,
+            "command":{
+                "writer_hold_ns":{"max":ns,"count":1},
+                "phases":{"DiffSearch":{"exclusive_ns":40_000_000,"calls":1}}
+            }
+        })
+    };
+    let good = json!({
+        "cases":[case("joint", 512_000_000, 200_000_000), case("largest", 300_000_000, 1_000_000_000)],
+        "candidates":[{"joint_process_peak":{(source):512_000_000}, "joint_writer_hold_ns":1_000_000_000}]
+    });
+    check_pressure(&good).unwrap();
+    // Keep the maxima faithful when testing the cut itself.
+    for (path, summary, value) in [
+        (
+            format!("/cases/0/{source}"),
+            format!("/candidates/0/joint_process_peak/{source}"),
+            512_000_001,
+        ),
+        (
+            "/cases/1/command/writer_hold_ns/max".into(),
+            "/candidates/0/joint_writer_hold_ns".into(),
+            1_000_000_001,
+        ),
+    ] {
+        let mut over = good.clone();
+        *over.pointer_mut(&path).unwrap() = json!(value);
+        *over.pointer_mut(&summary).unwrap() = json!(value);
+        assert!(check_pressure(&over).is_err(), "{path}");
+    }
+    for (path, wrong) in [
+        (format!("/cases/1/{source}"), Value::Null),
+        ("/cases/0/command/writer_hold_ns/max".into(), json!(0)),
+        (
+            "/cases/0/command/writer_hold_ns/max".into(),
+            json!(39_999_999),
+        ),
+        ("/cases/0/command/writer_hold_ns/count".into(), json!(0)),
+        (
+            "/cases/1/command/phases/DiffSearch/exclusive_ns".into(),
+            json!(0),
+        ),
+        ("/cases/0/command/phases/DiffSearch/calls".into(), json!(2)),
+        ("/cases/1/trace/reason".into(), json!("DMax")),
+        ("/cases/0/trace/W".into(), json!(9_999_999)),
+        ("/cases/1/working_bound_exceeded".into(), json!(true)),
+        ("/cases/0/working_peak_bytes".into(), json!(168_000_001)),
+        ("/cases/0/working_bound_bytes".into(), Value::Null),
+        ("/cases/0/shape".into(), json!("control")),
+        ("/cases/1/shape".into(), json!("joint")),
+        ("/cases/0/D_max".into(), json!(3000)),
+        ("/cases/1/W_max".into(), json!(1_000_000)),
+        ("/candidates/0/joint_writer_hold_ns".into(), json!(9)),
+        (
+            format!("/candidates/0/joint_process_peak/{source}"),
+            json!(7),
+        ),
+    ] {
+        let mut bad = good.clone();
+        *bad.pointer_mut(&path).unwrap() = wrong;
+        assert!(check_pressure(&bad).is_err(), "{path}");
+    }
 }
 
 #[test]
@@ -247,6 +405,9 @@ fn a_test_that_did_not_run_is_no_pass() {
         ("test a::b ... ignored\n", "a::b: ignored"),
         ("test a::b ... FAILED\n", "a::b: FAILED"),
         ("test a::b ... ok\ntest a::c ... FAILED\n", "not every test"),
+        ("test a::b ... FAILED\ntest a::b ... ok\n", "duplicate test"),
+        ("test a::b ... ok\ntest a::b ... ok\n", "duplicate test"),
+        ("test a::b ... ok\ntest a::c ... ok\n", "unexpected test"),
     ] {
         let error = passed(stdout, &["a::b"]).unwrap_err().to_string();
         assert!(error.contains(message), "{error}");

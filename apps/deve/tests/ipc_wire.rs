@@ -1210,7 +1210,6 @@ async fn builder_defect() {
     let f = Fixture::initialized();
     let host = f.start_with(|_, env| {
         env.tune_engine = Some(Box::new(|engine| {
-            engine.test_enable_whole_text();
             engine.test_fail_next_diff_check();
         }));
     });

@@ -116,7 +116,7 @@ pub(crate) struct EditLimits {
 impl Default for EditLimits {
     fn default() -> Self {
         Self {
-            diff: None,
+            diff: Some(crate::diff::DiffLimits::V1),
             body: deve_ledger::MAX_BODY_LEN,
             probes: base::PROBES,
         }

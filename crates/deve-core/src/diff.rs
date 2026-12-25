@@ -4,7 +4,7 @@
 use crate::Point;
 use std::ops::Range;
 
-/// Search limits. The product values are reserved for P5-7.
+/// Search limits belonging to a version of `doc.edit`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DiffLimits {
     d_max: u32,
@@ -12,6 +12,19 @@ pub struct DiffLimits {
 }
 
 impl DiffLimits {
+    /// The signed whole-text algorithm at method version 1 (S2 §2.2).
+    /// Changing either threshold changes which scalar identities survive.
+    pub const V1: Self = Self {
+        d_max: 10_000,
+        w_max: 10_000_000,
+    };
+
+    /// Read the product thresholds for the P5 rerun without a second source.
+    #[cfg(feature = "testkit")]
+    pub const fn thresholds(self) -> (u32, u64) {
+        (self.d_max, self.w_max)
+    }
+
     /// Inject both thresholds for differential tests.
     #[cfg(feature = "testkit")]
     pub fn for_tests(d_max: u32, w_max: u64) -> Self {

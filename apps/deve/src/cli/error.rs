@@ -129,7 +129,7 @@ impl Failure {
             ),
             FieldError::Unsupported => (
                 "input",
-                "this version takes no whole text yet: say what changed with --splices",
+                "whole text is unavailable here. Use --splices to give the changes",
             ),
         };
         let error = match error {

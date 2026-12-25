@@ -102,16 +102,13 @@ impl Case {
         }
     }
 
-    /// Its host, which also takes a whole text.
+    /// Only the refusal for a body that cannot fit needs a test limit.
     fn start(&self) -> Host<'_> {
-        let narrow = self.narrow;
+        if !self.narrow {
+            return self.f.start();
+        }
         self.f.start_with(|_, env| {
-            env.tune_engine = Some(Box::new(move |engine| {
-                engine.test_enable_whole_text();
-                if narrow {
-                    engine.test_set_chunk_bound(1);
-                }
-            }));
+            env.tune_engine = Some(Box::new(|engine| engine.test_set_chunk_bound(1)));
         })
     }
 
@@ -281,8 +278,7 @@ fn cli_draft_recovery() {
     });
 }
 
-/// The same for whole content. The product's CLI takes no whole text before P6's part 9, so
-/// the request is an earlier command's here, and a later one gives its result.
+/// Recover a whole text left by an earlier command without its input file.
 #[test]
 fn cli_refused_draft_no_write() {
     const TEXT: &str = "ONE two 🙂\r\n\0\u{202e}\n\n";
@@ -326,9 +322,8 @@ fn cli_refused_draft_no_write() {
     });
 }
 
-/// The command that made the request can name its user's own file, once that is as durable as
-/// a copy would be. The product's gets there with P6's part 9, so this is the work on the
-/// entry without the command line around it.
+/// Exercise file changes and sync errors between submission and refusal
+/// directly on the entry. The product CLI case follows.
 #[test]
 fn the_users_own_file_is_the_draft_while_it_holds_the_text() {
     const TEXT: &str = "ONE two";
@@ -386,6 +381,97 @@ fn the_users_own_file_is_the_draft_while_it_holds_the_text() {
             // No copy is made of what the user has, and will still have after a power loss.
             assert_eq!(path == own, n == 0x71, "{n:x}");
             assert_eq!(files(f, "drafts").len(), usize::from(n - 0x71));
+        }
+    });
+}
+
+/// A real invocation can reuse a durable named input. A stdin reader has
+/// to leave a private copy even if a file called "-" happens to exist.
+#[test]
+fn cli_whole_file_or_pipe_survives_refusal_and_retry() {
+    use common::{Running, WAIT};
+    use std::{io::Write, process::Stdio, time::Instant};
+
+    const TEXT: &str = "ONE 🙂two\r\nthree";
+    const RETRY: &str = "ONE 🙂two\r\nthree\n又改了一行\n";
+    with_cli(async {
+        for (narrow, pipe) in [(false, false), (false, true), (true, false), (true, true)] {
+            let case = Case::new(narrow).await;
+            let (f, ops) = (&case.f, case.ops());
+            let mut dir = f.base.path().canonicalize().unwrap();
+            dir.push("user files");
+            fs::create_dir(&dir).unwrap();
+            let path = dir.join(if pipe { "-" } else { "my draft.txt" });
+            fs::write(&path, TEXT).unwrap();
+            let host = case.start();
+            let mut peer = host.client().await.0;
+            let version = format!("heads:{}", id(case.old));
+            let file = if pipe { "-" } else { path.to_str().unwrap() };
+            let mut cmd = ask(
+                f,
+                &["doc", "edit"],
+                &[
+                    "--path", "/doc", "--base", &version, "--file", file, "--json",
+                ],
+            );
+            cmd.current_dir(&dir);
+            if pipe {
+                cmd.stdin(Stdio::piped());
+            }
+            let mut child = Running::spawn(cmd);
+            if pipe {
+                child
+                    .child()
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(TEXT.as_bytes())
+                    .unwrap();
+            }
+            let output = child.output(Instant::now() + WAIT);
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let told = heard(
+                output.status.code().unwrap(),
+                std::str::from_utf8(&output.stdout).unwrap(),
+            );
+            assert_eq!((told.exit, told.code()), (1, case.code()), "{told:?}");
+            let settled = told.own();
+            let draft = if pipe {
+                case.draft(&mut peer, settled, "txt", false).await
+            } else {
+                assert_eq!(settled["draft"], path.to_str().unwrap());
+                path.clone()
+            };
+            assert_eq!(files(f, "drafts").len(), usize::from(pipe));
+            assert_eq!(fs::read(&draft).unwrap(), TEXT.as_bytes());
+            assert!(entries(f).is_empty());
+            assert_eq!(text(&mut peer, case.doc).await, case.text());
+            drop((peer, host));
+            assert_eq!(case.ops(), ops);
+
+            fs::write(&draft, RETRY).unwrap();
+            let host = f.start();
+            commits(
+                f,
+                &["doc", "edit"],
+                &[
+                    "--path",
+                    "/doc",
+                    "--base",
+                    "tip",
+                    "--file",
+                    draft.to_str().unwrap(),
+                ],
+            );
+            assert!(entries(f).is_empty());
+            drop(host);
+            let host = f.start();
+            let mut peer = host.client().await.0;
+            assert_eq!(text(&mut peer, case.doc).await, RETRY);
+            assert_eq!(fs::read(&draft).unwrap(), RETRY.as_bytes());
+            if pipe {
+                assert_eq!(fs::read(path).unwrap(), TEXT.as_bytes());
+            }
         }
     });
 }

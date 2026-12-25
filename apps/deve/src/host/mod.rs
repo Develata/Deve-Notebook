@@ -108,11 +108,9 @@ impl Config {
     }
 }
 
-/// Whether the product's engine gets the bounds of the diff that a whole text needs. P6 part
-/// 9 fixes them, and sets this with them. Until then the CLI makes no such request either: a
-/// host of its own version would refuse it each time, and its entry could be neither settled
-/// nor given up.
-pub const WHOLE_TEXT: bool = false;
+/// The CLI may journal a whole text because the matching host always
+/// starts its product engine with the signed v1 limits (D136).
+pub const WHOLE_TEXT: bool = true;
 
 /// One stop request.
 pub enum Stop {

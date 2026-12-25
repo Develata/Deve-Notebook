@@ -699,12 +699,17 @@ reference and the plain `diff` scenario on one commit, and writes `v1-rerun.json
 requires each test by name, since Cargo exits 0 when a filter matches nothing. A full
 run checks the checkout again after the tests, which compile it.
 
-It takes no pair: `SIGNED` in `v1_rerun.rs` is the only source, and it is empty until
-the constants commit sets `DiffLimits::V1`. That commit has to give the type an
-accessor for its two fields, set `SIGNED` from it, and add the tests of
-`engine_diff_constants` to the list, which the smoke compares with the matrix. A
-smoke takes `--d-max` and `--w-max`, says `signed: false`, and leaves out the two
-steps that take a minute each.
+The full run reads both thresholds from `DiffLimits::V1` (D136). It rejects
+either command-line limit even if the values match. Each expected Rust test
+must appear once and pass. Extra tests also fail the check. The smoke compares
+the list with the matrix, including `engine_diff_constants`. It needs both
+`--d-max` and `--w-max`, always says `signed: false`, and leaves out two steps
+that take about a minute each.
+
+In a full run both pressure cases (`joint` and `largest`) must stay within
+512,000,000 bytes and one second of writer hold each. The rerun checks
+the two readings and their maxima before publishing a pass. Inspect
+`diff.json` and the rerun's journal if the calibration fails.
 
 ### Spike 2 through the engine
 

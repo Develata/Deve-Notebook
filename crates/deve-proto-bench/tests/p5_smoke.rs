@@ -615,11 +615,13 @@ fn p5_v1_rerun_smoke() {
         cmd.args(["v1-rerun", "--seed", "182", "--out"]).arg(&out);
         cmd.args(args).output().unwrap()
     };
-    // No evidence before the pair is signed, whatever the arguments.
+    // A full run rejects even a matching pair supplied by a caller. An
+    // equal-valued smoke must still identify itself as unsigned.
     let pair = ["--d-max", "10000", "--w-max", "10000000"];
     for (args, message) in [
-        (&[][..], "DiffLimits::V1 is not set yet"),
-        (&pair, "a rerun takes the signed pair"),
+        (&pair[..], "a rerun takes the signed pair"),
+        (&pair[..2], "a rerun takes the signed pair"),
+        (&pair[2..], "a rerun takes the signed pair"),
         (&["--smoke"], "needs --d-max and --w-max"),
     ] {
         let run = run(args);

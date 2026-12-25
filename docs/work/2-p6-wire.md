@@ -313,7 +313,7 @@ Each command takes the six fields of the wrapper and then its own, in one flat o
 | Variant | Content | Meaning |
 |---|---|---|
 | `splices` | `list<Splice>` | In S2 §2.2's order, or `SplicesOutOfOrder` |
-| `whole` | `Text` | The whole new text. `Unsupported` until P5-7 fixes the diff's constants. |
+| `whole` | `Text` | The whole new text. The product uses the signed diff v1 (D136). A host without whole-text support returns `Unsupported` at decode. |
 
 ### Method `doc.create`
 
@@ -1807,7 +1807,7 @@ Each entry of `examples.json` is one exchange: what the client sends, and what t
 - **`fill`** puts generated base64 at a path under `send` or `reply`. Start with `head`. Append so many `zeros`, or `unit` so many `times`, or the `ids` 1 to n of 32 bytes each. For `revocations`, append the sorted IDs of n root revocations of B5's `g4`. Each has that grant as its only parent, no auth deps, reason `revoked` and B5 intent 1 through n. Take bytes `from` to `to` of the result. **`repeat`** says how often the one element of a list under `reply` comes.
 - **`cause`** explains a Close with no reply. It names a fatal error, a clean `stop` or a call ID still `in-flight`.
 - **`reply`**, **`pushes`** and **`close`** are what comes back. `http` is a refused upgrade, and `pipe` a line of a starting host.
-- **`diff: true`** marks `row.BuilderDefect` alone. A test host has the diff enabled and fails its check on a whole-text edit. The product still answers `Unsupported` (S2's P5 errata).
+- **`diff: true`** marks `row.BuilderDefect` alone. A test host injects a failure of the diff's check. The product accepts whole texts with S2's signed v1 limits (D136). The negative codec fixtures keep explicit control of the decoder's capability.
 - **`method`** types a reply that has no call. **`note`** is for the reader.
 
 ### The test host
