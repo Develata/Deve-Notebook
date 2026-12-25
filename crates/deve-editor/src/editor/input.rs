@@ -241,10 +241,11 @@ impl Editor {
         let step = typing.as_ref().map(|typing| typing.step);
         if let Some(typing) = typing
             && let Some(last) = self.queue.back_mut()
-            && let (Work::Text(batch), false) = (&mut last.work, last.closed)
+            && let Work::Text(batch) = &mut last.work
             && batch.inserted_bytes() + changes.inserted_bytes() <= self.max_edit
             && batch.grow(changes)
         {
+            debug_assert!(!last.closed, "a batch that is over has left");
             typing.last = self.now;
             return;
         }
@@ -328,8 +329,8 @@ impl Editor {
         let typing = self.typing.as_ref()?;
         self.queue.back().filter(|last| !last.closed)?;
         let pause = typing.last.saturating_add(self.timing.pause);
-        // Behind an edit in flight it can only wait, so it goes on growing.
-        Some(match self.can_submit() {
+        // Behind another edit it can only wait, so it goes on growing.
+        Some(match self.can_submit() && self.queue.len() == 1 {
             true => pause.min(typing.began.saturating_add(self.timing.age)),
             false => pause,
         })

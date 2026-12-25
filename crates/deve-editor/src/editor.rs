@@ -370,8 +370,8 @@ impl Editor {
     /// The end of every call: a batch can be over, a backup can be due, and the
     /// next edit can leave. The backup goes first.
     fn settle_down(&mut self) {
-        self.end_batch_in_time();
         self.drop_done();
+        self.end_batch_in_time();
         self.save();
         self.submit();
     }

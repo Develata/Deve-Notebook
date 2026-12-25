@@ -115,6 +115,22 @@ fn an_old_batch_leaves_and_the_step_goes_on() {
     assert_eq!(sent, [(AGE, step), (2 * AGE, step)]);
 }
 
+/// A batch is over at its time, also if the next key is the first call after
+/// it.
+#[test]
+fn a_late_key_is_in_the_next_batch() {
+    let mut pair = Pair::new("");
+    for now in [0, 4, 8, AGE] {
+        pair.session.now = now;
+        pair.session.replace("x", true);
+        pair.session.check();
+    }
+    pair.session.call(Editor::end_step);
+    let (steps, texts): (Vec<_>, Vec<_>) = pair.answer().into_iter().unzip();
+    assert_eq!(texts, ["xxx", "x"]);
+    assert_eq!(steps[0], steps[1]);
+}
+
 /// Behind an edit in flight, and while nothing can leave, a batch goes on
 /// growing however old it is.
 #[test]
@@ -130,6 +146,54 @@ fn a_batch_that_cannot_leave_goes_on_growing() {
     assert_eq!(pair.session.life(), Life::InFlight);
     pair.type_at(pair.session.now, "y");
     assert_eq!(pair.session.editor.pending().count(), 2);
+}
+
+/// An answer comes, and the next edit leaves. The open batch behind it still
+/// has to wait. If it closed for its age, each answer would find a new edit
+/// behind the old ones, and a slow link would never catch up.
+#[test]
+fn a_batch_behind_a_queued_edit_goes_on_growing() {
+    let mut pair = Pair::new("");
+    pair.type_at(0, "a");
+    pair.type_at(PAUSE, "b");
+    pair.type_at(2 * PAUSE, "c");
+    for now in 2 * PAUSE..2 * PAUSE + 2 * AGE {
+        pair.type_at(now, "x");
+    }
+    assert_eq!(pair.session.editor.pending().count(), 3);
+    assert_eq!(pair.answer_one().unwrap().1, "a");
+    pair.type_at(pair.session.now, "y");
+    assert_eq!(pair.session.editor.pending().count(), 2);
+    assert_eq!(pair.answer_one().unwrap().1, "b");
+    let last = pair.answer_one().unwrap().1;
+    assert!(last.starts_with('c') && last.ends_with('y'), "{last}");
+}
+
+/// The same, but others have done the queued edit. So the batch is the next one
+/// after all, and old enough to leave at once.
+#[test]
+fn a_batch_behind_an_edit_that_is_done_leaves() {
+    let mut pair = Pair::new("z");
+    select(&mut pair.session, 0, 0);
+    pair.type_at(0, "a");
+    pair.session.call(Editor::end_step);
+    let delete = |editor: &mut Editor, now| editor.delete(now, Pos(1), Pos(2));
+    pair.session.call(delete).unwrap();
+    for now in 0..=AGE {
+        pair.type_at(now, "x");
+    }
+    assert_eq!(pair.session.editor.pending().count(), 3);
+    let others = pair.host.file("");
+    pair.session.take(others);
+    // The host carries the edit over their change.
+    let mut submission = pair.session.sent.pop_front().unwrap();
+    submission.base = Revision(pair.host.revision);
+    let answer = pair.host.write(&submission);
+    pair.session.take(answer);
+    pair.session.check();
+    assert_eq!(pair.session.life(), Life::InFlight);
+    assert_eq!(pair.session.editor.pending().count(), 1);
+    assert_eq!(pair.session.view(), format!("a{}", "x".repeat(11)));
 }
 
 #[test]
@@ -188,6 +252,50 @@ fn a_deletion_at_another_place_is_another_step() {
     assert_eq!(texts, ["-2", "-1"]);
     assert_ne!(steps[0], steps[1]);
     assert_eq!(pair.host.text(), "bcdgh");
+}
+
+/// A draft goes back while the user types. Its edit does not grow, since the
+/// rest of the draft is on it, and the next key is a later step.
+#[test]
+fn a_put_back_ends_the_typing() {
+    let mut pair = Pair::new("");
+    pair.session.replace("a", true);
+    pair.session.call(Editor::end_step);
+    pair.session.replace("b", true);
+    pair.session.give_up();
+    pair.session.replace("c", true);
+    pair.session.put_back(0, Half::Perhaps);
+    pair.session.replace("d", true);
+    pair.session.check();
+    assert_eq!(pair.session.view(), "acd");
+    let pending: Vec<_> = pair.session.editor.pending().collect();
+    let steps: Vec<_> = pending.iter().map(|edit| edit.step).collect();
+    assert!(steps.is_sorted_by(|a, b| a < b), "{steps:?}");
+    assert_eq!(steps.len(), 3);
+    assert_eq!(pair.session.drafts()[0].on(), Some(pending[1].edit));
+}
+
+/// Others have done all of the open batch. So its step is not there, and what
+/// the user deletes next is a step that can be undone.
+#[test]
+fn a_batch_that_others_have_done_ends_its_step() {
+    let mut pair = Pair::new("abcd");
+    select(&mut pair.session, 4, 4);
+    let delete = |pair: &mut Pair, from, to| {
+        let delete = |editor: &mut Editor, now| editor.delete(now, Pos(from), Pos(to));
+        pair.session.call(delete).unwrap();
+        pair.session.check();
+        let last = pair.session.editor.pending().last();
+        last.map(|edit| edit.step).unwrap()
+    };
+    let step = delete(&mut pair, 3, 4);
+    let others = pair.host.file("abc");
+    pair.session.take(others);
+    pair.session.check();
+    assert_eq!(pair.session.life(), Life::Idle);
+    assert!(!pair.session.editor.can_undo());
+    assert_ne!(delete(&mut pair, 2, 3), step);
+    assert!(pair.session.editor.can_undo());
 }
 
 /// The edit in flight already deletes what a draft deletes. So nothing of the
@@ -271,6 +379,26 @@ fn a_long_text_is_refused_as_a_whole() {
     assert_eq!(insert(&mut pair, "字"), Err(InputError::Full));
     pair.session.discard(0, Half::Perhaps);
     assert_eq!(insert(&mut pair, "字"), Ok(()));
+}
+
+/// An earlier session can leave more than the limit. A deletion fits also then.
+#[test]
+fn a_deletion_fits_above_the_limit() {
+    let come = "more".to_owned();
+    let gone = String::new();
+    let mut pair = Pair::with("ab", |start| {
+        start.max_pending = 2;
+        start.earlier = vec![Kept {
+            edit: None,
+            perhaps: false,
+            words: vec![Swap { gone, come }],
+        }];
+    });
+    let insert = |editor: &mut Editor, now| editor.insert(now, "x");
+    assert_eq!(pair.session.call(insert), Err(InputError::Full));
+    let delete = |editor: &mut Editor, now| editor.delete(now, Pos(0), Pos(1));
+    pair.session.call(delete).unwrap();
+    assert_eq!(pair.session.view(), "b");
 }
 
 /// The parts of one step that the size cut are still one step.
@@ -394,6 +522,26 @@ fn a_backup_goes_when_its_text_is_done() {
     pair.session.tick(6 * BACKUP_AFTER);
     pair.session.tick(9 * BACKUP_AFTER);
     assert_eq!(backups(&mut pair.session), [0]);
+}
+
+/// Others do a part of a deletion that waits. The next backup does not have
+/// that part.
+#[test]
+fn a_backup_has_only_what_is_left_to_delete() {
+    let mut pair = Pair::new("abcd");
+    pair.session.take(paused());
+    let delete = |editor: &mut Editor, now| editor.delete(now, Pos(1), Pos(3));
+    pair.session.call(delete).unwrap();
+    pair.session.tick(BACKUP_AFTER);
+    let others = pair.host.file("acd");
+    pair.session.take(others);
+    pair.session.tick(3 * BACKUP_AFTER);
+    let requests = pair.session.requests.iter();
+    let gone = requests.filter_map(|request| match request {
+        Request::Backup(kept) => Some(kept[0].words[0].gone.as_str()),
+        _ => None,
+    });
+    assert_eq!(gone.collect::<Vec<_>>(), ["bc", "c"]);
 }
 
 #[test]

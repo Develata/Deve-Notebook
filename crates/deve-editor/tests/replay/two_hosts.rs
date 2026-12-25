@@ -109,7 +109,7 @@ impl Memory {
 
     /// A plain text does not say what stayed. So the host decides: what is
     /// equal at both ends.
-    fn file(&mut self, new: &str) -> HostEvent {
+    pub fn file(&mut self, new: &str) -> HostEvent {
         let old: Vec<char> = self.file.text().to_string().chars().collect();
         let new: Vec<char> = new.chars().collect();
         let equal = |(a, b): &(&char, &char)| a == b;
