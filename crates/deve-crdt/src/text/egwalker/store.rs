@@ -23,8 +23,8 @@
 //! limit, not a validity rule.
 //!
 //! The control lists are not a fourth bound (U2 review, finding 1): their
-//! total length grows with every `Undo` of a large intent, so it can pass
-//! `u32::MAX` long before the events do. Their offsets into `ctl_pool` are
+//! total length grows by up to 64 with every `Undo`, so it can pass
+//! `u32::MAX` before the events do. Their offsets into `ctl_pool` are
 //! `u64`. A single list fits `u32`: a cover lists distinct events, and a
 //! `Revert`'s targets are distinct stored events (strictly ascending IDs).
 //!
@@ -34,13 +34,16 @@
 //!
 //! - **Intent chains.** Each insert or delete is linked to the previous
 //!   insert or delete of the same intent key (`docs/work/1b-undo.md` §1),
-//!   and `intent_last` names the newest one per key, so the ops an `Undo`
-//!   may cover are found without a scan of the graph.
+//!   and `newest` names the last one per key, so the ops an `Undo` may
+//!   cover are found without a scan of the graph. It also names the last
+//!   `Undo` of the key, whose cover the next one can take over.
 //! - **Control lists** (`ctl_pool`): an `Undo`'s *cover* (the primary ops
 //!   it covers, ascending), or a `Revert`'s targets (control ops, in the
-//!   order the event lists them). Both are event indices; the list of
-//!   control op `c` is `ctl_pool[ctl_ends[k − 1] .. ctl_ends[k]]`, where
-//!   `k` is `c`'s ordinal among the control ops.
+//!   order the event lists them). Both are event indices; what is stored
+//!   for control op `c` is `ctl_pool[ctl_ends[k − 1] .. ctl_ends[k]]`,
+//!   where `k` is `c`'s ordinal among the control ops. That is the list,
+//!   but of a cover of more than 64 ops only the first and the last
+//!   (`cover` module docs).
 //! - **`low`** ([`Store::low`]): a lower bound on the insert index of every
 //!   character whose visibility the event can change once something undoes
 //!   or reverts it. An insert's is its own index. A delete's is at most the
@@ -55,25 +58,25 @@
 //! start, a 4-byte intent link, 4 bytes per parent, and 5–11 bytes of
 //! [`IdIndex`] slots (4 bytes each, between 3/8 and 3/4 full). Per inserted
 //! character: 4 bytes of text. Authors are interned, so a 32-byte `ActorId`
-//! is stored once per author. Per distinct intent key, one `intent_last`
-//! entry (a 20-byte key and a 4-byte value, about 24–55 bytes with the hash
-//! table's load factor). Per control op, 4 bytes per entry of its control
-//! list, 4 in `controls` and 8 for its end in `ctl_ends`. Repeated `Undo`s
-//! of a large intent each store their whole cover, so the pool costs 4
-//! bytes per cover entry even when the later undos change nothing visible.
+//! is stored once per author. Per distinct intent key, one `newest`
+//! entry (a 20-byte key and an 8-byte value, about 33–66 bytes with the
+//! hash table's load factor). Per control op, 4 in `controls`, 8 for its end
+//! in `ctl_ends`, and 4 bytes per entry of its control list: at most 256 for
+//! an `Undo`, whatever it covers.
 //! Every growing array is a [`Chunked`] vector, so its unused capacity is at
 //! most one chunk and growing it never copies the elements (a doubling `Vec`
 //! holds up to twice its length, and three times during a reallocation). The
 //! index is the exception: it rehashes into a table of twice the size, a
 //! pause of about 1.4 ms at 100,000 events on the development Mac.
 
-use super::heap;
-use deve_model::{ActorId, IntentId, OpId};
+use super::{cover, heap};
+use deve_model::{ActorId, IntentId, IntentKey, OpId};
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::fmt;
 use std::hash::BuildHasher;
+use std::ops::Range;
 
 /// Elements per chunk of a [`Chunked`] vector.
 pub(super) const CHUNK: usize = 4096;
@@ -296,6 +299,8 @@ pub(super) struct Pending {
     /// The control list (module docs, "Undo records"); empty for primary
     /// ops.
     pub(super) ctl: Vec<u32>,
+    /// The intent an `Undo` names; `None` for every other kind.
+    pub(super) target: Option<IntentKey>,
     /// [`Store::low`]: set by validation for control ops and by the effect
     /// of a delete, once its targets are known. Unused for inserts.
     pub(super) low: u32,
@@ -318,9 +323,9 @@ pub(super) struct Store {
     /// Per event, the previous insert or delete of the same intent key, or
     /// [`NONE`] (also for control ops).
     intent_prev: Chunked<u32>,
-    /// `(interned author, intent) → newest insert or delete`. Keyed SipHash
-    /// for the same reason as [`IdIndex`]: intents are chosen by authors.
-    intent_last: HashMap<(u32, IntentId), u32>,
+    /// `(interned author, intent) → its newest events`. Keyed SipHash for
+    /// the same reason as [`IdIndex`]: intents are chosen by authors.
+    newest: HashMap<(u32, IntentId), Newest>,
     /// Control lists, concatenated (module docs, "Undo records").
     ctl_pool: Chunked<u32>,
     /// Indices of the control ops, ascending.
@@ -336,6 +341,27 @@ pub(super) struct Store {
     /// bound the lookups of a code path (B6.7 review, finding 1).
     #[cfg(any(test, feature = "testkit"))]
     lookups: LookupCount,
+    /// Test-only count of the parent links that the passes for stored covers
+    /// followed ([`Store::covered`]).
+    #[cfg(any(test, feature = "testkit"))]
+    cover_steps: LookupCount,
+}
+
+/// The last events of one intent key, in order of arrival.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Newest {
+    /// The insert or delete.
+    op: u32,
+    /// The `Undo` of the key, or [`NONE`].
+    undo: u32,
+}
+
+/// What `ctl_pool` holds for a control op.
+pub(super) enum Stored {
+    /// The whole list, there.
+    List(Range<usize>),
+    /// The oldest and the newest op of a long cover.
+    Ends([u32; 2]),
 }
 
 /// A counter that clones by value. Atomic only so that `Store` stays
@@ -356,6 +382,11 @@ impl LookupCount {
     fn get(&self) -> u64 {
         self.0.load(std::sync::atomic::Ordering::Relaxed)
     }
+
+    fn increment(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.0.update(Relaxed, Relaxed, |n| n.saturating_add(1));
+    }
 }
 
 impl Store {
@@ -371,7 +402,7 @@ impl Store {
             author_index,
             index,
             intent_prev,
-            intent_last,
+            newest,
             ctl_pool,
             controls,
             ctl_ends,
@@ -379,6 +410,8 @@ impl Store {
                 limit: _,
             #[cfg(any(test, feature = "testkit"))]
                 lookups: _,
+            #[cfg(any(test, feature = "testkit"))]
+                cover_steps: _,
         } = self;
         ids.heap()
             + recs.heap()
@@ -389,7 +422,7 @@ impl Store {
             + heap::btree_map(author_index)
             + index.heap()
             + intent_prev.heap()
-            + heap::hash_map(intent_last)
+            + heap::hash_map(newest)
             + ctl_pool.heap()
             + controls.heap()
             + ctl_ends.heap()
@@ -440,12 +473,50 @@ impl Store {
         self.authors[self.recs.get(i as usize).author as usize]
     }
 
-    /// The control list of control op `i` (module docs, "Undo records").
+    /// The control list of control op `i` (module docs, "Undo records"), as
+    /// the graph gives it: for reports, which change nothing by it and are
+    /// not counted.
     pub(super) fn ctl(&self, i: u32) -> impl Iterator<Item = u32> + '_ {
-        self.try_ctl(i).expect("event is a stored control")
+        self.read_ctl(i, false, || {})
+            .expect("event is a stored control")
     }
 
+    /// The control list of control op `i`, for a caller that changes the
+    /// state by it: a length other than the stored one is an error.
     pub(super) fn try_ctl(&self, i: u32) -> Step<impl Iterator<Item = u32> + '_> {
+        self.read_ctl(i, true, || self.count_cover_step())
+    }
+
+    // Replay and the invariant check both require the stored length. Only
+    // replay counts the parent links it follows.
+    fn read_ctl(
+        &self,
+        i: u32,
+        exact: bool,
+        visit: impl FnMut(),
+    ) -> Step<impl Iterator<Item = u32> + '_> {
+        let (range, found) = match self.stored_ctl(i)? {
+            Stored::List(range) => (range, Vec::new()),
+            Stored::Ends(ends) => {
+                let len = self.recs.get(i as usize).len as usize;
+                let found = self.covered(i, ends, len, visit);
+                if exact && found.len() != len {
+                    return Err("store control: length of a stored cover");
+                }
+                (0..0, found)
+            }
+        };
+        Ok(self.pool(range).chain(found))
+    }
+
+    /// The entries `range` of the pool.
+    pub(super) fn pool(&self, range: Range<usize>) -> impl Iterator<Item = u32> + '_ {
+        let slices = self.ctl_pool.slices(range.start, range.end);
+        slices.flatten().copied()
+    }
+
+    /// What the pool holds for control op `i`.
+    pub(super) fn stored_ctl(&self, i: u32) -> Step<Stored> {
         let r = self
             .recs
             .try_get(i as usize)
@@ -462,14 +533,18 @@ impl Store {
                 .ok_or("store control: list start")?,
         };
         let end = *self.ctl_ends.try_get(k).ok_or("store control: list end")?;
-        if end.checked_sub(start) != Some(u64::from(r.len)) || end > self.ctl_pool.len() as u64 {
-            return Err("store control: list bounds");
+        let stored = end.checked_sub(start);
+        if end <= self.ctl_pool.len() as u64 {
+            let range = start as usize..end as usize;
+            if stored == Some(u64::from(r.len)) {
+                return Ok(Stored::List(range));
+            }
+            if stored == Some(2) && r.kind == Kind::Undo && r.len > 2 {
+                let end = |at| *self.ctl_pool.get(at);
+                return Ok(Stored::Ends([end(range.start), end(range.start + 1)]));
+            }
         }
-        Ok(self
-            .ctl_pool
-            .slices(start as usize, end as usize)
-            .flatten()
-            .copied())
+        Err("store control: list bounds")
     }
 
     /// The lower bound `low` of event `i` (module docs, "Undo records").
@@ -482,20 +557,18 @@ impl Store {
         }
     }
 
-    /// The inserts and deletes with intent key `(author, intent)`, newest
+    /// The newest insert or delete of an intent key, and its newest `Undo`,
+    /// in order of arrival.
+    pub(super) fn newest(&self, target: &IntentKey) -> Option<(u32, Option<u32>)> {
+        let author = *self.author_index.get(&target.author)?;
+        let newest = self.newest.get(&(author, target.intent))?;
+        Some((newest.op, (newest.undo != NONE).then_some(newest.undo)))
+    }
+
+    /// The insert or delete `op` and the earlier ones of its intent, newest
     /// first.
-    pub(super) fn intent_ops(
-        &self,
-        author: &ActorId,
-        intent: &IntentId,
-    ) -> impl Iterator<Item = u32> + '_ {
-        let last = self
-            .author_index
-            .get(author)
-            .and_then(|&a| self.intent_last.get(&(a, *intent)))
-            .copied()
-            .unwrap_or(NONE);
-        std::iter::successors((last != NONE).then_some(last), |&i| {
+    pub(super) fn chain(&self, op: u32) -> impl Iterator<Item = u32> + '_ {
+        std::iter::successors(Some(op), |&i| {
             let p = *self.intent_prev.get(i as usize);
             (p != NONE).then_some(p)
         })
@@ -547,9 +620,7 @@ impl Store {
     /// such event unless `n` is past every character.
     pub(super) fn event_of_char(&self, n: u32) -> Step<u32> {
         #[cfg(any(test, feature = "testkit"))]
-        self.lookups
-            .0
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.lookups.increment();
         let first_above = self.starts.partition_point(|&start| start <= n);
         let e = first_above
             .checked_sub(1)
@@ -566,6 +637,19 @@ impl Store {
     #[cfg(any(test, feature = "testkit"))]
     pub(super) fn lookups(&self) -> u64 {
         self.lookups.get()
+    }
+
+    /// Counts one parent link that a pass for a stored cover followed.
+    fn count_cover_step(&self) {
+        #[cfg(any(test, feature = "testkit"))]
+        self.cover_steps.increment();
+    }
+
+    /// How many parent links the passes for stored covers followed. Test
+    /// support.
+    #[cfg(feature = "testkit")]
+    pub(super) fn cover_steps(&self) -> u64 {
+        self.cover_steps.get()
     }
 
     /// Whether one more event with `inserted` characters and `parents`
@@ -585,10 +669,12 @@ impl Store {
     /// Moves the two maps out: std does not tell their bytes, so `heap`'s
     /// tests drop them apart.
     #[cfg(test)]
-    pub(super) fn take_maps(&mut self) -> (BTreeMap<ActorId, u32>, HashMap<(u32, IntentId), u32>) {
+    pub(super) fn take_maps(
+        &mut self,
+    ) -> (BTreeMap<ActorId, u32>, HashMap<(u32, IntentId), Newest>) {
         (
             std::mem::take(&mut self.author_index),
-            std::mem::take(&mut self.intent_last),
+            std::mem::take(&mut self.newest),
         )
     }
 
@@ -624,15 +710,25 @@ impl Store {
         }
         let (pos, len, extra, prev) = match e.kind {
             Kind::Insert | Kind::Delete => {
-                let prev = self
-                    .intent_last
-                    .insert((author, e.intent), idx)
-                    .unwrap_or(NONE);
+                let newest = self.newest.entry((author, e.intent)).or_insert(Newest {
+                    op: NONE,
+                    undo: NONE,
+                });
+                let prev = std::mem::replace(&mut newest.op, idx);
                 let extra = if e.kind == Kind::Delete { e.low } else { 0 };
                 (e.pos, e.len, extra, prev)
             }
             Kind::Undo | Kind::Revert => {
-                for &t in &e.ctl {
+                let ends = match &e.target {
+                    Some(target) => {
+                        let author = self.author_index.get(&target.author);
+                        let newest = author.and_then(|&a| self.newest.get_mut(&(a, target.intent)));
+                        newest.ok_or("store register: undone intent")?.undo = idx;
+                        cover::ends(&e.ctl)
+                    }
+                    None => None,
+                };
+                for &t in ends.as_ref().map_or(&e.ctl[..], |ends| ends) {
                     self.ctl_pool.push(t);
                 }
                 let ordinal =
@@ -640,8 +736,7 @@ impl Store {
                 self.controls.push(idx);
                 // Each list names distinct older events, so the sum of all
                 // list lengths is bounded by the square of a u32.
-                let end = self.ctl_ends.last().copied().unwrap_or(0) + e.ctl.len() as u64;
-                self.ctl_ends.push(end);
+                self.ctl_ends.push(self.ctl_pool.len() as u64);
                 // Distinct events (module docs), so fewer than `u32::MAX`.
                 let count = u32::try_from(e.ctl.len()).expect("a list names distinct events");
                 (e.low, count, ordinal, NONE)
@@ -685,8 +780,8 @@ impl Store {
         // Intent chains: every insert and delete is on exactly one chain,
         // which descends; control ops are on none.
         let mut on_chain = vec![false; self.len()];
-        for &last in self.intent_last.values() {
-            let mut i = last;
+        for newest in self.newest.values() {
+            let mut i = newest.op;
             loop {
                 let k = self.recs.get(i as usize).kind;
                 if k.is_control() || std::mem::replace(&mut on_chain[i as usize], true) {
@@ -721,6 +816,11 @@ impl Store {
             || usize::try_from(pool_end) != Ok(self.ctl_pool.len())
         {
             return Err("control list ends differ from the pool".into());
+        }
+        for &c in self.controls.iter() {
+            if let Err(e) = self.read_ctl(c, true, || {}) {
+                return Err(format!("event {c}: {e}"));
+            }
         }
         Ok(())
     }
@@ -958,6 +1058,21 @@ impl fmt::Debug for Critical {
 mod tests {
     use super::*;
 
+    #[test]
+    fn diagnostic_counters_saturate() {
+        let mut store = Store::default();
+        *store.lookups.0.get_mut() = u64::MAX - 1;
+        *store.cover_steps.0.get_mut() = u64::MAX - 1;
+        let original = store.clone();
+        for _ in 0..3 {
+            assert!(store.event_of_char(0).is_err());
+            store.count_cover_step();
+            assert_eq!((store.lookups(), store.cover_steps()), (u64::MAX, u64::MAX));
+        }
+        assert_eq!(original.lookups(), u64::MAX - 1);
+        assert_eq!(original.cover_steps(), u64::MAX - 1);
+    }
+
     /// The sizes the module docs state.
     #[test]
     fn record_sizes() {
@@ -1077,6 +1192,7 @@ mod tests {
                     len: 2,
                     text: "ab".into(),
                     ctl: Vec::new(),
+                    target: None,
                     low: 0,
                 })
                 .unwrap();

@@ -65,10 +65,15 @@
 //! **net** flips, comparing each touched op's state before the cascade with
 //! after.
 //!
-//! Cost: `O(m log m)` for the `m` list entries of the ops whose
-//! effectiveness changes, plus `c`'s own. A `Revert` chain of length `L`
-//! (undo, redo, undo the redo, ...) can cascade through all of it, so a new
-//! link costs `O(L log L)`.
+//! The heap, B-tree map and sort cost `O(m log(1 + m))` for `m` entries
+//! visited, counting `c`'s own list and every contribution that changes,
+//! with each cover counted at its full length. Add [`Store::covered`]'s
+//! pass for **each** incomplete long cover read. The caller supplies
+//! `c`'s list and pays for that read if `c` itself is a stored `Undo`.
+//! A chain of `L` Reverts of a single-op Undo can cascade through all
+//! links in `O(L log(1 + L))`. A single `Revert` can have
+//! `m = 66` and still visit quadratically many parent links when it
+//! reconstructs the 65-op cover (`a_pass_costs_links`).
 
 use super::store::{Kind, Store};
 use crate::replay::Step;

@@ -264,8 +264,9 @@ fn heap_is_exact_for_each_length() {
     }
 }
 
-/// The covers of an intent undone again and again, with the state the last
-/// undo keeps, and the same history after a primary op has dropped it.
+/// The covers of two intents undone again and again, one of 200 ops, known
+/// by its ends, and one of 60, in lists; with the state the last undo keeps,
+/// and the same history after a primary op has dropped it.
 #[test]
 fn heap_is_exact_with_covers_and_a_retained_state() {
     let undone = || {
@@ -274,21 +275,70 @@ fn heap_is_exact_with_covers_and_a_retained_state() {
             let text = "abc".into();
             line.push(7, TextOp::Insert { pos: i / 2, text });
         }
+        for i in 0..60 {
+            let text = "d".into();
+            line.push(8, TextOp::Insert { pos: i, text });
+        }
         for _ in 0..50 {
             line.undo(7);
+            line.undo(8);
         }
         line
     };
     let line = undone();
+    assert_eq!(line.text.store.ctl_pool_len(), 50 * (2 + 60));
     assert!(line.text.retained.is_some() && line.text.walker.is_none());
     let kept = line.text.heap_bytes();
-    assert!(kept > 4 * 200 * 50);
     audit(line.text, "retained");
     let mut line = undone();
     line.insert(0);
     assert!(line.text.retained.is_none());
     assert!(line.text.heap_bytes() < kept);
     audit(line.text, "dropped");
+}
+
+/// A clone that goes on with undos. What it keeps starts at its length:
+/// after `n` undos the pool of the lists holds `2n` entries, or `60n`. Each
+/// clone passes its next two doublings, and is dropped itself, not cloned
+/// again, since a clone has no spare room.
+#[test]
+fn heap_is_exact_in_a_clone_that_goes_on_with_undos() {
+    for (intents, stored) in [(1, 2), (2, 60)] {
+        for undos in [0, 1, 2, 3, 5, 7, 8, 9, 31, 33] {
+            let mut line = Line::new();
+            for i in 0..120 {
+                let text = "x".into();
+                line.push(u64::from(i % intents), TextOp::Insert { pos: i, text });
+            }
+            for _ in 0..undos {
+                line.undo(0);
+            }
+            assert_eq!(line.text.store.ctl_pool_len(), undos * stored);
+            let from = line.text.clone();
+            for more in 0..=3 * undos + 9 {
+                let mut clone = from.clone();
+                let mut last = OpId::from_u64(120 + undos as u64);
+                for i in 0..more as u64 {
+                    let target = IntentKey {
+                        author: ActorId::from_u64(1),
+                        intent: IntentId::from_u64(0),
+                    };
+                    let mut undo = line.event(
+                        [last].into_iter().collect(),
+                        1 << 41,
+                        TextOp::Undo { target },
+                    );
+                    undo.id = OpId::from_u64(1_000 + i);
+                    clone.apply(&undo).unwrap();
+                    last = undo.id;
+                }
+                audit(
+                    clone,
+                    &format!("{intents} intents, a clone at {undos}, and {more}"),
+                );
+            }
+        }
+    }
 }
 
 /// A refused event moves the kept state and back: that can split a leaf,

@@ -113,7 +113,7 @@ impl Applied {
 
     fn lead_of(&self, bits: &[u64]) -> usize {
         (0..self.ids.len())
-            .find(|&i| bits[i / 64] & (1 << (i % 64)) == 0)
+            .find(|&i| !holds(bits, i))
             .unwrap_or(self.ids.len())
     }
 
@@ -179,44 +179,125 @@ impl ReplayPast for WrongPast {
     }
 }
 
+/// The longest text cover that the kernel lists (D114).
+pub const TEXT_LISTED: usize = 64;
+
 /// The questions the entry must ask `past` for text event `e`, by the
-/// test's own `k*` (`Applied`): the cover candidates (the intent's
-/// inserts and deletes) and the `Revert` targets at or above `k*`.
+/// test's own `k*` (`Applied`), all about events at or above it. For an
+/// `Undo`, first the newest `Undo` of the intent in order of arrival, unless
+/// it is a parent; then every insert and delete of the intent that this
+/// one's cover does not answer. For a `Revert`, the targets.
 pub fn text_questions(applied: &Applied, kept: &[TextEvent], e: &TextEvent) -> Vec<(OpId, OpId)> {
+    text_questions_listing(TEXT_LISTED, applied, kept, e)
+}
+
+/// [`text_questions`] of a kernel that lists covers of at most `listed`.
+pub fn text_questions_listing(
+    listed: usize,
+    applied: &Applied,
+    kept: &[TextEvent],
+    e: &TextEvent,
+) -> Vec<(OpId, OpId)> {
     let parents: Vec<OpId> = e.text_parents.iter().copied().collect();
     let k = applied.k_star(&parents);
-    let at_or_above = |o: &OpId| applied.index(o).expect("applied") >= k;
-    let mut q: Vec<(OpId, OpId)> = match &e.op {
-        TextOp::Undo { target } => kept
-            .iter()
-            .filter(|o| matches!(o.op, TextOp::Insert { .. } | TextOp::Delete { .. }))
-            .filter(|o| o.author == target.author && o.intent == target.intent)
-            .map(|o| o.id)
-            .filter(at_or_above)
-            .map(|o| (e.id, o))
-            .collect(),
-        TextOp::Revert { targets } => targets
-            .iter()
-            .copied()
-            .filter(at_or_above)
-            .map(|o| (e.id, o))
-            .collect(),
+    let index = |o: &OpId| applied.index(o).expect("applied");
+    let asked: Vec<OpId> = match &e.op {
+        TextOp::Undo { target } => {
+            let mut ops: Vec<OpId> = kept
+                .iter()
+                .filter(|o| matches!(o.op, TextOp::Insert { .. } | TextOp::Delete { .. }))
+                .filter(|o| o.author == target.author && o.intent == target.intent)
+                .map(|o| o.id)
+                .collect();
+            ops.sort_by_key(index);
+            let newest = kept
+                .iter()
+                .filter(|u| matches!(&u.op, TextOp::Undo { target: t } if t == target))
+                .map(|u| u.id)
+                .max_by_key(index);
+            let mut asked: Vec<OpId> = newest.into_iter().collect();
+            asked.retain(|u| !parents.contains(u));
+            let past = applied.bits(&parents);
+            let known: Vec<OpId> = match newest.map(|u| index(&u)).filter(|&u| holds(&past, u)) {
+                Some(u) => {
+                    let covered = ops.iter().filter(|o| holds(&applied.past[u], index(o)));
+                    covered.copied().collect()
+                }
+                None => Vec::new(),
+            };
+            // A long cover is read back only as the first ops of all. Of two
+            // ops, its ends are the list.
+            let readable = known.len() <= listed.max(2) || ops.starts_with(&known);
+            asked.extend(ops.iter().filter(|o| !(readable && known.contains(o))));
+            asked
+        }
+        TextOp::Revert { targets } => targets.clone(),
         _ => Vec::new(),
     };
+    let above = asked.into_iter().filter(|o| index(o) >= k);
+    let mut q: Vec<(OpId, OpId)> = above.map(|o| (e.id, o)).collect();
     q.sort();
     q
 }
 
-/// The questions for tree event `e`: every cover candidate (the
-/// intent's moves) and every `Revert` target.
+/// Whether a bit set over indices holds `i`.
+fn holds(bits: &[u64], i: usize) -> bool {
+    bits[i / 64] & (1 << (i % 64)) != 0
+}
+
+/// The longest tree cover that the kernel lists (D114).
+pub const TREE_LISTED: usize = 8;
+
+/// The questions for tree event `e`, whose predecessors `kept` are in a
+/// causal order: for an `Undo`, first the newest `Undo` of the intent, unless
+/// it is a parent; then every move of the intent that this one's cover does
+/// not answer. For a `Revert`, every target.
 pub fn tree_questions(kept: &[TreeEvent], e: &TreeEvent) -> Vec<(OpId, OpId)> {
+    tree_questions_listing(TREE_LISTED, kept, e)
+}
+
+/// [`tree_questions`] of a kernel that lists covers of at most `listed`.
+pub fn tree_questions_listing(
+    listed: usize,
+    kept: &[TreeEvent],
+    e: &TreeEvent,
+) -> Vec<(OpId, OpId)> {
     let mut q: Vec<(OpId, OpId)> = match &e.op {
-        TreeOp::Undo { target } => kept
-            .iter()
-            .filter(|o| matches!(o.op, TreeOp::Move(_)))
-            .filter(|o| o.author == target.author && o.intent == target.intent)
-            .map(|o| (e.id, o.id))
-            .collect(),
+        TreeOp::Undo { target } => {
+            let mut past = RefPast::of_tree(kept);
+            past.add_tree(e);
+            let mut lamport = BTreeMap::new();
+            for o in kept {
+                let above = o.parents.iter().map(|p| lamport[p]).max();
+                lamport.insert(o.id, 1 + above.unwrap_or(0));
+            }
+            let ts = |o: &OpId| (lamport[o], *o);
+            let mut moves: Vec<OpId> = kept
+                .iter()
+                .filter(|o| matches!(o.op, TreeOp::Move(_)))
+                .filter(|o| o.author == target.author && o.intent == target.intent)
+                .map(|o| o.id)
+                .collect();
+            moves.sort_by_key(ts);
+            let newest = kept
+                .iter()
+                .filter(|u| matches!(&u.op, TreeOp::Undo { target: t } if t == target))
+                .map(|u| u.id)
+                .max_by_key(ts);
+            let question = newest.filter(|u| !e.parents.contains(u));
+            let mut asked: Vec<OpId> = question.into_iter().collect();
+            let known: Vec<OpId> = match newest.filter(|&u| past.in_past(e.id, u)) {
+                Some(u) => {
+                    let covered = moves.iter().copied().filter(|&o| past.in_past(u, o));
+                    covered.collect()
+                }
+                None => Vec::new(),
+            };
+            // A long cover is read back only as the first moves of all.
+            let readable = known.len() <= listed || moves.starts_with(&known);
+            asked.extend(moves.iter().filter(|o| !(readable && known.contains(o))));
+            asked.into_iter().map(|o| (e.id, o)).collect()
+        }
         TreeOp::Revert { targets } => targets.iter().map(|&t| (e.id, t)).collect(),
         TreeOp::Move(_) => Vec::new(),
     };

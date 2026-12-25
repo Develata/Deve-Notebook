@@ -122,65 +122,98 @@ impl TextView {
 }
 
 /// Private tree replica for one branch.
-#[derive(Clone)]
 pub struct TreeView {
     branch: BranchId,
     replica: MoveTree,
     charge: TreeCharge,
 }
 
+/// By hand, because a clone's log has another capacity than its source's.
+impl Clone for TreeView {
+    fn clone(&self) -> Self {
+        Self {
+            branch: self.branch,
+            replica: self.replica.clone(),
+            charge: self.charge.of_clone(),
+        }
+    }
+}
+
 /// The estimated bytes of a [`MoveTree`].
 ///
-/// The formula and its calibration are in `docs/work/2-p5.md` ("The tree's
-/// own charge"): never below what dropping the tree frees, and at most twice
-/// it but for the shapes named there. `tests/tree_charge.rs` holds both
-/// bounds.
-#[derive(Clone, Copy)]
+/// On the pinned 64-bit build, a tree that frees `h` bytes on drop is
+/// charged between `h` and `2,340 + 3h`. The proof in `docs/work/2-p5.md`
+/// ("The tree's own charge") assumes a cover list limit of 1 to 8 moves.
+/// Production uses 8. See `tests/tree_charge.rs` for both bounds and the
+/// counterexamples with the test limit set to 0 or 64.
 struct TreeCharge {
-    /// The sum so far, or `None` after an overflow.
+    /// The sum so far but for the log's entries, or `None` after an overflow.
     bytes: Option<u64>,
-    /// Applied moves, undone ones included.
+    /// Applied moves, undone ones included: the length of the log.
     moves: u64,
+    /// The capacity of the log, a deque that doubles when it is full, from 4
+    /// on.
+    log: u64,
     /// Whether an `Undo` was applied. A `Revert` lists control ops, so the
     /// first control op is an `Undo`.
     controls: bool,
 }
 
 impl TreeCharge {
-    /// The charge of the empty tree.
+    /// The charge of the empty tree. It owns no heap yet: this is set aside
+    /// for the first nodes of its maps.
     const EMPTY: Self = Self {
-        bytes: Some(3000),
+        bytes: Some(2340),
         moves: 0,
+        log: 0,
         controls: false,
     };
+
+    /// The sum.
+    fn total(&self) -> Option<u64> {
+        self.bytes?.checked_add(self.log.checked_mul(184)?)
+    }
+
+    /// Nonempty maps keep their shape. An empty map loses any retained leaf.
+    /// The clone's lists, names and log have no spare room. The log grows
+    /// from its length, with a minimum capacity of four on growth.
+    fn of_clone(&self) -> Self {
+        Self {
+            log: self.moves,
+            ..*self
+        }
+    }
 
     /// Adds an applied event. `inside` is [`IndexedReplayPast::inside`] after
     /// it.
     fn add(&mut self, event: &TreeEvent, inside: u64) {
         // The parents are a B-tree set: a leaf of 368 bytes for each 11 IDs,
-        // and inner nodes of 464 from the second leaf on.
-        let parents = 600 * event.parents.len().div_ceil(11) as u64;
-        // What this op adds, and what each op it covers or lists adds.
+        // and above more than one node an inner one of 464 for each 12.
+        let mut nodes = event.parents.len().div_ceil(11) as u64;
+        let mut parents = 368 * nodes;
+        while nodes > 1 {
+            nodes = nodes.div_ceil(12);
+            parents += 464 * nodes;
+        }
+        // What this op adds, and what each target of a `Revert` adds. What
+        // an `Undo` keeps does not grow with its cover (D114): at most the
+        // 256 bytes of 8 IDs.
         let (own, each) = match &event.op {
             TreeOp::Move(change) => {
-                // The log is a deque of 184-byte entries that doubles when
-                // it is full, from 4 on.
-                let grown = match self.moves {
-                    0 => 4,
-                    full if full >= 4 && full.is_power_of_two() => full,
-                    _ => 0,
-                };
+                if self.moves == self.log {
+                    self.log = self.log.saturating_mul(2).max(4);
+                }
                 self.moves += 1;
                 // The log keeps the name, and so does the tree or the record
                 // of the next move of the same node.
-                (600 + 184 * grown + 2 * change.name.len() as u64, 0)
+                (680 + 2 * change.name.len() as u64, 0)
             }
-            TreeOp::Undo { .. } => (640, 144),
-            TreeOp::Revert { .. } => (640, 96),
+            TreeOp::Undo { .. } => (800, 0),
+            TreeOp::Revert { .. } => (540, 96),
         };
         // The first `Undo` allocates the maps that only control ops use.
         let first = match &event.op {
-            TreeOp::Undo { .. } if !self.controls => 1800,
+            TreeOp::Undo { .. } if !self.controls => 1980,
             _ => 0,
         };
         self.controls |= first > 0;
@@ -195,7 +228,36 @@ impl TreeCharge {
 impl TreeView {
     /// Estimated byte charge, by the tree's own formula.
     pub fn charge(&self) -> Option<u64> {
-        self.charge.bytes
+        self.charge.total()
+    }
+
+    /// A view of `events`, loaded as from a store, with `past` in place of
+    /// its index.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn test_loaded(events: &[TreeEvent], past: &mut impl deve_crdt::ReplayPast) -> Self {
+        let mut replay = TreeLoad::default();
+        let mut charge = TreeCharge::EMPTY;
+        for event in events {
+            let mut past = TestPast { past, inside: 0 };
+            replay.apply_admitted(event, &mut past).unwrap();
+            charge.add(event, past.inside);
+        }
+        Self {
+            branch: BranchId::MAIN,
+            replica: replay.finish().unwrap(),
+            charge,
+        }
+    }
+
+    /// Applies `event` as [`Reader::update_tree`] does, with `past` in place
+    /// of the store's index.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn test_apply(&mut self, event: &TreeEvent, past: &mut impl deve_crdt::ReplayPast) {
+        let mut past = TestPast { past, inside: 0 };
+        self.replica.apply_admitted(event, &mut past).unwrap();
+        self.charge.add(event, past.inside);
     }
 
     /// Diagnostics: [`MoveTree::replayed_entries`].
@@ -246,6 +308,26 @@ impl TreeView {
             self.charge.add(&event, inside);
         }
         Ok(judgment)
+    }
+}
+
+/// Counts the answers "yes", as [`IndexedReplayPast::inside`] does.
+#[cfg(feature = "testkit")]
+struct TestPast<'a, P> {
+    past: &'a mut P,
+    inside: u64,
+}
+
+#[cfg(feature = "testkit")]
+impl<P: deve_crdt::ReplayPast> deve_crdt::ReplayPast for TestPast<'_, P> {
+    fn contains(
+        &mut self,
+        event: OpId,
+        candidate: OpId,
+    ) -> std::result::Result<bool, deve_crdt::LogCorrupt> {
+        let answer = self.past.contains(event, candidate)?;
+        self.inside += u64::from(answer);
+        Ok(answer)
     }
 }
 

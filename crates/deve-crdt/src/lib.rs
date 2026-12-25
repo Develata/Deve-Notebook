@@ -13,6 +13,7 @@
 
 mod error;
 mod graph;
+mod listed;
 mod replay;
 #[cfg(feature = "testkit")]
 pub mod testkit;

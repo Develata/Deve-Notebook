@@ -43,9 +43,12 @@
 //! ops: a node created on a concurrent branch is unknown to a move, even
 //! though this replica has applied its creation.
 
+mod cover;
+
 use super::{TreeEntry, TreeReplica};
 use crate::replay::{ApplyError, Entry, ReplayMetrics, Step, WalkSource, checked_result};
 use crate::{ControlState, LogCorrupt, ReplayError, ReplayPast, UndoneOp};
+use cover::{Cover, Fresh};
 use deve_model::{
     ActorId, Frontier, IntentKey, NodeId, NodeRef, OpId, TreeEvent, TreeMove, TreeOp,
 };
@@ -118,15 +121,17 @@ struct Applied {
     parents: Frontier,
     /// Its kind.
     kind: Kind,
+    /// For a move: how many effective `Undo`s cover it.
+    undone_by: usize,
 }
 
 /// The payload of a control op, as validated.
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum ControlOp {
     /// An `Undo` and the moves it covers: every move of its target intent
-    /// key in its replay past (§1). Non-empty (V1), ascending, fixed at
-    /// apply time because the replay past is.
-    Undo { covers: Vec<OpId> },
+    /// key in its replay past (§1). Non-empty (V1), fixed at apply time
+    /// because the replay past is.
+    Undo { cover: Cover },
     /// A `Revert` and its targets: control ops in its replay past,
     /// non-empty and strictly ascending (V1).
     Revert { targets: Vec<OpId> },
@@ -145,12 +150,14 @@ struct Control {
     effective: bool,
 }
 
-/// What a recorded event leaves to do on the tree and the move log.
+/// What a recorded event leaves to do.
 enum Pending {
     /// Place this move. Its record says `Filtered` until then.
     Move(LogMove),
-    /// Replay from the smallest timestamp whose undone bit changed, if any.
-    Bits(Option<Timestamp>),
+    /// Count this new `Undo`, which is effective, for the moves it covers.
+    Undo(Fresh),
+    /// Cancel the targets of this new `Revert`.
+    Revert(OpId),
 }
 
 /// A count of the log entries [`MoveTree::replay_prefix`] has redone, for
@@ -186,21 +193,23 @@ impl Eq for ReplayCount {}
 /// it, where no step fails after its validation), with `A` the set of
 /// applied events. After an `Err` from [`MoveTree::apply_admitted`], or
 /// an outer `Err` from [`MoveTree::apply_checked`], they need not hold,
-/// and the caller discards the replica. Inside a [`TreeLoad`] only 1, 2, 3
-/// and 6 hold until it finishes; nothing outside it sees that tree.
+/// and the caller discards the replica. Inside a [`TreeLoad`] only 1, 6 and
+/// `listed_by` hold until it finishes; nothing outside it sees that tree.
 ///
 /// 1. **Events.** `events` has exactly the IDs of `A`, each with its
 ///    Lamport number on the full tree DAG of `A`, its parents and its
-///    kind. `by_intent[k]` lists, ascending, exactly the moves of `A`
-///    (creating or not) whose `(author, intent)` is `k`.
+///    kind. `by_intent[k]` lists, ascending in `ts`, exactly the moves of
+///    `A` (creating or not) whose `(author, intent)` is `k`, and
+///    `newest_undo[k]` is the `Undo` of `k` with the greatest `ts`.
 /// 2. **Control state.** `controls` has exactly the control ops of `A`.
 ///    `listed_by` of each is exactly the applied `Revert`s that list it.
 ///    `effective` is the unique solution of "no effective `Revert` lists
 ///    it", which is well defined because a `Revert` lists only ops in its
 ///    past (spec §2).
-/// 3. **Undone bits.** `covering[o]` is exactly the set of effective
-///    `Undo`s that cover the move `o`, and is never empty: `o` is undone
-///    iff it is a key.
+/// 3. **Undone bits.** `events[o].undone_by` is exactly the number of
+///    effective `Undo`s that cover the move `o`, and 0 for a control op:
+///    `o` is undone iff it is not 0. Each `Undo`'s [`Cover`] stands for
+///    exactly the moves of its intent in its replay past.
 /// 4. **Log order and content.** `log` is strictly descending in `ts` and
 ///    holds exactly one entry per move of `A`, undone and skipped moves
 ///    included (Kleppmann et al. §3.5: a later lower-timestamp move can
@@ -237,15 +246,21 @@ pub struct MoveTree {
     events: BTreeMap<OpId, Applied>,
     /// The applied moves of each intent key (invariant 1).
     by_intent: BTreeMap<IntentKey, Vec<OpId>>,
+    /// The newest `Undo` of each intent key that has one (invariant 1).
+    newest_undo: BTreeMap<IntentKey, OpId>,
     /// Every applied control op (invariant 2).
     controls: BTreeMap<OpId, Control>,
-    /// The effective `Undo`s covering each undone move (invariant 3).
-    covering: BTreeMap<OpId, BTreeSet<OpId>>,
     /// Log entries redone so far; observation only, outside the state
     /// invariants and ignored by `==`.
     replayed: ReplayCount,
     #[cfg(feature = "testkit")]
     replay_metrics: ReplayMetrics,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often a timestamp was looked up, for the bound of a search.
+    static TIMESTAMPS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 impl MoveTree {
@@ -322,20 +337,21 @@ impl MoveTree {
     }
 
     fn run(&mut self, event: &TreeEvent, entry: Entry<'_>) -> Result<(), ApplyError> {
-        let pending = self.record(event, entry)?;
-        Ok(self.place(pending)?)
+        self.counting(|tree, metrics| {
+            let pending = tree.record(event, entry, metrics)?;
+            Ok(tree.place(pending, metrics)?)
+        })
     }
 
-    /// Validates `event` and brings everything but `tree` and `log` up to
-    /// date with it (invariants 1 to 3). Reads neither of the two.
-    fn record(&mut self, event: &TreeEvent, entry: Entry<'_>) -> Result<Pending, ApplyError> {
-        // A copy, written back on every answer: the counters are cumulative,
-        // and a call that panics keeps the counts before it.
+    /// Runs `f` with the replica's counters. It works on a copy, written
+    /// back on every answer: the counters are cumulative, and a call that
+    /// panics keeps the counts before it.
+    fn counting<T>(&mut self, f: impl FnOnce(&mut Self, &mut ReplayMetrics) -> T) -> T {
         #[cfg(feature = "testkit")]
         let mut metrics = self.replay_metrics.clone();
         #[cfg(not(feature = "testkit"))]
         let mut metrics = ReplayMetrics::default();
-        let result = self.record_event(event, entry, &mut metrics);
+        let result = f(self, &mut metrics);
         #[cfg(feature = "testkit")]
         {
             self.replay_metrics = metrics;
@@ -343,7 +359,11 @@ impl MoveTree {
         result
     }
 
-    fn record_event(
+    /// Validates `event` and records it: invariant 1, its [`ControlOp`] and
+    /// `listed_by`. What follows from it for `effective`, the undone bits,
+    /// `tree` and `log` is [`MoveTree::place`]'s, or a [`TreeLoad`]'s for
+    /// all events together.
+    fn record(
         &mut self,
         event: &TreeEvent,
         entry: Entry<'_>,
@@ -368,15 +388,16 @@ impl MoveTree {
                 Pending::Move(self.record_move(event, m, child, lamport))
             }
             TreeOp::Undo { target } => {
-                let covers = self.cover(event, target, lamport, entry, metrics)?;
+                let fresh = self.cover(event, target, lamport, entry, metrics)?;
                 self.register(event, lamport, Kind::Control)?;
-                Pending::Bits(self.record_control(event, ControlOp::Undo { covers })?)
+                self.record_undo(event, target, lamport, self.keep(&fresh));
+                Pending::Undo(fresh)
             }
             TreeOp::Revert { targets } => {
                 self.check_revert(event, targets, lamport, entry, metrics)?;
                 self.register(event, lamport, Kind::Control)?;
-                let targets = targets.clone();
-                Pending::Bits(self.record_control(event, ControlOp::Revert { targets })?)
+                self.record_revert(event, targets)?;
+                Pending::Revert(event.id)
             }
         })
     }
@@ -390,6 +411,7 @@ impl MoveTree {
             lamport,
             parents: event.parents.clone(),
             kind,
+            undone_by: 0,
         });
         Ok(())
     }
@@ -492,64 +514,6 @@ impl MoveTree {
             }
         }
         Ok(child)
-    }
-
-    /// V1 for an `Undo`: the moves it covers, or `EmptyUndo` if none.
-    ///
-    /// Cost: [`MoveTree::past_from`] from the smallest Lamport number among
-    /// the intent's moves, plus one scan of those moves (`c` of them, over
-    /// the whole replica, not only the replay past) with an O(log n) lookup
-    /// each: O((P + E + c) log n).
-    ///
-    /// A move `o` is covered iff `key(o) = target` and `o` is in the
-    /// `Undo`'s replay past (§1; no horizon in rules v1). Control ops are
-    /// never in `by_intent`, so they are never covered.
-    fn cover(
-        &self,
-        event: &TreeEvent,
-        target: &IntentKey,
-        lamport: u64,
-        entry: Entry<'_>,
-        metrics: &mut ReplayMetrics,
-    ) -> Result<Vec<OpId>, ApplyError> {
-        let candidates = self.by_intent.get(target).map_or(&[][..], Vec::as_slice);
-        let admission = entry.judges();
-        let mut covers = Vec::new();
-        match entry {
-            // The checked entry places the cover as the trusted entry does:
-            // one question per candidate, each with its Lamport guard.
-            Entry::Checked(past) | Entry::Admitted(past) => {
-                for &candidate in candidates {
-                    if metrics.question(past, event.id, candidate)? {
-                        let covered = self
-                            .events
-                            .get(&candidate)
-                            .ok_or("tree cover: move missing")?;
-                        if covered.lamport >= lamport {
-                            return Err("tree cover: move Lamport order".into());
-                        }
-                        covers.push(candidate);
-                    }
-                }
-            }
-            Entry::Walking => {
-                if let Some(floor) = candidates.iter().map(|o| self.events[o].lamport).min() {
-                    let found = self.past_from(&event.parents, floor, WalkSource::Cover, metrics);
-                    covers.extend(candidates.iter().copied().filter(|o| found.contains(o)));
-                }
-            }
-        }
-        if admission {
-            metrics.judgment();
-        }
-        if covers.is_empty() {
-            return Err(if admission {
-                ReplayError::EmptyUndo(event.id).into()
-            } else {
-                "tree cover: empty cover".into()
-            });
-        }
-        Ok(covers)
     }
 
     /// V1 for a `Revert`: one or more strictly ascending targets, each a
@@ -699,34 +663,50 @@ impl MoveTree {
     }
 
     fn ts(&self, op: OpId) -> Timestamp {
+        #[cfg(test)]
+        TIMESTAMPS_READ.set(TIMESTAMPS_READ.get() + 1);
         (self.events[&op].lamport, op)
     }
 
-    /// Brings `log` and `tree` up to date with a recorded event, by
-    /// undo–do–redo (Kleppmann et al. Fig. 4 lines 42–49, §3.4).
+    /// Brings the rest of the state up to date with a recorded event: the
+    /// undone bits, then `log` and `tree` by undo–do–redo (Kleppmann et al.
+    /// Fig. 4 lines 42–49, §3.4).
     ///
     /// For a move, with `k` = the number of logged moves with a greater
     /// timestamp: the record is inserted at index `k` as `Filtered` (true of
     /// the current tree, which does not reflect it yet), which keeps
     /// invariant 4, and [`MoveTree::replay_prefix`]`(k + 1)` undoes the `k`
     /// newer moves and redoes them after it. For a control op, the log is
-    /// replayed from the smallest changed timestamp, inclusive; when no bit
-    /// changed, the tree and the log stay as they are.
-    fn place(&mut self, pending: Pending) -> Step<()> {
-        let k = match pending {
+    /// replayed from the smallest timestamp whose undone bit changed,
+    /// inclusive; when no bit changed, the tree and the log stay as they are.
+    fn place(&mut self, pending: Pending, metrics: &mut ReplayMetrics) -> Step<()> {
+        let changed = match pending {
             Pending::Move(entry) => {
                 // Invariant 4 makes `ts > t` a prefix of the log. `ts` itself
                 // is not logged (the duplicate check), so no entry equals it.
                 let k = self.log.partition_point(|logged| logged.ts > entry.ts);
                 self.log.insert(k, entry);
-                k + 1
+                return self.replay_live(k + 1);
             }
+            Pending::Undo(fresh) => {
+                let mut before = BTreeMap::new();
+                let covered = fresh.moves(&self.by_intent);
+                turn(&mut self.events, covered, true, &mut before)?;
+                self.earliest_change(before)
+            }
+            Pending::Revert(id) => self.cancel(id, metrics)?,
+        };
+        match changed {
             // Invariant 4: the entries with `ts ≥ t0` are a prefix, and `t0`
             // itself is logged, so the prefix is non-empty.
-            Pending::Bits(Some(t0)) => self.log.partition_point(|entry| entry.ts >= t0),
-            Pending::Bits(None) => return Ok(()),
-        };
-        // A live event's failure is reported at that event.
+            Some(t0) => self.replay_live(self.log.partition_point(|entry| entry.ts >= t0)),
+            None => Ok(()),
+        }
+    }
+
+    /// [`MoveTree::replay_prefix`] for one event, whose failure is reported
+    /// at that event.
+    fn replay_live(&mut self, k: usize) -> Step<()> {
         self.replay_prefix(k).map_err(|corrupt| corrupt.reason)
     }
 
@@ -746,13 +726,19 @@ impl MoveTree {
             author: event.author,
             intent: event.intent,
         };
-        // IDs of one intent can arrive in any order; keep them ascending.
+        // Moves of one intent can arrive in any order; keep them ascending
+        // in `ts`. The common case, a move newer than all, compares once.
+        let ts = (lamport, event.id);
+        let older = |o: &OpId| (self.events[o].lamport, *o) < ts;
         let moves = self.by_intent.entry(key).or_default();
-        let at = moves.partition_point(|&o| o < event.id);
+        let at = match moves.last() {
+            Some(last) if !older(last) => moves.partition_point(older),
+            _ => moves.len(),
+        };
         moves.insert(at, event.id);
 
         LogMove {
-            ts: (lamport, event.id),
+            ts,
             undo: Undo::Filtered,
             new_parent: m.new_parent,
             // The log owns its copy of the name: the event is only
@@ -762,36 +748,33 @@ impl MoveTree {
         }
     }
 
-    /// Records a validated control op (spec §4, incremental semantics) and
-    /// returns the smallest timestamp whose undone bit it changed.
-    ///
-    /// 1. Record it, effective: no applied op lists it yet, because a
-    ///    `Revert` lists only ops in its past.
-    /// 2. Recompute effectiveness below it ([`MoveTree::propagate`]).
-    /// 3. Move every `Undo` whose effectiveness changed (the new one
-    ///    included) into or out of `covering`, and compare each touched
-    ///    move's undone bit before and after the whole event, so that an
-    ///    op that flips back within one event counts as unchanged.
-    fn record_control(&mut self, event: &TreeEvent, op: ControlOp) -> Step<Option<Timestamp>> {
-        let mut changed_undos = Vec::new();
-        let mut work = BTreeSet::new();
-        match &op {
-            ControlOp::Undo { .. } => changed_undos.push((event.id, true)),
-            ControlOp::Revert { targets } => {
-                for &t in targets {
-                    let listed_by = &mut self
-                        .controls
-                        .get_mut(&t)
-                        .ok_or("tree list: target control lookup")?
-                        .listed_by;
-                    // Listers arrive in any order; keep them ascending, so
-                    // that the state does not depend on the delivery order.
-                    let at = listed_by.partition_point(|&r| r < event.id);
-                    listed_by.insert(at, event.id);
-                    work.insert(self.ts(t));
-                }
-            }
+    /// Records a validated `Undo`.
+    fn record_undo(&mut self, event: &TreeEvent, target: &IntentKey, lamport: u64, cover: Cover) {
+        self.insert_control(event, ControlOp::Undo { cover });
+        let newest = self.newest_undo.entry(*target).or_insert(event.id);
+        if (self.events[&*newest].lamport, *newest) < (lamport, event.id) {
+            *newest = event.id;
         }
+    }
+
+    /// Records a validated `Revert`, and lists it with its targets.
+    fn record_revert(&mut self, event: &TreeEvent, targets: &[OpId]) -> Step<()> {
+        for t in targets {
+            let target = self.controls.get_mut(t);
+            let listed_by = &mut target.ok_or("tree list: target control lookup")?.listed_by;
+            // Listers arrive in any order; keep them ascending, so that the
+            // state does not depend on the delivery order.
+            let at = listed_by.partition_point(|&r| r < event.id);
+            listed_by.insert(at, event.id);
+        }
+        let targets = targets.to_vec();
+        self.insert_control(event, ControlOp::Revert { targets });
+        Ok(())
+    }
+
+    /// A new control op is effective: no applied op lists it yet, because a
+    /// `Revert` lists only ops in its past.
+    fn insert_control(&mut self, event: &TreeEvent, op: ControlOp) {
         self.controls.insert(
             event.id,
             Control {
@@ -801,39 +784,45 @@ impl MoveTree {
                 effective: true,
             },
         );
-        self.propagate(work, &mut changed_undos);
+    }
 
-        // Undone bit of every touched move before this event.
-        let mut before: BTreeMap<OpId, bool> = BTreeMap::new();
-        for (u, effective) in changed_undos {
-            let ControlOp::Undo { covers } = &self.controls[&u].op else {
-                unreachable!("only Undos are recorded as changed")
+    /// Brings `effective` and the undone bits up to date with the recorded
+    /// `Revert` `id` (spec §4, incremental semantics), and returns the
+    /// smallest timestamp whose undone bit it changed.
+    ///
+    /// It recomputes effectiveness below `id` ([`MoveTree::propagate`]) and
+    /// counts every `Undo` whose value changed. The bits are compared
+    /// before and after the whole event, so that a move that flips back
+    /// within one event counts as unchanged.
+    fn cancel(&mut self, id: OpId, metrics: &mut ReplayMetrics) -> Step<Option<Timestamp>> {
+        let ControlOp::Revert { targets } = &self.controls[&id].op else {
+            return Err("tree cancel: not a revert");
+        };
+        let work = targets.iter().map(|&t| self.ts(t)).collect();
+        let mut before = BTreeMap::new();
+        for (undo, effective) in self.propagate(work) {
+            let ControlOp::Undo { cover } = &self.controls[&undo].op else {
+                return Err("tree cancel: not an undo");
             };
-            for &o in covers {
-                before
-                    .entry(o)
-                    .or_insert_with(|| self.covering.contains_key(&o));
-                let set = self.covering.entry(o).or_default();
-                if effective {
-                    set.insert(u);
-                } else {
-                    set.remove(&u);
-                }
-                if set.is_empty() {
-                    self.covering.remove(&o);
-                }
-            }
+            let covered = self.covered_exactly(undo, cover, metrics)?;
+            turn(&mut self.events, covered, effective, &mut before)?;
         }
-        Ok(before
+        Ok(self.earliest_change(before))
+    }
+
+    /// The smallest timestamp among the moves whose undone bit is no longer
+    /// the one in `before`.
+    fn earliest_change(&self, before: BTreeMap<OpId, bool>) -> Option<Timestamp> {
+        before
             .into_iter()
-            .filter(|&(o, was)| self.covering.contains_key(&o) != was)
+            .filter(|(o, was)| (self.events[o].undone_by > 0) != *was)
             .map(|(o, _)| self.ts(o))
-            .min())
+            .min()
     }
 
     /// Recomputes `effective` for the control ops in `work` and, where one
-    /// changes, for its targets, transitively. Pushes each `Undo` whose
-    /// value changed, with the new value, onto `changed_undos`.
+    /// changes, for its targets, transitively. Returns each `Undo` whose
+    /// value changed, with the new value.
     ///
     /// Pre: invariant 2 holds except for the ops in `work`, which are the
     /// targets of the one new `Revert`, and their own targets, recursively.
@@ -846,7 +835,8 @@ impl MoveTree {
     /// most once, after all of its listers have their final values, and
     /// only where a value changed is the change propagated (spec §3.3,
     /// applied to the tree).
-    fn propagate(&mut self, mut work: BTreeSet<Timestamp>, changed_undos: &mut Vec<(OpId, bool)>) {
+    fn propagate(&mut self, mut work: BTreeSet<Timestamp>) -> Vec<(OpId, bool)> {
+        let mut changed_undos = Vec::new();
         while let Some((_, c)) = work.pop_last() {
             let control = &self.controls[&c];
             let effective = !control.listed_by.iter().any(|r| self.controls[r].effective);
@@ -864,6 +854,7 @@ impl MoveTree {
                 }
             }
         }
+        changed_undos
     }
 
     /// Undoes `log[0..k]`, greatest first, then redoes it smallest first
@@ -891,9 +882,11 @@ impl MoveTree {
         for entry in self.log.range(..k) {
             undo_op(&mut self.tree, entry);
         }
+        // A tree without control ops, the common case, needs no lookup.
+        let undone = |o| !self.controls.is_empty() && self.events[&o].undone_by > 0;
         for i in (0..k).rev() {
             let entry = &mut self.log[i];
-            if self.covering.contains_key(&entry.ts.1) {
+            if undone(entry.ts.1) {
                 entry.undo = Undo::Filtered;
             } else {
                 // `do_op` takes the move by value, so move the name out of
@@ -919,9 +912,13 @@ impl MoveTree {
         // Targets have smaller timestamps, so they are computed first.
         order.sort_unstable();
         let mut reach: BTreeMap<OpId, BTreeSet<OpId>> = BTreeMap::new();
+        // A read does not count.
+        let mut metrics = ReplayMetrics::default();
         for (_, c) in order {
             let set = match &self.controls[&c].op {
-                ControlOp::Undo { covers } => covers.iter().copied().collect(),
+                ControlOp::Undo { cover } => {
+                    self.covered(c, cover, &mut metrics).into_iter().collect()
+                }
                 ControlOp::Revert { targets } => targets
                     .iter()
                     .flat_map(|t| reach[t].iter().copied())
@@ -938,18 +935,20 @@ impl MoveTree {
 ///
 /// [`MoveTree::apply_admitted`] undoes and redoes every move newer than the
 /// one it applies, and every move since the earliest one an `Undo` or a
-/// `Revert` touches. No event asks what the tree looks like, though: the
-/// checks and the undone bits read the applied events and the control ops
-/// alone. So a load records the events in the order they come, collects the
-/// moves, and [`TreeLoad::finish`] sorts and places them with their final
-/// bits. Invariant 5 of [`MoveTree`] defines the tree and the log by the set
-/// of events, so the result is the replica that `apply` would have built.
+/// `Revert` touches, and it counts every `Undo` for each move it covers. No
+/// event asks what the tree looks like, though, nor which moves are undone:
+/// the checks read the applied events alone. So a load records the events in
+/// the order they come and collects the moves, and [`TreeLoad::finish`]
+/// counts once and places each move with its final bit. The invariants of
+/// [`MoveTree`] define the whole state by the set of events, so the result
+/// is the replica that `apply` would have built.
 ///
 /// The type exists so that nobody can read a tree that is not placed yet.
 #[derive(Default)]
 pub struct TreeLoad {
-    /// Invariants 1, 2 and 3 hold. `tree` is empty, and `log` has one
-    /// `Filtered` entry per move, in arrival order.
+    /// Invariant 1 holds, and `listed_by` is complete. Nothing else is
+    /// worked out: `tree` is empty, `log` has one `Filtered` entry per move,
+    /// in arrival order.
     loading: MoveTree,
 }
 
@@ -964,32 +963,50 @@ impl TreeLoad {
     ) -> Result<(), LogCorrupt> {
         let pending = self
             .loading
-            .record(event, Entry::Admitted(past))
+            .counting(|tree, metrics| tree.record(event, Entry::Admitted(past), metrics))
             .map_err(|error| error.corrupt(event.id))?;
         match pending {
             Pending::Move(entry) => self.loading.log.push_back(entry),
-            // `finish` reads the final bits.
-            Pending::Bits(_) => {}
+            // `finish` counts them all.
+            Pending::Undo(_) | Pending::Revert(_) => {}
         }
         Ok(())
     }
 
-    /// Sorts the moves and places each of them once.
+    /// Counts the undos once, sorts the moves and places each of them once.
     ///
     /// With `n` moves, `N` placed nodes and depth `d`: O(n log n) to sort in
     /// place and O(n · (d + 1) · log N) to place. An error names the move
-    /// that could not be placed; no log gives one, because `do_op` keeps the
-    /// tree acyclic.
-    pub fn finish(self) -> Result<MoveTree, LogCorrupt> {
-        let mut tree = self.loading;
+    /// that could not be placed, or the `Undo` whose cover does not hold; no
+    /// log gives one, because `do_op` keeps the tree acyclic and `past` was
+    /// exact.
+    pub fn finish(mut self) -> Result<MoveTree, LogCorrupt> {
+        self.settle_and_place()?;
+        Ok(self.loading)
+    }
+
+    /// [`TreeLoad::finish`], with the counters of the whole load whether it
+    /// succeeds or not.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn finish_counted(
+        mut self,
+    ) -> (Result<MoveTree, LogCorrupt>, crate::testkit::ReplayCounters) {
+        let placed = self.settle_and_place();
+        let counters = self.replay_counters();
+        (placed.map(|()| self.loading), counters)
+    }
+
+    fn settle_and_place(&mut self) -> Result<(), LogCorrupt> {
+        let tree = &mut self.loading;
+        tree.counting(|tree, metrics| tree.settle(metrics))?;
         // Invariant 4: strictly descending, since op IDs are unique.
         tree.log
             .make_contiguous()
             .sort_unstable_by_key(|entry| Reverse(entry.ts));
         // The empty tree and a log of `Filtered` entries are one sorted
         // replay, with every move undone: what `replay_prefix` starts from.
-        tree.replay_prefix(tree.log.len())?;
-        Ok(tree)
+        tree.replay_prefix(tree.log.len())
     }
 
     /// Diagnostics, as [`MoveTree::replay_counters`].
@@ -1026,7 +1043,10 @@ impl TreeReplica for MoveTree {
     ///   log insert at `k = 0`, the in-order case;
     /// - a control op: effectiveness propagation over the control ops it
     ///   reaches through `Revert` chains, then the bits of the moves of the
-    ///   changed `Undo`s, then a replay as for a move, or none.
+    ///   changed `Undo`s, then a replay as for a move, or none. Each changed
+    ///   `Undo` with a long cover that is no longer complete takes one walk
+    ///   of its past, O((P + E + b + log n) log n) with `b` the moves of its
+    ///   intent up to the newest covered one ([`MoveTree::covered`]).
     ///
     /// Worst cases the bounds above do not make small (derived from the
     /// loops, not measured):
@@ -1050,12 +1070,21 @@ impl TreeReplica for MoveTree {
     }
 
     fn undone(&self) -> Vec<UndoneOp> {
-        self.covering
-            .iter()
-            .map(|(&op, by)| UndoneOp {
-                op,
-                covered_by: by.iter().copied().collect(),
-            })
+        let mut undone: BTreeMap<OpId, Vec<OpId>> = BTreeMap::new();
+        // A read does not count.
+        let mut metrics = ReplayMetrics::default();
+        for (&id, control) in &self.controls {
+            if let ControlOp::Undo { cover } = &control.op
+                && control.effective
+            {
+                for o in self.covered(id, cover, &mut metrics) {
+                    undone.entry(o).or_default().push(id);
+                }
+            }
+        }
+        undone
+            .into_iter()
+            .map(|(op, covered_by)| UndoneOp { op, covered_by })
             .collect()
     }
 
@@ -1074,6 +1103,27 @@ impl TreeReplica for MoveTree {
             })
             .collect()
     }
+}
+
+/// Counts one `Undo` in or out for the moves it covers. `before` keeps the
+/// undone bit that each of them had before the first change.
+fn turn(
+    events: &mut BTreeMap<OpId, Applied>,
+    covered: impl IntoIterator<Item = OpId>,
+    effective: bool,
+    before: &mut BTreeMap<OpId, bool>,
+) -> Step<()> {
+    for o in covered {
+        let applied = events.get_mut(&o).ok_or("tree undo: move missing")?;
+        let count = &mut applied.undone_by;
+        before.entry(o).or_insert(*count > 0);
+        if effective {
+            cover::add(count, 1)?;
+        } else {
+            *count = count.checked_sub(1).ok_or("tree undo: count underflow")?;
+        }
+    }
+    Ok(())
 }
 
 /// The node a move acts on: the named node, or, for a creating move, the
