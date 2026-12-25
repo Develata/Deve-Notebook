@@ -804,7 +804,28 @@ cargo check --locked -p deve-editor --target aarch64-apple-ios
 cargo tree --locked -p deve-editor -e normal --target all --prefix none
 ```
 
-The last one lists no crate whose name begins with `deve-` other than `deve-editor` (and later `deve-render`), and no `redb`.
+The last command lists `deve-editor` and `deve-render` as the only crates
+whose names start with `deve-`, and no `redb`.
+
+### An outside render host (ADR 0026)
+
+Run `python3 scripts/check-render-host.py --controls` at the repository
+root with Python 3.11 or newer and the dependencies cached. A temporary
+Cargo package is needed to select the two libraries without features or
+test dependencies from the rest of the workspace. Its two direct dependencies
+are the public editor with layout and the renderer. It uses the repository's
+lock as a seed, rejects new pins, and builds offline with its own lock.
+There is no additional product dependency.
+
+The [check](../../scripts/check-render-host.py) prints the all-target
+tree, including build and test dependencies, and refuses `deve-core`,
+`deve-ledger` and `redb`. It runs the public pane tests and the two
+in-memory hosts in the same test binary on the native platform. The controls
+add an actual Windows-only dependency and run with layout disabled. The
+latter can return success with just the four host tests. The check requires
+named cases from both groups. With both groups, 22 passed on macOS arm64
+on 2026-12-25. A tree for all targets does not run their native input
+methods. This is a library check. The joint matrix row belongs to 6a.
 
 ## Planned rows
 
@@ -838,7 +859,7 @@ Outside this item's files:
 
 1. **`docs/work/6a.md`,** the phase plan that the acceptance lint needs, and the `due` entry.
 2. **Where Deve's adapter lives.** It needs `deve-editor` and `deve-protocol`, and the desktop, Android and iOS clients share it (ADR 0024, decision 2). Neither crate may depend on the other, so it is either a new small crate or a module of the first shared client crate. A new crate needs a reason in a work item. `E5` can start in the tests of whichever is chosen.
-3. **The outside host fixture** of ADR 0026's gate links the renderer too, so it belongs to 6a as a whole.
+3. **The outside host fixture** of ADR 0026's gate links the renderer too. Its [library check](#an-outside-render-host-adr-0026) is built. Registration belongs to 6a as a whole.
 4. **The device-signed adapter** (["Device-signed mode is open"](#device-signed-mode-is-open)) needs an item of its own in Phase 5 or 6, and with it `Waiting`.
 5. **S2 §1.7 rule 2** gets the exception for an editor's requests, which are kept only while the editor runs (D126 (5)). P7 writes it. ADR 0024 decision 6 already has its new sentence.
 
