@@ -1246,7 +1246,7 @@ Codex reviewed Claude's `0288e6fbc` on 2026-12-25. The review was read-only. Cod
 
 ### The integrated editor
 
-Qwen4-Max through Qoder, requested at xhigh, independently read the repairs on `f15950ee8`, `9086edcda` and `6fc4034b7`. The first review led to the closing test above. No blocker remained in these deltas. These were static reviews. The Unicode comparison uses a fixed dictionary of pieces plus long runs. The largest position is covered by arithmetic tests. The old mutation suites have not all been repeated. The socket checks above cover a subset of E5. Integrating the renderer and running the workspace gates are separate steps.
+Qwen4-Max through Qoder, requested at xhigh, independently read the repairs on `f15950ee8`, `9086edcda` and `6fc4034b7`. The first review led to the closing test above. No blocker remained in these deltas. These were static reviews. The Unicode differential also compares every scalar position in 200 fixed-seed strings of arbitrary scalars mixed with marks, punctuation, Han characters and line breaks. The reference segments the whole string. It derives the caret, line limits and adjacent break separately and checks movement, selection segments and deletion reach in both directions. The largest position is covered by arithmetic tests. The old mutation suites have not all been repeated. The socket checks above cover a subset of E5. The integrated editor passed 164 crate tests, host clippy, Wasm and iOS compilation and the dependency check. Renderer integration and workspace gates are separate steps.
 
 ## Record: the reviews of 2026-12-25
 
