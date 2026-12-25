@@ -172,3 +172,62 @@ case `ru_maxrss` was 240,058,368. A single measurement per cell
 cannot estimate a tail probability. The checker rejected three
 controls. SHA-256 of `p5/hidden_order.json` is
 `fd4dff3b5a2545dc30cf4cb03c2a99d0725d6fdf104946d5939ad1b02837b329`.
+
+## A and H12, Linux
+
+The host had CPUs 0 and 1, 512,000,000 bytes and zero swap. The driver
+and owner were outside its cgroup. Four people and eight agents shared
+one signer across twelve connections, with eight hot and 10,000 cold
+documents. Budgets were 96 MiB for judging and 80 MiB for views
+(D110). After 120 seconds of warmup the measured interval was 1,800
+seconds. There were 196 power samples at most 11 seconds apart.
+
+**R2 passed.** Host high water went from 214,384,640 to 389,779,456,
+leaving 10,220,544 below the 400,000,000 line. Cgroup peak usage
+reached 512,000,000, with 38,814 `max` events and zero OOMs or OOM
+kills. RSS and cgroup usage measure different costs. There were
+19,097 host readings. The logN = 17 unlock had 65 paired readings.
+Host peak during it was 374,349,824 and owner peak was 136,769,536.
+The maximum of the paired sums was 511,119,360. The probes before
+and after it each saw twelve connections.
+
+**R3 missed.** The proposed line is 16 ms for answer p95 from the
+scheduled time. Of 29,941 attempted commands 29,940 committed and one
+long branch got `GapBroken`. The timed window includes 28,159 committed
+answers. The checks found no mismatching watched document or import
+and no unpublished operation. The four viewers had no backlog at the end.
+
+| Keystroke sample | Count | Mean | p50 | p95 | p99 | Maximum |
+|---|---:|---:|---:|---:|---:|---:|
+| Scheduled to answer | 24,270 | 8.582 | 5.770 | 31.192 | 54.843 | 235.175 |
+| Sent to answer | 24,270 | 8.078 | 5.639 | 31.120 | 40.113 | 230.796 |
+| Scheduled to viewer | 24,270 | 12.459 | 6.661 | 61.106 | 93.918 | 241.647 |
+| Sent to viewer | 24,270 | 11.955 | 6.532 | 58.897 | 83.639 | 239.077 |
+| Scheduled to viewer during imports | 2,487 | 63.495 | 60.264 | 104.671 | 143.680 | 241.321 |
+
+The five nonoverlapping imports took 179.577 seconds together (9.98%
+of the window). Their 611,735 frames, 215,989,367 bytes, went in 9,571
+entries. The longest entry took 185.062 ms. Keystrokes scheduled
+during these intervals account for 10.25% of viewer samples and 52.22%
+of their summed latency. The remaining 21,783 averaged 6.633 ms by
+subtraction of sums.
+
+The import subset alone forces a viewer p95 of at least 60.263703 ms.
+For nearest rank, 1,244 of its values are at least the median. The
+95th percentile over 24,270 samples is the 1,214th largest. This holds
+even if all observations outside these intervals were zero. It makes
+no causal attribution. Answer timing has no import breakdown in this
+build. The scheduled and sent answer sums differ by 0.504 ms per
+keystroke on average. Even from send the answer p95 exceeds the line.
+
+**After the load.** High water just before stress was 407,920,640 after
+the independent check. The twelve clients each wrote 2,093,056 text
+bytes in two ops and read back their documents. None was refused.
+High water reached 443,162,624. This extra load is outside R2. The
+resulting ledger for B and C is 2,281,705,472 bytes.
+
+| File | SHA-256 |
+|---|---|
+| `p6/ipc_host_tail_latency.json` | `44a5700045ea80e8c98136a5d19435826ad762622bd87555908c0494b110acb3` |
+| `p6/linux/ipc_joint_unlock_measurement.json` | `f7f16d6926390305a8e3a44c9c1f6526232e81e22ff7f9c5fe34c0e9683952fc` |
+| Ledger after A | `cd7b030379beeeaba35e0e6f508ac2aade20a7b59ff859970e1cbc382aab29ac` |
