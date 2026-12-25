@@ -9,7 +9,7 @@ use std::ops::Range;
 use crate::{
     fonts::{Fonts, Wanted, WantedId},
     geometry::Length,
-    math::{Definitions, Engine, Request},
+    math::{Definitions, Engine, Request, Uses},
     settings::{Metrics, Mode, Settings, Type},
     shown::{Around, Base, Look, Object, Shown, Thing, is_silent},
     source::model::{Alert, Body, Kind, What, Within},
@@ -206,8 +206,7 @@ pub(crate) fn lay_out(
             definitions: area.definitions,
             source: tex,
             display,
-            // Until R8 every formula counts from 1.
-            taken: 0,
+            uses: &Uses::default(),
         };
         math.formula(request, &|c| host.host_glyph(c))
     };

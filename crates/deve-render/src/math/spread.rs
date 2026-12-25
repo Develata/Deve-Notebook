@@ -13,7 +13,7 @@ use ratex_layout::{LayoutBox, layout_box::BoxContent};
 use ratex_parser::{ParseNode, parse_node::ArrayTag};
 use ratex_types::color::Color;
 
-use super::tree;
+use super::{names::is_label, tree};
 
 /// The least distance of a formula from its number (`\mintagsep`).
 const BEFORE_NUMBER: f64 = 0.5;
@@ -164,7 +164,8 @@ impl Spread {
     /// text in such a place stays in its row, and [`tree::correct`] finds it.
     pub fn take(nodes: &mut [ParseNode], wide: Option<Wide>, display: bool) -> Option<Self> {
         let mut nodes = nodes.iter_mut();
-        let mut next = || nodes.find(|node| !matches!(node, ParseNode::Tag { .. }));
+        let is_aside = |node: &ParseNode| matches!(node, ParseNode::Tag { .. }) || is_label(node);
+        let mut next = || nodes.find(|node| !is_aside(node));
         let (first, second) = (next(), next());
         let Some(ParseNode::Array {
             body,
@@ -214,6 +215,11 @@ impl Spread {
             keep(tags, &gone);
         }
         Some(Self { wide, texts })
+    }
+
+    /// Whether all rows have one number, that of the last one.
+    pub fn has_one_number(&self) -> bool {
+        self.wide == Some(Wide::Multline)
     }
 
     /// The words of its texts.

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::{document, settings};
 use crate::{
     changes::{Affinity, Pos},
-    math::{Engine, Formula},
+    math::{Engine, Formula, Uses},
     settings::Mode::{self, Live, Preview, Source},
     shown::{Around, Shown, Thing, Way, is_silent},
     source::tests::{any_text, runner},
@@ -21,7 +21,7 @@ fn shown(text: &str, mode: Mode) -> Vec<Shown> {
             definitions: &none,
             source,
             display,
-            taken: 0,
+            uses: &Uses::default(),
         };
         math.formula(request, &|_| None)
     };

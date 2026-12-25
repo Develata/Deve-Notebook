@@ -596,7 +596,7 @@ an image by https: never in wanted; Blocked, with a load action; on the gesture
 - **Showing newer source while a parse or a formula is late** (D66) is *not offered,* and no such delay is reported. `edit` returns when the blocks are there, and `update` when every formula on screen is read and laid out; until then the old text is on screen. `Document` does not know `View` or `Resources`, so a host can run `edit` on another thread, but it cannot show the new text meanwhile.
 - **An edited diagram outside of its companion** has the size of a placeholder until its new picture is there, so the text below moves twice. This is what the other pane of split mode shows. Only the companion keeps the last picture.
 - **A link in a formula whose box is empty** has no rectangle, such as `\href{u}{\smash{x}}` and `\href{u}{\mathllap{x}}`: the sign is drawn and links to nothing. RaTeX's display list does not say which signs lie in which rectangle, so the ink cannot stand in for the box without a pass of its own.
-- **A long `\tag` names nothing:** one of more than 1,024 nodes, or nested deeper than 32. The references of one formula put in 16,384 nodes together, and the others are red. Otherwise a long tag and some thousand references to it would take gigabytes.
+- **A long `\tag` names nothing:** one of more than 1,024 nodes, or nested deeper than 32. The references of one formula put in 16,384 nodes together, and the others are red. Otherwise one formula with the 1,000 references that RaTeX allows could take hundreds of megabytes.
 - **A label between a sign and its exponent,** as in `x\label{a}^2`, sets the exponent beside an empty group. The place is slightly another one.
 - **Glyph measurements from the host** (ADR 0026, "One layout") are *not offered.*
 
@@ -779,7 +779,7 @@ The corpus is the 115 formulas of [the coverage study](../research/2026-12-21-ma
 
 ### Tests of R2
 
-- **Recovery,** `tests/recovery.rs`: exact pictures and exact numbers of readings for what is unknown, open, missing or unreadable. Of the 7,375 beginnings of the corpus formulas, as they appear while one types, 6,167 put something on the page that is not red: 936 without a mark and 5,231 with one. 25 are right and draw nothing, and 1,183 are shown as source. No one takes more than 11 readings. The test asks for exactly these numbers. (The number given before, 6,195, counted those that draw nothing, and lines without a width.)
+- **Recovery,** `tests/recovery.rs`: exact pictures and exact numbers of readings for what is unknown, open, missing or unreadable. Of the 7,375 beginnings of the corpus formulas, as they appear while one types, 6,167 put something on the page that is not red: 936 without a mark and 5,231 with one. 6 are a reference to a label that does not exist, whose key is red. 25 are right and draw nothing, and 1,177 are shown as source. No one takes more than 11 readings. The test asks for exactly these numbers. (The number given before, 6,195, counted those that draw nothing, and lines without a width.)
 - **Fonts and numbers,** `tests/fonts.rs`, `tests/engine.rs`: a font reaches everything inside it, operators keep their space, colours are roles, equation numbers stand aside and are counted, a wrong text of definitions is not used and its error is kept, a formula defines nothing for the next.
 - **Meaning,** `tests/meaning.rs`: `\providecommand` leaves what is defined, in whatever way, and replaces each of the names that LaTeX lacks; all 361 pairs of 19 names of environments; wrong numbers of columns; both ends of a row; one `\tag`; the size of a paired delimiter.
 - **Links,** `tests/links.rs`: targets, classes and rectangles, these against sizes that the source states; a link changes no size; no written colour makes one.
@@ -945,7 +945,7 @@ Written before its code (2026-12-25). "Numbers, labels and references" says what
 | `numbers.rs` | The list of the formulas that take part, and the table that is made from it: the first number of each, and what each label names |
 | `view.rs` | Reads in portions, and finds the blocks that read otherwise |
 
-**From the source to the census.** `\label`, `\ref` and `\eqref` leave a mark in the formula: a node that draws nothing or the red key, with the place of its key in a list. The macro table holds the list, as it holds the open environments, so no character of a key matters. After the reading one pass takes the labels out and gives each to the `\tag` or the number of its row: the innermost row that can have one, or else the `\tag` outside of every environment. This comes before the texts between rows are taken out and before a repaired formula is judged, so that no rule about "the last node" or "an empty cell" sees a label. RaTeX wants `\tag` and `\notag` at the end of their row, so these two read the labels behind them first and put them in front.
+**From the source to the census.** `\label`, `\ref` and `\eqref` leave a mark in the formula: a node that draws nothing or the red key, with the key as its name. The key is one token there, so no character of it matters. After the reading one pass takes the labels out and gives each to the `\tag` or the number of its row: the innermost row that can have one, or else the `\tag` outside of every environment. They have to go: RaTeX draws the `+` of `a+\label{x}b` as a sign and not as an operator if any node stands behind it. RaTeX wants `\tag` and `\notag` at the end of their row, so these two read the labels behind them first and put them in front.
 
 The census is how many numbers there are, for each label the k-th of them or the content of its `\tag`, and the keys that are referred to. It is made from what is drawn: after the one number of `multline` and the rows that are gone. References are still marks then, so no `3` in a tag is taken for a number of RaTeX's. A formula that cannot be read has an empty census.
 
@@ -984,7 +984,7 @@ Between the new list of blocks and the line that stays: up to 64 formulas are re
 - **Ends:** `advance` with nothing left is followed by an exact `update`, for any size of the portions.
 - **Under one stamp** no answer changes while `advance` and `prepare` read.
 - **Counted:** a key in a paragraph reads no formula, one in a formula reads that one once, and a number that changes lays out the blocks that show it and no others.
-- **No panic and no gigabytes:** tags that refer to tags, thousands of references to a long one, keys with any characters.
+- **Bounds:** tags that refer to tags, hundreds of references to a long one, keys with any characters.
 
 ## R4 to R7
 

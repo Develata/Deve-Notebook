@@ -197,9 +197,16 @@ fn a_formula_defines_nothing_for_the_next() {
 #[test]
 fn numbers_stand_aside_and_are_counted() {
     let (mut engine, none) = engine();
+    let after = |taken| Uses {
+        place: Place {
+            taken: Some(taken),
+            again: false,
+        },
+        ..Uses::default()
+    };
     let mut read = |source, taken| {
         let request = Request {
-            taken,
+            uses: &after(taken),
             ..ask(&none, source)
         };
         let formula = engine.formula(request, &bare);
@@ -232,16 +239,6 @@ fn numbers_stand_aside_and_are_counted() {
     assert_eq!(read(r"a\tag*{x}", 0), is("a", "x", 0));
     // Not the whole formula, so the number stays in its place.
     assert_eq!(read(r"x\begin{align}a\end{align}", 0), is("xa(1)", "", 1));
-    // Without an environment the count changes nothing.
-    let before = engine.work();
-    for taken in [0, 1] {
-        let request = Request {
-            taken,
-            ..ask(&none, "a+b")
-        };
-        engine.formula(request, &bare);
-    }
-    assert_eq!(engine.work().hits, before.hits + 1);
 }
 
 /// The numbers are on the lines of their rows, right-aligned in their column.

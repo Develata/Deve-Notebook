@@ -7,7 +7,7 @@ fn read(source: &str) -> (Arc<Formula>, u64) {
     let mut engine = Engine::new(1 << 20);
     let none = engine.definitions("");
     let before = engine.work().parses;
-    let formula = engine.formula(ask(&none, source), &bare);
+    let formula = alone(&mut engine, &none, source);
     (formula, engine.work().parses - before)
 }
 
@@ -144,7 +144,6 @@ fn a_formula_without_anything_to_draw_fails() {
         r"\newcommand",
         r"\color{nocolour}x+y",
         r"\verb|a",
-        r"\ref{a}",
         "}",
         "$",
         "&",
@@ -173,8 +172,10 @@ fn beginnings_are_drawn() {
     for (_, source) in corpus::formulas() {
         for (end, _) in source.char_indices().skip(1) {
             let (formula, parses) = read(&source[..end]);
-            // Drawn is what puts something on the page that is not red.
+            // Drawn is what puts something on the page that is not red, or the
+            // key of a reference alone.
             let has_ink = formula.items.iter().any(|item| item.ink != Ink::Error);
+            let has_ink = has_ink || source[..end].starts_with(r"\eqref");
             let is_drawn = matches!(formula.state, State::Clean | State::Marked);
             assert_eq!(has_ink, is_drawn, "{}", &source[..end]);
             counts[formula.state as usize] += 1;
@@ -183,5 +184,5 @@ fn beginnings_are_drawn() {
     }
     // Clean, marked, blank, failed. A change for the better is one as well, and
     // the work item states these numbers.
-    assert_eq!((counts, most), ([936, 5_231, 25, 1_183], 11));
+    assert_eq!((counts, most), ([936, 5_237, 25, 1_177], 11));
 }

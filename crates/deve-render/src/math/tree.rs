@@ -42,21 +42,21 @@ pub(crate) fn correct<'a>(nodes: impl IntoIterator<Item = &'a mut ParseNode>) ->
     Corrected { wrong, targets }
 }
 
-/// Gives the rows that have a number by themselves those after `taken`, and says
-/// how many there are.
+/// Gives the rows that have a number by themselves those after `taken`, or none
+/// if that is not known, and says how many there are.
 ///
 /// RaTeX has written numbers there, but it also counts the rows with a `\tag`,
 /// which LaTeX does not.
-pub(crate) fn number(nodes: &mut [ParseNode], taken: u32) -> u32 {
-    let mut last = taken;
+pub(crate) fn number(nodes: &mut [ParseNode], taken: Option<u32>) -> u32 {
+    let mut count = 0;
     for node in nodes {
-        number_node(node, &mut last);
+        number_node(node, taken, &mut count);
     }
-    last - taken
+    count
 }
 
-fn number_node(node: &mut ParseNode, last: &mut u32) {
-    children(node, &mut |child, _| number_node(child, last));
+fn number_node(node: &mut ParseNode, taken: Option<u32>, count: &mut u32) {
+    children(node, &mut |child, _| number_node(child, taken, count));
     let ParseNode::Array {
         tags: Some(tags), ..
     } = node
@@ -64,12 +64,32 @@ fn number_node(node: &mut ParseNode, last: &mut u32) {
         return;
     };
     for tag in tags {
-        if let ArrayTag::Explicit(signs) = tag
-            && is_counted(signs)
-        {
-            *last = last.saturating_add(1);
-            *signs = format!("({last})").chars().map(letter).collect();
+        if matches!(tag, ArrayTag::Explicit(signs) if is_counted(signs)) {
+            *count = count.saturating_add(1);
+            *tag = match taken {
+                Some(taken) => {
+                    let number = format!("({})", taken.saturating_add(*count));
+                    ArrayTag::Explicit(number.chars().map(letter).collect())
+                }
+                None => ArrayTag::Auto(false),
+            };
         }
+    }
+}
+
+/// Takes every number and `\tag` out of environments. Whether there was one.
+pub(super) fn drop_numbers(nodes: &mut [ParseNode]) -> bool {
+    let mut found = false;
+    for node in nodes {
+        drop_node(node, &mut found);
+    }
+    found
+}
+
+fn drop_node(node: &mut ParseNode, found: &mut bool) {
+    children(node, &mut |child, _| drop_node(child, found));
+    if let ParseNode::Array { tags, .. } = node {
+        *found |= tags.take().is_some();
     }
 }
 
@@ -208,7 +228,7 @@ pub(super) fn is_blank(node: &ParseNode) -> bool {
 }
 
 /// A node that draws nothing.
-fn blank() -> ParseNode {
+pub(super) fn blank() -> ParseNode {
     group(Vec::new())
 }
 
@@ -487,12 +507,54 @@ fn class_of(family: AtomFamily) -> &'static str {
     }
 }
 
+/// Calls `f` for every row of nodes directly below `node`, but for the cells of
+/// an array, which are groups of their own.
+pub(super) fn lists(node: &mut ParseNode, f: &mut dyn FnMut(&mut Vec<ParseNode>)) {
+    match node {
+        ParseNode::OrdGroup { body, .. }
+        | ParseNode::OperatorName { body, .. }
+        | ParseNode::Text { body, .. }
+        | ParseNode::Color { body, .. }
+        | ParseNode::Styling { body, .. }
+        | ParseNode::Sizing { body, .. }
+        | ParseNode::LeftRight { body, .. }
+        | ParseNode::Phantom { body, .. }
+        | ParseNode::MClass { body, .. }
+        | ParseNode::Href { body, .. }
+        | ParseNode::HBox { body, .. }
+        | ParseNode::Pmb { body, .. }
+        | ParseNode::Html { body, .. }
+        | ParseNode::HtmlMathMl { html: body, .. }
+        | ParseNode::Op {
+            body: Some(body), ..
+        } => f(body),
+        ParseNode::MathChoice {
+            display,
+            text,
+            script,
+            scriptscript,
+            ..
+        } => [display, text, script, scriptscript]
+            .into_iter()
+            .for_each(f),
+        ParseNode::Tag { body, tag, .. } => [body, tag].into_iter().for_each(f),
+        ParseNode::Array { tags, .. } => {
+            for tag in tags.iter_mut().flatten() {
+                if let ArrayTag::Explicit(tag) = tag {
+                    f(tag);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Calls `f` for every node directly below `node`, and tells it whether that is
 /// the whole of an argument, and not a part of a row.
 ///
 /// The cases follow the walk in RaTeX's `stack_safety.rs` (ratex-parser 0.1.16,
 /// MIT, see licenses/LICENSE-RaTeX).
-fn children(node: &mut ParseNode, f: &mut dyn FnMut(&mut ParseNode, bool)) {
+pub(super) fn children(node: &mut ParseNode, f: &mut dyn FnMut(&mut ParseNode, bool)) {
     match node {
         ParseNode::OrdGroup { body, .. }
         | ParseNode::OperatorName { body, .. }

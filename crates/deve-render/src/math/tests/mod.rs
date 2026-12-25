@@ -7,12 +7,13 @@ mod fonts;
 mod hostile;
 mod links;
 mod meaning;
+mod names;
 mod picture;
 mod places;
 mod recovery;
 mod spread;
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use super::{
     formula::{Face, Link, Segment, Shape},
@@ -25,12 +26,15 @@ fn bare(_: char) -> Option<HostGlyph> {
     None
 }
 
+/// The first formula of its document.
+static FIRST: LazyLock<Uses> = LazyLock::new(Uses::default);
+
 fn ask<'a>(definitions: &'a Definitions, source: &'a str) -> Request<'a> {
     Request {
         definitions,
         source,
         display: true,
-        taken: 0,
+        uses: &FIRST,
     }
 }
 
@@ -39,7 +43,27 @@ fn with(definitions: &str, source: &str) -> Arc<Formula> {
     let mut engine = Engine::new(1 << 20);
     let definitions = engine.definitions(definitions);
     assert_eq!(definitions.error, None);
-    engine.formula(ask(&definitions, source), &bare)
+    alone(&mut engine, &definitions, source)
+}
+
+/// A formula that is all of its document.
+fn alone(engine: &mut Engine, definitions: &Definitions, source: &str) -> Arc<Formula> {
+    let census = engine.census(definitions, source, true);
+    let uses = census.map(|census| {
+        let named = |key: &str| {
+            let label = census.labels.iter().find(|label| *label.0 == *key);
+            label.map_or(Value::Missing, |(_, named)| match named {
+                Named::Number(number) => Value::Number(*number),
+                Named::Tag(tag) => Value::Tag(Arc::clone(tag)),
+            })
+        };
+        census.uses(Place::default(), &named)
+    });
+    let request = Request {
+        uses: &uses.unwrap_or_default(),
+        ..ask(definitions, source)
+    };
+    engine.formula(request, &bare)
 }
 
 fn draw(source: &str) -> Arc<Formula> {

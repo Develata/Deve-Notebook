@@ -12,6 +12,7 @@ use ratex_parser::{
 
 use super::{
     formula::ERROR,
+    names::{EQUATION, LABEL, REFERENCE},
     spread::{BETWEEN_ROWS, Wide},
 };
 
@@ -85,8 +86,11 @@ const HANDLERS: &[(&str, Handler)] = &[
     (r"\mathds", double_struck),
     (r"\textsc", small_caps),
     (r"\label", label),
+    (r"\tag", tag),
+    (r"\notag", no_number),
+    (r"\nonumber", no_number),
     (r"\ref", reference),
-    (r"\eqref", reference),
+    (r"\eqref", equation),
     (r"\begin", begin),
     (r"\end", end),
     (r"\cline", cline),
@@ -259,6 +263,14 @@ impl Out {
             }
             self.0.push(Token::new(token.text, 0, 0));
         }
+    }
+
+    /// The beginning of a node with a key. Its body follows. The key is one
+    /// token, so that no character of it has a meaning.
+    fn name(self, mark: &str, key: &str) -> Self {
+        let mut out = self.text(r"\htmlStyle{");
+        out.0.push(Token::new(format!("{mark}{key}"), 0, 0));
+        out.text("}")
     }
 
     /// A command of RaTeX itself that the table hides.
@@ -628,17 +640,56 @@ fn capital(token: &str) -> Option<String> {
 
 // ---- References ----
 
-/// A label draws nothing, in LaTeX either.
+/// A label leaves a mark with its key, which draws nothing and has no space.
 fn label(me: &mut MacroExpander<'_>) -> Expansion {
-    argument(me)?;
-    Ok(Vec::new())
+    let key = plain(&argument(me)?);
+    Ok(Out::default().name(LABEL, &key).text("{}").done())
 }
 
-/// The number is a matter of the whole document, and not known here.
+/// RaTeX wants it at the end of its row, and a label often stands behind it.
+fn tag(me: &mut MacroExpander<'_>) -> Expansion {
+    me.consume_spaces();
+    let star = if star(me) { "*" } else { "" };
+    me.consume_spaces();
+    if me.future().text != "{" {
+        // RaTeX says better what is missing.
+        return Ok(Out::default().native(r"\tag").text(star).done());
+    }
+    let content = argument(me)?;
+    let out = labels(me)?.native(r"\tag").text(star);
+    Ok(out.group(content).done())
+}
+
+fn no_number(me: &mut MacroExpander<'_>) -> Expansion {
+    Ok(labels(me)?.native(r"\notag").done())
+}
+
+/// The labels that follow.
+fn labels(me: &mut MacroExpander<'_>) -> ParseResult<Out> {
+    let mut out = Out::default();
+    loop {
+        me.consume_spaces();
+        if me.future().text != r"\label" {
+            return Ok(out);
+        }
+        me.pop_token();
+        let key = plain(&argument(me)?);
+        out = out.name(LABEL, &key).text("{}");
+    }
+}
+
+/// A reference leaves a node with its key, in which stands what is shown if there
+/// is no such label.
 fn reference(me: &mut MacroExpander<'_>) -> Expansion {
     let key = plain(&argument(me)?);
-    mark(me);
-    Ok(Out::default().text(&red(&format!("({key})"))).done())
+    let shown = Out::default().name(REFERENCE, &key).text("{");
+    Ok(shown.text(&red(&key)).text("}").done())
+}
+
+fn equation(me: &mut MacroExpander<'_>) -> Expansion {
+    let key = plain(&argument(me)?);
+    let shown = Out::default().name(EQUATION, &key).text("{");
+    Ok(shown.text(&red(&format!("({key})"))).text("}").done())
 }
 
 // ---- Environments and tables ----

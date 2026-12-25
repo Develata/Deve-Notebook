@@ -225,3 +225,42 @@ fn a_row_that_ends_in_an_empty_cell_is_drawn() {
         }
     }
 }
+
+/// Wherever it stands, and whatever its key is. LaTeX has no atom for it either.
+#[test]
+fn a_label_draws_nothing_and_has_no_space() {
+    for key in [
+        "a",
+        "eq:a_1",
+        "a b",
+        "α",
+        "a;background-color:red",
+        "",
+        "1em",
+    ] {
+        for source in [
+            r"=@-b",
+            r"a+@b",
+            r"@\sum_i@x_i",
+            r"\text{a@ b}",
+            r"\sqrt{x@}",
+            r"\begin{align}@a&=b\\c&=d@\end{align}",
+            r"\begin{align}a\tag{T}@\\b\notag @\\c@\end{align}",
+            r"\begin{align}a\tag*{T} @\\b\nonumber@\end{align}",
+            r"\begin{multline}a@\\b\end{multline}@",
+            r"@\begin{flalign}a&=b\end{flalign}@",
+            r"\begin{align}a\\\intertext{b@}c\end{align}",
+            r"x\tag{T}@",
+        ] {
+            let mut parts = source.split('@');
+            let mut with = parts.next().unwrap_or_default().to_owned();
+            for (i, part) in parts.enumerate() {
+                with += &format!(r"\label{{{key}{i}}}{part}");
+            }
+            let with = draw(&with);
+            let without = draw(&source.replace('@', ""));
+            assert_eq!(without.state, State::Clean, "{source}");
+            assert_eq!(with, without, "{source} with {key:?}");
+        }
+    }
+}
