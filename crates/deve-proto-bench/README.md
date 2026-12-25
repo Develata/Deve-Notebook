@@ -968,6 +968,10 @@ monotonic clock from owner launch and the paired `host_rss` and `unlock_rss` in 
 Linux reads both `/proc/PID/status` files and records `host_hwm` and `unlock_hwm`
 separately. macOS uses one `ps` for both PIDs and leaves the high-water fields null.
 There is a 2 ms pause before each pair. Discard a pair the owner exited during.
+On Linux the owner can release its address space before the parent sees its
+exit. A missing owner reading with all seven fields of `/proc/PID/statm`
+zero ends sampling. The runner still waits for successful exit and refuses
+the run if a reading returns. This never contributes a zero to the peaks.
 `host_peak` and `unlock_peak` are maxima of the two RSS columns during this window.
 `joint_peak` is the largest **row sum**. Samples can miss a short peak and the two
 reads can differ in time by up to the recorded interval. The sum counts pages shared

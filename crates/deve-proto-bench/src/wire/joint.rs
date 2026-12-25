@@ -47,23 +47,34 @@ fn peaks(readings: &[Sample]) -> Result<(u64, u64, u64)> {
     Ok((host, owner, joint))
 }
 
+// Linux drops the address space before notifying the parent. In that
+// interval status lacks VmRSS, statm has seven zeros and try_wait can still
+// say the child is running. No other missing or malformed reading qualifies.
+#[cfg(any(target_os = "linux", test))]
+fn released(statm: &str) -> bool {
+    statm.split_ascii_whitespace().eq(["0"; 7])
+}
+
 #[cfg(target_os = "linux")]
-fn read(host: &Host, owner: u32) -> Result<Sample> {
+fn read(host: &Host, owner: u32) -> Result<Option<Sample>> {
     let server = host.memory().context("missing host memory")?;
-    let unlock = Host::Attached(owner)
-        .memory()
-        .context("missing owner memory")?;
-    Ok(Sample {
+    let Some(unlock) = Host::Attached(owner).memory() else {
+        let statm = std::fs::read_to_string(format!("/proc/{owner}/statm"))
+            .context("missing owner memory")?;
+        ensure!(released(&statm), "missing owner memory while still mapped");
+        return Ok(None);
+    };
+    Ok(Some(Sample {
         host_rss: server.resident,
         unlock_rss: unlock.resident,
         host_hwm: server.high_water,
         unlock_hwm: unlock.high_water,
         ..Sample::default()
-    })
+    }))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn read(host: &Host, owner: u32) -> Result<Sample> {
+fn read(host: &Host, owner: u32) -> Result<Option<Sample>> {
     // A single ps for both processes. Never rely on its output order.
     let ids = format!("{},{}", host.pid(), owner);
     let out = Command::new("ps")
@@ -84,24 +95,26 @@ fn read(host: &Host, owner: u32) -> Result<Sample> {
             .checked_mul(1024)
             .context("RSS overflow")
     };
-    Ok(Sample {
+    Ok(Some(Sample {
         host_rss: rss(host.pid())?,
         unlock_rss: rss(owner)?,
         ..Sample::default()
-    })
+    }))
 }
 
 /// Retain only readings completed while the same child was alive. If the
-/// exit races a read, even a failed read is discarded. Always reap the child.
+/// exit races a read, even a failed read is discarded. None is allowed only
+/// in the final interval without an address space. Always reap the child.
 fn observe<T>(
     command: &mut Command,
-    mut sample: impl FnMut(u32) -> Result<T>,
+    mut sample: impl FnMut(u32) -> Result<Option<T>>,
 ) -> Result<(u32, Vec<T>)> {
     let mut child = command.stdin(Stdio::null()).stdout(Stdio::null()).spawn()?;
     let pid = child.id();
     let deadline = Instant::now() + Duration::from_secs(60);
     let result = (|| {
         let mut readings = Vec::new();
+        let mut ended = false;
         loop {
             thread::sleep(PAUSE);
             let reading = sample(pid);
@@ -110,7 +123,13 @@ fn observe<T>(
                 return Ok((pid, readings));
             }
             ensure!(Instant::now() < deadline, "owner command timed out");
-            readings.push(reading?);
+            match reading? {
+                None => ended = true,
+                Some(value) => {
+                    ensure!(!ended, "owner memory returned after release");
+                    readings.push(value);
+                }
+            }
         }
     })();
     if result.is_err() {
@@ -157,7 +176,7 @@ impl Joint {
         ensure!(!self.fixture.try_exists()?, "owner fixture already exists");
         let mut command = Command::new(&self.helper);
         command.arg("seal17").arg(&self.fixture);
-        observe(&mut command, |_| Ok(())).context("seal17")?;
+        observe(&mut command, |_| Ok(Some(()))).context("seal17")?;
         head["inputs_sha256"]["owner_binary"] = json!(sha256_file(&self.helper)?);
         head["inputs_sha256"]["owner_fixture"] = json!(sha256_file(&self.fixture)?);
         Ok(())
@@ -179,10 +198,12 @@ impl Joint {
         let start = Instant::now();
         let (pid, samples) = observe(&mut command, |pid| {
             let begin_ns = start.elapsed().as_nanos() as u64;
-            let mut pair = read(host, pid)?;
+            let Some(mut pair) = read(host, pid)? else {
+                return Ok(None);
+            };
             pair.begin_ns = begin_ns;
             pair.end_ns = start.elapsed().as_nanos() as u64;
-            Ok(pair)
+            Ok(Some(pair))
         })
         .context("open17")?;
         host.running()?;
@@ -260,13 +281,61 @@ mod tests {
     }
 
     #[test]
+    fn only_an_empty_address_space_can_end_the_linux_readings() {
+        assert!(released("0 0 0 0 0 0 0\n"));
+        for data in [
+            "",
+            "0 0 0 0 0 0",
+            "0 0 0 0 0 0 0 0",
+            "1 0 0 0 0 0 0",
+            "0 0 0 0 ? 0 0",
+        ] {
+            assert!(!released(data));
+        }
+    }
+
+    #[test]
+    fn an_unreadable_live_process_still_fails() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 0.1"]);
+        let result = observe::<()>(&mut command, |_| anyhow::bail!("unreadable"));
+        assert_eq!(result.unwrap_err().to_string(), "unreadable");
+    }
+
+    #[test]
+    fn no_sample_after_the_child_releases_its_address_space() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 0.1"]);
+        let mut calls = 0;
+        let (_, readings) = observe(&mut command, |_| {
+            calls += 1;
+            Ok((calls <= 2).then_some(calls))
+        })
+        .unwrap();
+        assert!(calls > 3);
+        assert_eq!(readings.len(), 2);
+    }
+
+    #[test]
+    fn a_gap_in_live_samples_is_an_error() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 0.1"]);
+        let mut calls = 0;
+        let result = observe(&mut command, |_| {
+            calls += 1;
+            Ok((calls != 3).then_some(calls))
+        });
+        assert!(result.is_err());
+    }
+
+    #[test]
     fn a_failed_owner_command_is_reported_even_after_good_samples() {
         let mut command = Command::new("sh");
         command.args(["-c", "sleep 0.1; exit 7"]);
         let mut calls = 0;
         let failed = observe(&mut command, |_| {
             calls += 1;
-            Ok(())
+            Ok(Some(()))
         })
         .unwrap_err();
         assert!(calls > 1);
