@@ -375,6 +375,13 @@ fn parts_are_lines(seed: u64, cases: u32) {
                 .iter()
                 .filter(|r| r.end >= at && (r.start < at + len || is_last));
             let own: Vec<_> = own.cloned().collect();
+            // One around a block shows all of it, also a table by its cells and
+            // whatever else is selected.
+            let all: Vec<_> = own.iter().cloned().chain([at..at + len]).collect();
+            for (touches, cells) in [(&all[..], true), (&all, false), (&all[own.len()..], true)] {
+                let reveal = Reveal::new(source, &block.body, at, touches, cells);
+                prop_assert_eq!(reveal == Reveal::All, len > 0, "{:?}", source);
+            }
             if own.is_empty() || matches!(block.body.kind, Kind::Table { .. }) {
                 continue;
             }
