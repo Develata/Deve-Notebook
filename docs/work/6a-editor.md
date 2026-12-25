@@ -278,7 +278,7 @@ An edit is **done** when an answer includes it, or when others have already done
 | time for a backup | — | In flight `abhello` +Backup +Submit | +Backup |
 | the user gives up | — | Idle `ab` {hello} +Backup | Idle `ab` {hel?} {lo} +Abandon +Backup |
 
-- **The conditions.** Access is `ReadWrite` and there is no gap, unless the row says something else. A refusal under `ReadOnly` ends in a draft, whatever `then` says, and the draft of the queue joins it. "Time for a backup" is one second after the content first differed from the last one, so the batch is over by then too, and leaves behind the backup. An edit that is refused with `Again` is in flight again at once, under a new number.
+- **The conditions.** Access is `ReadWrite` and there is no gap, unless the row says something else. A refusal under `ReadOnly` ends in a draft, whatever `then` says, and the draft of the queue joins it. The times are the defaults. "Time for a backup" is one second after the content first differed from the last one, so the batch is over by then too, and leaves behind the backup. An edit that is refused with `Again` is in flight again at once, under a new number.
 - **What a call brings counts before what is due.** If the shell comes back late, one call can bring both the end of a batch and a word of the host. The word counts first, and so does a user who gives up. So a batch that has not left does not leave after `Closed`, `ReadOnly` or `Paused`, or inside a gap, and it does not get the mark of a text that was sent. Input of the user is the other way round: a batch that is over takes no more keys.
 - **An event about an edit that is not in flight** changes nothing but the text. So a late answer after `Unknown` is anyone's change, and a second end is no end.
 - **Typing goes on in every state** except under `ReadOnly` and after `Closed`. Under `Paused` the shell takes no input either (ADR 0024). The editor's queue would allow it.
@@ -452,7 +452,7 @@ The editor sends it
 
 **Undos and redos that had not been sent are lost with a kill.** A backup holds text, and they have none. The text they were for is in the document as before.
 
-A backup may be a second old. So a draft can contain a deletion that others have done since. Nothing is lost by it.
+A backup may be as old as the interval. So a draft can contain a deletion that others have done since. Nothing is lost by it.
 
 A host that keeps no backups says so at the start. Everything else in this interface stays the same, and there is no bound.
 
@@ -788,7 +788,7 @@ All have phase `6a`, due `6a-editor`, state `planned` and mode `automated`.
 | `editor_adapter_concurrent_typing` | `ipc`, `pr` | Two editors type into the same paragraph through a real host at the same time, one of them undoing and redoing. Both end with the text of view.get, every typed character is there once, and no visible character ever changed its order on either screen. |
 | `editor_adapter_lost_answer` | `ipc`, `pr` | The connection is cut after a request is sent and before its answer, once before and once after the host commits it. After reconnecting to a host whose ledger was not restored meanwhile, the edit is in the document once, and it never left the screen. |
 | `editor_adapter_refused_keeps_text` | `ipc`, `pr` | The host refuses an edit because its grant was revoked, and another because the document went to the trash. Each time the refused text and everything typed after it come back as one draft with the code, and the document is unchanged. |
-| `editor_adapter_killed_client` | `ipc`, `pr` | A client is killed while its host answers slowly and the user types on and puts a draft back. After the next start, everything typed more than one second and two local writes before the kill is in the document or in a draft. No draft that is offered as not in the document is there. |
+| `editor_adapter_killed_client` | `ipc`, `pr` | A client is killed while its host answers slowly and the user types on and puts a draft back. After the next start, everything typed more than the backup interval and two local writes before the kill is in the document or in a draft. No draft that is offered as not in the document is there. |
 
 ## Docs this item updates
 
@@ -1059,9 +1059,9 @@ A cross-model review read `1bb05d683` on 2026-12-25 and named 15 blockers and th
 
 **Tests:** each fix of a behaviour has one that failed first. Two of the 12 new ones passed at once: the other order of B10, and a word that finds the session over by the clock. Others have more cases. The crate has 148 now. The random sessions changed: a word of the host now also comes at a time when something else is due, and there are 2,400 sessions that are mostly undos and redos. The corrected reference refused the old code. 40,000 longer sessions and 30,000 more of undos ran once with other seeds at `54f775caa`, without a finding.
 
-**A row that was wrong, found on the way:** a pending replacement keeps its place as long as the *first* character that it replaces is left, not any of them ([table](#positions)). The code and its reference agree on this. Only the text was wrong.
+**A row that was wrong, found on the way:** a pending replacement keeps its place as long as the *first* character that it replaces is left, not any of them ([table](#positions)). The code and its reference agree on this. Only the text was wrong, here and in a comment of `src/rebase.rs`.
 
-**Controls,** against `54f775caa`. "Sessions" are the random ones. The last nine are controls of `E1` whose lines are others now.
+**Controls,** against `54f775caa`. "Sessions" are the random ones. The last nine are controls of `E1` whose lines are others now. A tenth, "a redo takes the first undo of all", is the first of B9 here.
 
 | Finding | Change | Caught by |
 |---|---|---|

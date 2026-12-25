@@ -34,8 +34,8 @@ pub enum First {
 /// - A replacement keeps the place of what it replaces. So queued text directly
 ///   behind a stretch that the step replaced stays behind the replacement, and
 ///   a queued replacement stays behind what the step inserted directly before.
-/// - A queued replacement of which the step has deleted everything has no such
-///   place any more. It is a plain insertion in such a stretch.
+/// - A queued replacement has that place as long as the first character that it
+///   replaces is left. Without it, it is a plain insertion where that was.
 ///
 /// [`Role::Caret`](crate::Role::Caret) is where a queued insertion goes, not
 /// where a queued replacement does. A caret behind either is behind text of
