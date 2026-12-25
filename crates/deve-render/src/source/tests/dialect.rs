@@ -65,6 +65,29 @@ fn task_marker_requires_actual_whitespace_after_its_brackets() {
     }
 }
 
+#[test]
+fn task_boxes_have_no_paragraph_of_their_own() {
+    let plain = r#"<input disabled="" type="checkbox"> "#;
+    let checked = r#"<input checked="" disabled="" type="checkbox"> "#;
+    let text = "- [ ] \n\n- [X] \n\n  next\n\n- [x] \n\n- [x]";
+    assert_eq!(
+        rendered(text),
+        format!(
+            "<ul>\n<li>{plain}</li>\n<li>{checked}\n<p>next</p>\n</li>\n\
+             <li>{checked}</li>\n<li>\n<p>[x]</p>\n</li>\n</ul>\n"
+        )
+    );
+}
+
+#[test]
+fn a_loose_task_keeps_its_paragraph_even_with_an_empty_link() {
+    let text = "- [x] [](/target)\n\n- [ ] words\n\n- [X] **done**";
+    let html = rendered(text);
+    assert!(html.contains("<p><a href=\"/target\"></a></p>"), "{html}");
+    assert!(html.contains("<p>words</p>"), "{html}");
+    assert!(html.contains("<p><strong>done</strong></p>"), "{html}");
+}
+
 // ---- Formulas ----
 
 #[test]

@@ -140,6 +140,15 @@ impl Writer {
 
     fn block(&mut self, source: &str, body: &Body) {
         self.containers(body);
+        // Extract::box_alone gives layout a paragraph for a detached box.
+        // The item above already wrote it. An empty link also has no visible
+        // span, but has its own mark and still needs its paragraph.
+        if body.kind == Kind::Paragraph
+            && matches!(body.marks.as_slice(), [mark] if mark.kind == MarkKind::Task)
+            && matches!(body.spans.as_slice(), [span] if span.what == What::Hidden)
+        {
+            return;
+        }
         let tight = matches!(
             body.path.last(),
             Some(Container {

@@ -714,6 +714,21 @@ New spans are written to one reused buffer and compared with the old block found
 - **Negative controls of the reader, the mapping and the lengths:** 32 defects were planted by a script one at a time on 2026-12-25. The tests caught 30. The other two were a nested bracket that no longer rules out a label, which costs time and changes no result, and a scan that does not count its steps. The linear test now also nests its pieces and counts looked-up labels, every scanner has a test of its count, and both defects are caught.
 - **Negative controls of the repairs after the second review:** 14 defects were planted by a script one at a time on 2026-12-25, among them comrak's own three patterns, and the tests catch all 14. One passed at first, a log of changes that keeps one replacement too many; it has a case now.
 
+**Loose task lists, 2026-12-25.** `heavy_as_comrak` reduced a mismatch
+to `- [ ] \n\n- [ ] `. The reader keeps a paragraph for laying out a lone
+task box. The HTML writer in the tests already wrote the box with its
+list item but added `<p></p>` in a loose list. Two new tests failed.
+The writer now skips that paragraph only when the box is its sole mark
+and a single hidden span covers the source. An empty link still has a
+mark of its own and keeps its paragraph. The cases include nested and
+quoted lists, both cases of `x`, a bullet on its own line, a following
+paragraph and literal brackets at EOF.
+
+On macOS arm64, all 51 ordinary `source::tests` passed, including the
+conformance counts above. The release rerun of `heavy_as_comrak` passed
+with the same seed, 2,000,000 generated cases and the same exclusions.
+The 412 ordinary crate tests, formatting, host clippy and the Linux-target clippy passed. The Linux rerun remains for acceptance.
+
 ## R2: math
 
 `Engine` in `src/math/` turns a formula into glyphs, lines and outlines in em, with its own box, and keeps the results. The text of a formula comes from R1: every delimiter of D21, without the prefixes of quotes and lists.

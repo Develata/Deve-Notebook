@@ -325,6 +325,23 @@ fn as_comrak() {
 }
 
 #[test]
+fn task_boxes_in_loose_lists_match_comrak() {
+    // The first one is the reduced input of heavy_as_comrak.
+    for text in [
+        "- [ ] \n\n- [ ] ",
+        "- [x]\n\n- [X]\t",
+        "-\n  [x] \n\n- [ ] ",
+        "- [x] \n  - [ ] \n\n  - [X] \n\n- [ ] ",
+        "> 1. [X] \r\n>\r\n> 2. [ ] \r\n",
+        "- [ ] \n\n  another paragraph\n\n- [X] **done**",
+        "- [ ] text\n\n- [x] [](/target)",
+        "- [ ] \n- [X] ",
+    ] {
+        assert_eq!(html(&checked(text)), comrak_html(text), "{text:?}");
+    }
+}
+
+#[test]
 fn incremental() {
     incremental_equals_fresh_and_keeps_identities(0x6a_0004, 4_000);
 }
