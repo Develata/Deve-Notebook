@@ -363,6 +363,15 @@ fn bounds(shapes: &[&str], sizes: &[usize], stepped: usize) {
             drop(view(&heads));
             let loaded = view(&heads);
             assert_eq!(loaded.iter().count(), store.test_tree().iter().count());
+            if n <= 1_024 {
+                // The generated histories load without a store, and count the
+                // targets by themselves: with the same result.
+                let mut graph = Graph::of(&ops);
+                let events = graph.events.clone();
+                let bare = TreeView::test_loaded(&events, &mut graph);
+                assert_eq!(bare.charge(), loaded.charge(), "{shape}, {n} ops");
+                assert!(bare.nodes() == loaded.nodes(), "{shape}, {n} ops");
+            }
             if n <= stepped {
                 assert_eq!(kept.charge(), loaded.charge(), "{shape}, {n} ops");
                 check(shape, "kept", n, kept);
@@ -396,23 +405,50 @@ struct Graph {
 
 impl Graph {
     fn push(&mut self, id: u64, parents: &[usize], intent: u64, op: TreeOp) {
-        let i = self.events.len();
-        let mut past = vec![false; i];
-        for &p in parents {
-            past[p] = true;
-            for (all, one) in past.iter_mut().zip(&self.past[p]) {
-                *all |= one;
-            }
-        }
-        self.past.push(past);
-        self.index.insert(OpId::from_u64(id), i);
-        self.events.push(TreeEvent {
+        self.add(TreeEvent {
             id: OpId::from_u64(id),
             author: AUTHOR,
             intent: IntentId::from_u64(intent),
             parents: parents.iter().map(|&p| self.events[p].id).collect(),
             op,
         });
+    }
+
+    fn add(&mut self, event: TreeEvent) {
+        let i = self.events.len();
+        let mut past = vec![false; i];
+        for id in event.parents.iter() {
+            let p = self.index[id];
+            past[p] = true;
+            for (all, one) in past.iter_mut().zip(&self.past[p]) {
+                *all |= one;
+            }
+        }
+        self.past.push(past);
+        self.index.insert(event.id, i);
+        self.events.push(event);
+    }
+
+    /// The kernel events of a store's ops.
+    fn of(ops: &[Signed]) -> Self {
+        let mut graph = Self::default();
+        for Signed { id, op, .. } in ops {
+            graph.add(TreeEvent {
+                id: *id,
+                author: op.author,
+                intent: op.intent,
+                parents: op.parents.clone(),
+                op: match &op.payload {
+                    Payload::Move(change) => TreeOp::Move(change.clone()),
+                    Payload::Undo { target } => TreeOp::Undo { target: *target },
+                    Payload::Revert { targets } => TreeOp::Revert {
+                        targets: targets.clone(),
+                    },
+                    _ => unreachable!(),
+                },
+            });
+        }
+        graph
     }
 
     /// The events in the past of an event with `parents` that `keep` takes.
@@ -638,7 +674,11 @@ proptest! {
 #[test]
 fn tree_charge_follows_a_clone_that_grows() {
     for order in 0..4 {
-        for n in (1..=40).chain([63, 64, 65, 127, 128, 129, 1_023, 1_024, 1_025]) {
+        for n in (1..=40).chain(
+            [6, 7, 8, 9, 10]
+                .into_iter()
+                .flat_map(|k| (1 << k) - 1..=(1 << k) + 1),
+        ) {
             let mut graph = Graph::default();
             for _ in 0..n + 3 {
                 extend(&mut graph, Bias { order, ..FLAT }, (0, 0, 0, 0));
