@@ -122,8 +122,7 @@ fn labels_name_what_they_name_in_latex() {
         // A label without a name is written down by LaTeX, with nothing behind it.
         let same = |text: &str| {
             let text = format!("{text} ").replace('$', "").replace('*', "∗");
-            let text = text.replace("a= ", "").replace(' ', "");
-            text
+            text.replace("a= ", "").replace(' ', "")
         };
         assert_eq!(same(&ours), same(latex), "{document}");
     }
@@ -392,7 +391,7 @@ fn references_have_a_bound() {
         let reference = format!(r"\ref{{l{before}}}");
         sources.push(format!(r"x\tag{{{reference}{reference}}}\label{{l{i}}}"));
     }
-    let mut check = |key: &str| {
+    let check = |key: &str| {
         let reference = format!(r"\ref{{{key}}}");
         let mut all: Vec<&str> = sources.iter().map(String::as_str).collect();
         all.push(&reference);

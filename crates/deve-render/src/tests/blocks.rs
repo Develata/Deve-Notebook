@@ -1,11 +1,12 @@
 //! Blocks to rows and frames. The sizes of the fonts are those of `font.rs`,
 //! and the metrics those of `settings`.
 
-use super::{document, font, laid, settings};
+use super::{document, font, laid, numbered, settings};
 use crate::{
     block::{Area, Drawn, Frame, Guess, Laid, Units, lay_out, units},
     fonts::Fonts,
     math::Engine,
+    numbers::Numbers,
     settings::Mode::{Live, Preview, Source},
     shown::{Thing, is_silent},
     source::tests::{any_text, runner},
@@ -197,7 +198,13 @@ fn another_width_moves_the_parts_and_reads_nothing() {
         };
         let document = document(&text);
         let body = &document.blocks()[0].body;
-        let block = lay_out(&mut fonts, &mut math, &area, &text, body);
+        let (list, table) = numbered(&document, &mut math, &definitions);
+        let numbers = Numbers {
+            list: &list,
+            table: &table,
+            block: 0,
+        };
+        let block = lay_out(&mut fonts, &mut math, &area, &numbers, &text, body);
         let work = math.work();
         ((work.parses, work.layouts), block)
     };

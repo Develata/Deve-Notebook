@@ -203,7 +203,8 @@ impl Census {
     }
 }
 
-/// What a drawing depends on beside its formula.
+/// What a drawing depends on beside its formula. It is the same if nothing of the
+/// formula can change.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Uses {
     pub place: Place,

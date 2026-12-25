@@ -1,21 +1,27 @@
 //! How one pane shows one document.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::Arc,
 };
 
 use crate::{
     block::{Area, Laid, Units, lay_out, length, units},
     changes::{Affinity, Pos},
-    document::{BlockId, Document, DocumentId, TextRevision},
+    document::{Block, BlockId, Document, DocumentId, TextRevision},
     geometry::{Delta, Point, Size},
     heights::{Heights, Stretch},
     math::Definitions,
+    numbers::{List, Numbers, Table, Used},
     query::{Layout, Need, Spot},
     resources::Resources,
-    settings::Settings,
+    settings::{Mode, Settings},
+    source::model::What,
 };
+
+/// How many formulas an update reads for their numbers, beside those that it
+/// draws.
+const READ_AHEAD: usize = 64;
 
 /// Tells one view from every other one.
 // The address of an allocation that every copy keeps alive.
@@ -176,7 +182,8 @@ pub struct ScrollState {
     pub content: Size,
     /// The upper left corner of the viewport in it.
     pub offset: Point,
-    /// Whether no height is an estimate any more.
+    /// Whether no height is an estimate any more, and every equation number is in
+    /// its place.
     pub exact: bool,
 }
 
@@ -191,13 +198,20 @@ pub struct Report {
     pub scroll: ScrollState,
     /// How many blocks have a height that is an estimate.
     pub remaining: usize,
+    /// How many formulas are not read yet for their equation numbers. While there
+    /// are any, some numbers and references are empty.
+    pub unread: usize,
 }
 
-/// What [`View::advance`] has left.
+/// What [`View::advance`] has left. If that is nothing, the next update of the same
+/// text in the same settings and width is exact.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Progress {
-    /// How many blocks have a height that is an estimate.
+    /// How many blocks have a height that is an estimate, as far as it is known.
+    /// It can grow when the last formula is read.
     pub remaining: usize,
+    /// How many formulas are not read yet for their equation numbers.
+    pub unread: usize,
 }
 
 /// A block of the text that is shown, in the same place of the list as in the
@@ -243,14 +257,22 @@ impl Hold {
 }
 
 /// What was found out since the last update. The next one takes it.
+///
+/// **Invariants:** `heights` are right for the newest table. `doubts` are the
+/// blocks with a known height that is not, and that have none in `heights`.
 #[derive(Debug, Default)]
 struct Aside {
+    /// By [`View::prepare`], for the table of the view.
     laid: HashMap<usize, Arc<Laid>>,
-    heights: HashMap<usize, Units>,
+    heights: HashMap<usize, (Units, Arc<[Used]>)>,
     /// How many of these are estimates in the view.
     known: usize,
     /// Every estimate before this block is in `heights`.
     next: usize,
+    /// The one that the next update will have, if everything was read since the
+    /// last one.
+    table: Option<Table>,
+    doubts: BTreeSet<usize>,
 }
 
 /// How one pane shows one document.
@@ -259,9 +281,9 @@ struct Aside {
 /// and about one screen on either side, and a height for every block.
 ///
 /// **Invariants:**
-/// - `slots` and `heights` have the same length. `slots` are the blocks of the
-///   text at `listed`.
-/// - The height of a block in `laid` is known.
+/// - `slots`, `used` and `heights` have the same length. `slots` are the blocks of
+///   the text at `listed`, and `list` has the formulas of the same text.
+/// - A layout in `laid`, and a height that is known, are what `table` leads to.
 pub struct View {
     document: DocumentId,
     id: ViewId,
@@ -276,6 +298,10 @@ pub struct View {
     slots: Vec<Slot>,
     listed: Option<TextRevision>,
     heights: Heights,
+    /// What the height of a block was found with, if it is known.
+    used: Vec<Arc<[Used]>>,
+    list: List,
+    table: Table,
     laid: HashMap<BlockId, Arc<Laid>>,
     /// The blocks that the last frame needs.
     near: HashSet<BlockId>,
@@ -316,6 +342,9 @@ impl View {
             slots: Vec::new(),
             listed: None,
             heights: Heights::default(),
+            used: Vec::new(),
+            list: List::default(),
+            table: Table::default(),
             laid: HashMap::new(),
             near: HashSet::new(),
             top: 0,
@@ -337,8 +366,9 @@ impl View {
     /// Brings the view to `doc` and `input`: once for each frame.
     ///
     /// It lays out what is on screen and about one screen on either side, and
-    /// each block whole. Beside that it takes O(log blocks), and O(blocks) if
-    /// the text, the settings or the width changed.
+    /// each block whole, and reads up to 64 more formulas for their numbers.
+    /// Beside that it takes O(log blocks), and O(blocks) if the text, the
+    /// settings, the width or an equation number changed.
     ///
     /// # Errors
     ///
@@ -371,6 +401,7 @@ impl View {
         self.take_aside();
         res.fonts.trim();
         self.settle(doc, res, input);
+        self.count(doc, res);
         if let Scroll::By(delta) = input.scroll
             && let Hold::Top(top) = &mut stay.hold
         {
@@ -406,16 +437,17 @@ impl View {
             generation: self.generation,
         };
         self.stamp = Some(stamp.clone());
-        let total = self.heights.total();
+        let (total, unread) = (self.heights.total(), self.unread());
         Ok(Report {
             stamp,
             anchor,
             scroll: ScrollState {
                 content: Size::of(self.viewport.width(), length(total.height)),
                 offset: Point::new(0.0, length(self.top)).unwrap_or_default(),
-                exact: total.guesses == 0,
+                exact: total.guesses == 0 && unread == 0,
             },
             remaining: total.guesses as usize,
+            unread,
         })
     }
 
@@ -456,15 +488,17 @@ impl View {
         self.check(doc, need.stamp())?;
         res.fonts.trim();
         while let Some(block) = need.missing(self) {
-            let laid = self.lay_out(doc, res, block);
-            self.set_aside(block, laid.height);
+            let laid = self.lay_out(doc, res, block, false);
+            self.set_aside(block, &laid);
             self.aside.laid.insert(block, Arc::new(laid));
         }
         Ok(())
     }
 
-    /// Finds the heights of up to `blocks` more blocks, from the top. What it
-    /// finds enters with the next update, and no answer changes before.
+    /// Reads what is left of the formulas that can have a number, and then finds
+    /// the heights of more blocks, from the top: up to `blocks` formulas and
+    /// blocks together. What it finds enters with the next update, and no answer
+    /// changes before.
     ///
     /// # Errors
     ///
@@ -481,15 +515,25 @@ impl View {
         }
         self.check(doc, &stamp.ok_or(Stale::NoLayout)?)?;
         res.fonts.trim();
-        for _ in 0..blocks {
-            let Some(block) = self.next_guess() else {
-                break;
-            };
-            let laid = self.lay_out(doc, res, block);
-            self.set_aside(block, laid.height);
+        let mut left = blocks;
+        while left > 0 && self.read(doc, res) {
+            left -= 1;
         }
+        let unread = self.unread();
+        if unread == 0 {
+            self.look_ahead();
+            for _ in 0..left {
+                let Some(block) = self.next_guess() else {
+                    break;
+                };
+                let laid = self.lay_out(doc, res, block, true);
+                self.set_aside(block, &laid);
+            }
+        }
+        let guesses = self.heights.total().guesses as usize - self.aside.known;
         Ok(Progress {
-            remaining: self.heights.total().guesses as usize - self.aside.known,
+            remaining: guesses + self.aside.doubts.len(),
+            unread,
         })
     }
 
@@ -631,8 +675,9 @@ impl View {
     fn take_aside(&mut self) {
         let aside = std::mem::take(&mut self.aside);
         self.is_news |= !aside.laid.is_empty();
-        for (block, height) in aside.heights {
+        for (block, (height, used)) in aside.heights {
             self.is_news |= self.heights.set(block, height);
+            self.used[block] = used;
         }
         for (block, laid) in aside.laid {
             self.laid.insert(self.slots[block].id, laid);
@@ -648,8 +693,11 @@ impl View {
         let area = ((wide - width) / 2.0, width);
         let has_same = |old: &(Settings, Definitions)| old.0 == *input.settings;
         let is_set = self.settings.as_ref().is_some_and(has_same);
+        let mut says_other = false;
         if !is_set {
             let definitions = res.math.definitions(&input.settings.macros);
+            let is_same = |old: &(Settings, Definitions)| old.1.is(&definitions);
+            says_other = !self.settings.as_ref().is_some_and(is_same);
             self.settings = Some((input.settings.clone(), definitions));
         }
         let is_other = !is_set || self.area.1 != area.1;
@@ -659,13 +707,14 @@ impl View {
             self.laid.clear();
         }
         if is_other || self.listed != Some(doc.revision()) {
-            self.list(doc, is_other);
+            self.list(doc, is_other, says_other);
         }
     }
 
     /// Takes the blocks of `doc`. Those that were there before keep their
-    /// height, if `anew` does not say otherwise. O(blocks).
-    fn list(&mut self, doc: &Document, anew: bool) {
+    /// height, if `anew` does not say otherwise, and what their formulas say, if
+    /// the macros are the same. O(blocks).
+    fn list(&mut self, doc: &Document, anew: bool, says_other: bool) {
         let old = std::mem::take(&mut self.slots);
         let new = doc.blocks();
         let mut own: Vec<Stretch> = Vec::with_capacity(new.len());
@@ -686,27 +735,150 @@ impl View {
             width: self.area.1,
         });
         let area = area.expect("taken before the blocks");
-        for (i, block) in new.iter().enumerate() {
-            let before = if i < start {
+        let before = |(i, block): (usize, &Block)| {
+            if i < start {
                 Some(i)
             } else if new.len() - i <= end {
                 Some(old.len() - (new.len() - i))
             } else {
                 between.get(&block.id).copied()
-            };
-            own.push(match before.filter(|_| !anew) {
-                Some(before) => self.heights.get(before),
-                None => area.guess(doc.source(block), &block.body).into(),
-            });
+            }
+        };
+        let mut used = Vec::with_capacity(new.len());
+        for (i, block) in new.iter().enumerate() {
+            match before((i, block)).filter(|_| !anew) {
+                Some(before) => {
+                    own.push(self.heights.get(before));
+                    used.push(std::mem::take(&mut self.used[before]));
+                }
+                None => {
+                    own.push(area.guess(doc.source(block), &block.body).into());
+                    used.push(Arc::default());
+                }
+            }
         }
+        let blocks = new.iter().enumerate().map(|(i, block)| {
+            let before = before((i, block)).filter(|_| !says_other);
+            (before, &*block.body)
+        });
+        self.list = List::new(&self.list, area.definitions, blocks);
+        self.used = used;
         self.heights = Heights::new(own);
         let slots = new.iter().map(|b| Slot { id: b.id, at: b.at });
         self.slots = slots.collect();
         self.listed = Some(doc.revision());
     }
 
-    fn lay_out(&mut self, doc: &Document, res: &mut Resources, block: usize) -> Laid {
+    /// How many formulas have to be read before every number is known. `Source`
+    /// shows none.
+    fn unread(&self) -> usize {
+        match self.is_source() {
+            true => 0,
+            false => self.list.unread(),
+        }
+    }
+
+    fn is_source(&self) -> bool {
+        let mode = self.settings.as_ref().map(|(settings, _)| settings.mode);
+        mode == Some(Mode::Source)
+    }
+
+    /// Reads the next formula that can have a number. Whether there was one.
+    fn read(&mut self, doc: &Document, res: &mut Resources) -> bool {
+        if self.is_source() {
+            return false;
+        }
+        let Some((block, at)) = self.list.next() else {
+            return false;
+        };
+        let body = &doc.blocks()[block].body;
+        let span = body.spans.binary_search_by_key(&at, |span| span.start);
+        let Ok(What::Math { tex, .. }) = span.map(|i| body.spans[i].what) else {
+            unreachable!("the list has formulas of this text");
+        };
+        let (_, definitions) = self.settings.as_ref().expect("the view was updated");
+        let census = res.math.census(definitions, body.get(tex), true);
+        self.list.read(census.unwrap_or_default());
+        true
+    }
+
+    /// Reads some of the formulas that are not read yet, and makes the table if it
+    /// can be another one. A block that reads otherwise then loses its layout, and
+    /// its height becomes an estimate. O(blocks + entries), if there is news.
+    fn count(&mut self, doc: &Document, res: &mut Resources) {
+        for _ in 0..READ_AHEAD {
+            if !self.read(doc, res) {
+                break;
+            }
+        }
+        if self.is_source() || !self.list.is_new() {
+            return;
+        }
+        self.table = self.list.table();
+        self.list.seen();
+        for block in 0..self.slots.len() {
+            if !self.agrees(&self.table, block, &self.used[block]) {
+                self.used[block] = Arc::default();
+                self.heights.doubt(block);
+                self.is_news = true;
+            }
+            let id = self.slots[block].id;
+            let laid = self.laid.get(&id);
+            if laid.is_some_and(|laid| !self.agrees(&self.table, block, &laid.used)) {
+                self.laid.remove(&id);
+                self.is_news = true;
+            }
+        }
+    }
+
+    /// Whether a block that was drawn with `used` is the same with `table`.
+    fn agrees(&self, table: &Table, block: usize, used: &[Used]) -> bool {
+        let list = &self.list;
+        used.is_empty() || Numbers { list, table, block }.agree(used)
+    }
+
+    /// The table that the next update will have, as far as that is known.
+    fn newest(&self) -> &Table {
+        self.aside.table.as_ref().unwrap_or(&self.table)
+    }
+
+    /// Makes the table of the next update, once every formula is read, and finds
+    /// the heights that are wrong then.
+    fn look_ahead(&mut self) {
+        if self.is_source() || !self.list.is_new() || self.aside.table.is_some() {
+            return;
+        }
+        let table = self.list.table();
+        let mut aside = std::mem::take(&mut self.aside);
+        let heights = &mut aside.heights;
+        heights.retain(|block, (_, used)| self.agrees(&table, *block, used));
+        let is_guess = |block: &usize| self.heights.get(*block).guesses > 0;
+        aside.known = heights.keys().filter(|block| is_guess(block)).count();
+        aside.next = 0;
+        let blocks = 0..self.slots.len();
+        let wrong = blocks.filter(|block| !self.agrees(&table, *block, &self.used[*block]));
+        aside.doubts = wrong.filter(|block| !heights.contains_key(block)).collect();
+        aside.table = Some(table);
+        self.aside = aside;
+    }
+
+    /// `is_ahead` says that it is for the next update, and not for the stamp.
+    fn lay_out(
+        &mut self,
+        doc: &Document,
+        res: &mut Resources,
+        block: usize,
+        is_ahead: bool,
+    ) -> Laid {
         self.work += 1;
+        let numbers = Numbers {
+            list: &self.list,
+            table: match is_ahead {
+                true => self.newest(),
+                false => &self.table,
+            },
+            block,
+        };
         let (settings, definitions) = self.settings.as_ref().expect("the view was updated");
         let area = Area {
             settings,
@@ -715,19 +887,27 @@ impl View {
         };
         let block = &doc.blocks()[block];
         let source = doc.source(block);
-        lay_out(&mut res.fonts, &mut res.math, &area, source, &block.body)
+        let body = &block.body;
+        lay_out(&mut res.fonts, &mut res.math, &area, &numbers, source, body)
     }
 
     /// The layout of a block, which is made if there is none.
     fn lay(&mut self, doc: &Document, res: &mut Resources, block: usize) -> Arc<Laid> {
         let id = self.slots[block].id;
-        if let Some(laid) = self.laid.get(&id) {
-            return Arc::clone(laid);
+        let laid = match self.laid.get(&id) {
+            Some(laid) => Arc::clone(laid),
+            None => {
+                let laid = Arc::new(self.lay_out(doc, res, block, false));
+                self.laid.insert(id, Arc::clone(&laid));
+                self.is_news = true;
+                laid
+            }
+        };
+        // One that was prepared can be here without its height.
+        if self.heights.get(block).guesses > 0 {
+            self.is_news |= self.heights.set(block, laid.height);
+            self.used[block] = Arc::clone(&laid.used);
         }
-        let laid = Arc::new(self.lay_out(doc, res, block));
-        self.heights.set(block, laid.height);
-        self.laid.insert(id, Arc::clone(&laid));
-        self.is_news = true;
         laid
     }
 
@@ -849,17 +1029,25 @@ impl View {
         self.is_news |= self.laid.len() < before;
     }
 
-    fn set_aside(&mut self, block: usize, height: Units) {
-        let is_new = self.aside.heights.insert(block, height).is_none();
+    /// Takes a height for the next update, if it is right then.
+    fn set_aside(&mut self, block: usize, laid: &Laid) {
+        if !self.agrees(self.newest(), block, &laid.used) {
+            return;
+        }
+        let own = (laid.height, Arc::clone(&laid.used));
+        let is_new = self.aside.heights.insert(block, own).is_none();
         let is_guess = self.heights.get(block).guesses > 0;
         self.aside.known += usize::from(is_new && is_guess);
+        self.aside.doubts.remove(&block);
     }
 
     /// The next block whose height is not known.
     fn next_guess(&mut self) -> Option<usize> {
         loop {
             let before = self.heights.before(self.aside.next).guesses;
-            let block = self.heights.guess(before)?;
+            let Some(block) = self.heights.guess(before) else {
+                return self.aside.doubts.first().copied();
+            };
             self.aside.next = block + 1;
             if !self.aside.heights.contains_key(&block) {
                 return Some(block);

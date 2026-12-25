@@ -15,8 +15,10 @@ use crate::{
     document::{Document, TextRevision},
     fonts::Fonts,
     geometry::Length,
-    math::Engine,
+    math::{Definitions, Engine},
+    numbers::{List, Numbers, Table},
     settings::{Metrics, Mode, Settings, Type},
+    source::model::What,
 };
 
 pub(crate) fn document(text: &str) -> Document {
@@ -45,6 +47,28 @@ pub(crate) fn settings(mode: Mode) -> Settings {
     }
 }
 
+/// The numbers of a document, all read at once.
+pub(crate) fn numbered(
+    document: &Document,
+    math: &mut Engine,
+    definitions: &Definitions,
+) -> (List, Table) {
+    let blocks = document.blocks();
+    let new = blocks.iter().map(|block| (None, &*block.body));
+    let mut list = List::new(&List::default(), definitions, new);
+    while let Some((block, at)) = list.next() {
+        let body = &blocks[block].body;
+        let tex = body.spans.iter().find_map(|span| match span.what {
+            What::Math { tex, .. } if span.start == at => Some(body.get(tex)),
+            _ => None,
+        });
+        let census = math.census(definitions, tex.unwrap(), true);
+        list.read(census.unwrap_or_default());
+    }
+    let table = list.table();
+    (list, table)
+}
+
 /// The blocks of a text in a text area of `width`.
 pub(crate) fn laid(text: &str, settings: &Settings, width: f32) -> Vec<Laid> {
     let mut fonts = Fonts::new(font::fonts()).unwrap();
@@ -56,9 +80,15 @@ pub(crate) fn laid(text: &str, settings: &Settings, width: f32) -> Vec<Laid> {
         definitions: &definitions,
         width,
     };
-    let blocks = document.blocks().iter().map(|block| {
+    let (list, table) = numbered(&document, &mut math, &definitions);
+    let blocks = document.blocks().iter().enumerate().map(|(i, block)| {
         let source = &text[block.at as usize..][..block.body.len as usize];
-        lay_out(&mut fonts, &mut math, &area, source, &block.body)
+        let numbers = Numbers {
+            list: &list,
+            table: &table,
+            block: i,
+        };
+        lay_out(&mut fonts, &mut math, &area, &numbers, source, &block.body)
     });
     blocks.collect()
 }

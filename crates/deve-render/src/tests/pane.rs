@@ -116,7 +116,7 @@ impl Pane {
     pub fn finish(&mut self) {
         let res = &mut self.res.borrow_mut();
         let left = self.view.advance(&self.doc, res, usize::MAX).unwrap();
-        assert_eq!(left.remaining, 0);
+        assert_eq!((left.remaining, left.unread), (0, 0));
     }
 
     /// The lines on screen: what they show, and where.

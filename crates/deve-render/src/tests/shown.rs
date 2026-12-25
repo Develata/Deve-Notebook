@@ -16,7 +16,7 @@ use crate::{
 fn shown(text: &str, mode: Mode) -> Vec<Shown> {
     let mut math = Engine::new(1 << 20);
     let none = math.definitions("");
-    let mut formula = |source: &str, display| -> Arc<Formula> {
+    let mut formula = |_, source: &str, display| -> Arc<Formula> {
         let request = crate::math::Request {
             definitions: &none,
             source,

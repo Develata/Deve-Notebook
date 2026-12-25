@@ -91,13 +91,23 @@ impl Heights {
 
     /// Whether this is news. O(log blocks).
     pub fn set(&mut self, block: usize, height: Units) -> bool {
-        let new = Stretch { height, guesses: 0 };
+        self.replace(block, Stretch { height, guesses: 0 })
+    }
+
+    /// Makes the height of a block an estimate, if it has one. O(log blocks).
+    pub fn doubt(&mut self, block: usize) {
+        let height = self.own[block].height;
+        let guesses = u32::from(height > 0);
+        self.replace(block, Stretch { height, guesses });
+    }
+
+    fn replace(&mut self, block: usize, new: Stretch) -> bool {
         let old = std::mem::replace(&mut self.own[block], new);
         let mut i = block + 1;
         while i < self.tree.len() && old != new {
             let node = &mut self.tree[i];
             node.height += new.height - old.height;
-            node.guesses -= old.guesses;
+            node.guesses = node.guesses - old.guesses + new.guesses;
             i += i & i.wrapping_neg();
         }
         old != new
@@ -195,7 +205,7 @@ mod tests {
         #[test]
         fn the_index_says_what_a_list_says(
             own in prop::collection::vec((0i64..4, any::<bool>()), 0..40),
-            changes in prop::collection::vec((any::<prop::sample::Index>(), 0i64..6), 0..12),
+            changes in prop::collection::vec((any::<prop::sample::Index>(), -1i64..6), 0..12),
         ) {
             let mut own: Vec<_> = own.iter().map(|(h, g)| stretch(*h, *g)).collect();
             let mut heights = Heights::new(own.clone());
@@ -205,9 +215,14 @@ mod tests {
                     break;
                 }
                 let block = block.index(own.len());
-                let news = own[block] != stretch(height, false);
-                prop_assert_eq!(heights.set(block, height), news);
-                own[block] = stretch(height, false);
+                if height < 0 {
+                    heights.doubt(block);
+                    own[block] = stretch(own[block].height, true);
+                } else {
+                    let news = own[block] != stretch(height, false);
+                    prop_assert_eq!(heights.set(block, height), news);
+                    own[block] = stretch(height, false);
+                }
                 check(&heights, &own);
                 prop_assert_eq!(&heights, &Heights::new(own.clone()));
             }

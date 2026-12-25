@@ -113,8 +113,9 @@ pub(crate) struct Shown {
 pub(crate) struct Around<'a> {
     pub mode: Mode,
     pub alerts: &'a [Arc<str>; 5],
-    /// Lays out a formula, in display style or in that of a line.
-    pub formula: &'a mut dyn FnMut(&str, bool) -> Arc<Formula>,
+    /// Lays out a formula that starts here in the block, in display style or in
+    /// that of a line.
+    pub formula: &'a mut dyn FnMut(u32, &str, bool) -> Arc<Formula>,
 }
 
 /// Whether a block shows nothing at all. O(spans).
@@ -404,7 +405,7 @@ impl Builder<'_> {
                 What::Hidden | What::Comment => self.nothing(range),
                 What::Break(kind) => self.line_break(range, kind),
                 What::Math { display, tex } => {
-                    let formula = (around.formula)(body.get(tex), display);
+                    let formula = (around.formula)(start, body.get(tex), display);
                     self.formula(range, formula, display);
                 }
                 What::Footnote { number, .. } => {

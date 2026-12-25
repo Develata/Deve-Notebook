@@ -8,8 +8,8 @@ use crate::{
 /// How much memory the stores may take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// Bytes for formulas that are laid out. Those that are on screen are held
-    /// beside them.
+    /// Bytes for formulas that are laid out, and for what formulas say about
+    /// numbers and labels. What is on screen is held beside them.
     pub formulas: usize,
 }
 

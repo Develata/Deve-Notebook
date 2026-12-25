@@ -4,12 +4,13 @@
 //! area. Heights are whole numbers of 1/64 of a logical unit and count from the
 //! top of the block, so that a sum of them is the same in every order.
 
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use crate::{
     fonts::{Fonts, Wanted, WantedId},
     geometry::Length,
     math::{Definitions, Engine, Request, Uses},
+    numbers::{Numbers, Used},
     settings::{Metrics, Mode, Settings, Type},
     shown::{Around, Base, Look, Object, Shown, Thing, is_silent},
     source::model::{Alert, Body, Kind, What, Within},
@@ -105,6 +106,8 @@ pub(crate) struct Laid {
     /// The number of an item or of a footnote, on the baseline of the first row.
     pub number: Sheet,
     pub height: Units,
+    /// The formulas that depend on others of the document.
+    pub used: Arc<[Used]>,
 }
 
 /// What all blocks of a view are set with.
@@ -191,24 +194,31 @@ impl Area<'_> {
     }
 }
 
-/// Sets a block. `source` is its text. O(its size), beside its formulas.
+/// Sets a block. `source` is its text, and `numbers` what the document says to its
+/// formulas. O(its size), beside its formulas.
 pub(crate) fn lay_out(
     fonts: &mut Fonts,
     math: &mut Engine,
     area: &Area<'_>,
+    numbers: &Numbers<'_>,
     source: &str,
     body: &Body,
 ) -> Laid {
     let settings = area.settings;
     let host = &*fonts;
-    let mut formula = |tex: &str, display| {
+    let (mut used, nothing) = (Vec::new(), Uses::default());
+    let mut formula = |at, tex: &str, display| {
+        let census = math.census(area.definitions, tex, display);
+        let own = census.map(|census| numbers.used(at, census));
         let request = Request {
             definitions: area.definitions,
             source: tex,
             display,
-            uses: &Uses::default(),
+            uses: own.as_ref().map_or(&nothing, Used::uses),
         };
-        math.formula(request, &|c| host.host_glyph(c))
+        let formula = math.formula(request, &|c| host.host_glyph(c));
+        used.extend(own.filter(Used::is_open));
+        formula
     };
     let mut around = Around {
         mode: settings.mode,
@@ -218,6 +228,7 @@ pub(crate) fn lay_out(
     let shown = Shown::new(source, body, &mut around);
     let mut laid = Laid {
         shown,
+        used: used.into(),
         ..Laid::default()
     };
     if laid.shown.units.is_empty() {
