@@ -921,7 +921,7 @@ They need fonts that every machine has. A small builder in the test code makes t
 - A line that stays keeps its place to 1/64 while all else changes. The sequences B1, B2, B5 and B6.
 - The costs above, as numbers; a unit with 4 times the words and styles takes 4 times the steps.
 - **Displays over the line,** `math/tests/spread.rs`: against LaTeX ("Four comparisons"); one array in parts is the same array as in one piece; a text is broken as the line needs it; what LaTeX does not have is marked. 3,000 random displays of six environments keep every piece inside of the line. A new width moves the parts and reads no formula.
-- No panic: no fonts, a width of 0, each of the seven characters that separate paragraphs in UAX 9 (compared with cosmic-text's own reading over the first 65,536 characters), a mark behind a formula.
+- No panic: no fonts, a width of 0, each of the seven characters that separate paragraphs in UAX 9 (compared with cosmic-text's own reading over the first 65,536 characters), a mark behind a formula. In a line of any width, 0 included, every place is a finite number; before 2026-12-25 a display with a number had none in a line without width.
 - **Negative controls:** 96 defects were planted by a script one at a time (2026-12-25): heights, stops, rows, shaping, fonts, displayed text, blocks, the view, the queries, and displays over the line. 85 were caught at once, and one made `advance` run without end. Ten passed at first and have a test each since then, which catches them: a protected blank beside a plain one, the width of a sign that no font has, the bound on the kept choices of faces, a font with absurd heights, NUL in `Source`, lines of a block below the screen, a point in a gap, a point beside an object, the rule above a text between rows, and a last row that ends in the empty cells of `\multicolumn`.
 
 ## R4 to R8
@@ -993,7 +993,7 @@ D127 (2026-12-25) answered the ten questions of this item, all but one as recomm
 **Gaps in math.** No fork of RaTeX and no patch to it is needed for the corpus. What is left:
 
 - **`align` with two or more pairs of columns** spreads over the line in LaTeX, with equal spaces at both ends and between the pairs. Here the pairs stand 1 em apart, as in KaTeX. The pieces above can do it as LaTeX does; that is a question to the owner.
-- **`\shoveleft` and `\shoveright`** are unknown commands, so they are red. `multlined` is drawn as `gathered`, with the mark.
+- **`\shoveleft` and `\shoveright`** are unknown commands, so they are red. `multlined` is drawn as `gathered`, with the mark. Whether that is enough is a question to the owner too.
 - **`@{…}`, `[t]` and `[b]` of arrays, `\cfrac[l]`, the thickness of `\overbracket`** are ignored, with the mark; `\cline`, `\multicolumn` and `\smashoperator` are approximated, with the mark. They stay so.
 - **The commands of `physics`** are built in with the meaning of that package: `\dv`, `\pdv`, `\dd`, `\qty`, `\abs`, `\norm`, `\order`, `\ev`, `\comm`, `\bra`, `\ket`, `\braket`, `\grad`. A definition of the user replaces them. Only what the owner uses is added.
 - **`tikzcd`** and a macro file for each repository are not in 6a. `Settings::macros` already takes such a file's text.

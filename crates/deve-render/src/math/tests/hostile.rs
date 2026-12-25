@@ -311,6 +311,8 @@ fn formulas_made_to_hurt_end() {
         deep(r"\left(", r"\right)", 1_000),
         deep("x^{", "}", 1_000),
         deep(r"\begin{matrix}", r"\end{matrix}", 100),
+        deep(r"\begin{matrix}", r"\end{matrix}", 2_400),
+        deep(r"\begin{matrix}a&", r"\end{matrix}", 2_000),
         deep(r"\begin{multline}", r"\end{multline}", 1_000),
         deep(r"\mathbf{\boldsymbol{", "}}", 15),
         deep(r"\boldsymbol{\mathcal{", "}}", 15),

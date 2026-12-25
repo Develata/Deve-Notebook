@@ -221,6 +221,29 @@ fn another_width_moves_the_parts_and_reads_nothing() {
     assert_eq!(lower(&narrow.1), [0.0, 0.0, 1.2, 1.2]);
 }
 
+/// A pane can have no width, or hardly one. Everything has a place there.
+#[test]
+fn a_line_without_width_has_places() {
+    for body in [
+        r"\begin{equation}a\end{equation}",
+        r"\begin{multline}a\\b\\c\end{multline}",
+        r"\begin{flalign}a&b&c&d\\ \intertext{e f}g&h\end{flalign}",
+        r"\tag{1}x",
+    ] {
+        for text in [format!("$${body}$$"), format!("a ${body}$ b")] {
+            for width in [0.0, 1e-44, f32::MIN_POSITIVE, 1e-3, 1.0] {
+                let block = &laid(&text, &settings(Live), width)[0];
+                let places = block.places.iter().flatten();
+                let cells = block.sheet.cells.iter().flat_map(|c| [&c.left, &c.right]);
+                let sets = block.sets.iter().flat_map(|s| [&s.x, &s.size]);
+                for number in places.chain(cells).chain(sets) {
+                    assert!(number.is_finite(), "{text} in {width}: {number}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_formula_without_a_measure_is_its_source() {
     let live = settings(Live);

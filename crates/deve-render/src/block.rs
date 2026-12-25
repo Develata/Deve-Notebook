@@ -440,10 +440,16 @@ impl Setter<'_> {
         };
         let (shown, formula) = (shown.clone(), formula.clone());
         let size = self.base.size;
-        let size = size * fit(self.width, formula.width * size);
+        let needs = formula.width * size;
+        // What is made smaller stands as in the narrowest line that has room for
+        // it. Its size can be 0, so that line is not `width / size`.
+        let (size, line) = match needs > self.width {
+            true => (size * fit(self.width, needs), formula.width),
+            false => (size, self.width / size),
+        };
         let places = &mut self.laid.places;
         let from = places.len() as u32;
-        let extent = formula.place(self.width / size, places);
+        let extent = formula.place(line, places);
         let places = from..places.len() as u32;
         let [left, right] = [extent.left, extent.right].map(|x| self.left + x * size);
         let sheet = &mut self.laid.sheet;

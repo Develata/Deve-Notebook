@@ -828,6 +828,8 @@ fn is_row_end(token: &str) -> bool {
 
 /// RaTeX drops a last row whose last cell is empty, whatever its other cells
 /// hold. So that cell gets a group without content.
+///
+/// RaTeX reads 32 levels at most, so no token is looked at more often.
 fn keep_last_row(me: &mut MacroExpander<'_>) {
     let mut is_first = true;
     cells(me, |cell, end| {
