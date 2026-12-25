@@ -719,6 +719,9 @@ fn begin(me: &mut MacroExpander<'_>) -> Expansion {
         keep_last_row(me);
         return Ok(out.text(&format!("{{{}}}", alias.other)).done());
     }
+    if is_outer && matches!(text.as_str(), "align" | "align*") {
+        me.set_macro_global(WIDE.to_owned(), MacroDefinition::Text(text));
+    }
     let out = out.group(name);
     if !is_array {
         keep_last_row(me);
@@ -760,6 +763,9 @@ const WIDE: &str = r"\deve@wide";
 /// formula is wrong in LaTeX.
 pub(super) fn wide(gullet: &MacroExpander<'_>) -> Option<Wide> {
     match gullet.get_macro(WIDE)? {
+        MacroDefinition::Text(name) if matches!(name.as_str(), "align" | "align*") => {
+            Some(Wide::Align)
+        }
         MacroDefinition::Text(name) => alias(name)?.wide,
         _ => None,
     }

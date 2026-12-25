@@ -383,6 +383,7 @@ fn act(pane: &mut Pane, act: &Act) -> Scroll {
 struct Plainly {
     plain: Plain,
     places: HashMap<(usize, u32), Place>,
+    tags: HashMap<(usize, u32, usize), Value>,
 }
 
 impl Plainly {
@@ -390,16 +391,24 @@ impl Plainly {
         let math = &mut pane.res.borrow_mut().math;
         let definitions = math.definitions(&pane.settings.macros);
         let (mut plain, mut places) = (Plain::default(), HashMap::new());
+        let mut tags = HashMap::new();
         for (i, block) in pane.doc.blocks().iter().enumerate() {
             for span in &block.body.spans {
                 if let What::Math { display: true, tex } = span.what
                     && let Some(census) = math.census(&definitions, block.body.get(tex), true)
                 {
+                    for (j, value) in plain.scoped(&census) {
+                        tags.insert((i, span.start, j), value);
+                    }
                     places.insert((i, span.start), plain.take(&census));
                 }
             }
         }
-        Self { plain, places }
+        Self {
+            plain,
+            places,
+            tags,
+        }
     }
 
     /// Whether what a block was drawn with is right: all of it if everything is
@@ -408,7 +417,12 @@ impl Plainly {
         for own in used {
             let (at, census) = own.census();
             let place = self.places.get(&(block, at)).copied();
-            let right = census.uses(place.unwrap_or_default(), &|key| self.plain.value(key));
+            let mut right = census.uses(place.unwrap_or_default(), &|key| self.plain.value(key));
+            for (j, value) in right.values.iter_mut().enumerate() {
+                if let Some(tag) = self.tags.get(&(block, at, j)) {
+                    *value = tag.clone();
+                }
+            }
             let seen = own.uses();
             if is_whole {
                 prop_assert_eq!(seen, &right);
@@ -542,4 +556,95 @@ fn numbers_after_anything() {
 #[ignore = "heavy: run in release at acceptance"]
 fn heavy_numbers_after_anything() {
     numbers_are_those_of_the_text(0x6a_1081, 150_000);
+}
+
+fn d130_display(text: &str) -> Vec<(String, bool)> {
+    let mut pane = Pane::new(text, Preview, 350.0, 600.0);
+    pane.update(Scroll::Keep);
+    formulas(&pane)
+}
+
+#[test]
+fn d130_a_duplicate_cannot_change_the_first_label() {
+    let text = "$$a\\tag{A}\\label{k}$$\n\n$$b\\tag{B}\\label{k}$$\n\n$\\ref{k}$";
+    assert_eq!(
+        d130_display(text),
+        [
+            ("a(A)".into(), false),
+            ("b(B)".into(), true),
+            ("A".into(), false)
+        ]
+    );
+}
+
+#[test]
+fn d130_a_tag_and_an_ordinary_reference_in_the_same_formula_have_different_scopes() {
+    let text = r"$$a\tag{A}\label{a}$$
+
+$$\ref{b}\tag{\ref{a}\ref{b}}\label{c}$$
+
+$$b\tag{B}\label{b}$$
+
+$\ref{c}$";
+    assert_eq!(
+        d130_display(text),
+        [
+            ("a(A)".into(), false),
+            ("B(A⟨b⟩)".into(), true),
+            ("b(B)".into(), false),
+            ("A⟨b⟩".into(), true)
+        ]
+    );
+    let rows = r"$$\begin{align}a\label{x}\\b\tag{\ref{x}\ref{z}}\\c\label{z}\end{align}$$";
+    assert_eq!(d130_display(rows), [("abc(1)(1⟨z⟩)(2)".into(), true)]);
+}
+
+#[test]
+fn d130_only_an_unmarked_empty_last_row_loses_its_number() {
+    for (last, first, next) in [
+        ("", "a(1)", "b(2)"),
+        (r"\label{k}", "a(1)(2)", "b(3)"),
+        (r"\tag{T}", "a(1)(T)", "b(2)"),
+    ] {
+        let text = format!(
+            "$$\\begin{{align}}a\\\\{last}\\end{{align}}$$\n\n$$\\begin{{equation}}b\\end{{equation}}$$"
+        );
+        assert_eq!(
+            d130_display(&text),
+            [(first.into(), false), (next.into(), false)],
+            "{last:?}"
+        );
+    }
+}
+
+/// A tag at the top is already final when its key is not below it yet.
+/// An ordinary forward reference still waits. Moving the definition to
+/// the top changes both, with a freeze while the pointer is down.
+#[test]
+fn d130_the_same_tag_is_rechecked_at_a_new_position() {
+    let tagged = "$$x\\tag{\\eqref{k}}\\label{t}$$\n\n";
+    let label = "$$\\begin{equation}y\\label{k}\\end{equation}$$\n\n";
+    let mut pane = Pane::new(
+        &format!("{tagged}{label}$\\ref{{t}}$"),
+        Preview,
+        300.0,
+        450.0,
+    );
+    pane.view.ahead = 1;
+    let first = pane.update(Scroll::Keep);
+    assert_eq!(first.unread, 1);
+    assert_eq!(formulas(&pane)[0], ("x(⟨(k)⟩)".into(), true));
+    pane.finish();
+    pane.update(Scroll::Keep);
+    assert_eq!(formulas(&pane)[0], ("x(⟨(k)⟩)".into(), true));
+    pane.is_down = true;
+    pane.update(Scroll::Keep);
+    pane.edit(0..0, label);
+    pane.update(Scroll::Keep);
+    assert_eq!(formulas(&pane)[1], ("x(⟨(k)⟩)".into(), true));
+    pane.is_down = false;
+    pane.update(Scroll::Keep);
+    pane.finish();
+    pane.update(Scroll::Keep);
+    assert_eq!(formulas(&pane)[1], ("x((1))".into(), false));
 }

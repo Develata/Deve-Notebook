@@ -129,6 +129,7 @@ pub(super) fn place(pieces: &[Piece], line: f32, out: &mut Vec<[f32; 2]>) -> Ext
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Wide {
     Multline,
+    Align,
     Flalign,
 }
 
@@ -176,7 +177,7 @@ impl Spread {
             ..
         }) = first.filter(|_| display && second.is_none())
         else {
-            return wide.is_none().then(Self::default);
+            return matches!(wide, None | Some(Wide::Align)).then(Self::default);
         };
         if wide == Some(Wide::Multline) {
             if let Some(tags) = tags {
@@ -428,8 +429,8 @@ pub(super) fn take_apart(
                 });
                 let needs = match spread.wide {
                     Some(Wide::Multline) => grid.multline(&baselines, column, &mut parts),
-                    Some(Wide::Flalign) if grid.widths.len() > 2 => {
-                        grid.flalign(&rows, y, beside, &mut parts)
+                    Some(which @ (Wide::Flalign | Wide::Align)) if grid.widths.len() > 2 => {
+                        grid.pairs(&rows, y, beside, which == Wide::Align, &mut parts)
                     }
                     _ => {
                         let widths = grid.widths.clone();
@@ -660,10 +661,16 @@ impl Grid {
         least
     }
 
-    /// The columns in pairs, the first at the left end, the last at the right
-    /// one, and the others at equal distances. Returns the width that they need.
-    /// `beside` is what the numbers take.
-    fn flalign(&mut self, rows: &Range<usize>, y: f64, beside: f64, parts: &mut Vec<Part>) -> f64 {
+    /// The columns in pairs, at equal distances. `align` has one more gap
+    /// at each end. `beside` is what the numbers take.
+    fn pairs(
+        &mut self,
+        rows: &Range<usize>,
+        y: f64,
+        beside: f64,
+        ends: bool,
+        parts: &mut Vec<Part>,
+    ) -> f64 {
         let columns = self.widths.len();
         let pairs = (0..columns).step_by(2).map(|first| {
             let columns = first..columns.min(first + 2);
@@ -672,10 +679,11 @@ impl Grid {
         });
         let pairs: Vec<_> = pairs.collect();
         let taken = beside + pairs.iter().map(|pair| pair.width).sum::<f64>();
-        let distances = (pairs.len() - 1) as f64;
+        let end = usize::from(ends);
+        let distances = (pairs.len() - 1 + 2 * end) as f64;
         let mut before = 0.0;
         for (i, pair) in pairs.into_iter().enumerate() {
-            let share = i as f64 / distances;
+            let share = (i + end) as f64 / distances;
             let way = at(share, before - share * taken);
             before += pair.width;
             parts.push(Part::new(pair, y, way));

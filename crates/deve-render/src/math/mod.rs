@@ -17,7 +17,6 @@ pub(crate) mod tests;
 mod tree;
 
 use std::{
-    collections::HashMap,
     hash::{Hash, Hasher},
     sync::Arc,
 };
@@ -341,11 +340,17 @@ impl Engine {
         host: &dyn Fn(char) -> Option<HostGlyph>,
     ) -> Formula {
         let census = Arc::clone(&read.census);
-        let keys = census.references.iter().map(|key| &**key);
-        let values: HashMap<&str, &Value> = keys.zip(&uses.values).collect();
-        let value = |key: &str| values.get(key).map_or(Value::Unknown, |v| (*v).clone());
+        // The census and fill both visit the cells before the tags, then
+        // the outer tag and the texts between rows. Keep occurrences apart.
+        let mut keys = census.references.iter();
+        let mut values = uses.values.iter();
+        let value = |key: &str| {
+            debug_assert_eq!(keys.next().map(AsRef::as_ref), Some(key));
+            values.next().cloned().unwrap_or(Value::Unknown)
+        };
         let counted = tree::number(&mut read.nodes, uses.place.taken);
-        let filled = names::fill(read.all(), &value);
+        let filled = names::fill(read.all(), value);
+        debug_assert!(keys.next().is_none());
         let corrected = tree::correct(read.all());
         self.work.layouts += 1;
         let Read {

@@ -230,3 +230,54 @@ fn an_array_in_parts_is_the_same_array() {
     }
     assert!(compared > 12, "{compared}");
 }
+
+/// D130. Each of two pairs moves a third of the extra line width. Flalign
+/// still touches the ends, and a single pair and alignat still centre.
+#[test]
+fn d130_pairs_share_the_line() {
+    let x = |source: &str, c: char| {
+        let formula = draw(source);
+        assert_eq!(formula.state, State::Clean, "{source}");
+        let at = |line| {
+            placed(&formula, line)
+                .into_iter()
+                .find(|item| signs(std::slice::from_ref(item)) == c.to_string())
+                .unwrap()
+                .x
+        };
+        at(42.0) - at(30.0)
+    };
+    for (source, shifts) in [
+        (r"\begin{align}a&=b&c&=d\end{align}", [4.0, 8.0]),
+        (r"\begin{align*}a&=b&c&=d\end{align*}", [4.0, 8.0]),
+        (r"\begin{align*}a&=b&c&=d&e&=f\end{align*}", [3.0, 6.0]),
+        (r"\begin{align}a&=b\\c&=d\end{align}", [6.0, 6.0]),
+        (r"\begin{alignat}{2}a&=b&c&=d\end{alignat}", [6.0, 6.0]),
+        (r"\begin{flalign}a&=b&c&=d\end{flalign}", [0.0, 12.0]),
+    ] {
+        for (name, shift) in ['a', 'c'].into_iter().zip(shifts) {
+            let actual = x(source, name);
+            assert!((actual - shift).abs() < 1e-4, "{source} {name}: {actual}");
+        }
+    }
+}
+
+#[test]
+fn d130_approximations_are_marked() {
+    for source in [
+        r"\begin{multlined}a\\b\end{multlined}",
+        r"\begin{multline*}a\\\shoveleft{b}\\c\end{multline*}",
+        r"\begin{multline*}a\\\shoveright{b}\\c\end{multline*}",
+    ] {
+        let formula = draw(source);
+        assert_eq!(formula.state, State::Marked, "{source}");
+        assert!(signs(&formula.items).contains('a'));
+        if source.contains("shove") {
+            assert!(formula.items.iter().any(|i| i.ink == Ink::Error));
+        }
+    }
+    assert_eq!(
+        draw(r"\begin{multline}a\\b\end{multline}").state,
+        State::Clean
+    );
+}

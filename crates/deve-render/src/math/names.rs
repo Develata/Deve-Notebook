@@ -169,6 +169,9 @@ pub(crate) struct Census {
     pub labels: Box<[(Arc<str>, Named)]>,
     /// The keys of its references, as often as they stand there.
     pub references: Box<[Arc<str>]>,
+    /// Occurrence of a reference inside a tag, and how many labels in
+    /// this formula stand before the tag. Ordinary references have no limit.
+    pub scoped: Box<[(u32, u32)]>,
 }
 
 impl Census {
@@ -199,6 +202,7 @@ impl Census {
         size_of::<Self>()
             + size_of_val::<[_]>(&self.labels)
             + size_of_val::<[_]>(&self.references)
+            + size_of_val::<[_]>(&self.scoped)
             + labels.chain(keys).sum::<usize>()
     }
 }
@@ -259,7 +263,7 @@ pub(super) fn count<'a>(
     let mut free = Vec::new();
     counter.list(nodes, &mut free);
     if let Some(tag) = tag {
-        counter.list(tag, &mut free);
+        counter.tag(tag, &mut free);
         counter.name(free, || named(tag));
     }
     for text in texts {
@@ -272,6 +276,7 @@ pub(super) fn count<'a>(
         numbers: counter.numbers,
         labels: counter.labels.into(),
         references: counter.references.into(),
+        scoped: counter.scoped.into(),
     };
     (census, wrong)
 }
@@ -282,6 +287,8 @@ struct Counter {
     numbers: u32,
     labels: Vec<(Arc<str>, Named)>,
     references: Vec<Arc<str>>,
+    scoped: Vec<(u32, u32)>,
+    before: Option<u32>,
     wrong: bool,
 }
 
@@ -290,6 +297,12 @@ impl Counter {
     fn list(&mut self, nodes: &mut Vec<ParseNode>, free: &mut Vec<Arc<str>>) {
         Self::take(nodes, free);
         nodes.iter_mut().for_each(|node| self.node(node, free));
+    }
+
+    fn tag(&mut self, nodes: &mut Vec<ParseNode>, free: &mut Vec<Arc<str>>) {
+        let old = self.before.replace(self.labels.len() as u32);
+        self.list(nodes, free);
+        self.before = old;
     }
 
     fn take(nodes: &mut Vec<ParseNode>, free: &mut Vec<Arc<str>>) {
@@ -309,6 +322,9 @@ impl Counter {
             return;
         }
         if let Some((key, _)) = reference(node) {
+            if let Some(limit) = self.before {
+                self.scoped.push((self.references.len() as u32, limit));
+            }
             self.references.push(key.into());
         }
         let ParseNode::Array {
@@ -343,7 +359,7 @@ impl Counter {
             } else {
                 // A label inside of a tag belongs to its row, if that has one.
                 let mut own = own;
-                self.list(signs, &mut own);
+                self.tag(signs, &mut own);
                 self.name(own, || named(signs));
             }
         }
@@ -384,19 +400,19 @@ pub(super) struct Filled {
 /// Puts the values into the references. What is missing keeps its key in red.
 pub(super) fn fill<'a>(
     nodes: impl IntoIterator<Item = &'a mut ParseNode>,
-    value: &dyn Fn(&str) -> Value,
+    mut value: impl FnMut(&str) -> Value,
 ) -> Filled {
     let mut filled = Filled::default();
     let mut left = MOST_NODES;
     for node in nodes {
-        fill_node(node, value, &mut left, &mut filled);
+        fill_node(node, &mut value, &mut left, &mut filled);
     }
     filled
 }
 
 fn fill_node(
     node: &mut ParseNode,
-    value: &dyn Fn(&str) -> Value,
+    value: &mut dyn FnMut(&str) -> Value,
     left: &mut usize,
     filled: &mut Filled,
 ) {

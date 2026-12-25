@@ -295,7 +295,7 @@ Equation numbers run through the document, and `\ref` and `\eqref` name them (D1
 | Two labels in one row | Both name its number, and the formula has the error mark, since `amsmath` reports an error |
 | **A label that is defined twice** | **The first one counts.** Every formula that defines it again has the error mark |
 | A number, a `\tag` or an environment with numbers in a line of text | It takes no number, and the formula has the error mark. LaTeX reports an error |
-| `\tag{\ref{a}$'$}`, a reference inside of a `\tag` | As everywhere. But where this tag is itself referred to, it names only labels that are defined before it, and others are red |
+| `\tag{\ref{a}$'$}`, a reference inside of a `\tag` | Only earlier labels count, both where the tag is drawn and where it is referred to. Other keys are red (D130) |
 
 LaTeX was asked for these cases (TeX Live 2026, 2026-12-25). What differs:
 
@@ -842,7 +842,7 @@ impl Type { pub fn new(family: &str, size: f32, line: f32, weight: u16) -> Optio
 | `stops.rs` | The places for a caret in a block |
 | `view.rs`, `query.rs` | One frame, and the answers |
 
-**The unit of shaping and of direction** is a source line in `Live` and in `Source`, and a paragraph in `Preview`, where a soft break is a space. So in `Live` a long paragraph is shaped line by line. Each unit has the direction of its first strong character, and one from right to left stands at the right edge. A display formula is a unit of its own.
+**The unit of shaping and of direction** is a source line in `Live` and in `Source`, and a paragraph in `Preview`, where a soft break is a space except between two visible Han characters (D130). So in `Live` a long paragraph is shaped line by line. Each unit has the direction of its first strong character, and one from right to left stands at the right edge. A display formula is a unit of its own.
 
 **cosmic-text gives levels, words and glyphs. The rows are ours.** Its own `layout` was tried on 2026-12-25, and does not keep what "Queries" promises:
 
@@ -871,7 +871,7 @@ This is O(n) for a unit of n bytes, with the levels of direction as a factor, at
 
 **The baseline** of a row comes from the first face of its type and not from the one that a sign was found in, so all lines of a text have one height. Only a formula makes a row higher.
 
-**`multline`, `flalign` and texts between rows** (`\intertext`, `\shortintertext`) need the width of the line. It is not an input of their reading. A formula is laid out once, to *pieces* that keep their shape: a row of `multline`, a pair of columns of `flalign`, the rows between two texts, a word of a text, the numbers of some rows. Any other formula is one piece, and its numbers are another. A piece names how it finds its place:
+**`multline`, `flalign`, multi-pair `align` and texts between rows** (`\intertext`, `\shortintertext`) need the width of the line. It is not an input of their reading. A formula is laid out once, to *pieces* that keep their shape: a row of `multline`, a pair of columns of `flalign`, the rows between two texts, a word of a text, the numbers of some rows. Any other formula is one piece, and its numbers are another. A piece names how it finds its place:
 
 | Piece | Its left edge in a line of width `w` |
 |---|---|
@@ -965,6 +965,8 @@ These are parts of its key in the store, but only where the census says that the
 **A value** is not known, missing, a number, or a tag. A tag is its nodes together with their text without places in the source. The nodes of RaTeX cannot be compared, and the text can: a tag is the same if another part of its formula changes. The references inside of it are replaced when the table is made.
 
 **The list** has the display formulas that can take part, in the order of the text, each with its census if it is read. A new text takes the censuses of the blocks that are the same from the old list, O(blocks), beside the list of blocks that is made anyway. The list does not depend on the mode or the width: `Source` keeps it, reads nothing and reports 0.
+
+**A reference in a tag (D130).** Keep its occurrence and the number of labels before that tag in the formula. Compare the position of the first definition with this limit. Two occurrences of the same key in one formula can have different values because an ordinary reference can see a later definition. The order of a held table stays with it.
 
 **The table** is made from the list in one pass from the top to the first formula that is not read, O(formulas + labels). It is made only if a formula came, went, moved or was read, so typing in a paragraph does not touch it. A table never changes; a new one takes its place. That is all that R5 needs to hold it while the pointer is down.
 
@@ -1196,6 +1198,24 @@ and the dependency boundary script and its self-test passed. The 15 ignored
 tests, portable builds, workspace gates and independent review are pending.
 No shell or comparison by eye was run here.
 
+## D130 checks
+
+2026-12-25, from `ef8589e15`. Three of the six first checks failed.
+
+| Decision | Observation and control |
+|---|---|
+| 1 | In a line 12 em wider both pairs of `align` moved 6 em. They now move 4 and 8. Three pairs, `align*`, a single pair, `alignat` and `flalign` have their own checks. |
+| 2 | `中` and `文` on successive lines gained a blank in `Preview`. The two visible signs now decide, also across markup and variation selectors. The ranges are Script=Han in Unicode 17.0. A hard break, source, live, punctuation and mixed scripts keep their former behaviour. |
+| 3 | The first label already won. A second, differently named tag for that key is marked and leaves the reference unchanged. |
+| 4 | A tag displayed a later label that a reference to the tag correctly showed as missing. The two now agree. An ordinary reference in the same formula can still see that label. Moving the definition before the tag changes it on release of a held selection. The independent check reads the prefix before each tag. |
+| 5 | A trailing empty row already took no number. Giving it a label takes one. A tag shows without taking one. |
+| 6 | `multlined` already kept its ink and the mark. Both shove commands have red ink and the mark. An ordinary `multline` has neither. |
+
+`cargo test --locked -p deve-render` passed (336 unit and seven integration
+tests), including all seven `d130` tests and the random edits. Crate fmt
+and host clippy passed. The 15 ignored tests and the integration gates
+remain for acceptance.
+
 ## R6 and R7
 
 Each gets its section here before its code. What is fixed now:
@@ -1262,8 +1282,8 @@ D127 (2026-12-25) answered the ten questions of this item, all but one as recomm
 
 **Gaps in math.** No fork of RaTeX and no patch to it is needed for the corpus. What is left:
 
-- **`align` with two or more pairs of columns** spreads over the line in LaTeX, with equal spaces at both ends and between the pairs. Here the pairs stand 1 em apart, as in KaTeX. The pieces above can do it as LaTeX does; that is a question to the owner.
-- **`\shoveleft` and `\shoveright`** are unknown commands, so they are red. `multlined` is drawn as `gathered`, with the mark. Whether that is enough is a question to the owner too.
+- **`align` with two or more pairs of columns** spreads over the line (D130). There are equal spaces at both ends and between the pairs in the width left by the equation numbers. `flalign` has those spaces only between pairs.
+- **`\shoveleft` and `\shoveright`** are unknown commands, so they are red. `multlined` is drawn as `gathered`, with the mark. D130 keeps these limits.
 - **`@{…}`, `[t]` and `[b]` of arrays, `\cfrac[l]`, the thickness of `\overbracket`** are ignored, with the mark; `\cline`, `\multicolumn` and `\smashoperator` are approximated, with the mark. They stay so.
 - **The commands of `physics`** are built in with the meaning of that package: `\dv`, `\pdv`, `\dd`, `\qty`, `\abs`, `\norm`, `\order`, `\ev`, `\comm`, `\bra`, `\ket`, `\braket`, `\grad`. A definition of the user replaces them. Only what the owner uses is added.
 - **`tikzcd`** and a macro file for each repository are not in 6a. `Settings::macros` already takes such a file's text.

@@ -32,7 +32,7 @@ const DIFFERENT: [(&str, &str); 4] = [
 ];
 
 /// Reads a document from the top, in the plainest way.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Plain {
     taken: u32,
     labels: HashMap<Arc<str>, Value>,
@@ -44,13 +44,36 @@ impl Plain {
         self.labels.get(key).cloned().unwrap_or(Value::Missing)
     }
 
+    /// Read just the prefix before each tag, independently of the table's
+    /// position arithmetic.
+    pub(crate) fn scoped(&self, census: &Census) -> Vec<(usize, Value)> {
+        census
+            .scoped
+            .iter()
+            .map(|&(index, before)| {
+                let mut prefix = self.clone();
+                prefix.take(&Census {
+                    labels: census.labels[..before as usize].to_vec().into(),
+                    ..Census::default()
+                });
+                let i = index as usize;
+                (i, prefix.value(&census.references[i]))
+            })
+            .collect()
+    }
+
     /// Adds a formula, and says how it is drawn if it is the last one.
     fn add(&mut self, engine: &mut Engine, definitions: &Definitions, source: &str) -> Uses {
         let Some(census) = engine.census(definitions, source, true) else {
             return Uses::default();
         };
+        let scoped = self.scoped(&census);
         let place = self.take(&census);
-        census.uses(place, &|key| self.value(key))
+        let mut uses = census.uses(place, &|key| self.value(key));
+        for (index, value) in scoped {
+            uses.values[index] = value;
+        }
+        uses
     }
 
     /// Takes the next formula, and says where it stands.
