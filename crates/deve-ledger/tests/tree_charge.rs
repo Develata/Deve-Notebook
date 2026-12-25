@@ -1,6 +1,7 @@
 //! A tree view's charge against the heap its drop frees
-//! (`docs/work/2-p5.md`, "The tree's own charge"): with `h` the bytes that a
-//! drop frees, at least `h` and at most `2,340 + 3h`.
+//! (`docs/work/2-p5.md`, "The tree's own charge"). On the pinned 64-bit
+//! build, with 1 to 8 moves allowed on a cover's list (8 in production),
+//! the charge is between `h` and `2,340 + 3h` for a drop freeing `h` bytes.
 //!
 //! The shapes are views out of a store. The generated histories and the
 //! clones are kernel events with IDs of their own, so their maps fill in the
@@ -276,10 +277,9 @@ fn history(shape: &str, n: usize) -> Vec<Signed> {
     h.ops
 }
 
-/// The order of arrival that leaves the fewest entries in the nodes of a map
-/// by ID: the six greatest first, then ascending blocks of six, descending
-/// within each. Every full node then splits into six entries, which fill up
-/// again, and five, which stay.
+/// An order of arrival that leaves five entries in most leaves of a map by
+/// ID. The six greatest come first, then ascending blocks of six, descending
+/// within each. See `sparse_ids` for an order that also targets inner nodes.
 fn worst_order(ops: &mut [Signed]) {
     ops.sort_unstable_by_key(|op| op.id);
     let high = ops.len().min(6);
@@ -302,11 +302,16 @@ fn hold(charge: u64, heap: u64) -> bool {
     heap <= charge && charge <= 2_340 + 3 * heap
 }
 
-fn check(shape: &str, how: &str, n: usize, view: TreeView) {
+fn measure(view: TreeView) -> (u64, u64) {
     let charge = view.charge().unwrap();
     let before = live();
     drop(view);
     let freed = u64::try_from(before - live()).unwrap();
+    (charge, freed)
+}
+
+fn check(shape: &str, how: &str, n: usize, view: TreeView) {
+    let (charge, freed) = measure(view);
     let ratio = charge as f64 / freed as f64;
     println!("{shape}, {how}, {n} ops: charged {charge} B, freed {freed} B, {ratio:.3}");
     assert!(
@@ -627,10 +632,9 @@ proptest! {
         failure_persistence: None,
         ..ProptestConfig::default()
     })]
-    /// Creations, renames, moves, undos and reverts, applied one by one to a
-    /// loaded view, with clones between them. After every step, what the view
-    /// holds is within both bounds. Nothing is dropped to measure it, since a
-    /// clone holds less than its source.
+    /// Start empty and check every transition, including the ones before the
+    /// cold load. Resume from that load and occasionally from a clone. Each
+    /// replacement also checks the running byte count against an actual drop.
     #[test]
     fn tree_charge_bounds_generated_histories(
         bias in bias(),
@@ -645,27 +649,44 @@ proptest! {
             extend(&mut graph, bias, (7, 3, 0, 7));
         }
         let events = graph.events.clone();
-        let (first, rest) = events.split_at(loaded.min(events.len()));
+        let split = loaded.min(events.len());
         let mut held = 0;
-        let mut view = holding(&mut held, || TreeView::test_loaded(first, &mut graph));
-        prop_assert!(hold(view.charge().unwrap(), held), "loaded: {held} B");
-        for (i, event) in rest.iter().enumerate() {
+        let mut view = holding(&mut held, || TreeView::test_loaded(&[], &mut graph));
+        prop_assert!(hold(view.charge().unwrap(), held), "empty: {held} B");
+        let mut checked = 0;
+        for event in &events {
             // A clone takes the view's place about once in 40 steps.
-            if steps.get(first.len() + i).is_some_and(|step| step.3 % 40 == 7) {
+            if steps.get(checked).is_some_and(|step| step.3 % 40 == 7) {
                 let mut of_clone = 0;
                 let clone = holding(&mut of_clone, || view.clone());
-                holding(&mut held, || drop(std::mem::replace(&mut view, clone)));
-                prop_assert_eq!(held, 0, "the accounting");
+                let (source, freed) = measure(view);
+                prop_assert_eq!(freed, held);
+                view = clone;
                 held = of_clone;
                 let charge = view.charge().unwrap();
+                prop_assert!(charge <= source);
                 prop_assert!(hold(charge, held), "clone: {charge} B for {held} B");
             }
             holding(&mut held, || view.test_apply(event, &mut graph));
             let charge = view.charge().unwrap();
             prop_assert!(hold(charge, held), "{event:?}: {charge} B for {held} B");
+            checked += 1;
+            if checked == split {
+                let mut cold_bytes = 0;
+                let cold = holding(&mut cold_bytes, || {
+                    TreeView::test_loaded(&events[..split], &mut graph)
+                });
+                let charge = cold.charge().unwrap();
+                prop_assert!(hold(charge, cold_bytes), "loaded: {charge} B for {cold_bytes} B");
+                // A clone can have changed the log capacity and hence the charge.
+                prop_assert!(view.iter().eq(cold.iter()));
+                prop_assert_eq!(measure(view).1, held);
+                view = cold;
+                held = cold_bytes;
+            }
         }
-        holding(&mut held, || drop(view));
-        prop_assert_eq!(held, 0, "the accounting");
+        prop_assert_eq!(checked, events.len());
+        prop_assert_eq!(measure(view).1, held);
     }
 }
 
@@ -697,8 +718,8 @@ fn tree_charge_follows_a_clone_that_grows() {
     }
 }
 
-/// The map of placed nodes keeps its last leaf when the last node goes, so
-/// the bound for a map counts every move there was, not the nodes there are.
+/// A removal leaves one empty leaf. The load never allocates it. Cloning
+/// either map yields the same empty map without the leaf.
 #[test]
 fn tree_charge_covers_an_emptied_map() {
     let mut graph = Graph::default();
@@ -709,19 +730,139 @@ fn tree_charge_covers_an_emptied_map() {
     };
     graph.push(id(0, 1), &[0], 9, TreeOp::Undo { target });
     let events = graph.events.clone();
-    let (mut live, mut loaded) = (0, 0);
-    let view = holding(&mut live, || {
-        let mut view = TreeView::test_loaded(&events[..1], &mut graph);
-        view.test_apply(&events[1], &mut graph);
-        view
-    });
-    let other = holding(&mut loaded, || TreeView::test_loaded(&events, &mut graph));
+    let mut view = TreeView::test_loaded(&events[..1], &mut graph);
+    view.test_apply(&events[1], &mut graph);
+    let other = TreeView::test_loaded(&events, &mut graph);
     assert_eq!(view.iter().count(), 0);
-    assert_eq!(view.charge(), other.charge());
-    // One leaf of 11 IDs and entries, with its header.
-    assert!(live > loaded, "live {live} B, loaded {loaded} B");
-    assert!(hold(view.charge().unwrap(), live));
-    assert!(hold(other.charge().unwrap(), loaded));
+    assert_eq!(other.iter().count(), 0);
+    let from_live = measure(view.clone());
+    let from_cold = measure(other.clone());
+    let (charge, live) = measure(view);
+    let (cold_charge, cold) = measure(other);
+    assert_eq!(charge, cold_charge);
+    assert!(hold(charge, live) && hold(cold_charge, cold));
+    assert!(live > cold);
+    #[cfg(target_pointer_width = "64")]
+    {
+        assert_eq!(live - cold, 984);
+        // Only the log and intent list have spare space in the cold load,
+        // three slots each. The clone's charge follows the log alone.
+        assert_eq!(cold - from_cold.1, 3 * (184 + 32));
+        assert_eq!(cold_charge - from_cold.0, 3 * 184);
+    }
+    assert_eq!(from_live, from_cold);
+    assert!(hold(from_live.0, from_live.1));
+    println!("live {live} B, cold {cold} B, each clone {} B", from_live.1);
+}
+
+/// Raising the shared test limit lets one tree cover exceed 256 bytes.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn tree_charge_requires_the_tree_cover_limit() {
+    let mut graph = Graph::of(&history("as many undos as moves", 128));
+    let events = graph.events.clone();
+    let mut load = || measure(TreeView::test_loaded(&events, &mut graph));
+    let (charge, normal) = load();
+    let (same, larger) = deve_crdt::testkit::with_listed_covers(64, &mut load);
+    assert_eq!(load(), (charge, normal));
+    assert!(hold(charge, normal));
+    assert_eq!(same, charge);
+    // Each of 64 undos now holds 64 IDs in place of a 96-byte Counted.
+    assert_eq!(larger - normal, 64 * (64 * 32 - 96));
+    assert!(larger > charge);
+    println!("charge {charge} B, default {normal} B, limit 64 {larger} B");
+}
+
+/// A split at edge 5 or 6 leaves five keys on one side and six on the
+/// other. Keep inserting into the side with six. Arrange the promoted keys
+/// recursively so their parent can do the same.
+#[cfg(target_pointer_width = "64")]
+fn sparse_ids(n: usize) -> Vec<u64> {
+    // Choose right (1) or left (0) for the child with six keys. Each
+    // right choice advances the insertion edge in the parent. Before the
+    // parent's split, advance to edge 5 or 6 according to its own choice.
+    fn directions(n: usize) -> Vec<usize> {
+        let mut sides = Vec::with_capacity(n);
+        if n >= 12 {
+            let mut at = 0;
+            for (i, dir) in directions(n / 6 - 1).into_iter().enumerate() {
+                sides.resize(sides.len() + 5 + dir - at, 1);
+                sides.resize(11 + i * 6, 0);
+                sides.push(dir);
+                // After the split the growing child is at edge 5 of the
+                // new left parent, or edge 1 of the new right parent.
+                at = if dir == 0 { 5 } else { 1 };
+            }
+        }
+        sides.resize(n, 0);
+        sides
+    }
+
+    // Convert insertion ranks to distinct IDs in arrival order.
+    let mut first = 0;
+    let mut order = Vec::with_capacity(n);
+    for (i, dir) in directions(n).into_iter().enumerate() {
+        if i >= 11 && i % 6 == 5 {
+            order.insert(first + 5 + dir, i);
+            first += 6 * dir;
+        } else {
+            order.insert(first, i);
+        }
+    }
+    let mut ids = vec![0; n];
+    for (rank, i) in order.into_iter().enumerate() {
+        ids[i] = 1 + rank as u64;
+    }
+    ids
+}
+
+/// At test limit zero even a singleton costs 96 bytes. Each creation here
+/// has its own intent and undo. A single revert of all undos leaves every
+/// node placed and every undo with its own list of reverts.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn tree_charge_with_no_singleton_lists() {
+    let n = 2_850;
+    let ids = sparse_ids(n);
+    let mut graph = Graph::default();
+    for (i, &id) in ids.iter().enumerate() {
+        graph.push(
+            id,
+            i.checked_sub(1).as_slice(),
+            id,
+            TreeOp::Move(TreeMove {
+                child: NodeRef::New(NodeKind::Doc),
+                new_parent: NodeId::ROOT,
+                name: "n".into(),
+            }),
+        );
+    }
+    for (i, &id) in ids.iter().enumerate() {
+        let target = IntentKey {
+            author: AUTHOR,
+            intent: IntentId::from_u64(id),
+        };
+        graph.push(
+            n as u64 + id,
+            &[n + i - 1],
+            n as u64 + id,
+            TreeOp::Undo { target },
+        );
+    }
+    let targets = (n + 1..=2 * n).map(|i| OpId::from_u64(i as u64)).collect();
+    let last = 2 * n as u64 + 1;
+    graph.push(last, &[2 * n - 1], last, TreeOp::Revert { targets });
+    let events = graph.events.clone();
+    let mut load = || measure(TreeView::test_loaded(&events, &mut graph));
+    let (charge, normal) = load();
+    let one = deve_crdt::testkit::with_listed_covers(1, &mut load);
+    let (same, zero) = deve_crdt::testkit::with_listed_covers(0, &mut load);
+    assert_eq!(one, (charge, normal));
+    assert!(hold(charge, normal));
+    assert_eq!(same, charge);
+    assert_eq!(zero - normal, n as u64 * (96 - 32));
+    assert!(zero > charge);
+    println!("charge {charge} B, default and limit 1 {normal} B, limit 0 {zero} B");
 }
 
 #[test]
