@@ -148,6 +148,16 @@ impl Extract<'_> {
             NodeValue::Item(_) => self.item(None),
             NodeValue::TaskItem(task) => {
                 let symbol = self.src.range(task.symbol_sourcepos).map(|r| r.start);
+                let row = task.symbol_sourcepos.start.line;
+                if let Some(at) = symbol
+                    && node
+                        .first_child()
+                        .is_none_or(|c| c.data().sourcepos.start.line > row)
+                {
+                    let line = row - 1 + self.src.front;
+                    self.box_alone(lines.start, line, at, task.symbol.is_some());
+                    return true;
+                }
                 self.item(symbol.map(|at| (task.symbol.is_some(), at)))
             }
             NodeValue::FootnoteDefinition(note) => {
@@ -184,6 +194,27 @@ impl Extract<'_> {
                 self.path.pop();
             }
             _ => {}
+        }
+    }
+
+    // comrak detaches a paragraph containing only a task marker. It still
+    // has content, even if a nested list follows. With a real separator
+    // the box is an object. At EOF the brackets are plain text (§4).
+    fn box_alone(&mut self, first: usize, line: usize, at: usize, checked: bool) {
+        self.gap(first);
+        let separated = matches!(
+            self.src.text.as_bytes().get(at + 2),
+            Some(b' ' | b'\t' | b'\r' | b'\n')
+        );
+        let kind = self.item(separated.then_some((checked, at)));
+        self.path.push(Open { kind, used: false });
+        self.gap(line); // The bullet may be on a line of its own.
+        self.begin(line..line + 1);
+        if !separated && self.to.plain(at - 1..at + 2).is_err() {
+            self.faults += 1;
+            self.source(line..line + 1);
+        } else {
+            self.finish(Kind::Paragraph, line + 1);
         }
     }
 

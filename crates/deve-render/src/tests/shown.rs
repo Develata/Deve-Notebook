@@ -268,6 +268,31 @@ fn hidden_syntax_at_the_ends_of_a_line_stays_with_it() {
 }
 
 #[test]
+fn a_box_and_the_task_command_have_the_same_target_without_item_text() {
+    for mode in [Live, Preview] {
+        for (marker, checked) in [("[ ]", false), ("[X]", true), ("[x]", true)] {
+            let plain = format!("- {marker}");
+            let line = &shown(&plain, mode)[0];
+            assert!(line.objects.is_empty());
+            assert_eq!(line.text, marker);
+            for sep in [" ", "\t", "\n", "\r", "\r\n", "\n  - child", "\r- next"] {
+                let text = format!("{plain}{sep}");
+                let line = &shown(&text, mode)[0];
+                let [task] = line.objects.as_slice() else {
+                    panic!("missing task in {mode:?} for {text:?}")
+                };
+                assert_eq!(task.thing, Thing::TaskBox { checked });
+                let doc = document(&text);
+                let range = task.source.start as usize..task.source.end as usize;
+                assert_eq!(&text[range.clone()], marker);
+                let plan = doc.set_checked(range, !checked).unwrap();
+                assert_eq!(plan.edits(&doc).unwrap()[0].range, 3..4);
+            }
+        }
+    }
+}
+
+#[test]
 fn objects_and_links_know_their_source() {
     let text = "- [X] [a**b**](u) $x$[^1] [](v)\n\n[^1]: c";
     let shown = &shown(text, Live)[0];

@@ -6,7 +6,7 @@ use std::ops::Range;
 use super::{checked, displayed, document, rendered};
 use crate::source::{
     dialect,
-    model::{Kind, What},
+    model::{Kind, MarkKind, What, Within},
 };
 
 /// `<p>…</p>` around `inner`.
@@ -28,6 +28,41 @@ fn comrak_alone(text: &str) -> String {
     options.parse.escaped_char_spans = false;
     options.render.r#unsafe = true;
     comrak::markdown_to_html(text, &options)
+}
+
+#[test]
+fn task_marker_requires_actual_whitespace_after_its_brackets() {
+    for marker in ["[ ]", "[x]", "[X]"] {
+        for prefix in ["- ", "> 2. ", "- a\n  * ", "-\n  ", "\u{feff}- "] {
+            let text = format!("{prefix}{marker}");
+            let doc = checked(&text);
+            let last = doc.blocks().last().unwrap();
+            assert_eq!(last.body.kind, Kind::Paragraph, "{text:?}");
+            assert_eq!(displayed(&last.body, doc.source(last)), marker, "{text:?}");
+            assert!(matches!(
+                last.body.path.last().unwrap().kind,
+                Within::Item { task: None, .. }
+            ));
+            assert!(!last.body.marks.iter().any(|m| m.kind == MarkKind::Task));
+            for sep in [" ", "\t", "\n", "\r", "\r\n"] {
+                let text = format!("{text}{sep}");
+                let doc = checked(&text);
+                assert!(
+                    doc.blocks().iter().any(|b| {
+                        b.body.marks.iter().any(|m| {
+                            m.kind == MarkKind::Task
+                                && (b.at + m.start) as usize == prefix.len()
+                                && (b.at + m.end) as usize == prefix.len() + 3
+                        })
+                    }),
+                    "{text:?}"
+                );
+            }
+        }
+        let text = format!("- {marker}");
+        assert!(comrak_alone(&text).contains("type=\"checkbox\""));
+        assert_eq!(rendered(&text), format!("<ul>\n<li>{marker}</li>\n</ul>\n"));
+    }
 }
 
 // ---- Formulas ----

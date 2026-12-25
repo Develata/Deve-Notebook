@@ -258,3 +258,25 @@ fn leaving_the_first_item_keeps_a_bom_and_repeats_on_the_empty_line() {
         );
     }
 }
+
+#[test]
+fn task_box_needs_whitespace_after_the_closing_bracket() {
+    for (marker, checked) in [("[ ]", true), ("[x]", false), ("[X]", false)] {
+        for separator in [" ", "\t", "\r", "\n", "\r\n"] {
+            let doc = document(&format!("- {marker}{separator}"));
+            let plan = doc.set_checked(2..5, checked).unwrap();
+            assert_eq!(
+                plan.edits(&doc).unwrap(),
+                [Edit {
+                    range: 3..4,
+                    text: if checked { "x" } else { " " }
+                }]
+            );
+        }
+        let doc = document(&format!("- {marker}"));
+        assert_eq!(
+            doc.set_checked(2..5, checked).unwrap_err(),
+            SyntaxError::NotTask
+        );
+    }
+}
