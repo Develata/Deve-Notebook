@@ -19,6 +19,8 @@ impl Cuts {
         let mut edges = Vec::new();
         let source = |row| laid.name(laid.row_around(row)[0]).offset as u32;
         if let Some(grid) = &laid.grid {
+            // Setter::table constructs a grid only for positive column
+            // counts, with a row even for an empty first cell.
             let columns = grid.edges.len() - 1;
             for (i, band) in grid.bands.iter().enumerate() {
                 let row = grid.cells[i * columns].start as usize;
@@ -184,6 +186,29 @@ impl Breaks {
     pub fn change(&mut self, block: usize, cuts: Option<Cuts>) {
         self.blocks[block].cuts = cuts;
         self.dirty.insert(block);
+    }
+
+    /// First estimate in a run of neighbouring sheets and its position
+    /// in the old index. Skip a measured prefix, however long.
+    pub fn estimate(&self, pages: Range<u32>, heights: &Heights) -> Option<(usize, Range<Units>)> {
+        let from = Units::from(pages.start) * self.room;
+        let end = Units::from(pages.end) * self.room;
+        let first = self.index.at(from)?;
+        let i = heights.guess(heights.before(first).guesses)?;
+        let at = self.index.before(i).height;
+        (at < end).then_some((i, at..end))
+    }
+
+    /// Continue measuring this window from an actual cut. Leave the
+    /// index intact for locating the other windows. Refresh reconciles
+    /// every provisional placement before consulting any pieces again.
+    pub fn next(&mut self, i: usize, at: Units, h: Stretch) -> Units {
+        let used = at % self.room;
+        if self.dirty.contains(&i) || self.blocks[i].input != used {
+            self.place(i, used, h);
+            self.dirty.insert(i);
+        }
+        at + self.blocks[i].advance
     }
 
     pub fn refresh(&mut self, heights: &Heights) {
@@ -389,6 +414,82 @@ mod tests {
             breaks.reorder(keep().map(Some),&reordered);
             breaks.refresh(&Heights::new(reordered));
             compare(&lines,room,&breaks);
+        }
+    }
+
+    // Each synthetic block owns 32 bytes. Each non-empty line starts
+    // one byte later than its predecessor. Blanks have height but no ink.
+    fn ownership(samples: &[(Vec<Units>, Units)], room: Units, breaks: &Breaks) {
+        let mut pages = vec![Vec::new()];
+        let mut starts = vec![0];
+        let mut used = 0;
+        for (i, (lines, gap)) in samples.iter().enumerate() {
+            if lines.is_empty() {
+                assert!(breaks.is_gap(i));
+                if used != 0 {
+                    used = room.min(used + gap);
+                }
+                continue;
+            }
+            for (j, &h) in lines.iter().enumerate() {
+                if used > 0 && used + h > room {
+                    starts.push(i * 32 + j);
+                    pages.push(Vec::new());
+                    used = 0;
+                }
+                if j == 0 || used == 0 {
+                    pages.last_mut().unwrap().push((i, j, used));
+                }
+                used += h.min(room);
+            }
+        }
+        let len = samples.len() * 32;
+        starts.push(len);
+        assert_eq!(breaks.count() as usize, pages.len());
+        for (n, expect) in pages.into_iter().enumerate() {
+            let range = breaks.source(n as u32, |i| i * 32, len);
+            assert_eq!(range, starts[n]..starts[n + 1]);
+            let actual = breaks
+                .parts(n as u32)
+                .map(|(i, p)| (i, p.source as usize, p.at))
+                .collect::<Vec<_>>();
+            assert_eq!(actual, expect);
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn positive_gaps_own_no_pieces_after_insert_and_reorder(
+            room in 1..64_i64,
+            mut samples in prop::collection::vec(
+                (prop::collection::vec(1..90_i64, 0..5), 1..100_i64), 1..32),
+            at in 0..32usize,
+        ) {
+            let mut breaks = Breaks::new(room);
+            let mut entries = samples.iter().map(|(lines, gap)| Stretch {
+                height: if lines.is_empty() { *gap } else { lines.iter().sum() },
+                ..Stretch::default()
+            }).collect::<Vec<_>>();
+            breaks.reorder(samples.iter().map(|_| None), &entries);
+            for (i, (lines, _)) in samples.iter().enumerate() {
+                if !lines.is_empty() {
+                    breaks.change(i, Some(measure(lines).0));
+                }
+            }
+            breaks.refresh(&Heights::new(entries.clone()));
+            ownership(&samples, room, &breaks);
+
+            let i = at % (entries.len() + 1);
+            samples.insert(i, (vec![], room + 1));
+            entries.insert(i, Stretch { height: room + 1, ..Stretch::default() });
+            let old = (0..i).map(Some).chain([None]).chain((i..entries.len() - 1).map(Some));
+            breaks.reorder(old, &entries);
+            ownership(&samples, room, &breaks);
+
+            samples.reverse();
+            entries.reverse();
+            breaks.reorder((0..entries.len()).rev().map(Some), &entries);
+            ownership(&samples, room, &breaks);
         }
     }
 

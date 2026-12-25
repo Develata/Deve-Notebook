@@ -359,6 +359,7 @@ fn the_cells_of_a_band_travel_together_and_the_header_stays_on_the_first_sheet()
     let mut out = DisplayList::default();
     for n in 0..3 {
         let page = show.page(n).unwrap();
+        assert_eq!(page.range, [0..13, 13..19, 19..source.len()][n as usize]);
         let band = &screen[n as usize * 2..][..2];
         assert_eq!(band[0].1.y, band[1].1.y);
         for (text, rect) in band {
@@ -390,6 +391,8 @@ fn a_companion_keeps_the_links_of_the_formula_when_its_page_is_zoomed() {
     let preview = show.companion().unwrap();
     assert_eq!(preview.state, PreviewState::Current);
     assert!(preview.rect.x >= 350.0);
+    assert_eq!(show.page(0).unwrap().range, 0..text.len());
+    assert_eq!(show.page(1).unwrap().range, text.len()..text.len());
     let link = show.links().next().unwrap();
     assert_eq!(link.target, "a.md");
     assert!(link.rect.x >= preview.rect.x);
@@ -581,6 +584,238 @@ fn a_float_is_a_screen_overlay_on_a_zoomed_page() {
             .iter()
             .any(|r| r.color == pane.settings.palette.floating)
     );
+}
+
+#[test]
+fn estimates_that_collapse_one_by_one_do_not_rescan_the_entire_window() {
+    // A long target takes one short line. With this paper size each
+    // estimate reaches far past the bottom of the read-ahead window.
+    let text = format!("[x]({})\n\n", "a".repeat(320)).repeat(160);
+    let mut pane = Pane::new(&text, Mode::Live, 40.0, 784.0);
+    pane.settings.flow = paper(20.0, 19.0, 1, 1.0);
+    pane.update(Scroll::Keep);
+    let sheets = pane.view.sheets.as_ref().unwrap();
+    let size = pane.view.slots().len();
+    let measured = pane.view.work() as usize;
+    let held = pane.view.held();
+    let visits = sheets.visits;
+    let passes = sheets.passes;
+    let placements = sheets.breaks.work;
+    assert_eq!(passes, 2);
+    assert!(measured <= size);
+    assert!(held >= 16 && held < size);
+    assert!(visits <= 3 * measured);
+    assert!(placements <= 3 * size);
+    assert_eq!(pane.show().pages().count(), 16);
+    pane.update(Scroll::Keep);
+    assert_eq!(pane.view.work() as usize, measured);
+    assert_eq!(pane.view.sheets.as_ref().unwrap().breaks.work, placements);
+}
+
+#[test]
+fn disjoint_column_windows_also_settle_before_paint() {
+    let text = format!("[x]({})\n\n", "a".repeat(60)).repeat(160);
+    let mut pane = Pane::new(&text, Mode::Live, 40.0, 150.0);
+    pane.settings.flow = paper(20.0, 19.0, 10, 1.0);
+    for scroll in [Scroll::Keep, Scroll::Page(24), Scroll::Page(42)] {
+        pane.update(scroll);
+        let sheets = pane.view.sheets.as_ref().unwrap();
+        assert!(sheets.windows().len() > 1);
+        for n in sheets.near() {
+            for i in sheets.breaks.needed(n) {
+                assert_eq!(pane.view.heights().get(i).guesses, 0);
+                assert!(pane.view.laid(i).is_some());
+            }
+        }
+        let mut out = DisplayList::default();
+        pane.show().paint(&mut out);
+        assert!(!out.glyphs().is_empty());
+        pane.view.assert_sound();
+    }
+}
+
+#[test]
+fn empty_first_cells_and_missing_last_cells_have_a_cut_per_band() {
+    for (source, columns) in [("|h|\n|-|\n| |", 1), ("|h|i|\n|-|-|\n| |b|\n|c|", 2)] {
+        for mode in [Mode::Preview, Mode::Live, Mode::Source] {
+            let mut pane = Pane::new(source, mode, 400.0, 220.0);
+            pane.settings.flow = paper(120.0, 24.0, 2, 1.0);
+            pane.settings.table = crate::TableSource::Whole;
+            pane.selections = vec![caret(after(1))];
+            let count = pane.update(Scroll::Keep).scroll.pages.unwrap().count;
+            let laid = pane.view.laid(0).unwrap();
+            if mode == Mode::Preview {
+                let grid = laid.grid.as_ref().unwrap();
+                assert_eq!(grid.edges.len(), columns + 1);
+                assert_eq!(grid.bands.len(), count as usize);
+                assert_eq!(grid.cells.len(), columns * grid.bands.len());
+                assert!(
+                    grid.cells
+                        .iter()
+                        .step_by(columns)
+                        .all(|rows| !rows.is_empty())
+                );
+                if columns == 2 {
+                    assert!(grid.cells.last().unwrap().is_empty());
+                }
+            } else {
+                assert!(laid.grid.is_none());
+                // The whole-table companion has its own sheet in Live.
+                assert_eq!(
+                    count as usize,
+                    source.lines().count() + usize::from(mode == Mode::Live)
+                );
+            }
+            let mut start = 0;
+            let mut list = DisplayList::default();
+            for i in 0..count {
+                let page = pane.show().page(i).unwrap();
+                assert_eq!(page.range.start, start);
+                if mode == Mode::Live && i + 1 == count {
+                    assert_eq!(page.range, source.len()..source.len());
+                    assert!(pane.show().companion().is_some());
+                } else {
+                    assert!(page.range.end > start);
+                }
+                start = page.range.end;
+                pane.show().paint_page(i, &mut list).unwrap();
+            }
+            assert_eq!(start, source.len());
+        }
+    }
+}
+
+#[test]
+fn table_cuts_follow_bands_and_a_revealed_companion_stays_whole() {
+    let shared = std::rc::Rc::new(std::cell::RefCell::new(super::pane::resources()));
+    for rows in 1..=7_u32 {
+        let mut source = String::from("|h|i|\n|-|-|");
+        for _ in 0..rows {
+            source.push_str("\n|a|b|");
+        }
+        for bands in 1..=rows + 1 {
+            let mut pane = Pane::with(&shared, &source, Mode::Preview, 800.0, 800.0);
+            pane.settings.flow = paper(120.0, 24.0 * bands as f32, 3, 1.0);
+            let report = pane.update(Scroll::Keep);
+            let count = (rows + 1).div_ceil(bands);
+            assert_eq!(report.scroll.pages.unwrap().count, count);
+            let mut out = DisplayList::default();
+            for n in 0..count {
+                let b = n * bands;
+                let shown = bands.min(rows + 1 - b);
+                let at = |row| match row {
+                    0 => 0,
+                    r if r > rows => source.len(),
+                    r => 7 + 6 * r as usize,
+                };
+                assert_eq!(pane.show().page(n).unwrap().range, at(b)..at(b + shown));
+                pane.show().paint_page(n, &mut out).unwrap();
+                assert_eq!(out.glyphs().len(), 2 * shown as usize);
+            }
+            pane.settings.mode = Mode::Live;
+            pane.settings.table = crate::TableSource::Whole;
+            pane.selections = vec![caret(after(1))];
+            let last = pane.update(Scroll::Keep).scroll.pages.unwrap().count - 1;
+            pane.show().paint_page(last, &mut out).unwrap();
+            assert_eq!(out.glyphs().len(), 2 * (rows + 1) as usize);
+            assert_eq!(
+                pane.show().page(last).unwrap().range,
+                source.len()..source.len()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_zero_screen_export_can_release_prepared_pages_at_update() {
+    let mut pane = Pane::new("a\n\nb\n\nc\n\nd", Mode::Preview, 0.0, 0.0);
+    pane.settings.flow = paper(100.0, 24.0, 1, 1.0);
+    pane.update(Scroll::Keep);
+    pane.finish();
+    let report = pane.update(Scroll::Keep);
+    let retained = |p: &Pane| {
+        (0..p.view.slots().len())
+            .filter(|&i| p.view.laid(i).is_some())
+            .count()
+    };
+    assert_eq!(retained(&pane), 0);
+    let mut out = DisplayList::default();
+    for i in 0..4 {
+        let Err(QueryError::NotLaidOut(need)) = pane.show().paint_page(i, &mut out) else {
+            panic!("no visible sheet")
+        };
+        pane.view
+            .prepare(&pane.doc, &mut pane.res.borrow_mut(), &need)
+            .unwrap();
+        assert_eq!(pane.view.stamp(), Some(&report.stamp));
+        for n in 0..=i {
+            pane.show().paint_page(n, &mut out).unwrap();
+            assert_eq!(out.glyphs().len(), 1);
+        }
+    }
+    assert_eq!(retained(&pane), 4);
+    pane.update(Scroll::Keep);
+    assert_eq!(retained(&pane), 0);
+}
+
+#[test]
+fn an_image_is_wanted_and_resolved_without_a_viewport() {
+    let mut pane = Pane::new("![a](a.png)", Mode::Preview, 0.0, 0.0);
+    pane.settings.flow = paper(100.0, 60.0, 1, 1.0);
+    let first = pane.update(Scroll::Keep);
+    assert!(first.wanted.is_empty());
+    let p = pane
+        .view
+        .advance(&pane.doc, &mut pane.res.borrow_mut(), 1)
+        .unwrap();
+    let [id] = p.wanted[..] else {
+        panic!("no image in {:?}", p.wanted)
+    };
+    assert_eq!(pane.show().page(0), Err(QueryError::NotBroken));
+    let next = pane.update(Scroll::Keep);
+    assert_eq!(next.wanted, [id]);
+    assert!(!next.scroll.pages.unwrap().exact);
+    pane.answer(&[ExternalState::Ready {
+        size: Size::new(20.0, 30.0).unwrap(),
+    }]);
+    pane.update(Scroll::Keep);
+    pane.finish();
+    let last = pane.update(Scroll::Keep);
+    assert!(last.wanted.is_empty() && last.scroll.pages.unwrap().exact);
+    let mut list = DisplayList::default();
+    let Err(QueryError::NotLaidOut(need)) = pane.show().paint_page(0, &mut list) else {
+        panic!("page should be off screen")
+    };
+    pane.view
+        .prepare(&pane.doc, &mut pane.res.borrow_mut(), &need)
+        .unwrap();
+    pane.show().paint_page(0, &mut list).unwrap();
+    assert_eq!(list.externals()[0].id, id);
+    assert_eq!(list.externals()[0].rect.height, 30.0);
+}
+
+#[test]
+fn the_largest_paper_and_zoom_are_finite() {
+    let big = 65_536.0;
+    let size = Size::new(big, big).unwrap();
+    let make = |z| {
+        Paper::new(
+            size,
+            Margins::default(),
+            u32::MAX,
+            Length::new(big).unwrap(),
+            z,
+        )
+    };
+    assert!(make(f32::MAX).is_none());
+    assert!(make(f32::INFINITY).is_none());
+    let mut pane = Pane::new("a", Mode::Source, 200.0, 100.0);
+    pane.settings.flow = Flow::Pages(make(big).unwrap());
+    let report = pane.update(Scroll::Keep);
+    let page = pane.show().page(0).unwrap();
+    assert_eq!(page.rect.width, 4_294_967_296.0);
+    assert_eq!(page.rect.height, report.scroll.content.height());
+    assert!(page.rect.x.is_finite() && page.rect.y.is_finite());
 }
 
 #[test]

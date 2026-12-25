@@ -499,10 +499,6 @@ impl<'a> Layout<'a> {
         let Spot { block, stop } = self.spot(at)?;
         let laid = self.known(block)?;
         let line = laid.lines[laid.row_of(stop)];
-        let heights = self.view.heights();
-        let first = heights.at(self.view.top()).unwrap_or(block);
-        let (from, to) = (block.min(first), block.max(first));
-        let between = heights.before(to) - heights.before(from);
         let map = self.view.row_map(block, line.top);
         let x = laid.x_of(stop);
         Ok(Caret {
@@ -516,7 +512,10 @@ impl<'a> Layout<'a> {
             exact: if self.view.sheets.is_some() {
                 self.view.prefix_exact(block + 1)
             } else {
-                between.is_exact()
+                let heights = self.view.heights();
+                let first = heights.at(self.view.top()).unwrap_or(block);
+                let (from, to) = (block.min(first), block.max(first));
+                (heights.before(to) - heights.before(from)).is_exact()
             },
         })
     }

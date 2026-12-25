@@ -15,6 +15,10 @@ pub(crate) struct Sheets {
     /// The number table, as of update. Reading ahead must not change an answer.
     pub numbered: bool,
     pub viewport: Size,
+    #[cfg(test)]
+    pub visits: usize,
+    #[cfg(test)]
+    pub passes: usize,
 }
 
 impl Sheets {
@@ -22,6 +26,10 @@ impl Sheets {
         Self {
             paper,
             viewport,
+            #[cfg(test)]
+            visits: 0,
+            #[cfg(test)]
+            passes: 0,
             breaks: Breaks::new(paper.height()),
             offset: [0.0, 0.0],
             jump: None,
@@ -151,6 +159,22 @@ impl Sheets {
                 start + first..=start + first.saturating_add(1).min(last)
             });
         visible.chain(nearby)
+    }
+
+    /// Consecutive sheets share a measurement pass. With horizontal
+    /// pan there can be a separate run in each visible row.
+    pub fn windows(&self) -> Vec<std::ops::Range<u32>> {
+        let mut runs: Vec<std::ops::Range<u32>> = Vec::new();
+        for page in self.near() {
+            if let Some(last) = runs.last_mut()
+                && last.end == page
+            {
+                last.end += 1;
+            } else {
+                runs.push(page..page + 1);
+            }
+        }
+        runs
     }
 
     fn transform(&self, n: u32, part: Piece, export: bool) -> Map {
