@@ -184,7 +184,31 @@ fn compare_event(
         .flat_map(|(op, offset, len)| expand(admitted, op, offset, len))
         .collect();
     assert_eq!(walk, checked.visible(), "visible run walk after {event:?}");
+    let before = admitted.char_lookups();
+    assert!(admitted.visible_values().eq(walk.iter().map(|c| c.value)));
+    assert_eq!(admitted.char_lookups(), before);
     (sink, expected)
+}
+
+#[test]
+fn visible_values_cross_inserts_and_store_chunks_without_source_lookups() {
+    let mut text = EgWalkerText::new();
+    assert_eq!(text.visible_values().next(), None);
+    let head = "界".repeat(4095);
+    let tail = "🦀a\u{301}".repeat(2049);
+    text.apply(&insert(1, A, 1, &[], 0, &head)).unwrap();
+    text.apply(&insert(2, B, 2, &[1], 4095, &tail)).unwrap();
+    assert_eq!(text.document_spans(), 1);
+    let before = text.char_lookups();
+    assert!(text.visible_values().eq(head.chars().chain(tail.chars())));
+    assert_eq!(text.char_lookups(), before);
+    text.apply(&delete(3, B, 3, &[2], 4094, 3)).unwrap();
+    let before = text.char_lookups();
+    assert!(
+        text.visible_values()
+            .eq(head.chars().take(4094).chain(tail.chars().skip(2)))
+    );
+    assert_eq!(text.char_lookups(), before);
 }
 
 #[test]

@@ -92,6 +92,19 @@ impl EgWalkerText {
         self.runs_of(self.doc.spans().copied())
     }
 
+    /// Plain text for the benchmark, in document order. Each span is a
+    /// range in the character store, even across source inserts. Reading
+    /// values needs neither an event lookup nor the identity of a run.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn visible_values(&self) -> impl Iterator<Item = char> + '_ {
+        self.doc
+            .spans()
+            .flat_map(|s| self.store.char_slices(s.start, s.start + s.len))
+            .flatten()
+            .copied()
+    }
+
     /// Number of visible characters, in constant time.
     pub fn visible_len(&self) -> u32 {
         // Fewer than `u32::MAX` characters are ever inserted: the replica

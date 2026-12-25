@@ -752,6 +752,7 @@ pub fn run() -> Result<()> {
         "engine",
         "metrics",
         "deve-core/testkit",
+        "deve-crdt/testkit",
         "deve-ledger/store-metrics",
         "deve-ledger/testkit",
     ];

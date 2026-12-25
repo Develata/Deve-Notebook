@@ -285,6 +285,13 @@ fn smoke(scenario: &str, extra: &[&str]) -> Value {
     assert!(v["build"]["rustc"].is_string());
     assert!(v["build"]["profile"].is_string());
     assert_eq!(v["build"]["features"][0], "engine");
+    assert!(
+        v["build"]["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f == "deve-crdt/testkit")
+    );
     assert!(v["inputs_sha256"].is_object());
     let mut pids = BTreeSet::new();
     for c in v["cases"].as_array().unwrap() {

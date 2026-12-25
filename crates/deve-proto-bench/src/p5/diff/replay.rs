@@ -211,9 +211,7 @@ fn replay(
             continue;
         }
         let mut next = String::with_capacity(prev.len());
-        for (id, offset, len) in replica.visible_runs() {
-            next.extend(replica.text_of(id, offset, len).context("trace run")?.1);
-        }
+        next.extend(replica.visible_values());
         snapshots += 1;
         if basis == Basis::A2Timing {
             images.extend_from_slice(&sha256::digest(next.as_bytes()));
