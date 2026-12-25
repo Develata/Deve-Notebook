@@ -76,6 +76,10 @@ pub(crate) struct Unit<'a> {
     pub objects: &'a [Extent],
     /// The distance of the tab stops. Greater than 0.
     pub tab: f32,
+    /// So many bytes at the start stand at the left of `left`, as far as they
+    /// have room.
+    pub hang: u32,
+    pub room: f32,
 }
 
 /// A glyph in its place. `x` is from the left edge of the text, `y` up from the
@@ -162,8 +166,14 @@ pub(crate) struct Sheet {
 ///
 /// Every row takes at least one cluster. So one that is wider than the text, as
 /// in a text without width, stands out of it.
+///
+/// A text from right to left does not hang.
 pub(crate) fn lay_out(fonts: &mut Fonts, unit: &Unit<'_>, width: f32, out: &mut Sheet) {
     let mut shaped = shape::shape(fonts, unit);
-    let rows = rows::fill(&mut shaped, width, unit.tab);
-    rows::place(&shaped, &rows, width, unit, out);
+    let beside = match shaped.rtl {
+        true => 0.0,
+        false => rows::up_to(&shaped, unit.hang, unit.tab).min(unit.room),
+    };
+    let rows = rows::fill(&mut shaped, width, beside, unit.tab);
+    rows::place(&shaped, &rows, width, beside, unit, out);
 }

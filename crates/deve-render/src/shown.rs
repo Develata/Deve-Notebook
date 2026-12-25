@@ -8,6 +8,7 @@ use std::{ops::Range, sync::Arc};
 use crate::{
     changes::{Affinity, Pos},
     math::{Formula, State},
+    reveal::Reveal,
     settings::Mode,
     source::model::{Alert, Body, Break, Kind, Mark, MarkKind, Str, What, Within},
     text::{OBJECT, Style},
@@ -85,6 +86,9 @@ pub(crate) struct Unit {
     pub formula: Option<u32>,
     /// The place in the source of an empty one.
     pub home: u32,
+    /// So many bytes at its start are the syntax before a line that is shown as
+    /// source. They stand in the indentation.
+    pub hang: u32,
 }
 
 /// Offsets are relative to the block, in the source and in `text`.
@@ -113,15 +117,18 @@ pub(crate) struct Shown {
 pub(crate) struct Around<'a> {
     pub mode: Mode,
     pub alerts: &'a [Arc<str>; 5],
+    /// In [`Mode::Live`].
+    pub reveal: &'a Reveal,
     /// Lays out a formula that starts here in the block, in display style or in
     /// that of a line.
     pub formula: &'a mut dyn FnMut(u32, &str, bool) -> Arc<Formula>,
 }
 
 /// Whether a block shows nothing at all. O(spans).
-pub(crate) fn is_silent(body: &Body, mode: Mode) -> bool {
+pub(crate) fn is_silent(body: &Body, mode: Mode, reveal: &Reveal) -> bool {
     match (mode, body.kind) {
         (Mode::Source, _) => false,
+        _ if *reveal != Reveal::Nothing => false,
         (Mode::Preview, Kind::Blank { .. } | Kind::Definition | Kind::FrontMatter) => true,
         // Nothing but comments.
         (_, Kind::Html) => body
@@ -140,6 +147,8 @@ impl Shown {
             source,
             body,
             mode: around.mode,
+            reveal: around.reveal,
+            prefix: 0,
             out: Self {
                 len: body.len,
                 ..Self::default()
@@ -148,7 +157,7 @@ impl Shown {
             line: Line::Ended,
             waiting: None,
         };
-        if !is_silent(body, around.mode) {
+        if !is_silent(body, around.mode, around.reveal) {
             builder.block(around);
             builder.finish();
         }
@@ -253,6 +262,10 @@ struct Builder<'a> {
     source: &'a str,
     body: &'a Body,
     mode: Mode,
+    reveal: &'a Reveal,
+    /// Of the last line that is source and has syntax before its text: how many
+    /// bytes.
+    prefix: usize,
     out: Shown,
     style: Style,
     line: Line,
@@ -264,9 +277,11 @@ struct Builder<'a> {
 impl Builder<'_> {
     fn block(&mut self, around: &mut Around<'_>) {
         let len = self.body.len as usize;
+        let is_source = *self.reveal == Reveal::All;
         self.out.base = match self.body.kind {
             _ if self.mode == Mode::Source => Base::Code,
             Kind::Heading { level } => Base::Heading(level),
+            Kind::Math if is_source => Base::Code,
             Kind::Blank { .. } | Kind::Paragraph | Kind::Rule | Kind::AlertMarker | Kind::Math => {
                 Base::Text
             }
@@ -281,6 +296,12 @@ impl Builder<'_> {
             Kind::Blank { lines } => self.blank(lines),
             _ if self.mode == Mode::Source => self.literal(0..len, Break::Line),
             Kind::Table { .. } | Kind::Source => self.literal(0..len, Break::Line),
+            Kind::Math if is_source => self.literal(0..len, Break::Line),
+            Kind::AlertMarker if is_source => {
+                let start = self.source.find('[').unwrap_or(0);
+                self.source(0..start, What::Hidden, None);
+                self.source(start..len, What::Hidden, None);
+            }
             Kind::AlertMarker => self.alert(around),
             Kind::Html | Kind::Definition | Kind::FrontMatter => {
                 self.style = Style::FAINT;
@@ -300,9 +321,19 @@ impl Builder<'_> {
         let mut at = 0;
         for _ in 0..lines {
             let (content, end) = self.line_at(at, self.source.len());
-            match self.mode {
-                Mode::Source => self.text(content.clone()),
-                _ => self.nothing(content.clone()),
+            let text = &self.source[content.clone()];
+            if self.mode == Mode::Source {
+                self.text(content.clone());
+            } else if !text.is_empty() && self.reveal.at(at as u32).0 {
+                self.style = Style::FAINT;
+                // Up to the blank behind the last marker, so that one sees where
+                // more blanks go.
+                let marks = text.trim_end_matches([' ', '\t']).len();
+                let blank = usize::from(marks > 0 && marks < text.len());
+                self.hanging(at..at + marks + blank);
+                self.text(at + marks + blank..content.end);
+            } else {
+                self.nothing(content.clone());
             }
             if end > content.end {
                 self.line_break(content.end..end, Break::Line);
@@ -348,6 +379,54 @@ impl Builder<'_> {
         }
     }
 
+    /// Shows `range` in a part that is source. `task` is where the box of one is
+    /// in it.
+    fn source(&mut self, range: Range<usize>, what: What, task: Option<usize>) {
+        let faint = self.style.with(Style::FAINT);
+        let style = match what {
+            What::Hidden | What::Comment | What::Break(_) => faint,
+            What::Math { .. } => self.style.with(Style::CODE),
+            What::Footnote { .. } => self.style.with(Style::LINK),
+            What::Text | What::Decoded(_) | What::Nul => self.style,
+        };
+        let hangs = matches!(
+            self.body.kind,
+            Kind::Paragraph | Kind::Heading { .. } | Kind::AlertMarker
+        );
+        let mut at = range.start;
+        while at < range.end {
+            let (content, end) = self.line_at(at, range.end);
+            let before = self.source.as_bytes()[..at].last();
+            if hangs && matches!(before, None | Some(b'\n' | b'\r')) {
+                let bytes = if what == What::Hidden && at == range.start {
+                    self.prefix = task.unwrap_or(content.end) - at;
+                    self.prefix
+                } else {
+                    // The start of a line inside of a formula or a comment.
+                    let text = &self.source[content];
+                    let rest = text.trim_start_matches([' ', '\t', '>']);
+                    (text.len() - rest.len()).min(self.prefix)
+                };
+                self.style = faint;
+                self.hanging(at..at + bytes);
+                at += bytes;
+            }
+            self.style = style;
+            self.literal(at..end, Break::Line);
+            at = end;
+        }
+    }
+
+    /// Shows the start of a line, which hangs.
+    fn hanging(&mut self, range: Range<usize>) {
+        if range.is_empty() {
+            return;
+        }
+        self.literal(range, Break::Line);
+        let unit = self.out.units.last_mut().expect("has the text");
+        unit.hang = self.out.text.len() as u32 - unit.shown.start;
+    }
+
     fn alert(&mut self, around: &mut Around<'_>) {
         let alert = self.body.path.iter().find_map(|c| match c.kind {
             Within::Quote { alert } => alert,
@@ -376,18 +455,29 @@ impl Builder<'_> {
         let plain = self.style;
         for (range, what) in body.spans() {
             let start = range.start as u32;
+            // Every line is source or not. Only hidden syntax can go on from one
+            // into the next.
+            let (is_source, until) = self.reveal.at(start);
             // A task is hidden, and its box stands inside of the hidden span.
             if what == What::Hidden {
-                let task = |m: &&&Mark| m.kind == MarkKind::Task && (m.end as usize) <= range.end;
-                let task = marks.peek().filter(task).copied().copied();
-                match task {
-                    None => self.nothing(range),
-                    Some(task) => {
-                        marks.next();
-                        self.nothing(range.start..task.start as usize);
-                        self.task(task.start as usize..task.end as usize);
-                        self.nothing(task.end as usize..range.end);
-                    }
+                let task = |m: &&Mark| m.kind == MarkKind::Task && (m.end as usize) <= range.end;
+                let task = marks
+                    .next_if(task)
+                    .map(|m| m.start as usize..m.end as usize);
+                self.style = plain;
+                if is_source {
+                    let end = range.end.min(until as usize);
+                    self.source(range.start..end, what, task.map(|task| task.start));
+                    self.nothing(end..range.end);
+                } else if let Some(task) = task {
+                    self.nothing(range.start..task.start);
+                    self.task(task.clone());
+                    self.nothing(task.end..range.end);
+                } else {
+                    let end = range.end.min(until as usize);
+                    self.nothing(range.start..end);
+                    self.style = plain;
+                    self.source(end..range.end, what, None);
                 }
                 continue;
             }
@@ -398,6 +488,10 @@ impl Builder<'_> {
             }
             while open.pop_if(|(o, _)| o.end <= start).is_some() {}
             self.style = open.last().map_or(plain, |o| o.1);
+            if is_source {
+                self.source(range, what, None);
+                continue;
+            }
             match what {
                 What::Text => self.text(range),
                 What::Decoded(s) => self.whole(range, body.get(s)),
@@ -545,6 +639,7 @@ impl Builder<'_> {
             shown: start as u32..start as u32,
             formula: None,
             home: home as u32,
+            hang: 0,
         });
     }
 

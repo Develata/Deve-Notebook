@@ -252,7 +252,7 @@ fn the_list_has_what_is_drawn() {
         let document = super::document(&text);
         let (list, _) = numbered(&document, &mut math, &definitions);
         for (block, laid) in super::laid(&text, &settings, 100.0).iter().enumerate() {
-            let used = laid.used.iter().map(Used::census);
+            let used = laid.basis.used.iter().map(Used::census);
             // An inline formula can only refer.
             let speaks =
                 |(_, census): &(u32, Census)| census.numbers > 0 || !census.labels.is_empty();
@@ -444,7 +444,7 @@ fn all_right(pane: &Pane, report: &Report) -> Result<(), TestCaseError> {
     for block in 0..pane.view.slots().len() {
         plainly.check(block, pane.view.used(block), report.unread == 0)?;
         if let Some(laid) = pane.view.laid(block) {
-            plainly.check(block, &laid.used, report.unread == 0)?;
+            plainly.check(block, &laid.basis.used, report.unread == 0)?;
         }
     }
     Ok(())
@@ -514,6 +514,7 @@ fn numbers_are_those_of_the_text(seed: u64, cases: u32) {
             settings: pane.settings.clone(),
             size: pane.size,
             selections: Vec::new(),
+            reveal: Vec::new(),
         };
         std::mem::swap(&mut new.doc, &mut pane.doc);
         new.update(Scroll::Keep);

@@ -53,6 +53,8 @@ fn sheet(fonts: &mut Fonts, text: &str, width: f32) -> Sheet {
         runs: &runs,
         objects: &objects,
         tab: 10.0,
+        hang: 0,
+        room: 0.0,
         at: 0,
         left: 0.0,
     };
@@ -200,6 +202,8 @@ fn a_formula_is_a_letter_without_a_direction() {
         runs: &runs,
         objects: &[],
         tab: 10.0,
+        hang: 0,
+        room: 0.0,
         at: 0,
         left: 0.0,
     };
@@ -268,6 +272,8 @@ fn a_run_has_its_own_size_and_place() {
         runs: &runs,
         objects: &[],
         tab: 10.0,
+        hang: 0,
+        room: 0.0,
         at: 0,
         left: 0.0,
     };
@@ -323,7 +329,13 @@ fn nested(levels: &[u8], from: usize, level: u8, out: &mut Vec<usize>) {
 }
 
 /// The rows by trying every end, longest first.
-fn plainly(widths: &[f32], ends: &[usize], blanks: &[bool], width: f32) -> Vec<Filled> {
+fn plainly(
+    widths: &[f32],
+    ends: &[usize],
+    blanks: &[bool],
+    width: f32,
+    beside: f32,
+) -> Vec<Filled> {
     if widths.is_empty() {
         let (clusters, blanks) = (0..0, 0);
         return vec![Filled {
@@ -344,7 +356,8 @@ fn plainly(widths: &[f32], ends: &[usize], blanks: &[bool], width: f32) -> Vec<F
                 width: widths[from..blanks].iter().sum(),
             }
         };
-        let fits = |row: &Filled| row.width <= width;
+        let room = if from == 0 { width + beside } else { width };
+        let fits = |row: &Filled| row.width <= room;
         let whole = ends.iter().rev().filter(|e| **e > from).map(|e| row(*e));
         let cut = (from + 1..=widths.len()).rev().map(row);
         let row = whole
@@ -384,15 +397,16 @@ proptest! {
     fn rows_are_as_full_as_they_can_be(
         text in "[ab  \u{5d0}\u{5d1}中，\\-!.\u{fffc}\u{a0}\u{301}fi]{0,24}",
         width in 0u8..60,
+        beside in 0u8..30,
     ) {
         let mut fonts = fonts();
-        let width = f32::from(width);
+        let (width, beside) = (f32::from(width), f32::from(beside));
         sheet(&mut fonts, &text, width);
         let runs = [run(0, text_type(&mut fonts))];
         let objects = objects(&text, 20.0);
-        let unit = Unit { text: &text, runs: &runs, objects: &objects, tab: 10.0, at: 0, left: 0.0 };
+        let unit = Unit { text: &text, runs: &runs, objects: &objects, tab: 10.0, hang: 0, room: 0.0, at: 0, left: 0.0 };
         let mut shaped = shape(&mut fonts, &unit);
-        let filled = fill(&mut shaped, width, 10.0);
+        let filled = fill(&mut shaped, width, beside, 10.0);
         let widths: Vec<_> = shaped.clusters.iter().map(|c| c.width).collect();
         let mut blanks = vec![false; widths.len()];
         let mut ends = Vec::new();
@@ -405,7 +419,7 @@ proptest! {
             from = word.end as usize;
         }
         ends.push(widths.len());
-        prop_assert_eq!(filled, plainly(&widths, &ends, &blanks, width));
+        prop_assert_eq!(filled, plainly(&widths, &ends, &blanks, width, beside));
         prop_assert_eq!(
             shaped.clusters.iter().filter(|c| matches!(c.kind, Kind::Object(_))).count(),
             objects.len()
@@ -451,6 +465,8 @@ fn the_work_grows_with_the_text() {
             runs: &runs,
             objects: &objects,
             tab: 10.0,
+            hang: 0,
+            room: 0.0,
             at: 0,
             left: 0.0,
         };

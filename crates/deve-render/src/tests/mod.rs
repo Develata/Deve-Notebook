@@ -6,18 +6,20 @@ pub(crate) mod font;
 mod numbers;
 mod pane;
 mod query;
+mod reveal;
 mod shown;
 mod view;
 
 use std::sync::Arc;
 
 use crate::{
-    block::{Area, Laid, lay_out},
+    block::{Area, Given, Laid, lay_out},
     document::{Document, TextRevision},
     fonts::Fonts,
     geometry::Length,
     math::{Definitions, Engine},
     numbers::{List, Numbers, Table},
+    reveal::Reveal,
     settings::{Metrics, Mode, Settings, Type},
     source::model::What,
 };
@@ -89,7 +91,11 @@ pub(crate) fn laid(text: &str, settings: &Settings, width: f32) -> Vec<Laid> {
             table: &table,
             block: i,
         };
-        lay_out(&mut fonts, &mut math, &area, &numbers, source, &block.body)
+        let given = Given {
+            numbers,
+            reveal: &Reveal::Nothing,
+        };
+        lay_out(&mut fonts, &mut math, &area, &given, source, &block.body)
     });
     blocks.collect()
 }

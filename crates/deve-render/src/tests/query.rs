@@ -4,7 +4,7 @@ use std::{cell::RefCell, collections::BTreeSet, ops::Range, rc::Rc};
 
 use proptest::prelude::*;
 
-use super::pane::{Pane, after, any_page, before, point, resources};
+use super::pane::{Pane, after, any_page, any_touches, before, point, resources};
 use crate::{
     changes::Affinity,
     changes::Pos,
@@ -471,9 +471,10 @@ fn all_answers_agree(seed: u64, cases: u32) {
     let res = Rc::new(RefCell::new(resources()));
     let modes = prop::sample::select(vec![Live, Preview, Source]);
     let width = prop::sample::select(vec![0.0, 30.0, 45.0, 90.0, 300.0]);
-    let input = (any_page(12), modes, width);
-    let run = runner(seed, cases).run(&input, |(text, mode, width)| {
+    let input = (any_page(12), modes, width, any_touches());
+    let run = runner(seed, cases).run(&input, |(text, mode, width, touches)| {
         let mut pane = Pane::with(&res, &text, mode, width, 60_000.0);
+        pane.touch(&touches);
         let report = pane.update(crate::frame::Scroll::Keep);
         prop_assert!(report.scroll.exact);
         check(&pane);

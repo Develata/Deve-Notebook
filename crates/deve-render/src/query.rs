@@ -570,6 +570,13 @@ impl<'a> Layout<'a> {
         Ok(())
     }
 
+    /// What is shown as source: whole lines, whole blocks, or cells. In the order
+    /// of the text, and two of them do not meet.
+    #[must_use]
+    pub fn revealed(&self) -> &'a [Range<usize>] {
+        self.view.revealed()
+    }
+
     // ---- Within ----
 
     fn check(&self, at: Pos) -> Result<(), QueryError> {

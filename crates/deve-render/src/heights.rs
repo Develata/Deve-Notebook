@@ -94,6 +94,11 @@ impl Heights {
         self.replace(block, Stretch { height, guesses: 0 })
     }
 
+    /// Takes a height that was not found by a layout. O(log blocks).
+    pub fn guessed(&mut self, block: usize, guess: Guess) {
+        self.replace(block, guess.into());
+    }
+
     /// Makes the height of a block an estimate, if it has one. O(log blocks).
     pub fn doubt(&mut self, block: usize) {
         let height = self.own[block].height;

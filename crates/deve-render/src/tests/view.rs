@@ -1,10 +1,12 @@
 //! What a view shows, after whatever happened before.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use proptest::prelude::*;
 
-use super::pane::{Pane, after, any_page, before, by, caret, point, resources};
+use super::pane::{
+    Pane, Touches, after, any_page, any_touches, before, by, caret, offset, point, resources,
+};
 use crate::{
     changes::{Affinity, Pos},
     document::{Document, Edit, TextRevision},
@@ -58,6 +60,7 @@ fn a_stamp_says_what_an_answer_is_good_for() {
         viewport: b.size,
         scroll: Scroll::Keep,
         selections: &[],
+        reveal: &[],
     };
     let mut res = resources();
     let refused = a.view.update(&b.doc, &mut res, &input);
@@ -415,22 +418,27 @@ fn an_offset_that_is_none_is_refused_and_nothing_changes() {
     let mut pane = Pane::new("é", Live, 100.0, 50.0);
     let stamp = pane.update(Scroll::Keep).stamp;
     let res = Rc::clone(&pane.res);
-    let mut refused = |scroll, selections: &[_]| {
+    let mut refused = |scroll, selections: &[_], reveal: &[_]| {
         let input = Input {
             revision: pane.doc.revision(),
             settings: &pane.settings,
             viewport: pane.size,
             scroll,
             selections,
+            reveal,
         };
         let refused = pane.view.update(&pane.doc, &mut res.borrow_mut(), &input);
         assert_eq!(pane.view.stamp(), Some(&stamp));
         refused.unwrap_err()
     };
     let at = |offset| UpdateError::Offset { offset };
-    assert_eq!(refused(to(after(1), Align::End), &[]), at(1));
+    assert_eq!(refused(to(after(1), Align::End), &[], &[]), at(1));
     let selections = [caret(before(2)), caret(before(3))];
-    assert_eq!(refused(by(9.0), &selections), at(3));
+    assert_eq!(refused(by(9.0), &selections, &[]), at(3));
+    assert_eq!(refused(by(9.0), &[], &[0..2, 0..1]), at(1));
+    let backwards = Range { start: 2, end: 0 };
+    let refused = refused(by(9.0), &[], &[0..2, backwards]);
+    assert_eq!(refused, UpdateError::Backwards { index: 1 });
 }
 
 /// With nothing to draw with and nowhere to draw.
@@ -468,6 +476,7 @@ enum Act {
     Mode(Mode),
     Letters(f32),
     Caret(Option<f64>),
+    Touch(Touches),
     Advance(usize),
     Follow,
 }
@@ -491,13 +500,10 @@ fn acts() -> impl Strategy<Value = Act> {
         1 => mode.prop_map(Act::Mode),
         1 => (5.0..30.0f32).prop_map(Act::Letters),
         2 => prop::option::of(0.0..1.0f64).prop_map(Act::Caret),
+        2 => any_touches().prop_map(Act::Touch),
         1 => (0usize..5).prop_map(Act::Advance),
         1 => Just(Act::Follow),
     ]
-}
-
-fn offset(text: &str, part: f64) -> usize {
-    text.floor_char_boundary((part * (text.len() + 1) as f64) as usize)
 }
 
 fn act(pane: &mut Pane, act: &Act) -> Scroll {
@@ -523,6 +529,7 @@ fn act(pane: &mut Pane, act: &Act) -> Scroll {
             let carets = part.iter().map(|part| caret(after(at(*part))));
             pane.selections = carets.collect();
         }
+        Act::Touch(touches) => pane.touch(touches),
         Act::Advance(blocks) => {
             let res = Rc::clone(&pane.res);
             let res = &mut res.borrow_mut();
@@ -582,13 +589,14 @@ fn a_view_is_as_a_new_one(seed: u64, cases: u32) {
                 settings: pane.settings.clone(),
                 size: pane.size,
                 selections: pane.selections.clone(),
+                reveal: pane.reveal.clone(),
             };
             std::mem::swap(&mut new.doc, &mut pane.doc);
             new.update(Scroll::Keep);
             prop_assert_eq!(&seen(&new), &now, "after {:?}", one);
             prop_assert_eq!(new.view.held(), pane.view.held());
-            // What is known is right, and what is not is the estimate, or the height
-            // with other numbers.
+            // What is known is right. What is not is the estimate, or a height with
+            // other numbers or parts.
             let guesses = new.view.heights().clone();
             new.finish();
             new.update(Scroll::Keep);
@@ -598,7 +606,7 @@ fn a_view_is_as_a_new_one(seed: u64, cases: u32) {
                 let exact = new.view.heights().get(block);
                 let is_right = height == exact
                     || height == guesses.get(block)
-                    || height.guesses > 0 && !new.view.used(block).is_empty();
+                    || height.guesses > 0 && exact.height > 0;
                 prop_assert!(is_right, "{:?} {:?} {:?}", block, height, exact);
             }
             std::mem::swap(&mut new.doc, &mut pane.doc);
@@ -643,10 +651,12 @@ fn a_far_place_has_the_same_answers(seed: u64, cases: u32) {
         Some(Step::LineEnd),
     ]);
     let asked = prop::collection::vec((0.0..1.0f64, any::<bool>(), steps), 1..12);
-    let input = (any_page(24), modes, asked);
-    let run = runner(seed, cases).run(&input, |(text, mode, asked)| {
+    let input = (any_page(24), modes, any_touches(), asked);
+    let run = runner(seed, cases).run(&input, |(text, mode, touches, asked)| {
         let mut small = Pane::with(&res, &text, mode, 80.0, 0.0);
         let mut large = Pane::with(&res, &text, mode, 80.0, 60_000.0);
+        small.touch(&touches);
+        large.touch(&touches);
         let stamp = small.update(Scroll::Keep).stamp;
         large.update(Scroll::Keep);
         let ask = |pane: &Pane, one: &(f64, bool, Option<Step>)| {

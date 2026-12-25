@@ -3,10 +3,11 @@
 
 use super::{document, font, laid, numbered, settings};
 use crate::{
-    block::{Area, Drawn, Frame, Guess, Laid, Units, lay_out, units},
+    block::{Area, Drawn, Frame, Given, Guess, Laid, Units, lay_out, units},
     fonts::Fonts,
     math::Engine,
     numbers::Numbers,
+    reveal::Reveal,
     settings::Mode::{Live, Preview, Source},
     shown::{Thing, is_silent},
     source::tests::{any_text, runner},
@@ -204,7 +205,11 @@ fn another_width_moves_the_parts_and_reads_nothing() {
             table: &table,
             block: 0,
         };
-        let block = lay_out(&mut fonts, &mut math, &area, &numbers, &text, body);
+        let given = Given {
+            numbers,
+            reveal: &Reveal::Nothing,
+        };
+        let block = lay_out(&mut fonts, &mut math, &area, &given, &text, body);
         let work = math.work();
         ((work.parses, work.layouts), block)
     };
@@ -340,9 +345,9 @@ fn any_text_is_set_and_guessed() {
             for (block, laid) in document(&text).blocks().iter().zip(&laid) {
                 check(laid);
                 let source = &text[block.at as usize..][..block.body.len as usize];
-                let is_silent = is_silent(&block.body, mode);
+                let is_silent = is_silent(&block.body, mode, &Reveal::Nothing);
                 assert_eq!(laid.lines.is_empty(), is_silent);
-                match area.guess(source, &block.body) {
+                match area.guess(source, &block.body, &Reveal::Nothing) {
                     Guess::Exact(height) => assert_eq!(height, laid.height),
                     Guess::About(height) => assert!(height > 0 && !is_silent),
                 }

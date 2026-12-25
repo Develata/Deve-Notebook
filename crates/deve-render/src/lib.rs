@@ -15,6 +15,7 @@ mod math;
 mod numbers;
 mod query;
 mod resources;
+mod reveal;
 mod settings;
 mod shown;
 mod source;

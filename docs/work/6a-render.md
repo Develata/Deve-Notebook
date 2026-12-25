@@ -1017,6 +1017,7 @@ Its text, the settings and the width, and now also: the parts that are source, t
 
 **The text beside the syntax does not move.** What stands before the text of a line (`- `, `1. `, `> `) hangs in the indentation, where the bullet was, as far as there is room. So a caret that goes through a list moves nothing. The box of a task becomes `[ ]` in its place. The bar of a quote, the panel of code and the height of a heading stay. A block of another kind is revealed whole, and is shown as it is written, from its indentation on.
 
+- **In an empty line of a quote** one blank behind the last `>` hangs too, so the caret stands where the text will begin.
 - Syntax is faint. The text in it keeps its style, a formula is in the type of code, and a link covers all of its source.
 - **`Input::reveal`** works like a selection, and in `Live` only. A read-only view that offers it is one in `Live`.
 

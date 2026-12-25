@@ -1,6 +1,6 @@
 //! What goes into an update of a view, and what comes out of it.
 
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 use crate::{
     changes::Pos,
@@ -93,6 +93,12 @@ pub enum UpdateError {
         /// The first one that was found.
         offset: usize,
     },
+    /// A range of [`Input::reveal`] ends before it begins.
+    #[error("the range {index} to reveal ends before it begins")]
+    Backwards {
+        /// Its place in the list.
+        index: usize,
+    },
 }
 
 /// A selection, or a caret if both ends are the same place.
@@ -147,8 +153,11 @@ pub struct Input<'a> {
     pub viewport: Size,
     /// Applied once.
     pub scroll: Scroll,
-    /// The first one is the main one.
+    /// The first one is the main one. What they touch is shown as source, in
+    /// [`Mode::Live`](crate::Mode::Live).
     pub selections: &'a [Selection],
+    /// Ranges of the text that are shown as source too, as if they were selected.
+    pub reveal: &'a [Range<usize>],
 }
 
 /// Whether the view could follow the edits of the text.

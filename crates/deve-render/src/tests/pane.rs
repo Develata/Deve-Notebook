@@ -52,6 +52,7 @@ pub(super) struct Pane {
     pub settings: Settings,
     pub size: Size,
     pub selections: Vec<Selection>,
+    pub reveal: Vec<std::ops::Range<usize>>,
 }
 
 impl Pane {
@@ -81,6 +82,7 @@ impl Pane {
             settings: settings(mode),
             size: Size::new(width, height).unwrap(),
             selections: Vec::new(),
+            reveal: Vec::new(),
         }
     }
 
@@ -91,6 +93,7 @@ impl Pane {
             viewport: self.size,
             scroll,
             selections: &self.selections,
+            reveal: &self.reveal,
         };
         let res = &mut self.res.borrow_mut();
         self.view.update(&self.doc, res, &input).unwrap()
@@ -111,6 +114,26 @@ impl Pane {
                 *at = self.doc.map(from, *at).unwrap();
             }
         }
+        for range in &mut self.reveal {
+            let [start, end] = [range.start, range.end].map(|at| self.doc.map(from, after(at)));
+            *range = start.unwrap().offset..end.unwrap().offset;
+        }
+    }
+
+    /// Selects and reveals parts of the text.
+    pub fn touch(&mut self, touches: &Touches) {
+        let text = self.doc.text();
+        let ranges = touches.iter().map(|(start, long)| {
+            let end = (start + long).min(0.9999);
+            offset(text, *start)..offset(text, end)
+        });
+        let mut ranges: Vec<_> = ranges.collect();
+        self.reveal = ranges.split_off(ranges.len().min(1));
+        let selection = |r: std::ops::Range<usize>| Selection {
+            anchor: after(r.end),
+            head: after(r.start),
+        };
+        self.selections = ranges.into_iter().map(selection).collect();
     }
 
     /// Lays out everything, so that no height is an estimate.
@@ -134,6 +157,20 @@ impl Pane {
             .1
             .y
     }
+}
+
+/// Parts of a text, each by its start and its length.
+pub(super) type Touches = Vec<(f64, f64)>;
+
+/// The first one is a selection. Half of them have no length.
+pub(super) fn any_touches() -> impl Strategy<Value = Touches> {
+    let long = prop_oneof![Just(0.0), 0.0..0.2f64, 0.0..1.0f64];
+    prop::collection::vec((0.0..1.0f64, long), 0..4)
+}
+
+/// The place in a text at a part of it.
+pub(super) fn offset(text: &str, part: f64) -> usize {
+    text.floor_char_boundary((part * (text.len() + 1) as f64) as usize)
 }
 
 /// Texts of up to `pieces` pieces, with what layout can get wrong beside what

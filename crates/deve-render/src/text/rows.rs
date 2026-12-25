@@ -18,14 +18,15 @@ pub(super) struct Filled {
 }
 
 /// Breaks the text into rows of at most `width`, each as full as it can be, and
-/// gives the tabs their widths. O(clusters).
+/// gives the tabs their widths. The first row begins `beside` further left. O(clusters).
 ///
 /// - A row ends where a word *opens*, or after blanks. Blanks at the end of a row
 ///   take no width, so they never begin a row that is not the first.
 /// - What is wider than a row begins one and is cut between two clusters.
 /// - Every row but that of an empty text has a cluster, so the rows have an end.
-pub(super) fn fill(shaped: &mut Shaped, width: f32, tab: f32) -> Vec<Filled> {
+pub(super) fn fill(shaped: &mut Shaped, width: f32, beside: f32, tab: f32) -> Vec<Filled> {
     let mut rows = Vec::new();
+    let mut room = width + beside;
     let mut row = Filled {
         clusters: 0..0,
         blanks: 0,
@@ -41,7 +42,7 @@ pub(super) fn fill(shaped: &mut Shaped, width: f32, tab: f32) -> Vec<Filled> {
         if words[at].blank {
             for cluster in &mut clusters[start..words[at].end as usize] {
                 if cluster.kind == Kind::Tab {
-                    cluster.width = ((x / tab).floor() + 1.0) * tab - x;
+                    cluster.width = stop_after(x, tab) - x;
                 }
                 x += cluster.width;
             }
@@ -57,15 +58,15 @@ pub(super) fn fill(shaped: &mut Shaped, width: f32, tab: f32) -> Vec<Filled> {
         let end = words[at - 1].end as usize;
         // Added one by one, so that a row is as wide however its words are cut.
         let after = |x| clusters[start..end].iter().fold(x, |x, c| x + c.width);
-        if !row.clusters.is_empty() && words[first].opens && after(x) > width {
+        if !row.clusters.is_empty() && words[first].opens && after(x) > room {
             rows.push(next(&mut row));
-            x = 0.0;
+            (x, room) = (0.0, width);
         }
-        if after(x) > width {
+        if after(x) > room {
             for (i, cluster) in clusters[start..end].iter().enumerate() {
-                if !row.clusters.is_empty() && x + cluster.width > width {
+                if !row.clusters.is_empty() && x + cluster.width > room {
                     rows.push(next(&mut row));
-                    x = 0.0;
+                    (x, room) = (0.0, width);
                 }
                 x += cluster.width;
                 row.clusters.end = start + i + 1;
@@ -81,6 +82,20 @@ pub(super) fn fill(shaped: &mut Shaped, width: f32, tab: f32) -> Vec<Filled> {
     }
     rows.push(row);
     rows
+}
+
+/// How wide the clusters are that start in the first `bytes`, if they are in one
+/// row. O(clusters).
+pub(super) fn up_to(shaped: &Shaped, bytes: u32, tab: f32) -> f32 {
+    let own = shaped.clusters.iter().take_while(|c| c.start < bytes);
+    own.fold(0.0, |x, cluster| match cluster.kind {
+        Kind::Tab => stop_after(x, tab),
+        _ => x + cluster.width,
+    })
+}
+
+fn stop_after(x: f32, tab: f32) -> f32 {
+    ((x / tab).floor() + 1.0) * tab
 }
 
 /// Ends `row` and begins the next one.
@@ -115,11 +130,13 @@ pub(super) fn in_sight(levels: &[u8], order: &mut Vec<usize>) {
     }
 }
 
-/// Adds the rows of `unit` to `out`, in a text of `width`.
+/// Adds the rows of `unit` to `out`, in a text of `width`. The first one begins
+/// `beside` further left.
 pub(super) fn place(
     shaped: &Shaped,
     rows: &[Filled],
     width: f32,
+    beside: f32,
     unit: &Unit<'_>,
     out: &mut Sheet,
 ) {
@@ -140,6 +157,7 @@ pub(super) fn place(
         let outer = unit.left;
         let left = match shaped.rtl {
             true => outer + width - row.width,
+            false if number == 0 => outer - beside,
             false => outer,
         };
         let right = left + row.width;

@@ -2,11 +2,12 @@
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
+    ops::Range,
     sync::Arc,
 };
 
 use crate::{
-    block::{Area, Laid, Units, lay_out, length, units},
+    block::{Area, Basis, Given, Guess, Laid, Units, lay_out, length, units},
     changes::{Affinity, Pos},
     document::{Block, BlockId, Document, DocumentId, TextRevision},
     frame::{
@@ -16,9 +17,10 @@ use crate::{
     geometry::{Point, Size},
     heights::{Heights, Stretch},
     math::Definitions,
-    numbers::{List, Numbers, Table, Used},
+    numbers::{List, Numbers, Table},
     query::{Layout, Need, Spot},
     resources::Resources,
+    reveal::Reveal,
     settings::{Mode, Settings},
     source::model::What,
 };
@@ -77,7 +79,7 @@ impl Hold {
 struct Aside {
     /// By [`View::prepare`], for the table of the view.
     laid: HashMap<usize, Arc<Laid>>,
-    heights: HashMap<usize, (Units, Arc<[Used]>)>,
+    heights: HashMap<usize, (Units, Basis)>,
     /// How many of these are estimates in the view.
     known: usize,
     /// Every estimate before this block is in `heights`.
@@ -94,9 +96,10 @@ struct Aside {
 /// and about one screen on either side, and a height for every block.
 ///
 /// **Invariants:**
-/// - `slots`, `used` and `heights` have the same length. `slots` are the blocks of
+/// - `slots`, `bases` and `heights` have the same length. `slots` are the blocks of
 ///   the text at `listed`, and `list` has the formulas of the same text.
-/// - A layout in `laid`, and a height that is known, are what `table` leads to.
+/// - A layout in `laid`, and a height that is known, are what `table` and `reveals`
+///   lead to.
 pub struct View {
     document: DocumentId,
     id: ViewId,
@@ -111,10 +114,16 @@ pub struct View {
     slots: Vec<Slot>,
     listed: Option<TextRevision>,
     heights: Heights,
-    /// What the height of a block was found with, if it is known.
-    used: Vec<Arc<[Used]>>,
+    /// What the height of a block was found with. If that is an estimate, no
+    /// numbers.
+    bases: Vec<Basis>,
     list: List,
     table: Table,
+    /// What the last update showed as source: the ranges that were asked for, the
+    /// parts of each block where there are any, and these in the whole text.
+    touches: Vec<Range<usize>>,
+    reveals: Vec<(usize, Reveal)>,
+    revealed: Vec<Range<usize>>,
     laid: HashMap<BlockId, Arc<Laid>>,
     /// The blocks that the last frame needs.
     near: HashSet<BlockId>,
@@ -131,6 +140,12 @@ pub struct View {
     pub(crate) ahead: usize,
     /// Blocks that were laid out since the view was made.
     work: u64,
+}
+
+/// What is source of a block, by a list that ascends. O(log its length).
+fn part_of(reveals: &[(usize, Reveal)], block: usize) -> &Reveal {
+    let found = reveals.binary_search_by_key(&block, |r| r.0);
+    found.map_or(&Reveal::Nothing, |i| &reveals[i].1)
 }
 
 const START: Stay = Stay {
@@ -157,9 +172,12 @@ impl View {
             slots: Vec::new(),
             listed: None,
             heights: Heights::default(),
-            used: Vec::new(),
+            bases: Vec::new(),
             list: List::default(),
             table: Table::default(),
+            touches: Vec::new(),
+            reveals: Vec::new(),
+            revealed: Vec::new(),
             laid: HashMap::new(),
             near: HashSet::new(),
             top: 0,
@@ -207,16 +225,29 @@ impl View {
             Scroll::To { at, .. } => Some(at),
             _ => None,
         };
-        let wrong = |at: &Pos| !doc.text().is_char_boundary(at.offset);
-        if let Some(Pos { offset, .. }) = ends.chain(to).find(wrong) {
+        let offsets = ends.chain(to).map(|at| at.offset);
+        let offsets = offsets.chain(input.reveal.iter().flat_map(|r| [r.start, r.end]));
+        let wrong = |at: &usize| !doc.text().is_char_boundary(*at);
+        if let Some(offset) = { offsets }.find(wrong) {
             return Err(UpdateError::Offset { offset });
+        }
+        if let Some(index) = input.reveal.iter().position(|r| r.start > r.end) {
+            return Err(UpdateError::Backwards { index });
         }
 
         let (mut stay, anchor) = self.stay(doc, input);
         self.is_news = self.stamp.is_none() || self.revision != have;
         self.take_aside();
         res.fonts.trim();
-        self.settle(doc, res, input);
+        let is_other = self.settle(doc, res, input);
+        let selected = input.selections.iter().map(|s| {
+            let (anchor, head) = (s.anchor.offset, s.head.offset);
+            anchor.min(head)..anchor.max(head)
+        });
+        let touches: Vec<_> = selected.chain(input.reveal.iter().cloned()).collect();
+        if is_other || touches != self.touches {
+            self.reveal(doc, touches);
+        }
         self.count(doc, res);
         if let Scroll::By(delta) = input.scroll
             && let Hold::Top(top) = &mut stay.hold
@@ -400,6 +431,11 @@ impl View {
         self.top
     }
 
+    /// All that is shown as source, ascending. Two of them do not meet.
+    pub(crate) fn revealed(&self) -> &[Range<usize>] {
+        &self.revealed
+    }
+
     /// The height of the viewport.
     pub(crate) fn screen(&self) -> Units {
         units(self.viewport.height())
@@ -423,8 +459,8 @@ impl View {
 
     /// What the height of a block was found with.
     #[cfg(test)]
-    pub(crate) fn used(&self, block: usize) -> &[Used] {
-        &self.used[block]
+    pub(crate) fn used(&self, block: usize) -> &[crate::numbers::Used] {
+        &self.bases[block].used
     }
 
     /// What the invariants of the view and of [`Aside`] say about numbers.
@@ -432,17 +468,17 @@ impl View {
     pub(crate) fn assert_sound(&self) {
         let (mut known, mut doubts) = (0, BTreeSet::new());
         for block in 0..self.slots.len() {
-            let used = &self.used[block];
+            let basis = &self.bases[block];
             let is_guess = self.heights.get(block).guesses > 0;
-            assert!(!is_guess || used.is_empty(), "{block}");
-            assert!(self.agrees(&self.table, block, used), "{block}");
+            assert!(!is_guess || basis.used.is_empty(), "{block}");
+            assert!(self.agrees(&self.table, block, basis), "{block}");
             if let Some(laid) = self.laid(block) {
-                assert!(self.agrees(&self.table, block, &laid.used), "{block}");
+                assert!(self.agrees(&self.table, block, &laid.basis), "{block}");
             }
-            if let Some((_, used)) = self.aside.heights.get(&block) {
-                assert!(self.agrees(self.newest(), block, used), "{block}");
+            if let Some((_, basis)) = self.aside.heights.get(&block) {
+                assert!(self.agrees(self.newest(), block, basis), "{block}");
                 known += usize::from(is_guess);
-            } else if !self.agrees(self.newest(), block, used) {
+            } else if !self.agrees(self.newest(), block, basis) {
                 doubts.insert(block);
             }
         }
@@ -519,17 +555,17 @@ impl View {
     fn take_aside(&mut self) {
         let aside = std::mem::take(&mut self.aside);
         self.is_news |= !aside.laid.is_empty();
-        for (block, (height, used)) in aside.heights {
+        for (block, (height, basis)) in aside.heights {
             self.is_news |= self.heights.set(block, height);
-            self.used[block] = used;
+            self.bases[block] = basis;
         }
         for (block, laid) in aside.laid {
             self.laid.insert(self.slots[block].id, laid);
         }
     }
 
-    /// Takes the settings, the width and the blocks.
-    fn settle(&mut self, doc: &Document, res: &mut Resources, input: &Input<'_>) {
+    /// Takes the settings, the width and the blocks. Whether one of them is new.
+    fn settle(&mut self, doc: &Document, res: &mut Resources, input: &Input<'_>) -> bool {
         let metrics = &input.settings.metrics;
         let wide = input.viewport.width();
         let room = (wide - 2.0 * metrics.margin.get()).max(0.0);
@@ -544,15 +580,17 @@ impl View {
             says_other = !self.settings.as_ref().is_some_and(is_same);
             self.settings = Some((input.settings.clone(), definitions));
         }
-        let is_other = !is_set || self.area.1 != area.1;
-        self.is_news |= is_other || self.area != area || self.viewport != input.viewport;
+        let anew = !is_set || self.area.1 != area.1;
+        self.is_news |= anew || self.area != area || self.viewport != input.viewport;
         (self.area, self.viewport) = (area, input.viewport);
-        if is_other {
+        if anew {
             self.laid.clear();
         }
-        if is_other || self.listed != Some(doc.revision()) {
-            self.list(doc, is_other, says_other);
+        let is_other = anew || self.listed != Some(doc.revision());
+        if is_other {
+            self.list(doc, anew, says_other);
         }
+        is_other
     }
 
     /// Takes the blocks of `doc`. Those that were there before keep their
@@ -588,16 +626,22 @@ impl View {
                 between.get(&block.id).copied()
             }
         };
-        let mut used = Vec::with_capacity(new.len());
+        let mut bases = Vec::with_capacity(new.len());
+        let mut reveals = std::mem::take(&mut self.reveals).into_iter().peekable();
         for (i, block) in new.iter().enumerate() {
             match before((i, block)).filter(|_| !anew) {
                 Some(before) => {
                     own.push(self.heights.get(before));
-                    used.push(std::mem::take(&mut self.used[before]));
+                    bases.push(std::mem::take(&mut self.bases[before]));
+                    // Blocks that were there before keep their order.
+                    while reveals.next_if(|r| r.0 < before).is_some() {}
+                    let reveal = reveals.next_if(|r| r.0 == before);
+                    self.reveals.extend(reveal.map(|(_, reveal)| (i, reveal)));
                 }
                 None => {
-                    own.push(area.guess(doc.source(block), &block.body).into());
-                    used.push(Arc::default());
+                    let guess = area.guess(doc.source(block), &block.body, &Reveal::Nothing);
+                    own.push(guess.into());
+                    bases.push(Basis::default());
                 }
             }
         }
@@ -606,11 +650,81 @@ impl View {
             (before, &*block.body)
         });
         self.list = List::new(&self.list, area.definitions, blocks);
-        self.used = used;
+        self.bases = bases;
         self.heights = Heights::new(own);
         let slots = new.iter().map(|b| Slot { id: b.id, at: b.at });
         self.slots = slots.collect();
         self.listed = Some(doc.revision());
+    }
+
+    /// Finds which parts of the blocks are source if `touches` are touched. A block
+    /// that is shown otherwise than before loses its layout, and its height becomes
+    /// an estimate. O(n log n) for the n blocks that are touched, and that were.
+    fn reveal(&mut self, doc: &Document, touches: Vec<Range<usize>>) {
+        let (settings, definitions) = self.settings.as_ref().expect("taken before");
+        let mode = settings.mode;
+        let blocks = |i: usize| {
+            let (first, last) = (touches[i].start, touches[i].end);
+            self.block_at(first)..=self.block_at(last)
+        };
+        let of_touch = |i| blocks(i).map(move |block| (block, i));
+        let count = if mode == Mode::Live { touches.len() } else { 0 };
+        let mut own: Vec<(usize, usize)> = (0..count).flat_map(of_touch).collect();
+        own.sort_unstable();
+        let new = own.chunk_by(|a, b| a.0 == b.0).map(|same| {
+            let block = &doc.blocks()[same[0].0];
+            let own: Vec<_> = same.iter().map(|(_, i)| touches[*i].clone()).collect();
+            let (source, at) = (doc.source(block), block.at as usize);
+            let reveal = Reveal::new(source, &block.body, at, &own, true);
+            (same[0].0, reveal)
+        });
+        let new: Vec<_> = new
+            .filter(|(_, reveal)| *reveal != Reveal::Nothing)
+            .collect();
+
+        let area = Area {
+            settings,
+            definitions,
+            width: self.area.1,
+        };
+        let mut both: Vec<usize> = self.reveals.iter().chain(&new).map(|r| r.0).collect();
+        both.sort_unstable();
+        both.dedup();
+        both.retain(|block| *part_of(&self.reveals, *block) != *part_of(&new, *block));
+        let changed = both.into_iter().map(|i| {
+            let (block, reveal) = (&doc.blocks()[i], part_of(&new, i));
+            (i, area.guess(doc.source(block), &block.body, reveal))
+        });
+        for (block, guess) in changed.collect::<Vec<_>>() {
+            match guess {
+                // What it was is nearer than a guess.
+                Guess::About(_) if self.heights.get(block).height > 0 => self.heights.doubt(block),
+                _ => self.heights.guessed(block, guess),
+            }
+            self.bases[block] = Basis {
+                reveal: part_of(&new, block).clone(),
+                ..Basis::default()
+            };
+            self.laid.remove(&self.slots[block].id);
+            self.is_news = true;
+        }
+
+        let mut revealed: Vec<Range<usize>> = Vec::new();
+        if mode == Mode::Source {
+            revealed.push(0..doc.text().len());
+        }
+        for (block, reveal) in &new {
+            let block = &doc.blocks()[*block];
+            let at = block.at as usize;
+            for part in reveal.parts(block.body.len) {
+                let part = at + part.start as usize..at + part.end as usize;
+                match revealed.last_mut() {
+                    Some(last) if last.end == part.start => last.end = part.end,
+                    _ => revealed.push(part),
+                }
+            }
+        }
+        (self.touches, self.reveals, self.revealed) = (touches, new, revealed);
     }
 
     /// How many formulas have to be read before every number is known. `Source`
@@ -663,22 +777,24 @@ impl View {
         // Also if no block reads otherwise: the report can say more.
         self.is_news = true;
         for block in 0..self.slots.len() {
-            if !self.agrees(&self.table, block, &self.used[block]) {
-                self.used[block] = Arc::default();
+            if !self.agrees(&self.table, block, &self.bases[block]) {
+                self.bases[block].used = Arc::default();
                 self.heights.doubt(block);
             }
             let id = self.slots[block].id;
             let laid = self.laid.get(&id);
-            if laid.is_some_and(|laid| !self.agrees(&self.table, block, &laid.used)) {
+            if laid.is_some_and(|laid| !self.agrees(&self.table, block, &laid.basis)) {
                 self.laid.remove(&id);
             }
         }
     }
 
-    /// Whether a block that was drawn with `used` is the same with `table`.
-    fn agrees(&self, table: &Table, block: usize, used: &[Used]) -> bool {
+    /// Whether a block that was drawn with `basis` is the same with `table`.
+    fn agrees(&self, table: &Table, block: usize, basis: &Basis) -> bool {
         let list = &self.list;
-        used.is_empty() || Numbers { list, table, block }.agree(used)
+        let numbers = Numbers { list, table, block };
+        (basis.used.is_empty() || numbers.agree(&basis.used))
+            && basis.reveal == *part_of(&self.reveals, block)
     }
 
     /// The table that the next update will have, as far as that is known.
@@ -695,12 +811,12 @@ impl View {
         let table = self.list.table();
         let mut aside = std::mem::take(&mut self.aside);
         let heights = &mut aside.heights;
-        heights.retain(|block, (_, used)| self.agrees(&table, *block, used));
+        heights.retain(|block, (_, basis)| self.agrees(&table, *block, basis));
         let is_guess = |block: &usize| self.heights.get(*block).guesses > 0;
         aside.known = heights.keys().filter(|block| is_guess(block)).count();
         debug_assert_eq!(aside.next, 0, "no estimate was looked for before");
         let blocks = 0..self.slots.len();
-        let wrong = blocks.filter(|block| !self.agrees(&table, *block, &self.used[*block]));
+        let wrong = blocks.filter(|block| !self.agrees(&table, *block, &self.bases[*block]));
         aside.doubts = wrong.filter(|block| !heights.contains_key(block)).collect();
         aside.table = Some(table);
         self.aside = aside;
@@ -715,13 +831,16 @@ impl View {
         is_ahead: bool,
     ) -> Laid {
         self.work += 1;
-        let numbers = Numbers {
-            list: &self.list,
-            table: match is_ahead {
-                true => self.newest(),
-                false => &self.table,
+        let given = Given {
+            numbers: Numbers {
+                list: &self.list,
+                table: match is_ahead {
+                    true => self.newest(),
+                    false => &self.table,
+                },
+                block,
             },
-            block,
+            reveal: part_of(&self.reveals, block),
         };
         let (settings, definitions) = self.settings.as_ref().expect("the view was updated");
         let area = Area {
@@ -732,7 +851,7 @@ impl View {
         let block = &doc.blocks()[block];
         let source = doc.source(block);
         let body = &block.body;
-        lay_out(&mut res.fonts, &mut res.math, &area, &numbers, source, body)
+        lay_out(&mut res.fonts, &mut res.math, &area, &given, source, body)
     }
 
     /// The layout of a block, which is made if there is none.
@@ -750,7 +869,7 @@ impl View {
         // One that was prepared can be here without its height.
         if self.heights.get(block).guesses > 0 {
             self.is_news |= self.heights.set(block, laid.height);
-            self.used[block] = Arc::clone(&laid.used);
+            self.bases[block] = laid.basis.clone();
         }
         laid
     }
@@ -875,10 +994,10 @@ impl View {
 
     /// Takes a height for the next update, if it is right then.
     fn set_aside(&mut self, block: usize, laid: &Laid) {
-        if !self.agrees(self.newest(), block, &laid.used) {
+        if !self.agrees(self.newest(), block, &laid.basis) {
             return;
         }
-        let own = (laid.height, Arc::clone(&laid.used));
+        let own = (laid.height, laid.basis.clone());
         let is_new = self.aside.heights.insert(block, own).is_none();
         let is_guess = self.heights.get(block).guesses > 0;
         self.aside.known += usize::from(is_new && is_guess);

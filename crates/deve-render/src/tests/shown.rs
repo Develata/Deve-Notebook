@@ -1,11 +1,12 @@
 //! What is displayed, and where it stands in the source.
 
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 use super::{document, settings};
 use crate::{
     changes::{Affinity, Pos},
     math::{Engine, Formula, Uses},
+    reveal::Reveal,
     settings::Mode::{self, Live, Preview, Source},
     shown::{Around, Shown, Thing, Way, is_silent},
     source::tests::{any_text, runner},
@@ -14,6 +15,11 @@ use crate::{
 
 /// What each block of `text` displays.
 fn shown(text: &str, mode: Mode) -> Vec<Shown> {
+    touched(text, mode, &[])
+}
+
+/// The same, if these parts of the text are touched.
+pub(super) fn touched(text: &str, mode: Mode, touches: &[Range<usize>]) -> Vec<Shown> {
     let mut math = Engine::new(1 << 20);
     let none = math.definitions("");
     let mut formula = |_, source: &str, display| -> Arc<Formula> {
@@ -26,16 +32,28 @@ fn shown(text: &str, mode: Mode) -> Vec<Shown> {
         math.formula(request, &|_| None)
     };
     let alerts = settings(mode).alerts;
-    let mut around = Around {
-        mode,
-        alerts: &alerts,
-        formula: &mut formula,
-    };
     let document = document(text);
     let blocks = document.blocks().iter().map(|block| {
-        let source = &text[block.at as usize..][..block.body.len as usize];
+        let (at, len) = (block.at as usize, block.body.len as usize);
+        let is_last = at + len == text.len();
+        let own = touches
+            .iter()
+            .filter(|t| t.end >= at && (t.start < at + len || is_last));
+        let own: Vec<_> = own.cloned().collect();
+        let source = &text[at..at + len];
+        let reveal = match own.is_empty() || mode != Live {
+            true => Reveal::Nothing,
+            false => Reveal::new(source, &block.body, at, &own, true),
+        };
+        let mut around = Around {
+            mode,
+            alerts: &alerts,
+            reveal: &reveal,
+            formula: &mut formula,
+        };
         let shown = Shown::new(source, &block.body, &mut around);
-        assert_eq!(shown.units.is_empty(), is_silent(&block.body, mode));
+        let is_silent = is_silent(&block.body, mode, &reveal);
+        assert_eq!(shown.units.is_empty(), is_silent);
         shown
     });
     blocks.collect()
@@ -44,7 +62,11 @@ fn shown(text: &str, mode: Mode) -> Vec<Shown> {
 /// The units of all blocks, with `$` for an object. Blocks are separated by
 /// `/`.
 fn units(text: &str, mode: Mode) -> String {
-    let blocks = shown(text, mode).into_iter().map(|shown| {
+    units_of(shown(text, mode))
+}
+
+pub(super) fn units_of(blocks: Vec<Shown>) -> String {
+    let blocks = blocks.into_iter().map(|shown| {
         let units = shown.units.iter();
         let units = units.map(|u| &shown.text[u.shown.start as usize..u.shown.end as usize]);
         units.collect::<Vec<_>>().join("|").replace(OBJECT, "$")
@@ -249,7 +271,7 @@ fn objects_and_links_know_their_source() {
 }
 
 /// The invariants of [`Shown`].
-fn check(source: &str, shown: &Shown) {
+pub(super) fn check(source: &str, shown: &Shown) {
     if shown.units.is_empty() {
         assert!(shown.text.is_empty() && shown.pieces.is_empty());
         return;
@@ -278,6 +300,7 @@ fn check(source: &str, shown: &Shown) {
         assert!(between.is_empty() || (between == "\n" && i > 0));
         at = unit.shown.end as usize;
         let text = &shown.text[unit.shown.start as usize..at];
+        assert!(text.is_char_boundary(unit.hang as usize), "{text:?}");
         if text.is_empty() {
             assert!(i == 0 || between == "\n");
             assert!(shown.text[at..].is_empty() || shown.text[at..].starts_with('\n'));
@@ -298,7 +321,7 @@ fn check(source: &str, shown: &Shown) {
 }
 
 /// The names of the stops, and the places of the offsets.
-fn check_names(source: &str, shown: &Shown) {
+pub(super) fn check_names(source: &str, shown: &Shown) {
     let both = [Affinity::Before, Affinity::After];
     for (i, unit) in shown.units.iter().enumerate() {
         let text = &shown.text[unit.shown.start as usize..unit.shown.end as usize];

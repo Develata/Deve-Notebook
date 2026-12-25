@@ -11,6 +11,7 @@ use crate::{
     geometry::Length,
     math::{Definitions, Engine, Request, Uses},
     numbers::{Numbers, Used},
+    reveal::Reveal,
     settings::{Metrics, Mode, Settings, Type},
     shown::{Around, Base, Look, Object, Shown, Thing, is_silent},
     source::model::{Alert, Body, Kind, What, Within},
@@ -106,8 +107,22 @@ pub(crate) struct Laid {
     /// The number of an item or of a footnote, on the baseline of the first row.
     pub number: Sheet,
     pub height: Units,
+    pub basis: Basis,
+}
+
+/// What a block was laid out with, beside its text, the settings and the width.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Basis {
     /// The formulas that depend on others of the document.
     pub used: Arc<[Used]>,
+    pub reveal: Reveal,
+}
+
+/// What a view gives to a block, beside the settings and the width.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Given<'a> {
+    pub numbers: Numbers<'a>,
+    pub reveal: &'a Reveal,
 }
 
 /// What all blocks of a view are set with.
@@ -153,7 +168,7 @@ impl Area<'_> {
     }
 
     /// The height of a block, without a layout. O(spans).
-    pub fn guess(&self, source: &str, body: &Body) -> Guess {
+    pub fn guess(&self, source: &str, body: &Body, reveal: &Reveal) -> Guess {
         let mode = self.settings.mode;
         let gap = units(self.metrics().gap.get());
         let base = match body.kind {
@@ -168,11 +183,13 @@ impl Area<'_> {
         let height = units(line.line);
         match body.kind {
             Kind::Blank { .. } if mode == Mode::Preview => return Guess::Exact(gap),
-            // In a container its line is not blank in `Source`.
-            Kind::Blank { lines } if mode == Mode::Live || body.path.is_empty() => {
+            // One that is source can show blanks and the syntax of a container.
+            Kind::Blank { lines }
+                if (mode == Mode::Live && *reveal == Reveal::Nothing) || body.path.is_empty() =>
+            {
                 return Guess::Exact(height * Units::from(lines));
             }
-            _ if is_silent(body, mode) => return Guess::Exact(0),
+            _ if is_silent(body, mode, reveal) => return Guess::Exact(0),
             _ => {}
         }
         let breaks = match (mode, body.kind) {
@@ -194,13 +211,12 @@ impl Area<'_> {
     }
 }
 
-/// Sets a block. `source` is its text, and `numbers` what the document says to its
-/// formulas. O(its size), beside its formulas.
+/// Sets a block. `source` is its text. O(its size), beside its formulas.
 pub(crate) fn lay_out(
     fonts: &mut Fonts,
     math: &mut Engine,
     area: &Area<'_>,
-    numbers: &Numbers<'_>,
+    given: &Given<'_>,
     source: &str,
     body: &Body,
 ) -> Laid {
@@ -209,7 +225,7 @@ pub(crate) fn lay_out(
     let (mut used, nothing) = (Vec::new(), Uses::default());
     let mut formula = |at, tex: &str, display| {
         let census = math.census(area.definitions, tex, display);
-        let own = census.map(|census| numbers.used(at, census));
+        let own = census.map(|census| given.numbers.used(at, census));
         let request = Request {
             definitions: area.definitions,
             source: tex,
@@ -223,16 +239,20 @@ pub(crate) fn lay_out(
     let mut around = Around {
         mode: settings.mode,
         alerts: &settings.alerts,
+        reveal: given.reveal,
         formula: &mut formula,
     };
     let shown = Shown::new(source, body, &mut around);
     let mut laid = Laid {
         shown,
-        used: used.into(),
+        basis: Basis {
+            used: used.into(),
+            reveal: given.reveal.clone(),
+        },
         ..Laid::default()
     };
     if laid.shown.units.is_empty() {
-        if let Guess::Exact(height) = area.guess(source, body) {
+        if let Guess::Exact(height) = area.guess(source, body, given.reveal) {
             laid.height = height;
         }
         return laid;
@@ -257,6 +277,7 @@ pub(crate) fn lay_out(
         base: area.type_of(laid.shown.base).clone(),
         left,
         width,
+        indent: left - beside,
         laid,
         runs: Vec::new(),
         extents: Vec::new(),
@@ -268,17 +289,17 @@ pub(crate) fn lay_out(
         let unit = &setter.laid.shown.units[unit];
         match (unit.formula, unit.shown.clone()) {
             (Some(object), _) => setter.formula(object),
-            (None, shown) => setter.text(shown),
+            (None, shown) => setter.text(shown, unit.hang),
         }
     }
     setter.laid.height += units(padding.get());
     if settings.mode != Mode::Source {
-        setter.containers(body, step);
+        setter.containers(body, step, !given.reveal.at(0).0);
     }
     let mut laid = setter.laid;
     let drawn = match body.kind {
         _ if is_code => Some(Drawn::Code),
-        Kind::Rule if settings.mode != Mode::Source => Some(Drawn::Rule),
+        Kind::Rule if settings.mode != Mode::Source && !given.reveal.at(0).0 => Some(Drawn::Rule),
         _ => None,
     };
     laid.frames.extend(drawn.map(|drawn| Frame {
@@ -306,6 +327,8 @@ struct Setter<'a> {
     /// Of the rows.
     left: f32,
     width: f32,
+    /// The space at the left of the block, for what hangs in it.
+    indent: f32,
     laid: Laid,
     /// For the unit that is being set.
     runs: Vec<Run>,
@@ -356,8 +379,8 @@ impl Setter<'_> {
         }
     }
 
-    /// Sets the text of a unit.
-    fn text(&mut self, range: Range<u32>) {
+    /// Sets the text of a unit. The first `hang` bytes of it hang.
+    fn text(&mut self, range: Range<u32>, hang: u32) {
         self.runs.clear();
         self.extents.clear();
         self.sizes.clear();
@@ -412,6 +435,8 @@ impl Setter<'_> {
             runs: &self.runs,
             objects: &self.extents,
             tab: 4.0 * blank.max(0.1) * base.size,
+            hang,
+            room: self.indent,
         };
         text::lay_out(self.fonts, &unit, self.width, &mut self.laid.sheet);
         for row in first..self.laid.sheet.rows.len() {
@@ -521,8 +546,9 @@ impl Setter<'_> {
         self.laid.height += above + below;
     }
 
-    /// What the containers around the block draw at its left.
-    fn containers(&mut self, body: &Body, step: f32) {
+    /// What the containers around the block draw at its left. `begins` says that
+    /// their markers are not shown as source.
+    fn containers(&mut self, body: &Body, step: f32, begins: bool) {
         let height = self.laid.height;
         let first = self.laid.lines[0];
         for (depth, container) in body.path.iter().enumerate() {
@@ -539,7 +565,7 @@ impl Setter<'_> {
                     self.laid.frames.push(frame(Drawn::Quote(alert), 0, height));
                     continue;
                 }
-                _ if !container.opens => continue,
+                _ if !container.opens || !begins => continue,
                 // The box is in the text.
                 Within::Item { task: Some(_), .. } => continue,
                 Within::Item { number: None, .. } => {
@@ -580,6 +606,8 @@ impl Setter<'_> {
             runs: &[run],
             objects: &[],
             tab: text.size,
+            hang: 0,
+            room: 0.0,
         };
         text::lay_out(self.fonts, &unit, f32::INFINITY, sheet);
         let width = sheet.rows.last().map_or(0.0, |row| row.right);
