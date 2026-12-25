@@ -5,7 +5,7 @@ use crate::session::{
 };
 use crate::two_hosts::Memory;
 use deve_editor::{
-    Action, Answer, Changes, Code, Confirmed, Editor, Half, HostEvent, InputError, Kept, Names,
+    Action, Answer, ChangeError, Changes, Code, Confirmed, Editor, Half, HostEvent, InputError, Kept, Names,
     Pos, Reason, Request, Revision, Selection, Splice, Start, StepId, Swap, Then,
 };
 
@@ -280,6 +280,24 @@ fn a_deletion_at_another_place_is_another_step() {
     assert_eq!(texts, ["-2", "-1"]);
     assert_ne!(steps[0], steps[1]);
     assert_eq!(pair.host.text(), "bcdgh");
+}
+
+/// A deletion that is not in the text changes nothing. So the open batch goes
+/// on, and the editor still says when it has to be called for it.
+#[test]
+fn a_refused_deletion_leaves_the_batch_open() {
+    let mut pair = Pair::new("abc");
+    select(&mut pair.session, 3, 3);
+    pair.type_at(0, "x");
+    let calls = pair.session.editor.next_call();
+    assert_eq!(calls, Some(PAUSE));
+    let delete = |editor: &mut Editor, now| editor.delete(now, Pos(8), Pos(9));
+    let refused = pair.session.call(delete);
+    assert_eq!(refused, Err(ChangeError::OutOfRange.into()));
+    assert_eq!(pair.session.editor.next_call(), calls);
+    pair.type_at(1, "y");
+    pair.session.tick(1 + PAUSE);
+    assert_eq!(pair.answer()[0].1, "xy");
 }
 
 /// A draft goes back while the user types. Its edit does not grow, since the

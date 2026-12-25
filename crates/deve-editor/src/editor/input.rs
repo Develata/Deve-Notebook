@@ -41,6 +41,8 @@ pub(super) enum Kind {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum How {
     Typed(Kind),
+    /// Typed, but the last step is over: it is at another place, say.
+    Begins(Kind),
     /// One command, and one step.
     Command,
     /// A text of an earlier session, with its mark.
@@ -94,10 +96,10 @@ impl Editor {
             len: to.0.checked_sub(from.0).ok_or(ChangeError::OutOfOrder)?,
             text: String::new(),
         };
-        if !(from..=to).contains(&self.selection.head) {
-            self.end_typing();
-        }
-        let how = How::Typed(Kind::Delete);
+        let how = match (from..=to).contains(&self.selection.head) {
+            true => How::Typed(Kind::Delete),
+            false => How::Begins(Kind::Delete),
+        };
         self.write(how, &[splice], |_| Selection::caret(from))
     }
 
@@ -232,8 +234,11 @@ impl Editor {
     /// The change goes on with the open batch, or it is a new edit. If the user
     /// did not type it, it is a step of its own.
     fn join_or_queue(&mut self, how: How, changes: &Changes) {
+        if let How::Begins(_) = how {
+            self.end_typing();
+        }
         let kind = match how {
-            How::Typed(kind) => Some(kind),
+            How::Typed(kind) | How::Begins(kind) => Some(kind),
             How::Command | How::Earlier { .. } => None,
         };
         let typing = self.typing.as_mut();
