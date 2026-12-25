@@ -15,6 +15,8 @@ use deve_model::request::{Command, CommandBase, CommandV1, RequestForm, RequestV
 use deve_model::{ActorId, IntentId, NodeId, NodeKind};
 use std::io::{Read, Seek};
 
+mod cost;
+
 const WIDEST: u32 = u32::MAX;
 const ID: [u8; 32] = [0xff; 32];
 
@@ -298,8 +300,8 @@ fn a_fresh_part_at_the_smallest_window_takes_every_kind_of_change() {
     assert!(matches!(taken, Taken::Scalars(n) if n > 1000), "{taken:?}");
 }
 
-#[test]
-fn a_run_stops_at_the_bound_of_its_pull() {
+// Each grant changes nothing in the tree, so each gives just one commit.end.
+fn grants(count: u8) -> (tempfile::TempDir, RepoId, DeliveryPosition, Engine) {
     let dir = tempfile::tempdir().unwrap();
     let keys = dir.path().join("keys");
     let host = DeviceKey::open_or_create(&keys).unwrap().public_key();
@@ -321,10 +323,9 @@ fn a_run_stops_at_the_bound_of_its_pull() {
     let first = engine(store());
     let before = first.delivery_position();
     first.close().unwrap();
-    // Six commits that change nothing in the tree: a push each, all as long.
     let mut writing = store();
     let mut frontier = Frontier::root();
-    for seq in 1..=6_u8 {
+    for seq in 1..=count {
         let op = grant::grant_op(repo, host, seq, frontier);
         frontier = Frontier::from([deve_ledger::op_id(&deve_ledger::encode(&op))]);
         let frame = grant::signed(&op);
@@ -339,7 +340,13 @@ fn a_run_stops_at_the_bound_of_its_pull() {
             .unwrap();
     }
     writing.close().unwrap();
-    let mut engine = engine(store());
+    let engine = engine(store());
+    (dir, repo, before, engine)
+}
+
+#[test]
+fn a_run_stops_at_the_bound_of_its_pull() {
+    let (_dir, repo, before, mut engine) = grants(6);
     let mut reads = Reads::new(ReadLimits::default()).unwrap();
     let binding = Binding {
         instance_hash: ID,
