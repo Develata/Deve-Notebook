@@ -1,0 +1,174 @@
+# P6 part 9 measurement record
+
+The [plan](2-p6-9.md) fixes the workload and decision rules. The candidate
+is `6fb6846154647018ee768a3ef2e4fd0eaadc70b5`. All sizes below use
+bytes unless a unit is given. A MiB is 1,048,576 bytes. The D104
+container has 512,000,000 bytes. Times are in ms. Measurements are on
+arm64, with AC power and Low Power Mode off. The owner confirmed the
+power conditions. Timed runs were serialized. Production defaults
+still require the owner's decision. The separate D119 and G5 changes
+are outside this binary.
+
+## E1 and E2, P5 load
+
+Both ran the same seed-182 schedule on 2026-12-25 UTC. Its SHA-256 was
+`2cf424035ae9db437b1c684bb140b85b16522e0814aa61d4976fd6af525c5bed`.
+There were 120 seconds of warmup followed by 1,800 seconds of load.
+Each accepted 29,940 of 29,941 requests. Each had one `GapBroken`
+and no work to drain after the planned end. Each recorded 193 power
+samples at most 11 seconds apart. P5 uses 184 MiB for each of its two
+caches and includes test instrumentation. The shipped-host rules R2
+and R3 use run A.
+
+| Statistic | macOS, keystroke | Linux, nv1 |
+|---|---:|---:|
+| Keystrokes timed | 24,270 | 24,270 |
+| Mean | 10.393 | 6.434 |
+| p50 | 9.232 | 5.974 |
+| p95 | 18.319 | 10.326 |
+| p99 | 24.903 | 15.487 |
+| Maximum | 127.969 | 336.211 |
+| Writer queue p95 | 12.319 | 7.487 |
+| Command p95 | 10.769 | 7.640 |
+| Rust allocator peak | 374,612,217 | 374,269,650 |
+| Process peak | 500,891,648 | 411,623,424 |
+
+macOS reports `ru_maxrss`, Linux `VmHWM`. The P5 container reached its
+768,000,000-byte memory limit, including file cache, with swap disabled
+and zero OOM and OOM-kill events. The nv1 observation counts committed
+stale commands in the timed window. Of 5,724 stale commands, 5,723
+committed. The two workloads can have different staleness counts even
+with an identical schedule.
+
+### How often the slow keystrokes waited
+
+Take the 1,214 observations starting at the nearest-rank p95 on macOS.
+At most 242 have command time above the command p99. In every observation
+total time is the sum of queue, command, post-return time and a nonnegative
+remainder. The [timing code](../../crates/deve-proto-bench/src/p5/load/record.rs)
+leaves two intervals in the remainder, from the scheduled instant to
+sending and from starting work to calling the command. Among the
+remaining 972 or more, a queue below 4 ms forces a remainder of at
+least 2,289,342 ns, by the
+total p95, command p99 and maximum post-return time. The sum of all
+remainders is 548,291,868 ns. At most 239 can have such a remainder.
+**At least 733 of the 1,214 waited at least 4 ms.** No independence
+assumption is needed. This bound gives zero for Linux. It does not
+identify a cause for every slow command.
+
+### Raw record digests
+
+| File | SHA-256 |
+|---|---|
+| `p5/keystroke.json` | `2a0c1d7ac50ba80aae1b27a13266b3cb8a183435664c69f911bf3a48f2ef7ddd` |
+| `p5/nv1.json` | `72162b9fa8b6df10e0199b093ef00ee35f31b98afb538d903e0319859e0a57b7` |
+
+## E3, the diff limits
+
+The non-grid run used D = 3,000 and W = 10,000,000. Its ten constructed
+cases and one replay produced 490,577 samples. The joint pressure tests
+reached 477,216,768 bytes RSS and 330.514 ms holding the writer. The
+slowest search in this selection took 12.840 ms. It used 4,504,501
+units, short of W. The grid adds cases that reach W for every pair.
+
+The seven traces with matching final text had 64 fallbacks in 487,385
+edits (0.01313%). Including A2 gives 82 in 490,567 (0.01672%).
+A2 is timing only under B1. Its 31,912 events produce 3,210 snapshots
+and 3,182 edits. The independent replay agrees on the transaction
+images. Its end differs from the supplied text at 130 positions.
+An earlier full run at `30f15b3fd` stopped when the other ID order
+gave an invalid position. It contributes no diff measurement here.
+
+The SHA-256 of `p5/diff.json` is
+`b032282ba23593fe0a0e58c06d8ec9a92330923ebfd5fb81280e3104376d3da8`.
+
+### Grid
+
+The first fallback column counts the 487,385 edits on matching traces.
+The next counts all 490,567. Search is the slowest search that used up
+W. No earlier stop produced a slower search in these nine selections.
+Hold and RSS are separate maxima across `joint` and `largest`.
+
+| D | W | Fallbacks on seven | Fallbacks on eight | Search, ms | Hold, ms | RSS, bytes |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,000 | 1,000,000 | 268 | 512 | 2.040 | 319.196 | 458,309,632 |
+| 1,000 | 10,000,000 | 207 | 327 | 6.207 | 316.571 | 458,276,864 |
+| 1,000 | 100,000,000 | 207 | 323 | 44.939 | 332.921 | 458,244,096 |
+| 3,000 | 1,000,000 | 226 | 426 | 5.060 | 320.048 | 460,488,704 |
+| 3,000 | 10,000,000 | 64 | 82 | 14.397 | 327.537 | 476,889,088 |
+| 3,000 | 100,000,000 | 62 | 76 | 53.973 | 338.269 | 477,265,920 |
+| 10,000 | 1,000,000 | 226 | 426 | 4.560 | 321.365 | 460,406,784 |
+| 10,000 | 10,000,000 | 44 | 52 | 30.851 | 341.225 | 493,568,000 |
+| 10,000 | 100,000,000 | 10 | 12 | 158.432 | 446.541 | 675,217,408 |
+
+The proposed D = 10,000 and W = 10,000,000 meet the proposed one-second
+hold and 512,000,000-byte pressure criteria. They have the fewest
+fallbacks on either set among the eight eligible pairs. The measured
+headroom is 18,432,000 bytes. Increasing W tenfold at the same D
+would reduce the first count to 10, but exceed the memory criterion
+by 163,217,408 bytes.
+
+The selected pair's slowest search spent 40,000,000 bytes on rounds
+and 196,608 on round metadata. The general D = 10,000 bound allows
+393,216 for that metadata and an estimated 196,608 extra during vector
+growth. The allocator's `realloc` count omits possible overlap. An
+observed process peak alone cannot prove the bound.
+
+The grid's replay process retained statistics for all nine pairs. It
+peaked at 695,877,632 bytes, separately from the pressure cases. Across
+93 cases the sample count was 4,415,195. Both diff records were checked
+independently against inputs and case totals. Each checker rejected 12
+single-field changes. The SHA-256 of `p5/diff-grid.json` is
+`0302069ea932a3cfb19a1132512b37d78dd425a29e03c2d39d16812dba782077`.
+The signed v1 pair still needs its own rerun.
+
+## E, peak cases on macOS
+
+Each of the eight cases ran once in a fresh process. RSS is
+`ru_maxrss`. The allocator column includes setup. For the last two
+compound cases the two peaks cover the whole sequence.
+
+| Case | Command ms | Writer held ms | Allocator | RSS |
+|---|---:|---:|---:|---:|
+| Base conflict | 589.934 | 589.922 | 123,816,635 | 166,625,280 |
+| Tree positions | 54.842 | 54.828 | 315,550,081 | 377,028,608 |
+| 10⁶ refused splices | 792.705 | 766.367 | 91,509,161 | 140,165,120 |
+| 10⁶ committed inserts | 604,440.349 | 67,481.774 | 642,661,253 | 782,057,472 |
+| Repeated missing ID | 159.455 | 156.254 | 49,426,230 | 68,141,056 |
+| Grant scan | 98.152 | 98.091 | 24,760,342 | 45,809,664 |
+| Delete, undo, redo and cold load | — | — | 191,177,810 | 262,864,896 |
+| Tree restore | — | — | 413,555,505 | 453,951,488 |
+
+All 1,000,000 inserts were admitted and delivered to a test
+subscription. Preflight grew by 137,810,023 bytes, of which 103,809,655
+were transient above the end. Trial peaked at 455,866,667. Events
+grew by 502,116,812 and took 536,917.067 ms after commit. This timer
+includes replay into a view, the watched rope and publication. Only
+testkit has the in-process subscription. Run B measures the shipped
+host with its own workload. Both reports are needed for the op-cap
+decision. Five command membership probes were counted. The extra six
+record reads in the reach estimate are inferred.
+
+The checker accepted all eight cases and rejected three controls.
+SHA-256 of `p5/peaks.json` is
+`782c47ce1a3edb462231a112116022438db92ab03a27c47836cbf3bf56d91d8b`.
+
+## E3, hidden order on macOS
+
+The cross product was 3 history lengths × 7 slot sizes × 2 replay
+prefixes. Each of the 42 cases issued one merge and one refusal. All
+84 commands called `diff_since` once. Only the 21 refusals with a
+nonempty critical prefix (`tail`) called `diff_since_named`. For
+100,000 ops and a slot of 4,000,000 characters the results were
+
+| Prefix | Merge, since | Refusal, since | Refusal, named | Merge total | Refusal total |
+|---|---:|---:|---:|---:|---:|
+| Empty | 35.611 | 36.823 | — | 63.531 | 48.086 |
+| Critical | 0.008 | 0.011 | 0.004 | 11.921 | 11.192 |
+
+The slowest command was the first merge in this table. Maximum
+allocator usage across the cases was 185,061,019. The highest
+case `ru_maxrss` was 240,058,368. A single measurement per cell
+cannot estimate a tail probability. The checker rejected three
+controls. SHA-256 of `p5/hidden_order.json` is
+`fd4dff3b5a2545dc30cf4cb03c2a99d0725d6fdf104946d5939ad1b02837b329`.
