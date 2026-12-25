@@ -625,8 +625,55 @@ fn imported(driven: &Driven) -> Value {
         .collect()
 }
 
+/// Partition the same measured keystrokes as the main summaries.
+/// Membership uses the scheduled time, including both endpoints, as
+/// for viewer_during_import. Delayed sends never move between groups.
+fn import_windows<'a>(
+    imports: &[Imported],
+    answered: impl Iterator<Item = &'a Answered>,
+    viewed: impl Iterator<Item = &'a Viewed>,
+) -> Value {
+    use crate::spike2::shared::Class;
+
+    // Only after the clock stops. Keep the threshold separate from the
+    // quantiles so the contribution to a miss can be counted exactly.
+    #[derive(Default)]
+    struct Samples {
+        answer: Vec<u64>,
+        sent: Vec<u64>,
+        wait: Vec<u64>,
+        viewer: Vec<u64>,
+    }
+    let mut groups = [Samples::default(), Samples::default()];
+    let group = |t| usize::from(during_an_import(imports, t));
+    for a in answered.filter(|a| a.committed && a.class == Class::Keystroke) {
+        let g = &mut groups[group(a.scheduled)];
+        g.answer.push(a.from_scheduled_ns);
+        g.sent.push(a.from_sent_ns);
+        g.wait.push(a.wait_ns);
+    }
+    for v in viewed.filter(|v| v.class == Class::Keystroke) {
+        groups[group(v.scheduled)].viewer.push(v.from_scheduled_ns);
+    }
+    let record = |values: &[u64]| {
+        json!({
+            "ns": percentiles(values),
+            "over_16ms": values.iter().filter(|n| **n > 16_000_000).count(),
+        })
+    };
+    let [outside, during] = groups.map(|s| {
+        json!({
+            "answer": record(&s.answer),
+            "answer_from_send": record(&s.sent),
+            "wait_before_send": record(&s.wait),
+            "viewer": record(&s.viewer),
+        })
+    });
+    json!({"outside":outside, "during":during})
+}
+
 /// Latencies of the commands scheduled inside the measured window.
-fn latency(driven: &Driven) -> (Value, usize) {
+fn latency(driven: &Driven) -> (Value, usize, Value) {
     let inside = |at: Instant| driven.clock.in_window(at);
     let answered = || {
         driven
@@ -661,7 +708,8 @@ fn latency(driven: &Driven) -> (Value, usize) {
     if let (Value::Object(value), Value::Object(rest)) = (&mut value, rest) {
         value.extend(rest);
     }
-    (value, answered().filter(|a| a.committed).count())
+    let windows = import_windows(&driven.imports, answered(), viewed());
+    (value, answered().filter(|a| a.committed).count(), windows)
 }
 
 /// The answers' latencies. `answer` and `answer_from_send`, which the rows
@@ -934,7 +982,7 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         && driven.imports.len() == setup.meta.imports.len()
         && driven.imports.iter().all(|i| i.admitted == i.frames)
         && cold_opens(&driven).count() as u64 == driven.cold_opens;
-    let (latencies, samples) = latency(&driven);
+    let (latencies, samples, windows) = latency(&driven);
     let verdict = peak_line_verdict(plan.peak_line, peak.value());
     if verdict == "missed" {
         eprintln!(
@@ -953,6 +1001,7 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     let mut fields = json!({
         "latency_judged": judged(&latencies),
         "latency": latencies,
+        "keystrokes_by_import": windows,
         "catch_up": catch_up(&driven),
         "samples": samples,
         "counts": counts(&driven),
@@ -1044,6 +1093,68 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
 mod tests {
     use super::{Answered, answers, peak_line_verdict};
     use crate::spike2::shared::Class;
+
+    #[test]
+    fn the_scheduled_keystroke_belongs_to_exactly_one_import_group() {
+        use super::{Imported, Viewed, import_windows};
+        use std::time::{Duration, Instant};
+        let t = Instant::now();
+        let at = |n| t + Duration::from_millis(n);
+        let import = |start, end: Option<u64>| Imported {
+            name: "test".into(),
+            frames: 1,
+            admitted: 1,
+            entries: 1,
+            bytes: 1,
+            scheduled: t,
+            start: at(start),
+            completed: end.map(at),
+            longest_entry_ns: 0,
+        };
+        let windows = [import(5, Some(7)), import(7, Some(9)), import(20, None)];
+        let sample = |n, ms: u64, class, committed| Answered {
+            class,
+            scheduled: at(n),
+            from_scheduled_ns: ms * 1_000_000u64,
+            from_sent_ns: 1_000_000,
+            wait_ns: (ms - 1) * 1_000_000u64,
+            committed,
+        };
+        let keys = [
+            sample(4, 17, Class::Keystroke, true),
+            sample(5, 16, Class::Keystroke, true),
+            sample(7, 19, Class::Keystroke, true),
+            sample(9, 3, Class::Keystroke, true),
+            sample(10, 15, Class::Keystroke, true),
+            sample(11, 5, Class::Keystroke, false),
+            sample(21, 22, Class::Keystroke, true),
+            sample(22, 99, Class::Undo, true),
+        ];
+        let views = keys
+            .iter()
+            .filter(|k| k.committed)
+            .map(|k| Viewed {
+                class: k.class,
+                scheduled: k.scheduled,
+                from_scheduled_ns: k.from_scheduled_ns + 1,
+                from_sent_ns: k.from_sent_ns + 1,
+                behind_call: false,
+            })
+            .collect::<Vec<_>>();
+        let groups = import_windows(&windows, keys.iter(), views.iter());
+        for (name, n, ms, over) in [("during", 4, 60, 2), ("outside", 2, 32, 1)] {
+            let g = &groups[name];
+            assert_eq!(g["answer"]["ns"]["count"], n);
+            assert_eq!(g["answer"]["ns"]["sum_ns"], ms * 1_000_000);
+            assert_eq!(g["answer"]["over_16ms"], over);
+            assert_eq!(g["answer_from_send"]["over_16ms"], 0);
+            assert_eq!(g["wait_before_send"]["ns"]["sum_ns"], (ms - n) * 1_000_000);
+            assert_eq!(g["viewer"]["ns"]["sum_ns"], ms * 1_000_000 + n);
+        }
+        let none = import_windows(&[], keys.iter(), views.iter());
+        assert!(none["during"]["answer"]["ns"].is_null());
+        assert_eq!(none["outside"]["answer"]["ns"]["count"], 6);
+    }
 
     #[test]
     fn a_fast_refusal_does_not_improve_the_judged_answers() {
