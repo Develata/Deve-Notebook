@@ -1051,6 +1051,7 @@ impl Views {
                 let marked = self.marks.contains_key(&key);
                 let delta = match &mut entry.replica {
                     Replica::Text(view, viewer) => {
+                        let initial_len = view.visible_len();
                         let mut sink = RunEdits::default();
                         if !reader.update_text(view, commit, &mut sink)? {
                             self.clear();
@@ -1058,6 +1059,8 @@ impl Views {
                         }
                         #[cfg(feature = "testkit")]
                         if std::mem::take(&mut self.spoil_update) {
+                            // Preserve the final length and valid positions.
+                            // Only resolving the missing source can catch it.
                             deve_ledger::store::ChangeSink::insert(
                                 &mut sink,
                                 0,
@@ -1065,10 +1068,13 @@ impl Views {
                                 0,
                                 1,
                             );
+                            deve_ledger::store::ChangeSink::delete(&mut sink, 0, 1);
                         }
-                        let edits = sink.finish(view)?;
-                        if let Some(viewer) = viewer.as_mut().filter(|_| live) {
-                            viewer.apply(&edits);
+                        // Each listener gets all touched scopes, even ones
+                        // it does not itself keep hot. A stream uses runs.
+                        let edits = sink.finish(view, initial_len, !watched.is_empty())?;
+                        if live {
+                            *viewer = viewer.take().and_then(|v| v.updated(&edits));
                         }
                         if marked {
                             let runs = RecordedDelta::Text(sink.into_runs());

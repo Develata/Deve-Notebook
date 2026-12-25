@@ -3,8 +3,8 @@
 use crate::read::{Node, Scope};
 use crate::version::{self, ViewTarget};
 use deve_ledger::store::{
-    Admission, ChangeSink, CommitInfo, DeliveryPosition, ReadCut, TextView, TreeBefore, TreeEntry,
-    TreeView,
+    Admission, ChangeSink, CommitInfo, DeliveryPosition, ReadCut, StoreError, TextView, TreeBefore,
+    TreeEntry, TreeView,
 };
 use deve_model::{BranchId, Frontier, NodeId, OpId};
 use std::collections::BTreeSet;
@@ -217,6 +217,39 @@ pub(crate) enum RunEdit {
     },
 }
 
+impl RunEdit {
+    // Positions are measured after all preceding edits, including edits
+    // that a viewer may never apply if it rebuilds from the last image.
+    fn new_len(self, before: u32) -> Option<u32> {
+        match self {
+            Self::Insert { len: 0, .. } | Self::Delete { len: 0, .. } => None,
+            Self::Insert { pos, len, .. } if pos <= before => before.checked_add(len),
+            Self::Delete { pos, len } => before.checked_sub(len).filter(|&after| pos <= after),
+            _ => None,
+        }
+    }
+}
+
+#[test]
+fn positions_use_the_current_length_even_without_a_viewer() {
+    let insert = |pos, len| RunEdit::Insert {
+        pos,
+        op: OpId([0; 32]),
+        offset: 0,
+        len,
+    };
+    let remove = |pos, len| RunEdit::Delete { pos, len };
+    let length = insert(3, 2).new_len(3).unwrap();
+    assert_eq!(remove(3, 2).new_len(length), Some(3));
+    assert_eq!(remove(3, 2).new_len(3), None);
+    assert_eq!(remove(u32::MAX, 1).new_len(2), None);
+    assert_eq!(remove(0, 3).new_len(2), None);
+    assert_eq!(remove(1, 0).new_len(2), None);
+    assert_eq!(insert(1, 0).new_len(2), None);
+    assert_eq!(insert(4, 1).new_len(3), None);
+    assert_eq!(insert(0, u32::MAX).new_len(1), None);
+}
+
 #[derive(Default)]
 pub(crate) struct RunEdits(Vec<RunEdit>);
 
@@ -240,38 +273,54 @@ impl RunEdits {
         self.0
     }
 
-    /// The changes with their characters, read from `view`. A run it does not
-    /// hold is corruption.
-    pub(crate) fn finish(&self, view: &TextView) -> deve_ledger::store::Result<Vec<TextChange>> {
-        self.0
-            .iter()
-            .map(|&edit| {
-                Ok(match edit {
-                    RunEdit::Insert {
-                        pos,
-                        op,
-                        offset,
-                        len,
-                    } => {
-                        let (author, chars) = view
-                            .text_of(op, offset, len)
-                            .ok_or(deve_ledger::store::StoreError::StoreCorrupt("stream run"))?;
+    /// Validate every reported run. Only in-process listeners consume a
+    /// copy of its characters. A stream keeps the original run identities.
+    pub(crate) fn finish(
+        &self,
+        view: &TextView,
+        mut visible: u32,
+        publish: bool,
+    ) -> deve_ledger::store::Result<Vec<TextChange>> {
+        let mut changes = Vec::with_capacity(if publish { self.0.len() } else { 0 });
+        for &edit in &self.0 {
+            visible = edit
+                .new_len(visible)
+                .ok_or(StoreError::StoreCorrupt("stream run"))?;
+            match edit {
+                RunEdit::Insert {
+                    pos,
+                    op,
+                    offset,
+                    len,
+                } => {
+                    let (author, chars) = view
+                        .text_of(op, offset, len)
+                        .ok_or(StoreError::StoreCorrupt("stream run"))?;
+                    if publish {
                         let run = crate::TextRun {
                             op,
                             offset,
                             len,
                             author,
                         };
-                        TextChange::Insert {
+                        changes.push(TextChange::Insert {
                             pos,
                             run,
                             text: chars.collect(),
-                        }
+                        });
                     }
-                    RunEdit::Delete { pos, len } => TextChange::Delete { pos, len },
-                })
-            })
-            .collect()
+                }
+                RunEdit::Delete { pos, len } => {
+                    if publish {
+                        changes.push(TextChange::Delete { pos, len });
+                    }
+                }
+            }
+        }
+        if visible != view.visible_len() {
+            return Err(StoreError::StoreCorrupt("stream run"));
+        }
+        Ok(changes)
     }
 }
 
