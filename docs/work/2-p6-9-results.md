@@ -231,3 +231,51 @@ resulting ledger for B and C is 2,281,705,472 bytes.
 | `p6/ipc_host_tail_latency.json` | `44a5700045ea80e8c98136a5d19435826ad762622bd87555908c0494b110acb3` |
 | `p6/linux/ipc_joint_unlock_measurement.json` | `f7f16d6926390305a8e3a44c9c1f6526232e81e22ff7f9c5fe34c0e9683952fc` |
 | Ledger after A | `cd7b030379beeeaba35e0e6f508ac2aade20a7b59ff859970e1cbc382aab29ac` |
+
+## H12, macOS
+
+Native arm64 ran the same seed and corpus with twelve connections,
+120 seconds of warmup and 1,800 measured seconds. No overlapping
+build or benchmark was launched. The 195 power samples were at most
+11 seconds apart. Desktop input was observed late in the run. These
+measurements describe that session and do not isolate OS scheduling.
+
+**Unlock.** Of 17,789 host readings, 42 were paired with the owner
+unlock. The largest paired sum was 470,106,112 bytes. The individual
+peaks there were 332,873,728 for the host and 137,232,384 for the
+owner. The connection probes both counted twelve. Sampled host RSS
+went from 214,499,328 before load to a peak of 338,509,824 in the
+window. The Linux high-water rule R2 applies only to the Linux host.
+
+**Load.** 29,940 of 29,941 commands committed. One got `GapBroken`.
+The timed window contained 28,159 committed answers. The driver
+found no mismatching import or watched document. No viewer had
+pending pushes at the end. The answer p95 of 41.158 ms exceeds the
+proposed 16 ms.
+
+| Keystroke sample | Count | Mean | p50 | p95 | p99 | Maximum |
+|---|---:|---:|---:|---:|---:|---:|
+| Scheduled to answer | 24,270 | 13.422 | 9.257 | 41.158 | 73.084 | 238.435 |
+| Sent to answer | 24,270 | 12.542 | 9.065 | 40.828 | 50.974 | 125.240 |
+| Scheduled to viewer | 24,270 | 18.290 | 10.131 | 74.646 | 118.020 | 268.050 |
+| Sent to viewer | 24,270 | 17.411 | 9.938 | 70.905 | 105.254 | 198.150 |
+| Scheduled to viewer during imports | 2,827 | 74.694 | 70.048 | 131.250 | 176.569 | 268.050 |
+
+The five imports took 203.046 seconds in total, 11.28% of the
+measured interval. They contained 11.65% of the viewer keystrokes
+by schedule and 47.57% of their summed duration. At least 1,414
+samples were at or above their median of 70.048 ms. That already
+covers the 1,214 values needed for a global p95 floor. Outside
+imports the viewer mean was 10.854 ms. The historical driver
+cannot assign *answer* delays to the import windows.
+
+The separate twelve-client stress step started at 382,124,032
+bytes and reached 584,859,648 sampled resident bytes. All twelve
+writes committed and read back. This is outside the load and the
+unlock. A paired sum is neither the peak of that step nor a bound
+on other activity.
+
+| File | SHA-256 |
+|---|---|
+| `p6/macos/ipc_joint_unlock_measurement.json` | `05fc303acd3fe77e32d89cf60d5e7d7ea1f22434a5d35d0fe00a00f7668d43f6` |
+| Accompanying `load.json` | `e744189402bcda9dae1d463823def14ffecd32f00fc1d2acff754f8012bced4e` |
