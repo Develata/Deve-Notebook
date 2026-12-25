@@ -61,7 +61,7 @@ pub struct HostLimits {
 
 impl Default for HostLimits {
     fn default() -> Self {
-        Self {
+        let mut limits = Self {
             wire: Limits {
                 message_bytes: MESSAGE_BYTES as u32,
                 request_bytes: REQUEST_BYTES,
@@ -75,8 +75,9 @@ impl Default for HostLimits {
                 read_deadline_ms: 30_000,
             },
             whole_text: false,
-            connections: 4,
-            connection_bytes: 192 * MIB,
+            // P6 part 9 measurement build. Keep both admission checks.
+            connections: 12,
+            connection_bytes: 0,
             calls: 8,
             call_bytes: 4 * MIB,
             subscriptions: 8,
@@ -88,7 +89,10 @@ impl Default for HostLimits {
             hello_ms: 10_000,
             write_ms: 30_000,
             last_upload: u32::MAX,
-        }
+        };
+        limits.connection_bytes =
+            limits.host_bytes() + u64::from(limits.connections) * limits.reservation_bytes();
+        limits
     }
 }
 

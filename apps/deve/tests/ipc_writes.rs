@@ -341,8 +341,13 @@ fn ipc_candidate_connections() {
         ] {
             let f = Fixture::initialized();
             let host = f.start_with(|config, _| {
-                config.limits.connections = N;
-                config.limits.connection_bytes = budget;
+                assert_eq!(config.limits.connections, N);
+                assert_eq!(config.limits.connection_bytes, bytes);
+                assert_eq!(config.replica_budget, 96 << 20);
+                assert_eq!(config.view_budget, 80 << 20);
+                if budget != bytes {
+                    config.limits.connection_bytes = budget;
+                }
             });
             let check = |h: HelloResult| {
                 assert_eq!(h.limits, limits.wire);

@@ -47,7 +47,7 @@ pub use versions::{
 };
 
 /// Provisional until part 9, which sets it from a measurement.
-const VIEW_BYTES_PROVISIONAL: u64 = 8 << 20;
+const VIEW_BYTES_PROVISIONAL: u64 = 80 << 20;
 
 /// Inputs fixed for one host lifetime.
 #[derive(Clone)]
@@ -99,7 +99,8 @@ impl Config {
             missing: MissingLimits::default(),
             reads: ReadLimits::default(),
             view_budget: VIEW_BYTES_PROVISIONAL,
-            replica_budget: 0,
+            // D110. Measurement candidate only, pending the owner's decision.
+            replica_budget: 96 << 20,
             spawned: false,
             idle: Duration::from_secs(600),
             drain: Duration::from_secs(5),
