@@ -1,11 +1,11 @@
 //! The editor owns the places. The renderer owns the document and the geometry.
 //! A pane lends its last stamp for a question, never an unversioned offset.
 
-use super::{Editor, InputError};
+use super::{CaretTo, Editor, InputError};
 use crate::{Byte, Changes, Direction, Pos, Selection, Text, Unit};
 use deve_render::{
     Affinity::{self, After, Before},
-    Document, DocumentError, Edit, Layout, ObjectKind, Point, Pos as Place, QueryError,
+    Document, DocumentError, Edit, Layout, ObjectKind, Plan, Point, Pos as Place, QueryError,
     Selection as Places, Stale, Stamp, Step, TextRevision, View,
 };
 
@@ -198,6 +198,30 @@ impl Editor {
     /// panes on the next attachment, even if the text has not changed.
     pub fn detach_layout(&mut self) {
         self.visual = None;
+    }
+
+    /// Apply a syntax intent from the attached document as one command.
+    /// Use [CaretTo::Carried] for tasks and delimiters and [CaretTo::Behind]
+    /// for a list command at the caret. Layout changes alone do not invalidate
+    /// a syntax plan. The caller can still inspect [Plan::skipped] afterwards.
+    ///
+    /// # Errors
+    ///
+    /// [VisualError::Stale] for another document, a detached document or
+    /// an older text, before any timer runs. [VisualError::Input] if the
+    /// entire edit cannot be accepted.
+    pub fn apply_plan(
+        &mut self,
+        now: u64,
+        plan: &Plan,
+        caret: CaretTo,
+    ) -> Result<Changes, VisualError> {
+        let state = self.visual.as_ref().ok_or(Stale::Document)?;
+        let edits = plan.edits(&state.doc)?;
+        let bytes = edits
+            .into_iter()
+            .map(|edit| (Byte(edit.range.start)..Byte(edit.range.end), edit.text));
+        Ok(self.apply_edits(now, bytes, caret)?)
     }
 
     pub(super) fn end_gesture(&mut self) {

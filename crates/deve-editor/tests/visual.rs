@@ -45,6 +45,7 @@ fn settings(mode: Mode) -> Settings {
     let t = Type::new("Text", 12.0, 20.0, 400).unwrap();
     let ink = [0, 0, 0, 255];
     Settings {
+        flow: deve_render::Flow::Scroll,
         palette: Palette {
             paper: [255; 4],
             text: ink,
@@ -163,6 +164,153 @@ fn shares_one_document_and_converts_both_ends_in_the_old_text() {
     assert_eq!(frame.map(&r, start).unwrap().offset, 2);
     assert_eq!(l.document(), right.update(&mut editor).document());
     assert_eq!(l.document(), left.update(&mut editor).document());
+}
+
+#[test]
+fn task_intent_survives_repagination_and_repeating_it_creates_no_step() {
+    use deve_render::{Flow, Margins, Paper};
+    let prefix = "中🦀\r\n\r\n- ";
+    let mut editor = open(&format!("{prefix}[ ] hello"));
+    let mut pane = Pane::new(&mut editor, Mode::Live);
+    let len = editor.view().len();
+    let selection = Selection {
+        anchor: Pos(len),
+        head: Pos(len - 5),
+    };
+    editor.select(0, selection);
+    let first = pane.update(&mut editor);
+    let marker = prefix.len()..prefix.len() + 3;
+    let tick = |editor: &mut Editor| {
+        editor
+            .frame()
+            .unwrap()
+            .document
+            .set_checked(marker.clone(), true)
+            .unwrap()
+    };
+    let plan = tick(&mut editor);
+    let paper = Paper::new(
+        Size::new(135., 75.).unwrap(),
+        Margins::default(),
+        2,
+        Length::new(12.).unwrap(),
+        1.25,
+    )
+    .unwrap();
+    pane.settings.flow = Flow::Pages(paper);
+    let paged = pane.update(&mut editor);
+    assert_ne!(first.generation(), paged.generation());
+    let changed = editor.apply_plan(1, &plan, CaretTo::Carried).unwrap();
+    assert_eq!(changed.hunks().count(), 1);
+    assert_eq!(editor.selection(), selection);
+    assert_eq!(
+        editor.frame().unwrap().document.text(),
+        format!("{prefix}[x] hello")
+    );
+    assert!(matches!(
+        editor.requests().as_slice(),
+        [deve_editor::Request::Submit { .. }]
+    ));
+    assert_eq!(editor.pending().count(), 1);
+    assert!(matches!(
+        editor.apply_plan(2, &plan, CaretTo::Carried),
+        Err(VisualError::Stale(Stale::Revision { .. }))
+    ));
+    let again = tick(&mut editor);
+    assert!(
+        editor
+            .apply_plan(3, &again, CaretTo::Carried)
+            .unwrap()
+            .is_identity()
+    );
+    assert_eq!(editor.pending().count(), 1);
+    assert_eq!(editor.version(), 1);
+    assert!(editor.requests().is_empty());
+    let latest = pane.update(&mut editor);
+    assert_eq!(latest.revision(), TextRevision(1));
+    assert!(
+        editor
+            .move_visual(4, &pane.view, &latest, Motion::Right, false)
+            .is_ok()
+    );
+}
+
+#[test]
+fn a_matching_text_and_version_do_not_authorize_another_documents_plan() {
+    let (mut one, mut two) = (open("- [ ] same"), open("- [ ] same"));
+    let tick = |editor: &mut Editor| {
+        editor
+            .frame()
+            .unwrap()
+            .document
+            .set_checked(2..5, true)
+            .unwrap()
+    };
+    let foreign = tick(&mut one);
+    let old = tick(&mut two);
+    let rejected = |two: &mut Editor, plan| {
+        assert_eq!(
+            two.apply_plan(0, plan, CaretTo::Carried),
+            Err(VisualError::Stale(Stale::Document))
+        );
+        assert_eq!(two.view().to_string(), "- [ ] same");
+        assert!(two.requests().is_empty());
+    };
+    rejected(&mut two, &foreign);
+    two.detach_layout();
+    rejected(&mut two, &old);
+    let current = tick(&mut two);
+    rejected(&mut two, &old);
+    remote(&mut two, 0, "🦀");
+    assert!(matches!(
+        two.apply_plan(2, &current, CaretTo::Carried),
+        Err(VisualError::Stale(Stale::Revision {
+            have: TextRevision(1)
+        }))
+    ));
+    assert_eq!(two.view().to_string(), "🦀- [ ] same");
+    assert!(two.requests().is_empty());
+}
+
+#[test]
+fn list_intent_keeps_crlf_and_places_the_caret_before_the_old_suffix() {
+    let before = "- [x] 前😀";
+    let mut editor = open(&format!("{before}后\r\n"));
+    editor.select(0, Selection::caret(Pos(before.chars().count() as u32)));
+    let frame = editor.frame().unwrap();
+    let plan = frame
+        .document
+        .list_enter(
+            frame.selection.head.offset,
+            deve_render::ListAction::Continue,
+        )
+        .unwrap();
+    editor.apply_plan(1, &plan, CaretTo::Behind).unwrap();
+    let left = format!("{before}\r\n- [ ] ");
+    let frame = editor.frame().unwrap();
+    assert_eq!(frame.document.text(), format!("{left}后\r\n"));
+    assert_eq!(frame.selection.head.offset, left.len());
+    assert_eq!(frame.selection.head, frame.selection.anchor);
+    assert_eq!(editor.pending().count(), 1);
+    assert_eq!(editor.requests().len(), 1);
+}
+
+#[test]
+fn stale_syntax_cannot_flush_a_new_batch() {
+    let mut editor = open("- [ ] a");
+    let version = editor.version();
+    editor.insert(1, "字").unwrap();
+    let next = editor.next_call();
+    let result = editor.apply(
+        10_000,
+        version,
+        &[(Byte(3)..Byte(4), "x")],
+        CaretTo::Carried,
+    );
+    assert_eq!(result, Err(deve_editor::InputError::Stale));
+    assert!(editor.requests().is_empty());
+    assert_eq!(editor.next_call(), next);
+    assert_eq!(editor.view().to_string(), "字- [ ] a");
 }
 
 #[test]

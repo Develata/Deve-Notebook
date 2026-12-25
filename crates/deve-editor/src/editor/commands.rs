@@ -107,10 +107,21 @@ impl Editor {
         edits: &[(Range<Byte>, &str)],
         caret: CaretTo,
     ) -> Result<Changes, InputError> {
-        self.pass(now);
         if version != self.version {
             return Err(InputError::Stale);
         }
+        self.apply_edits(now, edits.iter().map(|(r, text)| (r.clone(), *text)), caret)
+    }
+
+    /// Both command surfaces borrow their strings until the editor has
+    /// checked the entire change. Only the scalar splices need storage here.
+    pub(super) fn apply_edits<'a>(
+        &mut self,
+        now: u64,
+        edits: impl ExactSizeIterator<Item = (Range<Byte>, &'a str)>,
+        caret: CaretTo,
+    ) -> Result<Changes, InputError> {
+        self.pass(now);
         let mut splices = Vec::with_capacity(edits.len());
         let mut previous = Pos(0);
         for (range, text) in edits {
@@ -119,7 +130,7 @@ impl Editor {
                 return Err(ChangeError::OutOfOrder.into());
             }
             previous = end;
-            splices.push((start, end.0 - start.0, *text));
+            splices.push((start, end.0 - start.0, text));
         }
         let selection = self.selection;
         self.write(
