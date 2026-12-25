@@ -51,7 +51,20 @@ const TEXTS: &[(&str, &str)] = &[
     (r"\mbox", r"\text{#1}"),
     (r"\strut", r"\rule[-0.3em]{0em}{1em}"),
     (r"\prescript", r"{\vphantom{#3}}^{#1}_{#2}{#3}"),
+    // RaTeX charges the entire replacement before making copies of a
+    // parameter. A Rust handler must move the arguments into these calls
+    // only once. Its own Vec::clone would be outside that budget.
+    (
+        r"\deve@sideboth",
+        r"\hphantom{{}#1}\mathop{\hphantom{{}#2}\mathllap{{\vphantom{#3}}#1}#3\nolimits#2}",
+    ),
+    (
+        r"\deve@sideleft",
+        r"\hphantom{{}#1}\mathop{\mathllap{{\vphantom{#2}}#1}#2\nolimits}",
+    ),
+    (r"\deve@sideright", r"\mathop{\hphantom{{}#1}#2\nolimits#1}"),
     // physics
+    (r"\deve@ordered", r"\frac{#1^{#2}#3}{#1#4^{#2}}"),
     (r"\dd", r"\mathinner{\mathrm{d}#1}"),
     (r"\abs", r"\mathopen{}\mathclose{\left\lvert#1\right\rvert}"),
     (
@@ -531,25 +544,20 @@ fn ensure_math(me: &mut MacroExpander<'_>) -> Expansion {
 /// is repeated on the left, so that limits stay centred below the operator.
 fn sideset(me: &mut MacroExpander<'_>) -> Expansion {
     let (left, right, operator) = (argument(me)?, argument(me)?, argument(me)?);
-    let space = |out: Out, script: &[Token]| match script.is_empty() {
-        true => out,
-        false => {
-            let out = out.text(r"\hphantom{{}").argument(script.to_vec());
-            out.text("}")
+    let out = Out::default();
+    let call = match (left.is_empty(), right.is_empty()) {
+        (false, false) => out.text(r"\deve@sideboth").group(left).group(right),
+        (false, true) => out.text(r"\deve@sideleft").group(left),
+        (true, false) => out.text(r"\deve@sideright").group(right),
+        (true, true) => {
+            return Ok(out
+                .text(r"\mathop{")
+                .argument(operator)
+                .text(r"\nolimits}")
+                .done());
         }
     };
-    let out = space(Out::default(), &left).text(r"\mathop{");
-    let mut out = space(out, &right);
-    if !left.is_empty() {
-        out = out
-            .text(r"\mathllap{{\vphantom")
-            .group(operator.clone())
-            .text("}")
-            .argument(left)
-            .text("}");
-    }
-    let out = out.argument(operator).text(r"\nolimits").argument(right);
-    Ok(out.text("}").done())
+    Ok(call.group(operator).done())
 }
 
 /// Indices one after the other, none above another.
@@ -1085,13 +1093,25 @@ fn quotient(me: &mut MacroExpander<'_>, d: &str) -> Expansion {
         true => (first, argument(me)?),
         false => (Vec::new(), first),
     };
-    let power = |out: Out| match &order {
-        Some(n) => out.text("^").group(n.clone()),
-        None => out,
+    let out = Out::default();
+    let fraction = match order {
+        Some(n) => out
+            .text(r"\deve@ordered{")
+            .text(d)
+            .text("}")
+            .group(n)
+            .group(function)
+            .group(variable),
+        None => out
+            .text(r"\frac{")
+            .text(d)
+            .argument(function)
+            .text("}{")
+            .text(d)
+            .argument(variable)
+            .text("}"),
     };
-    let above = power(Out::default().text(r"\frac{").text(d)).argument(function);
-    let below = power(above.text("}{").text(d).argument(variable));
-    Ok(below.text("}").done())
+    Ok(fraction.done())
 }
 
 /// `\braket{a|b}` of the package braket, or `\braket{a}{b}` of physics.
@@ -1153,6 +1173,32 @@ fn quantity(me: &mut MacroExpander<'_>) -> Expansion {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_arguments_spend_the_parsers_copy_budget() {
+        // Test the expander alone. Each individual call fits. Reading a
+        // small series of them on the same expander must exhaust its
+        // allowance for copies, well before its allowance for calls.
+        let arg = "x".repeat(3000);
+        for call in [
+            format!(r"\sideset{{{arg}}}{{}}\sum"),
+            format!(r"\sideset{{}}{{{arg}}}\sum"),
+            format!(r"\sideset{{a}}{{b}}{{{arg}}}"),
+            format!(r"\dv[{arg}]{{x}}"),
+            format!(r"\pdv[{arg}]{{f}}{{x}}"),
+        ] {
+            let mut me = MacroExpander::new("", Mode::Math);
+            install(&mut me);
+            let mut read = || -> ParseResult<()> {
+                me.push_tokens(Out::default().text(&call).done());
+                while !me.expand_next_token()?.is_eof() {}
+                Ok(())
+            };
+            read().unwrap();
+            let result: ParseResult<()> = (1..40).try_for_each(|_| read());
+            assert!(result.unwrap_err().message.contains("resource limit"));
+        }
+    }
 
     /// Whatever is made here and not read from the formula has no place in it.
     #[test]
