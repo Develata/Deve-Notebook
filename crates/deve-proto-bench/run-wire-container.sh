@@ -2,7 +2,8 @@
 # Run A of P6 part 9 (ipc_host_tail_latency): the product host in the D40
 # container (MEMORY bytes, no swap, CPUs 0,1) on a named ext4 volume, the wire
 # driver in a second container on the other CPUs, with the host's PID
-# namespace. A fresh clone at the commit, the corpus set up apart.
+# namespace. The owner unlock runs with the driver, outside the host cgroup.
+# A fresh clone at the commit, the corpus set up apart.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P)
 # shellcheck source=container-common.sh
@@ -103,7 +104,7 @@ fail() {
 run() {
     [[ $# = 2 ]] || usage
     local dir mode=$2 commit repo image evidence corpus pin code cpus others
-    local row=ipc_host_tail_latency
+    local row=ipc_host_tail_latency joint=ipc_joint_unlock_measurement owner_sha
     local sizes=()
     case $mode in
         full)
@@ -122,6 +123,8 @@ run() {
     image=$name:arm64
     evidence=$repo/target/acceptance/$commit/p6
     [[ $mode != full ]] || refuse_published "$evidence" "$row"
+    [[ $mode != full ]] || refuse_published "$evidence/linux" "$joint"
+    owner_sha=$(on_volume "$image" sha256sum /usr/local/bin/key_evidence | cut -d' ' -f1)
     # The host takes CPUs 0 and 1: the driver needs others.
     cpus=$("${docker_cmd[@]}" info --format '{{.NCPU}}')
     [[ $cpus -ge 3 ]] || { echo "Docker has $cpus CPUs: the driver needs its own" >&2; exit 1; }
@@ -167,6 +170,7 @@ run() {
         --mount "type=volume,src=$name-data,dst=/data" "$image" \
         wire load ${sizes[@]+"${sizes[@]}"} --attach 1 --corpus "$corpus" \
         --work "/data/$id/work" --out "/data/$id/$row.json" \
+        --key-evidence /usr/local/bin/key_evidence --joint-out "/data/$id/$joint.json" \
         --memory-limit "$MEMORY" --peak-line "$PEAK_LINE")
     "${docker_cmd[@]}" wait "$driver" > "$host/container-wait.txt" &
     wait $!
@@ -177,7 +181,7 @@ run() {
     # The artifact, and the store as the load left it, which runs B and C take
     # with --from. The volume keeps them until both copies match.
     local kept
-    copy_out "$image" "$id" "$out" "$row.json" work/store/ledger.redb
+    copy_out "$image" "$id" "$out" "$row.json" "$joint.json" work/store/ledger.redb
     [[ $kept != yes ]] || on_volume "$image" sh -ec 'rm -rf "$1"' sh "/data/$id"
     if [[ $code != 0 ]]; then
         cat "$out/driver.log" >&2
@@ -192,6 +196,7 @@ run() {
         and .container_config.host_cgroup.memory_max == $limit
         and .container_config.host_cgroup.cpuset == "0-1"
     ' "$out/$row.json" >/dev/null || fail "$id: $row.json is not this run's"
+    check_joint "$out/$row.json" "$out/$joint.json" "$owner_sha" linux
     jq -r '"peak line: \(.peak_line_verdict), host peak \(.memory.host_high_water) bytes"' \
         "$out/$row.json"
     if [[ $mode = full ]]; then
@@ -199,6 +204,7 @@ run() {
             --mount "type=bind,src=$host,dst=/host,readonly" "$image" \
             wire host-check --host-evidence /host || fail "$id is no evidence"
         publish "$evidence" "$row" "$out/$row.json" "$host"/* "$out/cgroup.txt" "$out/host.log"
+        publish "$evidence/linux" "$joint" "$out/$joint.json" "$host"/* "$out/$row.json" "$out/driver.log"
     fi
     echo "$id passed. Its results are in $out"
 }

@@ -105,6 +105,41 @@ check_cgroup() {
     grep -qx 'oom_kill 0' "$1" || fail "$3: an OOM kill, or no cgroup counters"
 }
 
+# H12: bind the two records and recompute all three maxima from the same
+# pairs. The caller has checked the commit and scale of one of the records.
+check_joint() {
+    local load=$1 joint=$2 owner_sha=$3 os=$4 load_sha
+    load_sha=$(shasum -a 256 "$load" | cut -d' ' -f1)
+    jq -es --arg load_sha "$load_sha" --arg owner "$owner_sha" --arg os "$os" '
+        def positive: type == "number" and . > 0 and . == floor;
+        def digest: type == "string" and test("^[0-9a-f]{64}$");
+        length == 2 and (.[0] as $a | .[1] |
+            $a.scenario == "load" and $a.exit_code == 0
+            and .scenario == "joint_unlock" and .exit_code == 0 and .load_ok == true
+            and .source_sha == $a.source_sha and .source_dirty == false and $a.source_dirty == false
+            and ([.toolchain,.hardware,.profile] | all(type == "string" and length > 0))
+            and [.toolchain,.hardware,.profile] == [$a.toolchain,$a.hardware,$a.profile]
+            and .scale == $a.scale and .seed == 182 and .seed == $a.seed
+            and .os == $a.os and (.os | startswith($os + " "))
+            and (.command | type == "array" and length > 0)
+            and .command == $a.command and .binary_identity == $a.binary_identity
+            and .binary_identity == .inputs_sha256.host_binary
+            and .inputs_sha256 == ($a.inputs_sha256 + {load:$load_sha})
+            and .inputs_sha256.owner_binary == $owner
+            and (.inputs_sha256 | [.host_binary,.driver_binary,.store_db,.setup_record,
+                .import_frames,.owner_binary,.owner_fixture,.load] | all(digest))
+            and .workload.log_n == 17 and (.workload | contains($a.workload))
+            and (.host_pid | positive) and (.unlock_pid | positive) and .host_pid != .unlock_pid
+            and (.samples | type == "array" and length >= 2)
+            and all(.samples[]; (.host_rss | positive) and (.unlock_rss | positive)
+                and (.begin_ns | positive) and (.end_ns | positive) and .begin_ns <= .end_ns)
+            and (.samples as $s | all(range(1; $s|length); $s[.-1].end_ns <= $s[.].begin_ns))
+            and .host_peak == ([.samples[].host_rss] | max)
+            and .unlock_peak == ([.samples[].unlock_rss] | max)
+            and .joint_peak == ([.samples[] | .host_rss + .unlock_rss] | max))
+    ' "$load" "$joint" >/dev/null || fail "$joint is incomplete or disagrees with the load"
+}
+
 # Publishes the artifact $3 as $1/$2.json, and the files after it as that run's
 # container in $1/$2-container.
 publish() {

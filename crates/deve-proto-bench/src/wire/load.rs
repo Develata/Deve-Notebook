@@ -6,6 +6,7 @@ use super::{
     background::{self, ENTRY_BYTES, ENTRY_FRAMES, Imported},
     board::{Board, Viewed},
     client::{self, Answered, Connection, Drafts, Job, Run, Tally, Target, Watched, class_name},
+    joint::Joint,
     process::{self, Host, Layout, Setup},
     stress,
 };
@@ -737,6 +738,7 @@ fn identity(
 
 pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result<()> {
     let mut plan = Plan::from(args)?;
+    let joint = Joint::options(args, work, out)?;
     ensure!(
         plan.smoke || !out.exists(),
         "{} exists: move it away to measure again",
@@ -770,6 +772,9 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     };
     let mut artifact = identity(corpus, &plan, &setup, &store_db, &binary)?;
     artifact["inputs_sha256"]["import_frames"] = json!(frames_sha256);
+    if let Some(joint) = &joint {
+        joint.seal(&mut artifact)?;
+    }
     let layout = Layout::at(work);
     let seed = setup.meta.params.seed;
     let repo = Repo::from_seed(seed).id;
@@ -928,6 +933,14 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     // Before the last step, which can take the host with it, and in a
     // container the driver with the host.
     artifact::write(out, artifact.clone(), fields.clone())?;
+    let companion = joint.map(|joint| {
+        let measured = if load_ok {
+            joint.measure(&artifact, &mut host)
+        } else {
+            Err(anyhow!("not run: the load failed"))
+        };
+        (joint, measured)
+    });
     let mut stress_ok = false;
     let stressed = match &driven.failure {
         Some(_) => Err(anyhow!("not run: the load failed")),
@@ -949,7 +962,11 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     if let Err(e) = &stopped {
         fields["stop_error"] = json!(format!("{e:#}"));
     }
-    let ok = load_ok && stress_ok && stopped.is_ok();
+    let mut ok = load_ok && stress_ok && stopped.is_ok();
+    if let Some((_, Err(error))) = &companion {
+        ok = false;
+        void.push(format!("joint unlock: {error:#}"));
+    }
     if !stress_ok {
         void.push("the last step failed or was refused: see stress, stress_error".into());
     }
@@ -958,7 +975,10 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     }
     fields["void_because"] = json!(void);
     fields["exit_code"] = json!(u8::from(!ok));
-    artifact::write(out, artifact, fields)?;
+    artifact::write(out, artifact.clone(), fields)?;
+    if let Some((joint, measured)) = companion {
+        joint.finish(artifact, out, ok, measured)?;
+    }
     ensure!(ok, "the load failed: see {}", out.display());
     Ok(())
 }
