@@ -600,6 +600,33 @@ $\ref{c}$";
 }
 
 #[test]
+fn a_label_cannot_supply_the_value_of_its_own_tag() {
+    for row in [r"a\label{x}\tag{\ref{x}}", r"a\tag{\ref{x}}\label{x}"] {
+        let text = ["$$", row, "$$\n\n$\\ref{x}$"].concat();
+        assert_eq!(
+            d130_display(&text),
+            [("a(⟨x⟩)".into(), true), ("⟨x⟩".into(), true)],
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn references_in_cells_tags_and_text_between_rows_keep_their_own_values() {
+    let text = r"$$a\tag{A}\label{a}$$
+
+$$\begin{align}\ref{b}\tag{\ref{a}}\\\intertext{\ref{c}}\ref{a}\tag{\ref{b}}\end{align}$$
+
+$$b\tag{B}\label{b}$$
+
+$$c\tag{C}\label{c}$$";
+    let displays = d130_display(text);
+    // The text splits the display into two groups. The number of the
+    // first group is drawn before the text, then comes the second group.
+    assert_eq!(displays[1], ("B(A)CA(⟨b⟩)".into(), true));
+}
+
+#[test]
 fn d130_only_an_unmarked_empty_last_row_loses_its_number() {
     for (last, first, next) in [
         ("", "a(1)", "b(2)"),

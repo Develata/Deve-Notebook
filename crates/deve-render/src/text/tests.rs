@@ -454,7 +454,7 @@ proptest! {
 
     #[test]
     fn visual_steps_visit_clusters_in_paint_order(
-        clusters in prop::collection::vec((0u8..7, 1usize..5), 0..16)
+        clusters in prop::collection::vec((0u8..=126, 1usize..5), 0..16)
     ) {
         // Even if the coordinates tell us nothing at all. A second reader
         // orders clusters first, then walks each ligature in its direction.

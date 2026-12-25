@@ -1222,6 +1222,10 @@ tests), including all seven `d130` tests and the random edits. Crate fmt
 and host clippy passed. The 15 ignored tests and the integration gates
 remain for acceptance.
 
+**Integration follow-up.** Qwen4-Max checked D130 and the later caret and expansion fixes independently. In the combined reader a last unpaired column still starts a pair. A label on the same row cannot define the value of its own tag, on either side of that tag. A test with distinct keys in cells, tags and `\intertext` now checks their scopes together. The first draft of the test expected both tags after both rows. The drawing code groups the first tag with the rows before the intervening text. The expected order was corrected after checking that grouping. The separate recursive oracle for visual order now draws levels from 0 through 126.
+
+The numeric ranges in `shown::han` matched all 103,351 code points of Script=Han in [Unicode 17.0 Scripts.txt](https://www.unicode.org/Public/17.0.0/ucd/Scripts.txt), SHA-256 `9f5e50d3abaee7d6ce09480f325c706f485ae3240912527e651954d2d6b035bf`, with no additions. The check expanded both sets independently. The combined R6/R7 checkout at `eb02c976c` with these tests passed 373 unit tests and 25 integration tests, crate format and host Clippy. D86 keeps these library checks in the crate. This run did not include the 15 ignored tests.
+
 ## R6: pages
 
 Written before its code (2026-12-25). ADR 0021 and the interface under

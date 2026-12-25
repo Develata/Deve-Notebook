@@ -249,6 +249,8 @@ fn d130_pairs_share_the_line() {
     };
     for (source, shifts) in [
         (r"\begin{align}a&=b&c&=d\end{align}", [4.0, 8.0]),
+        (r"\begin{align}a&=b&c\end{align}", [4.0, 8.0]),
+        (r"\begin{align}a&=b&c\\e&=f\end{align}", [4.0, 8.0]),
         (r"\begin{align*}a&=b&c&=d\end{align*}", [4.0, 8.0]),
         (r"\begin{align*}a&=b&c&=d&e&=f\end{align*}", [3.0, 6.0]),
         (r"\begin{align}a&=b\\c&=d\end{align}", [6.0, 6.0]),
