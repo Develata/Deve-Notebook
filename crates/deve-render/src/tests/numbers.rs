@@ -436,13 +436,13 @@ fn all_right(pane: &Pane, report: &Report) -> Result<(), TestCaseError> {
 fn numbers_are_those_of_the_text(seed: u64, cases: u32) {
     let res = Rc::new(RefCell::new(resources()));
     let modes = prop::sample::select(vec![Live, Preview, Source]);
-    let all = prop::collection::vec(acts(), 1..12);
+    let all = prop::collection::vec((acts(), any::<bool>()), 1..16);
     let input = (any_equations(20), modes, 0usize..4, all, 1usize..6);
     let run = runner(seed, cases).run(&input, |(text, mode, ahead, all, portion)| {
         let mut pane = Pane::with(&res, &text, mode, 100.0, 60.0);
         pane.view.ahead = ahead;
         let mut last = pane.update(Scroll::Keep);
-        for one in &all {
+        for (one, is_seen) in &all {
             let is_shown = !matches!(one, Act::Edit(..) | Act::Follow);
             let before = (pane.view.stamp().cloned(), drawn(&pane));
             let scroll = act(&mut pane, one);
@@ -454,6 +454,10 @@ fn numbers_are_those_of_the_text(seed: u64, cases: u32) {
                 prop_assert!(before.1.iter().all(|one| now.any(|new| new == one)));
             }
             pane.view.assert_sound();
+            if !is_seen && matches!(one, Act::Advance(_) | Act::Prepare(_)) {
+                // Several of them under one stamp, in any order.
+                continue;
+            }
             let report = pane.update(scroll);
             pane.view.assert_sound();
             all_right(&pane, &report)?;
