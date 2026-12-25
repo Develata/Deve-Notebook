@@ -67,11 +67,17 @@ impl Edit {
 
 /// All the edits as one change of a text of `len` scalars.
 pub(crate) fn joined<'a>(len: u32, edits: impl IntoIterator<Item = &'a Edit>) -> Changes {
-    let mut changes = edits.into_iter().filter_map(Edit::changes);
-    let Some(first) = changes.next() else {
-        return Changes::identity(len);
-    };
-    changes.fold(first.clone(), |all, next| all.then(next).expect(FITS))
+    let changes = edits.into_iter().filter_map(Edit::changes);
+    let mut all: Vec<_> = changes.cloned().collect();
+    // Always two neighbours, so that no text is copied once for each edit.
+    while all.len() > 1 {
+        let pairs = all.chunks(2).map(|pair| match pair {
+            [one, two] => one.then(two).expect(FITS),
+            _ => pair[0].clone(),
+        });
+        all = pairs.collect();
+    }
+    all.pop().unwrap_or_else(|| Changes::identity(len))
 }
 
 /// Carries edits over a step of the text under the first one. Returns the step
