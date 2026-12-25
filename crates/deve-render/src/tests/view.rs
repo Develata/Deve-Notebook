@@ -232,6 +232,19 @@ fn a_view_moves_by_what_it_is_told() {
     assert_eq!(pane.y("p20"), 0.0);
 }
 
+/// Of a block that is on screen in part, only the lines that are there.
+#[test]
+fn a_long_block_shows_the_lines_on_screen() {
+    let text: Vec<_> = (0..40).map(|i| format!("l{i}")).collect();
+    let mut pane = Pane::new(&text.join("\n"), Live, 100.0, 100.0);
+    pane.update(Scroll::Keep);
+    let names = |pane: &Pane| tops(pane).into_iter().map(|l| l.0).collect::<Vec<_>>();
+    assert_eq!(names(&pane), ["l0", "l1", "l2", "l3", "l4"]);
+    pane.update(by(210.0));
+    assert_eq!(names(&pane), ["l10", "l11", "l12", "l13", "l14", "l15"]);
+    assert_eq!(pane.y("l10"), -10.0);
+}
+
 /// The estimate of a block above the screen can be wrong by any amount.
 #[test]
 fn the_nearest_edge_is_that_of_the_layout_and_not_of_the_estimate() {

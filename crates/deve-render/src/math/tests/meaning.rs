@@ -215,6 +215,7 @@ fn a_row_that_ends_in_an_empty_cell_is_drawn() {
         (r"a&b\\&", "ab"),
         (r"a&b\\", "ab"),
         (r"a&b\\\multicolumn{1}{c}{c}&", "abc"),
+        (r"a&b\\\multicolumn{2}{c}{c}", "abc"),
     ] {
         for name in ["matrix", "align*", "flalign*", "cases*", "eqnarray*"] {
             let source = format!(r"\begin{{{name}}}{rows}\end{{{name}}}+y");

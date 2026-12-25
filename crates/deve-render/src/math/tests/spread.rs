@@ -184,6 +184,23 @@ fn links_and_colours_are_in_the_texts() {
     assert_eq!((signs(items).as_str(), &*link.target), ("c", "u"));
 }
 
+/// A row that is nothing but its text goes, and its rules stay.
+#[test]
+fn a_rule_above_a_text_is_drawn() {
+    for (rows, rules) in [
+        (r"a\\ \intertext{t}b", 0),
+        (r"a\\ \hline\intertext{t}b", 1),
+        (r"a\\ \hline\intertext{t}\hline b", 2),
+        (r"\hline\intertext{t}\hline\intertext{u}b\\ \hline", 3),
+        (r"a\\ \hline\intertext{t}", 1),
+    ] {
+        let formula = draw(&format!(r"\begin{{align*}}{rows}\end{{align*}}"));
+        assert_eq!(formula.state, State::Clean, "{rows}");
+        let drawn = signs(&formula.items);
+        assert_eq!(drawn.matches('-').count(), rules, "{rows}");
+    }
+}
+
 /// An array is put together again as RaTeX draws it. With something beside it, it
 /// is not taken apart.
 #[test]

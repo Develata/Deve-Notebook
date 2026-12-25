@@ -249,6 +249,32 @@ fn objects_and_links_are_found_at_their_places() {
     );
 }
 
+/// Beside a formula the caret goes to its end, and the formula is not hit.
+#[test]
+fn a_point_beside_an_object_is_not_on_it() {
+    let pane = pane("a $x$", Live, 100.0);
+    let layout = pane.show();
+    let line = layout.lines().next().unwrap().rect;
+    let hit = |x| layout.hit(point(x, line.height / 2.0));
+    let end = line.x + line.width;
+    let (on, off) = (hit(end - 1.0), hit(end + 1.0));
+    assert_eq!((on.at, off.at), (before(5), before(5)));
+    assert_eq!(on.object.map(|object| object.range), Some(2..5));
+    assert_eq!(off.object, None);
+}
+
+/// In a gap the nearest line is hit, and of two as near the one above.
+#[test]
+fn a_gap_belongs_to_the_lines_beside_it() {
+    let pane = pane("a\n\nb", Preview, 100.0);
+    let layout = pane.show();
+    let ys: Vec<_> = layout.lines().map(|line| line.rect.y).collect();
+    assert_eq!(ys, [0.0, 32.0]);
+    let hit = |y| layout.hit(point(50.0, y)).at.offset;
+    assert_eq!([hit(19.0), hit(21.0), hit(26.0)], [1, 1, 1]);
+    assert_eq!([hit(27.0), hit(31.0), hit(33.0)], [4, 4, 4]);
+}
+
 #[test]
 fn what_is_no_place_is_said_to_be_none() {
     let pane = pane("é\n\n[a]: b\n", Preview, 100.0);

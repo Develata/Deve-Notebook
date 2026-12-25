@@ -50,6 +50,41 @@ fn the_list_is_the_order_of_fallback() {
     assert_eq!(fonts.choose("\u{10ffff}", wanted), None);
 }
 
+/// A font may say that its letters reach over the page.
+#[test]
+fn a_wild_font_has_the_height_of_two_lines_at_most() {
+    let extent = |height| {
+        let wild = Made {
+            height,
+            ..Made::new("One", ascii())
+        };
+        let mut fonts = made(&[wild]);
+        let wanted = fonts.wanted(&Wanted {
+            family: "One".into(),
+            weight: 400,
+            slanted: false,
+        });
+        fonts.extent(wanted)
+    };
+    assert_eq!(extent((30_000, -30_000)), (2.0, 2.0));
+    // Its letters stand below the baseline, or above it.
+    assert_eq!(extent((-300, -900)), (0.0, 0.9));
+    assert_eq!(extent((900, 300)), (0.9, 0.0));
+}
+
+/// The store of choices is emptied when it is full, and the answers stay.
+#[test]
+fn the_choices_that_are_kept_have_a_bound() {
+    let mut fonts = made(&[Made::new("One", ascii())]);
+    for weight in 1..=200 {
+        for c in '!'..='~' {
+            let choice = choice(&mut fonts, c.encode_utf8(&mut [0; 4]), "One", weight, false);
+            assert_eq!(choice.face.0, 0);
+            assert!(fonts.chosen.len() <= 16_384);
+        }
+    }
+}
+
 #[test]
 fn slant_and_weight_choose_within_a_family() {
     let with = |weight, slanted| Made {

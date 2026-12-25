@@ -72,6 +72,22 @@ fn lines_are_kept_in_live_and_flow_in_preview() {
     assert_eq!(units("a\r\nb\rc", Live), "a|b|c");
 }
 
+/// CommonMark replaces it, and no font draws it. The text of a row is what a
+/// screen reader gets, so it stands there in every kind of block.
+#[test]
+fn nul_is_shown_as_the_sign_for_it() {
+    for (text, shown) in [
+        ("a\0b", "a\u{fffd}b"),
+        ("|\0|\n|-|", "|\u{fffd}|||-|"),
+        ("`\0`", "`\u{fffd}`"),
+        ("\0", "\u{fffd}"),
+    ] {
+        assert_eq!(units(text, Source), shown, "{text:?}");
+    }
+    assert_eq!(units("a\0b", Live), "a\u{fffd}b");
+    assert_eq!(units("|\0|\n|-|", Live), "|\u{fffd}|||-|");
+}
+
 #[test]
 fn every_kind_of_block_has_its_lines() {
     assert_eq!(units("```rs\na\n\nb\n\n```", Live), "a||b|");

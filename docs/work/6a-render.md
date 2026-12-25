@@ -1,7 +1,7 @@
 # Phase 6a: `deve-render`
 
 - **Phase:** 6a, the library half that D112 starts beside the main line. The other half is `deve-editor` (`6a-editor.md`).
-- **Status:** R1 and R2 are built. The interface below is accepted, and the owner's questions are answered (D127, 2026-12-25; "Decided by the owner"). It gets no third review of its own: the review of 6a's final code covers it, and the repairs after the second review with it. "Numbers, labels and references" was written after D127 and before its code. Two reviews so far, both on 2026-12-25:
+- **Status:** R1, R2 and R3 are built; R8 is next. The heavy suites have not run since the repairs after the second review, and the four of R3 (displayed text, queries, and two of the view) not at all in release. The interface below is accepted, and the owner's questions are answered (D127, 2026-12-25; "Decided by the owner"). It gets no third review of its own: the review of 6a's final code covers it, and the repairs after the second review with it. "Numbers, labels and references" was written after D127 and before its code. Two reviews so far, both on 2026-12-25:
   - Codex on `ecb8b36c9`: 18 blockers, eight of them in the interface.
   - Two fresh Opus agents on `03e086ce5`, one for the interface and one for the code. The one for the interface found two blockers, the one for the code four (a panic, the end of a comment, `\providecommand`, unfinished definitions). Each of the four failed a new test first. All findings are taken in below, but for one that is a known limit now. **This was no cross-model review:** the agents are of the same model family as the author. Codex's safety filter had stopped its run after nine minutes, without a report.
 - **Decided before this spec,** and cited here, not restated: ADR 0020 (the stack), ADR 0021 with D82 to D84 (live rendering, tables, previews, partial math), ADR 0022 §4 to §6 (dialect, activation, edits), ADR 0023 (platform conventions), ADR 0026 (the boundary, one layout, batched calls), D21 (math delimiters), D60 (pages), D66 (clicks and Backspace on a formula, late results), D68 (no measurement before 6a's acceptance), D87 (LaTeX is the reference), D127 (what this crate draws, and with what).
@@ -57,11 +57,11 @@ The sizes are the growth of a stripped release binary on arm64 macOS that calls 
 
 `FontSystem::new()` of cosmic-text scans the disk. It is never called; a test reads the crate's source for it and for `std::fs`, `std::time`, `std::thread`, `std::env` and `std::net`.
 
-The set compiles for `wasm32-unknown-unknown` and `aarch64-apple-ios` with the pinned toolchain (2026-12-24, `cargo check` of a scratch crate with these dependencies).
+The set compiles for `wasm32-unknown-unknown` and `aarch64-apple-ios` with the pinned toolchain (2026-12-24, `cargo check` of a scratch crate with these dependencies; 2026-12-25, of this crate with R3).
 
 ## Interface
 
-This section is what `deve-editor` and other hosts build on. Signatures are Rust in outline. No type of comrak, cosmic-text, tiny-skia or RaTeX appears in one. `Document` with its positions and `TargetClass` exist; the rest is accepted and not built. "Sequences" shows for each blocker of the reviews which calls went wrong and what they give now.
+This section is what `deve-editor` and other hosts build on. Signatures are Rust in outline. No type of comrak, cosmic-text, tiny-skia or RaTeX appears in one. `Document` with its positions, `TargetClass`, and what "R3: layout" names under "What it makes real" exist; the rest is accepted and not built. "Sequences" shows for each blocker of the reviews which calls went wrong and what they give now.
 
 ### Four objects, one authority each
 
@@ -821,10 +821,12 @@ impl Type { pub fn new(family: &str, size: f32, line: f32, weight: u16) -> Optio
 | Module | What it does |
 |---|---|
 | `shown.rs` | The displayed text of a block, and for each piece of it the source: the same bytes, a replacement, or nothing. Formulas and task boxes are U+FFFC. It cuts the text into *units*, each of which ends hard |
-| `fonts.rs` | The host's faces, and which one draws a character |
+| `fonts/` | The host's faces, and which one draws a character |
 | `text/` | One unit to clusters with widths (`shape.rs`), and these to rows (`rows.rs`) |
+| `math/spread.rs` | The parts of a formula that move with the width of the line |
 | `block.rs` | A block to rows and frames: indentation, markers, bars, panels, formulas in the middle, numbers at the edge |
 | `heights.rs` | The height index |
+| `stops.rs` | The places for a caret in a block |
 | `view.rs`, `query.rs` | One frame, and the answers |
 
 **The unit of shaping and of direction** is a source line in `Live` and in `Source`, and a paragraph in `Preview`, where a soft break is a space. So in `Live` a long paragraph is shaped line by line. Each unit has the direction of its first strong character, and one from right to left stands at the right edge. A display formula is a unit of its own.
@@ -918,7 +920,9 @@ They need fonts that every machine has. A small builder in the test code makes t
 - A view without height gives the same answers as one that shows all, after one `prepare` for each question. Under its stamp no answer changes meanwhile.
 - A line that stays keeps its place to 1/64 while all else changes. The sequences B1, B2, B5 and B6.
 - The costs above, as numbers; a unit with 4 times the words and styles takes 4 times the steps.
+- **Displays over the line,** `math/tests/spread.rs`: against LaTeX ("Four comparisons"); one array in parts is the same array as in one piece; a text is broken as the line needs it; what LaTeX does not have is marked. 3,000 random displays of six environments keep every piece inside of the line. A new width moves the parts and reads no formula.
 - No panic: no fonts, a width of 0, each of the seven characters that separate paragraphs in UAX 9 (compared with cosmic-text's own reading over the first 65,536 characters), a mark behind a formula.
+- **Negative controls:** 96 defects were planted by a script one at a time (2026-12-25): heights, stops, rows, shaping, fonts, displayed text, blocks, the view, the queries, and displays over the line. 85 were caught at once, and one made `advance` run without end. Ten passed at first and have a test each since then, which catches them: a protected blank beside a plain one, the width of a sign that no font has, the bound on the kept choices of faces, a font with absurd heights, NUL in `Source`, lines of a block below the screen, a point in a gap, a point beside an object, the rule above a text between rows, and a last row that ends in the empty cells of `\multicolumn`.
 
 ## R4 to R8
 

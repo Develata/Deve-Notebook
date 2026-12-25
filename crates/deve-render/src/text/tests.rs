@@ -124,6 +124,26 @@ fn a_row_ends_after_blanks_and_between_words() {
     assert_eq!(rows("ab cd\u{a0}ef", 24.0), ["ab ", "cd\u{a0}ef"]);
 }
 
+/// Also beside a blank of the other kind it is a part of its word: it has a
+/// width at the end of a row and no row ends behind it.
+#[test]
+fn a_protected_blank_belongs_to_its_word() {
+    for blank in ['\u{a0}', '\u{2007}', '\u{202f}'] {
+        // `aa b` is 17.5 wide.
+        let rows = rows(&format!("aa b{blank} c"), 18.0);
+        assert_eq!(rows[0], "aa ", "{blank:?}");
+    }
+    assert_eq!(rows("aa b  c", 18.0), ["aa b  ", "c"]);
+}
+
+/// A sign that no font has is a box, so it is seen and can be hit.
+#[test]
+fn a_sign_without_a_font_has_a_width() {
+    let sheet = sheet(&mut fonts(), "a\u{10ffff}b", 100.0);
+    let places: Vec<_> = sheet.cells.iter().map(|c| (c.left, c.right)).collect();
+    assert_eq!(places, [(0.0, 5.0), (5.0, 11.0), (11.0, 16.0)]);
+}
+
 #[test]
 fn a_long_word_begins_a_row_and_is_cut() {
     assert_eq!(rows("a bcdefg", 16.0), ["a ", "bcd", "efg"]);
