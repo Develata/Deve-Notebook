@@ -1,0 +1,531 @@
+//! The editor and the actual public layout interface, with no platform or engine.
+#![cfg(feature = "layout")]
+
+use deve_editor::{
+    Builder, Byte, CaretTo, Direction, Editor, HostEvent, Motion, Name, NameRun, Names, Pointer,
+    Pos, Revision, RunId, Selection, Start, Text, VisualError,
+};
+use deve_render::{
+    Affinity, Input, Length, Limits, Metrics, Millis, Mode, Palette, Point, QueryError, Resources,
+    Scroll, Settings, Size, Stale, Stamp, Step, TableSource, TextRevision, Type, View,
+};
+
+fn name(id: u8) -> Name {
+    Name {
+        run: RunId([id; 32]),
+        offset: 0,
+    }
+}
+
+fn open(s: &str) -> Editor {
+    let text = Text::try_from(s).unwrap();
+    let run = (!text.is_empty()).then(|| NameRun::new(name(1), text.len()).unwrap());
+    let mut start = Start::new(Revision(0), text, Names::new(run).unwrap());
+    start.backups = false;
+    Editor::open(start, 0).unwrap()
+}
+
+fn remote(editor: &mut Editor, at: u32, s: &str) {
+    let mut change = Builder::new(editor.view().len());
+    change.insert(Pos(at), s, name(2)).unwrap();
+    let step = editor.take(
+        1,
+        HostEvent::Changed {
+            from: Revision(0),
+            to: Revision(1),
+            changes: change.finish().unwrap(),
+            answer: None,
+        },
+    );
+    assert!(!step.is_identity());
+}
+
+fn settings(mode: Mode) -> Settings {
+    let length = |n| Length::new(n).unwrap();
+    let t = Type::new("Text", 12.0, 20.0, 400).unwrap();
+    let ink = [0, 0, 0, 255];
+    Settings {
+        palette: Palette {
+            paper: [255; 4],
+            text: ink,
+            faint: ink,
+            link: ink,
+            code: ink,
+            panel: ink,
+            rule: ink,
+            error: ink,
+            accent: ink,
+            alerts: [ink; 5],
+            placeholder: ink,
+            floating: ink,
+            dimmed: 120,
+        },
+        mode,
+        table: TableSource::Cell,
+        metrics: Metrics {
+            text: t.clone(),
+            code: t.clone(),
+            headings: std::array::from_fn(|_| t.clone()),
+            placeholder: Size::new(50.0, 30.0).unwrap(),
+            gap: length(12.0),
+            indent: length(20.0),
+            padding: length(4.0),
+            space: length(2.0),
+            margin: length(10.0),
+            column: length(400.0),
+        },
+        macros: "".into(),
+        alerts: std::array::from_fn(|_| "Title".into()),
+    }
+}
+
+struct Pane {
+    view: View,
+    resources: Resources,
+    settings: Settings,
+    now: u64,
+}
+
+impl Pane {
+    fn new(editor: &mut Editor, mode: Mode) -> Self {
+        Self {
+            view: View::new(editor.frame().unwrap().document),
+            resources: Resources::new(Vec::new(), Limits::default()).unwrap(),
+            settings: settings(mode),
+            now: 0,
+        }
+    }
+
+    fn update(&mut self, editor: &mut Editor) -> Stamp {
+        self.now += 1;
+        let version = editor.version();
+        let text = editor.view().to_string();
+        let frame = editor.frame().unwrap();
+        assert_eq!(frame.document.revision(), TextRevision(version));
+        assert_eq!(frame.document.text(), text);
+        self.view
+            .update(
+                frame.document,
+                &mut self.resources,
+                &Input {
+                    now: Millis(self.now),
+                    revision: TextRevision(version),
+                    settings: &self.settings,
+                    viewport: Size::new(420.0, 180.0).unwrap(),
+                    scroll: Scroll::Keep,
+                    selections: &[frame.selection],
+                    pointer_down: frame.pointer_down,
+                    reveal: &[],
+                },
+            )
+            .unwrap()
+            .stamp
+    }
+}
+
+#[test]
+fn shares_one_document_and_converts_both_ends_in_the_old_text() {
+    fn send_sync<T: Send + Sync>() {}
+    send_sync::<Editor>();
+    let mut editor = open("中🦀ab🐱");
+    let mut left = Pane::new(&mut editor, Mode::Live);
+    let mut right = Pane::new(&mut editor, Mode::Source);
+    let l = left.update(&mut editor);
+    let r = right.update(&mut editor);
+    assert_eq!(l.document(), r.document());
+    let ptr = editor.frame().unwrap().document.text().as_ptr();
+    editor.select(
+        1,
+        Selection {
+            anchor: Pos(4),
+            head: Pos(1),
+        },
+    );
+    let old = editor.frame().unwrap();
+    assert_eq!(old.document.text().as_ptr(), ptr);
+    assert_eq!(
+        (old.selection.anchor.offset, old.selection.head.offset),
+        (9, 3)
+    );
+    assert_eq!(old.selection.head.affinity, Affinity::After);
+    let start = old.selection.head;
+    editor
+        .apply(
+            2,
+            0,
+            &[(Byte(0)..Byte(3), "aa"), (Byte(8)..Byte(13), "𝟙")],
+            CaretTo::Carried,
+        )
+        .unwrap();
+    let frame = editor.frame().unwrap();
+    assert_eq!(frame.document.text(), "aa🦀a𝟙");
+    assert_eq!(frame.map(&l, start).unwrap().offset, 2);
+    assert_eq!(frame.map(&r, start).unwrap().offset, 2);
+    assert_eq!(l.document(), right.update(&mut editor).document());
+    assert_eq!(l.document(), left.update(&mut editor).document());
+}
+
+#[test]
+fn refuses_foreign_old_or_detached_layouts_before_an_edit_can_leave() {
+    let mut editor = open("abc");
+    let mut pane = Pane::new(&mut editor, Mode::Live);
+    let stale = pane.update(&mut editor);
+    pane.settings.mode = Mode::Source;
+    let current = pane.update(&mut editor);
+    assert_ne!(stale.generation(), current.generation());
+    let mut another = Pane::new(&mut editor, Mode::Live);
+    let foreign = another.update(&mut editor);
+    assert!(matches!(
+        editor.move_visual(1, &pane.view, &stale, Motion::Right, false),
+        Err(VisualError::Stale(Stale::Generation { .. }))
+    ));
+    assert!(matches!(
+        editor.move_visual(1, &pane.view, &foreign, Motion::Left, false),
+        Err(VisualError::Stale(Stale::View))
+    ));
+    editor.insert(2, "字").unwrap();
+    assert!(matches!(
+        editor.backspace_visual(10_000, &pane.view, &current),
+        Err(VisualError::Stale(Stale::Revision { .. }))
+    ));
+    assert_eq!(editor.selection(), Selection::caret(Pos(1)));
+    assert!(editor.requests().is_empty());
+    assert_eq!(editor.view().to_string(), "字abc");
+    let s = pane.update(&mut editor);
+    let place = editor.frame().unwrap().selection.head;
+    editor.detach_layout();
+    assert!(editor.frame().unwrap().map(&s, place).is_none());
+    assert!(matches!(
+        editor.move_visual(3, &pane.view, &s, Motion::Right, false),
+        Err(VisualError::Stale(Stale::Document))
+    ));
+}
+
+#[test]
+fn desired_x_survives_ticks_short_lines_and_other_peoples_edits() {
+    let mut editor = open("aaaaaa\na\naaaaaa");
+    let mut pane = Pane::new(&mut editor, Mode::Source);
+    editor.select(0, Selection::caret(Pos(5)));
+    let s = pane.update(&mut editor);
+    editor
+        .move_visual(0, &pane.view, &s, Motion::Down, false)
+        .unwrap();
+    assert_eq!(editor.selection(), Selection::caret(Pos(8)));
+    editor.tick(1);
+    remote(&mut editor, 0, "x");
+    let s = pane.update(&mut editor);
+    editor
+        .move_visual(2, &pane.view, &s, Motion::Down, true)
+        .unwrap();
+    assert_eq!(
+        editor.selection(),
+        Selection {
+            anchor: Pos(9),
+            head: Pos(15)
+        }
+    );
+    let s = pane.update(&mut editor);
+    editor
+        .move_visual(3, &pane.view, &s, Motion::Up, false)
+        .unwrap();
+    assert_eq!(editor.selection().head, Pos(9));
+    editor.select(4, Selection::caret(Pos(8)));
+    let s = pane.update(&mut editor);
+    editor
+        .move_visual(5, &pane.view, &s, Motion::Down, false)
+        .unwrap();
+    assert_eq!(editor.selection(), Selection::caret(Pos(10)));
+}
+
+// A position strictly in one half of a glyph or object, without assuming the width of a font.
+fn inside(
+    editor: &mut Editor,
+    pane: &Pane,
+    s: &Stamp,
+    bytes: std::ops::Range<usize>,
+    weight: f32,
+) -> Point {
+    let f = editor.frame().unwrap();
+    let layout = pane.view.layout(f.document, s).unwrap();
+    let mut boxes = Vec::new();
+    layout.rects(bytes, &mut boxes).unwrap();
+    let r = boxes[0];
+    Point::new(r.x + r.width * weight, r.y + r.height / 2.0).unwrap()
+}
+
+#[test]
+fn click_holds_reveal_and_backspace_enters_the_formula_before_deleting() {
+    let text = "a\n\nb $x$ c";
+    let mut e = open(text);
+    let mut p = Pane::new(&mut e, Mode::Live);
+    let stamp = p.update(&mut e);
+    let pt = inside(&mut e, &p, &stamp, 5..8, 0.9);
+    let hit = p
+        .view
+        .layout(e.frame().unwrap().document, &stamp)
+        .unwrap()
+        .hit(pt);
+    assert_eq!(hit.object.unwrap().kind, deve_render::ObjectKind::Formula);
+    assert_eq!(hit.at.offset, 8);
+    let at = hit.at;
+    e.pointer(1, &p.view, &stamp, pt, Pointer::Press).unwrap();
+    assert!(e.frame().unwrap().pointer_down);
+    assert_eq!(e.frame().unwrap().selection.head, at);
+    let held = p.update(&mut e);
+    let f = e.frame().unwrap();
+    assert!(
+        p.view
+            .layout(f.document, &held)
+            .unwrap()
+            .hit(pt)
+            .object
+            .is_some()
+    );
+    e.release_pointer();
+    let shown = p.update(&mut e);
+    let f = e.frame().unwrap();
+    let layout = p.view.layout(f.document, &shown).unwrap();
+    assert!(layout.revealed().iter().any(|r| r.contains(&6)));
+    assert!(
+        layout
+            .beside(f.selection.head, Affinity::Before)
+            .unwrap()
+            .is_none()
+    );
+
+    // The preview keeps the object visible at its trailing edge.
+    p.settings.mode = Mode::Preview;
+    let stamp = p.update(&mut e);
+    let step = e.backspace_visual(2, &p.view, &stamp).unwrap();
+    assert!(step.is_identity());
+    assert_eq!(e.view().to_string(), text);
+    assert_eq!(e.selection(), Selection::caret(Pos(7)));
+    assert!(e.requests().is_empty());
+    p.settings.mode = Mode::Live;
+    let s = p.update(&mut e);
+    e.backspace_visual(3, &p.view, &s).unwrap();
+    assert_eq!(e.view().to_string(), "a\n\nb $$ c");
+    assert_eq!(e.frame().unwrap().document.text(), "a\n\nb $$ c");
+}
+
+#[test]
+fn double_click_and_drag_across_a_remote_insertion_preserve_the_first_word() {
+    let mut e = open("aa bbb cccc");
+    let mut p = Pane::new(&mut e, Mode::Source);
+    let s = p.update(&mut e);
+    // Right half of the last b selects bbb, even at the boundary before a space.
+    let point = inside(&mut e, &p, &s, 5..6, 0.9);
+    e.pointer(1, &p.view, &s, point, Pointer::Word).unwrap();
+    assert_eq!(
+        e.selection(),
+        Selection {
+            anchor: Pos(3),
+            head: Pos(6)
+        }
+    );
+    let point = inside(&mut e, &p, &s, 0..1, 0.2);
+    e.pointer(2, &p.view, &s, point, Pointer::Drag).unwrap();
+    assert_eq!(
+        e.selection(),
+        Selection {
+            anchor: Pos(6),
+            head: Pos(0)
+        }
+    );
+    remote(&mut e, 0, "💾 ");
+    assert!(matches!(
+        e.pointer(3, &p.view, &s, point, Pointer::Drag),
+        Err(VisualError::Stale(_))
+    ));
+    let s = p.update(&mut e);
+    let point = inside(&mut e, &p, &s, 12..13, 0.75);
+    e.pointer(4, &p.view, &s, point, Pointer::Drag).unwrap();
+    assert_eq!(
+        e.selection(),
+        Selection {
+            anchor: Pos(5),
+            head: Pos(13)
+        }
+    );
+    e.release_pointer();
+    assert_eq!(
+        e.pointer(5, &p.view, &s, point, Pointer::Drag),
+        Err(VisualError::NoPress)
+    );
+    assert!(!e.frame().unwrap().pointer_down);
+    e.pointer(6, &p.view, &s, point, Pointer::Extend).unwrap();
+    assert_eq!(e.selection().anchor, Pos(5));
+    e.select_all(7);
+    assert!(!e.frame().unwrap().pointer_down);
+}
+
+#[test]
+fn missing_geometry_is_retryable_without_editing_or_publishing() {
+    let mut e = open(&"one two three\n\n".repeat(1_000));
+    let mut p = Pane::new(&mut e, Mode::Source);
+    let s = p.update(&mut e);
+    let end = e.view().end();
+    e.select(1, Selection::caret(end));
+    let Err(VisualError::Query(QueryError::NotLaidOut(need))) =
+        e.move_visual(2, &p.view, &s, Motion::Up, false)
+    else {
+        panic!("the last paragraph should be outside the first viewport");
+    };
+    assert_eq!(e.selection().head, end);
+    assert!(e.requests().is_empty());
+    p.view
+        .prepare(e.frame().unwrap().document, &mut p.resources, &need)
+        .unwrap();
+    // Up first needs the caret x and may then need the line above it.
+    if let Err(VisualError::Query(QueryError::NotLaidOut(need))) =
+        e.move_visual(2, &p.view, &s, Motion::Up, false)
+    {
+        p.view
+            .prepare(e.frame().unwrap().document, &mut p.resources, &need)
+            .unwrap();
+        e.move_visual(2, &p.view, &s, Motion::Up, false).unwrap();
+    }
+    assert!(e.selection().head < end);
+}
+
+#[test]
+fn bidi_graphemes_and_line_stops_keep_the_renderers_side_until_text_changes() {
+    let text = "x a\u{301} 🤷‍♀️ אבג 345.";
+    let mut e = open(text);
+    let mut p = Pane::new(&mut e, Mode::Source);
+    let s = p.update(&mut e);
+    for at in 0..=e.view().len() {
+        if !e.view().is_grapheme_boundary(Pos(at)) {
+            continue;
+        }
+        for (motion, step) in [
+            (Motion::Left, Step::Left),
+            (Motion::Right, Step::Right),
+            (Motion::Next, Step::Next),
+            (Motion::Previous, Step::Previous),
+            (Motion::LineStart, Step::LineStart),
+            (Motion::LineEnd, Step::LineEnd),
+        ] {
+            e.select(0, Selection::caret(Pos(at)));
+            let f = e.frame().unwrap();
+            let expected = p
+                .view
+                .layout(f.document, &s)
+                .unwrap()
+                .step(f.selection.head, step)
+                .unwrap();
+            e.move_visual(0, &p.view, &s, motion, false).unwrap();
+            assert_eq!(
+                e.frame().unwrap().selection.head,
+                expected,
+                "at {at}, {motion:?}"
+            );
+            assert!(e.view().is_grapheme_boundary(e.selection().head));
+        }
+    }
+    e.select(0, Selection::default());
+    e.move_visual(0, &p.view, &s, Motion::Word(Direction::Forward), true)
+        .unwrap();
+    assert_eq!(
+        e.selection(),
+        Selection {
+            anchor: Pos(0),
+            head: Pos(1)
+        }
+    );
+    e.move_visual(0, &p.view, &s, Motion::Next, false).unwrap();
+    assert_eq!(e.selection(), Selection::caret(Pos(1)));
+    remote(&mut e, 0, "字");
+    let f = e.frame().unwrap();
+    assert_eq!(f.selection.head.offset, 4);
+    assert_eq!(f.selection.head.affinity, Affinity::Before);
+}
+
+#[test]
+fn a_displayed_stop_inside_source_syntax_respects_the_source_cluster() {
+    let mut e = open("*\u{301}b* end");
+    let mut p = Pane::new(&mut e, Mode::Preview);
+    let s = p.update(&mut e);
+    let f = e.frame().unwrap();
+    let layout = p.view.layout(f.document, &s).unwrap();
+    let displayed = layout
+        .snap(deve_render::Pos {
+            offset: 1,
+            affinity: Affinity::After,
+        })
+        .unwrap();
+    assert_eq!(displayed.offset, 1);
+    let r = layout.caret(displayed).unwrap().rect;
+    let point = Point::new(r.x, r.y + r.height / 2.0).unwrap();
+    let target = layout.hit(point).at;
+    assert_eq!(target.offset, 1);
+    e.pointer(1, &p.view, &s, point, Pointer::Press).unwrap();
+    assert_eq!(e.selection(), Selection::default());
+    e.release_pointer();
+    e.move_visual(2, &p.view, &s, Motion::Next, false).unwrap();
+    assert_eq!(e.selection().head, Pos(2));
+    e.move_visual(3, &p.view, &s, Motion::Previous, false)
+        .unwrap();
+    assert_eq!(e.selection().head, Pos(0));
+}
+
+#[test]
+fn unicode_selection_is_erased_even_if_a_formula_is_near_the_head() {
+    let mut e = open("$x$字🦀");
+    let mut p = Pane::new(&mut e, Mode::Preview);
+    e.select(
+        1,
+        Selection {
+            anchor: Pos(5),
+            head: Pos(3),
+        },
+    );
+    let stamp = p.update(&mut e);
+    let step = e.backspace_visual(1, &p.view, &stamp).unwrap();
+    assert_eq!(step.hunks().next().unwrap().deleted, 2);
+    assert_eq!(e.frame().unwrap().document.text(), "$x$");
+}
+
+#[test]
+fn crossing_to_the_other_side_of_a_bidi_boundary_finishes_the_batch() {
+    let mut e = open("אבגz");
+    e.insert(0, "ab").unwrap();
+    assert!(e.requests().is_empty());
+    let mut p = Pane::new(&mut e, Mode::Source);
+    let stamp = p.update(&mut e);
+    let f = e.frame().unwrap();
+    let layout = p.view.layout(f.document, &stamp).unwrap();
+    let old_rect = layout.caret(f.selection.head).unwrap().rect;
+    let after = deve_render::Pos {
+        offset: 2,
+        affinity: Affinity::After,
+    };
+    let other = layout.caret(after).unwrap().rect;
+    assert_ne!(old_rect.x, other.x);
+    let at = Point::new(other.x - 0.1, other.y + other.height / 2.0).unwrap();
+    assert_eq!(layout.hit(at).at, after);
+    e.pointer(1, &p.view, &stamp, at, Pointer::Press).unwrap();
+    assert_eq!(e.selection().head, Pos(2));
+    assert_eq!(e.frame().unwrap().selection.head, after);
+    assert!(matches!(
+        e.requests().as_slice(),
+        [deve_editor::Request::Submit { .. }]
+    ));
+}
+
+#[test]
+fn loss_of_layout_cannot_erase_the_current_selection() {
+    let mut e = open("a字");
+    let mut p = Pane::new(&mut e, Mode::Live);
+    e.select_all(0);
+    let s = p.update(&mut e);
+    p.view.follow(e.frame().unwrap().document).unwrap();
+    assert_eq!(
+        e.backspace_visual(1, &p.view, &s),
+        Err(VisualError::Stale(Stale::NoLayout))
+    );
+    assert_eq!(e.view().to_string(), "a字");
+    let s = p.update(&mut e);
+    assert!(!e.backspace_visual(2, &p.view, &s).unwrap().is_identity());
+    assert_eq!(e.frame().unwrap().document.text(), "");
+}

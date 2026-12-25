@@ -34,6 +34,8 @@ pub use confirmed::Confirmed;
 pub use editor::{
     CaretTo, Draft, DraftId, Editor, Half, InputError, Part, Pending, Reason, Start, Timing,
 };
+#[cfg(feature = "layout")]
+pub use editor::{Frame, Motion, Pointer, VisualError};
 pub use host::{
     Access, Action, Answer, Code, EditId, HostEvent, Kept, Request, Revision, StepId, Swap, Then,
     Words,

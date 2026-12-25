@@ -1476,6 +1476,22 @@ impl World {
             assert_eq!(chain.last(), Some(&self.view));
         }
         assert_eq!(self.session.view(), self.string(&self.view));
+        #[cfg(feature = "layout")]
+        {
+            let text = self.string(&self.view);
+            let editor = &mut self.session.editor;
+            let version = editor.version();
+            let selected = editor.selection();
+            let bytes = |at| editor.view().byte_of(at).unwrap().0;
+            let expected = (bytes(selected.anchor), bytes(selected.head));
+            let frame = editor.frame().unwrap();
+            assert_eq!(frame.document.text(), text);
+            assert_eq!(frame.document.revision().0, version);
+            assert_eq!(
+                (frame.selection.anchor.offset, frame.selection.head.offset),
+                expected
+            );
+        }
         self.check_drafts(&chain);
         // A step can be undone as long as something of it is in the document.
         let editor = &self.session.editor;

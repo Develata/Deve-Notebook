@@ -80,11 +80,19 @@ impl Editor {
     /// behind the text goes to its end.
     pub fn select(&mut self, now: u64, selection: Selection) {
         self.pass(now);
+        #[cfg(feature = "layout")]
+        self.forget_affinity();
+        self.place_selection(selection, false);
+    }
+
+    /// A caret can also move across a wrap or a bidi run while keeping the
+    /// same scalar offset. Just like a change of offset, that ends typing.
+    pub(super) fn place_selection(&mut self, selection: Selection, changed_side: bool) {
         let selection = match selection.is_empty() {
             true => Selection::caret(self.view.caret_at(selection.head)),
             false => self.allowed(selection),
         };
-        if selection != self.selection {
+        if changed_side || selection != self.selection {
             self.end_typing();
             self.selection = selection;
         }
@@ -236,7 +244,7 @@ impl Editor {
             return Ok(changes);
         }
         self.view.apply(&changes).expect(FITS);
-        self.version += 1;
+        self.view_changed(&changes);
         self.selection = self.allowed(then(&changes, &self.view));
         self.follow = None;
         self.join_or_queue(how, &changes);

@@ -8,8 +8,12 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-# No other Deve crate: an outside host links this one alone (ADR 0026).
+[features]
+default = ["layout"]
+layout = ["dep:deve-render"]
+
 [dependencies]
+deve-render = { path = "../deve-render", optional = true }
 ropey.workspace = true
 thiserror.workspace = true
 unicode-segmentation.workspace = true

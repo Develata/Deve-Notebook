@@ -122,6 +122,8 @@ impl Editor {
     /// The user does not wait for the first edit that is not done. It leaves the
     /// view with everything behind it.
     pub fn give_up(&mut self, now: u64) -> Changes {
+        #[cfg(feature = "layout")]
+        self.end_gesture();
         self.clock(now);
         let step = match (&self.closed, self.in_flight()) {
             (Some(_), _) => self.nothing(),

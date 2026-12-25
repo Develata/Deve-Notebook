@@ -1,12 +1,12 @@
 # Phase 6a: `deve-editor`, the model of editing one document
 
-- **Status:** `E0` through `E2` are built. The independent reviews of the E1 repairs and E2 found additional cases, repaired and [checked again](#the-integrated-editor). Three cross-model reviews of the interface found 14, 12 and 13 blockers, and this version answers the last ([record](#record-the-reviews-of-2026-12-25)). The owner decided its questions (D126), also that there is no fourth review: each rule of the editor that the third one changed has a test and a control, and the rules for the adapter wait for `E5`. The host interface below is the contract, and `E1` is its code.
+- **Status:** `E0` through [E3](#layout-commands-e3) are built on the integration branch. The independent reviews of the E1 repairs and E2 found additional cases, repaired and [checked again](#the-integrated-editor). Three cross-model reviews of the interface found 14, 12 and 13 blockers, and this version answers the last ([record](#record-the-reviews-of-2026-12-25)). The owner decided its questions (D126), also that there is no fourth review: each rule of the editor that the third one changed has a test and a control, and the rules for the adapter wait for `E5`. The host interface below is the contract, and `E1` is its code.
 - **Phase:** 6a ([roadmap](../roadmap.md)). The sibling item for layout and rendering is `6a-render.md`.
 - **Base:** `main` at `4341751f6`, merged with `b8da0602c`.
 
 ## Goal
 
-`crates/deve-editor` holds everything about editing one open document that does not depend on a platform, a layout or a store: the text on screen, the caret and selection, the commands, and the text that is not in the document yet. A host drives it with events and carries out its requests. Deve's own clients are one such host. An outside application may be another (ADR 0026).
+`crates/deve-editor` holds everything about editing one open document that does not depend on a platform or a store: the text on screen, the caret and selection, the commands, and the text that is not in the document yet. A host drives it with events and carries out its requests. Deve's own clients are one such host. An outside application may be another (ADR 0026).
 
 ## Scope and parts
 
@@ -23,7 +23,7 @@
 
 ## Boundaries
 
-- It depends on no other Deve crate. It needs no type of `deve-model`: a host that is not Deve should not have to know an `OpId`. Later it may depend on `deve-render`, never the reverse.
+- Its only Deve dependency is `deve-render` for E3. An editor without a layout can omit it with `default-features = false`. A host outside Deve need not know an `OpId`.
 - It never depends on `deve-core`, `deve-ledger`, `deve-protocol`, `deve-crdt` or `redb`.
 - It builds for `wasm32-unknown-unknown` and `aarch64-apple-ios`.
 - Events in, requests out. The caller passes the time in. The same events at the same times give the same requests, so a session can be replayed.
@@ -35,6 +35,7 @@
 | `ropey` 1.6.1, already in the workspace | Text with O(log n) edits, indexed by Unicode scalar, the ledger's frozen unit (F1). `clone` is O(1) and shares nodes, which the step after an answer relies on. | The text once, plus the tree's overhead. A clone adds only the nodes that differ. |
 | `unicode-segmentation` 1, new | Grapheme and word boundaries (UAX #29). Grapheme queries use rope chunks directly. Word queries need a contiguous string for each [part](#units). | Static tables in the binary. The editor joins a part only if it spans chunks. |
 | `thiserror` 2, already in the workspace | Library errors | — |
+| `deve-render`, optional, feature `layout` on by default | D127's layout, including hit testing. One document serves all the views. | Attached on the first frame. One string and the parser's data, a shared root of the current rope, one pair of affinities and the current gesture. No text copy on another frame. |
 | `proptest`, development only | Property tests | — |
 
 ## What was taken from elsewhere
@@ -724,6 +725,18 @@ Nothing here is decided, and nothing above depends on it. The interface to input
 - how surrounding text is handed out;
 - the one commit that ADR 0024 lets an open composition make after the connection is lost. Its place is in the text at the start of the composition, so that text may have to be kept until it ends;
 - whether a composition closes the open batch when it starts, or joins it when it commits.
+
+## Layout commands (E3)
+
+The host owns one `View` per pane. It borrows a `Frame` from the editor to get the document, selection in bytes and button state for `View::update`. It passes the view and the exact returned stamp to each visual command. Layout questions precede any change of the session. On `Stale` update and ask again, on `NotLaidOut` prepare the need. Release or cancel the pointer even if a final drag failed. A link gesture belongs to the host. An ordinary click uses the position of the hit.
+
+The two places that advance the view in E1 publish the same change to the attached document. Its revision is the editor's version, independent of acknowledgements. The previous rope root converts a change's old scalar endpoints to bytes while the insertions are borrowed. Failure to represent a new document detaches it. The text and requests still belong to the editor. A new attachment has a new identity, so an old place cannot be carried across it.
+
+Horizontal steps and line ends ask the layout. Word steps ask E2 first and snap the result. Vertical steps keep one x. Extending keeps the anchor. Moving to the other side of a wrap or a bidirectional run ends typing even at the same scalar offset. A second click on a word selects the segment on the hit's side of the boundary. Dragging from it selects whole segments, keeping the original one even when direction changes. Remote changes carry that segment like the selection. Backspace from a caret next to a displayed formula first enters its source. Backspace with a selection, or with no preceding formula, is E2's deletion.
+
+**Checks on 2026-12-25.** The new joint tests run against the public renderer with its built-in fonts. A repeated identical update can keep its generation. Changing the mode makes a genuinely old one. The tests include other views and documents, `follow`, an offscreen query prepared and retried, a step and hit inside a source cluster, mixed direction, an edit on both sides of a four-byte character, vertical movement across another author's insertion, dragging in both directions, held reveal, formula Backspace and a selection beside a formula. An initial bidi example moved on screen but left the previous batch open. It now checks that the edit leaves immediately. The existing randomized host replay checks the attached document and both selection offsets after each event.
+
+The 11 joint tests caught 11 individual changes to document identity, stamp, edits, word carry, affinity, x, button state, batch ending, formula detection and snapping in either direction. All passed again after restoring the exact source. Package checks passed with layout (175 tests) and without (164). So did fmt, host Clippy with both configurations, Linux Clippy, rustdoc, the normal dependency checks on all targets and builds for Wasm and iOS. These are library checks. The input method probes, shells, real-device checks and matrix registration at 6a remain separate.
 
 ## What the editor needs from `deve-render`
 

@@ -601,6 +601,7 @@ dependencies = [
 name = "deve-editor"
 version = "0.0.0"
 dependencies = [
+ "deve-render",
  "proptest",
  "ropey",
  "thiserror 2.0.21",

@@ -1,0 +1,430 @@
+//! The editor owns the places. The renderer owns the document and the geometry.
+//! A pane lends its last stamp for a question, never an unversioned offset.
+
+use super::{Editor, InputError};
+use crate::{Byte, Changes, Direction, Pos, Selection, Text, Unit};
+use deve_render::{
+    Affinity::{self, After, Before},
+    Document, DocumentError, Edit, Layout, ObjectKind, Point, Pos as Place, QueryError,
+    Selection as Places, Stale, Stamp, Step, TextRevision, View,
+};
+
+/// What an editor lends a pane for an update. Multiple panes share a document.
+pub struct Frame<'a> {
+    /// Pass this to the pane's view.
+    pub document: &'a Document,
+    /// In bytes of this document revision, with affinities.
+    pub selection: Places,
+    /// Pass this to the pane being dragged to hold its revealed ranges.
+    pub pointer_down: bool,
+}
+
+impl Frame<'_> {
+    /// Map a valid position from the given frame. A different document, or a
+    /// place too old for the document's retained edits, has no map.
+    pub fn map(&self, from: &Stamp, place: Place) -> Option<Place> {
+        if self.document.id() != from.document() {
+            return None;
+        }
+        self.document.map(from.revision(), place)
+    }
+}
+
+/// A key in a laid-out view. The editor supplies x for vertical movement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Motion {
+    /// Left on screen.
+    Left,
+    /// Right on screen.
+    Right,
+    /// Previous displayed stop in source order.
+    Previous,
+    /// Next displayed stop in source order.
+    Next,
+    /// Start of the visual line.
+    LineStart,
+    /// End of the visual line.
+    LineEnd,
+    /// Previous visual line.
+    Up,
+    /// Next visual line.
+    Down,
+    /// The source word boundary, snapped to the layout.
+    Word(Direction),
+}
+
+/// A pointer action on the text. Links are separate gestures of the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pointer {
+    /// Press to start a new selection.
+    Press,
+    /// Press keeping the existing anchor.
+    Extend,
+    /// Press to select a word and drag by whole words.
+    Word,
+    /// Move while held.
+    Drag,
+}
+
+/// When a pane cannot execute a command.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum VisualError {
+    /// Ask again with a current view and stamp.
+    #[error(transparent)]
+    Stale(#[from] Stale),
+    /// A missing block can be prepared by the host.
+    #[error(transparent)]
+    Query(#[from] QueryError),
+    /// The pointer was released, cancelled or interrupted by another command.
+    #[error("there is no pointer selection in progress")]
+    NoPress,
+    /// An ordinary edit failed.
+    #[error(transparent)]
+    Input(#[from] InputError),
+}
+
+#[derive(Clone, Copy)]
+enum Drag {
+    Plain,
+    Word(Selection),
+}
+
+/// One root of the rope, for the byte offsets in the text *before* a change.
+/// Never compared with the new text or used to decide the selection.
+pub(super) struct State {
+    doc: Document,
+    before: Text,
+    sides: Option<(Affinity, Affinity)>,
+    x: Option<f32>,
+    drag: Option<Drag>,
+}
+
+impl std::fmt::Debug for State {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("State")
+            .field("revision", &self.doc.revision())
+            .field("x", &self.x)
+            .field("pointer_down", &self.drag.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl State {
+    fn new(text: &Text, version: u64) -> Result<Self, DocumentError> {
+        let len = text.len_bytes();
+        if u32::try_from(len).is_err() {
+            return Err(DocumentError::TooLong);
+        }
+        let mut source = String::new();
+        source
+            .try_reserve_exact(len)
+            .map_err(|_| DocumentError::TooLong)?;
+        for chunk in text.rope().chunks() {
+            source.push_str(chunk);
+        }
+        Ok(Self {
+            doc: Document::new(source, TextRevision(version))?,
+            before: text.clone(),
+            sides: None,
+            x: None,
+            drag: None,
+        })
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        step: &Changes,
+        after: &Text,
+        version: u64,
+    ) -> Result<(), DocumentError> {
+        let byte = |p| self.before.byte_of(p).expect("a step in this text").0;
+        let edits: Vec<_> = step
+            .hunks()
+            .map(|h| Edit {
+                range: byte(h.at)..byte(Pos(h.at.0 + h.deleted)),
+                text: h.inserted,
+            })
+            .collect();
+        self.doc
+            .edit(self.doc.revision(), TextRevision(version), &edits)?;
+        if let Some(Drag::Word(range)) = &mut self.drag {
+            *range = range.carried(step, after);
+        }
+        self.sides = None;
+        self.before = after.clone();
+        Ok(())
+    }
+
+    fn places(&self, selection: Selection) -> Places {
+        let Selection { anchor, head } = selection;
+        let (a, h) = self.sides.unwrap_or_else(|| sides(selection));
+        let at = |p, affinity| Place {
+            offset: self.before.byte_of(p).expect("a place in the view").0,
+            affinity,
+        };
+        Places {
+            anchor: at(anchor, a),
+            head: at(head, h),
+        }
+    }
+}
+
+fn sides(selection: Selection) -> (Affinity, Affinity) {
+    match selection.anchor.cmp(&selection.head) {
+        std::cmp::Ordering::Less => (After, Before),
+        std::cmp::Ordering::Equal => (Before, Before),
+        std::cmp::Ordering::Greater => (Before, After),
+    }
+}
+
+impl Editor {
+    /// Attach on demand. The first frame parses the text, later frames only
+    /// convert the selection. A document too large for the renderer stays editable.
+    pub fn frame(&mut self) -> Result<Frame<'_>, DocumentError> {
+        if self.visual.is_none() {
+            self.visual = Some(Box::new(State::new(&self.view, self.version)?));
+        }
+        let state = self.visual.as_ref().expect("attached above");
+        Ok(Frame {
+            document: &state.doc,
+            selection: state.places(self.selection),
+            pointer_down: state.drag.is_some(),
+        })
+    }
+
+    /// Release the parsed document and stop forwarding edits. Recreate the
+    /// panes on the next attachment, even if the text has not changed.
+    pub fn detach_layout(&mut self) {
+        self.visual = None;
+    }
+
+    pub(super) fn end_gesture(&mut self) {
+        if let Some(state) = &mut self.visual {
+            state.x = None;
+            state.drag = None;
+        }
+    }
+
+    pub(super) fn forget_affinity(&mut self) {
+        if let Some(state) = &mut self.visual {
+            state.sides = None;
+        }
+    }
+
+    fn layout<'a>(
+        &'a self,
+        view: &'a View,
+        stamp: &Stamp,
+    ) -> Result<(&'a State, Layout<'a>, Places), Stale> {
+        let state = self.visual.as_ref().ok_or(Stale::NoLayout)?;
+        Ok((
+            state,
+            view.layout(&state.doc, stamp)?,
+            state.places(self.selection),
+        ))
+    }
+
+    fn scalar(&self, place: Place) -> Result<Pos, QueryError> {
+        self.view
+            .pos_of(Byte(place.offset))
+            .map_err(|_| QueryError::NoSuchPlace)
+    }
+
+    fn select_visual(
+        &mut self,
+        now: u64,
+        selection: Selection,
+        affinities: (Affinity, Affinity),
+        x: Option<f32>,
+        drag: Option<Drag>,
+    ) {
+        self.pass(now);
+        let state = self
+            .visual
+            .as_mut()
+            .expect("the checked layout stays attached during this call");
+        let before = state.sides.unwrap_or_else(|| sides(self.selection));
+        state.sides = Some(affinities);
+        state.x = x;
+        state.drag = drag;
+        self.place_selection(selection, before.1 != affinities.1);
+    }
+
+    /// Move the head in the current layout. When extending, its anchor stays.
+    pub fn move_visual(
+        &mut self,
+        now: u64,
+        view: &View,
+        stamp: &Stamp,
+        motion: Motion,
+        extend: bool,
+    ) -> Result<(), VisualError> {
+        let (state, layout, selection) = self.layout(view, stamp)?;
+        let from = selection.head;
+        let mut x = None;
+        let place = match motion {
+            Motion::Word(direction) => {
+                let at = self.view.step(self.selection.head, Unit::Word, direction);
+                let offset = self.view.byte_of(at).expect("a word in this text").0;
+                let affinity = if direction == Direction::Back {
+                    Before
+                } else {
+                    After
+                };
+                layout.snap(Place { offset, affinity })?
+            }
+            Motion::Previous | Motion::Next if !extend && !self.selection.is_empty() => {
+                let first = motion == Motion::Previous;
+                if (selection.anchor.offset < from.offset) == first {
+                    selection.anchor
+                } else {
+                    from
+                }
+            }
+            _ => {
+                let step = match motion {
+                    Motion::Left => Step::Left,
+                    Motion::Right => Step::Right,
+                    Motion::Previous => Step::Previous,
+                    Motion::Next => Step::Next,
+                    Motion::LineStart => Step::LineStart,
+                    Motion::LineEnd => Step::LineEnd,
+                    Motion::Up | Motion::Down => {
+                        let wanted = match state.x {
+                            Some(x) => x,
+                            None => layout.caret(from)?.x,
+                        };
+                        x = Some(wanted);
+                        if motion == Motion::Up {
+                            Step::Up { x: wanted }
+                        } else {
+                            Step::Down { x: wanted }
+                        }
+                    }
+                    Motion::Word(_) => unreachable!(),
+                };
+                layout.step(from, step)?
+            }
+        };
+        // The displayed string can have a stop *inside* a source cluster.
+        // It is the source direction which matters, even on an RTL line.
+        let at = self.scalar(place)?;
+        let head = if at > self.selection.head {
+            self.view.ceil_grapheme(at)
+        } else {
+            self.view.floor_grapheme(at)
+        };
+        let (anchor, a) = if extend {
+            (self.selection.anchor, selection.anchor.affinity)
+        } else {
+            (head, place.affinity)
+        };
+        self.select_visual(
+            now,
+            Selection { anchor, head },
+            (a, place.affinity),
+            x,
+            None,
+        );
+        Ok(())
+    }
+
+    /// Place or extend the selection at a point in the pane. A press holds
+    /// reveal until release. A new command or press interrupts an earlier drag.
+    pub fn pointer(
+        &mut self,
+        now: u64,
+        view: &View,
+        stamp: &Stamp,
+        point: Point,
+        action: Pointer,
+    ) -> Result<(), VisualError> {
+        let (state, layout, selection) = self.layout(view, stamp)?;
+        let hit = layout.hit(point).at;
+        let at = self.scalar(hit)?;
+        let word = || {
+            let side = match hit.affinity {
+                Before => Pos(at.0.saturating_sub(1)),
+                After => at,
+            };
+            let range = self.view.segment_at(side);
+            Selection {
+                anchor: self.view.floor_grapheme(range.start),
+                head: self.view.ceil_grapheme(range.end),
+            }
+        };
+        let drag = match action {
+            Pointer::Press | Pointer::Extend => Drag::Plain,
+            Pointer::Word => Drag::Word(word()),
+            Pointer::Drag => state.drag.ok_or(VisualError::NoPress)?,
+        };
+        let (to, affinities) = match drag {
+            Drag::Plain => {
+                let head = self.view.floor_grapheme(at);
+                if action == Pointer::Press {
+                    (Selection::caret(head), (hit.affinity, hit.affinity))
+                } else {
+                    (
+                        Selection {
+                            anchor: self.selection.anchor,
+                            head,
+                        },
+                        (selection.anchor.affinity, hit.affinity),
+                    )
+                }
+            }
+            Drag::Word(start) => {
+                let end = if action == Pointer::Word {
+                    start
+                } else {
+                    word()
+                };
+                let to = if end.start() < start.start() {
+                    Selection {
+                        anchor: start.end(),
+                        head: end.start(),
+                    }
+                } else {
+                    Selection {
+                        anchor: start.start(),
+                        head: start.end().max(end.end()),
+                    }
+                };
+                (to, sides(to))
+            }
+        };
+        self.select_visual(now, to, affinities, None, Some(drag));
+        Ok(())
+    }
+
+    /// Release or cancel a drag even after a stale hit or a lost pointer.
+    /// A subsequent update may reveal the selection.
+    pub fn release_pointer(&mut self) {
+        if let Some(state) = &mut self.visual {
+            state.drag = None;
+        }
+    }
+
+    /// Enter the source of a preceding displayed formula first (D66).
+    /// Otherwise delete a selection or a preceding cluster as usual.
+    pub fn backspace_visual(
+        &mut self,
+        now: u64,
+        view: &View,
+        stamp: &Stamp,
+    ) -> Result<Changes, VisualError> {
+        let (_, layout, selection) = self.layout(view, stamp)?;
+        if self.selection.is_empty()
+            && let Some(object) = layout.beside(selection.head, Before)?
+            && object.kind == ObjectKind::Formula
+        {
+            let end = self
+                .view
+                .pos_of(Byte(object.range.end))
+                .map_err(|_| QueryError::NoSuchPlace)?;
+            self.select(now, Selection::caret(self.view.prev_grapheme(end)));
+            return Ok(self.nothing());
+        }
+        Ok(self.erase(now, Unit::Cluster, Direction::Back)?)
+    }
+}

@@ -10,10 +10,14 @@ mod drafts;
 mod events;
 mod input;
 mod steps;
+#[cfg(feature = "layout")]
+mod visual;
 
 pub use commands::CaretTo;
 pub use drafts::{Draft, DraftId, Half, Part};
 pub use input::InputError;
+#[cfg(feature = "layout")]
+pub use visual::{Frame, Motion, Pointer, VisualError};
 
 use crate::edit::{Edit, FITS, joined};
 use crate::host::{Access, Code, EditId, Kept, Request, Revision, StepId};
@@ -164,6 +168,8 @@ pub struct Editor {
 
     view: Text,
     version: u64,
+    #[cfg(feature = "layout")]
+    visual: Option<Box<visual::State>>,
     selection: Selection,
     /// The step of an undo or a redo, if the user has done nothing since. Its
     /// answer places the caret.
@@ -211,6 +217,8 @@ impl Editor {
             closed: None,
             view,
             version: 0,
+            #[cfg(feature = "layout")]
+            visual: None,
             selection: Selection::default(),
             follow: None,
             drafts: Vec::new(),
@@ -326,7 +334,8 @@ impl Editor {
 
     /// Time passes and nothing else happens.
     pub fn tick(&mut self, now: u64) {
-        self.pass(now);
+        self.clock(now);
+        self.settle_down();
     }
 
     // For all parts.
@@ -360,8 +369,9 @@ impl Editor {
     /// The beginning of a call for the user. What is due by then happens first,
     /// so a batch that is over takes nothing more.
     fn pass(&mut self, now: u64) {
-        self.clock(now);
-        self.settle_down();
+        #[cfg(feature = "layout")]
+        self.end_gesture();
+        self.tick(now);
     }
 
     /// The time of a call. It never goes back. The host's word and a user who
@@ -428,14 +438,27 @@ impl Editor {
     /// The view has taken a step that is not the user's own change.
     fn shown(&mut self, step: Changes, place: Option<Pos>) -> Changes {
         if !step.is_identity() {
-            self.version += 1;
+            self.view_changed(&step);
         }
         self.selection = self.selection.carried(&step, &self.view);
         if let Some(place) = place {
             self.selection = Selection::caret(self.view.ceil_grapheme(place));
+            #[cfg(feature = "layout")]
+            self.forget_affinity();
             self.follow = None;
         }
         step
+    }
+
+    /// The one publication point for local changes and what the host shows.
+    fn view_changed(&mut self, _step: &Changes) {
+        self.version += 1;
+        #[cfg(feature = "layout")]
+        if let Some(state) = &mut self.visual
+            && state.advance(_step, &self.view, self.version).is_err()
+        {
+            self.detach_layout();
+        }
     }
 
     /// Whether every text stays short enough for its positions, whatever of the
