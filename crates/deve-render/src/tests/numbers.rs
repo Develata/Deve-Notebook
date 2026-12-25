@@ -184,6 +184,20 @@ fn what_is_read_stays_read() {
     assert_eq!(source.update(Scroll::Keep).unread, 86);
 }
 
+/// Nothing on screen changes, and still there is news: now all is exact.
+#[test]
+fn the_last_formula_that_is_read_is_news() {
+    let text = "$$\\begin{matrix}a\\end{matrix}$$\n\n".repeat(3);
+    let mut pane = Pane::new(&text, Live, 100.0, 900.0);
+    pane.view.ahead = 2;
+    let first = pane.update(Scroll::Keep);
+    assert_eq!(left(&first), (0, 1, false));
+    let second = pane.update(Scroll::Keep);
+    assert_eq!(left(&second), (0, 0, true));
+    assert_ne!(first.stamp, second.stamp);
+    assert_eq!(pane.update(Scroll::Keep).stamp, second.stamp);
+}
+
 /// Macros can have an environment or a reference that the formula does not show.
 #[test]
 fn macros_take_part() {
@@ -427,7 +441,7 @@ fn numbers_are_those_of_the_text(seed: u64, cases: u32) {
     let run = runner(seed, cases).run(&input, |(text, mode, ahead, all, portion)| {
         let mut pane = Pane::with(&res, &text, mode, 100.0, 60.0);
         pane.view.ahead = ahead;
-        pane.update(Scroll::Keep);
+        let mut last = pane.update(Scroll::Keep);
         for one in &all {
             let is_shown = !matches!(one, Act::Edit(..) | Act::Follow);
             let before = (pane.view.stamp().cloned(), drawn(&pane));
@@ -443,6 +457,10 @@ fn numbers_are_those_of_the_text(seed: u64, cases: u32) {
             let report = pane.update(scroll);
             pane.view.assert_sound();
             all_right(&pane, &report)?;
+            // The same stamp has the same report.
+            let said = |report: &Report| (report.scroll, left(report));
+            prop_assert!(report.stamp != last.stamp || said(&report) == said(&last));
+            last = report.clone();
             if report.unread == 0 {
                 let work = pane.view.work();
                 prop_assert_eq!(pane.update(Scroll::Keep).stamp, report.stamp);

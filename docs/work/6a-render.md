@@ -57,7 +57,7 @@ The sizes are the growth of a stripped release binary on arm64 macOS that calls 
 
 `FontSystem::new()` of cosmic-text scans the disk. It is never called; a test reads the crate's source for it and for `std::fs`, `std::time`, `std::thread`, `std::env` and `std::net`.
 
-The set compiles for `wasm32-unknown-unknown` and `aarch64-apple-ios` with the pinned toolchain (2026-12-24, `cargo check` of a scratch crate with these dependencies; 2026-12-25, of this crate with R3).
+The set compiles for `wasm32-unknown-unknown` and `aarch64-apple-ios` with the pinned toolchain (2026-12-24, `cargo check` of a scratch crate with these dependencies; 2026-12-25, of this crate with R3 and R8).
 
 ## Interface
 
@@ -597,6 +597,7 @@ an image by https: never in wanted; Blocked, with a load action; on the gesture
 - **An edited diagram outside of its companion** has the size of a placeholder until its new picture is there, so the text below moves twice. This is what the other pane of split mode shows. Only the companion keeps the last picture.
 - **A link in a formula whose box is empty** has no rectangle, such as `\href{u}{\smash{x}}` and `\href{u}{\mathllap{x}}`: the sign is drawn and links to nothing. RaTeX's display list does not say which signs lie in which rectangle, so the ink cannot stand in for the box without a pass of its own.
 - **A long `\tag` names nothing:** one of more than 1,024 nodes, or nested deeper than 32. The references of one formula put in 16,384 nodes together, and the others are red. Otherwise one formula with the 1,000 references that RaTeX allows could take hundreds of megabytes.
+- **The view keeps what every formula says,** outside of `Limits::formulas`: about a hundred bytes for each, and beside that the content of each `\tag` with a label as nodes, some hundred bytes for each sign of it. Only a text of long tags with labels makes this large.
 - **A label between a sign and its exponent,** as in `x\label{a}^2`, sets the exponent beside an empty group. The place is slightly another one.
 - **Glyph measurements from the host** (ADR 0026, "One layout") are *not offered.*
 
@@ -801,11 +802,12 @@ Written before its code (2026-12-25).
 | Part | Adds |
 |---|---|
 | R4 | `Settings::palette`, `Layout::paint` |
-| R8 | Equation numbers through the document, `unread`. Until then every formula counts from 1 |
 | R5 | `Settings::table`; `Input::pointer_down` and `reveal`; what the selections reveal; `companion`, `float`, `revealed`; `wanted`, images and diagrams as boxes; tables as tables |
 | R6 | `Settings::flow`, `Scroll::Page`, `page`, `pages`, `paint_page` |
 
-Until R5 a table is shown as its source and an image as its alternative text.
+R8 has added `unread` to `Report` and `Progress`.
+
+Until R5 a table is shown as its source and an image as its alternative text. The formulas in a table have their numbers already, and the labels in it are known.
 
 ```rust
 pub struct Font { pub data: Arc<dyn AsRef<[u8]> + Send + Sync>, pub index: u32 }
@@ -974,13 +976,13 @@ These are parts of its key in the store, but only where the census says that the
 
 ### Steps of an update, with numbers
 
-Between the new list of blocks and the line that stays: up to 64 formulas are read, the table is made if the list changed, and the blocks that read otherwise become estimates. All that follows is as before.
+Between the new list of blocks and the line that stays: up to 64 formulas are read, the table is made if the list changed, and the blocks that read otherwise become estimates. All that follows is as before. A new table is news, so the stamp changes, also if nothing on screen does: the report can be `exact` now.
 
 ### Tests of R8
 
 - **Against LaTeX,** `math/tests/names.txt` from `scripts/latex-names.py`: how many numbers each display takes and what each label names, by the `.aux` file that LaTeX writes. The differences above are listed in the test.
-- **The census is what is drawn:** it counts as many numbers as the drawing shows, over the corpus and over random pieces. The list of a document has exactly the displays that the layout asks for.
-- **The table against a new one** that is filled at once: after any edits, in any portions, at any place and in any mode, everything on screen is what a new view of the same text shows, and every height that is known is the right one.
+- **The census is what is drawn:** it counts as many numbers as the drawing shows, over the corpus and over random pieces. The list of a document has the displays that the layout asks for and no others, in its order. Until R5 those in tables are the exception: the list has them, and the layout shows their source.
+- **The table against a plain second one,** which reads the text from the top and knows neither the list nor the portions: after any edits, in any portions, at any place, with any macros and in any mode, each formula has its number and its values, or they are empty while something is unread. The invariants of the view are checked after each step. In the end everything on screen is what a new view of the same text shows, and every height is the right one.
 - **Ends:** `advance` with nothing left is followed by an exact `update`, for any size of the portions.
 - **Under one stamp** no answer changes while `advance` and `prepare` read.
 - **Counted:** a key in a paragraph reads no formula, one in a formula reads that one once, and a number that changes lays out the blocks that show it and no others.

@@ -847,17 +847,17 @@ impl View {
         }
         self.table = self.list.table();
         self.list.seen();
+        // Also if no block reads otherwise: the report can say more.
+        self.is_news = true;
         for block in 0..self.slots.len() {
             if !self.agrees(&self.table, block, &self.used[block]) {
                 self.used[block] = Arc::default();
                 self.heights.doubt(block);
-                self.is_news = true;
             }
             let id = self.slots[block].id;
             let laid = self.laid.get(&id);
             if laid.is_some_and(|laid| !self.agrees(&self.table, block, &laid.used)) {
                 self.laid.remove(&id);
-                self.is_news = true;
             }
         }
     }
