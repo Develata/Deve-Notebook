@@ -1291,11 +1291,13 @@ fn apply_checked_tree_wrong_inherited_cover() {
 /// of another intent, then deletes of one intent in a line, which `U` undoes
 /// and a `Revert` cancels.
 ///
-/// - **A wrong "yes"** about a delete beside the line. If nothing else in the
-///   past of `U` deletes that character, `U` is an error at once. Here the
-///   delete of the other intent does. Then nothing notices, if the line and
-///   the wrong one are all of the intent. With one more delete that is
-///   rightly left out, the `Revert` finds 65 for 66 and answers `LogCorrupt`.
+/// - **A wrong "yes"** about an insert beside the line, or about a delete
+///   whose character nothing but the undone line deletes in the past of `U`:
+///   `U` is an error at once.
+/// - **A wrong "yes"** about a delete whose character the other intent also
+///   deletes there: nothing notices, if the line and the wrong one are all of
+///   the intent. With one more delete that is rightly left out, the `Revert`
+///   finds 65 for 66 and answers `LogCorrupt`.
 /// - **A wrong "no"** about a delete in the middle: 66 for 65, `LogCorrupt`.
 ///   About the newest or the oldest one it moves the end that is stored, and
 ///   nothing notices, then or later.
@@ -1355,6 +1357,39 @@ fn apply_checked_text_wrong_member_of_a_long_cover() {
         noticed(run(66, &[], 30, false), 66);
         assert_eq!(run(66, &[], 69, false), (65, Ok(Ok(()))));
         assert_eq!(run(66, &[], 4, false), (65, Ok(Ok(()))));
+
+        // At once: an insert beside the line, and a delete whose character
+        // only the line itself deletes.
+        for (beside, reason) in [
+            (
+                insert(X, A, 7, &[1], 0, "z"),
+                "walker prepare flips: insert absent",
+            ),
+            (
+                delete(X, A, 7, &[1], 0, 1),
+                "walker count targets: delete count underflow",
+            ),
+        ] {
+            let mut events = vec![insert(1, A, 1, &[], 0, &"x".repeat(70)), beside];
+            for i in 2..=66 {
+                events.push(delete(i, A, 7, &[i - 1], 0, 1));
+            }
+            let last = undo(U, A, 50, &[66], A, 7);
+            let mut past = WrongPast::default();
+            for e in events.iter().chain([&last]) {
+                past.exact.add_text(e);
+            }
+            past.set(op(U), op(X), true);
+            let mut text = EgWalkerText::new();
+            for e in &events {
+                text.apply_checked(e, &mut past).unwrap().unwrap();
+            }
+            assert_eq!(
+                text.clone().apply_checked(&last, &mut past.exact),
+                Ok(Ok(()))
+            );
+            assert_eq!(corrupt(text.apply_checked(&last, &mut past), op(U)), reason);
+        }
     });
 }
 
