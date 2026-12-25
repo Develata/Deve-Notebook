@@ -18,6 +18,8 @@ pub mod checkout;
 pub mod cli;
 #[cfg(unix)]
 pub mod device;
+#[cfg(unix)]
+pub mod drafts;
 #[cfg(feature = "owner")]
 pub mod drill;
 #[cfg(unix)]

@@ -388,3 +388,21 @@ fn a_leftover_file_is_not_an_entry() {
         assert!(files(&f, "journal").is_empty());
     });
 }
+
+/// The helper that waits for a host does not need anybody to take its exit status. On macOS
+/// the first process always does.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_zombie_has_ended() {
+    use common::writes::ended;
+    let mut child = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let pid = child.id().try_into().unwrap();
+    assert!(!ended(pid));
+    child.kill().unwrap();
+    common::until(std::time::Instant::now() + common::WAIT, || ended(pid));
+    child.wait().unwrap();
+    assert!(ended(pid));
+}

@@ -984,8 +984,13 @@ fn a_receipt_for_people() {
             "{out}"
         );
         assert!(out.contains("\n  splice 0 at [0, 3): RunBroken\n"), "{out}");
-        let record = format!("  record {}/rejected/", root(&f).display());
-        assert!(out.lines().last().unwrap().starts_with(&record), "{out}");
+        // The files that it leaves come last.
+        let lines: Vec<&str> = out.lines().collect();
+        let left = [("record", "rejected"), ("draft", "drafts")];
+        for (line, (word, directory)) in lines[lines.len() - 2..].iter().zip(left) {
+            let file = format!("  {word} {}/{directory}/", root(&f).display());
+            assert!(line.starts_with(&file), "{out}");
+        }
         assert_eq!(
             err.lines().next(),
             Some("deve doc edit: BaseConflict:RunBroken")

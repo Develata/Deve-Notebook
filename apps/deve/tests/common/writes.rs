@@ -253,10 +253,24 @@ pub async fn end_host(f: &Fixture) {
     let pid = stream.peer_cred().unwrap().pid().unwrap();
     drop(stream);
     signal(pid, libc::SIGTERM);
-    // It is no child of the test, so its ID is free once it has ended.
+    until(Instant::now() + WAIT, || ended(pid));
+}
+
+/// Whether a process that the test cannot wait for has ended. Its ID is free once its parent
+/// took its exit status. An orphan's parent is the system's first process, and in a container
+/// that may be one that never does. Then the process stays as a zombie, which Linux tells.
+pub fn ended(pid: i32) -> bool {
     // SAFETY: signal 0 only probes whether the process exists.
     #[allow(unsafe_code)]
-    until(Instant::now() + WAIT, || unsafe { libc::kill(pid, 0) } != 0);
+    let gone = unsafe { libc::kill(pid, 0) } != 0;
+    gone || fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        // After the name, which may hold anything: the state is the third field, and the
+        // number of threads the 20th (proc_pid_stat(5)). The first thread can be a zombie
+        // while another one still holds the files and their locks.
+        let (_, after) = stat.rsplit_once(") ").expect("the name");
+        let fields: Vec<_> = after.split(' ').collect();
+        fields[0] == "Z" && fields[17] == "1"
+    })
 }
 
 /// `run`, with the CLI built before its clock starts.

@@ -1,8 +1,8 @@
 //! Requests, entries, and a host made of files, so that it outlives a killed client.
 
 use super::{
-    Action, Entry, EntryId, Head, Journal, Patience, Rejection, Reply, Status, Target, TargetKind,
-    Want, Work,
+    Action, Entry, EntryId, Form, Head, Journal, Patience, Rejection, Reply, Status, Target,
+    TargetKind, Want, Work,
     format::Hex,
     step::{Answer, End, Role, Unsendable},
 };
@@ -109,6 +109,8 @@ pub(super) struct Host {
     pub instance: Vec<u8>,
     /// The keys to which a session can be bound.
     pub keys: Vec<SignerKey>,
+    /// Its own key, under which alone it takes a command.
+    pub own: SignerKey,
     /// How many of the next answers are lost, after the host did what was asked.
     pub loses: Cell<u32>,
     /// Whether somebody reads the results.
@@ -129,6 +131,7 @@ impl Host {
             directory,
             instance: STORE.to_vec(),
             keys: vec![KEY],
+            own: KEY,
             loses: Cell::new(0),
             reads: true,
             fingerprint: 9,
@@ -148,7 +151,7 @@ impl Host {
     /// Set the status of a request without a send.
     pub(super) fn holds(&self, id: EntryId, answer: Answer) {
         match answer {
-            Answer::Unknown => fs::remove_file(self.path(id)).unwrap(),
+            Answer::Unknown | Answer::Stranded => fs::remove_file(self.path(id)).unwrap(),
             _ => fs::write(self.path(id), format!("{answer:?}")).unwrap(),
         }
     }
@@ -217,8 +220,13 @@ impl Host {
     fn ask(&self, entry: &Entry) -> Status {
         match fs::read_to_string(self.path(EntryId(entry.head.key))) {
             Ok(status) => self.status(&status),
-            Err(_) => Status::Unknown,
+            Err(_) if self.takes(entry) => Status::Unknown,
+            Err(_) => Status::Stranded,
         }
+    }
+
+    fn takes(&self, entry: &Entry) -> bool {
+        matches!(entry.form(), Form::Entry(_)) || self.own == entry.head.key.creating_key
     }
 
     fn send(&self, entry: &Entry) -> Status {
@@ -232,7 +240,7 @@ impl Host {
         }
         let judgment = fs::read_to_string(self.directory.join("judgment"));
         let judgment = judgment.unwrap_or_else(|_| "Committed".to_owned());
-        if judgment == "Refused" {
+        if judgment == "Refused" || !self.takes(entry) {
             return Status::Refused;
         }
         if judgment == "Committed" {

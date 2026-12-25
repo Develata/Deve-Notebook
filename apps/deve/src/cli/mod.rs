@@ -23,7 +23,7 @@ use self::{
 };
 use crate::{
     checkout::Target,
-    journal, key_file,
+    drafts, journal, key_file,
     session::{self, Link, within},
     state,
 };
@@ -198,7 +198,7 @@ fn find(
     };
     let root = state::root(&root)?;
     let instance = state::instance(&common.store)?;
-    for directory in journal::DIRECTORIES {
+    for directory in journal::DIRECTORIES.into_iter().chain([drafts::DIRECTORY]) {
         state::outside(&root.join(directory), &instance)?;
     }
     let repo = state::repository(&root, &instance, common.repo)?;
