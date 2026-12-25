@@ -290,13 +290,8 @@ fn ipc_read_admission_budget() {
         assert_eq!(unread, prefix, "read before admission");
         drop(tap);
         drop(taps.recv().await.unwrap());
-        for mut io in [early, silent] {
-            let mut response = String::new();
-            io.read_to_string(&mut response).await.unwrap();
-            assert_eq!(
-                response,
-                "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            );
+        for io in [early, silent] {
+            assert_busy(io).await;
         }
         for mut raw in reads {
             raw.frame_prefix(0x80, 1, b" ").await;
@@ -305,6 +300,96 @@ fn ipc_read_admission_budget() {
                 result(&text, "w", Method::RepoStatus),
                 Reply::RepoStatus(_)
             ));
+        }
+    });
+}
+
+/// The host refuses before reading a handshake and then closes the socket.
+async fn assert_busy(mut stream: UnixStream) {
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.unwrap();
+    assert_eq!(
+        response,
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+}
+
+// P6-9's candidate only. The production-defaults row waits for signature.
+#[test]
+fn ipc_candidate_connections() {
+    use deve_protocol::{client::Failure, limits::HostLimits, transport::Error as TransportError};
+
+    run(async {
+        const N: u32 = 12;
+        let limits = HostLimits::default();
+        let slot = limits.reservation_bytes();
+        let bytes = limits.host_bytes() + u64::from(N) * slot;
+        // The part 9 calculation includes a platform-sized assembler.
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(
+            (limits.host_bytes(), slot, bytes),
+            (9_437_184, 25_798_397, 319_017_948)
+        );
+
+        // At the exact candidate, then one byte short, then with a spare
+        // slot in bytes only. Raising the count alone buys only seven.
+        for (budget, expected) in [
+            (bytes, N),
+            (bytes - 1, N - 1),
+            (bytes + slot, N),
+            (192 << 20, 7),
+        ] {
+            let f = Fixture::initialized();
+            let host = f.start_with(|config, _| {
+                config.limits.connections = N;
+                config.limits.connection_bytes = budget;
+            });
+            let check = |h: HelloResult| {
+                assert_eq!(h.limits, limits.wire);
+                assert_eq!((h.repo, h.instance), (f.repo, f.instance()));
+            };
+            let mut held = Vec::new();
+            for _ in 0..expected {
+                let (client, greeting) = host.client().await;
+                check(greeting);
+                held.push(client);
+            }
+            assert_busy(host.stream().await).await;
+            drop(held.pop().unwrap());
+
+            // The host may still be retiring the closed connection. Retry only
+            // the admission refusal, never a failed greeting or a failed read.
+            let mut fresh = tokio::time::timeout(WAIT, async {
+                loop {
+                    match Client::connect(host.stream().await, &host.limits, f.repo, f.instance())
+                        .await
+                    {
+                        Ok(client) => break client,
+                        Err(Failure::Transport(TransportError::Busy)) => {
+                            tokio::task::yield_now().await
+                        }
+                        Err(e) => panic!("reconnecting: {e}"),
+                    }
+                }
+            })
+            .await
+            .expect("a reservation released");
+            let Response::Result(Reply::Hello(h)) =
+                fresh.call(&common::host::hello()).await.unwrap()
+            else {
+                panic!("expected hello")
+            };
+            check(h);
+            assert_busy(host.stream().await).await;
+            for peer in [&mut fresh, &mut held[0]] {
+                let Response::Result(Reply::RepoStatus(s)) =
+                    peer.call(&Call::RepoStatus(Empty {})).await.unwrap()
+                else {
+                    panic!("expected repo.status")
+                };
+                assert_eq!((s.repo, s.instance), (f.repo, f.instance()));
+                assert_eq!(s.state, RepoState::Initialized);
+            }
         }
     });
 }
