@@ -241,11 +241,10 @@ impl Editor {
         let step = typing.as_ref().map(|typing| typing.step);
         if let Some(typing) = typing
             && let Some(last) = self.queue.back_mut()
-            && let Work::Text(batch) = &mut last.work
+            && let (Work::Text(batch), false) = (&mut last.work, last.closed)
             && batch.inserted_bytes() + changes.inserted_bytes() <= self.max_edit
             && batch.grow(changes)
         {
-            debug_assert!(!last.closed, "a batch that is over has left");
             typing.last = self.now;
             return;
         }

@@ -196,6 +196,34 @@ fn a_batch_behind_an_edit_that_is_done_leaves() {
     assert_eq!(pair.session.view(), format!("a{}", "x".repeat(11)));
 }
 
+/// The old batch is refused inside a gap, so it waits in the queue again while
+/// the user types on. The next key does not go into it.
+#[test]
+fn a_refused_batch_does_not_grow() {
+    let mut pair = Pair::new("");
+    for now in 0..AGE {
+        pair.type_at(now, "x");
+    }
+    pair.session.tick(AGE);
+    let edit = pair.session.in_flight().unwrap();
+    let step = pair.session.sent[0].step;
+    pair.session.take(HostEvent::Changed {
+        from: Revision(7),
+        to: Revision(8),
+        changes: Changes::identity(0),
+        answer: None,
+    });
+    assert!(pair.session.editor.waits_for_snapshot());
+    let (code, then) = (Code::from("no"), Then::Again);
+    pair.session.take(HostEvent::Refused { edit, code, then });
+    assert_eq!(pair.session.life(), Life::Queued);
+    pair.type_at(AGE + 1, "y");
+    let pending = pair.session.editor.pending();
+    let pending = pending.map(|edit| (edit.step, edit.changes.unwrap().inserted_len()));
+    let old = AGE as u32;
+    assert_eq!(pending.collect::<Vec<_>>(), [(step, old), (step, 1)]);
+}
+
 #[test]
 fn other_kinds_and_places_are_other_edits() {
     let mut pair = Pair::new("one two");
