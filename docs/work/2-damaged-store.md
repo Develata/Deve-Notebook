@@ -371,3 +371,39 @@ damage with a valid table, an empty ledger and a concurrent reader.
 The seven check tests, three other recovery tests, 21 CLI frame tests
 and 11 guard tests passed. Matrix lint, formatting and both target
 Clippy checks passed, including the host binary without owner features.
+
+### Offline execution and failure controls (2026-12-25)
+
+At `4a5d3225e` both macOS arm64 and Linux arm64 ran
+`check --no-reuse --row cli_check_offline`. Each report bound the seven
+distinct names to one JUnit file. A separate reader checked the source
+commit, file digest and the individual outcomes. Both platforms also
+passed the 11 guard, 21 CLI frame and 10 recovery tests. The seven check
+cases are included in those 10.
+
+Additional controls used disposable copies of generated ledgers.
+
+- Linux ran the product as an unprivileged user against a read-only
+  561,152-byte ledger. A private 8 MiB tmpfs allowed the check, a
+  64 KiB tmpfs independently shown to be full when copying the input
+  gave exit 1 and `StoreIo`, and the first mount allowed a retry. The
+  directory contents, file identity, change times and digest agreed.
+- macOS stopped the checker after observing the lock on a read-only
+  1,140,854,784-byte ledger. A fixed delay in the first attempt had
+  failed to establish this precondition. The open copy had no link and
+  71,761,920 bytes. An exclusive lock on the original was still refused.
+  After `SIGKILL` the lock was available, the scratch directory was
+  empty, the original digest, inode, size, mode and change times agreed,
+  and the product succeeded on retry.
+- A separate macOS caller of the product library passed unlinked files
+  at lengths 0, 1 and 65,536. An empty file worked even with its cursor
+  beyond EOF. Each nonempty file was rejected, including the single
+  byte with its cursor at EOF. The original stayed unchanged.
+
+The final joint read of G5 and the D119 argument by Qwen4-Max (xhigh
+requested) found no blocker in the supplied material under H1 to H3.
+One suggested concern was checked separately. In Rust `&mut [0]` offers
+one byte to `Read`. A two-byte input returned one and left one unread.
+The review did not execute tests. These controls make no claim about
+freshness, all business rules, hostile path changes or cleanup on a
+filesystem that violates the lock and unlink assumptions.
