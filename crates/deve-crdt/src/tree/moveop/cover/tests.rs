@@ -7,7 +7,7 @@ use super::*;
 use crate::testkit::{
     Rng, TreeHistoryConfig, TreeUndoConfig, UNDO_KEYS, random_delivery_order, tree_undo_history,
 };
-use crate::tree::{TreeLoad, TreeReplica};
+use crate::tree::{TreeLoad, TreeReplica, TreeUpdate};
 use deve_model::{Frontier, NodeId, NodeRef, TreeMove, TreeOp};
 use std::collections::BTreeSet;
 
@@ -478,6 +478,32 @@ fn undo_counts_have_no_32_bit_limit() {
     let mut count = usize::MAX - 1;
     assert_eq!(add(&mut count, 1), Ok(()));
     assert_eq!(add(&mut count, 1), Err("tree undo: count overflow"));
+}
+
+/// A broken count fails outside the judgment, before placement. In
+/// particular it cannot send a preview down the capacity-hold path.
+#[test]
+fn checked_tree_count_overflow_stops_before_placement() {
+    let mut h = History::line(2, 1);
+    let undo = h.undo(&[1], 0);
+    let mut past = Past::of(&h.0);
+    let mut tree = MoveTree::default();
+    for e in &h.0[..undo] {
+        tree.apply(e).unwrap();
+    }
+    let placed = tree.nodes();
+    // An impossible count on the second move lets the first turn succeed.
+    tree.events.get_mut(&h.id(1)).unwrap().undone_by = usize::MAX;
+    assert_eq!(
+        TreeUpdate::new(&mut tree).apply_checked(&h.0[undo], &mut past),
+        Err(LogCorrupt {
+            event: h.id(undo),
+            reason: "tree undo: count overflow",
+        })
+    );
+    // Inspect only. The caller must discard the failed replica.
+    assert_eq!(tree.events[&h.id(0)].undone_by, 1);
+    assert_eq!(tree.nodes(), placed);
 }
 
 /// A load that fails at its end still reports what its passes visited.

@@ -786,13 +786,10 @@ impl Engine {
                         CutView::Text(_) => return Err(missing()),
                     },
                 };
-                let old = tree.nodes();
-                if !self.reader.update_tree(&mut tree, &commit)? {
+                let Some(old) = self.reader.update_tree_reporting(&mut tree, &commit)? else {
                     return Ok(Err(LiveCutInvalid::Evicted));
-                }
-                let list = self
-                    .reader
-                    .at_cut(|cut| tree_changes(&cut, old, tree.nodes()))?;
+                };
+                let list = self.reader.at_cut(|cut| tree_changes(&cut, old, &tree))?;
                 view = Some(CutView::Tree(tree));
                 Changes::Tree(list)
             }

@@ -257,6 +257,65 @@ pub struct MoveTree {
     replay_metrics: ReplayMetrics,
 }
 
+type Before = BTreeMap<NodeId, Option<TreeEntry>>;
+
+/// Tracks the net placement changes of a batch on one replica. The exclusive
+/// borrow keeps other writes out of the batch. Dropping the tracker drops
+/// only the record, without rolling back the events.
+///
+/// The first write of a child displaces exactly its pre-batch placement.
+/// Record it once, including absence, at both writes of the sorted replay
+/// (undo and do). A late move can change which other moves close cycles.
+/// Filtering against the final placement then removes every round trip.
+pub struct TreeUpdate<'a> {
+    tree: &'a mut MoveTree,
+    before: Before,
+}
+
+impl<'a> TreeUpdate<'a> {
+    /// Start with no writes recorded.
+    pub fn new(tree: &'a mut MoveTree) -> Self {
+        Self {
+            tree,
+            before: Before::new(),
+        }
+    }
+
+    /// Like [`MoveTree::apply_admitted`]. On error discard the batch and replica.
+    pub fn apply_admitted(
+        &mut self,
+        event: &TreeEvent,
+        past: &mut impl ReplayPast,
+    ) -> Result<(), LogCorrupt> {
+        self.tree
+            .run(event, Entry::Admitted(past), Some(&mut self.before))
+            .map_err(|error| error.corrupt(event.id))
+    }
+
+    /// Like [`MoveTree::apply_checked`]. A refusal records nothing. On an
+    /// outer error discard the batch and replica.
+    pub fn apply_checked(
+        &mut self,
+        event: &TreeEvent,
+        past: &mut impl ReplayPast,
+    ) -> Result<Result<(), ReplayError>, LogCorrupt> {
+        checked_result(
+            self.tree
+                .run(event, Entry::Checked(past), Some(&mut self.before)),
+            event.id,
+        )
+    }
+
+    /// Return the previous placement of exactly the changed nodes, in ID
+    /// order. A missing old placement is `None`. Read the new placement
+    /// through [`MoveTree::node`] before advancing the replica again.
+    pub fn finish(mut self) -> BTreeMap<NodeId, Option<TreeEntry>> {
+        self.before
+            .retain(|&id, old| old.as_ref() != self.tree.node(id));
+        self.before
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// How often a timestamp was looked up, for the bound of a search.
@@ -314,7 +373,7 @@ impl MoveTree {
         event: &TreeEvent,
         past: &mut impl ReplayPast,
     ) -> Result<Result<(), ReplayError>, LogCorrupt> {
-        checked_result(self.run(event, Entry::Checked(past)), event.id)
+        checked_result(self.run(event, Entry::Checked(past), None), event.id)
     }
 
     /// Replays an admitted event using exact membership in its replay past.
@@ -325,7 +384,7 @@ impl MoveTree {
         event: &TreeEvent,
         past: &mut impl ReplayPast,
     ) -> Result<(), LogCorrupt> {
-        self.run(event, Entry::Admitted(past))
+        self.run(event, Entry::Admitted(past), None)
             .map_err(|error| error.corrupt(event.id))
     }
 
@@ -336,10 +395,15 @@ impl MoveTree {
         self.replay_metrics.0
     }
 
-    fn run(&mut self, event: &TreeEvent, entry: Entry<'_>) -> Result<(), ApplyError> {
+    fn run(
+        &mut self,
+        event: &TreeEvent,
+        entry: Entry<'_>,
+        before: Option<&mut Before>,
+    ) -> Result<(), ApplyError> {
         self.counting(|tree, metrics| {
             let pending = tree.record(event, entry, metrics)?;
-            Ok(tree.place(pending, metrics)?)
+            Ok(tree.place(pending, metrics, before)?)
         })
     }
 
@@ -679,14 +743,19 @@ impl MoveTree {
     /// newer moves and redoes them after it. For a control op, the log is
     /// replayed from the smallest timestamp whose undone bit changed,
     /// inclusive; when no bit changed, the tree and the log stay as they are.
-    fn place(&mut self, pending: Pending, metrics: &mut ReplayMetrics) -> Step<()> {
+    fn place(
+        &mut self,
+        pending: Pending,
+        metrics: &mut ReplayMetrics,
+        placements: Option<&mut Before>,
+    ) -> Step<()> {
         let changed = match pending {
             Pending::Move(entry) => {
                 // Invariant 4 makes `ts > t` a prefix of the log. `ts` itself
                 // is not logged (the duplicate check), so no entry equals it.
                 let k = self.log.partition_point(|logged| logged.ts > entry.ts);
                 self.log.insert(k, entry);
-                return self.replay_live(k + 1);
+                return self.replay_live(k + 1, placements);
             }
             Pending::Undo(fresh) => {
                 let mut before = BTreeMap::new();
@@ -699,15 +768,18 @@ impl MoveTree {
         match changed {
             // Invariant 4: the entries with `ts ≥ t0` are a prefix, and `t0`
             // itself is logged, so the prefix is non-empty.
-            Some(t0) => self.replay_live(self.log.partition_point(|entry| entry.ts >= t0)),
+            Some(t0) => {
+                self.replay_live(self.log.partition_point(|entry| entry.ts >= t0), placements)
+            }
             None => Ok(()),
         }
     }
 
     /// [`MoveTree::replay_prefix`] for one event, whose failure is reported
     /// at that event.
-    fn replay_live(&mut self, k: usize) -> Step<()> {
-        self.replay_prefix(k).map_err(|corrupt| corrupt.reason)
+    fn replay_live(&mut self, k: usize, before: Option<&mut Before>) -> Step<()> {
+        self.replay_prefix(k, before)
+            .map_err(|corrupt| corrupt.reason)
     }
 
     /// Records a validated move under its intent key and returns its log
@@ -871,16 +943,23 @@ impl MoveTree {
     /// record from the tree at that point (Fig. 4 line 39: a skipped move
     /// may now apply and vice versa), and marks an undone move `Filtered`.
     ///
-    /// Cost, with `N` placed nodes and depth `d`: O(k · (d + 1) · log N),
-    /// plus one name clone per applied move and per restored entry. An
-    /// error names the move that could not be redone.
-    fn replay_prefix(&mut self, k: usize) -> Result<(), LogCorrupt> {
+    /// With at most `N` placed nodes and depth `d`, the placement work is
+    /// O(k · (d + 1) · log(N + 2)) plus one name clone per applied move
+    /// and per restored entry. With controls, each redo also looks up its
+    /// event. Tracking changes adds one ordered-map lookup per write and
+    /// at most one old name clone per distinct child in the batch.
+    /// An error names the move that could not be redone.
+    fn replay_prefix(
+        &mut self,
+        k: usize,
+        mut before: Option<&mut Before>,
+    ) -> Result<(), LogCorrupt> {
         self.replayed.0 = self
             .replayed
             .0
             .saturating_add(u64::try_from(k).unwrap_or(u64::MAX));
         for entry in self.log.range(..k) {
-            undo_op(&mut self.tree, entry);
+            undo_op(&mut self.tree, entry, before.as_deref_mut());
         }
         // A tree without control ops, the common case, needs no lookup.
         let undone = |o| !self.controls.is_empty() && self.events[&o].undone_by > 0;
@@ -894,11 +973,17 @@ impl MoveTree {
                 // overwritten right after.
                 let name = std::mem::take(&mut entry.name);
                 let (ts, child, new_parent) = (entry.ts, entry.child, entry.new_parent);
-                *entry = do_op(&mut self.tree, ts, child, new_parent, name).map_err(|reason| {
-                    LogCorrupt {
-                        event: ts.1,
-                        reason,
-                    }
+                *entry = do_op(
+                    &mut self.tree,
+                    ts,
+                    child,
+                    new_parent,
+                    name,
+                    before.as_deref_mut(),
+                )
+                .map_err(|reason| LogCorrupt {
+                    event: ts.1,
+                    reason,
                 })?;
             }
         }
@@ -1006,7 +1091,7 @@ impl TreeLoad {
             .sort_unstable_by_key(|entry| Reverse(entry.ts));
         // The empty tree and a log of `Filtered` entries are one sorted
         // replay, with every move undone: what `replay_prefix` starts from.
-        tree.replay_prefix(tree.log.len())
+        tree.replay_prefix(tree.log.len(), None)
     }
 
     /// Diagnostics, as [`MoveTree::replay_counters`].
@@ -1061,7 +1146,7 @@ impl TreeReplica for MoveTree {
     ///   the replay redoes every later move, and each cycle check walks the
     ///   chain, `O(k²)` parent links in all.
     fn apply(&mut self, event: &TreeEvent) -> Result<(), ReplayError> {
-        self.run(event, Entry::Walking)
+        self.run(event, Entry::Walking, None)
             .map_err(ApplyError::admission)
     }
 
@@ -1152,6 +1237,7 @@ fn do_op(
     child: NodeId,
     new_parent: NodeId,
     name: String,
+    before: Option<&mut Before>,
 ) -> Step<LogMove> {
     let undo = if child == new_parent || is_ancestor(tree, child, new_parent)? {
         Undo::Skipped
@@ -1163,7 +1249,13 @@ fn do_op(
             parent: new_parent,
             name: name.clone(),
         };
-        match tree.insert(child, new) {
+        let displaced = tree.insert(child, new);
+        if let Some(before) = before {
+            // The log needs the displaced entry too. Only its first
+            // occurrence in this batch needs a copy.
+            before.entry(child).or_insert_with(|| displaced.clone());
+        }
+        match displaced {
             None => Undo::Unplaced,
             Some(old) => Undo::Was(old),
         }
@@ -1188,15 +1280,14 @@ fn do_op(
 /// `entry` is borrowed, so `Was(e)` is cloned into the tree. The redo that
 /// always follows overwrites the record anyway, but keeping the log intact
 /// between the two steps keeps invariant 5 easy to state.
-fn undo_op(tree: &mut BTreeMap<NodeId, TreeEntry>, entry: &LogMove) {
-    match &entry.undo {
-        Undo::Skipped | Undo::Filtered => {}
-        Undo::Unplaced => {
-            tree.remove(&entry.child);
-        }
-        Undo::Was(old) => {
-            tree.insert(entry.child, old.clone());
-        }
+fn undo_op(tree: &mut BTreeMap<NodeId, TreeEntry>, entry: &LogMove, before: Option<&mut Before>) {
+    let displaced = match &entry.undo {
+        Undo::Skipped | Undo::Filtered => return,
+        Undo::Unplaced => tree.remove(&entry.child),
+        Undo::Was(old) => tree.insert(entry.child, old.clone()),
+    };
+    if let Some(before) = before {
+        before.entry(entry.child).or_insert(displaced);
     }
 }
 

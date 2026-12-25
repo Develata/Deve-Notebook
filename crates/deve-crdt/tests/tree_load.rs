@@ -6,6 +6,8 @@
 //! own assertions.
 
 mod common;
+#[path = "tree_load/net.rs"]
+mod net;
 
 use common::replay_past::RefPast;
 use common::tree_undo_fixtures::{create, mv, node, tree_revert, tree_undo};

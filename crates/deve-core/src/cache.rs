@@ -1077,12 +1077,11 @@ impl Views {
                         ViewDelta::Text(edits)
                     }
                     Replica::Tree(view) => {
-                        let old = view.nodes();
-                        if !reader.update_tree(view, commit)? {
+                        let Some(old) = reader.update_tree_reporting(view, commit)? else {
                             self.clear();
                             return Ok(reset());
-                        }
-                        let list = reader.at_cut(|cut| tree_changes(&cut, old, view.nodes()))?;
+                        };
+                        let list = reader.at_cut(|cut| tree_changes(&cut, old, view))?;
                         if marked {
                             let list = RecordedDelta::Tree(list.clone());
                             followed.insert(key, (heads.clone(), list));
