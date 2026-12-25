@@ -553,15 +553,15 @@ fn create_doc(engine: &mut Engine, repo: RepoId, session: &deve_core::Session, n
 fn tree_snapshot_units_against_a_message() {
     let units = ReadLimits::default().units.view;
     let room = MESSAGE_BYTES - BEGIN_ROOM;
-    eprintln!(
-        "core node: {}, wire node: {}",
-        size_of::<Node>(),
-        size_of::<wire::Node<'_>>()
-    );
-    for (name, fits) in [
-        ("x".to_string(), 8192),
-        ("x".repeat(255), 4096),
-        (name().into_owned(), 1024),
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!((size_of::<Node>(), size_of::<wire::Node<'_>>()), (96, 96));
+    assert_eq!(deve_model::request::MAX_NAME_LEN, 255);
+    assert_eq!(name().len(), deve_model::request::MAX_NAME_LEN);
+    // First attempt and first fitting part, including the whole envelope.
+    for (name, fits, first, sent) in [
+        ("x".to_string(), 8192, 2_850_958, 1_425_550),
+        ("x".repeat(255), 4096, 7_012_494, 1_753_230),
+        (name().into_owned(), 1024, 27_902_094, 1_744_014),
     ] {
         let mut count = units;
         let mut built = 0;
@@ -575,16 +575,28 @@ fn tree_snapshot_units_against_a_message() {
                 })
                 .collect();
             built += count;
-            let bytes = len(&Push::SnapshotPart(SnapshotPart {
+            let part = SnapshotPart {
                 subscription: WIDEST,
                 message: u64::MAX,
                 part: 0,
                 content: snapshot_content(WidePart::Tree(nodes)).unwrap(),
-            }));
-            eprintln!("{count} nodes take {bytes} encoded bytes");
+            };
+            let push = Push::SnapshotPart(part);
+            let bytes = len(&push);
+            if count == units {
+                assert_eq!(bytes, first);
+            }
             if bytes <= room {
                 assert_eq!(count, fits);
                 assert_eq!(built, 2 * units - fits);
+                assert_eq!(bytes, sent);
+                let Push::SnapshotPart(mut full) = push else {
+                    unreachable!()
+                };
+                full.part = u32::MAX;
+                let later = len(&Push::SnapshotPart(full));
+                assert_eq!(later, sent + 9);
+                assert!(later <= MESSAGE_BYTES);
                 break;
             }
             assert!(count > 1);
@@ -628,7 +640,7 @@ fn tree_snapshot_retries_count_visits_and_replays() {
         streams.engine.test_take_tree_entries();
         streams.engine.take_view_work();
         for expected in expected_loads {
-            let Ok(Some((Push::SnapshotPart(part), SnapshotNext::Tree(_)))) =
+            let Ok(Some((Push::SnapshotPart(part), SnapshotNext::Tree(next)))) =
                 streams.content(&pull, 2, 0, &version, SnapshotNext::Start)
             else {
                 panic!("expected a tree part")
@@ -647,6 +659,31 @@ fn tree_snapshot_retries_count_visits_and_replays() {
             // The last builds 16 nodes and looks ahead by one ID.
             assert_eq!(visits, 10 * 32 + 16 + 1);
             assert_eq!(loads, expected);
+
+            // Continue at the lookahead node. The second part has the whole
+            // window. The later creation must never enter the old snapshot.
+            let Ok(Some((Push::SnapshotPart(tail), SnapshotNext::End))) =
+                streams.content(&pull, 3, 1, &version, SnapshotNext::Tree(next))
+            else {
+                panic!("expected the final tree part")
+            };
+            assert_eq!((tail.part, tail.message), (1, 3));
+            let SnapshotContent::Tree(rest) = tail.content else {
+                panic!("expected nodes")
+            };
+            assert_eq!(rest.len(), 16);
+            assert_eq!(rest[0].id, next);
+            assert_eq!(streams.engine.test_take_tree_entries(), 16);
+            assert_eq!(streams.engine.take_view_work().loads, u64::from(cache == 0));
+            let mut names: Vec<_> = nodes
+                .iter()
+                .chain(&rest)
+                .map(|row| row.name.as_ref())
+                .collect();
+            names.sort_unstable();
+            for (name, n) in names.into_iter().zip(2..34) {
+                assert_eq!(name, format!("{n:0255}"));
+            }
         }
     }
 }

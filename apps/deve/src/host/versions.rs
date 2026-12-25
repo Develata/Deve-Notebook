@@ -368,7 +368,8 @@ mod tests {
         let page = 1 + crate::host::PageUnits::default().anchors;
         let demand = 2 * page + 12 * streams;
         assert_eq!(demand, 178);
-        eprintln!("version slot: {} bytes", size_of::<Slot>());
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(size_of::<Slot>(), 104);
 
         // Distinct singleton sets isolate slot pressure from ID bytes. Pins
         // cover only one page. No later request refreshes the oldest ref.
