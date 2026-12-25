@@ -3,6 +3,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     rc::Rc,
 };
 
@@ -14,12 +15,18 @@ use super::{
 };
 use crate::{
     geometry::Size,
-    math::{Census, State, Uses, Value, tests::signs},
-    numbers::{Numbers, Table, Used},
+    math::{
+        Census, Place, State, Value,
+        tests::{names::Plain, signs},
+    },
+    numbers::Used,
     query::QueryError,
     settings::Mode::{self, Live, Preview, Source},
     shown::Thing,
-    source::{model::Kind, tests::runner},
+    source::{
+        model::{Kind, What},
+        tests::runner,
+    },
     view::{Progress, Report, Scroll},
 };
 
@@ -235,6 +242,25 @@ fn the_list_has_what_is_drawn() {
     assert!(some.get() > 1_500, "{some:?}");
 }
 
+/// A display that shows nothing yet has a height, so it is laid out again when
+/// there is something to show.
+#[test]
+fn a_reference_alone_waits() {
+    for reference in ["$$\\eqref{b}$$", "$\\eqref{b}$"] {
+        let text = format!("{reference}\n\n$$x\\tag{{T}}\\label{{b}}$$");
+        for mode in [Live, Preview] {
+            let mut pane = Pane::new(&text, mode, 100.0, 100.0);
+            pane.view.ahead = 0;
+            assert_eq!(pane.update(Scroll::Keep).unread, 1);
+            assert_eq!(drawn(&pane), ["", "x(T)"]);
+            assert!(pane.view.heights().get(0).height > 0);
+            pane.finish();
+            assert_eq!(left(&pane.update(Scroll::Keep)), (0, 0, true));
+            assert_eq!(drawn(&pane), ["(T)", "x(T)"]);
+        }
+    }
+}
+
 // ---- After anything, the numbers are those of the text ----
 
 /// Texts with few keys, so that labels meet their references and each other.
@@ -252,6 +278,9 @@ fn any_equations(pieces: usize) -> impl Strategy<Value = String> {
         "$$\\begin{gather*}f\\end{gather*}$$",
         "$$\\begin{equation}h\\end{equation}$$",
         "$$\\sqrt{\\eqref{b}}$$",
+        // Nothing but a reference: there is nothing to see while it waits.
+        "\n\n$$\\eqref{b}$$\n\n",
+        "\n\n$$\n\\ref{a}\n$$\n\n",
         "$\\ref{a}$",
         "$\\eqref{c}+\\ref{b}$",
         "$x\\begin{equation}y\\end{equation}$",
@@ -326,46 +355,65 @@ fn act(pane: &mut Pane, act: &Act) -> Scroll {
     Scroll::Keep
 }
 
-/// Whether what a block was drawn with is right: all of it if everything is
-/// read, and otherwise each part that is not as if nothing was read.
-fn check(numbers: &Numbers<'_>, used: &[Used], is_whole: bool) -> Result<(), TestCaseError> {
-    let nothing = Numbers {
-        table: &Table::default(),
-        ..*numbers
-    };
-    for own in used {
-        let (seen, right) = (own.uses(), numbers.again(own));
-        if is_whole {
-            prop_assert_eq!(seen, &right);
-            continue;
-        }
-        let Uses { place, values } = seen;
-        prop_assert!(*place == right.place || *place == nothing.again(own).place);
-        prop_assert_eq!(values.len(), right.values.len());
-        for (value, right) in values.iter().zip(&right.values) {
-            prop_assert!(value == right || *value == Value::Unknown);
-        }
-    }
-    Ok(())
+/// The formulas of a text and where they stand, from the top. The table has no part
+/// in it.
+struct Plainly {
+    plain: Plain,
+    places: HashMap<(usize, u32), Place>,
 }
 
-/// Checks everything that a pane keeps against a table that is made at once.
+impl Plainly {
+    fn read(pane: &Pane) -> Self {
+        let math = &mut pane.res.borrow_mut().math;
+        let definitions = math.definitions(&pane.settings.macros);
+        let (mut plain, mut places) = (Plain::default(), HashMap::new());
+        for (i, block) in pane.doc.blocks().iter().enumerate() {
+            for span in &block.body.spans {
+                if let What::Math { display: true, tex } = span.what
+                    && let Some(census) = math.census(&definitions, block.body.get(tex), true)
+                {
+                    places.insert((i, span.start), plain.take(&census));
+                }
+            }
+        }
+        Self { plain, places }
+    }
+
+    /// Whether what a block was drawn with is right: all of it if everything is
+    /// read, and otherwise each part that is not empty.
+    fn check(&self, block: usize, used: &[Used], is_whole: bool) -> Result<(), TestCaseError> {
+        for own in used {
+            let (at, census) = own.census();
+            let place = self.places.get(&(block, at)).copied();
+            let right = census.uses(place.unwrap_or_default(), &|key| self.plain.value(key));
+            let seen = own.uses();
+            if is_whole {
+                prop_assert_eq!(seen, &right);
+                continue;
+            }
+            let nowhere = Place {
+                taken: None,
+                again: false,
+            };
+            let nothing = census.uses(nowhere, &|_| Value::Unknown);
+            prop_assert!(seen.place == right.place || seen.place == nothing.place);
+            prop_assert_eq!(seen.values.len(), right.values.len());
+            for (value, right) in seen.values.iter().zip(&right.values) {
+                prop_assert!(value == right || *value == Value::Unknown);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Checks everything that a pane keeps.
 fn all_right(pane: &Pane, report: &Report) -> Result<(), TestCaseError> {
-    let res = &mut pane.res.borrow_mut();
-    let definitions = res.math.definitions(&pane.settings.macros);
-    let (list, table) = numbered(&pane.doc, &mut res.math, &definitions);
-    let is_source = pane.settings.mode == Source;
-    prop_assert!(!is_source || report.unread == 0);
+    let plainly = Plainly::read(pane);
+    prop_assert!(pane.settings.mode != Source || report.unread == 0);
     for block in 0..pane.view.slots().len() {
-        let numbers = Numbers {
-            list: &list,
-            table: &table,
-            block,
-        };
-        let is_whole = report.unread == 0;
-        check(&numbers, pane.view.used(block), is_whole)?;
+        plainly.check(block, pane.view.used(block), report.unread == 0)?;
         if let Some(laid) = pane.view.laid(block) {
-            check(&numbers, &laid.used, is_whole)?;
+            plainly.check(block, &laid.used, report.unread == 0)?;
         }
     }
     Ok(())

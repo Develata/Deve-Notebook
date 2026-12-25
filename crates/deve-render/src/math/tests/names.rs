@@ -33,13 +33,14 @@ const DIFFERENT: [(&str, &str); 4] = [
 
 /// Reads a document from the top, in the plainest way.
 #[derive(Default)]
-struct Plain {
+pub(crate) struct Plain {
     taken: u32,
     labels: HashMap<Arc<str>, Value>,
 }
 
 impl Plain {
-    fn value(&self, key: &str) -> Value {
+    /// What a key names in the formulas so far, if they are all.
+    pub(crate) fn value(&self, key: &str) -> Value {
         self.labels.get(key).cloned().unwrap_or(Value::Missing)
     }
 
@@ -48,6 +49,12 @@ impl Plain {
         let Some(census) = engine.census(definitions, source, true) else {
             return Uses::default();
         };
+        let place = self.take(&census);
+        census.uses(place, &|key| self.value(key))
+    }
+
+    /// Takes the next formula, and says where it stands.
+    pub(crate) fn take(&mut self, census: &Census) -> Place {
         let place = Place {
             taken: Some(self.taken),
             again: census.labels.iter().any(|l| self.labels.contains_key(&l.0)),
@@ -62,7 +69,7 @@ impl Plain {
             self.labels.entry(Arc::clone(key)).or_insert(value);
         }
         self.taken += census.numbers;
-        census.uses(place, &|key| self.value(key))
+        place
     }
 }
 

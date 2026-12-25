@@ -7,7 +7,7 @@ mod fonts;
 mod hostile;
 mod links;
 mod meaning;
-mod names;
+pub(crate) mod names;
 mod picture;
 mod places;
 mod recovery;

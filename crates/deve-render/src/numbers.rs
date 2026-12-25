@@ -50,6 +50,9 @@ impl List {
     /// The list of `blocks`, each with its place in `old` if it was there, and with
     /// nothing if it is new or if the definitions changed. O(blocks + entries),
     /// and O(spans) for those that are new.
+    ///
+    /// **Pre:** those that were there have their old order. So if nothing came and
+    /// there are as many entries as before, they are the same.
     pub fn new<'a>(
         old: &Self,
         definitions: &Definitions,
@@ -62,8 +65,6 @@ impl List {
         for (before, body) in blocks {
             if let Some(before) = before {
                 let own = old.of(before);
-                // An entry that has another place in the list than before.
-                list.is_new |= !own.is_empty() && own.start != list.entries.len();
                 list.entries.extend_from_slice(&old.entries[own]);
             } else {
                 let formulas = body.spans.iter().filter_map(|span| match span.what {
@@ -248,14 +249,6 @@ impl List {
         let own = own.map(|e| (e.at, e.census.as_deref().expect("all are read").clone()));
         own.filter(|(_, census)| *census != Census::default())
             .collect()
-    }
-}
-
-#[cfg(test)]
-impl Numbers<'_> {
-    /// What a formula of the block would use now.
-    pub fn again(&self, used: &Used) -> Uses {
-        self.uses(used.at, &used.census)
     }
 }
 
