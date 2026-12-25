@@ -310,6 +310,33 @@ esac
     assert!(import["entries"].as_u64().unwrap() >= PEER_FRAMES.div_ceil(64));
     assert!(import["completed_ns"].as_u64().is_some());
 
+    let split = &v["keystrokes_by_import"];
+    assert!(split.is_object());
+    for name in ["answer", "answer_from_send", "viewer"] {
+        let mut count = 0;
+        let mut sum = 0;
+        for window in ["during", "outside"] {
+            let group = &split[window][name];
+            let ns = &group["ns"];
+            let slow = group["over_16ms"].as_u64().unwrap();
+            if ns.is_null() {
+                assert_eq!(slow, 0);
+            } else {
+                let n = ns["count"].as_u64().unwrap();
+                assert!(slow <= n);
+                assert_eq!(ns["p95_ns"].as_u64().unwrap() > 16_000_000, slow > n / 20);
+                count += n;
+                sum += ns["sum_ns"].as_u64().unwrap();
+            }
+        }
+        assert_eq!(v["latency"][name]["keystroke"]["count"], count);
+        assert_eq!(v["latency"][name]["keystroke"]["sum_ns"], sum);
+    }
+    assert_eq!(
+        split["during"]["viewer"]["ns"],
+        v["latency"]["viewer_during_import"]["keystroke"]
+    );
+
     // Every connection's edit of the limit committed, as a chain, and was
     // read back.
     let stress = &v["stress"];

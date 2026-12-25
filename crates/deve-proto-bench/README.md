@@ -1018,6 +1018,16 @@ Beside the typing, as in spike 2, both on the agents' connections, which watch n
   `entry.submit` on the last agent's connection, one entry in flight. An entry has at
   most 64 frames and 64 KiB: it is one transaction on the host's engine thread.
 
+`keystrokes_by_import` partitions measured keystrokes by their scheduled time.
+`during` means the time falls in at least one import, including both endpoints.
+`outside` takes the complement. Each reports committed answers from the
+schedule and from send, their wait before send, and viewer delays from the
+schedule. For each series, `ns` is the distribution (null for an empty
+sample) and `over_16ms` counts values strictly above 16 ms. A refused
+request still contributes to the original all-request wait summary. A late
+send keeps its original group. The partition describes overlap and cannot
+identify a cause.
+
 The load fails on a refusal other than `BaseConflict` (an `EmptyUndo` to one of the
 plan's undos is counted), on an entry that does not commit whole, on a reset stream, on
 a cold open or a frame missing at the end, and if a watched or an imported document
