@@ -791,6 +791,8 @@ Each behaviour has a test and a negative control: a named change to the code tha
 
 The author of the editor writes the reference too, so both can share one misreading. The test ledger was compared with the real engines once ([record](#record-e0)). `E5`'s test against the real host closes the gap for good.
 
+**R7 conversion check.** The 17th pane test, `delimiter_conversion_preserves_inner_characters_and_is_atomic_at_the_limit`, uses two inline formulas after multi-byte text. A three-byte allowance refuses four bytes of new delimiters without changing the selection, creating a step or sending a request. At four it changes only four delimiter ranges in one command. The inner reversed selection still spans the same letter and emoji. Recomputing on the result makes no further edit.
+
 ## Acceptance commands
 
 ```bash

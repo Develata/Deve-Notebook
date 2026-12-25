@@ -273,6 +273,70 @@ fn a_matching_text_and_version_do_not_authorize_another_documents_plan() {
 }
 
 #[test]
+fn delimiter_conversion_preserves_inner_characters_and_is_atomic_at_the_limit() {
+    let source = r"字 \(a🦀\) and \(b\) end";
+    let convert = |editor: &mut Editor| {
+        editor
+            .frame()
+            .unwrap()
+            .document
+            .convert_delimiters(None)
+            .unwrap()
+    };
+    for limit in [3, 4] {
+        let text = Text::try_from(source).unwrap();
+        let names = Names::new([NameRun::new(name(1), text.len()).unwrap()]).unwrap();
+        let mut start = Start::new(Revision(0), text, names);
+        start.max_edit = limit;
+        start.backups = false;
+        let mut editor = Editor::open(start, 0).unwrap();
+        let selection = Selection {
+            anchor: Pos(6),
+            head: Pos(4),
+        };
+        editor.select(0, selection);
+        let plan = convert(&mut editor);
+        let result = editor.apply_plan(1, &plan, CaretTo::Carried);
+        if limit == 3 {
+            assert_eq!(
+                result,
+                Err(VisualError::Input(deve_editor::InputError::TooLarge))
+            );
+            assert_eq!(editor.view().to_string(), source);
+            assert_eq!(editor.selection(), selection);
+            assert_eq!(editor.version(), 0);
+            assert!(editor.requests().is_empty());
+            assert!(!editor.can_undo());
+            continue;
+        }
+        let edits = result.unwrap();
+        let hunks: Vec<_> = edits.hunks().map(|h| (h.deleted, h.inserted)).collect();
+        assert_eq!(hunks, [(2, "$"); 4]);
+        assert_eq!(
+            editor.frame().unwrap().document.text(),
+            "字 $a🦀$ and $b$ end"
+        );
+        assert_eq!(
+            editor.selection(),
+            Selection {
+                anchor: Pos(5),
+                head: Pos(3)
+            }
+        );
+        assert_eq!(editor.requests().len(), 1);
+        assert_eq!(editor.pending().count(), 1);
+        let again = convert(&mut editor);
+        assert!(
+            editor
+                .apply_plan(2, &again, CaretTo::Carried)
+                .unwrap()
+                .is_identity()
+        );
+        assert_eq!(editor.pending().count(), 1);
+    }
+}
+
+#[test]
 fn list_intent_keeps_crlf_and_places_the_caret_before_the_old_suffix() {
     let before = "- [x] 前😀";
     let mut editor = open(&format!("{before}后\r\n"));
