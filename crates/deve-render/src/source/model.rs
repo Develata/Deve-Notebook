@@ -14,7 +14,7 @@ pub(crate) struct Str {
 
 /// One block: whole source lines, shown as one piece.
 ///
-/// **Invariants** (checked by [`Body::check`] in the tests):
+/// **Invariants** (checked by `Body::check` in the tests):
 /// 1. `spans` are ascending, not empty, and cover `0..len` without gaps, so
 ///    every byte of the source is accounted for.
 /// 2. `marks` nest: two of them are disjoint or one contains the other, and an

@@ -10,7 +10,7 @@
 //! instead, from left to right, by the rules of the ADR. Everywhere else
 //! comrak's reading stands.
 //!
-//! **Why it can be trusted.** With [`Rules::Comrak`] it must read every text as
+//! **Why it can be trusted.** With `Rules::Comrak` it must read every text as
 //! comrak does, except for the ends that comrak misses; those are held against
 //! a direct search. With [`Rules::Dialect`] it must differ from comrak only
 //! where comrak is overruled. These are properties in `tests/readers.rs` and

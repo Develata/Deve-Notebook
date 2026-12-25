@@ -142,7 +142,7 @@ pub(crate) struct Work {
 /// Lays out formulas and keeps the results.
 ///
 /// A result depends on the request and the host's fonts alone. If the fonts
-/// change, the owner calls [`Engine::clear`].
+/// change, the owner calls `Engine::clear`.
 ///
 /// A formula that is stored costs one lookup. Another one is parsed once if it
 /// is right and at most [`recover::MOST_PARSES`] times if it is not, and laid

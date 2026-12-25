@@ -232,8 +232,10 @@ The view decides this, from the selections and the block structure. The editor n
 
 | The caret or a selection touches | Shown as source, in `Live` |
 |---|---|
-| A paragraph, a heading, a line of a list item or a quote | Its source line, extended over every inline construct that crosses the end of that line, so nothing is shown in half |
-| Display math, a `math` fence, a Mermaid fence | The whole block |
+| A paragraph, also in a list item or a quote | Its source line, and every line that an inline construct reaches from there, so nothing is shown in half |
+| A heading | The whole heading, with the line under it if it has one |
+| Display math | Its lines, as in a paragraph |
+| A `math` fence, a Mermaid fence | The whole block |
 | A thematic break, the marker of an alert | Its line |
 | A fenced or indented code block, front matter, an HTML block, a reference definition | The whole block |
 | A table, with the whole selection inside of one cell | That cell; or the whole table, by the setting |
@@ -335,7 +337,7 @@ impl Resources {
 ```
 
 - **Identity** is the document, the kind and the target or the diagram's source *as written*, not a place in the text. An image that moves keeps its id. Another image at the same place has another one, so a late answer for the first cannot be taken for the second. If the first comes back by undo, its answer is there.
-- **Asked once for all panes.** `wanted` is every entry of the document that is in the state `Wanted` and whose image is still in the text, in every report of every view and of `advance`, until the host sets another state. The state is the memory, so no report can be lost and no second pane asks again.
+- **Asked once for all panes.** `wanted` is every entry of the document that is in the state `Wanted` and that a view shows, in every report of every view and of `advance`, until the host sets another state. An image that is still in the text but shown as source is not asked for. The state is the memory, so no report can be lost and no second pane asks again.
 - **What may not be loaded is never wanted.** An entry begins by the class of its target (ADR 0022 §5):
 
   | Class | Begins as | After that |
@@ -347,7 +349,7 @@ impl Resources {
 - **Only the host changes a state:** a retry after `Failed` is `Loading` again, and a file that changed is `Ready` with its new size. A new size moves the layout by the rules above.
 - **The host learns an id** from `wanted`, from `hit` and `beside` (an `Object` that is an image or a diagram names it), from the display list, and from `externals` for all of a document that a view has met. The gesture on a blocked image is a `hit` on it.
 - **A size that is not known is not exact.** `Wanted` and `Loading` stand in the layout with a size from the metrics, and `exact` is false for all that depends on it. `Ready`, `Failed` and `Blocked` are settled. A block with a size that came after its layout counts in `remaining` again.
-- **`forget`** drops a document's entries when it is closed. Until then an entry stays while its image is in the text or on screen. Of the others the oldest go beyond a limit. An answer for one that is gone is an error without effect.
+- **`forget`** drops a document's entries when it is closed. Until then an entry stays while a view shows it. Of the others the oldest go beyond a limit. An answer for one that is gone is an error without effect.
 
 ### Queries
 
@@ -802,7 +804,7 @@ Written before its code (2026-12-25).
 | Part | Adds |
 |---|---|
 | R4 | `Settings::palette`, `Layout::paint` |
-| R5 | `Settings::table`; `Input::pointer_down` and `reveal`; what the selections reveal; `companion`, `float`, `revealed`; `wanted`, images and diagrams as boxes; tables as tables |
+| R5 | `Settings::table` and `Metrics::placeholder`; `Input::now`, `pointer_down` and `reveal`; what the selections reveal; `companion`, `float`, `revealed`; `next_update` and `wanted`; `ObjectKind::Image` and `Diagram`, and the store of these in `Resources`; tables as tables |
 | R6 | `Settings::flow`, `Scroll::Page`, `page`, `pages`, `paint_page` |
 
 R8 has added `unread` to `Report` and `Progress`.
@@ -990,11 +992,126 @@ Between the new list of blocks and the line that stays: up to 64 formulas are re
 - **Negative controls:** a script plants 83 defects one at a time (2026-12-25): in the list, the table, what a block remembers, the view, the census, the values, the store and the commands. All are caught. At first 16 were not. Two stood in code that was not needed, which is gone, and one changed nothing that can be seen. Two showed that a stamp could stand for two reports, one `exact` and one not; a new table is news since then. The others have a test now: the random test had compared the table with one made by the same code, and it had never called `prepare` and `advance` under one stamp.
 - `heavy_numbers_after_anything` is the random test with 150,000 texts, for the acceptance. **Not run yet.**
 
-## R4 to R7
+## R5: what is revealed, tables, images and previews
+
+Written before its code (2026-12-25). "What is revealed" and "Images and diagrams" say what is shown and when; this is how.
+
+| Module | What it does |
+|---|---|
+| `reveal.rs` | From the selections to the parts of each block that are source. Pure, and it reads the model alone |
+| `table.rs` | The widths of the columns, and which row of which cell lies at a point |
+| `externals.rs` | The store of images and diagrams, in `Resources` |
+| `preview.rs` | When a preview is made anew, and what is shown until then |
+| `shown.rs`, `block.rs`, `view.rs` | Take the parts, the sizes and the previews as further inputs of a block |
+
+### What a block is made from
+
+Its text, the settings and the width, and now also: the parts that are source, the numbers it uses, the state of each of its images, and the room for a companion. The view keeps these beside the height of the block, relative to its start. **A layout and a height hold as long as all of them are the same.** So a block that only moved keeps its layout, and an update without news lays out nothing.
+
+- **When a selection moves,** the blocks to look at are those that it touched before or touches now, O(their number). After Select All these are all blocks, and every height is an estimate until `advance` has been there. The old height is the estimate.
+- **A block that shows nothing** has the height 0 and is never laid out. A revealed one is not such a block, so a caret in a hidden comment opens it.
+
+### The parts that are source
+
+**A line is source or it is not.** In a paragraph the parts are whole lines: those that a selection touches, and those that a formula, a link, a comment or another inline construct reaches from there across a line ending, and so on. A caret at either end of a line touches it. A heading is revealed whole, so that the line under a title is there too.
+
+**The text beside the syntax does not move.** What stands before the text of a line (`- `, `1. `, `> `) hangs in the indentation, where the bullet was, as far as there is room. So a caret that goes through a list moves nothing. The box of a task becomes `[ ]` in its place. The bar of a quote, the panel of code and the height of a heading stay. A block of another kind is revealed whole, and is shown as it is written, from its indentation on.
+
+- Syntax is faint. The text in it keeps its style, a formula is in the type of code, and a link covers all of its source.
+- **`Input::reveal`** works like a selection, and in `Live` only. A read-only view that offers it is one in `Live`.
+
+### Tables
+
+**A cell is a unit of the text, or several with `<br>`,** in the order of the source. What is new is its place: until now the rows of a block stood one below the other. Now a block can have a *grid:* the edges of the columns, and for each row of the table its height and the rows of text in each cell. Five questions depend on it, and nothing else does:
+
+| Question | In a table |
+|---|---|
+| Which row of text is at a point | By its height the row of the table, by its distance from the left the cell, and in it by its height again |
+| `Up`, `Down` | In the cell; from its first or last row on to the next row of the table, into the cell at `x` |
+| Into a block from above or below | The first or the last row of the table, and there the cell at `x` |
+| What is on screen | The rows of the table that are, and in them the rows of text that are |
+| The first line on screen | The first one of these in the text |
+
+`Left`, `Right`, `Next` and `Previous` go by the text, so from the end of a cell into the next one.
+
+- **A cell that the source does not have,** at the end of a short row, is drawn empty and has no stop. It would have the same place as the end of the cell before it, and what is typed there would go into that one. An empty cell between two `|` has a stop, in the middle of its blanks.
+- **The delimiter row and cells beyond the header** are not shown. A caret in them is in no cell, so the whole table is source.
+- **A cell that is source** shows everything between its `|`, blanks included, so that a blank can be typed at its end. Those before the text hang in the padding.
+
+**The columns.** Each has the width that it needs for every cell in one row, if they fit together. If not, the widest ones give way: there is one level, no column is wider than that, and those that need less keep what they need. No column goes below its longest word, unless even these do not fit together; then the same rule goes by the longest words, and what is too long is cut like any word. A formula or an image counts as a word, and becomes smaller with its column. So no table is wider than the text and nothing scrolls sideways, on a phone neither. O(cells + columns × log columns), and each cell is shaped once.
+
+**The rows.** In a row of the table, the first rows of text stand on one baseline, as in LaTeX's `tabular`. The header is bold. A column whose delimiter has no `:` follows the direction of each text.
+
+### Images and diagrams
+
+**An image in the text is an object** as wide as it is, or smaller if its row is narrower. It stands on the baseline. A diagram stands alone in the middle of its line, like a display formula. While its size is not known, either has that of `Metrics::placeholder`.
+
+| State | An image shows | A diagram shows |
+|---|---|---|
+| `Wanted`, `Loading` | A box of the size for these | The same |
+| `Ready` | A box of its size | The same |
+| `Blocked` | Its alternative text and, faint, its address | Its source, as code |
+| `Failed` | Its source, marked as an error | The same |
+
+It is one object in each state, so a `hit` names it for a gesture. An address or a source of an image is cut after 256 characters, with `…`: an image can be written as megabytes of `data:`.
+
+**An entry begins when a view shows it,** in `update` or in `advance`. An image in a line that is source has none, so typing an address asks for no file. Each block that shows an entry holds it, and so does a preview. `wanted` lists the entries of the document that are held and still `Wanted`. One that nobody holds stays for an undo; of these the last 1,024 are kept.
+
+**A height that waits for a size** is no estimate, since laying out the block again would not help. It is counted by itself: `remaining` leaves it out, and `exact` is false.
+
+**A new state** is seen by the next update of every view, which then looks at the blocks that show the entry, O(blocks). Without a new state this takes O(1).
+
+### Previews
+
+**The companion is the object laid out by itself:** the same function with the same inputs, only that nothing is source and nothing else of the block is shown. So its numbers, its links and its places in the source need no code of their own.
+
+- **Every display formula has one,** also in the middle of a paragraph. It stands below the last line of the source of its object, and the block has room for it there.
+- **The float** belongs to a formula in a line. It begins at the left end of the source in the row beside it, and is moved to the left, or made smaller, if it does not fit. It keeps its side while it fits there; if neither side has room, it is below.
+- **"Inside"** counts both ends of the object: a click on a formula puts the caret at one of them, and so does typing the last `$`.
+
+**When it is made anew.** A preview knows the source and the time of its last try. If the source is the same, everything else applies at once: a number, a size, a setting. If it is another one, there is a new try as soon as the interval since the last one is over, and `next_update` is that time. So the first change after a pause is shown at once, there is at most one try in an interval, and the last change is always shown. The interval is one constant, 100 ms until 6a has tried it.
+
+`now` is only compared with earlier values of itself. One that is before the last try counts as after the interval, so a clock that was set back stops no preview.
+
+| The last try | Shown | State |
+|---|---|---|
+| Drew something | It | `Current`, or `Waiting` if the source is another one by now |
+| Is a diagram without a result | The last good one, or a box of the size for these | `Waiting` |
+| Drew nothing | The last good one | `Dimmed` |
+| Drew nothing, and there is no good one | A mark, one line high | `Failed` |
+| Is an empty formula, or a diagram that is `Blocked` | No preview | |
+
+**After an edit it is the same preview** if its object, brought along by `Document::map`, meets the new one and is of the same kind. If not, it begins anew.
+
+While a diagram is typed, only the newest try counts. An answer for an earlier one changes nothing on screen.
+
+Composition is not an input yet ("Open: composition"), so what it does to the float comes with it.
+
+### While the pointer is down
+
+**The update does not take the new inputs,** and that is all: the selections that reveal, the main selection of the previews, the table of the numbers and the states of the images stay those of the last update. What depends on them stays by itself, and what comes into view is laid out with them.
+
+- **The states** of images can change meanwhile, by the host or for another view. So at the press the view notes the ones that its blocks show, O(blocks). One that comes into view and is not among them has its state of now, which is then noted too.
+- **An edit by somebody else** moves the selections by `Document::map`. The table of the numbers goes by the place in the list of formulas, so it is carried over: the formulas of the blocks that stayed keep their numbers, and others have none.
+- **New macros** end the hold for the numbers, since every formula is another one then.
+- `exact` is false while a new table waits for the release.
+- If the way from the last text is too long, the update takes the new inputs. The next one with the pointer down holds what this one showed.
+
+### Tests of R5
+
+- **The parts against a plain second reading** that marks lines one by one until nothing changes, over random texts and selections. Nothing is shown in half, and a paragraph with everything revealed shows its source.
+- **Every place** in a revealed block, a table and a cell has a caret and a name that leads back, by the tests of R3 with random selections. The row at a point of a table is found by a plain search over all rows.
+- **The columns** against a search for the level by halving.
+- **What is on screen equals what a new view shows** after any edits, movements, selections, states of images and settings, if no pointer is down and no preview waits or is dimmed.
+- **While the pointer is down,** the view equals one that got the selections, sizes and numbers from before the press.
+- **The time** against a plain second model over random clocks: at most one try in an interval, `next_update` is later than `now`, and a host that only follows `next_update` sees the last change after one call.
+- The sequences B3, B4, "A caret between the cells" and "Image B in the place of image A".
+- Negative controls: planted defects, as for R3 and R8.
+
+## R4, R6 and R7
 
 Each gets its section here before its code. What is fixed now:
 
-- **R5:** a pure function of the inputs. The preview interval is one constant, set by trial.
 - **R6:** breaking is compared with a plain reference over random heights. Every page takes at least one line or object, so no input makes empty pages without end. Columns, zoom and scrolling are a map from page to screen and never reach the breaker.
 - **R7,** after R3: the gate cases of ADR 0022 ("Delimiter conversion", "Edits").
 
