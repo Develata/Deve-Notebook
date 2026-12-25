@@ -9,7 +9,7 @@ use redb::{
 use std::{
     cell::RefCell,
     collections::BTreeMap,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     os::unix::fs::{MetadataExt, symlink},
 };
 
@@ -328,12 +328,28 @@ fn pre_p2b_store_is_refused_and_left_logically_untouched() {
         Err(InitError::Card(_))
     ));
     let record = p.record();
+    let file = p.store.join("ledger.redb");
+    let sums = p.store.join("ledger.sums");
+    let legacy = include_bytes!("../../tests/fixtures/pre-p2b.bin");
+
+    // Replacing only the database leaves a table for a different store.
+    // D119 refuses this pair before checking the schema and leaves it intact.
+    fs::write(&file, legacy).unwrap();
+    let original = fs::read(&sums).unwrap();
+    let (out, trace, signed) = trace_create(&p, false, false);
+    assert!(matches!(
+        out,
+        Err(InitError::Store(StoreError::StoreCorrupt(_)))
+    ));
+    assert_eq!((trace.sends.len(), trace.card_calls, signed), (0, 0, 0));
+    assert_eq!(p.record(), record);
+    assert!(fs::read(&file).unwrap() == *legacy);
+    assert_eq!(fs::read(&sums).unwrap(), original);
+
     let install_fixture = || {
-        fs::write(
-            p.store.join("ledger.redb"),
-            include_bytes!("../../tests/fixtures/pre-p2b.bin"),
-        )
-        .unwrap();
+        // The actual pre-P2b store predates the checksum table.
+        fs::remove_file(&sums).unwrap();
+        fs::write(&file, legacy).unwrap();
     };
     // Compare logical contents: redb 5.0.0 rewrites the header on open (S1 §1 erratum; page_manager.rs:1479) and commits allocator state on close (db.rs:2170).
     let snapshot = || store_snapshot(&p.store);
@@ -344,7 +360,15 @@ fn pre_p2b_store_is_refused_and_left_logically_untouched() {
             matches!(out, Err(InitError::Store(StoreError::DerivedMissing))),
             "{out:?}"
         );
-        let after = snapshot();
+        // redb opened soundly before the schema check refused this store.
+        // Its close writes one new derived file. Compare every other file.
+        let mut after = snapshot();
+        let table = after
+            .files
+            .remove(OsStr::new("ledger.sums"))
+            .flatten()
+            .unwrap();
+        assert!(!table.is_empty());
         assert_eq!(after.files, before.files, "{mode}: store files changed");
         assert!(
             after.tables.keys().all(|name| !name.starts_with("reach_")),

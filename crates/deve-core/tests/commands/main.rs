@@ -6,6 +6,7 @@ mod bootstrap;
 #[path = "../../../deve-ledger/tests/common/mod.rs"]
 mod common;
 mod control;
+mod damage;
 mod decode;
 mod deletions;
 mod edit;

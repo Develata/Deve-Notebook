@@ -2,7 +2,7 @@
 
 use super::disk::{Key, ReadRows, Tab, Value};
 use super::probes::{decode_kept, dependencies};
-use super::{ErrorClass, Result, Store, StoreError, bytes};
+use super::{Result, Store, StoreError, bytes};
 use crate::{State, rules::OpKind};
 use deve_model::{ActorId, Frontier, Grant, Op, OpId, Payload, SignerKey};
 use redb::{ReadableDatabase, ReadableTable};
@@ -137,12 +137,11 @@ impl Store {
         run: impl FnOnce() -> std::result::Result<T, IdentityError>,
     ) -> std::result::Result<T, IdentityError> {
         self.active()?;
-        let result = run();
-        self.stopped.set_if(matches!(
-            &result,
-            Err(IdentityError::Store(error)) if error.class() == ErrorClass::Corrupt
-        ));
-        result
+        let result = match run() {
+            Err(IdentityError::Store(error)) => Err(error),
+            other => Ok(other),
+        };
+        self.stopped.read_result(result)?
     }
 
     /// Inspect only the first primary row of each relevant table. All four

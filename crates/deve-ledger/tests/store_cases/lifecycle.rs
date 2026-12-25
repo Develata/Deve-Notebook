@@ -16,6 +16,11 @@ fn initialized(path: &Path, options: Options<'_>) -> Store {
 }
 
 fn overwrite_meta(path: &Path, key: &[u8], value: &[u8]) {
+    // This edit models what a writer could commit through redb alone.
+    let sums = path.join("ledger.sums");
+    if sums.try_exists().unwrap() {
+        std::fs::remove_file(sums).unwrap();
+    }
     let db = Database::open(path.join("ledger.redb")).unwrap();
     let txn = db.begin_write().unwrap();
     txn.open_table(META).unwrap().insert(key, value).unwrap();
@@ -132,6 +137,46 @@ fn open_refusals_and_create_cleanup() {
     ));
 }
 
+#[test]
+fn a_full_disk_during_initialization_retains_the_cause() {
+    use deve_ledger::store::damage::{Damage, trace};
+    let attempt = |plan: &[(usize, Damage)]| {
+        let dir = Directory::new();
+        let (result, seen) = trace(plan, || {
+            Store::create(
+                &dir.0,
+                &descriptor(),
+                repo("R1"),
+                Options::default(),
+                NO_TIME,
+            )
+        });
+        if plan.is_empty() {
+            result.unwrap().close().unwrap();
+        } else {
+            assert_eq!(seen.hits, 1);
+            let error = result.err().expect("a failed write cannot open the store");
+            let cause = match &error {
+                StoreError::Io(e)
+                | StoreError::Redb(redb::Error::Io(e))
+                | StoreError::Commit(redb::CommitError::Storage(redb::StorageError::Io(e))) => e,
+                _ => panic!("first cause lost at write {}: {error:?}", plan[0].0),
+            };
+            assert_eq!(cause.kind(), std::io::ErrorKind::StorageFull);
+            assert!(!dir.0.join("ledger.sums").exists());
+            // A failure after publication must leave a complete store.
+            initialized(&dir.0, Options::default()).close().unwrap();
+        }
+        seen.reread
+    };
+    let mut ordinals = attempt(&[]);
+    ordinals.insert(1);
+    assert!(ordinals.len() > 1);
+    for ordinal in ordinals {
+        attempt(&[(ordinal, Damage::Full)]);
+    }
+}
+
 /// Every table definition is fixed, so a stored table of other types or of
 /// another kind is damage, at an open and at a recovery.
 #[test]
@@ -142,6 +187,11 @@ fn a_table_of_another_definition_is_corruption() {
         let directory = Directory::new();
         let path = &directory.0;
         initialized(path, Options::default()).close().unwrap();
+        // This edit models what a writer could commit through redb alone.
+        let sums = path.join("ledger.sums");
+        if sums.try_exists().unwrap() {
+            std::fs::remove_file(sums).unwrap();
+        }
         let db = Database::open(path.join("ledger.redb")).unwrap();
         let txn = db.begin_write().unwrap();
         assert!(txn.delete_table(ALIASES).unwrap());
@@ -247,7 +297,7 @@ fn publication_races_create_one_bound_store() {
             .map(|f| f.unwrap().file_name())
             .collect();
         files.sort();
-        assert_eq!(files, [".ledger.redb.lock", "ledger.redb"]);
+        assert_eq!(files, [".ledger.redb.lock", "ledger.redb", "ledger.sums"]);
     }
 }
 

@@ -5,6 +5,9 @@
 #[allow(dead_code)]
 mod common;
 
+#[path = "cli_recover/check.rs"]
+mod check;
+
 use common::{
     Fixture, Running, WAIT, async_test, deve, failed,
     host::{grant::grant, raw_to, result},
@@ -146,6 +149,11 @@ fn serves(f: &Fixture, call: &Call<'_>, receipt: &Receipt) {
 }
 
 fn edit_store(f: &Fixture, edit: impl FnOnce(&redb::WriteTransaction)) {
+    // This edit models what a writer could commit through redb alone.
+    let sums = f.store.join("ledger.sums");
+    if sums.try_exists().unwrap() {
+        std::fs::remove_file(sums).unwrap();
+    }
     let db = Database::open(f.store.join("ledger.redb")).unwrap();
     let txn = db.begin_write().unwrap();
     edit(&txn);

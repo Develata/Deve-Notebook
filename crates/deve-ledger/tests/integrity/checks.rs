@@ -25,6 +25,51 @@ pub(super) fn stopped<T>(answer: Result<T, StoreError>) {
 }
 
 #[test]
+fn rebuild_propagates_an_invalid_generation_or_missing_frame_and_stops_all_handles() {
+    let world = World::build();
+    for bad_generation in [true, false] {
+        let dir = Directory::new();
+        let options = hot_options(u64::MAX);
+        let mut store = start(&dir, options);
+        seed(&mut store, &world, &["g1", "c0", "t0"]);
+        let reader = store.reader();
+        reader.initialized().unwrap();
+        let reason = if bad_generation {
+            store
+                .test_edit_raw_row("counters", b"generation", Some(&[1, 2]))
+                .unwrap();
+            "field width"
+        } else {
+            store
+                .test_remove_log(Target::Doc(first_doc(&world)), 0)
+                .unwrap();
+            "dag_log"
+        };
+        corrupt(store.rebuild_derived(), reason);
+        stopped(store.initialized());
+        stopped(reader.initialized());
+        stopped(reader.at_cut(|_| Ok(())));
+        assert!(matches!(
+            store.identity_cut(&Cut::Tip, Grants::None),
+            Err(IdentityError::Store(StoreError::StoreStopped))
+        ));
+        stopped(store.text(&first_doc(&world)));
+        let wire = frame(world.get("tX"));
+        stopped(store.deliver(&wire, NO_TIME));
+        stopped(store.settle_entry(request(10), repo("R1"), [1; 32], &[&wire], NO_TIME));
+        stopped(store.rebuild_derived());
+        assert!(store.test_hot().is_empty());
+        store.close().unwrap();
+        // A logical error did not damage the physical image. A checksum
+        // table is no substitute for the offline rebuild's own checks.
+        assert!(dir.0.join("ledger.sums").exists());
+        for _ in 0..2 {
+            corrupt(Store::recover_derived(&dir.0, repo("R1"), options), reason);
+        }
+    }
+}
+
+#[test]
 fn integrity_i3_replay_candidate_requires_an_admitted_primary_record() {
     let world = World::build();
     for state in [

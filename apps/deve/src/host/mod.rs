@@ -323,6 +323,22 @@ pub fn recover(store: &Path, repo: RepoId) -> Result<(), StartFailure> {
     Store::recover_derived(store, repo, Options::default()).map_err(boot::store_failure)
 }
 
+/// Verify a private copy of a stopped store without changing the original.
+pub fn check(store: &Path, repo: RepoId) -> Result<(), StartFailure> {
+    Store::check(store, repo, |source| {
+        use crate::key_file::{Directory, check_private_file};
+        let dir = Directory::open_followed(&std::env::temp_dir())?;
+        if dir.inside(&[source])? {
+            return Err(io::Error::other("scratch directory is inside the store"));
+        }
+        let (mut name, file) = dir.create_temp(b".deve-check-")?;
+        name.remove()?;
+        check_private_file(&file)?;
+        Ok(file)
+    })
+    .map_err(boot::store_failure)
+}
+
 /// Run to completion on the calling thread, outside any async runtime.
 /// The entry must have a private umask (0077) before starting the host.
 pub fn run(config: Config, mut env: Env) -> Result<(), RunError> {

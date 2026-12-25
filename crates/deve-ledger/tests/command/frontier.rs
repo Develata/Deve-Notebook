@@ -22,6 +22,30 @@ fn admit(store: &mut Store, s: &Signed) {
     );
 }
 
+#[test]
+fn failed_control_membership_cannot_answer_from_a_partial_walk() {
+    let (_dir, mut store) = Database::create();
+    let world = World::build();
+    for name in ["g1", "c0", "t0"] {
+        admit(&mut store, world.get(name));
+    }
+    let head = world.id("t0");
+    store
+        .test_edit_raw_row("heights", &world.id("c0").0, None)
+        .unwrap();
+    let base = Frontier::from([head]);
+    let answer = store.settle_command(request("D1", 1), repo("R1"), [1; 32], CLOCK, |cut| {
+        cut.test_set_frontier_budget(0);
+        let mut included = cut.control_membership_l(&base, 0);
+        let first = included(world.id("g1")).unwrap_err();
+        assert_eq!(first.class(), ErrorClass::Corrupt);
+        assert!(matches!(included(head), Err(StoreError::StoreStopped)));
+        Err::<Prepared<'_, Plan<'_>>, _>(first)
+    });
+    assert!(matches!(answer, Err(StoreError::StoreCorrupt(_))));
+    assert!(matches!(store.initialized(), Err(StoreError::StoreStopped)));
+}
+
 // Independent reflexive closure, using only signed operation bodies.
 fn closure(cut: &ReadCut<'_>, f: &Frontier, replay: bool) -> BTreeSet<OpId> {
     let mut seen = BTreeSet::new();

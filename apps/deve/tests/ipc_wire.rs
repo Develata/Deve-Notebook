@@ -43,7 +43,6 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    fs,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -1295,8 +1294,6 @@ async fn ambiguous() {
 /// Every listing a page at a time, and a cursor the store no longer holds.
 async fn pages() {
     let f = Fixture::initialized();
-    let ledger = f.store.join("ledger.redb");
-    let before = f.base.path().join("before");
     let small = |config: &mut deve_app::host::Config, _: &mut deve_app::host::Env| {
         let units = &mut config.reads.units;
         (units.grants, units.nodes, units.view) = (1, 1, 1);
@@ -1313,7 +1310,7 @@ async fn pages() {
             .await;
         (node(doc), typed)
     };
-    fs::copy(&ledger, &before).unwrap();
+    let before = f.backup();
     let (token, listed) = {
         let host = f.start_with(small);
         let mut c = Conn::open(&host).await;
@@ -1372,7 +1369,7 @@ async fn pages() {
         (page.next.expect("two rows"), heads)
     };
     // The store put back to what it was before the listing's version.
-    fs::copy(&before, &ledger).unwrap();
+    f.restore(&before);
     let host = f.start();
     let mut c = Conn::open(&host).await;
     let at = At::Frontier(listed.into_iter().collect());
@@ -1405,7 +1402,6 @@ async fn subscribe(c: &mut Conn, call: &Call<'_>) -> u32 {
 /// Snapshots, commits of text and tree, and each way a cursor is refused.
 async fn streams() {
     let f = Fixture::initialized();
-    let ledger = f.store.join("ledger.redb");
     let host = f.start();
     let mut writer = Conn::open(&host).await;
     let doc = writer
@@ -1482,7 +1478,7 @@ async fn streams() {
     drop(host);
 
     // A store written over in place: its commit numbers are used again.
-    let backup = fs::read(&ledger).unwrap();
+    let backup = f.backup();
     let (cursor_, fingerprint) = {
         let host = f.start();
         let mut c = Conn::open(&host).await;
@@ -1495,7 +1491,7 @@ async fn streams() {
         let (at, fingerprint, _) = cursor(&c.push_to("commit.end").await);
         (at, fingerprint)
     };
-    fs::write(&ledger, backup).unwrap();
+    f.restore(&backup);
     let host = f.start();
     let call = resume(Scope::Tree, cursor_, fingerprint);
     let mut c = Conn::open(&host).await;

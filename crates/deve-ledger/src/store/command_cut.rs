@@ -338,6 +338,8 @@ impl<'cut> CommandCut<'cut> {
     }
 
     /// Probe higher heads first. On exhaustion try the map before walking the L past.
+    /// Return the first error to the caller of the cut. Further calls on this
+    /// query return `StoreStopped` because its walk may have been interrupted.
     pub fn control_membership_l<'a>(
         &'a self,
         base: &'a Frontier,
@@ -358,7 +360,7 @@ impl<'cut> CommandCut<'cut> {
         let mut heads = Vec::new();
         let mut above = BinaryHeap::new();
         let mut seen = HashSet::new();
-        move |id| {
+        let mut ask = move |id| {
             #[cfg(feature = "testkit")]
             if let Some(old) = &mut original {
                 return old(id);
@@ -399,6 +401,17 @@ impl<'cut> CommandCut<'cut> {
                 }
             }
             Ok(seen.contains(&id))
+        };
+        let mut failed = false;
+        move |id| {
+            if failed {
+                return Err(StoreError::StoreStopped);
+            }
+            // An error can come after a pop or halfway through adding a
+            // node's dependencies. Never resume from that incomplete queue.
+            let answer = ask(id);
+            failed = answer.is_err();
+            answer
         }
     }
 

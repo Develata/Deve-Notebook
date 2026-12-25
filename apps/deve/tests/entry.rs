@@ -193,6 +193,8 @@ fn cli_start_refused() {
         match code {
             Code::PinMismatch => f.repo.0[0] ^= 1,
             Code::SchemaUnsupported => {
+                // This edit models what a writer could commit through redb alone.
+                std::fs::remove_file(f.store.join("ledger.sums")).unwrap();
                 let db = redb::Database::open(&ledger).unwrap();
                 let txn = db.begin_write().unwrap();
                 let meta = redb::TableDefinition::<&[u8], &[u8]>::new("meta");

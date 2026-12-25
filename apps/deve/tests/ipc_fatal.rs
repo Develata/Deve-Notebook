@@ -386,6 +386,79 @@ fn ipc_redb_corruption_stop() {
 }
 
 #[test]
+fn ipc_damaged_page_stops_host() {
+    use std::fs;
+    use std::os::unix::fs::FileExt;
+    run(async {
+        let f = Fixture::initialized();
+        let before = prepare(&f).await;
+        let sent = before.write(&f, "accepted ");
+        let (request_id, digest) = request(&sent);
+        let host = f.start();
+        let head = committed(peer(&host).await.call(&sent).await.unwrap());
+        let expected = lookup(&mut peer(&host).await, request_id, digest).await;
+        assert!(matches!(expected, StatusOutcome::Receipt(_)));
+        drop(host);
+
+        // Damage the actual stored receipt, without a redb transaction.
+        // A read that trusts the page will report a request conflict.
+        let ledger = f.store.join("ledger.redb");
+        let bytes = fs::read(&ledger).unwrap();
+        let offsets: Vec<_> = bytes
+            .windows(digest.len())
+            .enumerate()
+            .filter_map(|(i, b)| (b == digest).then_some(i as u64))
+            .collect();
+        assert!(!offsets.is_empty());
+        let set = |byte| {
+            let file = fs::File::options().write(true).open(&ledger).unwrap();
+            for offset in &offsets {
+                file.write_all_at(&[byte], *offset).unwrap();
+            }
+            file.sync_all().unwrap();
+        };
+        let watch = Watch::default();
+        let host = f.start_cold(|_, env| env.hooks = Arc::new(watch.clone()));
+        set(digest[0] ^ 1);
+        let read = Call::RequestStatus(deve_model::wire::RequestStatus { request_id, digest });
+        let write = splice_call(&f, 201, before.doc, head, &[(0, 0, "queued ")]);
+        let (mut reader, mut writer) = queued(&host, &watch, &read, &write).await;
+        reader
+            .error(
+                Some("a"),
+                Error::StoreCorrupt(FatalDetail { outcome: None }),
+            )
+            .await;
+        reader.close(1011, "StoreCorrupt").await;
+        writer
+            .error(
+                Some("b"),
+                Error::StoreStopped(StopCause {
+                    cause: ErrorCode::StoreCorrupt,
+                }),
+            )
+            .await;
+        writer.close(1011, "StoreCorrupt").await;
+        watch.told_before_answer(&[1, 2], 1);
+        assert!(matches!(
+            stopped_by(host),
+            StoreError::StoreCorrupt("changed ledger block")
+        ));
+        assert!(!f.store.join("ledger.sums").exists());
+
+        // Undo only the injected bit. Restoring a backup here would hide
+        // an unwanted commit of the call that waited behind the read.
+        set(digest[0]);
+        assert_eq!(recorded(&f, &write), RequestStatus::Unknown);
+        let host = f.start();
+        assert_eq!(
+            lookup(&mut peer(&host).await, request_id, digest).await,
+            expected
+        );
+    });
+}
+
+#[test]
 fn ipc_read_io_stop() {
     run(async {
         let f = Fixture::initialized();

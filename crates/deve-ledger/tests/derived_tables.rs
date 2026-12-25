@@ -67,6 +67,11 @@ fn snapshot<const N: usize>(store: &Store, tables: [&str; N]) -> [TableRows; N] 
 }
 
 fn drop_tables(dir: &Directory, tables: &[&str]) {
+    // This edit models what a writer could commit through redb alone.
+    let sums = dir.0.join("ledger.sums");
+    if sums.try_exists().unwrap() {
+        std::fs::remove_file(sums).unwrap();
+    }
     let raw = Database::open(dir.0.join("ledger.redb")).unwrap();
     let txn = raw.begin_write().unwrap();
     for name in tables {
@@ -185,7 +190,15 @@ fn derived_recovers_pre_p5_store() {
     let dir = Directory::new();
     let file = dir.0.join("ledger.redb");
     fs::write(&file, include_bytes!("fixtures/pre-p5-store.redb.fixture")).unwrap();
-    let before = inspect_store_copy(&file, repo("R1")).unwrap();
+    // A writable redb inspection changes the header. Keep the inspection
+    // separate from the store and the checksums it will leave on close.
+    let inspect = || {
+        let copy = Directory::new();
+        let path = copy.0.join("ledger.redb");
+        fs::copy(&file, &path).unwrap();
+        inspect_store_copy(&path, repo("R1")).unwrap()
+    };
+    let before = inspect();
     let schema = before.tables["meta"]
         .iter()
         .find(|(key, _)| key == b"schema")
@@ -196,7 +209,7 @@ fn derived_recovers_pre_p5_store() {
         assert!(!before.tables.contains_key(table));
     }
     assert_refuses(&dir);
-    assert_eq!(inspect_store_copy(&file, repo("R1")).unwrap(), before);
+    assert_eq!(inspect(), before);
 
     let options = Options::default();
     Store::recover_derived(&dir.0, repo("R1"), options).unwrap();

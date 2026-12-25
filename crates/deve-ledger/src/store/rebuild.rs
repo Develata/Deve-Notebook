@@ -48,6 +48,7 @@ impl Store {
             #[cfg(feature = "testkit")]
             reverse_ready,
         );
+        let result = self.stopped.checked(result);
         self.write_exit(matches!(
             &result,
             Err(error) if matches!(error, StoreError::Commit(_))
@@ -67,6 +68,7 @@ impl Store {
             super::crash::barrier(Point::RebuildTreeInstall);
             Ok(tree)
         })();
+        let tree = self.stopped.checked(tree);
         self.write_exit(tree.is_err());
         self.tree = tree?;
         Ok(())
@@ -88,7 +90,8 @@ pub(super) fn rebuild(
         match read.open_table(Tab::Counters.definition()) {
             Ok(counters) => counters
                 .get(GENERATION)?
-                .and_then(|value| bytes::payload(value.value()).and_then(bytes::fixed).ok()),
+                .map(|value| bytes::fixed(bytes::payload(value.value())?))
+                .transpose()?,
             Err(redb::TableError::TableDoesNotExist(_)) => None,
             Err(other) => return Err(other.into()),
         }
