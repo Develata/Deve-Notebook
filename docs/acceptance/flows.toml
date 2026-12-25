@@ -6948,6 +6948,7 @@ tests = [
   { binary = "deve-ledger::delivery_read", test = "unrelated_commit_needs_no_records_or_later_rows" },
   { binary = "deve-ledger::delivery_read", test = "mixed_commit_skips_unrelated_bodies_and_replay_rows" },
   { binary = "deve-ledger::delivery_read", test = "missing_later_admission_preserves_position_and_heads" },
+  { binary = "deve-ledger", test = "store::tests::late_disk_failure_does_not_advance_delivery" },
 ]
 
 [[flows]]

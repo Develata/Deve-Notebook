@@ -291,3 +291,110 @@ fn errors_redb_finds_are_classed_as_its_own() {
     let overflow = StoreError::CounterOverflow.class();
     assert_eq!(overflow, ErrorClass::CounterOverflow);
 }
+
+#[cfg(feature = "testkit")]
+#[test]
+fn late_disk_failure_does_not_advance_delivery() {
+    use super::guard::Failure;
+    use deve_model::{NodeId, NodeKind, NodeRef, TreeMove};
+
+    for fault in [
+        Failure::from(io::Error::other("snapshot I/O")),
+        Failure::Corrupt("snapshot corruption"),
+    ] {
+        let dir = Directory::new();
+        let root_key = public_key(&[1; 32]);
+        let descriptor = Descriptor {
+            root_key,
+            nonce: [0; 16],
+        };
+        let repo = repo_id(&root_key, &descriptor.nonce);
+        let clock = || Some(42);
+        let mut store =
+            Store::create(&dir.0, &descriptor, repo, Options::default(), &clock).unwrap();
+        let mut grant = crate::decode_body(&grant_body(repo, root_key, 1))
+            .unwrap()
+            .op;
+        let Payload::Grant(g) = &mut grant.payload else {
+            unreachable!()
+        };
+        g.caps = Caps(Caps::TREE);
+        let deliver = |store: &mut Store, op: &Op, seed| {
+            let body = encode(op);
+            let frame = encode_frame(&body, &sign_op(&[seed; 32], &body));
+            assert_eq!(
+                store.deliver(&frame, &clock).unwrap(),
+                Response::New(State::Admitted)
+            );
+            crate::op_id(&body)
+        };
+        let id = deliver(&mut store, &grant, 1);
+        let reader = store.reader();
+        let groups = [(Target::Tree, BranchId::MAIN); 2];
+        let mut heads = reader.delivery_tip_heads(&groups).unwrap();
+        let at = heads.position();
+        let before = heads.heads().to_vec();
+        let create = Op {
+            rules: 1,
+            repo,
+            target: Target::Tree,
+            branch: BranchId::MAIN,
+            signer: public_key(&[2; 32]),
+            author: ActorId([3; 32]),
+            grant: Some(id),
+            intent: IntentId::from_u64(2),
+            parents: Frontier::root(),
+            auth_deps: [id].into(),
+            payload: Payload::Move(TreeMove {
+                child: NodeRef::New(NodeKind::Doc),
+                new_parent: NodeId::ROOT,
+                name: "new".into(),
+            }),
+        };
+        let added = deliver(&mut store, &create, 2);
+        // A successful control warms precisely the pages for this step.
+        let mut control = reader.delivery_heads(at, &groups).unwrap().unwrap();
+        let step = reader
+            .advance_delivery(&mut control)
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(step.admissions, [added]);
+        assert_eq!(step.before, [(0, Frontier::root()), (1, Frontier::root())]);
+        assert_eq!(step.position.number, at.number + 1);
+        assert_eq!(control.position(), step.position);
+        assert!(
+            control
+                .heads()
+                .iter()
+                .all(|h| h == &Frontier::from([added]))
+        );
+
+        // Model a concurrent failure recorded after admission. A cached read
+        // can succeed all the way to Stop::read_result.
+        let shared = store.stopped.clone();
+        let injected = fault.clone();
+        let result = with_point_observer(
+            move |p, _| {
+                if p == Point::ReaderSnapshot {
+                    shared.disk.set(injected.clone()).unwrap();
+                }
+            },
+            || reader.advance_delivery(&mut heads),
+        );
+        match (fault, result) {
+            (Failure::Corrupt(msg), Err(StoreError::StoreCorrupt(actual))) => {
+                assert_eq!(actual, msg)
+            }
+            (Failure::File(err), Err(StoreError::Io(actual))) => {
+                assert_eq!(actual.to_string(), err.to_string())
+            }
+            pair => panic!("unexpected result {pair:?}"),
+        }
+        assert!(matches!(
+            reader.initialized(),
+            Err(StoreError::StoreStopped)
+        ));
+        assert_eq!((heads.position(), heads.heads()), (at, before.as_slice()));
+    }
+}
