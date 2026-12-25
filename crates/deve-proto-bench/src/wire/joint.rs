@@ -78,26 +78,41 @@ fn read(host: &Host, owner: u32) -> Result<Option<Sample>> {
     // A single ps for both processes. Never rely on its output order.
     let ids = format!("{},{}", host.pid(), owner);
     let out = Command::new("ps")
-        .args(["-o", "pid=,rss=", "-p", &ids])
+        .args(["-o", "pid=,rss=,state=,vsz=", "-p", &ids])
         .output()?;
     ensure!(out.status.success(), "ps did not report {ids}");
-    let rows = std::str::from_utf8(&out.stdout)?;
-    let rss = |pid| -> Result<u64> {
+    ps_pair(std::str::from_utf8(&out.stdout)?, host.pid(), owner)
+}
+
+#[cfg(any(not(target_os = "linux"), test))]
+fn ps_pair(rows: &str, server: u32, owner: u32) -> Result<Option<Sample>> {
+    ensure!(rows.lines().count() == 2, "expected two rows in ps");
+    let rss = |pid| -> Result<Option<u64>> {
         let mut fields = rows
             .lines()
-            .map(str::split_whitespace)
+            .map(str::split_ascii_whitespace)
             .find(|line| line.clone().next().and_then(|s| s.parse::<u32>().ok()) == Some(pid))
             .context("missing pid in ps")?;
-        fields
-            .nth(1)
-            .context("missing RSS in ps")?
-            .parse::<u64>()?
-            .checked_mul(1024)
-            .context("RSS overflow")
+        let kb = fields.nth(1).context("missing RSS in ps")?.parse::<u64>()?;
+        let state = fields.next().context("missing state in ps")?;
+        let vsz = fields.next().context("missing VSZ in ps")?.parse::<u64>()?;
+        ensure!(fields.next().is_none(), "extra field in ps");
+        // Darwin can show an exiting child (P_WEXIT) with no address
+        // space just before try_wait sees the exit. Never count that as
+        // zero, or accept a gap followed by another live reading.
+        if pid == owner && kb == 0 && vsz == 0 && matches!(state, "?E" | "?E+") {
+            return Ok(None);
+        }
+        ensure!(kb > 0 && vsz > 0, "missing memory in ps for {pid}");
+        Ok(Some(kb.checked_mul(1024).context("RSS overflow")?))
+    };
+    let host_rss = rss(server)?.context("missing host memory")?;
+    let Some(unlock_rss) = rss(owner)? else {
+        return Ok(None);
     };
     Ok(Some(Sample {
-        host_rss: rss(host.pid())?,
-        unlock_rss: rss(owner)?,
+        host_rss,
+        unlock_rss,
         ..Sample::default()
     }))
 }
@@ -278,6 +293,37 @@ mod tests {
         for bad in [pair(0, 5), pair(4, 0), pair(u64::MAX, 1)] {
             assert!(peaks(&[pair(4, 5), bad]).is_err());
         }
+    }
+
+    #[test]
+    fn macos_can_report_an_exiting_child_before_wait() {
+        let rows = "62608 17776 S 488807696\n63433 0 ?E 0\n";
+        assert!(ps_pair(rows, 62608, 63433).unwrap().is_none());
+        let live = " 63433 7 S 9999\n 62608 23 R+ 23456\n";
+        let sample = ps_pair(live, 62608, 63433).unwrap().unwrap();
+        assert_eq!((sample.host_rss, sample.unlock_rss), (23 * 1024, 7 * 1024));
+    }
+
+    #[test]
+    fn missing_mac_memory_in_any_other_state_fails() {
+        for row in [
+            "63433 0 S 0",
+            "63433 0 ?E 100",
+            "63433 0 ?E",
+            "63433 0 ?E ?",
+            "63433 0 ?E 0 trailing",
+            "63433 0 unknown 0",
+            "63433 1 R 1\n63433 0 ?E 0",
+            "63433 0 ? 0",
+            "63433 0 R 2",
+            "63433 1 S 1\n8 0 ?E 0",
+            "",
+        ] {
+            let rows = format!("62608 17776 S 488807696\n{row}");
+            assert!(ps_pair(&rows, 62608, 63433).is_err(), "{row}");
+        }
+        let rows = "62608 0 ?E 0\n63433 32 R 32\n";
+        assert!(ps_pair(rows, 62608, 63433).is_err());
     }
 
     #[test]
