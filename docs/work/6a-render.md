@@ -639,6 +639,14 @@ Outside of this section three names depend on it: `Place` in `caret`, `Hit::at` 
 | Break | A soft break, a hard one, `<br>`, or the end of a line of code |
 | Math, Footnote | One object, U+FFFC in the displayed text |
 
+**Task markers without body text (R7 follow-up).** A list marker can be
+on a line of its own before the brackets. comrak 1.4.0 removes a paragraph
+that contains just a task box. It counts EOF as a separator too. R1 puts
+back that paragraph on the line of the brackets. A space, tab, CR, LF
+or CRLF after them gives a task box. At EOF, ADR 0022 §4 gives ordinary
+bracket text inside the list item. The container and the task mark are
+decided together, so the displayed object and the syntax command agree.
+
 **The mapping is checked, not trusted.** The displayed text of every text node, code span, formula and code block is rebuilt from the source and compared with what comrak says. If a block fails, it is shown as source and counted. The tests require the count to be zero on all their inputs.
 
 ### Where the product differs from comrak
@@ -1371,7 +1379,8 @@ enum SyntaxError { Range, NotTask, NotItem, NonIdempotent }
   check. Another document wins over another revision. An empty edit list
   needs no edit, undo entry or new revision. The host decides where to put
   the caret and checks the ledger base separately.
-- A task uses exactly the `Object.range` of a parsed task box. Its target
+- A task uses exactly the `Object.range` of a parsed task box, including
+  when the box is the only content and is followed by whitespace. Its target
   changes just the byte inside the brackets. A checked `[X]` stays upper
   case when the target is true. Plain brackets and overlaps such as `[xx]`
   are refused.
@@ -1471,6 +1480,25 @@ their named tests. They allowed an old revision, rewrote the entire task
 box, repeated a list prefix, joined inside a text argument, ignored
 changed TeX, or accepted a failed second pass. The restored sources
 matched the originals before the test run.
+
+**Task box follow-up, same day.** Two failures were reproduced. A marker
+at EOF admitted a check, and a legal empty task with a trailing space
+had no object in Live. `src/source/tests/dialect.rs` checks the bracket text,
+the ordinary item, the task range for each separator, and comrak alone
+as a control. `src/tests/shown.rs` takes the range of the actual Live
+and Preview object through `set_checked`, including before another item
+and above a nested list. `tests/syntax.rs` checks refusal at EOF and
+the one-byte change with a separator. The rule is in R1 alone.
+
+After both repairs, 338 library tests and 26 integration tests passed,
+including 19 public syntax and conversion tests. The 15 ignored heavy
+tests were left out. Clippy and formatting passed for this package.
+
+```bash
+cargo test --locked -p deve-render --lib --test syntax --test conversion --test document --test no_ambient_state --no-fail-fast
+cargo clippy --locked -p deve-render --lib --tests -- -D warnings
+cargo fmt -p deve-render --check
+```
 
 These are renderer checks. Exact edit ranges show that body characters
 outside the seams are untouched. Actual authors, Frontier, submission
