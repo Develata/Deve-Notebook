@@ -59,7 +59,7 @@ A **remembering disk** stands between redb and the file. It is a `StorageBackend
 | Open after a clean close | the table is read, and the directory synced |
 | Open after a crash | redb's repair as today, which walks the file up to three times, and a checksum for each block it reads |
 
-Neither time nor memory was measured (D68).
+The [measurement below](#execution-and-resource-check) records the costs of a single workload.
 
 ## Why it is enough
 
@@ -210,10 +210,65 @@ cargo test --locked -p deve-ledger -p deve-core --features deve-ledger/store,dev
 cargo test --locked -p deve-ledger --features store,testkit,store-metrics --test store_reference -- a_full_disk_during_initialization --nocapture --test-threads=1
 ```
 
-Matrix lint checks the binding only. Linux, complete crate and workspace suites, lane execution and completion of the joint review are for integration. Commit, open, close and memory measurements are reserved for acceptance. For `B` ledger blocks, the checksum payload is `16 × B` bytes and the file holds `16 × (B + 1)` bytes including its checksum. This excludes allocator overhead, temporary resize space, I/O buffers and scratch for unaligned requests.
+Matrix lint checks the binding only. For `B` ledger blocks, the checksum payload is `16 × B` bytes and the file holds `16 × (B + 1)` bytes including its checksum. This excludes allocator overhead, temporary resize space, I/O buffers and scratch for unaligned requests.
 
 ### The old-store check, 2026-12-25
 
 Qwen4-Max via Qoder (xhigh requested) read the code and its H1–H3 arguments together, including the follow-up through `c54e15564`. The reviewer found no remaining blocker in the supplied code under those hypotheses. The review was static. Resource and environment checks need execution. On macOS arm64, `check --no-reuse --row ipc_damaged_page_stops_host` ran the required host case at that commit. An independent read checked the one binding, pass record and JUnit report.
 
 The wider Linux arm64 run exposed a mismatch in P4b's pre-P2b fixture. Repeating it on macOS gave the same `StoreCorrupt`. It had put a pre-P2b database next to the new store's checksum table. The test now checks that this pair is refused and both files remain byte-for-byte intact. It then installs the old database without a table for each of the three original opens. They must give `DerivedMissing` and preserve every table, row and other file, as in [P4b](2-p4b.md). The redb open itself succeeded in these cases. Closing it adds the new checksum file. The 15 initialization tests and `cargo clippy --locked -p deve --all-targets -- -D warnings` passed on macOS arm64. This changes the test alone.
+
+### Execution and resource check
+
+On 2026-12-25 at `8c94520ae`, macOS arm64 passed 2,064 tests with 31
+ignored in the command below. On Linux arm64 the same packages at
+`c54e15564` had 2,063 passes, one failure (the old-store fixture above)
+and 31 ignores. At the fix, the Linux library selection passed 375 with
+two ignored, including the repaired fixture among the passes. A separate
+selection of 50 named tests for [P8](2-p8.md#execution-of-the-cited-tests)
+passed. The selections overlap the wider run. Each platform also ran
+`check --no-reuse --row ipc_damaged_page_stops_host` at the fix. An
+independent check bound each result to its sole test and JUnit report.
+This leaves the full integration gates to run.
+
+```sh
+cargo test --locked --no-fail-fast -j 3 -p deve-ledger -p deve-core -p deve \
+  --features deve-ledger/store,deve-ledger/testkit,deve-ledger/store-metrics \
+  -- --test-threads=4
+```
+
+The resource probe ran once on macOS arm64, AC, low power mode off.
+Two release builds of the ledger with `store` alone each opened a
+fresh clone of spike 2's 1,140,854,784-byte ledger without a table
+(SHA-256 `e7092df53afea7ae2d5a3976804d152c05077c7141169a3eb90a9a60a390f8f7`).
+Each used default options, closed, reopened and delivered S2's first
+355-byte frame. The operation went from absent to newly admitted.
+It was still admitted on the next open. Times are in ms, from entry
+to return of each call. The earlier build ran first.
+
+| Operation | Before, `6fb684615` | With D119, `8c94520ae` |
+|---|---:|---:|
+| First open, no checksum file | 88.391 | 3,584.981 |
+| Close without delivery | 18.344 | 31.672 |
+| Open after that close | 26.819 | 95.397 |
+| Deliver | 8.187 | 8.656 |
+| Close after delivery | 12.859 | 29.698 |
+| Open after delivery | 25.744 | 94.947 |
+| Final close | 13.154 | 30.825 |
+
+There were 278,529 blocks. The payload occupies 4,456,464 bytes. The
+file had the expected 4,456,480 bytes after each close. An independent
+reader checked its trailing checksum and all 227,938 remembered blocks
+at the end. The other 50,591 entries were unseen. Each open left
+the table absent and each close left no temporary file.
+
+The increase in live allocations across the second open was 50,414,454
+bytes before and 54,871,205 after, a difference of 4,456,751. Across
+all calls the respective peaks were 50,823,119 and 74,471,935 bytes
+counted through Rust's global allocator. The process peaks reported
+by `/usr/bin/time -l` were 68,698,112 and 190,693,376 bytes RSS.
+The allocator counts requested sizes. They exclude allocator overhead,
+other mappings and the file cache. The first open with D119 had to
+check the file in full. These single observations give no latency
+percentile or host memory bound. A post-crash open on the final host
+needs its own measurement.
