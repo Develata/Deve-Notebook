@@ -141,10 +141,11 @@ impl Clone for TreeView {
 
 /// The estimated bytes of a [`MoveTree`].
 ///
-/// The formula is derived in `docs/work/2-p5.md` ("The tree's own charge")
-/// from the layout of the tree's containers. With `h` the bytes that dropping
-/// the tree frees, it is at least `h` and at most `2,340 + 3h`.
-/// `tests/tree_charge.rs` holds both bounds.
+/// On the pinned 64-bit build, a tree that frees `h` bytes on drop is
+/// charged between `h` and `2,340 + 3h`. The proof in `docs/work/2-p5.md`
+/// ("The tree's own charge") assumes a cover list limit of 1 to 8 moves.
+/// Production uses 8. See `tests/tree_charge.rs` for both bounds and the
+/// counterexamples with the test limit set to 0 or 64.
 struct TreeCharge {
     /// The sum so far but for the log's entries, or `None` after an overflow.
     bytes: Option<u64>,
@@ -173,9 +174,9 @@ impl TreeCharge {
         self.bytes?.checked_add(self.log.checked_mul(184)?)
     }
 
-    /// The charge of a clone of the tree. Every map keeps its shape, every
-    /// list and name loses its spare room, and so does the log, which then
-    /// doubles from its length, not from a power of two.
+    /// Nonempty maps keep their shape. An empty map loses any retained leaf.
+    /// The clone's lists, names and log have no spare room. The log grows
+    /// from its length, with a minimum capacity of four on growth.
     fn of_clone(&self) -> Self {
         Self {
             log: self.moves,

@@ -247,16 +247,33 @@ Of `251aa0030`, by `gpt-6.3-astra`, read-only; it ran nothing. It finds no count
 | 1 | The argument beside the limit is false for one wrong answer about a **move** of a long cover: it can surface later, or never | Corrected in `cover.rs`, `apply_checked.rs` and `2-p2d.md`. `apply_checked_tree_wrong_member_of_a_long_cover` holds both cases: nine stored and eight found, and a move wrongly left out that nothing notices. D121's limit stays |
 | 2 | The search for the newest covered move reads later moves too | The bound is O((P + E + b + log n) log n), and at most O(log n) later moves are read. The test counts the timestamps read, so a linear search from the end fails |
 | 3 | A clone that grows is charged too little: its log is full and doubles from its length | The charge follows the log's capacity, and a clone starts at the number of moves. Tested at each size around a doubling. The lists of intents and of reverts have no such effect |
-| 4 | More trees than the three named ones are charged over twice their heap | One bound for every tree, `2,340 + 3 × heap`, proved from full nodes, in place of the exceptions. The review's case is a shape: 9,268 for 4,432 |
+| 4 | More trees than the three named ones are charged over twice their heap | One bound for every production tree, `2,340 + 3 × heap`, proved from full nodes, in place of the exceptions. The review's case is a shape: 9,268 for 4,432 |
 | 5 | The lemma is false for an empty map, which keeps its leaf | Stated for N ≥ 1. The map is charged for every move there was, which covers the leaf. `tree_charge_covers_an_emptied_map` |
 | 6 | 80 in place of 96 for a target is a fault | The claim is withdrawn. `tree_charge_counts_the_lists_of_reverts` catches it: 129 reverts of 256 undos |
 | S | The high counts need 64 bits, and the sums at the ends of covers were not run with them | Gated, and the sweep over the ends is a function of its own, run with ends past 2³² |
 
-**One check for the charge** that does not depend on shapes thought of by hand: `tree_charge_bounds_generated_histories` holds both bounds after every step of 2,000 histories, with clones in between and IDs in the worst order for the maps. It fails on the formula before finding 3, on a move charged 600 and on a `Revert` charged 400. It does not catch an `Undo` charged 750 in place of 800, which the shapes do.
+**Generated histories.** At `d073b3b55`, `tree_charge_bounds_generated_histories` checked a cold prefix and each subsequent step of 2,000 histories, with clones and four orders of IDs. The events inside the prefix had no individual checks. The test failed on the formula before finding 3, on a move charged 600 and on a `Revert` charged 400. It did not catch an `Undo` charged 750 in place of 800, which the shapes do.
 
 **Controls,** 23, restored and compared, all caught: the 11 of the first review, and 12 new ones: a linear search from the end; the sweep in 32 bits, and not added up; a clone charged as its source; the log's doubling left out; a move charged 600, and 1,000 (against the upper bound); a name counted once; the first `Undo` not charged; the empty tree charged 1,000; a `Revert` charged 400; no inner nodes for parents.
 
 **Gates,** on macOS: fmt, both clippies of the workspace and three of single crates with their features, and the tests of the changed crates and of `deve-core`, which reads the charge: `deve-crdt` 366, `deve-ledger` 804 with `store-metrics`, `deve-core` 382. **Still to run,** when the machine is free: the workspace tests, the heavy suites of `deve-crdt` and `deve-ledger`, and the matrix `check`.
+
+### Tree charge follow-up (2026-12-25)
+
+Codex reviewed the tree at `d073b3b55` and reproduced the findings on `cbdba9394`, where both kernels share the test switch in `listed.rs`. The production tree uses `K = 8`. The [proof](../work/2-p5.md#the-trees-own-charge-2026-12-22) covers `1 ≤ K ≤ 8` on the pinned 64-bit build. The tests still allow every limit for differential replay.
+
+- **Empty maps.** Create one node and undo it. Dropping the incrementally updated view freed 6,273 bytes, and dropping the cold load freed 5,289. Their difference is exactly the 984-byte leaf retained after removal. Both clones freed 4,641 bytes. The 648 bytes saved over a cold load are three spare slots each in the log and intent list. Only the log changes the charge, by 552 bytes.
+- **Every transition.** Adding a count of individual checks to the old test failed on one creation with prefix length one. It checked zero transitions. The new test begins empty, checks each step, loads the chosen prefix independently, compares placements and continues from that cold view. It also checks every clone and compares each running count against the bytes actually freed.
+- **Test limits.** The same tree can cost more than its charge when tests change the representation. Each row compares drops with the same event IDs, using allocator request sizes on the test thread.
+
+| History | Charge (B) | Drop at K = 8 (B) | Test override | Drop with override (B) |
+|---|---:|---:|---:|---:|
+| 64 moves of one intent, 64 undos in a line | 158,812 | 96,942 | 64 | 221,870 |
+| 2,850 creations with separate intents, one undo each, one revert of all | 7,353,424 | 7,172,196 | 0 | 7,354,596 |
+
+At 64 each cover replaces a 96-byte box with 2,048 bytes of IDs. At zero each singleton replaces one 32-byte ID with a 96-byte box. The second case uses chosen kernel IDs that split both inner nodes and leaves to keep the maps sparse. At K = 1 its drop matches K = 8. Neither test changes the production charge or the replay oracle.
+
+**Targeted verification on macOS arm64 with Rust 1.97.0.** `cargo test --locked --release -p deve-ledger --features store --test tree_charge` passed five tests on `cbdba9394`. Before correcting the claims, four checks failed as expected on the retained leaf in a clone, the skipped transition and the two test limits. With this follow-up seven tests passed, including 2,000 generated histories. `cargo fmt --all --check` and `cargo clippy --locked -p deve-ledger --features store --test tree_charge -- -D warnings` passed. The ignored 100,000-op suite, workspace tests and matrix were outside this run.
 
 ## N3: the text, built (2026-12-25, D114)
 
