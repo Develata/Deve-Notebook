@@ -181,7 +181,7 @@ pub enum Action {
 | `drafts`, `put_back`, `discard`, `earlier`, `put_in`, `discard_earlier` | ["Drafts"](#drafts) |
 | `view`, `version`, `selection`, `pending_text`, `access`, `closed`, `backup` | What to show, and what to ask before a window closes |
 
-Input that cannot be taken is refused with a reason (`InputError`) and changes nothing: the host cannot write, the session is over, the text is too long for one edit, or too much text is pending.
+Input that cannot be taken is refused with a reason (`InputError`) and changes nothing: the host cannot write, the session is over, the text is too long for one edit, too much text is pending, or a place is not in the text. A command that was computed for another version is refused too (["Commands"](#commands-e2)).
 
 **What a host must do:**
 
@@ -642,7 +642,7 @@ A line ends at LF, CR or CRLF, and at nothing else (ADR 0022 §2). `ropey` also 
 
 ADR 0022 §6: such a command is an intent for a state, and it changes only what the state needs. The renderer computes that. `apply` takes the version of the view that it was computed for, the replacements as ranges of UTF-8 bytes in that text, and where the caret goes.
 
-- **Another version is refused as `Stale`,** and nothing changes. The shell gives the renderer the new text and asks again. `Editor::version` is the number to give the renderer as its `TextRevision`.
+- **Another version is refused as `Stale`,** and nothing changes. The shell gives the renderer the new text and asks again. `Editor::version` is the number to give the renderer as its `TextRevision`. The version and the places are looked at first, so a document that cannot be written may answer `Stale` too.
 - **It is one edit and one step.** If there is nothing to replace, there is no edit and no step, and the open batch goes on. So an intent that is repeated does nothing, and a conversion that is rejected as a whole leaves nothing to undo.
 - **The caret** is either carried over the change like over one by others (`CaretTo::Carried`: ticking a task, converting), or it stays where it is, but behind what comes in there, and nothing is selected any more (`CaretTo::Behind`: Enter in a list). It is not "behind the last text that came in": when an empty item leaves its list, what changes is the indent before the caret, and the caret belongs behind the marker. R7's `Plan` does not say which. The shell knows the command it asked for, so it can say it.
 
@@ -657,7 +657,7 @@ ADR 0022 §6: such a command is an intent for a state, and it changes only what 
 | 3 | A line break ends the step, and goes with what follows | CodeMirror |
 | 4 | A paste is a step of its own | ["Batches"](#batches): any command ends the step |
 
-**Two accepted texts say different things.** ADR 0022 §2: a caret between CR and LF "snaps to before the CR". ["Positions"](#positions): after a change by others, a caret inside a cluster goes forward, so that it stays behind what the user typed. *Proposed:* both hold as built, the ADR for a caret that is set, "Positions" for one that is carried. Otherwise a LF that somebody puts behind the user's CR would move the caret before the user's own text.
+**Two accepted texts say different things.** ADR 0022 §2: a caret between CR and LF "snaps to before the CR". ["Positions"](#positions): after a change by others, a caret inside a cluster goes forward, so that it stays behind what the user typed. *Proposed:* both hold as built, the ADR for a caret that is set, "Positions" for one that is carried. Otherwise a LF that somebody puts behind the user's CR would move the caret before the user's own text. Neither text speaks of the third case: the user's own change joins a CR and a LF, as when X is deleted from CR X LF. As built, the caret goes behind both, so what was before it stays before it, and the next Backspace deletes that line break. *Proposed:* keep it.
 
 **Not built, since each is a choice.** All but the last would be computed in R7:
 
@@ -1016,7 +1016,7 @@ The longer sessions also found three faults of the reference itself: what the ed
 
 ## Record: `E2`
 
-**Commits:** `7c8623480` (the section above), `d35ab6778` (a fault of `E1`), `c7d309175` (the commands), `cd6a46cc2` (the caret that is set between CR and LF), and `e68e77579` and `610fecd22` (tests that the controls showed to be missing).
+**Commits:** `7c8623480` (the section above), `d35ab6778` (a fault of `E1`), `c7d309175` (the commands), `cd6a46cc2` (the caret that is set between CR and LF), `e68e77579` and `610fecd22` (two tests that the controls showed to be missing; the second also takes a check out of `apply`), and `e065ec5e4` (two more tests).
 
 **What there is.** `src/lines.rs` finds the lines of a text and the line break to put in, `src/units.rs` says how far a key goes, and `src/editor/commands.rs` has the calls. Each command is one change that goes the way of `E1`. No new dependency. In `E1`'s `src/editor/input.rs` four things changed:
 
@@ -1027,19 +1027,19 @@ The longer sessions also found three faults of the reference itself: what the ed
 
 **A fault of `E1` that was found on the way.** A deletion away from the caret that was refused, or had nothing to delete, still ended the open batch, and nothing told the shell to call. So the batch left later than it should have: with the next call, whenever that came. `a_refused_deletion_leaves_the_batch_open` failed before the repair.
 
-**Tests, all with fixed seeds:** 134 pass, and 26 of them are new.
+**Tests, all with fixed seeds:** 136 pass, and 28 of them are new.
 
 | Suite | New | Content |
 |---|---|---|
 | Unit tests | 4 | the line break in all 6,652 cases; the lines that go, for every range in every text up to length 7; every place of every text up to length 6 is in one line; what ends no line |
-| `tests/replay/commands.rs` | 21 | Enter for every caret and every selection in every text up to length 5; two properties of movement and deletion on 3,000 random texts each; `apply`; steps; refusals; 3,000 random sessions of up to 70 events, and 400 of 100 events with a count that each command occurs at least 20 times |
+| `tests/replay/commands.rs` | 23 | Enter for every caret and every selection in every text up to length 5; three properties of movement and deletion on 3,000 random texts each; `apply`; steps; refusals; 3,000 random sessions of up to 70 events, and 400 of 100 events with a count that each command occurs at least 20 times |
 | `tests/replay/typing.rs` | 1 | the fault above |
 
 The random sessions of `E1` get the same events as before, so its controls still say what they said.
 
 30,000 more sessions with commands, of up to 140 events and with another seed, ran once at `610fecd22`, without a finding.
 
-**Negative controls,** each a change in a throwaway copy, 2026-12-25, against the crate between `cd6a46cc2` and `610fecd22`. The ones that the later commits touch ran again at the end.
+**Negative controls,** each a change in a throwaway copy, 2026-12-25, against the crate between `cd6a46cc2` and `e065ec5e4`. The ones that the later commits touch ran again at the end.
 
 | Of | Change | Caught by |
 |---|---|---|
@@ -1059,6 +1059,8 @@ The random sessions of `E1` get the same events as before, so its controls still
 | Whole lines | The command puts the caret at the start of what went | `a_deleted_line_is_one_step` |
 | Units | A word back is a cluster | `deletions_side_by_side_are_one_step`, `a_word_goes_without_the_line_break` |
 | Units | A word that ends inside a cluster ends before it | `a_deletion_stays_in_its_line` |
+| Units | A word back can end inside a cluster | `a_movement_gets_on`, `a_target_is_the_edge_of_a_cluster` |
+| Units | A word forward can end inside a cluster | `a_movement_gets_on`, `a_target_is_the_edge_of_a_cluster` |
 | Units | The end of a line is the end of the text | `a_deletion_stays_in_its_line`, `a_movement_gets_on`, `a_word_goes_without_the_line_break` |
 | Units | Deleting back goes over the start of the line | `a_deletion_stays_in_its_line`, `a_word_goes_without_the_line_break` |
 | Units | Deleting forward goes over the end of the line | `a_deletion_stays_in_its_line`, `a_word_goes_without_the_line_break` |
@@ -1085,7 +1087,7 @@ The random sessions of `E1` get the same events as before, so its controls still
 | Selection | A caret that is set between CR and LF goes behind both | `a_caret_that_is_set_inside_a_line_break_goes_before_it` |
 | Selection | Every caret inside a cluster goes before it | `a_deletion_stays_in_its_line`, `a_selection_has_whole_clusters` |
 
-All 41 are caught. Four were not at first. For three of them there was no test: where a place inside a CRLF belongs (two), and the caret after a deleted line. The fourth took away a check in `apply` that `write` makes anyway, so the check is gone.
+All 43 are caught. Four were not at first. For three of them there was no test: where a place inside a CRLF belongs (two), and the caret after a deleted line. The fourth took away a check in `apply` whether the host can write. `write` makes it anyway, only later, so the check is gone.
 
 The 19 controls of `E1` that change `src/editor/input.rs` ran again at `610fecd22`, since `E2` changed that file: all are caught. A twentieth, a deletion at another place, no longer fits the code and is in the table in its new form.
 
