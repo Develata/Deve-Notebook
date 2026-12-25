@@ -738,6 +738,12 @@ Horizontal steps and line ends ask the layout. Word steps ask E2 first and snap 
 
 The 11 joint tests caught 11 individual changes to document identity, stamp, edits, word carry, affinity, x, button state, batch ending, formula detection and snapping in either direction. All passed again after restoring the exact source. Package checks passed with layout (175 tests) and without (164). So did fmt, host Clippy with both configurations, Linux Clippy, rustdoc, the normal dependency checks on all targets and builds for Wasm and iOS. These are library checks. The input method probes, shells, real-device checks and matrix registration at 6a remain separate.
 
+**Independent review, 2026-12-25.** Qwen4-Max read `791708b07`. It identified a detached document reported as `NoLayout`. A view from a dropped attachment now gets `Stale::Document` even before reattachment. Only a view of the same document can need its layout prepared again. A vertical command can ask two questions, first about the current x and then the destination. Each can return its own need and the host retries with the same stamp after preparing it.
+
+The review also proposed changing a visual affinity when the head passes the anchor. The two meanings differ. Click just before the `e` of `abcdefgh`, extend right, then back over the anchor to select `d`. When another author adds `X` just before `e`, the hit still names `e` at byte 5. The backward selection still ends after `d` at byte 4. The shell uses the new frame's selection, never the map of two old hits. Both pointer and key tests exercise this case. The view follows a line separately with `View::bring`. Keeping the original side until an edit preserves the correct line at a wrap. Undo and redo already end a vertical movement on input, and a later user move clears the pending caret placement. Formula entry is a caret move under D126.
+
+After the review the integration branch passed the same checks with 12 joint tests (176 total) and 164 without layout. The new crossing test covers both ways of moving the head. Before the fix the detach assertion got `NoLayout` instead of `Document`.
+
 ## What the editor needs from `deve-render`
 
 For `6a-render.md`, "Interface".

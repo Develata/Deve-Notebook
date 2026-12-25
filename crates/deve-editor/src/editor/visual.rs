@@ -20,8 +20,10 @@ pub struct Frame<'a> {
 }
 
 impl Frame<'_> {
-    /// Map a valid position from the given frame. A different document, or a
-    /// place too old for the document's retained edits, has no map.
+    /// Follow the original neighbour of a hit from the given frame. For the
+    /// current selection always read `selection` instead. Its range excludes
+    /// new text inserted at an edge, even when a hit there follows the next
+    /// letter. A different document or a place too old has no map.
     pub fn map(&self, from: &Stamp, place: Place) -> Option<Place> {
         if self.document.id() != from.document() {
             return None;
@@ -216,7 +218,7 @@ impl Editor {
         view: &'a View,
         stamp: &Stamp,
     ) -> Result<(&'a State, Layout<'a>, Places), Stale> {
-        let state = self.visual.as_ref().ok_or(Stale::NoLayout)?;
+        let state = self.visual.as_ref().ok_or(Stale::Document)?;
         Ok((
             state,
             view.layout(&state.doc, stamp)?,

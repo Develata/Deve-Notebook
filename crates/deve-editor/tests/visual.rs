@@ -194,6 +194,10 @@ fn refuses_foreign_old_or_detached_layouts_before_an_edit_can_leave() {
     let s = pane.update(&mut editor);
     let place = editor.frame().unwrap().selection.head;
     editor.detach_layout();
+    assert_eq!(
+        editor.move_visual(3, &pane.view, &s, Motion::Right, false),
+        Err(VisualError::Stale(Stale::Document))
+    );
     assert!(editor.frame().unwrap().map(&s, place).is_none());
     assert!(matches!(
         editor.move_visual(3, &pane.view, &s, Motion::Right, false),
@@ -528,4 +532,59 @@ fn loss_of_layout_cannot_erase_the_current_selection() {
     let s = p.update(&mut e);
     assert!(!e.backspace_visual(2, &p.view, &s).unwrap().is_identity());
     assert_eq!(e.frame().unwrap().document.text(), "");
+}
+
+#[test]
+fn the_last_hit_and_the_selection_follow_different_neighbors() {
+    // Click just before 'e'. The hit belongs to that letter. The selection's
+    // anchor, once the head goes back over it, is at the end of the range.
+    for by_pointer in [false, true] {
+        let mut e = open("abcdefgh");
+        let mut p = Pane::new(&mut e, Mode::Source);
+        let stamp = p.update(&mut e);
+        let point = inside(&mut e, &p, &stamp, 4..5, 0.01);
+        e.pointer(1, &p.view, &stamp, point, Pointer::Press)
+            .unwrap();
+        let hit = e.frame().unwrap().selection.head;
+        assert_eq!((hit.offset, hit.affinity), (4, Affinity::After));
+        if by_pointer {
+            for offset in [6, 3] {
+                let point = inside(&mut e, &p, &stamp, offset..offset + 1, 0.01);
+                e.pointer(2, &p.view, &stamp, point, Pointer::Drag).unwrap();
+            }
+        } else {
+            e.release_pointer();
+            for motion in [Motion::Next, Motion::Previous, Motion::Previous] {
+                e.move_visual(2, &p.view, &stamp, motion, true).unwrap();
+            }
+        }
+        assert_eq!(
+            e.selection(),
+            Selection {
+                anchor: Pos(4),
+                head: Pos(3)
+            }
+        );
+        let stamp = p.update(&mut e);
+        remote(&mut e, 4, "X");
+        assert_eq!(
+            e.selection(),
+            Selection {
+                anchor: Pos(4),
+                head: Pos(3)
+            }
+        );
+        let f = e.frame().unwrap();
+        assert_eq!(f.document.text(), "abcdXefgh");
+        assert_eq!(f.map(&stamp, hit).unwrap().offset, 5);
+        assert_eq!(
+            (f.selection.anchor.offset, f.selection.anchor.affinity),
+            (4, Affinity::Before)
+        );
+        assert_eq!(
+            (f.selection.head.offset, f.selection.head.affinity),
+            (3, Affinity::After)
+        );
+        p.update(&mut e);
+    }
 }
