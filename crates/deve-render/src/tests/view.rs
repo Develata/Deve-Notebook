@@ -8,6 +8,7 @@ use super::pane::{Pane, after, any_page, before, by, caret, point, resources};
 use crate::{
     changes::{Affinity, Pos},
     document::{Document, Edit, TextRevision},
+    frame::{Align, Anchor, Input, Scroll, Stale, Stamp, UpdateError},
     geometry::{Length, Rect, Size},
     query::{QueryError, Step},
     resources::{Limits, Resources},
@@ -16,7 +17,7 @@ use crate::{
         Type,
     },
     source::tests::runner,
-    view::{Align, Anchor, Input, Scroll, Stale, Stamp, UpdateError, View},
+    view::View,
 };
 
 /// Paragraphs of one line each: `p0`, an empty line, `p1`, ….

@@ -14,6 +14,7 @@ use super::{
     pane::{Pane, after, by, resources},
 };
 use crate::{
+    frame::{Progress, Report, Scroll},
     geometry::Size,
     math::{
         Census, Place, State, Value,
@@ -27,7 +28,6 @@ use crate::{
         model::{Kind, What},
         tests::runner,
     },
-    view::{Progress, Report, Scroll},
 };
 
 /// The formulas that are laid out in a pane, in the order of the text: what is
@@ -106,7 +106,7 @@ fn a_reference_waits_for_the_last_equation() {
     pane.edit(0..0, new);
     let report = pane.update(Scroll::To {
         at: after(0),
-        align: crate::view::Align::Start,
+        align: crate::frame::Align::Start,
     });
     assert_eq!(report.unread, 0);
     let shown = formulas(&pane);
@@ -118,7 +118,7 @@ fn a_reference_waits_for_the_last_equation() {
     let end = pane.doc.text().len();
     pane.update(Scroll::To {
         at: after(end),
-        align: crate::view::Align::End,
+        align: crate::frame::Align::End,
     });
     assert_eq!(formulas(&pane).last(), Some(&("x(201)".to_owned(), true)));
 }

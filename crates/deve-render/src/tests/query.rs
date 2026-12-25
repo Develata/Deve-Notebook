@@ -32,7 +32,7 @@ fn rects(layout: &Layout<'_>, range: Range<usize>) -> Vec<(f32, f32, f32)> {
 
 fn pane(text: &str, mode: Mode, width: f32) -> Pane {
     let mut pane = Pane::new(text, mode, width, 1000.0);
-    pane.update(crate::view::Scroll::Keep);
+    pane.update(crate::frame::Scroll::Keep);
     pane
 }
 
@@ -474,7 +474,7 @@ fn all_answers_agree(seed: u64, cases: u32) {
     let input = (any_page(12), modes, width);
     let run = runner(seed, cases).run(&input, |(text, mode, width)| {
         let mut pane = Pane::with(&res, &text, mode, width, 60_000.0);
-        let report = pane.update(crate::view::Scroll::Keep);
+        let report = pane.update(crate::frame::Scroll::Keep);
         prop_assert!(report.scroll.exact);
         check(&pane);
         Ok(())

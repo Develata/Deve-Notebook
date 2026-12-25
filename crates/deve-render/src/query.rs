@@ -9,11 +9,12 @@ use crate::{
     block::{Laid, Units, length, units},
     changes::{Affinity, Pos},
     document::Document,
+    frame::Stamp,
     geometry::{Point, Rect},
     shown::Thing,
     stops::Stop,
     target::TargetClass,
-    view::{Stamp, View},
+    view::View,
 };
 
 /// Why a question about a place has no answer.

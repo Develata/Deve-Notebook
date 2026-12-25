@@ -8,12 +8,13 @@ use super::{document, font, settings};
 use crate::{
     changes::{Affinity, Pos},
     document::{Document, Edit, TextRevision},
+    frame::{Input, Report, Scroll, Selection},
     geometry::{Delta, Point, Rect, Size},
     query::Layout,
     resources::{Limits, Resources},
     settings::{Mode, Settings},
     source::tests::any_text,
-    view::{Input, Report, Scroll, Selection, View},
+    view::View,
 };
 
 pub(super) fn resources() -> Resources {

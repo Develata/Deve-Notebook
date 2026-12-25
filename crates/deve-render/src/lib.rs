@@ -8,6 +8,7 @@ mod block;
 mod changes;
 mod document;
 mod fonts;
+mod frame;
 mod geometry;
 mod heights;
 mod math;
@@ -27,12 +28,13 @@ mod view;
 pub use changes::{Affinity, Pos};
 pub use document::{Document, DocumentError, DocumentId, Edit, Heading, TextRevision};
 pub use fonts::{Font, FontData, FontError, FontFault};
+pub use frame::{
+    Align, Anchor, Input, Progress, Report, Scroll, ScrollState, Selection, Stale, Stamp,
+    UpdateError,
+};
 pub use geometry::{Delta, Length, Point, Rect, Size};
 pub use query::{Caret, Hit, Layout, Line, Link, Need, Object, ObjectKind, QueryError, Step};
 pub use resources::{Limits, Resources};
 pub use settings::{Metrics, Mode, Settings, Type};
 pub use target::TargetClass;
-pub use view::{
-    Align, Anchor, Input, Progress, Report, Scroll, ScrollState, Selection, Stale, Stamp,
-    UpdateError, View,
-};
+pub use view::View;
