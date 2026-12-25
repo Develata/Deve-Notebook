@@ -181,7 +181,7 @@ pub enum Action {
 | `drafts`, `put_back`, `discard`, `earlier`, `put_in`, `discard_earlier` | ["Drafts"](#drafts) |
 | `view`, `version`, `selection`, `pending_text`, `access`, `closed`, `backup` | What to show, and what to ask before a window closes |
 
-Input that cannot be taken is refused with a reason (`InputError`) and changes nothing: the host cannot write, the session is over, the text is too long for one edit, too much text is pending, or a place is not in the text. A command that was computed for another version is refused too (["Commands"](#commands-e2)).
+Input that cannot be taken is refused with a reason (`InputError`) and changes nothing: the host cannot write, the session is over, the text is too long for one edit, too much text is pending, a place is not in the text, or a text of an earlier session only deleted. A command that was computed for another version is refused too (["Commands"](#commands-e2)).
 
 **What a host must do:**
 
@@ -213,6 +213,8 @@ So letters are never compared to find out which character is which. Two equal le
 - a length that does not match, and a run of names past the last number.
 
 **One thing is not found: a name that is already in a part of the text that the report does not touch.** If both characters are still there at the next snapshot, that one finds it. If the first has gone by then and comes back, the second is taken for it, and a queued deletion of the second hits the first (`a_letter_under_a_name_that_is_there_misleads`). Only a host that breaks duty 5 can do this. An index over all names would find it at once. It is left out: every honest host would pay for it, with about the memory of the names again.
+
+**Nor is a name that comes back with another letter, if the editor no longer has the first one.** Within one report the letters are compared. But the character can have gone with an earlier report, or with the user's own deletion that the report answers. Then nothing is left to compare with, and the new letter is taken for the old character. That too breaks duty 5.
 
 **What this costs a host with a plain text** (ADR 0026). It has an adapter that gives the names:
 
@@ -277,6 +279,7 @@ An edit is **done** when an answer includes it, or when others have already done
 | the user gives up | — | Idle `ab` {hello} +Backup | Idle `ab` {hel?} {lo} +Abandon +Backup |
 
 - **The conditions.** Access is `ReadWrite` and there is no gap, unless the row says something else. A refusal under `ReadOnly` ends in a draft, whatever `then` says, and the draft of the queue joins it. "Time for a backup" is one second after the content first differed from the last one, so the batch is over by then too, and leaves behind the backup. An edit that is refused with `Again` is in flight again at once, under a new number.
+- **What a call brings counts before what is due.** If the shell comes back late, one call can bring both the end of a batch and a word of the host. The word counts first, and so does a user who gives up. So a batch that has not left does not leave after `Closed`, `ReadOnly` or `Paused`, or inside a gap, and it does not get the mark of a text that was sent. Input of the user is the other way round: a batch that is over takes no more keys.
 - **An event about an edit that is not in flight** changes nothing but the text. So a late answer after `Unknown` is anyone's change, and a second end is no end.
 - **Typing goes on in every state** except under `ReadOnly` and after `Closed`. Under `Paused` the shell takes no input either (ADR 0024). The editor's queue would allow it.
 
@@ -317,15 +320,18 @@ It begins when a `Changed` does not start at the editor's head, or does not fit 
 - **Each part is put back, copied or discarded on its own.** Putting back is a new step, with a new `EditId` for each edit of the part. These edits do not grow any more. Before the first part is put back, the user is told that the text may already be there. The second part needs no such warning, so the end of a sentence is not lost or doubled with its beginning.
 - **The second part stays on the first.** If the first part goes back, the second is on it there, in the view and later in the document: `cat` and then `a → u` give `cut`. If the second goes back without the first, what it deleted there has gone, and its insertions keep their place.
 - **A draft never disappears by itself.** If the edit turns up in the document after all, the user sees both and decides.
+- **A draft whose edits cancel out is none.** `x` was typed and deleted again, and then its edit is refused. Nothing is left that the user would want back. If the `x` may be in the document, the two parts keep both edits.
 - **The place** is carried over what really changed, not over the raw report: a snapshot that brings the same characters again leaves a draft where it is. The words stay as the user typed them.
-- **One special rule is left.** Text with the mark can come in with a step, and nobody says that it is this text. What the user typed behind it must stay behind it. So where a marked edit of a draft meets an insertion in its own gap, it goes behind it, not before it as a queue does. **The limit:** what the second part deleted in such a text stays. `cat` is given up, comes after all, and the second part put back gives `catu` (`nobody_says_whose_text_came_late`).
+- **One special rule is left.** Text with the mark can come in with a step, and nobody says that it is this text. What the user typed behind it must stay behind it. So where a marked edit of a draft meets an insertion in its own gap, it goes behind it, not before it as a queue does. The same holds where others have replaced the text around it, or the text that it replaced itself: it goes behind what came there. `a → hel` is given up, `lo` was typed behind it, and `hel` comes after all: the second part put back gives `hello` (`the_rest_stays_behind_a_replacement_that_came_late`, `the_rest_stays_behind_a_text_that_came_with_a_replacement`). **The limit:** what the second part deleted in such a text stays. `cat` is given up, comes after all, and the second part put back gives `catu` (`nobody_says_whose_text_came_late`).
 - **When an edit leaves the view, everything queued behind it leaves too.** It was typed on top of it. If `hel` were refused and `lo` kept, the text would say `lo`.
-- **An undo has nothing on screen,** so nothing depends on it. An undo that is refused or unknown is gone alone, with a notice, and the queue stays. Undos queued behind an edit that becomes a draft are dropped, with a notice.
-- **What an earlier session left** has words and no place. The user copies it, or types it in at the caret. With the mark it may be in the document, without it it is not.
+- **An undo has nothing on screen,** so no text depends on it. An undo that is refused or unknown is gone with a notice, and the text in the queue stays. A redo of it goes too (["Undo and redo"](#undo-and-redo)). Undos queued behind an edit that becomes a draft are dropped, with a notice.
+- **What an earlier session left** has words and no place. The user copies it, or types it in at the caret. With the mark it may be in the document, without it it is not. One that only deleted has nothing to type. Then the editor says so, and it stays until the user discards it.
 
 **`Then::Again` is for hosts that accept an edit only against their latest text.** Such a host can starve a slow client, as CodeMirror's documentation warns. Nothing is lost meanwhile, since the text stays in the view. Deve's host merges instead (["Deve's adapter"](#deves-adapter)).
 
 **Too large.** The editor refuses a paste over the limit before it shows, and nothing changes. It does not split it: that would be several commits, and half a paste after a refusal.
+
+**Near 2^32 scalars the room is counted twice for the edit in flight.** A text has fewer than 2^32 scalars, and the editor takes nothing in that could pass this with all the user's text in it. When the edit is answered, its text counts in the host's text and still as the user's. So an answer can be refused although it fits, and the session ends with a draft. That needs a document that is closer to the end than the pending text is long.
 
 ## The rule for concurrent changes
 
@@ -385,13 +391,13 @@ A gap is the place between two kept characters. In a step, a gap can lose a dele
 | Position | Side |
 |---|---|
 | The caret (an empty selection), and a pending plain insertion | before it; but after it when `a < b` and `p = b`, so a caret behind a replaced word stays behind the new word |
-| A pending replacement, as long as something of what it replaces is left | where that is, so behind text inserted before it (rule 5) |
+| A pending replacement, as long as the first character that it replaces is left | where that is, so behind text inserted before it (rule 5). Otherwise it is a plain insertion. |
 | The start of a selection | after it |
 | The end of a selection | before it |
 
 **Text that someone inserts at the edge of a selection stays outside it, and typing over the selection does not delete it, unless it joins a grapheme cluster that is selected.** An accent that someone puts on the last selected letter is selected with that letter, and typing deletes both: half a cluster cannot be selected, shown or typed over. If the start then lies behind the end, the selection collapses to the caret's place.
 
-**Grapheme boundaries.** Positions are scalars, so a foreign change can leave a position inside a cluster: the caret is behind `e`, and someone inserts a combining accent there. After every step a caret inside a cluster moves **forward** to its end, so that it stays behind what the user typed. A selection's start moves back and its end forward. Local commands move and delete by clusters and never create such a position. A caret that is set between a CR and its LF goes before the CR (["Commands"](#commands-e2)).
+**Grapheme boundaries.** Positions are scalars, so a foreign change can leave a position inside a cluster: the caret is behind `e`, and someone inserts a combining accent there. After every step a caret inside a cluster moves **forward** to its end, so that it stays behind what the user typed. A selection's start moves back and its end forward. Local commands move and delete by clusters and never create such a position. An end of a selection that is set behind the text is at the end of the text, before anything else is looked at. A caret that is set between a CR and its LF goes before the CR (["Commands"](#commands-e2)).
 
 ### Liveness
 
@@ -428,16 +434,21 @@ The two numbers are a start (D126 (4)). 500 ms is CodeMirror's default for the s
 
 **Without backups there is no bound.** One edit leaves per round trip. If an answer takes `t` seconds and the user closes a batch every `c < t` seconds, then after `τ` seconds about `τ/c − τ/t` edits are only in memory. With a second per answer and nine short edits a second, that is 80 edits after ten seconds, and it grows as long as the user types. If no answer comes at all, it is everything since the last submission.
 
-**With backups the bound is one second and two local writes,** however slow the answers are: the write that may be under way, and the next one. What was typed longer ago than that is in the document or in the backup. There are three conditions. The editor must be called when it asked to be. The host must begin the write when it gets the backup or when the one before is done, whatever else it waits for (duty 6): behind a submission that takes five seconds, a backup would be five seconds late. And the disk must take the write. If a write fails, the host says `Paused`, and the user cannot type into the void.
+**With backups the bound is the backup interval and two local writes,** however slow the answers are: the write that may be under way, and the next one. The interval is a value of the start, one second by default. What was typed longer ago than that is in the document or in the backup. There are three conditions. The editor must be called when it asked to be. The host must begin the write when it gets the backup or when the one before is done, whatever else it waits for (duty 6): behind a submission that takes five seconds, a backup would be five seconds late. And the disk must take the write. If a write fails, the host says `Paused`, and the user cannot type into the void.
 
-**A backup is every text that is not known to be in the document, as a whole:** the edit in flight, the queue and the drafts, edit by edit, each with its number if it has one and with its mark, and what an earlier session left. It is as large as that text, and the pending limit bounds it. The editor sends it
+**A backup is every text that is not known to be in the document, as a whole:** the edit in flight, the queue and the drafts, edit by edit, each with its number if it has one and with its mark, and what an earlier session left. Its size has two parts:
 
-- one second after the content first differed from the last backup. If it is the same again by then, there is nothing to send, so an edit that is typed and answered within a second is never written;
-- at once when a draft is made, put back or discarded, and when an edit is refused.
+- **what was inserted.** The pending limit bounds this, drafts and earlier texts included;
+- **what was deleted.** The limit does not count this. The edits in the view delete each character at most once, so together they have at most the document and the pending text. Each draft can have as much again, and what an earlier session left has what it had. Nothing bounds the number of drafts but the user, who makes each and can discard it. A deletion of a million characters under a limit of one byte is a backup of a million characters, and it must be: this is the text that would be lost.
+
+The editor sends it
+
+- one interval after the content first differed from the last backup. If it is the same again by then, there is nothing to send, so an edit that is typed and answered within a second is never written;
+- at once when a draft is made, put back or discarded, and when an edit with text is refused. An undo that is refused has none, and what else waits keeps its time.
 
 **Why nothing comes back twice.** The number says whose a text is. If the edit is in the document, so is its text, and the host leaves the entry out. A text that is put back gets the number of its new edit, and that backup is on the disk before the edit leaves (duty 6). Its first edit may still arrive, and the mark says so for as long as the text exists. So at no moment does the disk offer as "not in the document" a text that is on its way there.
 
-**What the user sees after a crash.** The text comes back as drafts without a place. The host marks what may be in the document, and that is at most what one edit has, beside what had the mark before (["Deve's adapter"](#deves-adapter), "After a crash").
+**What the user sees after a crash.** The text comes back as drafts without a place. The host marks what may be in the document. That is at most what one edit has, beside what had the mark before: earlier texts, and edits that the user gave up (["Deve's adapter"](#deves-adapter), "After a crash").
 
 **Undos and redos that had not been sent are lost with a kill.** A backup holds text, and they have none. The text they were for is in the document as before.
 
@@ -451,10 +462,11 @@ They are ledger operations (D30): an undo is an op by its author, and takes back
 
 - **Undo** closes the open batch and queues `Undo(step)` behind it. Everything typed is submitted first, so the undo's base contains every edit of its step that has an answer.
 - **Nothing changes on screen until the answer.** The answer is an ordinary change set. If the user typed on meanwhile, that text is carried over it.
-- **The editor keeps two lists,** of steps to undo and of undos to redo. A new edit clears the second. After a redo, its step can be undone again. An answer that changed nothing is accepted: the entry is used up, and the shell may say so.
-- **An undo takes back what of its step is in the text it is based on.** An edit that the user gave up does not belong to its step any more. If it is in the document after all, its text stays there, and a draft says that it may be there (`an_edit_that_was_given_up_is_not_undone_with_its_step`). The user deletes it like any other text.
+- **The editor keeps two lists,** of steps to undo and of undos to redo. An undo takes the last step that is not undone. A redo takes back the undo that was asked for last. Mostly that is the one of the first undone step, but not after an undo that got lost and was tried again. A new edit clears the second list. After a redo, its step can be undone again. An answer that changed nothing is accepted: the entry is used up, and the shell may say so.
+- **An undo takes back what of its step is in the text it is based on.** That can include an edit that the user gave up, since it has the same intent (S2 §2.4). It depends on the order. If the edit arrives before the undo is sent, the undo takes it back too, and its text is only in the draft (`an_undo_takes_what_was_given_up_if_it_is_below`). If it arrives later, its text stays in the document, and the draft says that it may be there (`an_edit_that_was_given_up_is_not_undone_with_its_step`). The user deletes it like any other text.
 - **A step stays in the list as long as something of it is in the document, or may be.** A step can be half accepted: its first batch is in, the second was refused. Undo then takes back the first. A step leaves the list when all of it became a draft that is not in the document, when nothing of it was left to submit, or when its undo was refused. What the user types after that is a new step, also without a pause.
 - **An undo can get lost,** and left nothing on screen. So the editor keeps the reasons for the shell (`lost_undos`). One that was refused is used up. One without an answer, or one that never left, counts as not asked for, and can be tried again, also if the user typed on meanwhile. For a redo there is one difference. It may have been done, so a step whose redo got lost is one to undo again as soon as a new text ends the redos.
+- **What has nothing to take back does not go out.** That is an undo of a step that has left the list, and a redo of an undo that was refused or got lost. The host would refuse it, and for a lost undo the adapter has no receipt, so it could not even name the op. The editor drops it from the queue with a notice. The reason is that of what is missing, or `NothingLeft` if others had done all of the step. So a refused undo takes its redo along, and a lost one leaves its step as one to undo.
 - **A limit:** if an undo without an answer was done after all, a second undo of the step adds nothing, and a redo takes back only the second. The text then comes back only from the history view. This follows from how the ledger builds an undo. No test has run it, and `E5` checks it.
 - **After its own undo or redo, the caret goes to the end of the last change,** which the answer gives as `place`, unless the user has typed, selected or undone something since. Without a `place` it stays.
 - **The lists begin empty** when a document is opened. Undoing older work belongs to the history view, which can name intents.
@@ -477,15 +489,17 @@ Nothing that a host sends makes the editor panic. Whether to ask before closing 
 
 ## Cost
 
-With `n` the length of the document, `k` the pieces of a change set, `q` the pieces pending, and `m` the runs of names:
+With `n` the length of the document, `k` the pieces of a change set, `e` the edits that wait and those in drafts, `q` their pieces together, `m` the runs of names, and `s` the steps with text in the session:
 
 | Event | Work | Allocations |
 |---|---|---|
 | A key | O(log n) in the rope, and a look at each piece that is pending or in a draft | the nodes on one path, and now and then the batch's text growing |
 | A submission | O(q) | the splices and their text |
-| A change set | O((k + q) log(k + q)) for the algebra, O((k + q) log n) in the rope, and a few looks at each chunk of names | proportional to `k + q`, and two new lists of chunks, 24 bytes for each chunk |
+| A change set | O(k log k + (k + q) · e) for the algebra, since each edit that waits is carried over all of it, O((k + q) log n) in the rope, and a few looks at each chunk of names. If others have done a part of what waits, or an undo is answered: O(s) | proportional to `(k + q) · e`, and two new lists of chunks, 24 bytes for each chunk |
 | A snapshot | O(n + m log m), once | the text and its names |
-| A backup | O(pending text), at most once a second and once for each draft or refusal | the same |
+| An edit that leaves the view, or a draft that goes back | O(q log e) to join the edits into one, two neighbours at a time, and O(s) | proportional to `q log e` |
+| A new step, an undo or a redo, and the question whether there is one | O(s). The editor keeps every step until it is undone and a new text follows. | none, or that of the lists |
+| A backup | O(the texts in it, what was deleted included), at most once in an interval and once for each draft or refusal | the same |
 | A frame | nothing: the renderer reads the chunks it shows from the view | — |
 
 No call takes or returns the whole text except a snapshot. Tests count allocations at two document sizes, and the looks at chunks of names for a snapshot and for a change set with many pieces. In a document of 2,000,000 scalars a key that goes on in the open batch makes 4 allocations with 299 bytes, as in one of 2,000. No time is measured before acceptance (D68).
@@ -503,7 +517,7 @@ It lives outside this crate and maps the interface to `deve-protocol`. This sect
 | `Changed` | `stream.part` and `commit.end`: one or several commits. The wire's changes are already sequential and in scalars. |
 | `Submit` with splices | `doc.edit` with `input: splices` and **`merge: true`**; with a wide base, as a multipart write |
 | `Submit` with `Undo` | `undo.intent` with the session's author and the step's `IntentId` |
-| `Submit` with `Redo` | `redo.ops` with the `OpId`s from the receipt of that undo |
+| `Submit` with `Redo` | `redo.ops` with the `OpId`s from the receipt of that undo. There is one: the editor sends a redo only of an undo that has its answer. |
 | `StepId` | One random `IntentId` per step and session, drawn by the adapter |
 | `EditId` | One `RequestId`, drawn by the adapter when it first hears of the edit, in a `Backup` or a `Submit` |
 | `Backup` | No protocol. A file for each window in the client's private storage, replaced as a whole. |
@@ -566,7 +580,9 @@ These cases were run against the real engine (`deve-core` over `deve-ledger`, [r
 | `unknown`, without a digest, and no entry before it was `unknown` | marked |
 | Every other `unknown` | not in the document |
 
-**`unknown` does not mean "never".** A write of the killed client can still wait in the host's queue, and it is done, although the client is gone ([P6](2-p6.md)). The host was seen to answer `unknown` to the new client and to commit the edit after that ([record](#record-the-reviews-of-2026-12-25)). So the entry that can have been sent last is marked too, although mostly it was not sent. There is only one: an edit leaves when the one before it has ended, and an edit that was given up is on the disk with its digest before the next one leaves. **So a kill marks at most one text that was never sent, and nothing older than that is in doubt.** The rest of a long queue comes back as surely not in the document.
+**A mark that is in the file stays,** in every row but the first. The editor writes one for each edit that the user gave up, because nobody waits for its answer any more. So one that the host has refused also comes back marked: the adapter cannot tell this mark from that of an earlier edit with the same text.
+
+**`unknown` does not mean "never".** A write of the killed client can still wait in the host's queue, and it is done, although the client is gone ([P6](2-p6.md)). The host was seen to answer `unknown` to the new client and to commit the edit after that ([record](#record-the-reviews-of-2026-12-25)). So the entry that can have been sent last is marked too, although mostly it was not sent. There is only one: an edit leaves when the one before it has ended, and an edit that was given up has its mark in the file, wherever it stands there. That matters, because one write can bring several edits to the disk, and a draft stands behind the newer queue (`a_text_that_was_given_up_keeps_its_mark_behind_a_newer_one`). **So a kill marks at most one text by itself that was never sent.** What the user gave up while the adapter still held it back comes on top. The rest of a long queue comes back as surely not in the document.
 
 The requests are not sent again, since their bytes are gone. Without backups nothing is written. A request that reached the host is still done, but one that did not is lost with the queue.
 
@@ -734,8 +750,8 @@ Each behaviour has a test and a negative control: a named change to the code tha
 
 - **The algebra:** property tests against a plain model in which every character has an identity and each operation is a list walk. Letters repeat, so that equal letters are not the same character. Checked: both orders of two concurrent changes give one text; composing equals applying in turn; the position map is monotone; an answer keeps every character that stays, by identity.
 - **Wrong names:** an oracle written apart from the code says when a snapshot contradicts what the editor has: a name twice, another order, another letter. The report is taken in exactly when the oracle finds nothing. When it is refused, nothing has changed. Each kind of defect also has an example.
-- **The rule:** the crate's `Editor`, through its interface, against a small definitional FugueMax written in the test from [1a-semantics](1a-semantics.md), with several writers, undo and redo, commits that wake others, answers that include later commits, lost answers, gaps, reports that do not fit, slow answers, refusals, loss of access, and edits the user gives up. The world keeps the identity of every character and hands the editor only what a host would. Checked after every event: the view is `S∘P∘Q`; Claims 1, 3 and 4, also for characters that were hidden for a while; every typed character is in the document, on screen, or in a draft, and in the right part of it; what a draft deletes and is still on screen, it finds there; an undo and a redo name the step that the world expects, and none gets lost in silence. It ends in four ways: everything arrives, `Closed`, a snapshot that does not fit, or none in time.
-- **A crash:** in the same sessions, after every event, the document and the last backup together have every typed character once, except those of the last second. A second test has a disk that takes time for each write, the host's records, and requests that are still on their way. The client is killed at every moment, and so is the session that starts from its disk. It asks for the status of each entry, both before and after late requests arrive. Answers come fast, late or never, edits are refused, and drafts are put back. Nothing without a mark is in the document, and at most one text for each kill is marked without having been sent.
+- **The rule:** the crate's `Editor`, through its interface, against a small definitional FugueMax written in the test from [1a-semantics](1a-semantics.md), with several writers, undo and redo, commits that wake others, answers that include later commits, lost answers, gaps, reports that do not fit, slow answers, refusals, loss of access, and edits the user gives up. The world keeps the identity of every character and hands the editor only what a host would. Checked after every event: the view is `S∘P∘Q`; Claims 1, 3 and 4, also for characters that were hidden for a while; every typed character is in the document, on screen, or in a draft, and in the right part of it; what a draft deletes and is still on screen, it finds there; an undo and a redo name the step that the world expects, and none gets lost in silence. It ends in four ways: everything arrives, `Closed`, a snapshot that does not fit, or none in time. Now and then a word of the host comes when something else is due. A second set of sessions is mostly undos and redos, since the first one hardly ever has one that got lost and was tried again behind another.
+- **A crash:** in the same sessions, after every event, the document and the last backup together have every typed character once, except those of the last second. A second test has a disk that takes time for each write, the host's records, and requests that are still on their way. The client is killed at every moment, and so is the session that starts from its disk. It asks for the status of each entry, both before and after late requests arrive. Answers come fast, late or never, edits are refused, and drafts are put back. Nothing without a mark is in the document, and at most one text for each kill is marked without having been sent, beside what had the mark before.
 - **The life of an edit:** the table, cell by cell, and a named case for the findings of the three reviews that concern the session, the stated limits included.
 - **What the editor does by itself:** when a batch and a step end, both limits, `next_call`, when a backup is written and when not, and the lists of steps, each as an example.
 - **Two in-memory hosts replay one input stream,** and one of them refuses a write (ADR 0026, proof 1). A third case has a host with a plain text and another program that writes it.
@@ -810,7 +826,7 @@ D126, 2026-12-25, every point as recommended. The reasons are at the places name
 | 10 | An edit that is refused without a record stays in flight, and the document is read-only until the host succeeds or the user gives the edit up | ["Two ends"](#two-ends-two-owners) |
 | 11 | The third review was the last | [record](#record-the-reviews-of-2026-12-25) |
 
-**One thing is wider than point 5 says.** The text that a kill leaves in doubt is not always of the last second. It is the edit that was with the host or next in line, and on a slow link that one can be older. It is still at most one text that was never sent.
+**One thing is wider than point 5 says.** The text that a kill leaves in doubt is not always of the last second. It is the edit that was with the host or next in line, and on a slow link that one can be older. It is still at most one text that was never sent, beside those that the user gave up.
 
 ## Open, not blocking
 

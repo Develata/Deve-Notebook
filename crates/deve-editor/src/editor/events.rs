@@ -8,10 +8,16 @@ use crate::{ChangeError, Changes, Confirmed, First, NameRun, Pos};
 impl Editor {
     /// The host says something. Returns the step of the view.
     pub fn take(&mut self, now: u64, event: HostEvent) -> Changes {
-        self.pass(now);
-        if self.closed.is_some() {
-            return self.nothing();
-        }
+        self.clock(now);
+        let step = match self.closed {
+            Some(_) => self.nothing(),
+            None => self.hear(event),
+        };
+        self.settle_down();
+        step
+    }
+
+    fn hear(&mut self, event: HostEvent) -> Changes {
         let mut place = None;
         let step = match event {
             // The snapshot will say what this one says.
@@ -79,9 +85,7 @@ impl Editor {
                 self.nothing()
             }
         };
-        let step = self.shown(step, place);
-        self.settle_down();
-        step
+        self.shown(step, place)
     }
 
     /// Where the answer puts the caret, if the user waits for it.
@@ -128,7 +132,7 @@ impl Editor {
                     && edit.changes().is_none()
                 {
                     self.steps.done(edit.step, &edit.work);
-                    self.review_steps();
+                    self.review_steps(&Reason::NothingLeft);
                 }
                 shown
             }
@@ -158,7 +162,9 @@ impl Editor {
         if let (Work::Undo(step) | Work::Redo { step, .. }, true) = (&edit.work, leaves) {
             // Nothing on screen depends on an undo that did not come.
             self.steps.forget(*step);
-            self.lost_undos.push(Reason::Refused(code));
+            let reason = Reason::Refused(code);
+            self.lost_undos.push(reason.clone());
+            self.review_steps(&reason);
             return self.show_held();
         }
         // The host is done with the old number.
@@ -182,9 +188,9 @@ impl Editor {
             // Nothing on screen depends on it. It can be tried again.
             Work::Undo(_) | Work::Redo { .. } => {
                 self.steps.lost(edit.step, &edit.work);
-                self.lost_undos.push(reason);
+                self.lost_undos.push(reason.clone());
                 self.flight = None;
-                self.review_steps();
+                self.review_steps(&reason);
                 self.nothing()
             }
         };
@@ -256,7 +262,7 @@ impl Editor {
         self.view = view;
         if self.deletions() != before {
             self.backups.differs(self.now);
-            self.review_steps();
+            self.review_steps(&Reason::NothingLeft);
         }
         Ok(over)
     }

@@ -127,3 +127,20 @@ fn positions_outside_the_text_go_to_its_end() {
     assert_eq!(text.segment_at(Pos(9)), Pos(4)..Pos(4));
     assert!(!text.is_grapheme_boundary(Pos(9)));
 }
+
+/// Near the longest text there can be, what is too close to a cut is still not
+/// trusted.
+#[test]
+fn the_margin_ends_where_positions_end() {
+    let read = Read {
+        text: String::new(),
+        range: u32::MAX - 500..u32::MAX - 10,
+        whole: u32::MAX,
+        margin: 64,
+    };
+    assert!(read.trusts(u32::MAX - 74));
+    assert!(!read.trusts(u32::MAX - 73));
+    assert!(!read.trusts(u32::MAX - 20));
+    assert!(read.trusts(u32::MAX - 436));
+    assert!(!read.trusts(u32::MAX - 437));
+}

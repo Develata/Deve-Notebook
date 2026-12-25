@@ -60,11 +60,19 @@ struct Transit {
     names: Vec<NameRun>,
 }
 
+/// An undo or a redo: its own number, the step with the text, and what it asks
+/// for.
+#[derive(Clone, Debug)]
+struct Control {
+    own: StepId,
+    step: StepId,
+    action: Action,
+}
+
 /// An edit as the user made it on screen.
 #[derive(Clone, Debug, Default)]
 struct Typed {
-    /// For an undo or a redo: what it asks for, and the step with the text.
-    control: Option<(Action, StepId)>,
+    control: Option<Control>,
     /// The scalars it inserts, in order.
     ids: Vec<Ident>,
     /// The scalars it deletes, as far as they are in the text before it.
@@ -305,6 +313,19 @@ impl World {
     }
 
     pub fn run(&mut self, (kind, a, b): Draw) {
+        let is_word = match kind % 20 {
+            9 | 10 | 14 | 15 | 17 | 18 => true,
+            16 => a % 6 < 2,
+            _ => false,
+        };
+        if is_word && b.is_multiple_of(3) {
+            // The next call brings the time and the word, both at once.
+            self.advance(u64::from(b % 23));
+            let due = self.session.editor.next_call();
+            if self.session.life() == Life::Queued && due.is_some_and(|due| due <= self.now) {
+                self.note("a word when something is due");
+            }
+        }
         let can_type = self.session.can_write();
         match kind % 20 {
             0 | 1 if can_type => self.type_text(1 + u32::from(b) % 2, a),
@@ -460,17 +481,23 @@ impl World {
     /// The step that a redo must take, the one that was undone last, and its
     /// undo.
     fn to_redo(&self) -> Option<(StepId, StepId)> {
-        self.steps().find_map(|(step, can)| match can {
-            Can::Redo(undo) => Some((step, undo)),
+        let undone = self.steps().filter_map(|(step, can)| match can {
+            Can::Redo(undo) => Some((undo, step)),
             Can::Undo | Can::Nothing => None,
-        })
+        });
+        undone.max().map(|(undo, step)| (step, undo))
     }
 
     fn control(&mut self, a: u16) {
         let undo = self.to_undo().filter(|_| a.is_multiple_of(4));
         let redo = self.to_redo().filter(|_| undo.is_none());
-        let control = match (redo, self.to_undo()) {
+        let (action, step) = match (redo, self.to_undo()) {
             (Some((step, undo)), _) => {
+                let can_redo = |(_, can): &(_, Can)| matches!(can, Can::Redo(_));
+                let first = self.steps().find(can_redo).map(|(first, _)| first);
+                if first != Some(step) {
+                    self.note("a redo of a later step first");
+                }
                 assert!(self.session.redo());
                 (Action::Redo(undo), step)
             }
@@ -488,13 +515,13 @@ impl World {
         self.last_step = own;
         self.asked.push(Asked {
             own,
-            step: control.1,
+            step,
             undoes: redo.is_none(),
             lost: false,
             waits: true,
         });
         self.queue.push_back(Typed {
-            control: Some(control),
+            control: Some(Control { own, step, action }),
             ..Typed::default()
         });
         (self.same_step, self.follow) = (false, Some(own));
@@ -604,7 +631,18 @@ impl World {
         typed.sent = true;
         let mut shown = self.session.editor.confirmed().text().clone();
         match &typed.control {
-            Some((action, _)) => assert_eq!(submission.action, *action),
+            Some(control) => {
+                assert_eq!(submission.action, control.action);
+                // What it takes back has ended, and may be there.
+                let is_there = match control.action {
+                    Action::Redo(undo) => {
+                        let mut asked = self.asked.iter();
+                        asked.any(|asked| asked.own == undo && !asked.lost && !asked.waits)
+                    }
+                    _ => self.may.contains(&control.step),
+                };
+                assert!(is_there, "{control:?} takes back what is not there");
+            }
             None => {
                 let first = self.session.editor.pending().next().unwrap();
                 let changes = first.changes.unwrap();
@@ -696,8 +734,10 @@ impl World {
                 }
             }
             Action::Redo(undo) => {
-                // An undo that had nothing to do has no op.
+                // An undo has no op if the text of its step had no answer and is
+                // not there. The host has said that it did nothing.
                 if let Some(undo) = self.undos.get(undo).copied() {
+                    assert!(base.contains(&undo), "the undo is below");
                     let op = self.next_op();
                     self.ledger.add(op, USER, step, &base, Kind::Redo { undo });
                     past.insert(op);
@@ -1140,6 +1180,30 @@ impl World {
         self.session.editor.revisions().1.0 as usize
     }
 
+    /// An undo or a redo in the queue does not go out if what it takes back is
+    /// not there: the step, or for a redo its undo.
+    fn drop_orphans(&mut self) {
+        let there: BTreeSet<_> = self.steps().map(|(step, _)| step).collect();
+        for typed in std::mem::take(&mut self.queue) {
+            let orphan = typed.control.as_ref().filter(|control| {
+                let undo = match control.action {
+                    Action::Redo(undo) => undo,
+                    _ => return !there.contains(&control.step),
+                };
+                let mut asked = self.asked.iter();
+                let undo = asked.any(|asked| asked.own == undo && !asked.lost);
+                !undo || !there.contains(&control.step)
+            });
+            let Some(own) = orphan.map(|control| control.own) else {
+                self.queue.push_back(typed);
+                continue;
+            };
+            self.asked.retain(|asked| asked.own != own);
+            self.lost_undos += 1;
+            self.note("nothing left to undo or redo");
+        }
+    }
+
     /// What the last call asked for, in its order.
     fn sync(&mut self) {
         // What others or the edit in flight have done already does not go.
@@ -1147,6 +1211,7 @@ impl World {
         if let Some(flight) = &self.flight {
             there.retain(|id| !flight.gone.contains(id));
         }
+        self.drop_orphans();
         let pending = self.session.editor.pending().count();
         while usize::from(self.flight.is_some()) + self.queue.len() > pending {
             let typed = self.queue.pop_front().unwrap();
@@ -1229,8 +1294,8 @@ impl World {
                     flight.sent = false;
                     self.queue.push_front(flight);
                 }
-                (Goes::Refused, Some((_, step))) => {
-                    self.steps.retain(|mine| *mine != step);
+                (Goes::Refused, Some(control)) => {
+                    self.steps.retain(|mine| *mine != control.step);
                     self.lost_undos += 1;
                 }
                 (Goes::Perhaps, Some(_)) => {
@@ -1437,10 +1502,13 @@ impl World {
         let parts = parts.flat_map(|draft| draft.perhaps().into_iter().chain(draft.rest()));
         let edits = parts.flat_map(|part| part.edits());
         let drafts = edits.zip(self.drafts.iter().flatten().flatten());
-        let drafts = drafts.map(|((edit, _), typed)| (typed.sent.then_some(edit), typed));
-        let all = view.chain(drafts);
-        all.map(|(edit, typed)| (edit, typed.perhaps, typed.ids.clone()))
-            .collect()
+        let drafts = drafts.map(|((edit, _), typed)| {
+            // Nobody waits for the answer any more.
+            let edit = typed.sent.then_some(edit);
+            (edit, typed.may_be_there(), typed.ids.clone())
+        });
+        let view = view.map(|(edit, typed)| (edit, typed.perhaps, typed.ids.clone()));
+        view.chain(drafts).collect()
     }
 
     /// If the client dies now, there are the document and the last backup. The
@@ -1466,6 +1534,14 @@ impl World {
 
     /// Time passes.
     fn pass(&mut self, time: u64) {
+        self.advance(time);
+        let now = self.now;
+        self.play(Goes::Stays, |session| tick(session, now));
+        assert!(!self.session.is_closed());
+    }
+
+    /// Time passes, and the editor does not know it before its next call.
+    fn advance(&mut self, time: u64) {
         if !self.session.is_paused() {
             if self
                 .gap
@@ -1476,9 +1552,7 @@ impl World {
             self.gap = self.gap.map(|taken| taken + time);
         }
         self.now += time;
-        let now = self.now;
-        self.play(Goes::Stays, |session| tick(session, now));
-        assert!(!self.session.is_closed());
+        self.session.now = self.now;
     }
 
     /// Lets everything arrive, or closes the document, and counts.

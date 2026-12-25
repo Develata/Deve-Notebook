@@ -286,7 +286,8 @@ fn a_deletion_at_another_place_is_another_step() {
 /// on, and the editor still says when it has to be called for it.
 #[test]
 fn a_refused_deletion_leaves_the_batch_open() {
-    let mut pair = Pair::new("abc");
+    // Without backups nothing else would call the editor again.
+    let mut pair = Pair::with("abc", |start| start.backups = false);
     select(&mut pair.session, 3, 3);
     pair.type_at(0, "x");
     let calls = pair.session.editor.next_call();
@@ -294,6 +295,10 @@ fn a_refused_deletion_leaves_the_batch_open() {
     let delete = |editor: &mut Editor, now| editor.delete(now, Pos(8), Pos(9));
     let refused = pair.session.call(delete);
     assert_eq!(refused, Err(ChangeError::OutOfRange.into()));
+    assert_eq!(pair.session.editor.next_call(), calls);
+    // Nor does one of nothing.
+    let nothing = |editor: &mut Editor, now| editor.delete(now, Pos(1), Pos(1));
+    assert!(pair.session.call(nothing).unwrap().is_identity());
     assert_eq!(pair.session.editor.next_call(), calls);
     pair.type_at(1, "y");
     pair.session.tick(1 + PAUSE);
@@ -445,6 +450,52 @@ fn a_deletion_fits_above_the_limit() {
     let delete = |editor: &mut Editor, now| editor.delete(now, Pos(0), Pos(1));
     pair.session.call(delete).unwrap();
     assert_eq!(pair.session.view(), "b");
+}
+
+/// The host's word and the end of the batch come in one call. The word counts
+/// first: what never left has no mark, and nothing goes out behind the end (code
+/// review of `E1`, B6).
+#[test]
+fn a_word_of_the_host_comes_before_what_is_due() {
+    let gap = || HostEvent::Changed {
+        from: Revision(7),
+        to: Revision(8),
+        changes: Changes::identity(2),
+        answer: None,
+    };
+    let code = || Code::from("gone");
+    let events: [(&str, Option<HostEvent>, usize); 5] = [
+        ("closed", Some(HostEvent::Closed { code: code() }), 1),
+        ("read only", Some(read_only()), 1),
+        ("given up", None, 1),
+        ("paused", Some(paused()), 0),
+        ("gap", Some(gap()), 0),
+    ];
+    for (what, event, drafts) in events {
+        let mut pair = Pair::new("ab");
+        pair.type_at(0, "x");
+        // The shell comes back only now, and with the event.
+        pair.session.now = 3 * BACKUP_AFTER;
+        match event {
+            Some(event) => drop(pair.session.take(event)),
+            None => drop(pair.session.give_up()),
+        }
+        pair.session.check();
+        assert!(pair.session.sent.is_empty(), "{what}");
+        let session = &pair.session;
+        let abandons = |request: &Request| matches!(request, Request::Abandon { .. });
+        assert!(!session.requests.iter().any(abandons), "{what}");
+        assert_eq!(session.drafts().len(), drafts, "{what}");
+        assert!(
+            session
+                .drafts()
+                .iter()
+                .all(|draft| draft.perhaps().is_none())
+        );
+        assert!(session.editor.backup().iter().all(|kept| !kept.perhaps));
+        // The text is safe, and it is said once.
+        assert_eq!(backups(&mut pair.session), [1], "{what}");
+    }
 }
 
 /// The parts of one step that the size cut are still one step.
@@ -628,6 +679,30 @@ fn an_earlier_text_has_no_number() {
     assert!(session.editor.earlier().is_empty());
 }
 
+/// A text that only deleted has nothing to type. It stays until the user
+/// discards it (code review of `E1`, B4).
+#[test]
+fn an_earlier_deletion_stays_until_it_is_discarded() {
+    let host = Memory::new("", None);
+    let mut start = start(&host.file, 0);
+    start.earlier = vec![Kept {
+        edit: None,
+        perhaps: false,
+        words: vec![Swap {
+            gone: "abc".into(),
+            come: String::new(),
+        }],
+    }];
+    let mut session = Session::try_open(start, 0).unwrap();
+    let put_in = |editor: &mut Editor, now| editor.put_in(now, 0);
+    assert_eq!(session.call(put_in), Err(InputError::OnlyDeleted));
+    assert_eq!(session.editor.earlier().len(), 1);
+    assert_eq!(session.requests, []);
+    let discard = |editor: &mut Editor, now| editor.discard_earlier(now, 0);
+    session.call(discard).unwrap();
+    assert_eq!(backups(&mut session), [0]);
+}
+
 // Undo and redo.
 
 #[test]
@@ -784,6 +859,95 @@ fn the_last_undo_or_redo_counts() {
     assert!(editor.can_redo() && !editor.can_undo());
 }
 
+/// A redo names the undo that it takes back. If that is not there, the redo does
+/// not go out, and the user is told about both (code review of `E1`, B8).
+#[test]
+fn a_redo_does_not_outlive_its_undo() {
+    for how in 0..4 {
+        let mut pair = Pair::new("");
+        pair.type_at(0, "a");
+        pair.session.call(Editor::end_step);
+        let step = pair.answer()[0].0;
+        assert!(pair.session.undo() && pair.session.redo());
+        if how < 3 {
+            pair.session.sent.clear();
+            let edit = pair.session.in_flight().unwrap();
+            let code = Code::from("lost");
+            match how {
+                0 => drop(pair.session.take(HostEvent::Unknown { edit, code })),
+                1 => drop(pair.session.give_up()),
+                _ => {
+                    let then = Then::Draft;
+                    let refused = HostEvent::Refused { edit, code, then };
+                    pair.session.take(refused);
+                }
+            }
+            pair.session.check();
+            let lost = pair.session.editor.lost_undos();
+            assert_eq!(lost.len(), 2);
+            assert_eq!(lost[0], lost[1]);
+            assert_eq!(pair.answer(), [], "nothing goes out");
+        } else {
+            assert_eq!(pair.answer().len(), 2, "both are done");
+        }
+        // The text is in the document. Only an undo that was refused is used
+        // up.
+        let editor = &pair.session.editor;
+        assert!(!editor.can_redo());
+        assert_eq!(editor.can_undo(), how != 2);
+        if how != 2 {
+            assert!(pair.session.undo());
+            assert_eq!(pair.answer()[0].1, format!("undo {}", step.0));
+        }
+    }
+}
+
+/// Others do all of a step that waits, and its undo waits behind it. Then there
+/// is nothing to undo, and the user is told.
+#[test]
+fn an_undo_does_not_outlive_its_step() {
+    let mut pair = Pair::new("ab");
+    pair.session.take(paused());
+    let delete = |editor: &mut Editor, now| editor.delete(now, Pos(0), Pos(1));
+    pair.session.call(delete).unwrap();
+    assert!(pair.session.undo() && pair.session.redo() && pair.session.undo());
+    let others = pair.host.file("b");
+    pair.session.take(others);
+    pair.session.check();
+    assert_eq!(pair.session.life(), Life::Idle);
+    let lost = pair.session.editor.lost_undos();
+    assert_eq!(lost, vec![Reason::NothingLeft; 3]);
+    pair.session.take(read_write());
+    assert_eq!(pair.answer(), []);
+    assert!(!pair.session.editor.can_undo() && !pair.session.editor.can_redo());
+}
+
+/// An undo that got lost was tried again behind another one. A redo takes back
+/// the undo that was asked for last, whatever step it is for (code review of
+/// `E1`, B9).
+#[test]
+fn a_redo_takes_back_the_last_undo() {
+    let mut pair = Pair::new("");
+    for text in ["a", "b"] {
+        pair.type_at(0, text);
+        pair.session.call(Editor::end_step);
+    }
+    pair.answer();
+    assert!(pair.session.undo() && pair.session.undo());
+    // The undo of the second text gets lost, that of the first one is done.
+    lose(&mut pair, 0);
+    let first = pair.session.editor.pending().next().unwrap().step;
+    let done = nothing(&pair.session);
+    pair.session.take(done);
+    pair.session.sent.clear();
+    assert!(pair.session.undo());
+    let again = pair.answer()[0].0;
+    assert!(pair.session.redo() && pair.session.redo());
+    let redone: Vec<_> = pair.answer().into_iter().map(|sent| sent.1).collect();
+    let wanted = [again, first].map(|undo| format!("redo {}", undo.0));
+    assert_eq!(redone, wanted);
+}
+
 // The rest of the interface.
 
 /// After the end the user can still select, copy and discard. Nothing else
@@ -843,6 +1007,9 @@ fn a_selection_has_whole_clusters() {
     assert_eq!(ends(2, 4), (1, 4));
     assert_eq!(ends(4, 2), (4, 1));
     assert_eq!(ends(0, 9), (0, 4));
+    // Behind the text there is nothing to select.
+    assert_eq!(ends(5, 9), (4, 4));
+    assert_eq!(ends(9, 5), (4, 4));
 }
 
 #[test]

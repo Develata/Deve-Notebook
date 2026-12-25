@@ -536,6 +536,38 @@ fn nobody_says_whose_text_came_late() {
     assert_eq!(drafts(&session), [("cat".into(), "".into())]);
 }
 
+/// The user types over `from..to` of `start`, types `lo` behind it and gives
+/// up. Then the text comes after all, in place of everything. Returns the view
+/// with the second part put back.
+fn late_in_place_of(start: &str, (from, to): (u32, u32), late: &str) -> String {
+    let mut session = Session::open(&text(&[(1, start)]), 0);
+    write(&mut session, from, to, "hel", false);
+    session.submit().unwrap();
+    session.replace("lo", false);
+    session.give_up();
+    let len = start.len() as u32;
+    session.take(changed(0, report(len, 0, len, late, name(3, 0)), None));
+    session.put_back(0, Half::Rest);
+    session.check();
+    session.view()
+}
+
+/// The text of an edit that was given up comes, and it replaced a word. What was
+/// typed behind it stays behind it (code review of `E1`, B3).
+#[test]
+fn the_rest_stays_behind_a_replacement_that_came_late() {
+    assert_eq!(late_in_place_of("a", (0, 1), "hel"), "hello");
+}
+
+/// The same for a text that replaced nothing itself, if others replaced what was
+/// around it, behind it or before it.
+#[test]
+fn the_rest_stays_behind_a_text_that_came_with_a_replacement() {
+    assert_eq!(late_in_place_of("ab", (1, 1), "Rhel"), "Rhello");
+    assert_eq!(late_in_place_of("a", (0, 0), "helR"), "helRlo");
+    assert_eq!(late_in_place_of("a", (1, 1), "Rhel"), "Rhello");
+}
+
 /// A text without an answer goes back, and its new edit is refused. Nobody
 /// knows yet about the first one (third review, B9).
 #[test]
@@ -738,6 +770,28 @@ fn a_snapshot_has_its_time() {
     assert_eq!(drafts(&session), [("".into(), "hello".into())]);
 }
 
+/// The time is over, and the next call brings a word of the host or of the user.
+/// The session ends first, and its draft is still saved.
+#[test]
+fn a_late_word_finds_the_session_over() {
+    let acts: [Act; 3] = [
+        |s| drop(s.take(paused())),
+        |s| drop(s.take(snapshot(8, &text(&[(1, "ab")]), None))),
+        |s| drop(s.give_up()),
+    ];
+    for act in acts {
+        let mut session = state(Life::Queued);
+        session.take(changed(7, report(2, 0, 0, "X", name(2, 0)), None));
+        session.requests.clear();
+        session.now = SNAPSHOT_WITHIN;
+        act(&mut session);
+        session.check();
+        assert!(session.is_closed());
+        assert_eq!(drafts(&session), [("".into(), "hello".into())]);
+        assert!(matches!(session.requests[..], [Request::Backup(_)]));
+    }
+}
+
 /// Loss of access does not stop the clock, only a pause does.
 #[test]
 fn a_snapshot_has_its_time_without_access_too() {
@@ -817,6 +871,24 @@ fn an_edit_that_was_given_up_is_not_undone_with_its_step() {
     session.take(changed(2, gone, answer(undo.edit, &[])));
     session.check();
     assert_eq!(session.view(), "abd");
+    assert_eq!(drafts(&session), [("d".into(), "".into())]);
+}
+
+/// The same in the other order. What the user gave up is below the undo then,
+/// and both batches have one intent. So the undo takes back both.
+#[test]
+fn an_undo_takes_what_was_given_up_if_it_is_below() {
+    let (mut session, step) = two_batches();
+    session.give_up();
+    session.take(changed(1, report(3, 3, 0, "d", name(4, 0)), None));
+    assert_eq!(session.view(), "abcd");
+    assert!(session.undo());
+    let undo = session.submit().unwrap();
+    assert_eq!((undo.base, undo.action), (Revision(2), Action::Undo(step)));
+    let gone = report(4, 2, 2, "", name(3, 0));
+    session.take(changed(2, gone, answer(undo.edit, &[])));
+    session.check();
+    assert_eq!(session.view(), "ab");
     assert_eq!(drafts(&session), [("d".into(), "".into())]);
 }
 

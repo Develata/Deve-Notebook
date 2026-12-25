@@ -2,7 +2,7 @@
 //! each have an identity.
 
 use deve_editor::{
-    Builder, ChangeError, Changes, Confirmed, First, Name, NameRun, Names, Pos, Role, RunId,
+    Builder, ChangeError, Changes, Confirmed, First, Hunk, Name, NameRun, Names, Pos, Role, RunId,
     Selection, Splice, Text, rebase,
 };
 use proptest::prelude::*;
@@ -126,12 +126,18 @@ fn both(before: &[Char], queued: &Changes, step: &Changes, first: First) -> Vec<
             gone[at as usize..end as usize].fill(true);
             // In one gap: what replaces the stretch before it, then queued
             // text, then a plain insertion, then what replaces the stretch
-            // behind it, then the next character.
+            // behind it, then the next character. Queued text that the step
+            // comes before has no place in a stretch that the step deletes.
+            let ends = |hunk: Hunk| hunk.at.0 + hunk.deleted;
+            let lost = step
+                .hunks()
+                .find(|hunk| hunk.at.0 <= at && at < ends(*hunk));
             let key = match (mine, at < end) {
                 (false, true) => (end, 0),
                 (true, false) if first == First::Queued => (at, 1),
                 (false, false) => (at, 2),
-                (true, _) => (at, 3),
+                (true, _) if first == First::Queued => (at, 3),
+                (true, _) => lost.map_or((at, 3), |hunk| (ends(hunk), 1)),
             };
             items.extend(hunk.inserted.chars().map(|c| (key, c, mine)));
         }

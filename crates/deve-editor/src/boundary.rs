@@ -233,8 +233,8 @@ impl Read {
 
     /// Whether a boundary is far enough from a cut to be one of the whole text.
     fn trusts(&self, boundary: u32) -> bool {
-        (self.range.start == 0 || boundary >= self.range.start + self.margin)
-            && (self.range.end == self.whole || boundary + self.margin <= self.range.end)
+        (self.range.start == 0 || boundary - self.range.start >= self.margin)
+            && (self.range.end == self.whole || self.range.end - boundary >= self.margin)
     }
 }
 

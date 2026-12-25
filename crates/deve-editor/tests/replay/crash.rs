@@ -429,3 +429,50 @@ fn a_mark_survives_a_refusal_and_a_crash() {
         world.check(&kept, &host);
     }
 }
+
+/// Three texts of an earlier session. While one write goes on, the first is
+/// given up and the second put in. So one file has both before either was sent,
+/// and the newer one stands first. Then both go out, and arrive after the crash
+/// (code review of `E1`, B1).
+#[test]
+fn a_text_that_was_given_up_keeps_its_mark_behind_a_newer_one() {
+    let mut world = World::new(Setting {
+        write: 8,
+        there: 1000,
+        back: None,
+        refuses: None,
+        arrives: true,
+    });
+    let earlier = ["一", "二", "三"].map(|text| Kept {
+        edit: None,
+        perhaps: false,
+        words: vec![Swap {
+            gone: String::new(),
+            come: text.into(),
+        }],
+    });
+    let file = world.host.memory.file.clone();
+    world.session = Session::resume(&file, 0, earlier.into(), 0);
+    let discard = |editor: &mut Editor, now| editor.discard_earlier(now, 2);
+    world.session.call(discard).unwrap();
+    world.work();
+    world.session.put_in(0);
+    world.session.give_up();
+    world.session.put_in(0);
+    world.work();
+    // The client can die at every moment, and what it sent arrives then.
+    for _ in 0..3 * 8 {
+        let (kept, host) = world.kill();
+        world.check(&kept, &host);
+        world.now += 1;
+        world.session.tick(world.now);
+        world.work();
+    }
+    assert_eq!(world.host.wire.len(), 2, "both are on their way");
+    assert!(world.disk.iter().all(|entry| !entry.digest));
+    let (kept, host) = world.kill();
+    // This host takes no edit on an old text, so only the older one is there.
+    assert_eq!(host.memory.text(), "一");
+    assert_eq!(kept.len(), 2);
+    world.check(&kept, &host);
+}

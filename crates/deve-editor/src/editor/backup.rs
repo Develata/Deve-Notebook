@@ -67,7 +67,8 @@ impl Editor {
         kept.extend(drafts.map(|edit| Kept {
             // The others never went out.
             edit: edit.sent.then_some(edit.id),
-            perhaps: edit.perhaps,
+            // Nobody waits for its answer any more.
+            perhaps: edit.may_be_there(),
             words: edit.words.clone(),
         }));
         kept.extend(self.earlier.iter().cloned());

@@ -114,6 +114,9 @@ pub enum Reason {
     NoSnapshot,
     /// The host's snapshot contradicts itself or what it said before.
     BadSnapshot(ChangeError),
+    /// Of an undo or a redo only: others had done all of its step before it was
+    /// sent.
+    NothingLeft,
 }
 
 /// An edit that is in the view and not in the host's text.
@@ -354,8 +357,17 @@ impl Editor {
         StepId(self.next_step - 1)
     }
 
-    /// The beginning of every call. The clock never goes back.
+    /// The beginning of a call for the user. What is due by then happens first,
+    /// so a batch that is over takes nothing more.
     fn pass(&mut self, now: u64) {
+        self.clock(now);
+        self.settle_down();
+    }
+
+    /// The time of a call. It never goes back. The host's word and a user who
+    /// gives up count before what is due: an edit that has not left yet does
+    /// not leave then.
+    fn clock(&mut self, now: u64) {
         let passed = now.saturating_sub(self.now);
         self.now += passed;
         if let Some(taken) = &mut self.gap
@@ -366,7 +378,6 @@ impl Editor {
                 self.close(Reason::NoSnapshot);
             }
         }
-        self.settle_down();
     }
 
     /// The end of every call: a batch can be over, a backup can be due, and the

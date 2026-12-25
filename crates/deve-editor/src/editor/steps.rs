@@ -2,10 +2,10 @@
 
 use crate::edit::Work;
 use crate::host::StepId;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The user's steps with text, in their order. An undo takes the last one that
-/// is not undone, and a redo the first one that is.
+/// is not undone, and a redo the one that was undone last.
 #[derive(Debug, Default)]
 pub(super) struct Steps {
     steps: BTreeMap<StepId, Step>,
@@ -40,16 +40,25 @@ impl Steps {
 
     /// The step, and the undo that took it back.
     pub fn to_redo(&self) -> Option<(StepId, StepId)> {
-        let undo = |step: &Step| step.asked.filter(|undo| Some(*undo) > self.last);
-        let mut steps = self.steps.iter();
-        steps.find_map(|(id, step)| Some((*id, undo(step)?)))
+        let undone = self.steps.iter();
+        let undone = undone.filter_map(|(id, step)| Some((*id, step.asked?)));
+        let undone = undone.filter(|(_, undo)| Some(*undo) > self.last);
+        undone.max_by_key(|(_, undo)| *undo)
     }
 
-    /// The user asks for an undo or a redo, under the number `own`.
-    pub fn ask(&mut self, own: StepId, work: &Work) {
-        if let Some((step, undone)) = self.meant(own, work) {
-            step.asked = undone;
+    /// The user asks for an undo or a redo, under the number `own`. False if
+    /// the step or the undo that it would take back is not there.
+    pub fn ask(&mut self, own: StepId, work: &Work) -> bool {
+        let Some((step, undone)) = self.meant(own, work) else {
+            return false;
+        };
+        if let Work::Redo { undo, .. } = work
+            && step.asked != Some(*undo)
+        {
+            return false;
         }
+        step.asked = undone;
+        true
     }
 
     /// The host has done an undo or a redo.
@@ -91,21 +100,23 @@ impl Steps {
     }
 
     /// Something pending has gone. Forgets the steps of which nothing is in the
-    /// document and nothing waits.
+    /// document and nothing `waits`. `asked` are the undos and redos that have
+    /// no answer, in their order. Returns those that have nothing to take back
+    /// any more.
     pub fn review<'a>(
         &mut self,
-        waits: &[StepId],
-        pending: impl Iterator<Item = (StepId, &'a Work)>,
-    ) {
+        waits: &BTreeSet<StepId>,
+        asked: impl Iterator<Item = (StepId, &'a Work)>,
+    ) -> BTreeSet<StepId> {
         let steps = &mut self.steps;
         steps.retain(|id, step| step.there || waits.contains(id));
         for step in steps.values_mut() {
             step.asked = step.undone;
         }
-        for (own, work) in pending {
-            self.ask(own, work);
-        }
+        let orphans = asked.filter(|(own, work)| !self.ask(*own, work));
+        let orphans = orphans.map(|(own, _)| own).collect();
         self.end_redos();
+        orphans
     }
 
     /// Forgets the steps that were undone before the last text, unless an undo

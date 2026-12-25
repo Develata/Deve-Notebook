@@ -122,18 +122,16 @@ impl Editor {
     /// The user does not wait for the first edit that is not done. It leaves the
     /// view with everything behind it.
     pub fn give_up(&mut self, now: u64) -> Changes {
-        self.pass(now);
-        if self.closed.is_some() {
-            return self.nothing();
-        }
-        self.follow = None;
-        let step = match self.in_flight() {
-            Some(edit) => {
+        self.clock(now);
+        let step = match (&self.closed, self.in_flight()) {
+            (Some(_), _) => self.nothing(),
+            (None, Some(edit)) => {
                 self.requests.push(Request::Abandon { edit });
                 self.lose_answer(Reason::GivenUp)
             }
-            None => self.leave(false, &Reason::GivenUp),
+            (None, None) => self.leave(false, &Reason::GivenUp),
         };
+        self.follow = None;
         let step = self.shown(step, None);
         self.settle_down();
         step
@@ -180,7 +178,7 @@ impl Editor {
         }
         self.drafts.retain(|draft| !draft.is_empty());
         // Others may have done all of it already.
-        self.review_steps();
+        self.review_steps(&Reason::NothingLeft);
         self.follow = None;
         // From here on the new edits have the text, also on the disk.
         self.backups.hurry();
@@ -203,17 +201,16 @@ impl Editor {
         Ok(())
     }
 
-    /// Types a text of an earlier session over the selection.
+    /// Types a text of an earlier session over the selection. One that only
+    /// deleted something has nothing to type, and stays until it is discarded.
     pub fn put_in(&mut self, now: u64, earlier: usize) -> Result<Changes, InputError> {
         self.pass(now);
         self.can_write()?;
         let kept = self.take_earlier(earlier)?;
         let come: String = kept.words.iter().map(|swap| swap.come.as_str()).collect();
         if come.is_empty() {
-            // It only deleted.
-            self.backups.hurry();
-            self.settle_down();
-            return Ok(self.nothing());
+            self.earlier.insert(earlier, kept);
+            return Err(InputError::OnlyDeleted);
         }
         let how = How::Earlier {
             perhaps: kept.perhaps,
@@ -335,18 +332,23 @@ impl Editor {
             self.drafts.push(draft);
             self.backups.hurry();
         }
-        self.review_steps();
+        self.review_steps(reason);
         back
     }
 
-    /// Something pending has gone or got less, and with it perhaps a step.
-    pub(super) fn review_steps(&mut self) {
+    /// Something pending has gone or got less, and with it perhaps a step. An
+    /// undo or a redo that has nothing to take back any more does not go out.
+    /// `reason` is for the user.
+    pub(super) fn review_steps(&mut self, reason: &Reason) {
         let edits = self.flight.iter().chain(&self.queue);
-        let texts = edits.clone().filter(|edit| edit.changes().is_some());
-        let waits = texts.filter(|edit| !edit.is_done());
-        let waits: Vec<_> = waits.map(|edit| edit.step).collect();
-        let pending = edits.map(|edit| (edit.step, &edit.work));
-        self.steps.review(&waits, pending);
+        let (texts, asked) = edits.partition::<Vec<_>, _>(|edit| edit.changes().is_some());
+        let waits = texts.into_iter().filter(|edit| !edit.is_done());
+        let waits = waits.map(|edit| edit.step).collect();
+        let asked = asked.into_iter().map(|edit| (edit.step, &edit.work));
+        let orphans = self.steps.review(&waits, asked);
+        self.queue.retain(|edit| !orphans.contains(&edit.step));
+        self.lost_undos
+            .extend(orphans.iter().map(|_| reason.clone()));
         if let Some(typing) = &self.typing
             && !self.steps.has(typing.step)
         {

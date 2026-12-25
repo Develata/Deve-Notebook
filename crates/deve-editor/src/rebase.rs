@@ -29,11 +29,13 @@ pub enum First {
 ///
 /// - What one of them deletes is gone. What the other inserted inside it stays.
 /// - Where both only insert into one gap, `first` says whose text comes first.
+///   So it does for queued text in a stretch that the step deletes as a whole:
+///   it goes before what the step put there, or behind it.
 /// - A replacement keeps the place of what it replaces. So queued text directly
 ///   behind a stretch that the step replaced stays behind the replacement, and
 ///   a queued replacement stays behind what the step inserted directly before.
 /// - A queued replacement of which the step has deleted everything has no such
-///   place any more. It is a plain insertion, before what the step put there.
+///   place any more. It is a plain insertion in such a stretch.
 ///
 /// [`Role::Caret`](crate::Role::Caret) is where a queued insertion goes, not
 /// where a queued replacement does. A caret behind either is behind text of
@@ -57,7 +59,7 @@ pub fn rebase(queued: &Changes, step: &Changes, first: First) -> Result<Rebased,
             theirs.advance();
         }
         let replaces = matches!(theirs.head, Some(Span::Delete(_)));
-        if !replaces && (first == First::Step || mine.is_replacement()) {
+        if first == First::Step || !replaces && mine.is_replacement() {
             for piece in waiting.drain(..) {
                 queued_out.keep(piece.len);
                 step_out.insert(piece);

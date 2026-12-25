@@ -24,6 +24,10 @@ pub enum InputError {
     /// The draft or its part is not there any more.
     #[error("the draft is not there any more")]
     NoDraft,
+    /// The text of the earlier session only deleted something, so there is
+    /// nothing to type.
+    #[error("the text only deleted something")]
+    OnlyDeleted,
     /// The command was computed for another version of the view.
     #[error("the text has changed since the command was computed")]
     Stale,
@@ -168,8 +172,8 @@ impl Editor {
     }
 
     /// Why undos and redos are gone since the last call: the host refused them,
-    /// or nobody can say whether it did them. They left no trace on screen, so
-    /// the shell has to tell the user.
+    /// nobody can say whether it did them, or what they would take back is not
+    /// there. They left no trace on screen, so the shell has to tell the user.
     pub fn lost_undos(&mut self) -> Vec<Reason> {
         std::mem::take(&mut self.lost_undos)
     }
@@ -305,8 +309,13 @@ impl Editor {
         edits.map(Changes::inserted_bytes).sum::<usize>() + earlier
     }
 
-    /// The selection with both ends at boundaries of clusters.
+    /// The selection with both ends in the text and at boundaries of clusters.
     fn allowed(&self, selection: Selection) -> Selection {
+        let end = self.view.end();
+        let selection = Selection {
+            anchor: selection.anchor.min(end),
+            head: selection.head.min(end),
+        };
         if selection.is_empty() {
             return Selection::caret(self.view.ceil_grapheme(selection.head));
         }
