@@ -136,6 +136,12 @@ So freshness needs a witness outside the file. After a clean close the table is 
 2. **The mechanism.** The remembering disk, with `ledger.sums` beside the closed store, and an open that is refused when the two do not match. It amends S1 §1. *Recommended.* It replaces the fork of redb that the first version proposed; nothing public is needed.
 3. **Freshness after a crash.** *Recommended:* decide it together with D111's backup gate, since both need a witness outside the file. Until then it is a known limit.
 
+### H3 in the ledger (P5, 2026-12-25)
+
+At `6cc988331` a rebuild discarded an error decoding an existing generation and returned success. A missing counter or table is still allowed. A malformed value now fails before any table is dropped, online and in `recover_derived`. With a missing height interrupting the control walk, asking the same closure about its own head then succeeded. That query now returns `StoreStopped` on every subsequent call. The command propagates the first error. Its sole production caller in `deve-core/src/command/control.rs` already returns on failure. The separate case of a failed trial and a failed restoration was fixed in `471a34995` and passed at the baseline.
+
+On macOS arm64, `cargo test --locked -p deve-ledger --features store,testkit --test command --test integrity --test store_reference -- failed_control_membership rebuild_propagates_an_invalid_generation a_failed_restoration group_e_` passed all seven cases, including the four recovery controls.
+
 ## The work
 
 - **Code:** the disk as a module of `deve-ledger`, between redb and the wrapper that the tests use to inject faults, so that it sees them. What it finds itself is `StoreCorrupt` at every place where it comes out; an error of the file below keeps its class. `recover` uses it too. A store that is being made uses it without a table, and an old table is removed, durably, before the store gets its name.

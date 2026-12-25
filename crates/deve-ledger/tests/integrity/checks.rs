@@ -25,6 +25,28 @@ pub(super) fn stopped<T>(answer: Result<T, StoreError>) {
 }
 
 #[test]
+fn rebuild_propagates_an_invalid_generation_before_dropping_tables() {
+    let dir = Directory::new();
+    let options = hot_options(0);
+    let mut store = start(&dir, options);
+    store
+        .test_edit_raw_row("counters", b"generation", Some(&[1, 2]))
+        .unwrap();
+    let result = store.rebuild_derived();
+    assert!(
+        matches!(result, Err(StoreError::StoreCorrupt(_))),
+        "{result:?}"
+    );
+    stopped(store.initialized());
+    store.close().unwrap();
+    let result = Store::recover_derived(&dir.0, repo("R1"), options);
+    assert!(
+        matches!(result, Err(StoreError::StoreCorrupt(_))),
+        "{result:?}"
+    );
+}
+
+#[test]
 fn integrity_i3_replay_candidate_requires_an_admitted_primary_record() {
     let world = World::build();
     for state in [

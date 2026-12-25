@@ -88,7 +88,8 @@ pub(super) fn rebuild(
         match read.open_table(Tab::Counters.definition()) {
             Ok(counters) => counters
                 .get(GENERATION)?
-                .and_then(|value| bytes::payload(value.value()).and_then(bytes::fixed).ok()),
+                .map(|value| bytes::fixed(bytes::payload(value.value())?))
+                .transpose()?,
             Err(redb::TableError::TableDoesNotExist(_)) => None,
             Err(other) => return Err(other.into()),
         }
