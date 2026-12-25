@@ -14,7 +14,7 @@
 |---|---|---|
 | `E0` | Text and positions, grapheme and word movement, the algebra of changes, the names of characters and the step after a host's report, and a model of the replay test with two in-memory hosts. No public host interface. | — |
 | `E1` | The host interface of this document: session states, batches, drafts, backups, access, undo and redo | — |
-| `E2` | Selection and source commands: insert, delete, move, line commands, the Enter rules, syntax commands as target-state intents (ADR 0022 §6) | `E1` |
+| `E2` | Selection and source commands: insert, delete, move, line commands, the Enter rules, syntax commands as target-state intents (ADR 0022 §6). What needs the parse is computed by R7 of `deve-render`; here is the way in (["Commands"](#commands-e2)). | `E1` |
 | `E3` | Everything that needs a layout: visual lines, hit testing, reveal, pointer selection | `6a-render.md`, "Interface" |
 | `E4` | Composition | the probes on real devices (D68, D112) |
 | `E5` | Deve's adapter over `deve-protocol` for host-signed mode, outside this crate, and its tests against the real host | `E1`, and a place for it (["What others must decide"](#what-others-must-decide)) |
@@ -391,7 +391,7 @@ A gap is the place between two kept characters. In a step, a gap can lose a dele
 
 **Text that someone inserts at the edge of a selection stays outside it, and typing over the selection does not delete it, unless it joins a grapheme cluster that is selected.** An accent that someone puts on the last selected letter is selected with that letter, and typing deletes both: half a cluster cannot be selected, shown or typed over. If the start then lies behind the end, the selection collapses to the caret's place.
 
-**Grapheme boundaries.** Positions are scalars, so a foreign change can leave a position inside a cluster: the caret is behind `e`, and someone inserts a combining accent there. After every step a caret inside a cluster moves **forward** to its end, so that it stays behind what the user typed. A selection's start moves back and its end forward. Local commands move and delete by clusters and never create such a position.
+**Grapheme boundaries.** Positions are scalars, so a foreign change can leave a position inside a cluster: the caret is behind `e`, and someone inserts a combining accent there. After every step a caret inside a cluster moves **forward** to its end, so that it stays behind what the user typed. A selection's start moves back and its end forward. Local commands move and delete by clusters and never create such a position. A caret that is set between a CR and its LF goes before the CR (["Commands"](#commands-e2)).
 
 ### Liveness
 
@@ -589,6 +589,96 @@ In ADR 0024's remote mode the device builds and signs the ops itself and sends t
 4. **Revocation.** Entries are then delivered in a delivery-only call that reads nothing. The answer may come without any text to put it in.
 5. **Several edits in a row.** The device knows its `OpId`s, so it could build on its own unanswered edit. The rule here does not.
 
+## Commands (`E2`)
+
+What a key or a menu does to the text and the selection, as far as it needs no layout and no parser. A command reads the view, makes one change of it, and hands that to `E1`. It has no way of its own to the host.
+
+| Command | Computed by | Call |
+|---|---|---|
+| Move, select, delete by a unit; a line break; paste; delete lines | this crate, from the text and the selection | the calls below |
+| Tick a task, convert delimiters, continue or leave a list, and whatever else must know the syntax | `deve-render` (its R7), with comrak: ADR 0022, "Consequences" | `apply` |
+| Backspace at a formula (D66), the pointer, and movement by visual lines | `E3`, which asks the renderer first | — |
+
+So this crate still parses no Markdown. The parts table names the Enter rules and the syntax commands here; of those that need the parse, the way in is here and the computing in R7. Which key calls which command is the keymap's business (ADR 0023).
+
+### Lines
+
+A line ends at LF, CR or CRLF, and at nothing else (ADR 0022 §2). `ropey` also counts U+2028, U+2029, NEL, VT and FF if any crate of the build turns its feature `unicode_lines` on, and its default does. An outside host could do that without knowing. So the crate finds line breaks itself and calls no function of `ropey` that counts lines.
+
+### Units
+
+`go`, `extend` and `erase` take a unit and a direction. `extend` moves the head and leaves the anchor.
+
+| Unit | `go` and `extend` reach | `erase` deletes to |
+|---|---|---|
+| `Cluster` | the next edge of a grapheme cluster | the same |
+| `Word` | forward the end of a word, back its start (`E0`) | the same, but not over a line break |
+| `Line` | the end or the start of the source line | the same |
+| `Document` | the end or the start of the text | the same |
+
+- **`go` by a cluster with something selected** goes to the edge of the selection in that direction. By any other unit it starts at the head.
+- **`erase` with something selected** deletes that, whatever the unit.
+- **`erase` by a word or a line at the edge of a line** deletes the line break there, and nothing else. So no key deletes a word that is on another line than the caret.
+- **A target inside a cluster** is moved on in the direction of the movement, so every call gets on until the end of the text.
+- **`erase` is typing:** neighbouring deletions are one batch and one step, as in `E1`.
+- **`select_unit`** makes the selection as large as the units it touches. A line has its line break with it. A selection that ends at the start of a line does not touch that line. The pointer uses the same function for a double and a triple click (`E3`).
+
+### A line break
+
+`break_line` is the primitive of ADR 0022 §2, for a caret and for a selection. It needs nothing but the characters beside the place, and the first line break of the text, which is read before the selection goes.
+
+- **The bytes and the caret** are the ADR's: the first of the preferred break, CRLF and LF that makes exactly one line more, and the caret behind the break that the new characters are in.
+- **It ends the step and begins the next one,** and what is typed after it goes on with it. So an undo takes back at most one line, and a break costs no edit of its own. CodeMirror and VS Code also stop there.
+- **A caret that the user sets between a CR and its LF** goes before the CR, as the ADR says, and not behind the cluster like any other. `select` did not do that in `E1`. A caret that a change by others leaves there still goes forward (["Positions"](#positions)), and so does the one behind a new break: the ADR's own example ends there.
+- **A structural Enter is `apply`.** The shell first asks the renderer whether Enter has a structure to continue or to leave. If not, it calls `break_line`.
+
+### Paste, and whole lines
+
+- **`paste`** puts a text over the selection with the bytes it has (ADR 0022 §2). It is a command, so it is one step, and the keys before and after it are others. `insert` is for keys.
+- **`delete_lines`** deletes the lines that the selection touches, each with one line break. The caret goes to the start of the line that follows, or to the end of the text if there is none.
+  - **In a text with mixed line endings, a line cannot always go with its own break.** Take `a` CR `b` LF LF `c`. Without `b` and its LF it is `a` CRLF `c`, and the empty line is gone too. So the command takes the first of these that makes the right number of lines fewer: the lines with the break behind the last one; the lines without that break; the lines with the break before the first one and without the last. One of them always does.
+
+### `apply`: the way in for syntax commands
+
+ADR 0022 §6: such a command is an intent for a state, and it changes only what the state needs. The renderer computes that. `apply` takes the version of the view that it was computed for, the replacements as ranges of UTF-8 bytes in that text, and where the caret goes.
+
+- **Another version is refused as `Stale`,** and nothing changes. The shell gives the renderer the new text and asks again. `Editor::version` is the number to give the renderer as its `TextRevision`.
+- **It is one edit and one step.** If there is nothing to replace, there is no edit and no step, and the open batch goes on. So an intent that is repeated does nothing, and a conversion that is rejected as a whole leaves nothing to undo.
+- **The caret** is either carried over the change like over one by others (`CaretTo::Carried`: ticking a task, converting), or it goes behind the last text that was put in (`CaretTo::Behind`: Enter in a list). R7's `Plan` does not say which. The shell knows the command it asked for, so it can say it.
+
+### What the user sees, and no accepted text says
+
+**Built as follows,** for the owner to confirm:
+
+| | Built | Where it comes from |
+|---|---|---|
+| 1 | Forward by a word goes to its end, on every platform | macOS; VS Code by default. Notepad and Word go to the start of the next word. |
+| 2 | Deleting a word stops at the edge of the line | VS Code, CodeMirror |
+| 3 | A line break ends the step, and goes with what follows | CodeMirror |
+| 4 | A paste is a step of its own | ["Batches"](#batches): any command ends the step |
+
+**Two accepted texts say different things.** ADR 0022 §2: a caret between CR and LF "snaps to before the CR". ["Positions"](#positions): after a change by others, a caret inside a cluster goes forward, so that it stays behind what the user typed. *Proposed:* both hold as built, the ADR for a caret that is set, "Positions" for one that is carried. Otherwise a LF that somebody puts behind the user's CR would move the caret before the user's own text.
+
+**Not built, since each is a choice.** All but the last would be computed in R7:
+
+1. **What Enter does in a list.** ADR 0022 names the command and leaves its rules open. *Proposed:*
+   - In an item with content it begins a new item with the same indent and marker, a task as `- [ ] `. What was behind the caret goes along. An ordered item counts one up. The items below keep their numbers: the page shows them right anyway, since CommonMark takes only the first number, and other people may be typing in them.
+   - In an empty item it leaves the list by one level. An empty item that is the first of its list is continued instead. Then the bytes of RENDER-RICH-003 come out without the state that the old version kept beside the text. In the old version, only a task from the toolbar was continued like this.
+   - In a quote it continues `> `, and in an empty quoted line it leaves the quote.
+   - Before the end of the marker it is a plain line break.
+2. **Tab.** *Proposed:* in a list item, Tab makes it a child of the item before it, and Shift+Tab takes it back out. In a table, D82 has the cells. Elsewhere Tab types one tab character, and Shift+Tab does nothing. At the start of a paragraph that makes it code, which the live view shows at once.
+3. **Bold, italic and the like** are in the keymap (⌘B, ⌘I) and in ADR 0027, but not in R7's list. Whether a text is bold already, and whether `**` would mean anything at a place, only the parser knows. *Proposed:* R7 gets `set_strong(bool)` and `set_emphasis(bool)`, and the key asks for the opposite of what the selection is. **If it is bold in part, all of it becomes bold.**
+4. **Moving lines up and down.** The ledger has no move, so the text that moves is deleted and written anew. It gets another author, and what others are typing in it stays behind. The question is the same as for dragging blocks (D80), which is open. *Proposed:* neither until that is decided. Then the lines that the user selected are the ones that are written anew, never a neighbour's.
+
+### Tests of `E2`
+
+- **The line break,** as ADR 0022 asks: all 6,652 cases over `a`, CR and LF up to length 5, against a line counter written in the test. 142 of them lie inside a CRLF, where no caret can be, so the primitive is a function that the test calls. Beside that, all carets and selections of the same texts through the `Editor`, with exact bytes and caret; the named example.
+- **Deleting lines:** every text over the same letters up to length 7, with every range of lines. The lines that are left are the others, in order.
+- **Movement:** on random texts of difficult pieces, every target is the edge of a cluster, every call gets on until the end, lines end where the counter in the test finds a break, and `extend` never moves the anchor.
+- **Lines are not `ropey`'s:** U+2028, U+2029, NEL, VT and FF end none.
+- **`apply`:** a stale version, bytes inside a character, characters of four bytes before and in the range, both places of the caret, and the edit and the step that come out. With nothing to replace, the open batch and the undo list stay as they were.
+- **Random sessions of their own,** on the world of `E1`, in which the user also moves, erases, breaks lines, pastes, deletes lines and applies. Everything that is checked there holds here too. The sessions of `E1` stay as they are, since their controls were measured on them.
+
 ## Composition (open)
 
 Nothing here is decided, and nothing above depends on it. The interface to input methods waits for the probes on real devices (D68, D112). An outside host sees no difference: a composition reaches it as an ordinary edit when it is committed.
@@ -612,7 +702,7 @@ Nothing here is decided, and nothing above depends on it. The interface to input
 
 ## What the editor needs from `deve-render`
 
-For `6a-render.md`, "Interface". Until that is accepted, nothing is built on it.
+For `6a-render.md`, "Interface".
 
 1. **Input.** It reads the view through an O(1) clone of the rope, or by chunks, and gets for each step the version before, the version after, and the changed ranges. No whole text per frame.
 2. **Positions** as UTF-8 byte offsets of one version, with an affinity. The editor converts from scalars in O(log n). The renderer never returns an offset inside a cluster of what is displayed.
@@ -624,7 +714,7 @@ For `6a-render.md`, "Interface". Until that is accepted, nothing is built on it.
 8. **Stability while dragging.** Active ranges follow the selection. If revealing source moves the layout under the pointer, the same point gives another position. Who freezes the layout until the button is released must be settled there.
 9. **Questions about an old version** are refused as such, not converted silently.
 
-**Checked against the interface** in `6a-render.md` at `64fbc6d2f`, which the owner has not signed yet: all nine are met. What follows for `E3`:
+**Checked against the interface** in `6a-render.md` at `9cc1380ea`, which is accepted (D127): all nine are met. The new field `unread` in `Report` and `Progress` counts formulas whose equation numbers are still missing. The editor does not need it. What follows for `E3`:
 
 - **For 3:** `caret` gives `x`, counted from the left edge of the text area and without zoom. The editor keeps the one from before the first key and gives it unchanged to each `Up { x }` and `Down { x }`, until another command, a click or an edit of the user's own. A change by others does not end it.
 - **For 5:** a preview that waits or is dimmed shows an older text. A click in it still gives a place in the text of now, but no object and no link. So there is nothing to open or to tick there, only a caret to set.
