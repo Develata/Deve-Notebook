@@ -5,7 +5,8 @@ use crate::session::{Life, PAUSE, Session, read_only};
 use crate::two_hosts::Memory;
 use crate::world::{BREAKS, Draw, End, World};
 use deve_editor::{
-    Byte, CaretTo, ChangeError, Direction, Editor, InputError, Pos, Selection, TextError, Unit,
+    Byte, CaretTo, ChangeError, Direction, Editor, InputError, Pos, Selection, Text, TextError,
+    Unit,
 };
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
@@ -339,6 +340,46 @@ proptest! {
             }
         }
     }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 3000,
+        rng_seed: RngSeed::Fixed(0x6a_e2_04),
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    /// What the text itself says, before the editor looks at it: no movement
+    /// and no deletion ends inside a cluster, wherever it begins.
+    #[test]
+    fn a_target_is_the_edge_of_a_cluster(text in text()) {
+        let view = Text::try_from(&*text).unwrap();
+        for at in (0..=view.len()).map(Pos) {
+            for unit in UNITS {
+                for direction in DIRECTIONS {
+                    let step = view.step(at, unit, direction);
+                    prop_assert_eq!(step, view.floor_grapheme(step), "{:?} {:?}", at, unit);
+                    if view.floor_grapheme(at) == at {
+                        let reach = view.reach(at, unit, direction);
+                        prop_assert_eq!(reach, view.floor_grapheme(reach));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The user's own deletion can join a CR and an LF. The caret goes behind both:
+/// what was before it stays before it.
+#[test]
+fn a_deletion_that_joins_a_line_break_ends_behind_it() {
+    let mut session = open("\rX\n");
+    select(&mut session, 2, 2);
+    let erase = |editor: &mut Editor, now| editor.erase(now, Unit::Cluster, Direction::Back);
+    session.call(erase).unwrap();
+    session.check();
+    assert_eq!((session.view(), ends(&session)), ("\r\n".into(), (2, 2)));
 }
 
 /// What a selection makes of a movement and of a deletion.
