@@ -1,6 +1,6 @@
 # Phase 6a: `deve-editor`, the model of editing one document
 
-- **Status:** `E0` is built ([record](#record-e0)). Three cross-model reviews of the interface found 14, 12 and 13 blockers, and this version answers the last ([record](#record-the-reviews-of-2026-12-25)). The owner decided its questions (D126), also that there is no fourth review: each rule of the editor that the third one changed has a test and a control, and the rules for the adapter wait for `E5`. The host interface below is the contract that `E1` builds.
+- **Status:** `E0` and `E1` are built ([record](#record-e1)). The code of `E1` has had no cross-model review. Three cross-model reviews of the interface found 14, 12 and 13 blockers, and this version answers the last ([record](#record-the-reviews-of-2026-12-25)). The owner decided its questions (D126), also that there is no fourth review: each rule of the editor that the third one changed has a test and a control, and the rules for the adapter wait for `E5`. The host interface below is the contract, and `E1` is its code.
 - **Phase:** 6a ([roadmap](../roadmap.md)). The sibling item for layout and rendering is `6a-render.md`.
 - **Base:** `main` at `4341751f6`, merged with `b8da0602c`.
 
@@ -79,7 +79,7 @@ The checks find a lost or repeated change set, and names that contradict each ot
 
 ## The messages
 
-The names below are the contract. The exact Rust shapes may change in `E1`'s review as long as the meaning stays.
+These are the crate's types (`src/host.rs`), shortened. The exact Rust shapes may still change in the review of `E1`'s code, as long as the meaning stays.
 
 **From the host to the editor:**
 
@@ -164,9 +164,24 @@ pub enum Action {
 - **`Name { run: RunId, offset: u32 }`** is opaque: `RunId` is 32 bytes that the host draws and the editor only compares. A `NameRun` is the first name and a length. Its constructor refuses a run that would pass `u32::MAX`, and no name enters another way.
 - **`Words`** is what a change took away and what it put there, piece by piece, in the letters of the text the user saw. It has no place: after a restart there is no revision to give it one.
 - **`Code`** is a string the editor does not interpret. It only hands it on to be shown (ADR 0023: errors stay codes).
-- **At the start** the host gives a snapshot, the access, the `Kept` that an earlier session left, whether it keeps backups, how long it may take for a snapshot, and two limits: the most bytes one edit may insert, and the most bytes that may be pending. At the second one the editor takes no more input and says so. It never drops text.
-- **Time** is a number of milliseconds that never goes back, passed with every call. If it does go back, the editor keeps the last one. The editor says when it next needs to be called, or never. It has no clock.
+- **At the start** the host gives a snapshot, the access, the `Kept` that an earlier session left, whether it keeps backups, how long it may take for a snapshot, and two limits: the most bytes one edit may insert, and the most bytes that may be pending. The second one counts the inserted text of every edit without an answer and of every draft. At it the editor takes no more text and says so, but still deletions. It never drops text. Everything but the text and its names has a default.
+- **Time** is a number of milliseconds that never goes back, passed with every call. If it does go back, the editor keeps the last one. The editor says when it next needs to be called, or never. It has no clock. The best one stands still while the device sleeps, since nobody can answer then.
 - **Adding to it later.** A new `HostEvent`, or a new start value with a default, breaks no host that only makes events. The states that a shell reads are `#[non_exhaustive]`. `HostEvent` and `Request` are not, on purpose. Whoever matches on them, a host that carries out requests or a program that records or passes on events, must learn of a new case from the compiler. For those a new event is a breaking change.
+
+**What the shell calls,** each with the time. A call that can move the view returns the step from the last view to the new one.
+
+| Call | What it does |
+|---|---|
+| `take(event)`, `requests()`, `tick()`, `next_call()` | The host's side: an event in, the requests out after every call, and the clock |
+| `select`, `insert`, `delete` | Typing: one splice that can go on in the open batch |
+| `edit(splices, selection)` | One command: an edit and a step of its own |
+| `end_step()` | The window loses the focus |
+| `undo`, `redo`, `can_undo`, `can_redo`, `lost_undos` | ["Undo and redo"](#undo-and-redo) |
+| `give_up()` | The user does not wait for the first edit |
+| `drafts`, `put_back`, `discard`, `earlier`, `put_in`, `discard_earlier` | ["Drafts"](#drafts) |
+| `view`, `version`, `selection`, `pending_text`, `access`, `closed`, `backup` | What to show, and what to ask before a window closes |
+
+Input that cannot be taken is refused with a reason (`InputError`) and changes nothing: the host cannot write, the session is over, the text is too long for one edit, or too much text is pending.
 
 **What a host must do:**
 
@@ -233,7 +248,7 @@ One edit at a time is with the host. Everything behind it waits in the queue. So
 
 An edit is **done** when an answer includes it, or when others have already done all of it, so that nothing of it is left to submit. Then it is dropped without a request.
 
-**Every state against every event.** The document is `ab`. The user typed `hel`, whose edit has the number 1, and then `lo`. The host speaks of the edit 1. The cell gives the new state and the view, then the draft, then what the editor asks for. `{hel?}` is text that may be in the document, `{lo}` is text that is not. The dash means that nothing changes. A test holds this table cell by cell.
+**Every state against every event.** The document is `ab`. The user typed `hel`, whose edit has the number 1, and then `lo`. If nothing is in flight, both are one batch that is still open. The host speaks of the edit 1. The cell gives the new state and the view, then the draft, then what the editor asks for. `{hel?}` is text that may be in the document, `{lo}` is text that is not. The dash means that nothing changes. A test holds this table cell by cell.
 
 | Event | Idle | Queued | In flight |
 |---|---|---|---|
@@ -242,7 +257,7 @@ An edit is **done** when an answer includes it, or when others have already done
 | the edit, and nothing is left of it | — | — | Queued `ablo` |
 | a snapshot without it | Idle `Xab` | Queued `Xabhello` | — |
 | a snapshot with it | Idle `Xabhel` | Queued `Xabhellohel` | Queued `Xabhello` |
-| refused, again | — | — | Queued `abhello` +Backup |
+| refused, again | — | — | +Backup +Submit |
 | refused, again, while read only | — | Idle `ab` {hello} | Idle `ab` {hello} +Backup |
 | refused, draft | — | — | Idle `ab` {hello} +Backup |
 | unknown | — | — | Idle `ab` {hel?} {lo} +Backup |
@@ -258,10 +273,10 @@ An edit is **done** when an answer includes it, or when others have already done
 | time to submit | — | In flight `abhello` +Submit | — |
 | time to submit, while paused | — | — | — |
 | time to submit, inside a gap | — | — | — |
-| time for a backup | — | +Backup | +Backup |
+| time for a backup | — | In flight `abhello` +Backup +Submit | +Backup |
 | the user gives up | — | Idle `ab` {hello} +Backup | Idle `ab` {hel?} {lo} +Abandon +Backup |
 
-- **The conditions.** Access is `ReadWrite` and there is no gap, unless the row says something else. A refusal under `ReadOnly` ends in a draft, whatever `then` says, and the draft of the queue joins it. "Time for a backup" is one second after the content first differed from the last one.
+- **The conditions.** Access is `ReadWrite` and there is no gap, unless the row says something else. A refusal under `ReadOnly` ends in a draft, whatever `then` says, and the draft of the queue joins it. "Time for a backup" is one second after the content first differed from the last one, so the batch is over by then too, and leaves behind the backup. An edit that is refused with `Again` is in flight again at once, under a new number.
 - **An event about an edit that is not in flight** changes nothing but the text. So a late answer after `Unknown` is anyone's change, and a second end is no end.
 - **Typing goes on in every state** except under `ReadOnly` and after `Closed`. Under `Paused` the shell takes no input either (ADR 0024). The editor's queue would allow it.
 
@@ -288,7 +303,7 @@ It begins when a `Changed` does not start at the editor's head, or does not fit 
 **A draft is the chain that left the view,** edit by edit, each on the text of the one before it. It is what `P` and `Q` are, only not shown. Its first edit is on the host's text, or on an edit that is still in the view. Every step of that text is carried through the draft by the queue's own rule ([4 and 5](#the-rule-for-concurrent-changes)). So a draft keeps what it deletes in the text of another edit.
 
 - **Example.** `cat` is in flight, and the user has typed `u` over its `a`. `ReadOnly` takes the queue out of the view, and then the answer comes: `cat` is in the document. The draft put back gives `cut`.
-- **If the edit below a draft leaves the view too, the draft joins the new one,** behind it. So a draft is never on another draft.
+- **If the edit below a draft leaves the view too, the draft joins the new one,** behind it. So a draft is never on another draft. The new one has the later reason.
 
 **It is offered in two parts,** because two different things are true of them:
 
@@ -327,7 +342,7 @@ It begins when a `Changed` does not start at the editor's head, or does not fit 
 
 - **Both replace the same word.** The queue has `a → Q`, and the host reports `a → R`. Nothing is left that `Q` could replace, so `Q` has lost its place and is a plain insertion. It goes first: `QR`. Both texts are there, as in the ledger.
 - **Splices that touch are one replacement.** `a → x` and `b → y` on `ab` are `ab → xy`: one splice, deleted as a whole and inserted as a whole. What someone else puts between `a` and `b` meanwhile is before or behind `xy`, never between. So the contract has `pos + len < next pos`.
-- **A deletion that is already done is done.** If a character that the queue deletes is gone at a revision that the editor takes in, the deletion has nothing left to do. If someone restores the character later, it is on screen again. If it was gone only within one held stretch, it never went, and the queue still deletes it.
+- **A deletion that is already done is done.** If a character that the queue deletes is gone at a revision that the editor takes in, the deletion has nothing left to do. The same holds for a character that the user's own edit in flight deletes: a draft that goes back has nothing left to do there. If someone restores the character later, it is on screen again. If it was gone only within one held stretch, it never went, and the queue still deletes it.
 
 **Why wait.** Suppose the text is `ab`, the user inserts `X` between the two, and someone else inserts `Y` in the same place. The ledger orders `X` and `Y` by its CRDT, and for concurrent inserts in one gap that can depend on their `OpId`s. In host-signed mode the client learns its own `OpId` only from the receipt. So nobody on the client can know whether `aXYb` or `aYXb` is right. An editor that shows `Y` at once must guess, and after a wrong guess the text moves under the caret. Waiting costs one round trip of delay for other people's changes, and only while the user is typing.
 
@@ -398,13 +413,14 @@ On a slow link, other people's changes show once per round trip while the user t
 
 **One request per batch, not per key.** A batch is one adjacent insertion, or one adjacent deletion, or the splices of one command. An insertion and a deletion are never joined, so that the history keeps every character that was typed (D2). The open batch closes:
 
-- when the next edit does not continue it, or is of the other kind;
+- when the next edit does not continue it, or is of the other kind. A deletion continues only where the caret is;
 - when the caret moves, on any command, on undo and redo, and when the window loses the focus;
 - after a pause of 500 ms;
 - when it would pass the host's limit;
-- when it is one second old and nothing is in flight. While something is in flight it can only wait, so it keeps growing.
+- when it is one second old and could leave. Behind another edit or during a gap it can only wait, so it keeps growing. If it closed there, each answer would find one more edit in the queue, and a slow link would never catch up;
+- when the host says `Paused`.
 
-**One step per action.** A new step begins for each of these reasons except age and size. So a sentence typed without a pause is one step and may be several edits.
+**One step per action.** A new step begins for each of these reasons except age and size. Text that others put into the open batch cuts the edit, but not the step: the user types on at the same place. So a sentence typed without a pause is one step and may be several edits.
 
 The two numbers are a start (D126 (4)). 500 ms is CodeMirror's default for the same decision ([`newGroupDelay`](https://github.com/codemirror/commands/blob/main/src/history.ts)). They are configuration, not part of the contract.
 
@@ -437,7 +453,9 @@ They are ledger operations (D30): an undo is an op by its author, and takes back
 - **Nothing changes on screen until the answer.** The answer is an ordinary change set. If the user typed on meanwhile, that text is carried over it.
 - **The editor keeps two lists,** of steps to undo and of undos to redo. A new edit clears the second. After a redo, its step can be undone again. An answer that changed nothing is accepted: the entry is used up, and the shell may say so.
 - **An undo takes back what of its step is in the text it is based on.** An edit that the user gave up does not belong to its step any more. If it is in the document after all, its text stays there, and a draft says that it may be there (`an_edit_that_was_given_up_is_not_undone_with_its_step`). The user deletes it like any other text.
-- **A step stays in the list as long as something of it is in the document, or may be.** A step can be half accepted: its first batch is in, the second was refused. Undo then takes back the first. A step leaves the list when all of it became a draft that is not in the document, when nothing of it was left to submit, or when its undo was refused.
+- **A step stays in the list as long as something of it is in the document, or may be.** A step can be half accepted: its first batch is in, the second was refused. Undo then takes back the first. A step leaves the list when all of it became a draft that is not in the document, when nothing of it was left to submit, or when its undo was refused. What the user types after that is a new step, also without a pause.
+- **An undo can get lost,** and left nothing on screen. So the editor keeps the reasons for the shell (`lost_undos`). One that was refused is used up. One without an answer, or one that never left, counts as not asked for, and can be tried again, also if the user typed on meanwhile. For a redo there is one difference. It may have been done, so a step whose redo got lost is one to undo again as soon as a new text ends the redos.
+- **A limit:** if an undo without an answer was done after all, a second undo of the step adds nothing, and a redo takes back only the second. The text then comes back only from the history view.
 - **After its own undo or redo, the caret goes to the end of the last change,** which the answer gives as `place`, unless the user has typed, selected or undone something since. Without a `place` it stays.
 - **The lists begin empty** when a document is opened. Undoing older work belongs to the history view, which can name intents.
 
@@ -463,14 +481,14 @@ With `n` the length of the document, `k` the pieces of a change set, `q` the pie
 
 | Event | Work | Allocations |
 |---|---|---|
-| A key | O(log n) in the rope | the nodes on one path, and now and then the batch's text growing |
+| A key | O(log n) in the rope, and a look at each piece that is pending or in a draft | the nodes on one path, and now and then the batch's text growing |
 | A submission | O(q) | the splices and their text |
 | A change set | O((k + q) log(k + q)) for the algebra, O((k + q) log n) in the rope, and a few looks at each chunk of names | proportional to `k + q`, and two new lists of chunks, 24 bytes for each chunk |
 | A snapshot | O(n + m log m), once | the text and its names |
 | A backup | O(pending text), at most once a second and once for each draft or refusal | the same |
 | A frame | nothing: the renderer reads the chunks it shows from the view | — |
 
-No call takes or returns the whole text except a snapshot. Tests count allocations at two document sizes, and the looks at chunks of names for a snapshot and for a change set with many pieces. No time is measured before acceptance (D68).
+No call takes or returns the whole text except a snapshot. Tests count allocations at two document sizes, and the looks at chunks of names for a snapshot and for a change set with many pieces. In a document of 2,000,000 scalars a key that goes on in the open batch makes 4 allocations with 299 bytes, as in one of 2,000. No time is measured before acceptance (D68).
 
 `S` and the view are two ropes that share nodes. After an answer the view is made again from a clone of `S`, so copies do not pile up.
 
@@ -626,9 +644,10 @@ Each behaviour has a test and a negative control: a named change to the code tha
 
 - **The algebra:** property tests against a plain model in which every character has an identity and each operation is a list walk. Letters repeat, so that equal letters are not the same character. Checked: both orders of two concurrent changes give one text; composing equals applying in turn; the position map is monotone; an answer keeps every character that stays, by identity.
 - **Wrong names:** an oracle written apart from the code says when a snapshot contradicts what the editor has: a name twice, another order, another letter. The report is taken in exactly when the oracle finds nothing. When it is refused, nothing has changed. Each kind of defect also has an example.
-- **The rule:** a session against a small definitional FugueMax written in the test from [1a-semantics](1a-semantics.md), with several writers, undo and redo, commits that wake others, answers that include later commits, lost answers, gaps, reports that do not fit, slow answers, refusals, loss of access, and edits the user gives up. The world keeps the identity of every character and hands the session only what a host would. Checked after every event: the view is `S∘P∘Q`; Claims 1, 3 and 4, also for characters that were hidden for a while; every typed character is in the document, on screen, or in a draft, and in the right part of it; what a draft deletes and is still on screen, it finds there. It ends in four ways: everything arrives, `Closed`, a snapshot that does not fit, or none in time.
+- **The rule:** the crate's `Editor`, through its interface, against a small definitional FugueMax written in the test from [1a-semantics](1a-semantics.md), with several writers, undo and redo, commits that wake others, answers that include later commits, lost answers, gaps, reports that do not fit, slow answers, refusals, loss of access, and edits the user gives up. The world keeps the identity of every character and hands the editor only what a host would. Checked after every event: the view is `S∘P∘Q`; Claims 1, 3 and 4, also for characters that were hidden for a while; every typed character is in the document, on screen, or in a draft, and in the right part of it; what a draft deletes and is still on screen, it finds there; an undo and a redo name the step that the world expects, and none gets lost in silence. It ends in four ways: everything arrives, `Closed`, a snapshot that does not fit, or none in time.
 - **A crash:** in the same sessions, after every event, the document and the last backup together have every typed character once, except those of the last second. A second test has a disk that takes time for each write, the host's records, and requests that are still on their way. The client is killed at every moment, and so is the session that starts from its disk. It asks for the status of each entry, both before and after late requests arrive. Answers come fast, late or never, edits are refused, and drafts are put back. Nothing without a mark is in the document, and at most one text for each kill is marked without having been sent.
 - **The life of an edit:** the table, cell by cell, and a named case for the findings of the three reviews that concern the session, the stated limits included.
+- **What the editor does by itself:** when a batch and a step end, both limits, `next_call`, when a backup is written and when not, and the lists of steps, each as an example.
 - **Two in-memory hosts replay one input stream,** and one of them refuses a write (ADR 0026, proof 1). A third case has a host with a plain text and another program that writes it.
 - **Allocations** by count, at two document sizes, the memory of the names, and the looks at chunks of names.
 
@@ -671,7 +690,7 @@ All have phase `6a`, due `6a-editor`, state `planned` and mode `automated`.
 |---|---|---|
 | This file | every part | the part's record: commits, tests, negative controls |
 | `docs/acceptance/flows.toml` | with `6a.md` | the rows above |
-| `docs/architecture.md` §5 | `E1`, by the orchestrator | the crate `deve-editor` and its interface. §5 allows a dependency on `deve-model`; this item does not use it. |
+| `docs/architecture.md` §5 | now, by the orchestrator | the crate `deve-editor` and its interface. §5 allows a dependency on `deve-model`; this item does not use it. |
 
 ## What others must decide
 
@@ -692,7 +711,7 @@ D126, 2026-12-25, every point as recommended. The reasons are at the places name
 | 1 | Every edit that a person types goes with `merge: true` | ["Deve's adapter"](#deves-adapter) |
 | 2 | While an edit is in flight, others' changes wait for its answer | ["Why wait"](#the-rule-for-concurrent-changes) |
 | 3 | A refused edit leaves the text with everything typed after it, as a draft, in two parts where nobody can say whether it is in the document | ["Drafts"](#drafts) |
-| 4 | When a batch closes, and that its age counts only when nothing is in flight. An undo step ends at all of it but the age. The numbers are a start. | ["Batches"](#batches) |
+| 4 | When a batch closes, and that its age counts only when it could leave: no edit is before it, in flight or queued, and no snapshot is missing. An undo step ends at all of it but the age. The numbers are a start. | ["Batches"](#batches) |
 | 5 | A kill loses at most about the last second of typing, by a backup file alone. Requests are kept only while the editor runs. Text of about that second can come back marked. | ["What a crash can lose"](#what-a-crash-can-lose), "After a crash" |
 | 6 | Undo shows nothing before the ledger answers | ["Undo and redo"](#undo-and-redo) |
 | 7 | The tests do not depend on `deve-crdt`; `E5` tests against the whole host | ["Tests"](#tests) |
@@ -714,26 +733,181 @@ D126, 2026-12-25, every point as recommended. The reasons are at the places name
 
 **Commits:** `5234e6e85`, `f66404498`, `438ad0bd0` (first version), `bd3e0eaa7` and `0f2e2ccba` (after the first review), `1a4801c92` and `072dbf693` (after the second), `e7232d091` (after the third; test code and two comments).
 
-**What there is.** `Text`, `Pos` and `Byte`, `Selection`, movement by clusters and words, the names of characters (`Name`, `NameRun`, `Names`), `Changes` with its `Builder`, and two operations on them: `Confirmed::take` (the step to whatever the host reports) and `rebase` (carry the queue over a step). The crate offers no session and no host interface. The session of the replay is test code (`tests/replay/session.rs`), so that `E1` starts from the signed text and not from this model.
+**What there is.** `Text`, `Pos` and `Byte`, `Selection`, movement by clusters and words, the names of characters (`Name`, `NameRun`, `Names`), `Changes` with its `Builder`, and two operations on them: `Confirmed::take` (the step to whatever the host reports) and `rebase` (carry the queue over a step). The session of the replay was test code. `E1` has taken its place.
 
-**What the model leaves to `E1`:** batches (it joins the edits of a step more freely than ["Batches"](#batches) allows), the two limits, codes, and the lists of undos and redos.
-
-**Tests, all with fixed seeds:** 75 pass.
-
-| Suite | Tests | Content |
-|---|---|---|
-| Unit tests | 7 | conversion of positions; clusters and words against the same rules on one string; the looks at chunks of names |
-| `tests/algebra.rs` | 27 | 11 properties, 16 examples |
-| `tests/replay` | 37 | 3,000 random sessions of up to 70 events; 1,200 more of 100 events, with a count that each case of the rule occurs at least 20 times; the life table and 28 named cases; two hosts, four tests; the client killed at every moment, two tests |
-| `tests/allocations.rs` | 4 | a key, an answer and the movements, in documents of 2,000 and 2,000,000 scalars; the memory of the names |
-
-60,000 more random sessions with another seed ran once on this version, without a finding.
+**Tests, all with fixed seeds:** 75 passed at `ad8ad3c9e`: 7 unit tests, 27 of the algebra, 37 of the replay and 4 of the allocations. The current ones are under [`E1`](#record-e1).
 
 **The test ledger against the real engines, run once, not a standing test** (2026-12-24, seeds `0x6ae0050000` and up, with `deve-crdt` as in `4341751f6`): 4,000 random histories with 43,036 ops (30,458 inserts, 8,171 deletes, 2,918 undos, 1,489 redos). The texts of all 47,036 versions are equal to those of `ReferenceText` and of `EgWalkerText`, and 29,751 of them have hidden characters. Four wrong ledgers were each found: ties the other way, no right origins, an undo that hits what it had not seen, a redo that does nothing. The ledger's rules have not changed since. It is not a standing test because the crate may not depend on `deve-crdt`, not even for tests (D126 (7)).
 
 **Ran:** the six [acceptance commands](#acceptance-commands), all without findings. The dependency tree names no other Deve crate and no `redb`.
 
 **Not run:** the workspace gates (the orchestrator's) with their Linux clippy, the tests on Linux, wasm or iOS (the last two were only checked by the compiler), and anything against a real host except the engine checks below.
+
+## Record: `E1`
+
+**Commits:** `07d794a0b`, `1293bbd2c`, `44e22583e`.
+
+**What there is.** `Editor` with its shell's side, `src/host.rs` with the messages, and one module each for the user's input, the host's events, drafts, undo steps and backups. The rules are the ones that the model session had, moved into the crate. What is new are batches, the two limits, codes and reasons, and the lists of undos and redos. The crate has no new dependency, and depends on no other Deve crate.
+
+**Tests, all with fixed seeds:** 107 pass.
+
+| Suite | Tests | Content |
+|---|---|---|
+| Unit tests | 7 | conversion of positions; clusters and words against the same rules on one string; the looks at chunks of names |
+| `tests/algebra.rs` | 27 | 11 properties, 16 examples |
+| `tests/replay` | 68 | 3,000 random sessions of up to 70 events; 1,200 more of 100 events, with a count that each case of the rule occurs at least 20 times; the life table and 28 named cases; 31 cases of batches, limits, the clock, backups and undo; two hosts, four tests; the client killed at every moment, two tests |
+| `tests/allocations.rs` | 5 | a key, an answer and the movements, in documents of 2,000 and 2,000,000 scalars; the same for a key and an answer in the `Editor`; the memory of the names |
+
+60,000 more random sessions of up to 140 events with another seed ran once on this version, without a finding.
+
+**Faults of the editor that were found on the way,** each with a case that failed first:
+
+- A step of which others had done everything stayed in the list, and an open batch of such a step took more text that no undo could reach. The random sessions found it in three places.
+- Giving up after the end replaced the last screen. Found by reading.
+- If the user typed on behind an undo, and the undo then got lost, no undo reached its step any more. A redo that got lost could not be tried again, and it hid an undo that was asked for behind it. An internal look at the finished code found these. The random sessions could not, because their reference made the same mistake. It now follows the history of what was asked, and no longer the editor's way of keeping it.
+- A deletion away from the caret went on with the step.
+- A batch closed for its age behind a queued edit, where it could only wait. A negative control that survived led to it. Four other controls survived too, each for a case that no test had, and these cases are tests now.
+
+The longer sessions also found three faults of the reference itself: what the edit in flight deletes, the step of an edit that others had done, and the numbers of steps.
+
+**Ran:** the six [acceptance commands](#acceptance-commands), all without findings.
+
+**Not run:** a cross-model review of this code, the workspace gates (the orchestrator's) with their Linux clippy, the tests on Linux, wasm or iOS (the last two were only checked by the compiler), and anything against a real host.
+
+**Negative controls,** each a change in a throwaway copy, 2026-12-25, against the crate at `44e22583e`. B is the first review, S a lesser finding of it, C the second review, D the third, E1 what this part adds.
+
+| Finding | Change | Caught by |
+|---|---|---|
+| B2 | Names are not looked at | algebra, allocations, unit tests, replay, and 13 more |
+| B2 | The names do not follow the text | algebra, replay, `a_batch_behind_a_queued_edit_goes_on_growing`, `a_crash_loses_only_the_last_moment`, and 8 more |
+| B5 | The rest is lost with the edit | replay, the life table, `a_crash_loses_only_the_last_moment`, `a_late_edit_is_there_once_with_its_rest`, and 8 more |
+| B5 | Both parts change places | replay, the life table, `a_crash_loses_only_the_last_moment`, `a_draft_joins_the_edit_it_was_typed_on`, and 18 more |
+| B5 | The rest goes before its own late text | `a_late_edit_is_there_once_with_its_rest`, `nobody_says_whose_text_came_late` |
+| B6 | A call for a snapshot does not name the edit | replay, the life table, `a_gap_can_swallow_the_answer`, `a_place_outside_the_text_does_not_fit` |
+| B6 | A change counts inside a gap | replay |
+| B6 | Edits go out inside a gap | replay, the life table, `a_snapshot_has_its_time`, `nothing_goes_out_inside_a_gap` |
+| B7 | A refused edit goes again under its old number | replay, `a_refused_edit_goes_again_as_a_new_one` |
+| B7 | A refused edit leaves no draft | replay, the life table, `a_crash_loses_only_the_last_moment`, `a_draft_joins_the_edit_it_was_typed_on`, and 19 more |
+| B8 | No backup after a time | replay, the life table, `a_backup_goes_when_its_text_is_done`, `a_backup_has_only_what_is_left_to_delete`, and 7 more |
+| B8 | A new draft waits for its backup | replay, the life table, `a_crash_loses_only_the_last_moment` |
+| B9 | An answer without a change does not count | replay, the life table, `a_lost_redo_can_be_tried_again`, `a_lost_undo_can_be_tried_again_behind_new_text`, and 2 more |
+| B12 | An undo places the caret after later input | replay, `only_an_undo_moves_the_caret_to_its_text` |
+| B12 | An undo does not place the caret | replay, `only_an_undo_moves_the_caret_to_its_text` |
+| B13 | A run of names can pass the last number | algebra |
+| B14 | The caret is not moved out of a cluster | algebra, replay |
+| B14 | Text inserted at an edge gets selected | algebra, `typing_replaces_what_was_selected` |
+| S1 | Others' text goes first in a shared gap | algebra, the life table, `a_put_back_ends_the_typing`, `both_parts_of_a_draft_go_back`, and 1 more |
+| S1 | A queued replacement goes before others' text | algebra, two hosts |
+| S2 | Half a step cannot be undone | replay, `a_lost_redo_can_be_tried_again`, `a_lost_undo_can_be_tried_again_behind_new_text`, `a_lost_undo_can_be_tried_again`, and 3 more |
+| S2 | A step that may be there cannot be undone | replay |
+| S2 | A refused undo takes the queue along | replay, `a_lost_undo_can_be_tried_again`, `a_refused_undo_takes_nothing_along` |
+| C2 | A name can come twice in one report | algebra, replay |
+| C2 | A name can go twice in one report | algebra |
+| C2 | A whole text can have a name twice | algebra |
+| C2 | What moved counts as new | algebra, replay, `a_held_report_can_be_wrong` |
+| C2 | One name can have two letters | algebra, the life table |
+| C3, C4 | An answer can name too much | algebra, replay |
+| C3, C4 | A character without a name is taken in | algebra |
+| C6 | A snapshot that does not fit is dropped | replay, the life table, `a_text_and_its_names_must_fit` |
+| C6 | A snapshot is not looked at while an edit is in flight | replay, the life table |
+| C6 | A change that does not fit is dropped | replay, the life table, `a_clock_that_goes_back_ends_nothing`, `a_gap_can_swallow_the_answer`, and 5 more |
+| C6 | What was held is dropped if it does not fit | replay, `a_held_report_can_be_wrong` |
+| C6 | A caret's place outside the text is taken in | replay, `a_place_outside_the_text_does_not_fit` |
+| C6 | A snapshot has no time limit | replay, the life table, `a_clock_that_goes_back_ends_nothing`, `a_snapshot_has_its_time_without_access_too`, and 2 more |
+| C6 | A pause counts as time for the snapshot | replay, `a_snapshot_has_its_time`, `the_next_call_is_enough` |
+| C6 | A clock can go back | `a_clock_that_goes_back_ends_nothing` |
+| C7 | A pause makes a new edit of an old one | replay, the life table, `a_pause_makes_no_new_edit` |
+| C7 | An edit without an answer goes again by itself | replay, the life table, `a_late_edit_is_there_once_with_its_rest`, `a_lost_redo_can_be_tried_again`, and 3 more |
+| C10 | Drafts are carried over the raw report | replay, `a_snapshot_leaves_a_draft_its_place` |
+| C11 | An edit does not wait for the backup before it | `a_crash_loses_only_the_last_moment` |
+| C11 | A refused edit waits for its backup | replay, the life table |
+| C11 | The first backup after a crash forgets what came back | `a_crash_loses_only_the_last_moment`, `an_earlier_text_has_no_number` |
+| C11 | A used draft waits for its backup | replay, `a_crash_loses_only_the_last_moment` |
+| C11 | A backup leaves out the edit in flight | replay, the life table, `a_batch_behind_a_queued_edit_goes_on_growing`, `a_batch_behind_an_edit_that_is_done_leaves`, and 5 more |
+| C11 | A backup does not say which edit has a text | replay, `a_crash_loses_only_the_last_moment` |
+| C11 | Text that may be in the document loses its number | replay, `a_crash_loses_only_the_last_moment` |
+| C11 | Text from an earlier session waits for its backup | `a_crash_loses_only_the_last_moment` |
+| C12 | Names are read from the start for each change | unit tests |
+| C12 | A step copies all names | allocations |
+| C12 | Small chunks stay small | algebra, replay, the life table, `a_batch_behind_a_queued_edit_goes_on_growing`, and 19 more |
+| D2 | Each pause gives the snapshot new time | replay, `a_snapshot_has_its_time`, `the_next_call_is_enough` |
+| D2 | Without access there is no time limit | replay, `a_snapshot_has_its_time_without_access_too` |
+| D5 | A draft is made flat, on the host's text | replay, the life table, `a_draft_joins_the_edit_it_was_typed_on`, `a_draft_waits_for_the_edit_it_was_typed_on` |
+| D5 | A draft on the edit in flight is on the host's text | replay, the life table, `a_draft_joins_the_edit_it_was_typed_on`, `a_draft_waits_for_the_edit_it_was_typed_on` |
+| D5 | A draft does not follow the answer to its edit | replay |
+| D5 | A draft loses its edit when that gets another number | replay, the life table, `a_draft_joins_the_edit_it_was_typed_on`, `a_text_that_may_be_there_keeps_its_mark`, and 1 more |
+| D5 | A draft loses its edit when others have done that | replay |
+| D5 | A draft does not join the edit that leaves | replay, the life table, `a_draft_joins_the_edit_it_was_typed_on`, `both_parts_of_a_draft_go_back` |
+| D5 | A draft that joins stays where it was | replay, `a_text_that_may_be_there_keeps_its_mark` |
+| D5 | The rest is not on the first part that went back | replay, `a_crash_loses_only_the_last_moment`, `a_put_back_ends_the_typing`, `a_text_that_may_be_there_keeps_its_mark`, and 1 more |
+| D5 | The rest goes back as if the first part were there | replay, `a_crash_loses_only_the_last_moment`, `a_late_edit_is_there_once_with_its_rest`, `both_parts_of_a_draft_go_back`, and 1 more |
+| D5 | The rest stays where the first part was discarded | replay, `a_part_can_be_discarded` |
+| D5 | Typing goes on in its step over a put-back | replay, `a_put_back_ends_the_typing` |
+| D5 | What goes back goes behind what was typed since | `a_put_back_ends_the_typing`, `both_parts_of_a_draft_go_back` |
+| D8 | A backup waits until the edit before it has its answer | `a_crash_loses_only_the_last_moment`, `a_mark_survives_a_refusal_and_a_crash` |
+| D8 | Every backup that waits is written | `a_crash_loses_only_the_last_moment` |
+| D9 | A text that goes back loses its mark | replay, `a_mark_survives_a_refusal_and_a_crash`, `a_text_that_may_be_there_keeps_its_mark`, `both_parts_of_a_draft_go_back` |
+| D9 | Only the last edit gives the mark | replay, `a_text_that_may_be_there_keeps_its_mark` |
+| D9 | A backup does not have the mark | replay, `a_mark_survives_a_refusal_and_a_crash`, `a_text_that_may_be_there_keeps_its_mark` |
+| D9 | A backup of text on screen does not have the mark | replay |
+| D9 | Text from an earlier session loses its mark | `a_text_that_may_be_there_keeps_its_mark` |
+| D10 | A request that the host does not know was never sent | `a_crash_loses_only_the_last_moment` |
+| D10 | Every text with a number may be in the document | `a_crash_loses_only_the_last_moment` |
+| D10 | A record under another digest says nothing | `a_crash_loses_only_the_last_moment` |
+| D10 | The digest never comes to the disk by itself | `a_crash_loses_only_the_last_moment` |
+| E1 | A batch closes for its age behind a queued edit | `a_batch_behind_a_queued_edit_goes_on_growing` |
+| E1 | What others have done is dropped after the look at the batch | `a_batch_behind_an_edit_that_is_done_leaves` |
+| E1 | A pause does not end a batch | replay, `a_batch_behind_a_queued_edit_goes_on_growing`, `a_pause_ends_the_batch_and_the_step` |
+| E1 | A pause ends the batch and not the step | replay, `a_batch_behind_a_queued_edit_goes_on_growing`, `a_pause_ends_the_batch_and_the_step` |
+| E1 | An old batch does not leave | `a_batch_behind_a_queued_edit_goes_on_growing`, `a_batch_behind_an_edit_that_is_done_leaves`, `a_batch_that_cannot_leave_goes_on_growing`, `a_late_key_is_in_the_next_batch`, and 3 more |
+| E1 | An old batch ends the step | `a_late_key_is_in_the_next_batch`, `an_edit_that_was_given_up_is_not_undone_with_its_step`, `an_old_batch_leaves_and_the_step_goes_on`, `half_a_step_can_be_undone` |
+| E1 | The age closes a batch that cannot leave | replay, `a_batch_behind_a_queued_edit_goes_on_growing`, `a_batch_behind_an_edit_that_is_done_leaves`, `a_batch_that_cannot_leave_goes_on_growing` |
+| E1 | Backspace joins what was typed | `a_batch_behind_an_edit_that_is_done_leaves`, `other_kinds_and_places_are_other_edits` |
+| E1 | A batch passes the limit of the host | `a_long_text_is_refused_as_a_whole`, `the_size_does_not_end_a_step` |
+| E1 | The size ends the step | `the_size_does_not_end_a_step` |
+| E1 | A paste over the limit is taken | `a_long_text_is_refused_as_a_whole` |
+| E1 | There is no limit for what is pending | `a_deletion_fits_above_the_limit`, `a_long_text_is_refused_as_a_whole` |
+| E1 | Drafts do not count for the limit | `a_long_text_is_refused_as_a_whole` |
+| E1 | A deletion is refused at the limit | `a_deletion_fits_above_the_limit` |
+| E1 | The caret moves and the batch goes on | `other_kinds_and_places_are_other_edits` |
+| E1 | A selection that stays ends the batch | the life table, `other_kinds_and_places_are_other_edits` |
+| E1 | A loss of access leaves the batch open | `a_batch_ends_when_nothing_can_be_typed` |
+| E1 | The text goes on under a step that is forgotten | `a_batch_that_others_have_done_ends_its_step` |
+| E1 | A new text leaves the redos | replay, `a_lost_redo_can_be_tried_again`, `a_lost_undo_can_be_tried_again_behind_new_text`, `undos_go_back_and_redos_come_forward` |
+| E1 | An undo takes the first step | replay, `a_lost_redo_can_be_tried_again`, `a_lost_undo_can_be_tried_again_behind_new_text`, `undos_go_back_and_redos_come_forward` |
+| E1 | A redo takes the first undo of all | replay, `undos_go_back_and_redos_come_forward` |
+| E1 | A refused undo can be tried again | replay, `a_lost_undo_can_be_tried_again` |
+| E1 | A lost undo is used up | replay, `a_lost_redo_can_be_tried_again`, `a_lost_undo_can_be_tried_again_behind_new_text`, `a_lost_undo_can_be_tried_again` |
+| E1 | Undos that leave with the queue are used up | replay, `a_lost_redo_can_be_tried_again`, `a_lost_undo_can_be_tried_again_behind_new_text`, `a_put_back_of_what_is_on_its_way_does_nothing`, and 1 more |
+| E1 | Nobody is told about a lost undo | replay, `a_lost_redo_can_be_tried_again`, `a_lost_undo_can_be_tried_again_behind_new_text` |
+| E1 | A step of which nothing is left can be undone | replay, `a_batch_that_others_have_done_ends_its_step` |
+| E1 | A put-back with nothing to do can be undone | replay |
+| E1 | A text behind an undo makes it final | replay, `a_lost_redo_can_be_tried_again`, `a_lost_undo_can_be_tried_again_behind_new_text` |
+| E1 | An undo that is done is forgotten | replay, `a_lost_redo_can_be_tried_again`, `a_lost_undo_can_be_tried_again_behind_new_text`, `the_last_undo_or_redo_counts`, and 1 more |
+| E1 | A redo that got lost was done | replay, `a_lost_redo_can_be_tried_again` |
+| E1 | A redo that got lost was not done | replay, `a_lost_redo_can_be_tried_again` |
+| E1 | A lost redo hides the undo behind it | replay |
+| E1 | A deletion at another place goes on with the step | `a_deletion_at_another_place_is_another_step` |
+| E1 | Giving up after the end changes the screen | `nothing_changes_the_last_screen` |
+| E1 | The next call forgets the snapshot | `the_next_call_is_enough` |
+| E1 | The next call counts a pause | `the_next_call_is_enough` |
+| E1 | The next call forgets the backup | `a_batch_ends_when_nothing_can_be_typed`, `the_next_call_is_enough` |
+| E1 | A backup is written though its text is done | `a_quick_answer_needs_no_backup` |
+| E1 | A backup stays when its text is done | `a_backup_goes_when_its_text_is_done` |
+| E1 | A deletion that others have done stays in the backup | `a_backup_has_only_what_is_left_to_delete` |
+| E1 | A host that keeps no backups is asked for one | `a_host_without_backups_is_not_asked_for_any` |
+| E1 | An earlier text keeps its number | `an_earlier_text_has_no_number` |
+| E1 | A key copies all of the batch | allocations |
+| E1 | A selection grows by half a cluster | `a_selection_has_whole_clusters` |
+| none | An emptied selection grows to a cluster | algebra |
+| none | A caret behind a replaced word jumps before it | algebra |
+| none | The second host takes every write | two hosts |
+| none | The ledger breaks sibling ties the other way | **not caught, as expected:** the rule holds for any one order. The comparison with the engines finds it. |
+| none | A key copies the whole text | allocations |
+| none | A word is looked up in the whole text | allocations |
+| none | A word window trusts its cut | unit tests |
+
+127 of 128 are caught.
 
 ## Record: the reviews of 2026-12-25
 
@@ -786,92 +960,4 @@ D126, 2026-12-25, every point as recommended. The reasons are at the places name
 
 **The engine checks again** (2026-12-25, `main` at `b8da0602c`): the same six tests with the same results. **And one of the host for B10:** a client sends an edit and is gone while the edit waits in the engine's queue behind another write. A new client asks for its status three times and hears `unknown`, then a receipt, then a receipt. Under another digest it hears `RequestConflict`.
 
-**Negative controls,** each a change in a throwaway copy, 2026-12-25. B is the first review, S a lesser finding of it, C the second review, D the third.
-
-| Finding | Change | Caught by |
-|---|---|---|
-| B2 | Names are not looked at | algebra, unit tests, replay, the life table, and 11 more |
-| B2 | The names do not follow the text | algebra, replay, `a_crash_loses_only_the_last_moment`, two hosts |
-| B5 | The rest is lost with the edit | replay, the life table, `a_crash_loses_only_the_last_moment`, `a_late_edit_is_there_once_with_its_rest`, and 5 more |
-| B5 | Both parts change places | replay, the life table, `a_crash_loses_only_the_last_moment`, `a_draft_joins_the_edit_it_was_typed_on`, and 13 more |
-| B5 | The rest goes before its own late text | `a_late_edit_is_there_once_with_its_rest`, `nobody_says_whose_text_came_late` |
-| B6 | A call for a snapshot does not name the edit | replay, the life table, `a_gap_can_swallow_the_answer`, `a_place_outside_the_text_does_not_fit` |
-| B6 | A change counts inside a gap | replay |
-| B6 | Edits go out inside a gap | the life table, `nothing_goes_out_inside_a_gap` |
-| B7 | A refused edit goes again under its old number | replay, `a_refused_edit_goes_again_as_a_new_one` |
-| B7 | A refused edit leaves no draft | replay, the life table, `a_crash_loses_only_the_last_moment`, `a_draft_joins_the_edit_it_was_typed_on`, and 13 more |
-| B8 | No backup after a time | replay, the life table, `a_crash_loses_only_the_last_moment` |
-| B8 | A new draft waits for its backup | the life table |
-| B9 | An answer without a change does not count | replay, the life table, `a_place_outside_the_text_does_not_fit` |
-| B12 | An undo places the caret after later input | replay, `only_an_undo_moves_the_caret_to_its_text` |
-| B12 | An undo does not place the caret | replay, `only_an_undo_moves_the_caret_to_its_text` |
-| B13 | A run of names can pass the last number | algebra |
-| B14 | The caret is not moved out of a cluster | algebra, replay |
-| B14 | Text inserted at an edge gets selected | algebra, `typing_replaces_what_was_selected` |
-| S1 | Others' text goes first in a shared gap | algebra, the life table, `both_parts_of_a_draft_go_back`, two hosts |
-| S1 | A queued replacement goes before others' text | algebra, two hosts |
-| S2 | Half a step cannot be undone | replay |
-| S2 | A refused undo takes the queue along | replay, `a_refused_undo_takes_nothing_along` |
-| C2 | A name can come twice in one report | algebra, replay |
-| C2 | A name can go twice in one report | algebra |
-| C2 | A whole text can have a name twice | algebra |
-| C2 | What moved counts as new | algebra, replay, `a_held_report_can_be_wrong` |
-| C2 | One name can have two letters | algebra, the life table |
-| C3, C4 | An answer can name too much | algebra, replay |
-| C3, C4 | A character without a name is taken in | algebra |
-| C6 | A snapshot that does not fit is dropped | replay, the life table |
-| C6 | A snapshot is not looked at while an edit is in flight | replay, the life table |
-| C6 | A change that does not fit is dropped | replay, the life table, `a_clock_that_goes_back_ends_nothing`, `a_gap_can_swallow_the_answer`, and 4 more |
-| C6 | What was held is dropped if it does not fit | replay, `a_held_report_can_be_wrong` |
-| C6 | A caret's place outside the text is taken in | replay, `a_place_outside_the_text_does_not_fit` |
-| C6 | A snapshot has no time limit | replay, the life table, `a_clock_that_goes_back_ends_nothing`, `a_snapshot_has_its_time_without_access_too`, and 1 more |
-| C6 | A pause counts as time for the snapshot | replay, `a_snapshot_has_its_time` |
-| C6 | A clock can go back | `a_clock_that_goes_back_ends_nothing` |
-| C7 | A pause makes a new edit of an old one | replay, the life table, `a_pause_makes_no_new_edit` |
-| C7 | An edit without an answer goes again by itself | replay, the life table, `a_late_edit_is_there_once_with_its_rest` |
-| C10 | Drafts are carried over the raw report | replay, `a_snapshot_leaves_a_draft_its_place` |
-| C11 | A refused edit waits for its backup | replay, the life table |
-| C11 | The first backup after a crash forgets what came back | `a_crash_loses_only_the_last_moment` |
-| C11 | A used draft waits for its backup | replay, `a_crash_loses_only_the_last_moment` |
-| C11 | A backup leaves out the edit in flight | replay, the life table, `a_crash_loses_only_the_last_moment`, `a_deletion_follows_the_users_own_letter`, and 16 more |
-| C11 | A backup does not say which edit has a text | replay, the life table, `a_crash_loses_only_the_last_moment` |
-| C11 | Text that may be in the document loses its number | replay, `a_crash_loses_only_the_last_moment` |
-| C11 | Text from an earlier session waits for its backup | `a_crash_loses_only_the_last_moment` |
-| C11 | An edit does not wait for the backup before it | `a_crash_loses_only_the_last_moment` |
-| C12 | Names are read from the start for each change | unit tests |
-| C12 | A step copies all names | allocations |
-| C12 | Small chunks stay small | algebra, replay, the life table, `a_crash_loses_only_the_last_moment`, and 10 more |
-| D2 | Each pause gives the snapshot new time | replay, `a_snapshot_has_its_time` |
-| D2 | Without access there is no time limit | `a_snapshot_has_its_time_without_access_too` |
-| D5 | A draft is made flat, on the host's text | replay, the life table, `a_draft_joins_the_edit_it_was_typed_on`, `a_draft_waits_for_the_edit_it_was_typed_on` |
-| D5 | A draft on the edit in flight is on the host's text | replay, the life table, `a_draft_joins_the_edit_it_was_typed_on`, `a_draft_waits_for_the_edit_it_was_typed_on` |
-| D5 | A draft does not follow the answer to its edit | replay |
-| D5 | A draft loses its edit when that gets another number | replay, the life table, `a_draft_joins_the_edit_it_was_typed_on`, `a_text_that_may_be_there_keeps_its_mark`, and 1 more |
-| D5 | A draft loses its edit when others have done that | replay |
-| D5 | A draft does not join the edit that leaves | replay, the life table, `a_draft_joins_the_edit_it_was_typed_on`, `both_parts_of_a_draft_go_back` |
-| D5 | A draft that joins stays where it was | replay, `a_text_that_may_be_there_keeps_its_mark` |
-| D5 | The rest is not on the first part that went back | replay, `a_crash_loses_only_the_last_moment`, `a_text_that_may_be_there_keeps_its_mark`, `both_parts_of_a_draft_go_back` |
-| D5 | The rest goes back as if the first part were there | replay, `a_crash_loses_only_the_last_moment`, `a_late_edit_is_there_once_with_its_rest`, `both_parts_of_a_draft_go_back`, and 1 more |
-| D5 | The rest stays where the first part was discarded | replay, `a_part_can_be_discarded` |
-| D5 | An edit that a draft is on still grows | `a_crash_loses_only_the_last_moment` |
-| D5 | What goes back goes behind what was typed since | `both_parts_of_a_draft_go_back` |
-| D8 | A backup waits until the edit before it has its answer | `a_crash_loses_only_the_last_moment`, `a_mark_survives_a_refusal_and_a_crash` |
-| D8 | Every backup that waits is written | `a_crash_loses_only_the_last_moment` |
-| D9 | A text that goes back loses its mark | replay, `a_mark_survives_a_refusal_and_a_crash`, `a_text_that_may_be_there_keeps_its_mark`, `both_parts_of_a_draft_go_back` |
-| D9 | Only the last edit gives the mark | replay, `a_text_that_may_be_there_keeps_its_mark` |
-| D9 | A backup does not have the mark | replay, `a_mark_survives_a_refusal_and_a_crash`, `a_text_that_may_be_there_keeps_its_mark` |
-| D9 | A backup of text on screen does not have the mark | replay |
-| D9 | Text from an earlier session loses its mark | `a_text_that_may_be_there_keeps_its_mark` |
-| D10 | A request that the host does not know was never sent | `a_crash_loses_only_the_last_moment` |
-| D10 | Every text with a number may be in the document | `a_crash_loses_only_the_last_moment` |
-| D10 | A record under another digest says nothing | `a_crash_loses_only_the_last_moment` |
-| D10 | The digest never comes to the disk by itself | `a_crash_loses_only_the_last_moment` |
-| none | An emptied selection grows to a cluster | algebra |
-| none | A caret behind a replaced word jumps before it | algebra |
-| none | The second host takes every write | two hosts |
-| none | The ledger breaks sibling ties the other way | **not caught, as expected:** the rule holds for any one order. The comparison with the engines finds it. |
-| none | A key copies the whole text | allocations |
-| none | A word is looked up in the whole text | allocations |
-| none | A word window trusts its cut | unit tests |
-
-82 of 83 are caught. One test was too weak for its control (a clock that goes back) and is stricter now. C1, C5, C8 and C9 have no control: the first is a limit, the second is gone, and the other two concern the adapter, where the engine checks stand in. D1, D4, D6, D7 and D13 are limits, D11 needed no change, and D3 and D12 are rules for the adapter, which is `E5`. The changes for B5 to B9, B12, S2, C6, C7, C10, C11 and D break the model session or the model adapter, which are test code. `E1` has to repeat them against the real session, and `E5` those of the adapter.
+**Negative controls.** Each round had its own, against the model session of that time. For this one 82 of 83 were caught, and one test was too weak for its control (a clock that goes back) and is stricter now. They were made again for the crate: the table is under [`E1`](#record-e1).
