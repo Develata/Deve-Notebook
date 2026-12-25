@@ -1040,3 +1040,32 @@ fn retrying_an_undo_does_not_bring_the_backup_forward() {
     ));
     assert_eq!(session.editor.next_call(), Some(BACKUP_AFTER));
 }
+
+/// A closed session has no next tick. The last write has to clear the file
+/// even when the queue cancels to an empty draft.
+#[test]
+fn closing_clears_cancelled_edits_without_a_timer() {
+    for timeout in [false, true] {
+        let mut s = Session::open(&text(&[]), 0);
+        s.take(changed(1, Changes::identity(0), None));
+        assert_eq!(s.requests, [Request::Resync { edit: None }]);
+        s.replace("x", false);
+        s.call(|e, now| e.delete(now, Pos(0), Pos(1))).unwrap();
+        s.tick(BACKUP_AFTER);
+        assert!(matches!(s.requests.last(), Some(Request::Backup(file)) if file.len() == 2));
+        s.requests.clear();
+        if timeout {
+            s.tick(SNAPSHOT_WITHIN);
+        } else {
+            s.now += 1;
+            s.take(closed());
+        }
+        assert!(s.editor.closed().is_some());
+        assert!(s.drafts().is_empty());
+        assert_eq!(s.editor.next_call(), None);
+        assert_eq!(s.requests, [Request::Backup(vec![])]);
+        s.requests.clear();
+        s.tick(SNAPSHOT_WITHIN + BACKUP_AFTER);
+        assert!(s.requests.is_empty());
+    }
+}

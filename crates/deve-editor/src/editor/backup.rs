@@ -93,7 +93,9 @@ impl Editor {
         // crash. A skipped deletion would look unknown forever and hide
         // the next one. A Submit waits for this backup (host duty 6).
         let gap = skipped && backups.has_view && has_view;
-        if backups.on && (urgent || due || gap) {
+        // Once closed there is no next tick to clear the last pending text.
+        let last = self.closed.is_some() && backups.has_view;
+        if backups.on && (urgent || due || gap || last) {
             (backups.since, backups.has_view) = (None, has_view);
             let kept = self.backup();
             self.requests.push(Request::Backup(kept));
