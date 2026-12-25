@@ -4,6 +4,7 @@
 //! units may stand a `\n`, which is in the text and in no unit.
 
 use std::{ops::Range, sync::Arc};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     changes::{Affinity, Pos},
@@ -862,7 +863,7 @@ impl Builder<'_> {
         if range.is_empty() {
             return;
         }
-        self.open();
+        self.open(self.source[range.clone()].chars().next());
         self.piece(range.start, Way::Same);
         self.out.text.push_str(&self.source[range]);
         self.close();
@@ -872,7 +873,7 @@ impl Builder<'_> {
         if text.is_empty() || range.is_empty() {
             return self.nothing(range);
         }
-        self.open();
+        self.open(text.chars().next());
         self.piece(range.start, Way::Whole);
         self.out.text.push_str(text);
         self.close();
@@ -880,7 +881,21 @@ impl Builder<'_> {
 
     /// Before something visible: writes the line ending that waits, and begins a
     /// unit and a style if they are new.
-    fn open(&mut self) {
+    fn open(&mut self, first: Option<char>) {
+        // At a soft break both sides are known only here. Formatting,
+        // comments and link syntax between the visible signs do not count.
+        if matches!(self.waiting, Some((_, ' ')))
+            && first.is_some_and(han)
+            && self
+                .out
+                .text
+                .graphemes(true)
+                .next_back()
+                .and_then(|g| g.chars().next())
+                .is_some_and(han)
+        {
+            self.waiting = None;
+        }
         self.write_waiting();
         let start = self.out.text.len() as u32;
         if self.line != Line::Text {
@@ -966,6 +981,17 @@ impl Builder<'_> {
             self.empty(content.end);
         }
     }
+}
+
+/// Unicode 17.0, Script=Han. The punctuation of Script=Common and
+/// neighbouring scripts keep their ordinary soft break.
+fn han(c: char) -> bool {
+    matches!(c as u32, 0x2e80..=0x2e99 | 0x2e9b..=0x2ef3 | 0x2f00..=0x2fd5 |
+        0x3005 | 0x3007 | 0x3021..=0x3029 | 0x3038..=0x303b |
+        0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfa6d | 0xfa70..=0xfad9 |
+        0x16fe2..=0x16fe3 | 0x16ff0..=0x16ff6 | 0x20000..=0x2a6df |
+        0x2a700..=0x2b81d | 0x2b820..=0x2cead | 0x2ceb0..=0x2ebe0 |
+        0x2ebf0..=0x2ee5d | 0x2f800..=0x2fa1d | 0x30000..=0x3134a | 0x31350..=0x33479)
 }
 
 /// Leaves the marks that end before `at` or there.

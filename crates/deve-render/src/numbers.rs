@@ -133,6 +133,8 @@ impl List {
             is_whole: self.unread == 0,
         };
         let mut taken = 0_u32;
+        // Count all definitions, even when a duplicate takes no effect.
+        let mut position = 0;
         for entry in &self.entries {
             let Some(census) = &entry.census else {
                 break;
@@ -141,7 +143,10 @@ impl List {
                 .labels
                 .iter()
                 .any(|l| table.labels.contains_key(&l.0));
+            let first = position;
             for (key, named) in &census.labels {
+                let at = position;
+                position += 1;
                 if table.labels.contains_key(key) {
                     continue;
                 }
@@ -156,12 +161,13 @@ impl List {
                     }
                     Named::Tag(tag) => Value::Tag(Arc::clone(tag)),
                 };
-                table.labels.insert(Arc::clone(key), value);
+                table.labels.insert(Arc::clone(key), (at, value));
             }
-            table.places.push(Place {
+            let place = Place {
                 taken: Some(taken),
                 again,
-            });
+            };
+            table.places.push(Some((place, first)));
             taken = taken.saturating_add(census.numbers);
         }
         table
@@ -177,10 +183,11 @@ const UNKNOWN: Place = Place {
 /// The numbers and the labels, as far as they are known from the top.
 #[derive(Debug, Default)]
 pub(crate) struct Table {
-    /// Of the entries before the first one that was not read.
-    places: Vec<Place>,
-    /// What their labels name.
-    labels: HashMap<Arc<str>, Value>,
+    /// The place and first label position in this table. When it is
+    /// carried across edits, a new entry has neither.
+    places: Vec<Option<(Place, usize)>>,
+    /// Position and value of each first definition.
+    labels: HashMap<Arc<str>, (usize, Value)>,
     /// Whether that is all of them.
     is_whole: bool,
 }
@@ -198,16 +205,16 @@ impl Table {
         let mut places = Vec::with_capacity(new.entries.len());
         for (block, before) in before.enumerate() {
             let own = before.map_or(0..0, |before| old.of(before));
-            let known = own.map(|i| self.places.get(i).copied().unwrap_or(UNKNOWN));
+            let known = own.map(|i| self.places.get(i).copied().flatten());
             places.extend(known);
-            places.resize(new.of(block).end, UNKNOWN);
+            places.resize(new.of(block).end, None);
         }
         self.places = places;
         self
     }
 
     fn known(&self, key: &str) -> Option<Value> {
-        self.labels.get(key).cloned()
+        self.labels.get(key).map(|(_, value)| value.clone())
     }
 
     fn value(&self, key: &str) -> Value {
@@ -242,15 +249,29 @@ impl Numbers<'_> {
     pub fn uses(&self, at: u32, census: &Census) -> Uses {
         let own = self.list.of(self.block);
         let found = self.list.entries[own.clone()].binary_search_by_key(&at, |entry| entry.at);
+        let entry = found
+            .ok()
+            .and_then(|i| self.table.places.get(own.start + i))
+            .copied()
+            .flatten();
+        // One that does not take part has no number that could be unknown.
         let place = match found {
-            // One that does not take part has no number that could be unknown.
             Err(_) => Place::default(),
-            Ok(i) => {
-                let place = self.table.places.get(own.start + i);
-                place.copied().unwrap_or(UNKNOWN)
-            }
+            Ok(_) => entry.map_or(UNKNOWN, |(place, _)| place),
         };
-        census.uses(place, &|key| self.table.value(key))
+        let mut uses = census.uses(place, &|key| self.table.value(key));
+        for &(index, earlier) in &census.scoped {
+            let i = index as usize;
+            let definition = self.table.labels.get(&census.references[i]);
+            uses.values[i] = match (entry, definition) {
+                (None, _) => Value::Unknown,
+                (Some((_, first)), Some((at, value))) if *at < first + earlier as usize => {
+                    value.clone()
+                }
+                _ => Value::Missing,
+            };
+        }
+        uses
     }
 
     /// What this formula uses, to be kept with its block.
@@ -293,6 +314,7 @@ impl Used {
             numbers,
             labels,
             references,
+            ..
         } = &*self.census;
         *numbers > 0 || !labels.is_empty() || !references.is_empty()
     }

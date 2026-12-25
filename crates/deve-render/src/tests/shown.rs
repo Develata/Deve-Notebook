@@ -457,3 +457,25 @@ fn the_checks_reject_a_wrong_mapping() {
     }));
     assert!(rejects(check_names, &|s| s.pieces.swap(0, 2)));
 }
+
+#[test]
+fn d130_only_a_soft_break_between_han_signs_closes_up() {
+    for (text, visible) in [
+        ("中\n文", "中文"),
+        ("中\r\n文", "中文"),
+        ("**中**\n*文*", "中文"),
+        ("中\n[文](u)", "中文"),
+        ("𠀀\n𰀀", "𠀀𰀀"),
+        ("中\u{e0100}\n文", "中\u{e0100}文"),
+        ("中\nabc", "中 abc"),
+        ("abc\n文", "abc 文"),
+        ("中\n。", "中 。"),
+        ("か\n文", "か 文"),
+        ("中  \n文", "中|文"),
+        ("中<br>文", "中|文"),
+    ] {
+        assert_eq!(units(text, Preview), visible, "{text:?}");
+    }
+    assert_eq!(units("中\n文", Live), "中|文");
+    assert_eq!(units("中\n文", Source), "中|文");
+}
