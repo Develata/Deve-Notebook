@@ -263,7 +263,10 @@ fn smoke(scenario: &str, extra: &[&str]) -> Value {
     } else {
         scenario
     };
-    check_contract(scenario, stem, &mut v);
+    // D114 is a study before a decision, with no due row of its own (D86).
+    if scenario != "covers" {
+        check_contract(scenario, stem, &mut v);
+    }
     let argv: Vec<_> = std::iter::once(cmd.get_program())
         .chain(cmd.get_args())
         .map(|s| s.to_str().unwrap())
@@ -301,6 +304,32 @@ fn case<'a>(v: &'a Value, name: &str) -> &'a Value {
         .iter()
         .find(|c| c["case"] == name)
         .unwrap()
+}
+
+#[test]
+fn p5_long_cover_loads() {
+    let v = smoke("covers", &[]);
+    assert_eq!(v["cases"].as_array().unwrap().len(), 4);
+    for target in ["tree", "text"] {
+        for shape in ["line", "fork"] {
+            let c = case(&v, &format!("{target}-{shape}"));
+            assert_eq!(c["ops"], 80);
+            assert_eq!(c["undos"], 80);
+            assert_eq!(c["cache"]["a3_counting"], false);
+            assert_eq!(c["cache"]["view_budget"], 0);
+            assert!(c["load"]["whole"]["ns"].is_u64());
+            assert_eq!(c["frames"], 160 + u64::from(target == "tree"));
+            assert_eq!(c["heads"], if shape == "line" { 1 } else { 80 });
+            assert_eq!(
+                c["questions"],
+                c["load"]["whole"]["hooks"]["replay_past_read"]
+            );
+        }
+    }
+    let line = case(&v, "tree-line");
+    let fork = case(&v, "tree-fork");
+    assert!(line["questions"].as_u64().unwrap() <= 80);
+    assert!(fork["questions"].as_u64().unwrap() >= 79 * 80);
 }
 
 #[test]

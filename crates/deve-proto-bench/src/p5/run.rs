@@ -1,5 +1,5 @@
 use super::{
-    a3, charge, diff, evidence, hidden_order,
+    a3, charge, covers, diff, evidence, hidden_order,
     journal::Journal,
     load::{self, corpus},
     peaks, tables, v1_rerun,
@@ -415,6 +415,7 @@ fn cases(name: &str, smoke: bool, limits: Option<(u32, u64)>) -> Result<Vec<Stri
     Ok(match name {
         "a3" => a3::cases(smoke),
         "charge" => charge::cases(smoke),
+        "covers" => covers::CASES.map(String::from).into(),
         "peaks" => peaks::CASES.iter().map(|s| s.to_string()).collect(),
         "diff" => diff::cases(limits, smoke),
         "hidden_order" => hidden_order::cases(smoke),
@@ -447,7 +448,11 @@ fn child(scenario: &str, name: &str, args: &Args) -> Result<Value> {
         } else {
             budget
         },
-        view: if scenario == "tables" { 0 } else { budget },
+        view: if matches!(scenario, "tables" | "covers") {
+            0
+        } else {
+            budget
+        },
         mutant,
         limits: limits(scenario, args.switch("grid"), args)?,
         traces: diff::trace_dir(args),
@@ -464,6 +469,7 @@ fn child(scenario: &str, name: &str, args: &Args) -> Result<Value> {
         ),
         "a3" => a3::run(case),
         "charge" => charge::run(case),
+        "covers" => covers::run(case),
         "peaks" => peaks::run(case),
         "diff" => diff::run(case),
         "hidden_order" => hidden_order::run(case),

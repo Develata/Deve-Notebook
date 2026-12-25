@@ -479,12 +479,27 @@ DEVE_BUILD_COMMIT=$(git rev-parse HEAD) cargo run --locked --release \
   tables --seed 182 --smoke --out /tmp/p5-tables-smoke.json
 ```
 
-Use `a3`, `charge`, `peaks`, `diff`, `hidden_order`, `tables`, `keystroke`, `nv1` or
+Use `a3`, `charge`, `covers`, `peaks`, `diff`, `hidden_order`, `tables`, `keystroke`, `nv1` or
 `v1-rerun`. The launcher runs one child at a time, and
 writes the combined JSON only after all cases succeed. A full run needs a release
 build and a clean checkout at the binary's commit, and never writes over an
 existing output. It cannot tell that a binary was built from changes since undone,
 so build it from the clean checkout.
+
+For D114, `p5 covers --seed 182` builds four signed stores. Each child makes
+12,000 primary operations of one intent and undoes it 12,000 times.
+In a line every undo after the first names its predecessor as parent.
+In a fork all undos name the last primary op. The smoke uses 80 of each,
+past both list limits. The child checks the exact heads, the visible result,
+and how many log rows the load replayed. It counts calls to the index without
+retaining one diagnostic record per question.
+
+For the tree, `load.whole` covers reopening the store. For text it covers
+the first document load after reopening. The peak growth in that window
+excludes setup. The process high water mark includes it. The page cache is
+left warm. Use the P5 image in a fresh container with CPUs 0 and 1, a
+512,000,000-byte memory limit, no swap and an ext4 work directory.
+The timing includes benchmark hooks. It does not measure CLI readiness.
 
 While it runs, `<output>.cases.jsonl` holds one line for the run's identity and one
 for each case, written when the case ends: its result, or its error. A failed case

@@ -84,7 +84,7 @@ pub(super) fn summarize(out: &mut Value, scenario: &str, cases: &[Value]) -> Res
             out["allocator_peak"] = json!(max);
         }
     }
-    if matches!(scenario, "peaks" | "diff" | "keystroke" | "nv1") {
+    if matches!(scenario, "peaks" | "diff" | "keystroke" | "nv1" | "covers") {
         let source = if cfg!(target_os = "macos") {
             "ru_maxrss"
         } else {
@@ -93,7 +93,7 @@ pub(super) fn summarize(out: &mut Value, scenario: &str, cases: &[Value]) -> Res
         out["vmhwm"] = json!({"source":source, "bytes":maximum(cases, source)?});
     }
     // A child returns success only after all its scenario assertions pass.
-    if matches!(scenario, "a3" | "peaks" | "diff") {
+    if matches!(scenario, "a3" | "peaks" | "diff" | "covers") {
         out["correctness"] = json!({"checks_passed":true, "cases_checked":cases.len()});
     }
 
@@ -193,6 +193,11 @@ pub(super) fn summarize(out: &mut Value, scenario: &str, cases: &[Value]) -> Res
                 2 * trials,
             )
         }
+        "covers" => (
+            "D114. One intent undone repeatedly, in a line or on sibling branches. Reopen the tree or load one text after reopen.",
+            "replica load",
+            trials,
+        ),
         "tables" => {
             let c = &cases[0];
             out["table_bytes"] = c["derived_bytes"].clone();
