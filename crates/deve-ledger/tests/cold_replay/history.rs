@@ -1,14 +1,12 @@
 use super::{admit, assert_replay, create, new_dir, open, setup, tree_op};
-use crate::harness::{frame, insert, node, signed, text_op};
+use crate::harness::{frame, insert, node, signed, text_event, text_op};
 use crate::persistent::Directory;
 use crate::support::{Signed, World, actor};
 use deve_crdt::text::{EgWalkerText, TextReplica};
 use deve_crdt::tree::{MoveTree, TreeReplica};
 use deve_ledger::store::{DeliveryBudget, Options, Store};
 use deve_ledger::{Error, Response, State, decode_body};
-use deve_model::{
-    BranchId, IntentKey, NodeId, OpId, Payload, Target, TextEvent, TextOp, TreeEvent, TreeOp,
-};
+use deve_model::{BranchId, IntentKey, NodeId, OpId, Payload, Target, TreeEvent, TreeOp};
 
 fn controls(
     left: &Signed,
@@ -95,25 +93,6 @@ pub(super) fn ingest(store: &mut Store, history: &[Signed]) {
     let wires: Vec<_> = wires.iter().map(Vec::as_slice).collect();
     let answers = store.test_ingest_history(&wires).unwrap();
     assert_eq!(answers, vec![Response::New(State::Admitted); wires.len()]);
-}
-
-pub(super) fn text_event(frame: &Signed) -> TextEvent {
-    let d = decode_body(&frame.body).unwrap();
-    let op = match d.op.payload {
-        Payload::Insert { pos, text } => TextOp::Insert { pos, text },
-        Payload::Delete { pos, len } => TextOp::Delete { pos, len },
-        Payload::Undo { target } => TextOp::Undo { target },
-        Payload::Revert { targets } => TextOp::Revert { targets },
-        other => panic!("unexpected text payload {other:?}"),
-    };
-    TextEvent {
-        id: d.id,
-        author: d.op.author,
-        intent: d.op.intent,
-        text_parents: d.op.parents,
-        auth_deps: d.op.auth_deps,
-        op,
-    }
 }
 
 fn tree_event(frame: &Signed) -> TreeEvent {

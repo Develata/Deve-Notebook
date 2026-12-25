@@ -350,6 +350,35 @@ fn a_pass_goes_down_to_the_oldest_op() {
     }
 }
 
+/// Diagnostics may read each of two incomplete covers several times. None of
+/// those reads is replay work. A live Revert still pays for both versions.
+#[test]
+fn diagnostics_do_not_charge_stored_cover_steps() {
+    let mut h = History::line(65, 1);
+    // The other root has the same intent, outside both undos' pasts.
+    h.0[0].intent = h.0[1].intent;
+    let last = h.last();
+    h.undo(&[last], 0);
+    let v = h.undo(&[last], 0);
+    let r = h.revert(&[v], v);
+    let mut past = Answers::of(&h.0);
+    let mut text = EgWalkerText::new();
+    for e in &h.0[..r] {
+        text.apply_checked(e, &mut past).unwrap().unwrap();
+    }
+    // The second Undo retreated the first in the prepare version.
+    let before = text.replay_counters().stored_cover_steps;
+    assert_eq!(before, 65);
+    assert_eq!(text.undone().len(), 65);
+    assert_eq!(text.control().len(), 2);
+    assert!(!format!("{text:?}").is_empty());
+    text.check_invariants().unwrap();
+    assert_eq!(text.replay_counters().stored_cover_steps - before, 0);
+    text.apply_checked(&h.0[r], &mut past).unwrap().unwrap();
+    text.check_invariants().unwrap();
+    assert_eq!(text.replay_counters().stored_cover_steps - before, 2 * 65);
+}
+
 /// The work of one pass is the parent links it follows, not the events it
 /// finds: layers of `b` undos, each naming the whole layer below, make `b²`
 /// of them.
@@ -367,9 +396,11 @@ fn a_pass_costs_links() {
         for _ in 0..3 {
             below = (0..b).map(|_| h.undo(&below, 0)).collect();
         }
+        let last_undo = h.last();
+        let r = h.revert(&[last_undo], last_undo);
         let mut past = Answers::of(&h.0);
         let mut text = EgWalkerText::new();
-        for e in &h.0 {
+        for e in &h.0[..r] {
             text.apply_checked(e, &mut past).unwrap().unwrap();
         }
         let b = b as u64;
@@ -382,6 +413,13 @@ fn a_pass_costs_links() {
             assert_eq!(cover.count(), 65);
             assert_eq!(text.store.cover_steps() - before, visits);
         }
+        // A live Revert has the same 1 + 65 entries per cascade for every
+        // b, but reconstructs the last Undo once in each version.
+        let steps = text.store.cover_steps();
+        let edges = text.stats().control_edges;
+        text.apply_checked(&h.0[r], &mut past).unwrap().unwrap();
+        assert_eq!(text.stats().control_edges - edges, 2 * (1 + 65));
+        assert_eq!(text.store.cover_steps() - steps, 2 * (b * b + 2 * b + 64));
     }
 }
 

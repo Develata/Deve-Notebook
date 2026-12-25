@@ -15,16 +15,16 @@
 //!
 //! A cover of one or two ops is the same in both forms.
 //!
-//! All of this needs right answers from [`ReplayPast`](crate::ReplayPast). A
-//! pass that finds another length than the stored one is an error, but a
-//! right length does not prove the ops right. An op that a wrong "no" left
-//! out at either end stays out, and nothing notices. An insert that a wrong
-//! "yes" brought in is an error at once, since its characters are not in the
-//! prepare version; so is a delete, unless something else in the `Undo`'s
-//! past deletes the same characters. Then it is found at a later event, or
-//! never. And one wrong "yes" about an earlier `Undo` takes over all that it
-//! covers. That is a limit of this form, until the checksums below the store
-//! (D119) make a wrong answer an error (D121).
+//! All of this needs right answers from [`ReplayPast`](crate::ReplayPast).
+//! A different length on replay is an error. An equal length does not
+//! establish membership. For example, a wrong "no" at an end can move the
+//! stored end and escape every length check. A wrong "yes" about an absent
+//! insert fails at once when the walker tries to hide it. An extra delete
+//! can escape the initial check if another delete hides its targets. Even
+//! if the length agrees, merging its branch later can fail a structural
+//! check in the walker. One wrong "yes" about an earlier `Undo` may also
+//! import its whole cover. D121 accepts that a wrong answer can go
+//! undetected pending the store checksums of D119.
 
 use super::Past;
 use super::store::{Kind, Store, Stored};
@@ -58,11 +58,12 @@ impl Store {
     /// The cover of `len` ops of the stored `undo`, ascending, from its two
     /// ends. In a store that broke an invariant it can have another length.
     ///
-    /// Cost if the cover is not complete, with `b` the ops of the intent
-    /// between its ends: `O((P + E + b) log n)`, where `P` is the number of
-    /// the `Undo`'s parents and `E` that of the parent links of the events
-    /// in its past from the oldest covered op on. Links, not events: `k`
-    /// events that each name `k` below them have `k²`. The newest op is
+    /// Cost for an incomplete cover in a replica of `n` events is
+    /// `O((P + E + b) log(2 + n))`. Here `b` counts the intent's ops
+    /// between the ends inclusive, `P` the `Undo`'s parents and `E` all
+    /// parent links scanned from ancestors at or above the oldest end.
+    /// The walk inserts into a B-tree set, and each candidate probes it.
+    /// A layer of `k` events naming `k` each has `k²` links. The newest op is
     /// stored and the chain leads down from it, so no later op of the intent
     /// is read. `visit` is called for each link that ends at the oldest op or
     /// above it.
@@ -103,8 +104,17 @@ impl Store {
     /// its cover is taken over if it can be read without a pass. Every other
     /// op of the intent is looked up on its own.
     ///
-    /// Cost, with `c` ops of the intent in the whole replica: `O(c)` steps
-    /// and at most `c + 1` lookups ([`Past::contains`]).
+    /// For `c` primary ops of the intent, `a` authors and `p` parents,
+    /// finding the chain takes a B-tree lookup in `O(log(2 + a))` and a
+    /// hash lookup (expected constant time). Walking it and copying a
+    /// known cover take `O(c)`. With a supplied past there is at most one
+    /// binary search of the parents in `O(log(2 + p))`.
+    ///
+    /// Add at most `c + 1` calls of [`Past::contains`]. Below the critical
+    /// prefix each costs constant time. Otherwise each asks the supplied
+    /// source, or probes a B-tree set in `O(log(2 + n))` for `n` events.
+    /// The latter path also builds the set once, on demand, in
+    /// `O((p + E) log(2 + n))` for `E` parent links scanned above the prefix.
     pub(super) fn cover(
         &self,
         target: &IntentKey,

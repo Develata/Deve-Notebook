@@ -1284,8 +1284,8 @@ fn apply_checked_tree_wrong_inherited_cover() {
 
 /// A wrong answer about one delete of a long cover, in a text. The tree's
 /// form is [`apply_checked_tree_wrong_member_of_a_long_cover`]. Here the order
-/// is that of arrival, so no later op enters a cover, and what is stored
-/// decides at once whether a later event can notice.
+/// is that of arrival, so no later op changes what a length check will
+/// find. Other checks depend on how the history continues.
 ///
 /// An insert, something beside it so that every question is asked, a delete
 /// of another intent, then deletes of one intent in a line, which `U` undoes
@@ -1295,12 +1295,13 @@ fn apply_checked_tree_wrong_inherited_cover() {
 ///   whose character nothing but the undone line deletes in the past of `U`:
 ///   `U` is an error at once.
 /// - **A wrong "yes"** about a delete whose character the other intent also
-///   deletes there: nothing notices, if the line and the wrong one are all of
-///   the intent. With one more delete that is rightly left out, the `Revert`
-///   finds 65 for 66 and answers `LogCorrupt`.
+///   deletes there passes the length check if the line and the wrong one are
+///   all of the intent. Merging the wrong one's branch still fails at
+///   `shift`. With one more delete rightly left out, the `Revert` finds 65
+///   for 66 and answers `LogCorrupt`.
 /// - **A wrong "no"** about a delete in the middle: 66 for 65, `LogCorrupt`.
-///   About the newest or the oldest one it moves the end that is stored, and
-///   nothing notices, then or later.
+///   About the newest or oldest one it moves the stored end, so that the
+///   length check misses the error.
 #[test]
 fn apply_checked_text_wrong_member_of_a_long_cover() {
     const X: u64 = 101;
@@ -1335,6 +1336,35 @@ fn apply_checked_text_wrong_member_of_a_long_cover() {
         }
         assert_eq!(sound.undone().len() as u64, line);
         let undone = broken.undone().len();
+        if wrong && beside == [X] {
+            // The same cover passes the length check below. Merging X
+            // instead moves the prepare version over a primary whose count
+            // should still be zero. The ordinary shift check catches that.
+            let merge = revert(R + 1, A, 52, &[U, X], &[U]);
+            past.exact.add_text(&merge);
+            sound
+                .clone()
+                .apply_checked(&merge, &mut past.exact)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                corrupt(
+                    broken.clone().apply_checked(&merge, &mut past.exact),
+                    merge.id
+                ),
+                "walker shift: moving primary is undone"
+            );
+        }
+        let stored = if wrong { line + 1 } else { line - 1 };
+        if undone as u64 != stored {
+            let steps = broken.replay_counters().stored_cover_steps;
+            let error = broken.check_invariants().unwrap_err();
+            assert!(
+                error.ends_with("store control: length of a stored cover"),
+                "{error}"
+            );
+            assert_eq!(broken.replay_counters().stored_cover_steps, steps);
+        }
         sound
             .apply_checked(&cancel, &mut past.exact)
             .unwrap()

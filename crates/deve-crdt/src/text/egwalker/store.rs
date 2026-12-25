@@ -382,6 +382,11 @@ impl LookupCount {
     fn get(&self) -> u64 {
         self.0.load(std::sync::atomic::Ordering::Relaxed)
     }
+
+    fn increment(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.0.update(Relaxed, Relaxed, |n| n.saturating_add(1));
+    }
 }
 
 impl Store {
@@ -472,25 +477,29 @@ impl Store {
     /// the graph gives it: for reports, which change nothing by it and are
     /// not counted.
     pub(super) fn ctl(&self, i: u32) -> impl Iterator<Item = u32> + '_ {
-        self.read_ctl(i, false).expect("event is a stored control")
+        self.read_ctl(i, false, || {})
+            .expect("event is a stored control")
     }
 
     /// The control list of control op `i`, for a caller that changes the
     /// state by it: a length other than the stored one is an error.
     pub(super) fn try_ctl(&self, i: u32) -> Step<impl Iterator<Item = u32> + '_> {
-        self.read_ctl(i, true)
+        self.read_ctl(i, true, || self.count_cover_step())
     }
 
-    fn read_ctl(&self, i: u32, exact: bool) -> Step<impl Iterator<Item = u32> + '_> {
+    // Replay and the invariant check both require the stored length. Only
+    // replay counts the parent links it follows.
+    fn read_ctl(
+        &self,
+        i: u32,
+        exact: bool,
+        visit: impl FnMut(),
+    ) -> Step<impl Iterator<Item = u32> + '_> {
         let (range, found) = match self.stored_ctl(i)? {
             Stored::List(range) => (range, Vec::new()),
             Stored::Ends(ends) => {
                 let len = self.recs.get(i as usize).len as usize;
-                let found = self.covered(i, ends, len, || {
-                    if exact {
-                        self.count_cover_step();
-                    }
-                });
+                let found = self.covered(i, ends, len, visit);
                 if exact && found.len() != len {
                     return Err("store control: length of a stored cover");
                 }
@@ -611,9 +620,7 @@ impl Store {
     /// such event unless `n` is past every character.
     pub(super) fn event_of_char(&self, n: u32) -> Step<u32> {
         #[cfg(any(test, feature = "testkit"))]
-        self.lookups
-            .0
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.lookups.increment();
         let first_above = self.starts.partition_point(|&start| start <= n);
         let e = first_above
             .checked_sub(1)
@@ -633,11 +640,9 @@ impl Store {
     }
 
     /// Counts one parent link that a pass for a stored cover followed.
-    pub(super) fn count_cover_step(&self) {
+    fn count_cover_step(&self) {
         #[cfg(any(test, feature = "testkit"))]
-        self.cover_steps
-            .0
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.cover_steps.increment();
     }
 
     /// How many parent links the passes for stored covers followed. Test
@@ -813,7 +818,7 @@ impl Store {
             return Err("control list ends differ from the pool".into());
         }
         for &c in self.controls.iter() {
-            if let Err(e) = self.try_ctl(c) {
+            if let Err(e) = self.read_ctl(c, true, || {}) {
                 return Err(format!("event {c}: {e}"));
             }
         }
@@ -1052,6 +1057,21 @@ impl fmt::Debug for Critical {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostic_counters_saturate() {
+        let mut store = Store::default();
+        *store.lookups.0.get_mut() = u64::MAX - 1;
+        *store.cover_steps.0.get_mut() = u64::MAX - 1;
+        let original = store.clone();
+        for _ in 0..3 {
+            assert!(store.event_of_char(0).is_err());
+            store.count_cover_step();
+            assert_eq!((store.lookups(), store.cover_steps()), (u64::MAX, u64::MAX));
+        }
+        assert_eq!(original.lookups(), u64::MAX - 1);
+        assert_eq!(original.cover_steps(), u64::MAX - 1);
+    }
 
     /// The sizes the module docs state.
     #[test]

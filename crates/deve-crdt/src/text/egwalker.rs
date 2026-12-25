@@ -275,15 +275,14 @@
 //!   With control ops, the base check scans the critical prefixes from
 //!   `k*` down and the control ops after them: `O(prefixes + controls)`,
 //!   both bounded by `D`.
-//! - **Control op:** validation walks the target intent's chain (`O(ops of
-//!   the intent)` plus at most one graph search above `k*`); propagation as
-//!   in the `control` module docs, where reading the list of an `Undo` of
-//!   more than 64 ops that misses an earlier op of its intent takes a pass
-//!   over its past ([`Store::covered`]); the effect change is `O(F log F + P log
-//!   U + P' log P' + U)` (`Walker::apply_eff_flips`: the active delete
-//!   ranges meeting the redone ones are merged before they are intersected,
-//!   so no pair of ranges produces its own piece) plus record updates per
-//!   changed run.
+//! - **Control op:** finding a new `Undo`'s cover costs the intent and
+//!   membership lookups and chain walk in [`Store::cover`]. Propagation
+//!   costs are in the `control` module docs, including one pass per read
+//!   of an incomplete long cover ([`Store::covered`]). The effect change is
+//!   `O(F log F + P log U + P' log P' + U)` (`Walker::apply_eff_flips`).
+//!   Active delete ranges meeting the redone ones are merged before
+//!   intersection, so no pair of ranges produces its own piece. Add
+//!   record updates per changed run.
 //!   The rebuild it needs replays from below everything its reach can show
 //!   or hide: an undo of recent typing replays only that typing, but an
 //!   undo of a delete of old text replays from that text's insert, which
@@ -297,8 +296,9 @@
 //!   between (`E_s`; a long run of them between two visible characters is
 //!   scanned). On 32-bit targets the output vector limits a document to
 //!   `isize::MAX / size_of::<VisibleChar>()` visible characters.
-//! - **`undone()`, `control()`:** the total size of the covers and reaches,
-//!   plus sorting; meant for audits and tests. `control()` walks each
+//! - **`undone()`, `control()`:** scanning the controls, reading the covers
+//!   and reaches (including the passes above), map and set operations and
+//!   sorting. Meant for audits and tests. `control()` walks each
 //!   effective op's reach separately, so a `Revert` chain of length `L`
 //!   costs `Ω(L²)` there.
 //! - **`Revert` chains** (U2 review, finding 4; measured by
@@ -319,7 +319,8 @@
 //!   merge of it into a long chain replays the chain each round
 //!   (`Θ(r·n + r²)` replayed events over `r` rounds). The measured traces do
 //!   not hit it; B6's load generator should include it.
-//! - **`check_invariants`:** per character; meant for tests only.
+//! - **`check_invariants`:** includes per-character checks and passes over
+//!   incomplete long covers. Diagnostic reads do not count as replay.
 //!
 //! # Memory
 //!
@@ -1779,8 +1780,9 @@ impl TextReplica for EgWalkerText {
 
     /// Every op undone in the whole version (count > 0), with the effective
     /// `Undo`s covering it: every `Undo` with count 0 contributes to the ops
-    /// it covers. `O(total cover size + output log output)`, and a pass for
-    /// each long cover that is not complete ([`Store::covered`]).
+    /// it covers. With `C` controls and `M` effective cover entries,
+    /// `O(C + M log(1 + M))` plus the passes for incomplete long covers
+    /// ([`Store::covered`]).
     fn undone(&self) -> Vec<UndoneOp> {
         let mut by_op: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for k in 0..self.store.control_count() {
