@@ -2,17 +2,18 @@
 //!
 //! `R` is a formula that is 20 wide and 30 high.
 
-use std::ops::Range;
+use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use proptest::prelude::*;
 
-use super::pane::{Pane, after, before, caret, point};
+use super::pane::{Pane, after, any_page, any_state, before, caret, offset, point, resources};
 use crate::{
+    block::length,
     externals::ExternalState,
     frame::{Millis, Report, Scroll, Selection},
     geometry::{Rect, Size},
     preview::PreviewState::{self, Current, Dimmed, Failed, Waiting},
-    query::{ObjectKind, Preview, Step},
+    query::{Hit, ObjectKind, Preview, Step},
     settings::{
         Mode::{self, Live, Source},
         TableSource,
@@ -314,6 +315,56 @@ fn a_companion_has_the_number_of_its_equation() {
     let mut alone = alone;
     alone.update(Scroll::Keep);
     assert_eq!(alone.view.laid(2).unwrap().shown.objects, second);
+}
+
+/// It is what the block shows in `Preview`: as high, and with the same places,
+/// objects and links at each point.
+#[test]
+fn a_companion_is_the_block_by_itself() {
+    let found = std::cell::Cell::new(0);
+    let input = (any_page(8), any_state(), 0.0..1.0f64, 40.0..300.0f32);
+    let run = runner(0x6a_0062, 1_500).run(&input, |(text, state, part, width)| {
+        let res = Rc::new(RefCell::new(resources()));
+        let [mut pane, mut alone] =
+            [Live, Mode::Preview].map(|mode| Pane::with(&res, &text, mode, width, 5_000.0));
+        alone.update(Scroll::Keep);
+        alone.answer(&[state]);
+        alone.update(Scroll::Keep);
+        // Each has the documents of its own, so also its own images.
+        pane.settings.table = TableSource::Whole;
+        go(&mut pane, offset(&text, part));
+        pane.answer(&[state]);
+        pane.update(Scroll::Keep);
+        let Some(own) = pane.show().companion() else {
+            return Ok(());
+        };
+        let block = pane.view.block_at(own.range.start);
+        let at = pane.view.slots()[block].at as usize;
+        let source = pane.doc.source(&pane.doc.blocks()[block]);
+        if own.state != Current || own.range != (at..at + source.trim_end().len()) {
+            return Ok(());
+        }
+        found.set(found.get() + 1);
+        let heights = alone.view.heights();
+        prop_assert_eq!(own.rect.height, length(heights.get(block).height));
+        let down = own.rect.y - length(heights.before(block).height - alone.view.top());
+        for i in 0..100 {
+            let x = (i % 10) as f32 * width / 10.0;
+            let y = own.rect.y + ((i / 10) as f32 + 0.5) * own.rect.height / 10.0;
+            let (hit, want) = (
+                pane.show().hit(point(x, y)),
+                alone.show().hit(point(x, y - down)),
+            );
+            prop_assert_eq!(hit.at, pane.show().snap(want.at).unwrap(), "{} {}", x, y);
+            let link = |hit: &Hit<'_>| hit.link.as_ref().map(|l| (l.range.clone(), l.rect.x));
+            prop_assert_eq!(link(&hit), link(&want));
+            let object = |hit: &Hit<'_>| hit.object.as_ref().map(|o| o.range.clone());
+            prop_assert_eq!(object(&hit), object(&want));
+        }
+        Ok(())
+    });
+    run.unwrap();
+    assert!(found.get() > 100, "{found:?}");
 }
 
 // ---- The float ----
@@ -623,4 +674,21 @@ fn there_is_one_try_in_a_turn() {
         Ok(())
     });
     run.unwrap();
+}
+
+/// The preview alone is on screen, so no line can stay there.
+#[test]
+fn a_screen_full_of_a_companion_stays() {
+    let text = "```mermaid\nx\n```\n\nb";
+    let mut pane = pane(text, Live, 200.0);
+    go(&mut pane, 11);
+    let own = companion(&pane).rect;
+    pane.size = Size::new(220.0, own.height - 4.0).unwrap();
+    pane.selections = vec![caret(after(11)), caret(after(18))];
+    pane.update(super::pane::by(own.y + 2.0));
+    for _ in 0..3 {
+        assert_eq!(companion(&pane).rect.y, -2.0);
+        assert_eq!(pane.show().lines().count(), 0);
+        pane.update(Scroll::Keep);
+    }
 }

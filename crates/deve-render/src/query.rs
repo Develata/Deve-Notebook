@@ -586,7 +586,7 @@ impl<'a> Layout<'a> {
         let (stop, cell) = shot.laid.hit(row.row, x);
         let Pos { offset, affinity } = shot.laid.name(stop);
         let at = Pos {
-            offset: shot.at + offset,
+            offset: shot.place.at + offset,
             affinity,
         };
         let is_current = picture.state() == Some(PreviewState::Current);

@@ -211,6 +211,7 @@ fn another_width_moves_the_parts_and_reads_nothing() {
             numbers,
             reveal: &Reveal::Nothing,
             room: None,
+            looks: None,
             only: None,
         };
         let block = lay_out(&mut res, &area, &given, &text, body);

@@ -58,6 +58,7 @@ fn a_stamp_says_what_an_answer_is_good_for() {
     assert_eq!(first.revision(), a.doc.revision());
     let input = Input {
         now: Millis(0),
+        pointer_down: false,
         revision: b.doc.revision(),
         settings: &b.settings,
         viewport: b.size,
@@ -424,6 +425,7 @@ fn an_offset_that_is_none_is_refused_and_nothing_changes() {
     let mut refused = |scroll, selections: &[_], reveal: &[_]| {
         let input = Input {
             now: Millis(0),
+            pointer_down: false,
             revision: pane.doc.revision(),
             settings: &pane.settings,
             viewport: pane.size,
@@ -471,7 +473,7 @@ fn no_fonts_and_no_room() {
 // ---- After anything, a view is as a new one ----
 
 #[derive(Clone, Debug)]
-enum Act {
+pub(super) enum Act {
     Edit(f64, f64, String),
     Move(f32),
     To(f64, Affinity, Align),
@@ -484,10 +486,11 @@ enum Act {
     State(prop::sample::Index, ExternalState),
     Advance(usize),
     Pause(u64),
+    Pointer(bool),
     Follow,
 }
 
-fn acts() -> impl Strategy<Value = Act> {
+pub(super) fn acts() -> impl Strategy<Value = Act> {
     let align = vec![Align::Start, Align::Center, Align::End, Align::Nearest];
     let to = (
         0.0..1.0f64,
@@ -510,11 +513,12 @@ fn acts() -> impl Strategy<Value = Act> {
         2 => (any::<prop::sample::Index>(), any_state()).prop_map(|(i, s)| Act::State(i, s)),
         1 => (0usize..5).prop_map(Act::Advance),
         2 => prop::sample::select(vec![0, 30, 99, 100, 1_000]).prop_map(Act::Pause),
+        4 => any::<bool>().prop_map(Act::Pointer),
         1 => Just(Act::Follow),
     ]
 }
 
-fn act(pane: &mut Pane, act: &Act) -> Scroll {
+pub(super) fn act(pane: &mut Pane, act: &Act) -> Scroll {
     let text = pane.doc.text().to_owned();
     let at = |part: f64| offset(&text, part);
     match act {
@@ -552,6 +556,7 @@ fn act(pane: &mut Pane, act: &Act) -> Scroll {
             pane.view.advance(&pane.doc, res, *blocks).unwrap();
         }
         Act::Pause(pause) => pane.pause = *pause,
+        Act::Pointer(is_down) => pane.is_down = *is_down,
         Act::Follow => {
             pane.view.follow(&pane.doc).unwrap();
         }
@@ -560,7 +565,7 @@ fn act(pane: &mut Pane, act: &Act) -> Scroll {
 }
 
 /// All that is on screen, as text.
-fn seen(pane: &Pane) -> String {
+pub(super) fn seen(pane: &Pane) -> String {
     let layout = pane.show();
     let lines: Vec<_> = layout.lines().collect();
     let links: Vec<_> = layout.links().collect();
@@ -616,6 +621,16 @@ fn a_view_is_as_a_new_one(seed: u64, cases: u32) {
                 pane.pause = pause;
             }
             prop_assert_eq!(report.next_update, None);
+            if pane.is_down {
+                // It shows what was before the press, and again the same for
+                // nothing.
+                let work = pane.view.work();
+                let again = pane.update(Scroll::Keep).stamp;
+                prop_assert_eq!(&again, &report.stamp, "after {:?}", one);
+                prop_assert_eq!(pane.view.work(), work);
+                (last, shown) = (report.stamp, now);
+                continue;
+            }
             let scroll = report.scroll;
             let high = scroll.content.height().max(pane.size.height());
             let bottom = scroll.offset.y() + pane.size.height();
@@ -630,6 +645,7 @@ fn a_view_is_as_a_new_one(seed: u64, cases: u32) {
                 size: pane.size,
                 selections: pane.selections.clone(),
                 reveal: pane.reveal.clone(),
+                is_down: false,
                 now: pane.now,
                 pause: pane.pause,
             };

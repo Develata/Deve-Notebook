@@ -285,6 +285,7 @@ fn image_b_in_the_place_of_image_a() {
         size: left.size,
         selections: Vec::new(),
         reveal: Vec::new(),
+        is_down: false,
         now: left.now,
         pause: left.pause,
     };

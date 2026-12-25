@@ -4,12 +4,12 @@
 //! area. Heights are whole numbers of 1/64 of a logical unit and count from the
 //! top of the block, so that a sum of them is the same in every order.
 
-use std::{ops::Range, sync::Arc};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use crate::{
     changes::Affinity,
     document::DocumentId,
-    externals::{Look as State, Of, Seen},
+    externals::{ExternalId, Look as State, Of, Seen},
     fonts::{Fonts, Wanted, WantedId},
     geometry::{Length, Size},
     math::{Definitions, Request, Uses},
@@ -156,6 +156,8 @@ pub(crate) struct Given<'a> {
     pub numbers: Numbers<'a>,
     pub reveal: &'a Reveal,
     pub room: Option<Room>,
+    /// How images and diagrams look that are not to look as they do now.
+    pub looks: Option<&'a HashMap<ExternalId, State>>,
     /// Lays out this part by itself, as a preview of it.
     pub only: Option<&'a Subject>,
 }
@@ -288,7 +290,13 @@ pub(crate) fn lay_out(
         used.extend(own.filter(Used::is_open));
         formula
     };
-    let mut external = |of: Of<'_>| externals.find(given.document, of);
+    let mut external = |of: Of<'_>| {
+        let mut seen = externals.find(given.document, of);
+        if let Some(look) = given.looks.and_then(|looks| looks.get(&seen.id)) {
+            seen.look = *look;
+        }
+        seen
+    };
     let mut around = Around {
         mode: settings.mode,
         alerts: &settings.alerts,

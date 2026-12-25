@@ -6,6 +6,7 @@ mod externals;
 pub(crate) mod font;
 mod numbers;
 mod pane;
+mod pointer;
 mod preview;
 mod query;
 mod reveal;
@@ -99,6 +100,7 @@ pub(crate) fn laid(text: &str, settings: &Settings, width: f32) -> Vec<Laid> {
             numbers,
             reveal: &Reveal::Nothing,
             room: None,
+            looks: None,
             only: None,
         };
         lay_out(&mut res, &area, &given, source, &block.body)

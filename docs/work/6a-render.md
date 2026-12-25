@@ -912,7 +912,7 @@ A layout is kept under the `BlockId`, for the settings and the width it was made
 ### The steps of an update
 
 1. Blocks that did not change keep their height and their layout.
-2. The line that stays is found in the layout before: the one with the head of the main selection if it was on screen, else the first visible one. If the text has changed since, the head is the earlier one, brought along by `Document::map`. A movement is applied to it.
+2. The line that stays is found in the layout before: the one with the head of the main selection if it was on screen, else the first visible one, and if there is only a preview or the end of a panel on screen, the last one above. If the text has changed since, the head is the earlier one, brought along by `Document::map`. A movement is applied to it.
 3. Its block is laid out, then the ones below up to one screen beyond the viewport, and the ones above likewise. Positions are measured from the line that stays, so a height that comes out differently moves the others. If a movement takes that line further away than one screen, the height index says what comes on screen, and what lies between is not laid out.
 4. At the ends of the document the position is cut, and step 3 fills what came into view.
 5. Layouts further away are dropped; their heights stay. If no line is near, as between two long stretches without text, the next one is kept as well, so that every point has a nearest line.
@@ -999,7 +999,8 @@ Written before its code (2026-12-25). "What is revealed" and "Images and diagram
 | `reveal.rs` | From the selections to the parts of each block that are source. Pure, and it reads the model alone |
 | `table.rs` | The widths of the columns, and which row of which cell lies at a point |
 | `externals.rs` | The store of images and diagrams, in `Resources` |
-| `preview.rs` | When a preview is made anew, and what is shown until then |
+| `preview.rs`, `view/previews.rs` | What has a preview, when it is made anew, what is shown until then, and where it stands |
+| `view/press.rs` | What stays while the pointer is down |
 | `shown.rs`, `block.rs`, `view.rs` | Take the parts, the sizes and the previews as further inputs of a block |
 
 ### What a block is made from
@@ -1101,8 +1102,10 @@ Composition is not an input yet ("Open: composition"), so what it does to the fl
 **The update does not take the new inputs,** and that is all: the selections that reveal, the main selection of the previews, the table of the numbers and the states of the images stay those of the last update. What depends on them stays by itself, and what comes into view is laid out with them.
 
 - **The states** of images can change meanwhile, by the host or for another view. So at the press the view notes the ones that its blocks show, O(blocks). One that comes into view and is not among them has its state of now, which is then noted too.
-- **An edit by somebody else** moves the selections by `Document::map`. The table of the numbers goes by the place in the list of formulas, so it is carried over: the formulas of the blocks that stayed keep their numbers, and others have none.
-- **New macros** end the hold for the numbers, since every formula is another one then.
+- **A preview** is not drawn anew, also not when its interval is over, and `next_update` is `None`: the release is an update anyway. If somebody else changes its source or its block, it stays as a picture, `Waiting`. Another width or other settings apply at once, so the previews of the held selection are then made anew.
+- **An edit by somebody else** moves the selections by `Document::map`. Text that is put in at an end of one is outside. The table of the numbers goes by the place in the list of formulas, so it is carried over: the formulas of the blocks that stayed keep their numbers, and others have none.
+- **New macros** end the hold for the numbers, since every formula is another one then. In `Source` there are none to hold.
+- **What `prepare` and `advance` find** before the press is only taken if it goes with what is held. After it they work with what is held.
 - `exact` is false while a new table waits for the release.
 - If the way from the last text is too long, the update takes the new inputs. The next one with the pointer down holds what this one showed.
 
@@ -1112,7 +1115,8 @@ Composition is not an input yet ("Open: composition"), so what it does to the fl
 - **Every place** in a revealed block, a table and a cell has a caret and a name that leads back, by the tests of R3 with random selections. The row at a point of a table is found by a plain search over all rows.
 - **The columns** against a search for the level by halving.
 - **What is on screen equals what a new view shows** after any edits, movements, selections, states of images and settings, if no pointer is down and no preview waits or is dimmed.
-- **While the pointer is down,** the view equals one that got the selections, sizes and numbers from before the press.
+- **While the pointer is down,** the view equals a twin that got the same movements, and nothing of the selections and states since the press.
+- **A companion** equals the same block in `Preview`: its height, and what a `hit` finds at each of its points.
 - **The time** against a plain second model over random clocks: at most one try in an interval, `next_update` is later than `now`, and a host that only follows `next_update` sees the last change after one call.
 - The sequences B3, B4, "A caret between the cells" and "Image B in the place of image A".
 - Negative controls: planted defects, as for R3 and R8.

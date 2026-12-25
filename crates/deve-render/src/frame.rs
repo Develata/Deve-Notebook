@@ -164,6 +164,11 @@ pub struct Input<'a> {
     /// The first one is the main one. What they touch is shown as source, in
     /// [`Mode::Live`](crate::Mode::Live).
     pub selections: &'a [Selection],
+    /// Whether a button is held that was pressed on the text. From the first such
+    /// update to the first one without, nothing on screen moves but by scrolling:
+    /// the selections reveal nothing, images keep their sizes and equations their
+    /// numbers.
+    pub pointer_down: bool,
     /// Ranges of the text that are shown as source too, as if they were selected.
     pub reveal: &'a [Range<usize>],
 }

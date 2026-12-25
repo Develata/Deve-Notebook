@@ -54,6 +54,7 @@ pub(super) struct Pane {
     pub size: Size,
     pub selections: Vec<Selection>,
     pub reveal: Vec<std::ops::Range<usize>>,
+    pub is_down: bool,
     pub now: Millis,
     /// The time from one update to the next.
     pub pause: u64,
@@ -87,6 +88,7 @@ impl Pane {
             size: Size::new(width, height).unwrap(),
             selections: Vec::new(),
             reveal: Vec::new(),
+            is_down: false,
             now: Millis(0),
             pause: 1_000,
         }
@@ -101,6 +103,7 @@ impl Pane {
             viewport: self.size,
             scroll,
             selections: &self.selections,
+            pointer_down: self.is_down,
             reveal: &self.reveal,
         };
         let res = &mut self.res.borrow_mut();

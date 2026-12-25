@@ -125,9 +125,9 @@ impl Subject {
 /// A subject by itself, laid out.
 #[derive(Clone, Debug)]
 pub(crate) struct Shot {
-    /// The text that it is of, and where its block begins there.
+    /// The text that it is of, and where it was there.
     pub revision: TextRevision,
-    pub at: usize,
+    pub place: Place,
     pub laid: Arc<Laid>,
 }
 
@@ -263,7 +263,7 @@ impl Picture {
         self
     }
 
-    /// Keeps what it shows, for a source that is another one by now.
+    /// Keeps what it shows, for a source or a block that is another one by now.
     pub fn wait(self, place: Place) -> Self {
         Self {
             place,
@@ -277,12 +277,17 @@ impl Picture {
     /// **Pre:** its block is the same one.
     pub fn stay(mut self, place: Place, revision: TextRevision) -> Self {
         self.last.revision = revision;
-        self.last.at = place.at;
+        self.last.place = place.clone();
         Self {
             place,
             is_late: false,
             ..self
         }
+    }
+
+    /// Where the subject was in the text that the last try is of.
+    pub fn shown_at(&self) -> &Place {
+        &self.last.place
     }
 
     /// The last try, to see whether it still holds.

@@ -168,6 +168,12 @@ impl List {
     }
 }
 
+/// The place of a formula that was not counted.
+const UNKNOWN: Place = Place {
+    taken: None,
+    again: false,
+};
+
 /// The numbers and the labels, as far as they are known from the top.
 #[derive(Debug, Default)]
 pub(crate) struct Table {
@@ -180,6 +186,26 @@ pub(crate) struct Table {
 }
 
 impl Table {
+    /// The same numbers for another list. `before` has the place in the old list of
+    /// each block of the new one, if it was there. Other blocks get no numbers.
+    /// O(blocks + entries).
+    pub fn carried(
+        mut self,
+        old: &List,
+        new: &List,
+        before: impl Iterator<Item = Option<usize>>,
+    ) -> Self {
+        let mut places = Vec::with_capacity(new.entries.len());
+        for (block, before) in before.enumerate() {
+            let own = before.map_or(0..0, |before| old.of(before));
+            let known = own.map(|i| self.places.get(i).copied().unwrap_or(UNKNOWN));
+            places.extend(known);
+            places.resize(new.of(block).end, UNKNOWN);
+        }
+        self.places = places;
+        self
+    }
+
     fn known(&self, key: &str) -> Option<Value> {
         self.labels.get(key).cloned()
     }
@@ -221,10 +247,7 @@ impl Numbers<'_> {
             Err(_) => Place::default(),
             Ok(i) => {
                 let place = self.table.places.get(own.start + i);
-                place.copied().unwrap_or(Place {
-                    taken: None,
-                    again: false,
-                })
+                place.copied().unwrap_or(UNKNOWN)
             }
         };
         census.uses(place, &|key| self.table.value(key))
