@@ -1260,7 +1260,12 @@ if every page number after it changed. A new width discards the layout.
 Columns, zoom, gap and pan change only where each sheet stands.
 The view keeps the layouts of visible sheets and about one screen on
 each side for keyboard movement. A gap that fills the viewport takes
-its hits from the nearest sheets.
+its hits from the nearest sheets. For each run of adjacent sheets in
+this window the view finds the first estimate by index and fills from
+there with the new measurements. The old index still locates other
+columns. Reflow reconciles the provisional cuts before the next lookup.
+Each retry consumes at least one estimate. Only the settled window
+asks for layouts of measured blocks that have left the screen.
 
 **Work off screen.** Unmeasured blocks have estimates. The table keeps
 compact cuts after a block leaves the screen, with the same invalidation
@@ -1270,7 +1275,10 @@ outside the table gives `NotBroken` until the count is exact. A page
 with known breaks can still need blocks to paint it. One `prepare` with
 that `Need` supplies those blocks for the same stamp. The page range
 uses the source positions at consecutive breaks. A late image, number,
-reveal or edit can move breaks on the next update.
+reveal or edit can move breaks on the next update. Preparing several
+pages under one stamp retains all of them until that update. An exporter
+can update a zero-size view between pages and use the new stamp to
+bound the layouts it holds.
 
 **One map.** A part of a block maps its own y interval to one page and
 from there to the viewport. The queries, previews and display list use
@@ -1308,6 +1316,26 @@ clippy with `--all-targets -- -D warnings`, `cargo test --locked -p deve-render`
 self-test passed. The 15 ignored tests, portable builds, workspace gates
 and independent review remain for acceptance. No shell, PDF writer or
 timing measurements were involved.
+
+**Review, 2026-12-25.** A chain of shrinking estimates on small sheets
+exposed repeated walks. In the 320-block example the view laid out 32
+blocks once each but made 320 visits in 18 passes and 5,504 placements.
+Filling adjacent sheets together takes 64 visits in two passes and 672
+placements. These are counts for this input. Changes of anchor or a
+disjoint set of columns can still require further passes. A paged caret
+now skips the unused lookup in the scrolling index.
+
+An independent walk checks page ownership and source ranges with
+positive gaps, insertions and reversals. A grid is built only for a
+positive column count. Its first cell has a row even when empty. A
+missing last cell may have none. Whole-table reveal has no main grid
+and can put its companion on a sheet with an empty source range.
+Checks include these cases, column windows, the largest paper and
+zoom, and image requests and retained layouts without a viewport.
+
+After review, crate fmt, host clippy for all targets and 50 tests passed
+(40 for pages, ten for queries). The full crate and integration gates
+remain to be run with this change.
 
 ## R7
 

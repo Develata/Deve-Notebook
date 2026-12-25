@@ -158,25 +158,70 @@ impl View {
                 y += f64::from(delta.y());
             }
             s.pan([x, y]);
+            #[cfg(test)]
+            {
+                s.passes += 1;
+            }
+            if self.measure_windows(doc, res) {
+                continue;
+            }
+            // Only the settled window needs its glyphs back. Earlier
+            // iterations may have measured blocks now outside of it.
+            let s = self.sheets.as_mut().expect("paged flow");
             let mut blocks = Vec::new();
             for block in s.near().flat_map(|n| s.breaks.needed(n)) {
                 if blocks.last() != Some(&block) {
                     blocks.push(block);
                 }
             }
-            let mut measured = false;
+            #[cfg(test)]
+            {
+                s.visits += blocks.len();
+            }
             self.near.clear();
             for block in blocks {
-                measured |= self.heights.get(block).guesses > 0;
-                self.near.insert(self.slots[block].id);
-                self.lay(doc, res, block);
+                let id = self.slots[block].id;
+                self.near.insert(id);
+                if !self.laid.contains_key(&id) {
+                    self.lay(doc, res, block);
+                }
             }
-            if !measured {
-                break;
-            }
+            break;
         }
         let sheets = self.sheets.as_ref().expect("paged flow");
         self.top = units(sheets.offset().y());
         self.is_news |= old != sheets.offset || previous != sheets.jump;
+    }
+
+    /// Fill each run of sheets from its first unseen block using the
+    /// heights just found, before reflowing the rest of the document.
+    /// In particular a long link target can shrink from an estimate of
+    /// many sheets to one line, repeatedly within a single window.
+    fn measure_windows(&mut self, doc: &Document, res: &mut Resources) -> bool {
+        if self.heights.total().guesses == 0 {
+            return false;
+        }
+        let mut measured = false;
+        let windows = self.sheets.as_ref().expect("paged flow").windows();
+        for pages in windows {
+            let s = self.sheets.as_ref().expect("paged flow");
+            let Some((mut block, mut span)) = s.breaks.estimate(pages, &self.heights) else {
+                continue;
+            };
+            while block < self.slots.len() && !span.is_empty() {
+                if self.heights.get(block).guesses > 0 {
+                    self.lay(doc, res, block);
+                    measured = true;
+                }
+                let s = self.sheets.as_mut().expect("paged flow");
+                #[cfg(test)]
+                {
+                    s.visits += 1;
+                }
+                span.start = s.breaks.next(block, span.start, self.heights.get(block));
+                block += 1;
+            }
+        }
+        measured
     }
 }
