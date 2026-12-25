@@ -19,10 +19,10 @@ impl World {
             _ => Direction::Forward,
         };
         match kind % 12 {
-            0 | 1 => self.select_by(|editor, now| editor.go(now, unit, direction)),
-            2 | 3 => self.select_by(|editor, now| editor.extend(now, unit, direction)),
-            4 if b % 8 < 6 => self.select_by(Editor::select_lines),
-            4 => self.select_by(Editor::select_all),
+            0 | 1 => self.select_by("go", |editor, now| editor.go(now, unit, direction)),
+            2 | 3 => self.select_by("extend", |editor, now| editor.extend(now, unit, direction)),
+            4 if b % 8 < 6 => self.select_by("select lines", Editor::select_lines),
+            4 => self.select_by("select all", Editor::select_all),
             // Not often everything, or there would never be much.
             5 | 6 if unit == Unit::Document && b % 8 > 1 => {}
             5 | 6 => {
@@ -56,10 +56,11 @@ impl World {
         }
     }
 
-    fn select_by(&mut self, act: impl FnOnce(&mut Editor, u64)) {
+    fn select_by(&mut self, what: &'static str, act: impl FnOnce(&mut Editor, u64)) {
         self.follow = None;
         self.session.call(act);
         self.settle();
+        self.note(what);
     }
 
     /// The renderer wants two texts around what is selected. The first comes

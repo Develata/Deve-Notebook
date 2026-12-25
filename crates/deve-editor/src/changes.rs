@@ -76,6 +76,12 @@ pub struct Splice {
     pub text: String,
 }
 
+impl Splice {
+    pub(crate) fn borrowed(&self) -> (Pos, u32, &str) {
+        (self.at, self.len, &self.text)
+    }
+}
+
 /// Why changes cannot be built, joined or applied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ChangeError {
@@ -130,27 +136,30 @@ impl Changes {
     /// The changes made by a list of splices. Each begins at or behind the end
     /// of the one before, and all positions are in the text before the first.
     pub fn from_splices(len_before: u32, splices: &[Splice]) -> Result<Self, ChangeError> {
+        Self::from_borrowed(len_before, splices.iter().map(Splice::borrowed))
+    }
+
+    /// Also takes replacements straight from a command, without first copying
+    /// each string into a separate splice.
+    pub(crate) fn from_borrowed<'a>(
+        len_before: u32,
+        splices: impl Iterator<Item = (Pos, u32, &'a str)>,
+    ) -> Result<Self, ChangeError> {
         let mut out = Writer::default();
         let mut done = 0;
-        for splice in splices {
-            let end = splice.at.0.checked_add(splice.len);
+        for (at, len, text) in splices {
+            let end = at.0.checked_add(len);
             if end.is_none_or(|end| end > len_before) {
                 return Err(ChangeError::OutOfRange);
             }
-            out.keep(
-                splice
-                    .at
-                    .0
-                    .checked_sub(done)
-                    .ok_or(ChangeError::OutOfOrder)?,
-            );
+            out.keep(at.0.checked_sub(done).ok_or(ChangeError::OutOfOrder)?);
             out.insert(Piece {
-                text: &splice.text,
-                len: scalars(&splice.text)?,
+                text,
+                len: scalars(text)?,
                 name: None,
             });
-            out.delete(splice.len);
-            done = splice.at.0 + splice.len;
+            out.delete(len);
+            done = at.0 + len;
         }
         out.keep(len_before - done);
         out.finish()

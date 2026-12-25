@@ -3,7 +3,8 @@
 use super::{Draft, Editor, Reason};
 use crate::edit::{Edit, FITS, Work};
 use crate::host::{Access, StepId};
-use crate::{ChangeError, Changes, Pos, Selection, Splice, TextError};
+use crate::{ChangeError, Changes, Pos, Selection, Splice, Text, TextError};
+use std::iter::once;
 
 /// Why the editor does not take an input. Nothing has changed then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -79,8 +80,8 @@ impl Editor {
     /// behind the text goes to its end.
     pub fn select(&mut self, now: u64, selection: Selection) {
         self.pass(now);
-        let selection = match selection.is_empty() && self.view.is_inside_break(selection.head) {
-            true => Selection::caret(self.view.prev_grapheme(selection.head)),
+        let selection = match selection.is_empty() {
+            true => Selection::caret(self.view.caret_at(selection.head)),
             false => self.allowed(selection),
         };
         if selection != self.selection {
@@ -105,16 +106,12 @@ impl Editor {
     /// the caret or the selection.
     pub fn delete(&mut self, now: u64, from: Pos, to: Pos) -> Result<Changes, InputError> {
         self.pass(now);
-        let splice = Splice {
-            at: from,
-            len: to.0.checked_sub(from.0).ok_or(ChangeError::OutOfOrder)?,
-            text: String::new(),
-        };
+        let len = to.0.checked_sub(from.0).ok_or(ChangeError::OutOfOrder)?;
         let how = match (from..=to).contains(&self.selection.head) {
             true => How::Typed(Kind::Delete),
             false => How::Begins(Kind::Delete),
         };
-        self.write(how, &[splice], |_| Selection::caret(from))
+        self.write(how, once((from, len, "")), |_, _| Selection::caret(from))
     }
 
     /// A command changes the text, as one step and one edit. The selection is
@@ -126,7 +123,11 @@ impl Editor {
         selection: Selection,
     ) -> Result<Changes, InputError> {
         self.pass(now);
-        self.write(How::Command, splices, |_| selection)
+        self.write(
+            How::Command,
+            splices.iter().map(Splice::borrowed),
+            |_, _| selection,
+        )
     }
 
     /// The user stops: the window has lost the focus, or a command begins that
@@ -203,32 +204,31 @@ impl Editor {
         text: &str,
     ) -> Result<Changes, InputError> {
         let (at, end) = (self.selection.start(), self.selection.end());
-        let splice = Splice {
-            at,
-            len: end.0 - at.0,
-            text: text.to_owned(),
-        };
-        self.write(how, &[splice], |changes| {
+        self.write(how, once((at, end.0 - at.0, text)), |changes, _| {
             Selection::caret(Pos(at.0 + changes.inserted_len()))
         })
     }
 
     /// The user changes the text. `then` gives the selection after it.
-    pub(super) fn write(
+    pub(super) fn write<'a>(
         &mut self,
         how: How,
-        splices: &[Splice],
-        then: impl FnOnce(&Changes) -> Selection,
+        splices: impl Iterator<Item = (Pos, u32, &'a str)> + Clone,
+        then: impl FnOnce(&Changes, &Text) -> Selection,
     ) -> Result<Changes, InputError> {
         self.can_write()?;
-        let bytes: usize = splices.iter().map(|splice| splice.text.len()).sum();
+        // Clone just the iterator. A plan can borrow the same text many times.
+        let bytes = splices
+            .clone()
+            .try_fold(0usize, |n, (_, _, text)| n.checked_add(text.len()))
+            .ok_or(InputError::TooLarge)?;
         if bytes > self.max_edit {
             return Err(InputError::TooLarge);
         }
-        if bytes > 0 && self.own_bytes() + bytes > self.max_pending {
+        if bytes > 0 && bytes > self.max_pending.saturating_sub(self.own_bytes()) {
             return Err(InputError::Full);
         }
-        let changes = Changes::from_splices(self.view.len(), splices)?;
+        let changes = Changes::from_borrowed(self.view.len(), splices)?;
         if !self.has_room(self.base().len(), changes.inserted_len()) {
             return Err(ChangeError::TooLong.into());
         }
@@ -237,7 +237,7 @@ impl Editor {
         }
         self.view.apply(&changes).expect(FITS);
         self.version += 1;
-        self.selection = self.allowed(then(&changes));
+        self.selection = self.allowed(then(&changes, &self.view));
         self.follow = None;
         self.join_or_queue(how, &changes);
         self.backups.differs(self.now);

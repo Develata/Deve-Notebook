@@ -139,6 +139,12 @@ fn enter_over_a_letter_between_a_cr_and_an_lf() {
     session.call(Editor::break_line).unwrap();
     assert_eq!(session.view(), "\r\r\n");
     assert_eq!(ends(&session), (3, 3));
+    // The surviving LF separates the new CR from the next letter. Two edits
+    // are needed, but both are the same undo step.
+    session.replace("y", true);
+    session.check();
+    assert_eq!(session.view(), "\r\r\ny");
+    assert_eq!(edits(&session), [(1, "1-1\r".into()), (1, "3+y".into())]);
 }
 
 /// ADR 0022 §2: between the CR and the LF of one line break is no place for a
@@ -350,8 +356,7 @@ proptest! {
         ..ProptestConfig::default()
     })]
 
-    /// What the text itself says, before the editor looks at it: no movement
-    /// and no deletion ends inside a cluster, wherever it begins.
+    /// No movement or deletion ends inside a cluster, wherever it begins.
     #[test]
     fn a_target_is_the_edge_of_a_cluster(text in text()) {
         let view = Text::try_from(&*text).unwrap();
@@ -360,10 +365,8 @@ proptest! {
                 for direction in DIRECTIONS {
                     let step = view.step(at, unit, direction);
                     prop_assert_eq!(step, view.floor_grapheme(step), "{:?} {:?}", at, unit);
-                    if view.floor_grapheme(at) == at {
-                        let reach = view.reach(at, unit, direction);
-                        prop_assert_eq!(reach, view.floor_grapheme(reach));
-                    }
+                    let reach = view.reach(at, unit, direction);
+                    prop_assert_eq!(reach, view.floor_grapheme(reach));
                 }
             }
         }
@@ -444,6 +447,65 @@ fn a_word_goes_without_the_line_break() {
         let erase = |editor: &mut Editor, now| editor.erase(now, unit, direction);
         session.call(erase).unwrap();
         assert_eq!(session.view(), after, "{text:?} {at} {unit:?}");
+    }
+}
+
+/// The only letter that makes the underscores a word can be far behind or
+/// ahead of the caret. Movement and deletion must agree about it.
+#[test]
+fn a_word_can_have_its_only_letter_at_either_end() {
+    for n in [63, 64, 65, 256, 1025] {
+        let run = "_".repeat(n);
+        let accents = "\u{301}".repeat(n - 1);
+        let n = n as u32;
+        for (text, from, to, direction) in [
+            (format!("a{run} b"), n, n + 1, Direction::Forward),
+            (format!("a a{accents}_ b"), n + 2, n + 3, Direction::Forward),
+            (format!("a {run}b"), 3, 2, Direction::Back),
+        ] {
+            let mut session = open(&text);
+            select(&mut session, from, from);
+            session.call(|editor, now| editor.go(now, Unit::Word, direction));
+            assert_eq!(ends(&session), (to, to), "{n} {direction:?}");
+            select(&mut session, from, from);
+            session.call(|editor, now| editor.extend(now, Unit::Word, direction));
+            assert_eq!(ends(&session), (from, to));
+            select(&mut session, from, from);
+            let erase = |editor: &mut Editor, now| editor.erase(now, Unit::Word, direction);
+            session.call(erase).unwrap();
+            let at = from.min(to) as usize;
+            let mut expected = text.chars().collect::<Vec<_>>();
+            assert_eq!(expected.remove(at), '_');
+            assert_eq!(session.view(), expected.iter().collect::<String>());
+            session.check();
+        }
+    }
+}
+
+#[test]
+fn a_deletion_reaches_from_the_caret_the_editor_would_set() {
+    let text = "a\r\nbe\u{301} z";
+    let mut session = open(text);
+    assert_eq!(
+        session
+            .editor
+            .view()
+            .reach(Pos(2), Unit::Word, Direction::Forward),
+        Pos(3)
+    );
+    for raw in 0..=text.chars().count() as u32 + 1 {
+        select(&mut session, raw, raw);
+        let at = session.editor.selection().head;
+        let view = session.editor.view();
+        for unit in UNITS {
+            for direction in DIRECTIONS {
+                assert_eq!(
+                    view.reach(Pos(raw), unit, direction),
+                    view.reach(at, unit, direction),
+                    "{raw} {unit:?} {direction:?}",
+                );
+            }
+        }
     }
 }
 
@@ -657,6 +719,38 @@ fn a_command_that_does_not_fit_changes_nothing() {
     assert_eq!(done, Err(InputError::Stale));
 }
 
+#[test]
+fn a_plan_checks_ranges_before_access_and_keeps_the_order_of_equal_insertions() {
+    let mut session = open("数ab");
+    let here = [(3..3, "x"), (3..3, "y")];
+    apply(&mut session, 0, &here, CaretTo::Carried).unwrap();
+    assert_eq!(session.view(), "数xyab");
+    assert_eq!(edits(&session), [(1, "1+xy".into())]);
+
+    let mut session = open("数ab");
+    session.take(read_only());
+    for (version, edits, refused) in [
+        (1, vec![(1..2, "x")], InputError::Stale),
+        (
+            0,
+            vec![(1..2, "x")],
+            InputError::Place(TextError::NotBoundary),
+        ),
+        (
+            0,
+            vec![(0..4, "x"), (3..5, "y")],
+            ChangeError::OutOfOrder.into(),
+        ),
+    ] {
+        assert_eq!(
+            apply(&mut session, version, &edits, CaretTo::Behind),
+            Err(refused)
+        );
+    }
+    assert_eq!(session.view(), "数ab");
+    assert_eq!(session.life(), Life::Idle);
+}
+
 /// Without access every command that writes is refused, and the caret still
 /// moves.
 #[test]
@@ -729,8 +823,12 @@ fn the_commands_are_not_empty() {
         "change while in flight",
         "delete lines",
         "erase",
+        "extend",
+        "go",
         "paste",
         "refused, goes again",
+        "select all",
+        "select lines",
         "undo",
     ] {
         let count = seen.get(what).copied().unwrap_or_default();
