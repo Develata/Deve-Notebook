@@ -124,6 +124,71 @@ fn command_view_update_fault_counts_entries_once_and_is_scoped() {
     });
 }
 
+#[test]
+fn command_tree_update_reports_no_partial_commit() {
+    let world = World::build();
+    let (_db, mut store) = Database::create();
+    let reader = store.reader();
+    let empty = || {
+        reader
+            .tree_view(&Frontier::root(), BranchId::MAIN)
+            .unwrap()
+            .unwrap()
+            .0
+    };
+    let frames = ["g1", "c0", "m1", "m2"].map(|name| frame(world.get(name)));
+    let mut commit = store
+        .deliver_product_slice(
+            &frames.each_ref().map(Vec::as_slice),
+            DeliverySliceLimits {
+                time: std::time::Duration::MAX,
+                ..Default::default()
+            },
+            CLOCK,
+        )
+        .unwrap()
+        .commit
+        .unwrap();
+    assert_eq!(commit.admissions.len(), 4);
+    let mut view = empty();
+    let charge = view.charge();
+    commit.fingerprint[0] ^= 1;
+    assert_eq!(
+        reader.update_tree_reporting(&mut view, &commit).unwrap(),
+        None
+    );
+    assert_eq!((view.test_replayed_entries(), view.charge()), (0, charge));
+    commit.fingerprint[0] ^= 1;
+    let old = reader
+        .update_tree_reporting(&mut view, &commit)
+        .unwrap()
+        .unwrap();
+    let ids = ["c0", "m1"].map(|name| node(&world, name));
+    assert_eq!(old, ids.map(|id| (id, None)).into());
+    assert_eq!(view.node(ids[1]).unwrap().name, "b.md");
+    let (cold, _) = reader
+        .tree_view(&[world.id("m2")].into(), BranchId::MAIN)
+        .unwrap()
+        .unwrap();
+    assert_eq!((view.nodes(), view.charge()), (cold.nodes(), cold.charge()));
+
+    // The first two placements succeeded before the third row went missing.
+    // No partial list is returned. Discard the view and the stopped handle.
+    let mut failed = empty();
+    store
+        .test_edit_raw_row("ops", &world.id("m2").0, None)
+        .unwrap();
+    assert!(matches!(
+        reader.update_tree_reporting(&mut failed, &commit),
+        Err(StoreError::StoreCorrupt("view update op"))
+    ));
+    assert_eq!(failed.test_replayed_entries(), 2);
+    assert!(matches!(
+        reader.initialized(),
+        Err(StoreError::StoreStopped)
+    ));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(20))]
     #[test]

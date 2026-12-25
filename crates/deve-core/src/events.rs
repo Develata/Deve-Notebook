@@ -3,10 +3,11 @@
 use crate::read::{Node, Scope};
 use crate::version::{self, ViewTarget};
 use deve_ledger::store::{
-    Admission, ChangeSink, CommitInfo, DeliveryPosition, ReadCut, TextView, TreeEntry,
+    Admission, ChangeSink, CommitInfo, DeliveryPosition, ReadCut, TextView, TreeBefore, TreeEntry,
+    TreeView,
 };
 use deve_model::{BranchId, Frontier, NodeId, OpId};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Weak, mpsc};
 
 /// A change at a sequential Unicode scalar position.
@@ -276,23 +277,13 @@ impl RunEdits {
 
 pub(crate) fn tree_changes(
     cut: &ReadCut<'_>,
-    mut old: BTreeMap<NodeId, TreeEntry>,
-    new: BTreeMap<NodeId, TreeEntry>,
+    old: TreeBefore,
+    new: &TreeView,
 ) -> deve_ledger::store::Result<Vec<TreeChange>> {
-    let mut changes = BTreeMap::new();
-    for (id, after) in new {
-        let before = old.remove(&id);
-        if before.as_ref() != Some(&after) {
-            changes.insert(id, (before, Some(after)));
-        }
-    }
-    changes.extend(
-        old.into_iter()
-            .map(|(id, before)| (id, (Some(before), None))),
-    );
-    changes
-        .into_iter()
-        .map(|(id, (before, after))| {
+    // Preserve the ID order and the creation-header checks, including for
+    // removed nodes and for commits with no subscriber.
+    old.into_iter()
+        .map(|(id, before)| {
             let kind = version::header(cut, OpId(id.0))?.creates.ok_or(
                 deve_ledger::store::StoreError::StoreCorrupt("tree change node kind"),
             )?;
@@ -305,7 +296,7 @@ pub(crate) fn tree_changes(
             Ok(TreeChange {
                 id,
                 before: before.map(node),
-                after: after.map(node),
+                after: new.node(id).cloned().map(node),
             })
         })
         .collect()

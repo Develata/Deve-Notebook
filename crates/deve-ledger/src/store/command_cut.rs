@@ -6,7 +6,8 @@ use super::lifecycle::Versions;
 use super::probes::decode_kept;
 use super::reach::{FrontierQuery, Index, Query};
 use super::{
-    ReplayError, Result, StoreError, TextView, TreeView, ViewReplayWork, bytes, view_replica,
+    ReplayError, Result, StoreError, TextView, TreeBefore, TreeView, ViewReplayWork, bytes,
+    view_replica,
 };
 use crate::{Level, State, rules::OpKind};
 use deve_model::{
@@ -251,6 +252,17 @@ impl<'cut> CommandCut<'cut> {
         id: OpId,
         op: &Op,
     ) -> Result<std::result::Result<(), ReplayError>> {
+        Ok(self.preview_tree_reporting(view, id, op)?.map(drop))
+    }
+
+    /// Like [`Self::preview_tree`], with the previous placements of changed
+    /// nodes on success. A refusal leaves the view as it was.
+    pub fn preview_tree_reporting(
+        &self,
+        view: &mut TreeView,
+        id: OpId,
+        op: &Op,
+    ) -> Result<std::result::Result<TreeBefore, ReplayError>> {
         self.count(|r| r.previews += 1);
         view.preview(self.rows, id, op)
     }

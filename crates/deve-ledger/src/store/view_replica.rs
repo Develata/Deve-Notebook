@@ -13,7 +13,7 @@ use super::{Admission, CommitInfo, Reader, Result, StoreError};
 use crate::{State, key_is_valid};
 use deve_crdt::ReplayError;
 use deve_crdt::text::{ChangeSink, DiffRun, EgWalkerText};
-use deve_crdt::tree::{MoveTree, TreeEntry, TreeLoad, TreeReplica};
+use deve_crdt::tree::{MoveTree, TreeEntry, TreeLoad, TreeReplica, TreeUpdate};
 use deve_model::{ActorId, BranchId, DocId, Frontier, NodeId, Op, OpId, Target, TreeEvent, TreeOp};
 use redb::ReadableTable;
 use std::collections::BTreeMap;
@@ -120,6 +120,11 @@ impl TextView {
         past.judgment(result, "text preview")
     }
 }
+
+/// Pre-update placements of exactly the nodes whose placement changed.
+/// A key with value `None` was unplaced. An absent key did not change.
+/// Read the new placements from the same [`TreeView`] before its next update.
+pub type TreeBefore = BTreeMap<NodeId, Option<TreeEntry>>;
 
 /// Private tree replica for one branch.
 pub struct TreeView {
@@ -295,19 +300,20 @@ impl TreeView {
         rows: &Rows<T>,
         id: OpId,
         op: &Op,
-    ) -> Result<std::result::Result<(), ReplayError>> {
+    ) -> Result<std::result::Result<TreeBefore, ReplayError>> {
         if op.target != Target::Tree || !crate::visible(op, self.branch) {
             return Err(StoreError::StoreCorrupt("tree preview scope"));
         }
         let mut past = IndexedReplayPast::new(rows, op);
         let event = tree_event(id, op)?;
-        let result = self.replica.apply_checked(&event, &mut past);
+        let mut update = TreeUpdate::new(&mut self.replica);
+        let result = update.apply_checked(&event, &mut past);
         let inside = past.inside();
         let judgment = past.judgment(result, "tree preview")?;
-        if judgment.is_ok() {
+        Ok(judgment.map(|()| {
             self.charge.add(&event, inside);
-        }
-        Ok(judgment)
+            update.finish()
+        }))
     }
 }
 
@@ -397,15 +403,29 @@ impl Reader {
     /// Apply the first admissions visible in a current tree view. The
     /// caller supplies the preceding prefix and discards the view on error.
     pub fn update_tree(&self, view: &mut TreeView, commit: &CommitInfo) -> Result<bool> {
-        self.update(commit, Target::Tree, view.branch, |rows, entry, op| {
+        Ok(self.update_tree_reporting(view, commit)?.is_some())
+    }
+
+    /// Like [`Self::update_tree`], reporting the net changes across all
+    /// visible admissions together. An invalidated commit returns `None`
+    /// before changing the view. On error discard the view. Hold the result
+    /// until all other views of the commit have also succeeded.
+    pub fn update_tree_reporting(
+        &self,
+        view: &mut TreeView,
+        commit: &CommitInfo,
+    ) -> Result<Option<TreeBefore>> {
+        let mut update = TreeUpdate::new(&mut view.replica);
+        let valid = self.update(commit, Target::Tree, view.branch, |rows, entry, op| {
             let mut past = IndexedReplayPast::new(rows, op);
             let event = tree_event(entry.id, op)?;
-            let applied = view.replica.apply_admitted(&event, &mut past);
+            let applied = update.apply_admitted(&event, &mut past);
             let inside = past.inside();
             past.finish(applied, "tree view update")?;
             view.charge.add(&event, inside);
             Ok(())
-        })
+        })?;
+        Ok(valid.then(|| update.finish()))
     }
 
     fn update(

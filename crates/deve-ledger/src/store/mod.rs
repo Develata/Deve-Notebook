@@ -87,7 +87,7 @@ pub use testkit::{
     Counters, JudgmentWork, KernelQuestion, LockFault, QueryKind, QueryObservation,
     SettlementFault, ViewUpdateFault, ViewUpdatePoint, with_view_update_fault,
 };
-pub use view_replica::{TextView, TreeView, ViewReplayWork};
+pub use view_replica::{TextView, TreeBefore, TreeView, ViewReplayWork};
 
 #[cfg(any(feature = "testkit", feature = "store-metrics"))]
 /// Logical reads and work for one index query.

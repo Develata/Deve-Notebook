@@ -175,23 +175,26 @@ impl<'a> Context<'a, '_, '_> {
         let warm = self.views.current_tree(base.branch, heads);
         let mut private;
         let read_only;
-        let old;
+        let previous;
         let before: &dyn tree::Placements;
         let mut after = None;
+        let mut changed = false;
         if start == 1 && cut.header(previews[0].id)?.is_none() {
             private = match warm {
                 Some(t) => t.clone(),
                 None => tree::tree(cut, heads, base.branch)?,
             };
-            before = match warm {
-                Some(t) => t,
-                None => {
-                    old = private.nodes();
-                    &old
-                }
-            };
-            if previewed(cut.preview_tree(&mut private, previews[0].id, &ops[0])?)? {
+            let preview = cut.preview_tree_reporting(&mut private, previews[0].id, &ops[0])?;
+            if let Some(old) = previewed(preview)? {
+                changed = !old.is_empty();
+                previous = tree::BeforePreview {
+                    old,
+                    current: &private,
+                };
+                before = &previous;
                 after = Some(&private);
+            } else {
+                before = &private;
             }
         } else {
             // Read only, so the cache may keep it.
@@ -227,7 +230,7 @@ impl<'a> Context<'a, '_, '_> {
                 return Ok(Err(state.dead(cut, before, broken)?));
             }
         }
-        Ok(Ok(after.is_some_and(|t| !before.same_as(t))))
+        Ok(Ok(changed))
     }
 
     fn text_preview(&self, op: &Op, preview: &Preview) -> Result<bool> {
@@ -249,7 +252,7 @@ impl<'a> Context<'a, '_, '_> {
         let old = warm
             .is_none()
             .then(|| document::maximal_runs(after.visible_runs()).collect::<Vec<_>>());
-        if !previewed(self.cut.preview_text(&mut after, preview.id, op)?)? {
+        if previewed(self.cut.preview_text(&mut after, preview.id, op)?)?.is_none() {
             return Ok(false);
         }
         let now = document::maximal_runs(after.visible_runs());
@@ -261,10 +264,10 @@ impl<'a> Context<'a, '_, '_> {
 }
 
 // A capacity hold is decided by the signed trial, not the preview.
-fn previewed(result: std::result::Result<(), ReplayError>) -> Result<bool> {
+fn previewed<T>(result: std::result::Result<T, ReplayError>) -> Result<Option<T>> {
     match result {
-        Ok(()) => Ok(true),
-        Err(ReplayError::CapacityExceeded(_)) => Ok(false),
+        Ok(value) => Ok(Some(value)),
+        Err(ReplayError::CapacityExceeded(_)) => Ok(None),
         Err(_) => Err(StoreError::StoreCorrupt("invalid control preview")),
     }
 }
@@ -290,9 +293,13 @@ mod tests {
     #[test]
     fn capacity_defers_other_errors_stop() {
         let id = OpId::from_u64(1);
-        assert!(!previewed(Err(ReplayError::CapacityExceeded(id))).unwrap());
+        assert!(
+            previewed::<()>(Err(ReplayError::CapacityExceeded(id)))
+                .unwrap()
+                .is_none()
+        );
         assert!(matches!(
-            previewed(Err(ReplayError::DuplicateEvent(id))),
+            previewed::<()>(Err(ReplayError::DuplicateEvent(id))),
             Err(StoreError::StoreCorrupt(_))
         ));
     }

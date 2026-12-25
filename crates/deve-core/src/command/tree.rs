@@ -4,7 +4,7 @@
 use super::{Context, Decision, auth::Selection, base, graph::Graph, refuse};
 use crate::version::visible_header;
 use deve_ledger::store::{
-    CommandCut, Prepared, Result, StoreError, TreeEntry, TreeView,
+    CommandCut, Prepared, Result, StoreError, TreeBefore, TreeEntry, TreeView,
     codec::{Detail, Position, TreePositions},
 };
 use deve_model::{
@@ -35,26 +35,28 @@ pub(super) fn tree(cut: &CommandCut<'_>, heads: &Frontier, branch: BranchId) -> 
         .ok_or(StoreError::StoreCorrupt("missing command tree"))
 }
 
-// A cold control preview consumes its private replica. Only its prior
-// placements need to survive, not a second copy of the tree history.
 pub(super) trait Placements {
     fn node(&self, id: NodeId) -> Option<&TreeEntry>;
-    fn same_as(&self, tree: &TreeView) -> bool;
 }
 impl Placements for TreeView {
-    fn same_as(&self, tree: &TreeView) -> bool {
-        self.iter().eq(tree.iter())
-    }
     fn node(&self, id: NodeId) -> Option<&TreeEntry> {
         self.node(id)
     }
 }
-impl Placements for std::collections::BTreeMap<NodeId, TreeEntry> {
-    fn same_as(&self, tree: &TreeView) -> bool {
-        self.iter().map(|(&id, e)| (id, e)).eq(tree.iter())
-    }
+
+// Reconstruct the pre-preview placements lazily. An old absence must
+// shadow a new placement, even while walking an ancestor of another node.
+pub(super) struct BeforePreview<'a> {
+    pub(super) old: TreeBefore,
+    pub(super) current: &'a TreeView,
+}
+
+impl Placements for BeforePreview<'_> {
     fn node(&self, id: NodeId) -> Option<&TreeEntry> {
-        self.get(&id)
+        match self.old.get(&id) {
+            Some(old) => old.as_ref(),
+            None => self.current.node(id),
+        }
     }
 }
 
