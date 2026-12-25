@@ -343,3 +343,31 @@ host and Linux target clippy checks, the host binary's clippy without
 the owner feature and the matrix lint passed. The new row is
 `cli_check_offline`. Execution receipts and the joint review are
 separate from these development checks.
+
+### Offline check follow-up
+
+On macOS arm64 at `1884dec4d`, `check --no-reuse --row cli_check_offline`
+ran all five bindings. Re-reading the JUnit file confirmed the five
+test names and its digest. In an isolated checkout the unmodified binary
+passed before and after the controls. Each of seven single changes
+failed an assertion on the product binary. They skipped a recorded
+block, the committed-page walk, publication exclusion, repository or
+schema checks, tolerated an invalid table or consumed it on the source.
+
+Qwen4-Max through Qoder (xhigh requested) reviewed the code and the
+D119 arguments together. The review accepted the lock order and
+preservation argument under H1 to H3. Both `cli` and `host` are
+Unix-only in `apps/deve/src/lib.rs`. The review did not establish
+a specific exit code for every possible panic in redb.
+
+A reader closing stdout used to leave only `Broken pipe` after a
+successful check. The new regression failed on that diagnostic. Stderr
+now distinguishes a completed check from a failure to print its result.
+A second regression limits the child process's regular-file writes,
+forcing a partial scratch copy and a refusal (`EFBIG`). This test
+does not fill the volume. Other cases cover read denial on a present
+table when permissions are enforced, an inconsistent block count,
+damage with a valid table, an empty ledger and a concurrent reader.
+The seven check tests, three other recovery tests, 21 CLI frame tests
+and 11 guard tests passed. Matrix lint, formatting and both target
+Clippy checks passed, including the host binary without owner features.

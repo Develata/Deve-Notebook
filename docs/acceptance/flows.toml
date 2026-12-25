@@ -7591,6 +7591,8 @@ tests = [
     { binary = "deve::cli_recover", test = "check::verify_recorded_blocks_and_tables_even_when_the_header_matches" },
     { binary = "deve::cli_recover", test = "check::a_damaged_value_outside_the_binding_is_detected_without_a_table" },
     { binary = "deve::cli_recover", test = "check::source_lock_is_held_without_blocking_startup_or_writing_a_named_scratch" },
+    { binary = "deve::cli_recover", test = "check::incomplete_scratch_write_refuses_the_check" },
+    { binary = "deve::cli_recover", test = "check::a_lost_report_says_the_check_completed" },
 ]
 control = { spec = "docs/work/2-damaged-store.md#Checking a stopped store without changing it", quote = "Skip a recorded block after the header" }
 

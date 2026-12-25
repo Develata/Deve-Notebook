@@ -29,8 +29,8 @@ fn image(dir: &Path) -> Vec<Entry> {
             Entry {
                 ino: meta.ino(),
                 changed: (meta.ctime(), meta.ctime_nsec()),
-                digest: meta
-                    .is_file()
+                // The withheld table is compared directly after restoring access.
+                digest: (meta.is_file() && meta.mode() & 0o777 != 0)
                     .then(|| Sha256::digest(fs::read(&path).unwrap()).into()),
                 path,
             }
@@ -152,6 +152,37 @@ fn verify_recorded_blocks_and_tables_even_when_the_header_matches() {
     let path = f.store.join("ledger.sums");
     let mut sums = fs::read(&path).unwrap();
     let end = sums.len() - 16;
+    let mut short = sums[..end - 16].to_vec();
+    let tail = Sha256::digest(&short);
+    short.extend_from_slice(&tail[..16]);
+    fs::write(&path, short).unwrap();
+    check(&f, Some("StoreCorrupt"));
+    fs::write(&path, &sums).unwrap();
+    fs::set_permissions(&path, Permissions::from_mode(0o000)).unwrap();
+    // A privileged test user can still read a mode-000 file.
+    let withheld = File::open(&path).is_err();
+    check(&f, withheld.then_some("StoreIo"));
+    fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), sums);
+
+    let ledger = f.store.join("ledger.redb");
+    let mut data = fs::read(&ledger).unwrap();
+    let observed = sums[..end]
+        .chunks_exact(16)
+        .enumerate()
+        .skip(1)
+        .find(|(_, s)| s.iter().any(|b| *b != 0))
+        .unwrap()
+        .0;
+    for at in [observed * 4096, 12] {
+        data[at] ^= 1;
+        fs::write(&ledger, &data).unwrap();
+        check(&f, Some("StoreCorrupt"));
+        data[at] ^= 1;
+    }
+    fs::write(&ledger, []).unwrap();
+    check(&f, Some("StoreCorrupt"));
+    fs::write(&ledger, &data).unwrap();
     // A valid trailing digest and matching header. Only the claim about
     // one non-header block has changed.
     let block = sums[..end]
@@ -239,7 +270,57 @@ fn source_lock_is_held_without_blocking_startup_or_writing_a_named_scratch() {
     assert!(matches!(result, Err(StoreError::Io(_))));
     assert_eq!(named.as_file().metadata().unwrap().len(), 0);
     assert_eq!(image(&f.store), before);
-    Store::check(&f.store, f.repo, |_| tempfile::tempfile_in(f.base.path())).unwrap();
+    Store::check(&f.store, f.repo, |_| {
+        // An independent reader is allowed, including in another process.
+        check(&f, None);
+        tempfile::tempfile_in(f.base.path())
+    })
+    .unwrap();
     assert_eq!(image(&f.store), before);
     f.open().close().unwrap();
+}
+
+#[test]
+fn incomplete_scratch_write_refuses_the_check() {
+    let f = fixture();
+    let before = image(&f.store);
+    let scratch = tempfile::tempdir_in(f.base.path()).unwrap();
+    // Limit only this child's regular-file writes. EFBIG on a partial
+    // copy tests error handling without filling a real filesystem.
+    let mut command = Command::new("/bin/sh");
+    command
+        .env_clear()
+        .env("TMPDIR", scratch.path())
+        .args(["-c", "trap '' XFSZ && ulimit -f 1 && exec \"$@\"", "capped"])
+        .arg(deve())
+        .args(["check", "--store"])
+        .arg(&f.store)
+        .args(["--repo", &f.pin()]);
+    let result = run(command);
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert_eq!(result.stderr, b"deve check: StoreIo\n");
+    assert!(result.stdout.is_empty());
+    assert_eq!(image(&f.store), before);
+    assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_lost_report_says_the_check_completed() {
+    let f = fixture();
+    let before = image(&f.store);
+    let (_, gone) = std::os::unix::net::UnixStream::pair().unwrap();
+    let out = Command::new(deve())
+        .env_clear()
+        .args(["check", "--store"])
+        .arg(&f.store)
+        .args(["--repo", &f.pin()])
+        .stdout(std::os::fd::OwnedFd::from(gone))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(
+        out.stderr.starts_with(b"deve check: the check passed, "),
+        "{out:?}"
+    );
+    assert_eq!(image(&f.store), before);
 }

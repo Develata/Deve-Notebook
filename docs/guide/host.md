@@ -83,6 +83,8 @@ may open at an earlier commit. A pass cannot tell you whether the last
 edit survived or whether all application data agree.
 
 On refusal the command exits with 1 and reports the reason on stderr.
+If only the output fails, stderr says that the check passed. The exit
+code is still 1 because the result could not be delivered.
 For `StoreLocked`, stop the other process first. For `PinMismatch`,
 check the path and repository ID. For `StoreIo`, check read access and
 temporary space. An unreadable or malformed checksum file fails this

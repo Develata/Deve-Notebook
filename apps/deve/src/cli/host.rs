@@ -39,7 +39,12 @@ pub(super) fn check(store: &Path, repo: RepoId) -> Result<(), Said> {
         "Checked a private copy. The original store was unchanged. This check cannot \
          establish freshness or full logical consistency."
     )
-    .map_err(|e| format!("deve check: {}", output::line(&e.to_string())))
+    .map_err(|e| {
+        format!(
+            "deve check: the check passed, but writing the result failed ({})",
+            output::line(&e.to_string())
+        )
+    })
 }
 
 /// Rebuild the derived tables of a store that no host holds (D98).
