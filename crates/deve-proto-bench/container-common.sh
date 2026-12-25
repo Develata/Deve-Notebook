@@ -145,6 +145,17 @@ check_joint() {
                 and (.begin_ns | positive) and (.end_ns | positive) and .begin_ns <= .end_ns)
             and (.samples as $s | all(range(1; $s|length); $s[.-1].end_ns <= $s[.].begin_ns))
             and .host_peak == ([.samples[].host_rss] | max)
+            and ($a.memory.host_resident_peak | positive)
+            and $a.memory.host_resident_peak >= .host_peak
+            and ($a.memory.readings | positive)
+            and $a.memory.readings >= (.samples | length)
+            and $a.memory.of_which_during_unlock == (.samples | length)
+            and (if $os == "linux" then
+                     ($a.memory.host_high_water | positive)
+                     and $a.memory.host_high_water >= ([.samples[].host_hwm] | max)
+                 else
+                     ($a.memory | has("host_high_water")) and $a.memory.host_high_water == null
+                 end)
             and .unlock_peak == ([.samples[].unlock_rss] | max)
             and .joint_peak == ([.samples[] | .host_rss + .unlock_rss] | max))
     ' "$load" "$joint" >/dev/null || fail "$joint is incomplete or disagrees with the load"

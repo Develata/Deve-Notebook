@@ -958,7 +958,10 @@ target/release/wire load --corpus "$CORPUS" --work "$NEW_DIR" \
 The H12 record repeats the load's build, host SHA-256, workload and command. It adds
 `inputs_sha256.owner_binary`, `owner_fixture` and `load` (the final load JSON), both
 PIDs, the two connection counts and `workload.log_n`. The load also counts these
-host readings in its peak. Both runners write `host-features.txt` (the server
+host readings in its peak. The load's `memory.period_ms` is the cadence outside
+the unlock. The joint record gives the pause within it. Before publication the
+runners compare the two records' sample counts, RSS maxima and (on Linux)
+high-water marks. Both runners write `host-features.txt` (the server
 without default features on Linux, the default build on macOS).
 Each item of `samples` holds `begin_ns` and `end_ns` on one
 monotonic clock from owner launch and the paired `host_rss` and `unlock_rss` in bytes.

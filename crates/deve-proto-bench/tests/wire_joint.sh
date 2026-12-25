@@ -13,6 +13,7 @@ jq -n '("a" * 64) as $sha | {
     scenario:"load", source_sha:"fixture", source_dirty:false, scale:"smoke", exit_code:0,
     os:"macos fixture", toolchain:"fixture", hardware:"fixture", profile:"fixture",
     seed:182, binary_identity:$sha, command:["load"], workload:{people:2,agents:2},
+    memory:{host_resident_peak:9,host_high_water:null,readings:3,of_which_during_unlock:2},
     inputs_sha256:{host_binary:$sha, driver_binary:$sha, store_db:$sha, setup_record:$sha,
                    import_frames:$sha, owner_binary:$sha, owner_fixture:$sha}
 }' > load.json
@@ -43,7 +44,7 @@ for change in '.joint_peak=16' '.host_peak=99' '.unlock_peak=22' '.samples=[]' \
     echo "refused $change"
 done
 
-jq '.os="linux fixture"' load.json > linux-load.json
+jq '.os="linux fixture" | .memory.host_high_water=12' load.json > linux-load.json
 jq --arg sha "$(shasum -a 256 linux-load.json | cut -d' ' -f1)" '
     .os="linux fixture" | .inputs_sha256.load=$sha |
     (.samples[] |= (.host_hwm=12 | .unlock_hwm=10))
@@ -56,3 +57,23 @@ for change in 'del(.samples[1].host_hwm)' '.samples[0].unlock_hwm=null' '.sample
     fi
     echo "refused $change"
 done
+
+# Rebind the digest too. A recomputed but internally inconsistent report must
+# fail on its counts and peaks, independently of the hash of the load.
+reject_load() {
+    local os=$1 load=$2 joint=$3 change=$4
+    jq "$change" "$load" > altered-load.json
+    jq --arg digest "$(shasum -a 256 altered-load.json | cut -d' ' -f1)" \
+        '.inputs_sha256.load=$digest' "$joint" > rebound.json
+    if (check_joint altered-load.json rebound.json "$owner" "$os") 2>/dev/null; then
+        fail "unexpectedly accepted $change on $os"
+    fi
+    echo "refused $change on $os"
+}
+for change in '.memory.host_resident_peak=8' '.memory.readings=1' '.memory.readings=2.1' \
+    '.memory.of_which_during_unlock=3' 'del(.memory)' '.memory.host_resident_peak="9"'; do
+    reject_load macos load.json joint.json "$change"
+    reject_load linux linux-load.json linux.json "$change"
+done
+reject_load macos load.json joint.json '.memory.host_high_water=12'
+reject_load linux linux-load.json linux.json '.memory.host_high_water=11'
