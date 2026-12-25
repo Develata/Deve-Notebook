@@ -26,6 +26,7 @@ mod settings;
 mod shown;
 mod source;
 mod stops;
+mod syntax;
 mod table;
 mod target;
 #[cfg(test)]
@@ -51,5 +52,6 @@ pub use query::{
 };
 pub use resources::{Limits, Resources};
 pub use settings::{Color, Metrics, Mode, Palette, Settings, TableSource, Type};
+pub use syntax::{ListAction, Plan, SkipReason, Skipped, SyntaxError};
 pub use target::TargetClass;
 pub use view::View;

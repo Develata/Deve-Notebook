@@ -1310,6 +1310,73 @@ timing measurements were involved.
 R7 gets its section here before its code. It follows R3 and covers the
 gate cases of ADR 0022 ("Delimiter conversion", "Edits").
 
+### R7. Plans for syntax commands
+
+The host names places in the current text, in UTF-8 bytes. A range is half
+open and its endpoints must be character boundaries. These calls borrow a
+document and never change it.
+
+```rust
+impl Document {
+    fn set_checked(&self, marker: Range<usize>, checked: bool) -> Result<Plan, SyntaxError>;
+    fn convert_delimiters(&self, scope: Option<Range<usize>>) -> Result<Plan, SyntaxError>;
+    fn list_enter(&self, at: usize, action: ListAction) -> Result<Plan, SyntaxError>;
+}
+impl Plan {
+    fn document(&self) -> &DocumentId;
+    fn revision(&self) -> TextRevision;
+    fn skipped(&self) -> &[Skipped];
+    fn edits<'a>(&'a self, doc: &Document) -> Result<Vec<Edit<'a>>, Stale>;
+}
+enum ListAction { Continue, Exit }
+struct Skipped { range: Range<usize>, reason: SkipReason }
+enum SkipReason { Partial, UnsafeJoin, Delimiter }
+enum SyntaxError { Range, NotTask, NotItem, NonIdempotent }
+```
+
+- A plan owns the replacements. The edit strings borrow the plan alone, so
+  the host can pass them to `Document::edit` after the identity and revision
+  check. Another document wins over another revision. An empty edit list
+  needs no edit, undo entry or new revision. The host decides where to put
+  the caret and checks the ledger base separately.
+- A task uses exactly the `Object.range` of a parsed task box. Its target
+  changes just the byte inside the brackets. A checked `[X]` stays upper
+  case when the target is true. Plain brackets and overlaps such as `[xx]`
+  are refused.
+- A conversion takes the whole document for `None`. An explicit range,
+  even an empty one, never expands. Skips refer to the original bytes.
+  A join can be unsafe even where a delimiter change alone succeeds.
+  A second conversion of the mapped selection must give no edits. Otherwise
+  the entire command returns `NonIdempotent`, with no applicable plan.
+- Structural Enter has two explicit targets. `Continue` puts a line break
+  and the next marker at the named gap unless already there. `Exit` clears
+  an empty item, with no work on an already empty line. The editor chooses
+  the action. In particular no rule here decides whether an empty item came
+  from a toolbar, what a key does in a quote, or how a plain Enter works.
+  The byte examples are ADR 0022 §2 and `RENDER-RICH-003`.
+
+**List positions.** The command handles an item that opens on its own
+line, including an indented one. It uses the document's block path and
+task mark. Continue inserts the first separator of the base (LF if none),
+the written indent and marker, with an unchecked box for a task. It copies
+any written digits and leaves numbering policy to the host. At the same
+gap a break followed by that prefix already meets the target. Exit drops
+the prefix of an empty item, refusing one with a continuation. If that
+would fuse a preceding CR with a surviving LF, a single LF completes the
+CR to keep two breaks. Reissuing Exit at the resulting gap is a no-op,
+also when clearing the first line leaves just the original BOM.
+Ordinary Enter, Tab, moves, formatting and proposed key bindings are
+outside this list operation.
+
+**Implementation record.** The first changes add the plan,
+`set_checked` and the two list actions. Conversion follows separately.
+The public tests in
+`tests/syntax.rs` use another document at the same revision, an intervening
+edit or reset, a false positive in code and an upper-case X as controls.
+They check both steps of `RENDER-RICH-003`, including a preceding heading,
+and the bytes around a split, a CR next to an LF and a nested item.
+`cargo test --locked -p deve-render --test syntax` has not run yet.
+
 ## Boundaries
 
 - Only `crates/deve-render/`, this file, its rows in `flows.toml`, and the workspace manifest and lockfile.
