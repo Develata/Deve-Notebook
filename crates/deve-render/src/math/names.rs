@@ -238,9 +238,10 @@ fn reference(node: &ParseNode) -> Option<(&str, bool)> {
     plain.or_else(|| key(node, EQUATION).map(|key| (key, true)))
 }
 
-/// Counts a formula that is to be drawn, and takes the labels out: `nodes` with the content of its last
-/// `\tag` outside of every environment, and the `texts` between its rows.
-/// `is_one` says that all of its rows share the number of the last one.
+/// Counts a formula that is to be drawn, and takes the labels out: `nodes` with
+/// the content of its last `\tag` outside of every environment, and the `texts`
+/// between its rows. `is_one` says that all of its rows share the number of the
+/// last one.
 ///
 /// Whether two labels name the same row, or two rows have the same label, which
 /// LaTeX refuses.

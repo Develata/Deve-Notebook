@@ -3,6 +3,7 @@
 
 mod blocks;
 pub(crate) mod font;
+mod numbers;
 mod pane;
 mod query;
 mod shown;

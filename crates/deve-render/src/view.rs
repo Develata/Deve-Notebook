@@ -314,6 +314,8 @@ pub struct View {
     aside: Aside,
     /// Whether an answer may be another one than before this update.
     is_news: bool,
+    /// [`READ_AHEAD`], and less in tests.
+    pub(crate) ahead: usize,
     /// Blocks that were laid out since the view was made.
     work: u64,
 }
@@ -352,6 +354,7 @@ impl View {
             rest: START,
             aside: Aside::default(),
             is_news: false,
+            ahead: READ_AHEAD,
             work: 0,
         }
     }
@@ -605,6 +608,34 @@ impl View {
         self.work
     }
 
+    /// What the height of a block was found with.
+    #[cfg(test)]
+    pub(crate) fn used(&self, block: usize) -> &[Used] {
+        &self.used[block]
+    }
+
+    /// What the invariants of the view and of [`Aside`] say about numbers.
+    #[cfg(test)]
+    pub(crate) fn assert_sound(&self) {
+        let (mut known, mut doubts) = (0, BTreeSet::new());
+        for block in 0..self.slots.len() {
+            let used = &self.used[block];
+            let is_guess = self.heights.get(block).guesses > 0;
+            assert!(!is_guess || used.is_empty(), "{block}");
+            assert!(self.agrees(&self.table, block, used), "{block}");
+            if let Some(laid) = self.laid(block) {
+                assert!(self.agrees(&self.table, block, &laid.used), "{block}");
+            }
+            if let Some((_, used)) = self.aside.heights.get(&block) {
+                assert!(self.agrees(self.newest(), block, used), "{block}");
+                known += usize::from(is_guess);
+            } else if !self.agrees(self.newest(), block, used) {
+                doubts.insert(block);
+            }
+        }
+        assert_eq!((known, &doubts), (self.aside.known, &self.aside.doubts));
+    }
+
     /// The blocks that are laid out, for tests.
     #[cfg(test)]
     pub(crate) fn held(&self) -> usize {
@@ -806,7 +837,7 @@ impl View {
     /// can be another one. A block that reads otherwise then loses its layout, and
     /// its height becomes an estimate. O(blocks + entries), if there is news.
     fn count(&mut self, doc: &Document, res: &mut Resources) {
-        for _ in 0..READ_AHEAD {
+        for _ in 0..self.ahead {
             if !self.read(doc, res) {
                 break;
             }

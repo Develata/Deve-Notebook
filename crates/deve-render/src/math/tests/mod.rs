@@ -72,7 +72,7 @@ fn draw(source: &str) -> Arc<Formula> {
 
 /// The signs of `items` in the order in which they are drawn, with what is red
 /// in `⟨…⟩`, a line or a rectangle as `-`, and an outline as `~`.
-fn signs(items: &[Item]) -> String {
+pub(crate) fn signs(items: &[Item]) -> String {
     let mut out = String::new();
     let mut red = false;
     for item in items {

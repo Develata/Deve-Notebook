@@ -561,7 +561,9 @@ fn a_view_is_as_a_new_one(seed: u64, cases: u32) {
         let mut shown = seen(&pane);
         for one in &all {
             let scroll = act(&mut pane, one);
+            pane.view.assert_sound();
             let report = pane.update(scroll);
+            pane.view.assert_sound();
             let now = seen(&pane);
             // The same name for the same answers.
             let is_same = report.stamp == last;
@@ -584,7 +586,8 @@ fn a_view_is_as_a_new_one(seed: u64, cases: u32) {
             new.update(Scroll::Keep);
             prop_assert_eq!(&seen(&new), &now, "after {:?}", one);
             prop_assert_eq!(new.view.held(), pane.view.held());
-            // What is known is right, and what is not is the estimate.
+            // What is known is right, and what is not is the estimate, or the height
+            // with other numbers.
             let guesses = new.view.heights().clone();
             new.finish();
             new.update(Scroll::Keep);
@@ -592,7 +595,9 @@ fn a_view_is_as_a_new_one(seed: u64, cases: u32) {
             for block in 0..guesses.len() {
                 let height = pane.view.heights().get(block);
                 let exact = new.view.heights().get(block);
-                let is_right = height == exact || height == guesses.get(block);
+                let is_right = height == exact
+                    || height == guesses.get(block)
+                    || height.guesses > 0 && !new.view.used(block).is_empty();
                 prop_assert!(is_right, "{:?} {:?} {:?}", block, height, exact);
             }
             std::mem::swap(&mut new.doc, &mut pane.doc);

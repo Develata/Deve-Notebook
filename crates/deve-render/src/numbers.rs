@@ -240,7 +240,31 @@ impl Numbers<'_> {
     }
 }
 
+#[cfg(test)]
+impl List {
+    /// The formulas of a block that say anything, and where they start.
+    pub fn said(&self, block: usize) -> Vec<(u32, Census)> {
+        let own = self.entries[self.of(block)].iter();
+        let own = own.map(|e| (e.at, e.census.as_deref().expect("all are read").clone()));
+        own.filter(|(_, census)| *census != Census::default())
+            .collect()
+    }
+}
+
+#[cfg(test)]
+impl Numbers<'_> {
+    /// What a formula of the block would use now.
+    pub fn again(&self, used: &Used) -> Uses {
+        self.uses(used.at, &used.census)
+    }
+}
+
 impl Used {
+    #[cfg(test)]
+    pub fn census(&self) -> (u32, Census) {
+        (self.at, Census::clone(&self.census))
+    }
+
     pub fn uses(&self) -> &Uses {
         &self.uses
     }
