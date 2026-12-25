@@ -5204,7 +5204,7 @@ tests = [{ binary = "deve::ipc_flows", test = "a_deleted_document_is_restored_by
 
 [[flows]]
 id = "ipc_edit_round_trip"
-outcome = "Given a document with known character IDs, an edit followed by undo of its intent and redo of the returned Undo ops produces the edited, original and edited text in sequence on a second connection, preserving the restored character IDs and authors."
+outcome = "Given a document with known character IDs, an edit followed by undo of its intent and redo of the returned Undo ops produces the edited, original and edited text in sequence on a second connection, preserving the restored character IDs and authors. When an editor abandons a batch, undo covers exactly the batches in its base. A late prefix followed by the restored suffix reads in that order after reopening."
 surface = "ipc"
 audience = "both"
 phase = "2"
@@ -5215,7 +5215,11 @@ covers = ["doc.edit", "undo.intent", "redo.ops"]
 state = "required"
 mode = "automated"
 lane = "linux+macos"
-tests = [{ binary = "deve::ipc_flows", test = "an_edit_its_undo_and_its_redo_keep_the_characters_and_their_author" }]
+tests = [
+  { binary = "deve::ipc_flows", test = "an_edit_its_undo_and_its_redo_keep_the_characters_and_their_author" },
+  { binary = "deve::ipc_flows", test = "editor::the_undo_base_decides_whether_an_abandoned_batch_is_covered" },
+  { binary = "deve::ipc_flows", test = "editor::a_late_prefix_and_a_restored_suffix_survive_reopening_the_ledger" },
+]
 
 [[flows]]
 id = "ipc_anchor_candidates"
@@ -5431,7 +5435,7 @@ tests = [{ binary = "deve::host_rows", test = "ipc_stale_socket" }]
 
 [[flows]]
 id = "ipc_resend"
-outcome = "After the host is killed before commit, after durable commit before any reply byte or after a partial reply, resending the same multi-op command over raw IPC settles once and returns the original receipt wherever it was durable, with one complete effect on an independent read."
+outcome = "After the host is killed before commit, after durable commit before any reply byte or after a partial reply, resending the same multi-op command over raw IPC settles once and returns the original receipt wherever it was durable, with one complete effect on an independent read. A retried editor undo returns the same op. A queued edit can still commit after disconnect and an unknown status, so a skipped deletion must not hide it in the backup."
 surface = "ipc"
 audience = "both"
 phase = "2"
@@ -5442,7 +5446,11 @@ covers = ["A1", "G25"]
 state = "required"
 mode = "automated"
 lane = "linux+macos"
-tests = [{ binary = "deve::ipc_kills", test = "ipc_resend" }]
+tests = [
+  { binary = "deve::ipc_kills", test = "ipc_resend" },
+  { binary = "deve::ipc_flows", test = "editor::an_undo_resent_after_losing_the_reply_is_redone_by_its_returned_id" },
+  { binary = "deve::ipc_flows", test = "editor::a_skipped_deletion_leaves_the_real_queued_insert_first_in_the_backup" },
+]
 
 [[flows]]
 id = "ipc_waiting_resend"

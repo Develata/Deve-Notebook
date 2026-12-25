@@ -468,6 +468,7 @@ dependencies = [
  "clap",
  "deve",
  "deve-core",
+ "deve-editor",
  "deve-ledger",
  "deve-model",
  "deve-protocol",

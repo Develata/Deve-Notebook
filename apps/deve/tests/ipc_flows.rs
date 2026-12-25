@@ -2,6 +2,8 @@
 #![cfg(all(unix, feature = "testkit"))]
 #[allow(dead_code)]
 mod common;
+#[path = "ipc_flows/editor.rs"]
+mod editor;
 
 use common::{
     Fixture,

@@ -1046,7 +1046,7 @@ A cross-model review read `1bb05d683` on 2026-12-25 and named 15 blockers and th
 | B7 | A deletion that is refused or changes nothing ended the batch, and nobody called again | Fixed before, with `E2` |
 | B8 | An undo went out for a step that was not there, and a redo for an undo that was not there | Fixed: they are dropped with a notice (`Reason::NothingLeft` is new) |
 | B9 | A redo took the first undone step, not the last undo | Fixed, and the reference in `tests/replay/world.rs` with it |
-| B10 | An edit that was given up and is below the undo is taken back too | The text is limited to the order that it is true for. The other order has a test. The answer of the host is written by hand there: that the ledger takes back both batches follows from S2 §2.4 and was not run. |
+| B10 | An edit that was given up and is below the undo is taken back too | The hand-built replies exercise both orders. The [socket check](#the-editor-and-the-unix-host) now exercises three orders against the ledger. |
 | B11 | A selection that lies behind the text selected the last letter | Fixed |
 | B12 | A name that comes back with another letter is not always found | [Stated](#which-character-is-which). A check would be a second pass over every report, and would still not see a name that went with an earlier one. |
 | B13 | Near 2^32 scalars an answer can be refused although it fits | [Stated](#drafts) |
@@ -1204,6 +1204,19 @@ The 19 controls of `E1` that change `src/editor/input.rs` ran again at `610fecd2
 **Ran:** the six [acceptance commands](#acceptance-commands), all without findings.
 
 **Not run:** a cross-model review of this code, the other 109 controls of `E1` on this version, the workspace gates (the orchestrator's) with their Linux clippy, the tests on Linux, wasm or iOS (the last two were only checked by the compiler), and anything against a real host or a real renderer.
+
+### The editor and the Unix host
+
+On 2026-12-25 the E1 fixes at `f15950ee8` were exercised with P6 at `fa7983ca9`. The host's existing [IPC suite](../../apps/deve/tests/ipc_flows/editor.rs) links `deve-editor` only as a dev-dependency. This lets it run the editor and the real host without adding an engine dependency to the editor. The product host carries no editor code or new allocation. The fixture uses a store in its own directory, the Unix socket, real commands and receipts, and a second connection for `view.get`. Every displayed snapshot gets its names and heads from this read. The small requests have one op each.
+
+- **B10.** Start with `ab`. Under a one-byte limit, typing `cd` makes two edits of one intent. The user gives up on the second. If the editor sees `d` before asking for undo, the read after undo is `ab`. Otherwise it is `abd`, both when the second edit has committed already and when it commits after undo. All three redos restore `abcd`. Undo follows its base (S2 §2.4).
+- **Restoring the suffix.** The host accepts `hel` after the user gives it up. Putting back the other part `lo` yields `hello`. The first part keeps its mark. After stopping the host and reopening the same store, the text, runs, authors and heads all agree.
+- **Retry.** Withhold an undo answer. A resend over a fresh connection returns the same Undo ID. Redo targets that ID and restores the same character runs, including a scalar outside the BMP.
+- **A write can outlive its client.** Another connection deletes the `a` while `p` is in flight. The editor removes its own redundant deletion from the backup before submitting `b`. Hold the engine on the submitting connection and queue the real command on it. Disconnect. A recovery connection gets `unknown` before the engine takes the command. The next status is committed, and the read is `pb` with the receipt's ID on the last run. The test controls dispatch order through two hooks without sleeping for an assumed duration.
+
+**Controls.** An undo always based on the first batch left `abd` when the test expected `ab`. Restoring the suffix at zero gave `lohel`. Giving the retry a new edit number left the view behind the report. Omitting the backup barrier exposed a submission without a preceding backup. Each change failed the corresponding test. Restoring the sources gave all ten `ipc_flows` tests on macOS arm64 and a clean targeted clippy. The disconnect case passed 50 additional runs in fresh test processes. The four cases are bound under `ipc_edit_round_trip` and `ipc_resend`.
+
+This fixture checks the editor's requests and their order. It does not write an E5 backup file, exercise a production adapter, kill the client OS process, or check Phase 3 publication. Those checks stay with their owning items.
 
 ## Record: the reviews of 2026-12-25
 
