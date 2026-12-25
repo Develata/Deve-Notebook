@@ -1114,12 +1114,13 @@ Composition is not an input yet ("Open: composition"), so what it does to the fl
 - **The parts against a plain second reading** that marks lines one by one until nothing changes, over random texts and selections. Nothing is shown in half, and a paragraph with everything revealed shows its source.
 - **Every place** in a revealed block, a table and a cell has a caret and a name that leads back, by the tests of R3 with random selections. The row at a point of a table is found by a plain search over all rows.
 - **The columns** against a search for the level by halving.
-- **What is on screen equals what a new view shows** after any edits, movements, selections, states of images and settings, if no pointer is down and no preview waits or is dimmed. Some of the edits type at the caret. Two updates with one stamp show the same, only what is shown is asked for, and a preview is never beside the text area.
+- **What is on screen equals what a new view shows** after any edits, movements, selections, states of images and settings, if no pointer is down and no preview waits or is dimmed. Some of the edits type at the caret, and some changes come together before one update. Two updates with one stamp show the same, only what is shown is asked for, and a preview is never beside the text area.
 - **While the pointer is down,** the view equals a twin that gets the same edits, movements and settings, and nothing of the selections and states since the press. Pages with edits have no equation numbers there, and after an edit nothing is compared any more once a preview waits for the release; both have cases of their own.
 - **A companion** equals the same block in `Preview`: its height, and what a `hit` finds at a hundred of its points.
 - **The time** against a plain second model over random clocks: at most one try in an interval, `next_update` is later than `now`, and a host that only follows `next_update` sees the last change after one call.
 - The sequences B3, B4, "A caret between the cells" and "Image B in the place of image A".
-- Negative controls: planted defects, as for R3 and R8.
+- **Negative controls:** a script plants 129 defects one at a time (2026-12-25): in what is source, the tables, the store, what has a preview, its time and its place, the questions, and the pointer. All are caught. At first 22 were not. One stood in a rule that was not needed, which is gone. The others have a case now, and the random tests got wider: they type at the caret, make several changes before one update, and the twin gets edits and settings too.
+- `heavy_a_held_view_is_as_before` and `heavy_a_companion_is_the_block_by_itself` are for the acceptance, with 50,000 cases each. **Not run yet.**
 
 ## R4, R6 and R7
 

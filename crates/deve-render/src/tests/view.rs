@@ -599,14 +599,23 @@ pub(super) fn seen(pane: &Pane) -> String {
 fn a_view_is_as_a_new_one(seed: u64, cases: u32) {
     let res = Rc::new(RefCell::new(resources()));
     let modes = prop::sample::select(vec![Live, Preview, Source]);
-    let input = (any_page(20), modes, prop::collection::vec(acts(), 1..10));
-    let run = runner(seed, cases).run(&input, |(text, mode, all)| {
+    // Some come together, before one update.
+    let all = prop::collection::vec((acts(), prop::bool::weighted(0.2)), 1..10);
+    let run = runner(seed, cases).run(&(any_page(20), modes, all), |(text, mode, all)| {
         let mut pane = Pane::with(&res, &text, mode, 80.0, 60.0);
+
         let mut last = pane.update(Scroll::Keep).stamp;
         let mut shown = seen(&pane);
-        for one in &all {
+        for (i, (one, goes_on)) in all.iter().enumerate() {
             let scroll = act(&mut pane, one);
             pane.view.assert_sound();
+            // A place to scroll to is one of this text, and `advance` needs an update
+            // after an edit.
+            let next = all.get(i + 1).map(|next| &next.0);
+            let can_go_on = next.is_some_and(|next| !matches!(next, Act::Advance(_)));
+            if *goes_on && can_go_on && scroll == Scroll::Keep {
+                continue;
+            }
             let mut report = pane.update(scroll);
             pane.view.assert_sound();
             let mut now = seen(&pane);

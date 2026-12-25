@@ -242,21 +242,40 @@ fn a_blocked_diagram_forgets_the_last_picture() {
     pane.update(Scroll::Keep);
     let own = companion(&pane);
     assert_eq!((own.state, own.rect.height), (Waiting, room));
+
+    // The same if the source is newer than the answer.
+    let third = pane.update(Scroll::Keep).wanted[0];
+    state(&pane, third, ExternalState::Ready { size });
+    pane.update(Scroll::Keep);
+    pane.edit(11..11, "z");
+    let fourth = pane.update(Scroll::Keep).wanted[0];
+    pane.pause = 10;
+    pane.edit(11..11, "z");
+    pane.update(Scroll::Keep);
+    assert_eq!(companion(&pane).rect.height, height);
+    state(&pane, fourth, ExternalState::Blocked);
+    pane.update(Scroll::Keep);
+    assert_eq!(states(&pane), [None, None]);
+    pane.pause = 100;
+    pane.update(Scroll::Keep);
+    let own = companion(&pane);
+    assert_eq!((own.state, own.rect.height), (Waiting, room));
 }
 
-/// The room goes with the companion, also if the text changes at the same time.
+/// The room goes with the companion, also if the block moves at the same time and
+/// stays source.
 #[test]
 fn a_block_without_the_caret_has_no_room() {
-    let text = "a\n\n$$x$$\n\nb";
-    let mut pane = pane(text, Live, 200.0);
+    let mut pane = pane("a\n\n$$x$$\n\nb", Live, 200.0);
+    pane.reveal.push(3..8);
     go(&mut pane, 4);
-    pane.edit(0..1, "c");
+    pane.edit(0..1, "c\n\nd");
     go(&mut pane, 0);
     pane.view.assert_sound();
-    let y = pane.y("b");
     let mut new = self::pane(pane.doc.text(), Live, 200.0);
+    new.reveal = pane.reveal.clone();
     go(&mut new, 0);
-    assert_eq!(y, new.y("b"));
+    assert_eq!(pane.y("b"), new.y("b"));
 }
 
 /// The image of a table is loaded for the companion alone. With another address
