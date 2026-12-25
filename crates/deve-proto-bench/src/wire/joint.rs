@@ -163,7 +163,12 @@ impl Joint {
         Ok(())
     }
 
-    pub fn measure(&self, head: &Value, host: &mut Host) -> Result<Value> {
+    pub fn measure(
+        &self,
+        head: &Value,
+        host: &mut Host,
+        mut record: impl FnMut(u64, Option<u64>),
+    ) -> Result<Value> {
         ensure!(
             head["inputs_sha256"]["owner_binary"] == sha256_file(&self.helper)?
                 && head["inputs_sha256"]["owner_fixture"] == sha256_file(&self.fixture)?,
@@ -182,6 +187,9 @@ impl Joint {
         .context("open17")?;
         host.running()?;
         let (host_peak, unlock_peak, joint_peak) = peaks(&samples)?;
+        for pair in &samples {
+            record(pair.host_rss, pair.host_hwm);
+        }
         Ok(json!({
             "host_pid": host.pid(), "unlock_pid": pid,
             "host_peak": host_peak, "unlock_peak": unlock_peak, "joint_peak": joint_peak,
@@ -200,7 +208,7 @@ impl Joint {
     ) -> Result<()> {
         head["scenario"] = json!("joint_unlock");
         head["workload"]["log_n"] = json!(17);
-        head["workload"]["unlock"] = json!("one open17 after verification, before stress");
+        head["workload"]["unlock"] = json!("before releasing the workload connections");
         head["workload"]["sampling_pause_ms"] = json!(PAUSE.as_millis());
         head["inputs_sha256"]["load"] = json!(sha256_file(load)?);
         let passed = ok && measured.is_ok();

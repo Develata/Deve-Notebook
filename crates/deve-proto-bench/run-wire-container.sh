@@ -140,6 +140,7 @@ run() {
     mkdir "$out" "$host"
     printf '%s\n' "$MEMORY" > "$host/memory.txt"
     record_host "$host"
+    printf '%s\n' 'deve --no-default-features' > "$host/host-features.txt"
     [[ $mode != full ]] || preflight "$image" "$host"
 
     corpus=/data/corpus

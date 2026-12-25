@@ -142,6 +142,7 @@ macos() {
     local host=$out/host
     mkdir "$out" "$host"
     record_machine "$host"
+    printf '%s\n' 'deve default (owner)' > "$host/host-features.txt"
     [[ $mode != full ]] || confirm_power "$host"
     corpus=$dir/corpus
     if [[ $mode = smoke ]]; then
@@ -240,6 +241,7 @@ linux() {
     mkdir "$out" "$host"
     printf '%s\n' "$MEMORY" > "$host/memory.txt"
     record_host "$host"
+    printf '%s\n' 'deve --no-default-features' > "$host/host-features.txt"
     [[ $mode != full ]] || preflight "$image" "$host"
     host_sha=$(on_volume "$image" sh -ec 'sha256sum /usr/local/bin/deve | cut -d" " -f1')
     on_volume "$image" mkdir "/data/$id"

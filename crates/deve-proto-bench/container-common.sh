@@ -129,9 +129,19 @@ check_joint() {
             and (.inputs_sha256 | [.host_binary,.driver_binary,.store_db,.setup_record,
                 .import_frames,.owner_binary,.owner_fixture,.load] | all(digest))
             and .workload.log_n == 17 and (.workload | contains($a.workload))
+            and .workload.unlock == "before releasing the workload connections"
+            and (.workload.people | positive) and (.workload.agents | positive)
+            and .connections_before_unlock == (.workload.people + .workload.agents)
+            and .connections_after_unlock == .connections_before_unlock
             and (.host_pid | positive) and (.unlock_pid | positive) and .host_pid != .unlock_pid
             and (.samples | type == "array" and length >= 2)
             and all(.samples[]; (.host_rss | positive) and (.unlock_rss | positive)
+                and (if $os == "linux" then
+                        (.host_hwm | positive) and (.unlock_hwm | positive)
+                     else
+                        has("host_hwm") and has("unlock_hwm")
+                        and .host_hwm == null and .unlock_hwm == null
+                     end)
                 and (.begin_ns | positive) and (.end_ns | positive) and .begin_ns <= .end_ns)
             and (.samples as $s | all(range(1; $s|length); $s[.-1].end_ns <= $s[.].begin_ns))
             and .host_peak == ([.samples[].host_rss] | max)

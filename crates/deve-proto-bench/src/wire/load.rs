@@ -25,6 +25,7 @@ use crate::{
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use deve_model::{DocId, NodeId, OpId, RepoId, wire::*};
+use deve_protocol::client::Response;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -144,11 +145,36 @@ struct Ended {
     watched: HashMap<u32, Watched>,
 }
 
+/// Keep the same sockets, streams and runtimes after the final catch-up.
+/// Waiting for the unlock *before* catch-up would hide subscriber lag.
+struct SeatAtRest {
+    host: client::Connected,
+    runtime: tokio::runtime::Runtime,
+}
+
+fn still_connected(seats: &mut [SeatAtRest], target: &Target, expected: usize) -> Result<usize> {
+    ensure!(seats.len() == expected, "some clients did not settle");
+    for seat in &mut *seats {
+        seat.runtime.block_on(bounded(async {
+            let call = Call::RepoStatus(Empty {});
+            let response = seat.host.client.call(&call).await?;
+            ensure!(
+                matches!(response, Response::Result(Reply::RepoStatus(status))
+                if status.repo == target.repo && status.instance.0 == target.instance
+                   && status.state == RepoState::Initialized),
+                "a workload connection lost the host"
+            );
+            Ok(())
+        }))?;
+    }
+    Ok(seats.len())
+}
+
 struct Client {
     start: std_mpsc::Sender<Run>,
     drafts: mpsc::UnboundedSender<Job>,
     feedback: Arc<Mutex<Feedback>>,
-    thread: thread::JoinHandle<Result<Ended>>,
+    thread: thread::JoinHandle<Result<(Ended, SeatAtRest)>>,
 }
 
 struct Seat {
@@ -189,7 +215,10 @@ async fn attend(seat: &mut Seat, ready: &std_mpsc::Sender<(u16, Initial)>) -> Re
 }
 
 /// The thread of one connection, with a runtime of its own.
-fn connection(mut seat: Seat, ready: std_mpsc::Sender<(u16, Initial)>) -> Result<Ended> {
+fn connection(
+    mut seat: Seat,
+    ready: std_mpsc::Sender<(u16, Initial)>,
+) -> Result<(Ended, SeatAtRest)> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -210,11 +239,17 @@ fn connection(mut seat: Seat, ready: std_mpsc::Sender<(u16, Initial)>) -> Result
         run.shared
             .fail(format!("client {}: {e:#}", connection.index));
     }
-    Ok(Ended {
-        index: connection.index,
-        tally: connection.tally,
-        watched: connection.watched,
-    })
+    Ok((
+        Ended {
+            index: connection.index,
+            tally: connection.tally,
+            watched: connection.watched,
+        },
+        SeatAtRest {
+            host: connection.host,
+            runtime,
+        },
+    ))
 }
 
 /// The connections, and each hot document's heads and length as they opened it.
@@ -272,11 +307,15 @@ struct Peak {
 }
 
 impl Peak {
+    fn record(&mut self, resident: u64, high_water: Option<u64>) {
+        self.resident = self.resident.max(resident);
+        self.high_water = self.high_water.max(high_water);
+        self.samples += 1;
+    }
+
     fn sample(&mut self, host: &Host) {
         if let Some(memory) = host.memory() {
-            self.resident = self.resident.max(memory.resident);
-            self.high_water = self.high_water.max(memory.high_water);
-            self.samples += 1;
+            self.record(memory.resident, memory.high_water);
         }
     }
 
@@ -290,6 +329,7 @@ struct Driven {
     clock: crate::spike2::shared::Clock,
     generators: Vec<GenReport>,
     ended: Vec<Ended>,
+    seats: Vec<SeatAtRest>,
     viewed: Vec<Viewed>,
     unpublished: usize,
     /// The cold opens handed to the connections.
@@ -470,9 +510,13 @@ fn drive(
         }
     }
     let mut ended = Vec::new();
+    let mut seats = Vec::new();
     for handle in connections {
         match handle.join() {
-            Ok(Ok(end)) => ended.push(end),
+            Ok(Ok((end, seat))) => {
+                ended.push(end);
+                seats.push(seat);
+            }
             Ok(Err(e)) => sh.fail(format!("{e:#}")),
             Err(_) => sh.fail("a connection panicked".into()),
         }
@@ -484,6 +528,7 @@ fn drive(
         clock: sh.clock,
         generators: reports.into_iter().flatten().collect(),
         ended,
+        seats,
         viewed,
         unpublished,
         cold_opens,
@@ -808,7 +853,27 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         cold: setup.cold.iter().map(|&id| NodeId(id)).collect(),
         frames,
     };
-    let driven = drive(&stage, clients, sh, &mut host, &mut peak)?;
+    let mut driven = drive(&stage, clients, sh, &mut host, &mut peak)?;
+    let connections = plan.people + plan.agents;
+    let mut unlock_readings = 0_u64;
+    let companion = joint.map(|joint| {
+        let measured = (|| -> Result<Value> {
+            ensure!(driven.failure.is_none(), "not run: the load failed");
+            let before = still_connected(&mut driven.seats, &target, connections)?;
+            let mut record = joint.measure(&artifact, &mut host, |rss, high| {
+                peak.record(rss, high);
+                unlock_readings += 1;
+            })?;
+            let after = still_connected(&mut driven.seats, &target, connections)?;
+            record["connections_before_unlock"] = json!(before);
+            record["connections_after_unlock"] = json!(after);
+            Ok(record)
+        })();
+        peak.sample(&host);
+        (joint, measured)
+    });
+    // Verification opens its own connection, even at the admission limit.
+    driven.seats.clear();
     let hot = stage.hot;
     let stage_docs = stage.cold;
     let watched: Vec<&Watched> = driven
@@ -841,7 +906,6 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
             Err(e) => (None, None, Some(format!("{e:#}"))),
         },
     };
-    let connections = plan.people + plan.agents;
     let host_cgroup = || attach.map(|pid| cgroup(&format!("/proc/{pid}/root")));
     let before_stress = host_cgroup();
 
@@ -908,6 +972,7 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
             "host_resident_peak": peak.resident,
             "host_high_water": peak.high_water,
             "readings": peak.samples,
+            "of_which_during_unlock": unlock_readings,
             "period_ms": SAMPLE.as_millis() as u64,
         },
         "findings": findings,
@@ -933,14 +998,6 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     // Before the last step, which can take the host with it, and in a
     // container the driver with the host.
     artifact::write(out, artifact.clone(), fields.clone())?;
-    let companion = joint.map(|joint| {
-        let measured = if load_ok {
-            joint.measure(&artifact, &mut host)
-        } else {
-            Err(anyhow!("not run: the load failed"))
-        };
-        (joint, measured)
-    });
     let mut stress_ok = false;
     let stressed = match &driven.failure {
         Some(_) => Err(anyhow!("not run: the load failed")),

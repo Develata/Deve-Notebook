@@ -202,7 +202,7 @@ fn load_runs_the_workload_through_the_host() {
 set -eu
 case "$1" in
     seal17) echo fixture > "$2" ;;
-    open17) test "$(cat "$2")" = fixture && exec sleep 0.3 ;;
+    open17) test "$(cat "$2")" = fixture && exec sleep 1 ;;
     *) exit 7 ;;
 esac
 "#,
@@ -231,6 +231,12 @@ esac
     let v: Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
     let j = artifact(&joint, "ipc_joint_unlock_measurement");
     assert_eq!(j["workload"]["log_n"], 17);
+    assert_eq!(j["connections_before_unlock"], 4);
+    assert_eq!(j["connections_after_unlock"], 4);
+    assert_eq!(
+        j["workload"]["unlock"],
+        "before releasing the workload connections"
+    );
     assert_eq!(
         j["inputs_sha256"]["owner_binary"],
         sha256_file(&helper).unwrap()
@@ -240,6 +246,20 @@ esac
     assert_ne!(j["host_pid"], j["unlock_pid"]);
     let samples = j["samples"].as_array().unwrap();
     assert!(samples.len() >= 2);
+    assert!(
+        v["memory"]["host_resident_peak"].as_u64().unwrap() >= j["host_peak"].as_u64().unwrap()
+    );
+    assert!(v["memory"]["readings"].as_u64().unwrap() >= samples.len() as u64);
+    assert_eq!(v["memory"]["of_which_during_unlock"], samples.len());
+    for sample in samples {
+        for high in ["host_hwm", "unlock_hwm"] {
+            if cfg!(target_os = "linux") {
+                assert!(sample[high].as_u64().unwrap() > 0);
+            } else {
+                assert_eq!(sample.get(high), Some(&Value::Null));
+            }
+        }
+    }
     let rss = |row: &Value, name: &str| row[name].as_u64().filter(|&x| x > 0).unwrap();
     assert_eq!(
         j["host_peak"],
@@ -626,9 +646,12 @@ fn idle_reads_memory_by_connection_and_times_commands_beside_transfers() {
     let readings = v["idle_memory"]["resident_bytes_by_connections"]
         .as_array()
         .unwrap();
-    assert_eq!(readings.len(), 5);
+    let connections = deve_protocol::limits::HostLimits::default().connections;
+    assert_eq!(v["connections"], connections);
+    assert_eq!(readings.len(), connections as usize + 1);
+    assert_eq!(v["samples"], readings.len());
     assert!(readings.iter().all(|r| r.as_u64().unwrap() > 0));
-    // The host's default is four connections.
+    // Even after measuring every slot, an extra connection must see the limit.
     let one_more = v["idle_memory"]["one_more"].as_str().unwrap();
     assert!(one_more.starts_with("refused"), "{one_more}");
     assert!(one_more.contains("connection limit"), "{one_more}");

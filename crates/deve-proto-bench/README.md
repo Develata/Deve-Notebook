@@ -949,13 +949,18 @@ target/release/wire load --corpus "$CORPUS" --work "$NEW_DIR" \
 - For H12 add `--key-evidence EXE --joint-out NEW_FILE` together. Build the owner
   example separately with `cargo build --locked --release -p deve --features owner --example key_evidence`.
   The driver calls `seal17` on a fresh file in the private work directory before the
-  workload. After it has checked the watched versions and imports it calls `open17`
-  once in another process, before stress. The example uses the public P4 fixtures and
+  workload. After all subscriptions have caught up, and before closing the same
+  workload connections, it calls `open17` once in another process. A `repo.status`
+  on each socket before and after the unlock checks both repository and instance.
+  Use two new output paths, also for a smoke. The example uses the public P4 fixtures and
   takes the OS account's normal unlock lock, even on a smoke. No owner key is needed.
 
 The H12 record repeats the load's build, host SHA-256, workload and command. It adds
 `inputs_sha256.owner_binary`, `owner_fixture` and `load` (the final load JSON), both
-PIDs and `workload.log_n`. Each item of `samples` holds `begin_ns` and `end_ns` on one
+PIDs, the two connection counts and `workload.log_n`. The load also counts these
+host readings in its peak. Both runners write `host-features.txt` (the server
+without default features on Linux, the default build on macOS).
+Each item of `samples` holds `begin_ns` and `end_ns` on one
 monotonic clock from owner launch and the paired `host_rss` and `unlock_rss` in bytes.
 Linux reads both `/proc/PID/status` files and records `host_hwm` and `unlock_hwm`
 separately. macOS uses one `ps` for both PIDs and leaves the high-water fields null.

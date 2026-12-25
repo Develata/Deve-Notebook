@@ -7600,7 +7600,7 @@ kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
-external = { artifact = "target/acceptance/{source_sha}/p6/{os}/ipc_joint_unlock_measurement.json", fields = ["source_sha", "toolchain", "inputs_sha256", "seed", "workload", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "host_peak", "unlock_peak", "joint_peak"] }
+external = { artifact = "target/acceptance/{source_sha}/p6/{os}/ipc_joint_unlock_measurement.json", fields = ["source_sha", "toolchain", "inputs_sha256", "seed", "workload", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "host_peak", "unlock_peak", "joint_peak", "connections_before_unlock", "connections_after_unlock"] }
 
 # P7 — Real CLI
 
