@@ -1,6 +1,6 @@
 # Phase 6a: `deve-editor`, the model of editing one document
 
-- **Status:** `E0` and `E1` are built ([record](#record-e1)). The code of `E1` has had no cross-model review. Three cross-model reviews of the interface found 14, 12 and 13 blockers, and this version answers the last ([record](#record-the-reviews-of-2026-12-25)). The owner decided its questions (D126), also that there is no fourth review: each rule of the editor that the third one changed has a test and a control, and the rules for the adapter wait for `E5`. The host interface below is the contract, and `E1` is its code.
+- **Status:** `E0` and `E1` are built ([record](#record-e1)). The code of `E1` had one cross-model review, which is answered ([below](#the-review-of-the-code)). That answer and the code of `E2` have had none. Three cross-model reviews of the interface found 14, 12 and 13 blockers, and this version answers the last ([record](#record-the-reviews-of-2026-12-25)). The owner decided its questions (D126), also that there is no fourth review: each rule of the editor that the third one changed has a test and a control, and the rules for the adapter wait for `E5`. The host interface below is the contract, and `E1` is its code.
 - **Phase:** 6a ([roadmap](../roadmap.md)). The sibling item for layout and rendering is `6a-render.md`.
 - **Base:** `main` at `4341751f6`, merged with `b8da0602c`.
 
@@ -481,7 +481,7 @@ They are ledger operations (D30): an undo is an op by its author, and takes back
 | **The connection is lost, or the host refuses without a record:** `Paused` | The open batch closes. What is pending stays in the view, marked. Nothing is submitted. | Read-only, with the text in place (ADR 0024) |
 | **It comes back:** `ReadWrite` | The host settles the edit in flight first. Then the queue goes on. | The mark disappears |
 | **Permission revoked, document in the trash, an old version:** `ReadOnly` | The queue becomes a draft. An edit in flight waits for its own end. If that is a refusal of any kind, both are one draft. | Read-only, with the draft |
-| **The document is gone or the host stopped for good:** `Closed` | Everything pending becomes a draft. The last screen stays readable. No more requests, except the backup of that draft. | The text, the draft, the reason |
+| **The document is gone or the host stopped for good:** `Closed` | Everything pending becomes a draft. The last screen stays readable. No more requests but backups, of that draft and of what the user then discards. | The text, the draft, the reason |
 | **An answer for an edit that is not in flight** | Takes the text as anyone's change | Nothing |
 | **The app is killed** | — | At the next start, all text but the last moment's as drafts, if the host writes backups |
 
@@ -890,7 +890,7 @@ The longer sessions also found three faults of the reference itself: what the ed
 
 **Ran:** the six [acceptance commands](#acceptance-commands), all without findings.
 
-**Not run:** a cross-model review of this code, the workspace gates (the orchestrator's) with their Linux clippy, the tests on Linux, wasm or iOS (the last two were only checked by the compiler), and anything against a real host.
+**Not run then:** a cross-model review of this code (it came [later](#the-review-of-the-code)), the workspace gates (the orchestrator's) with their Linux clippy, the tests on Linux, wasm or iOS (the last two were only checked by the compiler), and anything against a real host.
 
 **Negative controls,** each a change in a throwaway copy, 2026-12-25, against the crate at `44e22583e`. B is the first review, S a lesser finding of it, C the second review, D the third, E1 what this part adds.
 
@@ -1029,6 +1029,86 @@ The longer sessions also found three faults of the reference itself: what the ed
 127 of 128 are caught at `44e22583e`. After `396979784`, the controls for batches ran again, and one more for its change. All of them are caught, so it is 128 of 129.
 
 **Findings without a control:** C1, D1, D4, D6, D7 and D13 are limits, and D7 has a test. C5 is gone, and D11 needed no change. C8, C9, D3 and D12 are rules for the adapter, which is `E5`. Until then the engine checks stand in for C8 and C9. The controls for D8 and D10 and one for C11 change the adapter of the crash test, which is test code. `E5` has to repeat them against the real adapter.
+
+### The review of the code
+
+A cross-model review read `1bb05d683` on 2026-12-25 and named 15 blockers and three smaller findings. It ran nothing. The orchestrator ruled on each. The answer sits on top of `E2`, which was built while the review ran. **Commits:** `7af654730` (B14) and `54f775caa` (the rest); B7 was found again on the way to `E2` and is `d35ab6778`.
+
+| Finding | What it is | Answer |
+|---|---|---|
+| B1 | One write can bring an edit that was given up to the disk behind a newer one, before either was sent. After a kill only the newer one had the mark. | Fixed: in a backup, an edit that was given up has the mark by itself. The price: it keeps the mark even if the host has refused it. |
+| B2 | A draft whose edits cancel out is not kept | Stays, and is [stated](#drafts) |
+| B3 | A replacement that comes late lands behind what was typed on it: `lohel` | Fixed, and the reference in `tests/algebra.rs` with it |
+| B4 | An earlier text that only deleted was used up without a word | Fixed: `InputError::OnlyDeleted`, and it stays |
+| B5 | "One second" is not a bound, since the interval can be set | The text says so now |
+| B6 | A batch that was due left before the editor looked at `Closed`, `ReadOnly`, `Paused`, a gap or the user who gives up | Fixed: the word counts first |
+| B7 | A deletion that is refused or changes nothing ended the batch, and nobody called again | Fixed before, with `E2` |
+| B8 | An undo went out for a step that was not there, and a redo for an undo that was not there | Fixed: they are dropped with a notice (`Reason::NothingLeft` is new) |
+| B9 | A redo took the first undone step, not the last undo | Fixed, and the reference in `tests/replay/world.rs` with it |
+| B10 | An edit that was given up and is below the undo is taken back too | The text is limited to the order that it is true for. The other order has a test. The answer of the host is written by hand there: that the ledger takes back both batches follows from S2 §2.4 and was not run. |
+| B11 | A selection that lies behind the text selected the last letter | Fixed |
+| B12 | A name that comes back with another letter is not always found | [Stated](#which-character-is-which). A check would be a second pass over every report, and would still not see a name that went with an earlier one. |
+| B13 | Near 2^32 scalars an answer can be refused although it fits | [Stated](#drafts) |
+| B14 | The costs were wrong | The [table](#cost) is corrected. Edits are joined two neighbours at a time, and the steps that wait are a set. |
+| B15 | A backup also has what was deleted | The [bound](#what-a-crash-can-lose) is corrected |
+| Smaller | An undo that is refused hurries no backup | The text says so now |
+| Smaller | The margin of a word near the longest text overflows | Fixed |
+| Smaller | A clock at the end of `u64` gives one time for ever | No change |
+
+**The answer to B3 is wider than the finding.** The finding is about a replacement that has lost all it replaced. The same fault is there for text that replaced nothing itself, when others replaced what was around it. And a rule for replacements alone would tear one marked text apart: with `P` inserted and `d → X` in one edit, and all of `abcde` replaced by `R`, it gives `PRX`. So everything of a marked edit that lies in a stretch that others replaced goes behind it: `RPX`. No text is lost either way.
+
+**Tests:** each fix of a behaviour has one that failed first. Two of the 12 new ones passed at once: the other order of B10, and a word that finds the session over by the clock. Others have more cases. The crate has 148 now. The random sessions changed: a word of the host now also comes at a time when something else is due, and there are 2,400 sessions that are mostly undos and redos. The corrected reference refused the old code. 40,000 longer sessions and 30,000 more of undos ran once with other seeds at `54f775caa`, without a finding.
+
+**A row that was wrong, found on the way:** a pending replacement keeps its place as long as the *first* character that it replaces is left, not any of them ([table](#positions)). The code and its reference agree on this. Only the text was wrong.
+
+**Controls,** against `54f775caa`. "Sessions" are the random ones. The last nine are controls of `E1` whose lines are others now.
+
+| Finding | Change | Caught by |
+|---|---|---|
+| B1 | A given-up edit has no mark in the file | the sessions, the undo sessions, the command sessions, `a_text_that_was_given_up_keeps_its_mark_behind_a_newer_one` |
+| B1 | Every draft has the mark | the sessions, the undo sessions, the command sessions, `a_crash_loses_only_the_last_moment`, and 2 more |
+| B1 | The edit in flight has the mark too | the sessions, the undo sessions, the command sessions |
+| B1, adapter | A mark in the file does not count | `a_text_that_was_given_up_keeps_its_mark_behind_a_newer_one` |
+| B3 | A late text is put behind the rest | algebra, `the_rest_stays_behind_a_replacement_that_came_late`, `the_rest_stays_behind_a_text_that_came_with_a_replacement` |
+| B3 | The queue goes behind a replacement as well | algebra, `two_replacements_of_one_word` |
+| B4 | A deletion is used up | `an_earlier_deletion_stays_until_it_is_discarded` |
+| B4 | A deletion is put in without a word | `an_earlier_deletion_stays_until_it_is_discarded` |
+| B6 | What is due counts before the host's word | the sessions, the undo sessions, the command sessions, `a_word_of_the_host_comes_before_what_is_due` |
+| B6 | What is due counts before giving up | the sessions, the undo sessions, the command sessions, `a_word_of_the_host_comes_before_what_is_due` |
+| B6 | A word to a closed session saves nothing | `a_late_word_finds_the_session_over` |
+| B6 | Giving up a closed session saves nothing | `a_late_word_finds_the_session_over` |
+| B6 | A key joins a batch that is over | the sessions, the undo sessions, the command sessions, `an_edit_that_was_given_up_is_not_undone_with_its_step`, and 15 more |
+| B7 | A deletion of nothing ends the batch | `a_command_with_nothing_to_do_does_nothing`, `a_refused_deletion_leaves_the_batch_open` |
+| B8 | A redo outlives its undo | the sessions, the undo sessions, the command sessions, `a_redo_does_not_outlive_its_undo` |
+| B8 | Nothing leaves the queue | the sessions, the undo sessions, the command sessions, `a_redo_does_not_outlive_its_undo`, `an_undo_does_not_outlive_its_step` |
+| B8 | All undos leave the queue | the sessions, the undo sessions, the command sessions |
+| B8 | The user is not told | the sessions, the undo sessions, the command sessions, `a_redo_does_not_outlive_its_undo`, `an_undo_does_not_outlive_its_step` |
+| B8 | A refused undo leaves its redo | the sessions, the undo sessions, the command sessions, `a_redo_does_not_outlive_its_undo` |
+| B8 | What others have done has another reason | `an_undo_does_not_outlive_its_step` |
+| B8 | A lost undo gives its redo another reason | `a_redo_does_not_outlive_its_undo` |
+| B9 | A redo takes the first undone step | the undo sessions, `a_redo_takes_back_the_last_undo` |
+| B9 | A redo takes the last undone step | the sessions, the undo sessions, the command sessions, `undos_go_back_and_redos_come_forward` |
+| B9 | A redo goes over a new text | the sessions, the undo sessions, the command sessions, `a_lost_undo_can_be_tried_again_behind_new_text` |
+| B11 | A selection can be behind the text | `a_selection_has_whole_clusters` |
+| B14 | An odd edit is lost | the sessions, the undo sessions, the command sessions, `a_crash_loses_only_the_last_moment` |
+| Margin | The end is added | `the_margin_ends_where_positions_end` |
+| Margin | One too few at the end | `the_margin_ends_where_positions_end` |
+| Margin | One too few at the start | `the_margin_ends_where_positions_end` |
+| `E1`, again | Others' text goes first in a shared gap | algebra, `a_caret_stays_with_queued_text`, `both_parts_of_a_draft_go_back`, `every_state_meets_every_event`, and 4 more |
+| `E1`, again | A queued replacement goes before others' text | algebra, `a_queued_replacement_keeps_its_place`, `a_draft_goes_back_where_it_was` |
+| `E1`, again | A backup does not have the mark | the sessions, the undo sessions, the command sessions, `a_mark_survives_a_refusal_and_a_crash`, and 2 more |
+| `E1`, again | Undos that leave with the queue are used up | the sessions, the undo sessions, the command sessions, `half_a_step_can_be_undone`, and 3 more |
+| `E1`, again | A step of which nothing is left can be undone | the sessions, the undo sessions, the command sessions, `a_batch_that_others_have_done_ends_its_step`, `an_undo_does_not_outlive_its_step` |
+| `E1`, again | A put-back with nothing to do can be undone | the sessions, the undo sessions, the command sessions |
+| `E1`, again | A lost redo hides the undo behind it | the sessions, the undo sessions, the command sessions, `a_redo_does_not_outlive_its_undo`, `an_undo_does_not_outlive_its_step` |
+| `E1`, again | A refused undo can be tried again | the sessions, the undo sessions, the command sessions, `a_lost_undo_can_be_tried_again`, `a_redo_does_not_outlive_its_undo` |
+| `E1`, again | Giving up after the end changes the screen | `nothing_changes_the_last_screen` |
+
+All 38 are caught. Two more were tried for B11, which left out one end each. They change nothing: with one end in the text, the other is moved to a cluster's edge and so to the end. Five controls of `E1` that only the random sessions had caught ran again, since the sessions changed: all are caught. The other controls of `E1` did not run again.
+
+**Ran:** the six [acceptance commands](#acceptance-commands) at `54f775caa`, all without findings.
+
+**Not run:** a review of these fixes, the workspace gates, the tests on Linux, and anything against a real host.
 
 ## Record: `E2`
 
