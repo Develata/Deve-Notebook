@@ -5,8 +5,8 @@ use crate::session::{
 };
 use crate::two_hosts::Memory;
 use deve_editor::{
-    Action, Answer, ChangeError, Changes, Code, Confirmed, Editor, Half, HostEvent, InputError, Kept, Names,
-    Pos, Reason, Request, Revision, Selection, Splice, Start, StepId, Swap, Then,
+    Action, Answer, ChangeError, Changes, Code, Confirmed, Editor, Half, HostEvent, InputError,
+    Kept, Names, Pos, Reason, Request, Revision, Selection, Splice, Start, StepId, Swap, Then,
 };
 
 /// An editor and a host that answers when it is told to.

@@ -5,9 +5,11 @@
 //! - `life`: every state of an edit against every event, and single cases.
 //! - `crash`: the client dies at every moment, and starts again from its disk.
 //! - `typing`: batches, steps, limits and the clock.
+//! - `commands`: what a key or a menu does.
 //! - `two_hosts`: one input stream, and a second host that refuses a write
 //!   (ADR 0026, proof 1).
 
+mod commands;
 mod crash;
 mod ledger;
 mod life;

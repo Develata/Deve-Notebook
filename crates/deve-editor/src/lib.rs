@@ -22,14 +22,18 @@ mod confirmed;
 mod edit;
 mod editor;
 mod host;
+mod lines;
 mod names;
 mod position;
 mod rebase;
 mod text;
+mod units;
 
 pub use changes::{Builder, ChangeError, Changes, Hunk, Splice};
 pub use confirmed::Confirmed;
-pub use editor::{Draft, DraftId, Editor, Half, InputError, Part, Pending, Reason, Start, Timing};
+pub use editor::{
+    CaretTo, Draft, DraftId, Editor, Half, InputError, Part, Pending, Reason, Start, Timing,
+};
 pub use host::{
     Access, Action, Answer, Code, EditId, HostEvent, Kept, Request, Revision, StepId, Swap, Then,
     Words,
@@ -38,3 +42,4 @@ pub use names::{Name, NameRun, Names, RunId};
 pub use position::{Byte, Pos, Role, Selection};
 pub use rebase::{First, Rebased, rebase};
 pub use text::{Text, TextBuilder, TextError};
+pub use units::{Direction, Unit};

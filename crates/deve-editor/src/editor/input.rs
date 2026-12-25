@@ -3,7 +3,7 @@
 use super::{Draft, Editor, Reason};
 use crate::edit::{Edit, FITS, Work};
 use crate::host::{Access, StepId};
-use crate::{ChangeError, Changes, Pos, Selection, Splice};
+use crate::{ChangeError, Changes, Pos, Selection, Splice, TextError};
 
 /// Why the editor does not take an input. Nothing has changed then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -24,9 +24,15 @@ pub enum InputError {
     /// The draft or its part is not there any more.
     #[error("the draft is not there any more")]
     NoDraft,
+    /// The command was computed for another version of the view.
+    #[error("the text has changed since the command was computed")]
+    Stale,
     /// The places are not in the text, or not in order.
     #[error(transparent)]
     Change(#[from] ChangeError),
+    /// A place in bytes is not one in the text.
+    #[error(transparent)]
+    Place(#[from] TextError),
 }
 
 /// Two kinds of typing that are never one edit, so that the history has every
@@ -77,7 +83,7 @@ impl Editor {
         self.settle_down();
     }
 
-    /// The user types or pastes a text over the selection.
+    /// The user types a text over the selection.
     pub fn insert(&mut self, now: u64, text: &str) -> Result<Changes, InputError> {
         self.pass(now);
         let kind = match text.is_empty() {
@@ -200,7 +206,7 @@ impl Editor {
     }
 
     /// The user changes the text. `then` gives the selection after it.
-    fn write(
+    pub(super) fn write(
         &mut self,
         how: How,
         splices: &[Splice],

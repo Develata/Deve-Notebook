@@ -5,11 +5,13 @@
 //! and the queue `Q` behind it. The rules are in `docs/work/6a-editor.md`.
 
 mod backup;
+mod commands;
 mod drafts;
 mod events;
 mod input;
 mod steps;
 
+pub use commands::CaretTo;
 pub use drafts::{Draft, DraftId, Half, Part};
 pub use input::InputError;
 

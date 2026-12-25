@@ -4,6 +4,8 @@
 //! which the session never sees. From the ledger, the world knows which idents
 //! the screen must show, and compares.
 
+mod commands;
+
 use crate::ledger::{CharId, Kind, Ledger, OpId, Version};
 use crate::session::{
     BACKUP_AFTER, Life, SNAPSHOT_WITHIN, Session, Submission, paused, read_only, read_write,
@@ -19,6 +21,8 @@ pub type Draw = (u8, u16, u16);
 
 const USER: u8 = 1;
 const LETTERS: [char; 4] = ['a', 'b', '数', '\u{301}'];
+/// Line breaks that join and part.
+pub const BREAKS: [char; 4] = ['a', '\n', '\r', '\u{301}'];
 
 type Ident = u32;
 
@@ -135,6 +139,8 @@ pub struct World {
     commits: Vec<Version>,
     session: Session,
     transit: Option<Transit>,
+    /// What everybody types.
+    alphabet: [char; 4],
     /// The letter of each ident, and the ident of each character.
     letters: Vec<char>,
     idents: BTreeMap<CharId, Ident>,
@@ -188,12 +194,17 @@ pub struct World {
 
 impl World {
     pub fn new(len: u32) -> Self {
+        Self::with(len, LETTERS)
+    }
+
+    pub fn with(len: u32, alphabet: [char; 4]) -> Self {
         let empty = Confirmed::new("".try_into().unwrap(), Names::default()).unwrap();
         let mut world = Self {
             ledger: Ledger::default(),
             commits: vec![Version::new()],
             session: Session::open(&empty, 0),
             transit: None,
+            alphabet,
             letters: Vec::new(),
             idents: BTreeMap::new(),
             view: Vec::new(),
@@ -240,7 +251,7 @@ impl World {
         let first = self.letters.len() as u32;
         let letters = (0..count).map(|index| {
             let draw = (u32::from(draw) / 4 + index * 5) % 11;
-            LETTERS[[0, 1, 2, 0, 1, 0, 0, 2, 1, 0, 3][draw as usize]]
+            self.alphabet[[0, 1, 2, 0, 1, 0, 0, 2, 1, 0, 3][draw as usize]]
         });
         self.letters.extend(letters);
         (first..first + count).collect()
