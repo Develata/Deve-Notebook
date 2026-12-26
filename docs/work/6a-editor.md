@@ -406,10 +406,10 @@ While an edit is in flight, other people's changes wait. So the time must be bou
 
 | Delay | What ends it |
 |---|---|
-| The network or the host is silent | The adapter has a deadline for every call and for opening a stream. After it, the adapter drops the connection and says `Paused`. After reconnecting it sends the same bytes again. |
+| The network or the host is silent | After 10 s without an answer to a call, or to the opening of a stream, the adapter says `Paused` and goes on waiting on the same connection (D143). A new one would not wake a host that hangs, and would take another of its places. "Try now" drops the connection. After reconnecting, for this or another reason, the adapter asks `request.status`, and on `unknown` it sends the same bytes again. |
 | The host answers with an error and records nothing: no clock, no key, no session, a conflict, a request that is not valid ([S2](2-s2.md) §1.5, every row without a record) | `Paused` with the code. Where it can help, the adapter sends the same bytes again: when the user says so, after a reconnect, and by itself with growing pauses (["Deve's adapter"](#deves-adapter)). If this never succeeds, the user gives the edit up. |
 | The event with the answer is lost in a gap | `Resync` names the edit, and the snapshot answers for it. |
-| The snapshot does not come: the stream is reset again and again, for example with `SnapshotTooLarge` | The time for a snapshot, which no reset and no pause begins again. Then the session ends, with drafts. |
+| The snapshot does not come: the stream is reset again and again, for example with `SnapshotTooLarge` | The time for a snapshot, which no reset and no pause begins again. Then the session ends, with drafts. After a second `SnapshotTooLarge` it ends at once (D143), since the next snapshot would be as large. |
 | The answer changes nothing, so no commit comes | The adapter answers at the editor's own revision ("Finding its own commit"). |
 
 Under `Paused` the held changes stay held, and the document is read-only, with a banner. `H` is one composed change set, and its size is that of the text it inserts.
@@ -535,9 +535,9 @@ It lives outside this crate and maps the interface to `deve-protocol`. This sect
 | A receipt with `committed` | the answer, as soon as the edit's text is there (next paragraph) | settled |
 | A receipt with `rejected` | first the rejected record on the disk, then `Refused` with `Draft` | settled. The record is S2's duty, with or without backups. |
 | `RequestConflict`, `DigestMismatch`, or the request is not valid (`InvalidParams`, `SplicesOutOfOrder`, `RequestTooLarge`) | `Paused` with the code. The edit stays in flight until the user gives it up. The user sees it as a defect. | open, and not sent again, since the same bytes would fail again (rule 5). For a conflict the user can discard it, with a rejected record (S2 §1.8, D51). |
-| The host signs with another key now | `Unknown`, unless `request.status` under the old key gives a receipt | given up, as `request abandon` does it: D51 if the old key is gone, D116 (8) if the host does not know the request |
+| The host signs with another key now | `Unknown` | given up, as `request abandon` does it when the old key is gone (D51). Nothing is asked (D143): the client cannot act for the old key, and `unknown` under the new one would mean nothing. |
 | Any other error: `ClockUnavailable`, `SignRefused`, `DeviceKeyUnavailable`, `CommandNeedsHostSession`, `AuthorNotBound`, a transfer in parts that broke off | `Paused` with the code. The edit stays in flight. | open. The same bytes go again. |
-| No answer, or a lost connection | `Paused` | open. After reconnecting, `request.status`, and on `unknown` the same bytes. |
+| No answer for 10 s, or a lost connection | `Paused` | open. While the connection stands, the adapter waits (D143). After reconnecting, `request.status`, and on `unknown` the same bytes. |
 | The host is gone for good, or the stream ends with an error that a new one repeats | `Closed` | open |
 
 The user can give up at any time (`Abandon`). For the adapter that changes nothing: it goes on with the request.
@@ -573,7 +573,7 @@ These cases were run against the real engine (`deve-core` over `deve-ledger`, [r
 
 **Exactly once has a limit: the history that the ledger still has.** The host's record of a request makes a resend harmless. If the ledger is restored to a point before the request, the record is gone, and the resend is carried out on the text as it is now. Then it can build other ops than the first time. The engine shows it: `ab → xb` is lost to a restore, then someone inserts `Y` before the `a`, and the resend gives `Yxb` with other `OpId`s. If a third device still has the first ops and delivers them, the text is `xYxb`. The CLI's journal has the same limit (D101), and this document adds no mechanism against it. Nothing is lost, and the user sees both.
 
-**The marks after a crash have the same limit.** They hold if the ledger was not restored between the last backup and the next start. A restore removes the record of an edit, and another device can bring its ops back. The host then answers `unknown`, and a text can be offered as not in the document although it is there.
+**The marks after a crash have the same limit.** "Not in the document" is reliable only if the ledger was not restored from a backup between the sending of the edit and the next start (D143). A restore removes the record of an edit, and another device can bring its ops back. The host then answers `unknown`, and a text can be offered as not in the document although it is there.
 
 **After a restore a refusal can be wrong about the text.** An edit is committed and its answer is lost. The ledger is restored to a point before it, and another device brings the edit's ops back. Then the document goes to the trash, and the resend is refused, with a record. That is true of the request the host has now. But the editor offers the text as not in the document, and it is there. The adapter never learned the ops' `OpId`s, so it cannot ask. The user sees both when the document comes back.
 
@@ -587,6 +587,8 @@ These cases were run against the real engine (`deve-core` over `deve-ledger`, [r
 | `unknown`, with a digest | marked |
 | `unknown`, without a digest, and no entry before it was `unknown` | marked |
 | Every other `unknown` | not in the document |
+
+**With another store or another key of the host nothing is asked,** and every entry with a `RequestId` is marked (D143). The file names the store and the key it was written under. Under another key the host answers `unknown` also for what it committed. So the table, and the bound of one text below, are for the same store and the same key.
 
 **A mark that is in the file stays,** in every row but the first. The editor writes one for each edit that the user gave up, because nobody waits for its answer any more. So one that the host has refused also comes back marked: the adapter cannot tell this mark from that of an earlier edit with the same text.
 

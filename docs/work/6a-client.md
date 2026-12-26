@@ -1,7 +1,7 @@
 # Phase 6a: `deve-client`, one client's connection to a host
 
-- **Status:** contract, second version, after Codex's review of `85ef3c1b4` ([what it changed](#review-of-2026-12-26)). No code yet. O1 to O4 of the [open points](#open-points) wait for the owner.
-- **Phase:** 6a. Decided by D141; the reason for the crate is in `6a.md`. This is the shared client crate of [ADR 0024](../adr/0024-remote-client-mode.md), decision 2. Its first module is `E5` of [`6a-editor.md`](6a-editor.md).
+- **Status:** contract, second version, after Codex's review of `85ef3c1b4` ([what it changed](#review-of-2026-12-26)). No code yet. The owner decided O1 to O4 of the [open points](#open-points) and three more changes of `6a-editor.md` (D143).
+- **Phase:** 6a. Decided by D141 and D143; the reason for the crate is in `6a.md`. This is the shared client crate of [ADR 0024](../adr/0024-remote-client-mode.md), decision 2. Its first module is `E5` of [`6a-editor.md`](6a-editor.md).
 - **Not repeated here:** what an answer of the host means for an edit, how an edit finds its own commit, names, resets and the marks after a crash are in [`6a-editor.md`, "Deve's adapter"](6a-editor.md#deves-adapter). The retry rules are [S2](2-s2.md) §1.7, the recovery order is [P6](2-p6.md#failures-part-8), the messages are the [wire document](2-p6-wire.md). This file says who does it, in which state, and at what cost. It covers host-signed mode only (D126 (9)): the client holds no key.
 
 ## What it owns
@@ -172,12 +172,12 @@ The tests are new files in `apps/deve/tests` against the real host, with the rel
 
 ## Open points
 
-| | Question | Recommendation |
+| | Question | Answer |
 |---|---|---|
-| **O1** | One connection per repository and process, or one per open document? | **One, shared.** A connection has room for four streams (8 MiB of windows, 2 MiB at least each), so four open documents, or three beside the file tree of 6b; a fifth is refused with a code. Both numbers are provisional limits of P6. Tabs that are not on screen can give their stream up later (6b). The price: while one document's call waits, the others see no change, since `deve-protocol`'s client has one call at a time. The host would take eight. One call that hangs pauses all of them (O2). One per document has no such wait, but reserves 25.8 MB each on the host and takes them from its 12. |
-| **O2** | `6a-editor.md` says that a call without an answer in time drops the connection. A dropped connection keeps its place on the host until its calls are done, so a client that reconnects during one slow write can fill all 12. Change it? | **Yes: keep waiting,** with `Paused` after 10 s, and let "try now" drop the connection, with 10 s before the next. A local host that dies closes the socket. One that hangs is not woken by a second connection, which only takes a place. Codex objects to waiting without an end. A silent network peer is for the WebSocket item. |
-| **O3** | Who writes the rejected record of S2? `rejected/` and its format belong to the CLI's journal, on Unix only. | **This crate, in its own directory.** `deve request list` does not show it. Not taken: the format moved into a shared crate, which couples two stores for the sake of a list. |
-| **O4** | D141 names two dependencies. The table above has five more. | **Read D141 as "of Deve's crates that hold behaviour"** and accept the table. |
+| **O1** | One connection per repository and process, or one per open document? | **Decided (D143): one, shared.** A connection has room for four streams (8 MiB of windows, 2 MiB at least each), so four open documents, or three beside the file tree of 6b; a fifth is refused with a code. Both numbers are provisional limits of P6. Tabs that are not on screen can give their stream up later (6b). The price: while one document's call waits, the others see no change, since `deve-protocol`'s client has one call at a time. The host would take eight. One call that hangs pauses all of them (O2). One per document has no such wait, but reserves 25.8 MB each on the host and takes them from its 12. |
+| **O2** | `6a-editor.md` says that a call without an answer in time drops the connection. A dropped connection keeps its place on the host until its calls are done, so a client that reconnects during one slow write can fill all 12. Change it? | **Decided (D143): yes, keep waiting,** with `Paused` after 10 s, and let "try now" drop the connection, with 10 s before the next. A local host that dies closes the socket. One that hangs is not woken by a second connection, which only takes a place. Not taken: Codex's proposal of a deadline that drops the connection by itself. A silent network peer is for the WebSocket item. |
+| **O3** | Who writes the rejected record of S2? `rejected/` and its format belong to the CLI's journal, on Unix only. | **Decided (D143): this crate, in its own directory.** `deve request list` does not show it. Not taken: the format moved into a shared crate, which couples two stores for the sake of a list. |
+| **O4** | D141 names two dependencies. The table above has five more. | **Decided (D143):** the table is accepted. D141 is read as "of Deve's crates that hold behaviour". |
 | **O5** | Heads paging and `ends` are needed here and in the CLI. | **Decided** by the ordering session: both move to `deve-protocol::client`, in a commit of its own before this crate's first code, over `ErrorCode::disposition`. |
 | **O6** | No push tells that a document went to the trash or a grant was revoked. | **Leave it in 6a:** the next edit is refused, unless another grant allows it, and its text becomes a draft. 6b opens the tree's stream anyway. Not blocking. |
 
@@ -191,6 +191,6 @@ Codex (`85ef3c1b4`) named eight blockers, three smaller points and one thing to 
 ## Docs this item updates
 
 - `docs/acceptance/flows.toml`: the rows, once `6a.md` is there. The four `editor_adapter_*` rows become due with `6a-client`, since `6a-editor` cannot close them.
-- `6a-editor.md`, whose accepted text this contract would change in four places: a silent host (O2); no `request.status` under an old key; every entry with a request marked after a change of store or key; and `SnapshotTooLarge`, which closes the document at the second time and not when the time for a snapshot is over.
-- S2 §1.8, one sentence: the rejected record of an editor's request is kept by its client (O3).
+- `6a-editor.md`, whose accepted text D143 changes in four places, in the same commit as the decided points here: a silent host (O2); no `request.status` under an old key; every entry with a request marked after a change of store or key; and `SnapshotTooLarge`, which closes the document at the second time and not when the time for a snapshot is over.
+- S2 §1.8, one sentence, in that commit too: the rejected record of an editor's request is kept by its client (O3).
 - This file: each part's record.
