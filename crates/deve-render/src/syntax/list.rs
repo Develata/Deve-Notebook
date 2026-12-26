@@ -16,11 +16,15 @@ pub enum ListAction {
     Exit,
 }
 
+/// The greatest number of an item. A marker has at most nine digits.
+const LAST: u32 = 999_999_999;
+
 impl Document {
     /// Plan a structural Enter on an item whose marker begins a line,
     /// possibly indented. The caret is at or after the end of its marker.
-    /// Continue copies the written prefix, clearing a check. It leaves other
-    /// numbers and the text following the caret alone.
+    /// Continue copies the written prefix, clearing a check. An ordered item
+    /// gets the number after the one that is written here, with its zeros. It
+    /// leaves other numbers and the text following the caret alone.
     ///
     /// # Errors
     ///
@@ -89,6 +93,15 @@ impl Document {
                 if task {
                     let at = preferred.len() + base + 1;
                     insertion.replace_range(at..at + 1, " ");
+                }
+                let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+                let digits = line[indent..].bytes().take_while(u8::is_ascii_digit);
+                let digits = indent..indent + digits.count();
+                if let Ok(number) = line[digits.clone()].parse::<u32>() {
+                    let next = (number + 1).min(LAST);
+                    let next = format!("{next:0width$}", width = digits.len());
+                    let at = preferred.len() + digits.start;
+                    insertion.replace_range(at..at + digits.len(), &next);
                 }
                 plan.replace(at..at, insertion);
             }

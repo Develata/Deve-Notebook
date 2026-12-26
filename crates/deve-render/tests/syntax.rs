@@ -156,11 +156,20 @@ fn rich_003_continue_then_clear_the_empty_marker() {
 }
 
 #[test]
-fn structural_enter_keeps_the_other_bytes_and_does_not_renumber() {
+fn structural_enter_counts_on_and_keeps_the_other_bytes() {
     for (left, right, inserted) in [
         ("+ one", "🙂\rnext", "\r+ "),
         ("* [X] a", "bc", "\n* [ ] "),
-        ("007)  a", "b\r\n008)  c", "\r\n007)  "),
+        // The next number, whatever stands below.
+        ("1. a", "", "\n2. "),
+        ("1. a\n1. b", "\n1. c", "\n2. "),
+        ("007)  a", "b\r\n008)  c", "\r\n008)  "),
+        ("- a\n\n  9. [x] b", "\n  10. c", "\n  10. [ ] "),
+        ("099. a", "", "\n100. "),
+        ("0. a", "", "\n1. "),
+        ("999999998. a", "", "\n999999999. "),
+        // A longer number begins no item.
+        ("999999999. a", "", "\n999999999. "),
         ("- a\n  - b", "c", "\n  - "),
         ("h\r\n\r\n- a", "b\n\n", "\r\n- "),
     ] {

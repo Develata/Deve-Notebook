@@ -2,10 +2,11 @@
 //! A trial is private. Only edits in the original coordinates can escape.
 
 mod join;
+mod spaces;
 
 use std::ops::Range;
 
-use super::{Plan, SkipReason, Skipped, SyntaxError};
+use super::{Plan, SkipReason, Skipped, SyntaxError, block_at};
 use crate::{
     Document,
     source::model::{Kind, What},
@@ -13,8 +14,21 @@ use crate::{
 use join::{Gap, Joined};
 
 impl Document {
+    /// [`Self::convert_delimiters_with`] for a host that does not say which
+    /// macros it has. Any command may be one of them, so no formula with a
+    /// command is joined.
+    ///
+    /// # Errors
+    ///
+    /// The same.
+    pub fn convert_delimiters(&self, scope: Option<Range<usize>>) -> Result<Plan, SyntaxError> {
+        self.convert(scope, None)
+    }
+
     /// Plan the equals-line join and conversion to dollar delimiters.
     /// None selects the whole document. Some selects exactly those bytes.
+    /// `macros` is that of the [`Settings`](crate::Settings). A formula with a
+    /// command that it mentions is not joined.
     /// [Plan::skipped] gives the original ranges of partial or failed changes.
     ///
     /// # Errors
@@ -22,18 +36,30 @@ impl Document {
     /// [SyntaxError::Range] for invalid offsets. [SyntaxError::NonIdempotent]
     /// if the formulas compete for the same bytes or the mapped selection
     /// would change again on a second run.
-    pub fn convert_delimiters(&self, scope: Option<Range<usize>>) -> Result<Plan, SyntaxError> {
+    pub fn convert_delimiters_with(
+        &self,
+        scope: Option<Range<usize>>,
+        macros: &str,
+    ) -> Result<Plan, SyntaxError> {
+        self.convert(scope, Some(macros))
+    }
+
+    fn convert(
+        &self,
+        scope: Option<Range<usize>>,
+        macros: Option<&str>,
+    ) -> Result<Plan, SyntaxError> {
         let scope = scope.unwrap_or(0..self.text().len());
         self.text().get(scope.clone()).ok_or(SyntaxError::Range)?;
         if scope.is_empty() {
             return Ok(Plan::new(self));
         }
-        let (mut plan, next) = pass(self, &scope)?;
+        let (mut plan, next) = pass(self, &scope, macros)?;
         if let Some(next) = next {
             // No edit crosses the selection. Conversion never grows the text.
             let removed = self.text().len() - next.text().len();
             let mapped = scope.start..scope.end - removed;
-            if pass(&next, &mapped)?.1.is_some() {
+            if pass(&next, &mapped, macros)?.1.is_some() {
                 return Err(SyntaxError::NonIdempotent);
             }
         }
@@ -123,10 +149,19 @@ impl Change<'_> {
     }
 }
 
-fn pass(doc: &Document, scope: &Range<usize>) -> Result<(Plan, Option<Document>), SyntaxError> {
+/// How many formulas of one block can fail one by one. Each costs a parse of the
+/// document, so there is an end to it: then all that still fail are withdrawn
+/// together, and if others fail after that, the command is refused.
+const ROUNDS: usize = 64;
+
+fn pass(
+    doc: &Document,
+    scope: &Range<usize>,
+    macros: Option<&str>,
+) -> Result<(Plan, Option<Document>), SyntaxError> {
     let mut plan = Plan::new(doc);
     let original = formulas(doc);
-    let joined = Joined::select(doc, &original, scope, &mut plan)?;
+    let joined = Joined::select(doc, &original, scope, macros, &mut plan)?;
     let read;
     let candidates = if let Some(temp) = &joined.doc {
         read = formulas(temp);
@@ -158,14 +193,18 @@ fn pass(doc: &Document, scope: &Range<usize>) -> Result<(Plan, Option<Document>)
         return Ok((plan, joined.doc));
     }
 
-    // R1 parses a batch in the original surroundings. If some candidates
-    // fail, recheck the survivors without the failed changes.
-    let mut reduced = false;
-    loop {
+    // R1 parses a batch in the original surroundings. The new dollars of a
+    // failed candidate can take those of the candidates after it. So only the
+    // first failure of each block is withdrawn, and the rest are tried again.
+    //
+    // A second run begins with the text of the first round, so it withdraws the
+    // same candidates and has nothing to do.
+    for round in 0..=ROUNDS + 1 {
         let next = preview(doc, &changes, &mut plan);
         let parsed = formulas(&next);
         let count = changes.len();
         let mut removed = 0;
+        let mut failed = None;
         changes.retain(|c| {
             let start = c.source.start - removed;
             let len = c.math.raw.len()
@@ -181,10 +220,16 @@ fn pass(doc: &Document, scope: &Range<usize>) -> Result<(Plan, Option<Document>)
                     && m.display == c.math.display
                     && m.tex == c.math.tex
             });
-            if !ok {
-                plan.skip(c.source.clone(), SkipReason::Delimiter);
+            if ok {
+                return true;
             }
-            ok
+            let block = Some(block_at(&next, start).at);
+            if round < ROUNDS && failed == block {
+                return true;
+            }
+            failed = block;
+            plan.skip(c.source.clone(), SkipReason::Delimiter);
+            false
         });
         if changes.len() == count {
             return Ok((plan, Some(next)));
@@ -193,11 +238,8 @@ fn pass(doc: &Document, scope: &Range<usize>) -> Result<(Plan, Option<Document>)
         if changes.is_empty() {
             return Ok((plan, None));
         }
-        if reduced {
-            return Err(SyntaxError::NonIdempotent);
-        }
-        reduced = true;
     }
+    Err(SyntaxError::NonIdempotent)
 }
 
 fn preview(doc: &Document, changes: &[Change<'_>], plan: &mut Plan) -> Document {

@@ -17,8 +17,23 @@ fn convert(
     expected: &[Edit<'_>],
     result: &str,
 ) -> Vec<Skipped> {
+    convert_with(None, source, scope, expected, result)
+}
+
+// Of a host that says its macros, or that does not.
+fn convert_with(
+    macros: Option<&str>,
+    source: &str,
+    scope: Option<Range<usize>>,
+    expected: &[Edit<'_>],
+    result: &str,
+) -> Vec<Skipped> {
+    let run = |doc: &Document, scope| match macros {
+        Some(macros) => doc.convert_delimiters_with(scope, macros),
+        None => doc.convert_delimiters(scope),
+    };
     let mut doc = doc(source);
-    let plan = doc.convert_delimiters(scope.clone()).unwrap();
+    let plan = run(&doc, scope.clone()).unwrap();
     assert_eq!(doc.text(), source);
     let edits = plan.edits(&doc).unwrap();
     assert_eq!(edits, expected, "{source:?}");
@@ -28,7 +43,7 @@ fn convert(
     assert_eq!(doc.text(), result, "{source:?}");
     let removed = source.len() - result.len();
     let mapped = scope.map(|s| s.start..s.end - removed);
-    let again = doc.convert_delimiters(mapped).unwrap();
+    let again = run(&doc, mapped).unwrap();
     assert!(again.edits(&doc).unwrap().is_empty(), "{result:?}");
     plan.skipped().to_owned()
 }
@@ -146,14 +161,44 @@ fn unsafe_text_join_is_skipped_even_if_the_delimiters_can_change() {
         "\\[a\\ \n=\nb\\]",
         "\\[\\begin{matrix}a\n=\nb\\end{matrix}\\]",
     ] {
-        assert_eq!(
-            convert(old, None, &[], old),
-            [Skipped {
-                range: 0..old.len(),
-                reason: SkipReason::UnsafeJoin
-            }],
-            "{old:?}"
-        );
+        for macros in [None, Some("")] {
+            assert_eq!(
+                convert_with(macros, old, None, &[], old),
+                [Skipped {
+                    range: 0..old.len(),
+                    reason: SkipReason::UnsafeJoin
+                }],
+                "{old:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn known_commands_do_not_prevent_a_join_unless_the_macros_have_them() {
+    let body = "\\frac{1}{\\det A}\n\\begin{pmatrix} d & -b \\\\ -c & a \\end{pmatrix}";
+    let old = &format!("\\[\nA^{{-1}}\n=\n{body}\n\\]");
+    let new = &format!("$$\nA^{{-1}}={body}\n$$");
+    let n = old.len();
+    let edits = [
+        cut(0..2, "$$"),
+        cut(9..10, ""),
+        cut(11..12, ""),
+        cut(n - 2..n, "$$"),
+    ];
+    for macros in ["", r"\newcommand{\R}{\mathbb{R}}"] {
+        assert!(convert_with(Some(macros), old, None, &edits, new).is_empty());
+    }
+    let unsafe_join = [Skipped {
+        range: 0..n,
+        reason: SkipReason::UnsafeJoin,
+    }];
+    for macros in [None, Some(r"\def\det#1 {#1}")] {
+        let plan = match macros {
+            Some(macros) => doc(old).convert_delimiters_with(None, macros),
+            None => doc(old).convert_delimiters(None),
+        };
+        assert_eq!(plan.unwrap().skipped(), unsafe_join);
     }
 }
 
@@ -188,6 +233,81 @@ fn failed_reparse_discards_both_delimiters_and_joins() {
             reason: SkipReason::Delimiter
         }]
     );
+}
+
+#[test]
+fn a_failure_takes_no_other_formula_of_its_block_with_it() {
+    let skip = |&(start, end): &(usize, usize)| Skipped {
+        range: start..end,
+        reason: SkipReason::Delimiter,
+    };
+    for (old, new, failed) in [
+        (r"\(x\)2\(y\)", r"\(x\)2$y$", &[(0, 5)][..]),
+        (
+            r"\(x\)2\(y\)3\(z\)",
+            r"\(x\)2\(y\)3$z$",
+            &[(0, 5), (6, 11)][..],
+        ),
+        (r"\(a\) \( x \) \(b\)", r"$a$ \( x \) $b$", &[(6, 13)]),
+        (r"\(x\)2 \[y\]", r"\(x\)2 $$y$$", &[(0, 5)][..]),
+    ] {
+        let mut doc = doc(old);
+        let plan = doc.convert_delimiters(None).unwrap();
+        let failed: Vec<_> = failed.iter().map(skip).collect();
+        assert_eq!(plan.skipped(), failed, "{old}");
+        let edits = plan.edits(&doc).unwrap();
+        doc.edit(TextRevision(1), TextRevision(2), &edits).unwrap();
+        assert_eq!(doc.text(), new);
+        let again = doc.convert_delimiters(None).unwrap();
+        assert!(again.edits(&doc).unwrap().is_empty(), "{old}");
+    }
+}
+
+#[test]
+fn many_failures_in_a_block_end_after_a_fixed_number_of_rounds() {
+    // In the second text the dollars of one failure hide the next. Those that
+    // are left after the last round take the good formula with them.
+    for (failure, is_converted) in [("\\( x \\) ", true), ("\\(x\\)2", false)] {
+        let old = failure.repeat(200) + "\\(y\\)";
+        let at = old.len() - 5;
+        let mut doc = doc(&old);
+        let plan = doc.convert_delimiters(None).unwrap();
+        assert_eq!(plan.skipped().len(), 200 + usize::from(!is_converted));
+        let edits = plan.edits(&doc).unwrap();
+        doc.edit(TextRevision(1), TextRevision(2), &edits).unwrap();
+        assert_eq!(&doc.text()[at..] == "$y$", is_converted);
+        let again = doc.convert_delimiters(None).unwrap();
+        assert!(again.edits(&doc).unwrap().is_empty());
+    }
+}
+
+/// The number of rounds goes by the worst block and not by the document.
+#[test]
+fn failures_in_many_blocks_go_together() {
+    let doc = doc(&"\\(x\\)2\\(y\\)\n\n".repeat(100));
+    let plan = doc.convert_delimiters(None).unwrap();
+    assert_eq!(plan.skipped().len(), 100);
+    assert_eq!(plan.edits(&doc).unwrap().len(), 200);
+}
+
+/// Every text of up to five of these pieces.
+#[test]
+fn formulas_beside_each_other_are_never_refused() {
+    let pieces = [r"\(x\)", r"\[b\]", "2", "$", "`", "\n\n"];
+    let mut texts = vec![String::new()];
+    let mut from = 0;
+    for _ in 0..5 {
+        let to = texts.len();
+        for i in from..to {
+            let longer = pieces.map(|piece| format!("{}{piece}", texts[i]));
+            texts.extend(longer);
+        }
+        from = to;
+    }
+    assert_eq!(texts.len(), 9331);
+    let refused = |text: &&String| doc(text).convert_delimiters(None).is_err();
+    let refused: Vec<_> = texts.iter().filter(refused).collect();
+    assert_eq!(refused, [""; 0]);
 }
 
 #[test]

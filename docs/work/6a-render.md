@@ -1208,10 +1208,10 @@ Its text, the settings and the width, and now also: the parts that are source, t
 `Left`, `Right`, `Next` and `Previous` go by the text, so from the end of a cell into the next one.
 
 - **A cell that the source does not have,** at the end of a short row, is drawn empty and has no stop. It would have the same place as the end of the cell before it, and what is typed there would go into that one. An empty cell between two `|` has a stop, in the middle of its blanks.
-- **The delimiter row and cells beyond the header** are not shown. A caret in them is in no cell, so the whole table is source.
+- **The delimiter row and cells beyond the header** are not shown. A caret in them, or after the last `|` of a row, is in no cell, so the whole table is source (D139).
 - **A cell that is source** shows everything between its `|`, blanks included, so that a blank can be typed at its end. Those before the text hang in the padding.
 
-**The columns.** Each has the width that it needs for every cell in one row, if they fit together. If not, the widest ones give way: there is one level, no column is wider than that, and those that need less keep what they need. No column goes below its longest word, unless even these do not fit together; then the same rule goes by the longest words, and what is too long is cut like any word. A formula or an image counts as a word, and becomes smaller with its column. So no table is wider than the text and nothing scrolls sideways, on a phone neither. O(cells + columns × log columns), and each cell is shaped once.
+**The columns.** Each has the width that it needs for every cell in one row, if they fit together. If not, the widest ones give way: there is one level, no column is wider than that, and those that need less keep what they need. No column goes below its longest word, unless even these do not fit together; then the same rule goes by the longest words, and what is too long is cut like any word. A formula or an image counts as a word, and becomes smaller with its column. So no table is wider than the text and nothing scrolls sideways, on a phone neither (D139). O(cells + columns × log columns), and each cell is shaped once.
 
 **The padding** is that of code at the left and at the right, and half of it above and below. All of it together takes at most half of the width. A blank at the end of the widest cell stands in it, so one sees it when it is typed.
 
@@ -1256,7 +1256,7 @@ Only `update` tries. `prepare` and `advance` take the room as it is. Another wid
 
 | The last try | Shown | State |
 |---|---|---|
-| Drew something, also if a part of it is red | It | `Current`, or `Waiting` if the source is another one by now |
+| Drew something, also if a part of it is red (D139) | It | `Current`, or `Waiting` if the source is another one by now |
 | Is a diagram without a result | The last good one, or a box of the size for these | `Waiting` |
 | Drew nothing | The last good one | `Dimmed` |
 | Drew nothing, and there is no good one | A mark, one line high | `Failed` |
@@ -1395,6 +1395,10 @@ sheets, in preview and live, while scrolling and with the pointer down. A
 second property drags over blocks that are not measured yet, and the ink
 moves with the text. Both passed with the index and pass with the rule.
 `tests/pages/overhang.rs` keeps the cases by hand and states the limit.
+Seven planted defects, such as ink of other sheets, a line painted twice or
+only what is on screen, are caught. One of them needed a new case, two
+translucent rules in lines of one block. An eighth stood in a rule that was
+not needed, which is gone.
 
 **Clips, checks, 2026-12-26 (D139).** `tests/pages/clip.rs` has a painter of
 its own, which knows only the text under "Painting" and makes a box of each
@@ -1402,7 +1406,9 @@ glyph, path and image. With it every sheet on screen is, pixel by pixel,
 the sheet of `paint_page`, and nothing is painted in a gap: one text by
 hand and 60 random pages in one to three columns. The built-in painter
 does the same up to one row of tiny-skia's four rows of samples, since a
-sheet lies elsewhere on the surface. The tests failed before.
+sheet lies elsewhere on the surface. The tests failed before. Eight planted
+defects are caught, two of them only since a case has a sheet that leaves the
+viewport on a larger surface. A clip in the background was not needed.
 
 ## D130 checks
 
@@ -1584,6 +1590,8 @@ document and never change it.
 impl Document {
     fn set_checked(&self, marker: Range<usize>, checked: bool) -> Result<Plan, SyntaxError>;
     fn convert_delimiters(&self, scope: Option<Range<usize>>) -> Result<Plan, SyntaxError>;
+    fn convert_delimiters_with(&self, scope: Option<Range<usize>>, macros: &str)
+        -> Result<Plan, SyntaxError>;
     fn list_enter(&self, at: usize, action: ListAction) -> Result<Plan, SyntaxError>;
 }
 impl Plan {
@@ -1613,6 +1621,9 @@ enum SyntaxError { Range, NotTask, NotItem, NonIdempotent }
   A join can be unsafe even where a delimiter change alone succeeds.
   A second conversion of the mapped selection must give no edits. Otherwise
   the entire command returns `NonIdempotent`, with no applicable plan.
+  `macros` is `Settings::macros`, since a join depends on what the commands
+  of a formula mean. A host that leaves it out gets no join of a formula with
+  a command.
 - Structural Enter has two actions. `Continue` puts a line break and the
   next marker at the named gap, each time anew. An Enter is a click and no
   target state, and "two real clicks are two intents" (ADR 0022); that a
@@ -1625,8 +1636,10 @@ enum SyntaxError { Range, NotTask, NotItem, NonIdempotent }
 **List positions.** The command handles an item that opens on its own
 line, including an indented one. It uses the document's block path and
 task mark. Continue inserts the first separator of the base (LF if none),
-the written indent and marker, with an unchecked box for a task. It copies
-any written digits and leaves numbering policy to the host. Exit drops
+the written indent and marker, with an unchecked box for a task. An ordered
+item gets the number after the one that is written in the item of the caret,
+with its leading zeros. Nothing below is renumbered, since the preview counts
+by itself. A marker has at most nine digits, so 999999999 is repeated. Exit drops
 the prefix of an empty item, refusing one with a continuation. If that
 would fuse a preceding CR with a surviving LF, a single LF completes the
 CR to keep two breaks. Reissuing Exit at the resulting gap is a no-op,
@@ -1656,27 +1669,45 @@ no new inline parser.
    selected formula with the original delimiters can own the seams.
    Recognized dollar formulas keep their bytes. A `$$` pair split by an
    underline can be restored (D24). Code forms and fences stay as written.
-3. **Join rule.** The body between the delimiters may contain alphanumerics,
-   `+-*/=().,:<>`, spaces, tabs and physical line breaks. In that subset
-   the whitespace is math spacing ignored by TeX, and keeping `=` between
-   the two sides prevents them from becoming one token. Outside that
-   subset no join is established. This deliberately excludes even harmless
-   control words, as well as text arguments, comments, explicit breaks and
-   environments. If only some seams qualify, read just that result again.
-   Each set of seams must still belong to the same formula. An unsafe join
-   is reported even if R1 could already read the original delimiters and
-   the next step can change them.
+3. **Join rule.** A join is made only where the spaces and line breaks at
+   its seams mean nothing ("When a join is safe"). If only some seams
+   qualify, read just that result again. Each set of seams must still
+   belong to the same formula. An unsafe join is reported even if R1 could
+   already read the original delimiters and the next step can change them.
 4. **Replace and check.** Try the new delimiters together in context.
    Require a math span at the exact mapped range with identical TeX and
-   display flag. Withdraw a failed formula's entire group, including its
-   seams, then check any survivors together again. Conflicting extents
-   and an unstable batch refuse the command. Reuse the checked text for
-   the second pass over the mapped scope. A nonempty result from that
-   pass refuses the whole original command, including unrelated successes.
+   display flag. The new dollars of a formula that fails can take those of
+   the next ones, as in `\(x\)2\(y\)`. So withdraw only the first failure of
+   each block, with its seams, and try the others again until none fails.
+   A second run would begin with the same trial and withdraw the same ones.
+   After 64 rounds all that still fail are withdrawn together. Conflicting
+   extents, and a failure after that, refuse the command. Reuse the checked
+   text for the second pass over the mapped scope. A nonempty result from
+   that pass refuses the whole original command, including unrelated
+   successes.
+
+**When a join is safe.** TeX reads a line break as a space, and in math mode
+a space does nothing. There are three exceptions, and a rule keeps out each:
+
+| A space matters | The rule |
+|---|---|
+| In text: `\text{…}`, the cells of some environments | A seam lies outside of all braces and environments |
+| To a command that reads what follows by itself: `\verb`, a definition, a command defined with a delimiter | Every command and environment of the formula is in a list that we vouch for (`syntax/convert/spaces.rs`): signs, relations, operators, functions, `\frac`, `\sqrt`, accents, fonts, `\text`, delimiters and their sizes, and the usual matrices. They skip spaces before an argument, and nothing that they do depends on one |
+| As the end or a part of a token: a control space, a comment, an accent that joins the `=` before it | No token reaches into a seam. The formula has no comment and no character of U+0300 to U+036F. The end of a command is no matter, since `=` is no letter |
+
+- `\\` and `&` are allowed only inside of braces or an environment.
+- **The user's macros win.** A command or environment that `Settings::macros`
+  mentions counts as unlisted, also if it is only used there: whether it is
+  defined there cannot be told without running them. So with
+  `\newcommand{\R}{\mathbb{R}}` no formula that has `\mathbb` is joined.
+- **A limit.** A listed command can stand for others in TeX, as `\iff` does
+  for `\Longleftrightarrow`. If the macros give one of these a parameter that
+  ends at a space, the join does not see it.
 
 The ordinary case of changing delimiters with no seams or failures needs
 one new R1 parse for the batch. Each of the two passes takes at most two
-parses for joins and two for replacements, independent of formula count.
+parses for joins. For replacements it takes one more than there are failures
+in the worst block, and at most 66, independent of formula count.
 Scratch texts and parses can span the entire document even for a selection.
 Apart from parsing, work is linear in the bytes plus binary searches on
 the ordered blocks, seams and math spans and a sort of the skips. Scratch
@@ -1695,7 +1726,6 @@ The same-block check above fixes it. Also checked are code math with
 the right extent but different content, shared seams, skips beside a
 success, both rejection samples and 512 generated fragment sequences
 with a fixed seed, each with a selection and without one.
-
 The first 18 public tests passed with
 `cargo test --locked -p deve-render --lib --test syntax --test conversion`
 (336 library tests passed and 15 heavy ones were left out).
@@ -1710,6 +1740,20 @@ matched the originals before the test run.
 same marker already followed, so Enter in the middle of a list did nothing.
 `every_enter_makes_an_item_also_above_one_with_the_same_marker` failed on
 that code. So the third of the six defects above is now the rule.
+Since the same day an ordered item counts on, where it copied the number
+before.
+
+**Conversion, 2026-12-26.** `spaces/tests.rs` lays out 400 random formulas with
+a seam before and after the join. They are made from the table of the rule
+itself, and the seam also stands behind a command that wants an argument,
+behind `^`, `_`, `\dots` and a prime. The layouts are equal. Every command
+of the table is drawn without a mark. For five of the 26 refused joins the
+layouts do differ. No text of up to seven of the pieces `\(x\)`, `\[b\]`,
+`2`, `$`, a backtick and an empty line is refused as a whole any more
+(335,923 texts, run once; the test keeps those of up to five). Before,
+`\(x\)2\(y\)` left both formulas, and ten of the texts of five pieces were
+refused.
+All 24 planted defects are caught, two of them only since a case was added.
 
 **Task box follow-up, same day.** Two failures were reproduced. A marker
 at EOF admitted a check, and a legal empty task with a trailing space
@@ -1794,6 +1838,29 @@ D127 (2026-12-25) answered the ten questions of this item, all but one as recomm
 | Fonts | Only the formula fonts ship with the desktop and mobile clients (0.55 MB, OFL), and text uses the system's. So two devices can break pages differently. The browser's fonts are decided with O2 |
 | Not offered now | Newer source while a parse or a formula is late; measurements of glyphs from a host |
 | "While the caret is inside" | For previews: the whole main selection is inside. For tables D84 stays |
+
+**The questions of R5 and the clip (2026-12-26).** Four are D139, the others were settled as they are built, in the review of the renderer. None is open.
+
+| Question | Settled | By |
+|---|---|---|
+| A table that is too wide | Its widest columns get narrower and their text wraps. Nothing scrolls sideways | D139 |
+| A caret after the last `\|` of a row, or in the delimiter row | The whole table is source | D139 |
+| A formula that is partly wrong while it is typed | The new preview, with the wrong part in red, and not the last correct picture | D139 |
+| Ink of one sheet on another | Never. The display list has the clip of each sheet | D139 |
+| The look of a table | A bold header, rows of text on one baseline, the padding of code at the sides and half of it above and below | Review |
+| The blanks in a cell that is source | All of them are shown. Those before the text hang in the padding | Review |
+| Where revealed markers stand | They hang in the indentation, so the text does not move | Review |
+| A blocked image | Its alternative text and, faint, its address | Review |
+| A failed image or diagram | Its source, marked as an error. An image's is cut after 256 characters | Review |
+| `![]()` and an empty Mermaid fence | Nothing, and code | Review |
+| A formula in an alternative text | No number, no label, no preview | Review |
+| Where a preview of a display formula stands | Below the last line of its source. In a cell of a table it floats | Review |
+| A preview of a table while an image in it has no size | `Current`. Its height waits | Review |
+| A blocked diagram | No preview, and the last picture is dropped | Review |
+| An answer for the newest try of a diagram when the source is newer still | It is shown | Review |
+| A new width, new settings, a pane that was hidden | Previews begin anew | Review |
+| The interval of previews | 100 ms until the trial of 6a | Review |
+| The pointer is down | No preview is drawn anew. Text put in at an end of the held selection is outside | Review |
 
 **Gaps in math.** No fork of RaTeX and no patch to it is needed for the corpus. What is left:
 
