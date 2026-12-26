@@ -384,6 +384,11 @@ fn is_genesis(wire: &[u8], root: SignerKey) -> bool {
     let Ok(frame) = parse_frame(wire) else {
         return false;
     };
+    // This is a membership test before the trial. Only the trial
+    // decides what to do with a non-genesis frame.
+    if !crate::decode::could_be_grant(frame.body) {
+        return false;
+    }
     let Ok(decoded) = decode_body(frame.body) else {
         return false;
     };

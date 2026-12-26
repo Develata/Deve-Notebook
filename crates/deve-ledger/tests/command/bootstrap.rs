@@ -1,4 +1,4 @@
-use super::harness::{forged, frame, frame_with, insert, text_op};
+use super::harness::{forged, frame, frame_with, insert, signed, text_op};
 use super::support::World;
 use super::*;
 use proptest::prelude::*;
@@ -194,4 +194,99 @@ fn command_initialized_entries_match_legacy_differential() {
             }
         }
     });
+}
+
+/// Paired writer trials. Without any repository operation the bootstrap
+/// predicate must not decode bodies on top of the trial, or save work in it.
+#[test]
+fn bootstrap_leaves_non_repository_bodies_to_the_trial() {
+    use deve_ledger::store::with_hook_counts;
+
+    let world = World::build();
+    let mut data = vec![frame(world.get("c0")), frame(world.get("t0"))];
+    let mut parent = world.id("t0");
+    for i in 2..64 {
+        let op = text_op(&world, "c0", insert(0, "x"), &[parent], &[], 1000 + i);
+        data.push(frame(&op));
+        parent = op.id;
+    }
+    let frames: Vec<_> = data.iter().map(Vec::as_slice).collect();
+    for n in [2, 64] {
+        let (_a, mut product) = Database::create();
+        let (_b, mut control) = Database::create();
+        for store in [&mut product, &mut control] {
+            store.set_shadow_oracle(false);
+            committed(entry(store, request("R", 0), &[&frame(world.get("g1"))]));
+        }
+        let frames = &frames[..n];
+        let key = request("D1", 1);
+        let (actual, observed) = with_hook_counts(|| entry(&mut product, key, frames));
+        let (want, trial) = with_hook_counts(|| {
+            control
+                .settle_signed_entry(key, repo("R1"), digest(frames), frames, CLOCK)
+                .unwrap()
+        });
+        assert_eq!(actual, want);
+        assert_eq!(committed(want).op_count, n as u64);
+        assert_eq!(tables(&product), tables(&control));
+        assert_eq!(observed.verifications, n as u64);
+        assert_eq!(observed.verifications, trial.verifications);
+        assert_eq!(observed.stored_grants, trial.stored_grants);
+        assert_eq!(observed.trie_nodes, trial.trie_nodes);
+        assert_eq!(observed.request_lookups, trial.request_lookups);
+        assert_eq!(observed.op_id_hashes, trial.op_id_hashes);
+        assert_eq!(observed.key_checks, trial.key_checks);
+        let (resend, counts) = with_hook_counts(|| entry(&mut product, key, frames));
+        assert_eq!(resend, actual);
+        assert_eq!(counts.verifications, 0);
+    }
+}
+
+#[test]
+fn bootstrap_finds_a_late_genesis_even_after_invalid_frames() {
+    let world = World::build();
+    let genesis = frame(world.get("g1"));
+    let template = &world.get("g1").op;
+    let mut unknown = template.clone();
+    unknown.rules = 2;
+    let mut wrong_target = template.clone();
+    wrong_target.target = deve_model::Target::Tree;
+    let mut not_root = template.clone();
+    not_root.signer = key("D1");
+    let mut parent = template.clone();
+    parent.parents = [world.id("t0")].into();
+    let mut depends = template.clone();
+    depends.auth_deps = [world.id("c0")].into();
+    let pool = [
+        vec![],
+        vec![0],
+        deve_ledger::encode_frame(&[0, 1], &[0; 64]),
+        frame(&signed(unknown, "R")),
+        frame(&signed(wrong_target, "R")),
+        frame(&signed(not_root, "D1")),
+        frame(&signed(parent, "R")),
+        frame(&signed(depends, "R")),
+        frame_with(world.get("g1"), &forged(world.get("g1"))),
+        frame(world.get("c0")),
+        frame(world.get("t0")),
+    ];
+    let (db, mut store) = Database::create();
+    let key = request("D1", 1);
+    let before = tables(&store);
+    for wire in &pool {
+        for frames in [[wire.as_slice(), &genesis], [&genesis, wire.as_slice()]] {
+            assert_eq!(entry(&mut store, key, &frames), Settlement::NotInitialized);
+        }
+    }
+    assert_eq!(tables(&store), before);
+    committed(entry(&mut store, request("R", 0), &[&genesis]));
+    store = db.restart(store);
+    let before = tables(&store);
+    for wire in &pool {
+        assert_eq!(
+            entry(&mut store, key, &[wire, &genesis]),
+            Settlement::InitLedgerNotEmpty
+        );
+    }
+    assert_eq!(tables(&store), before);
 }
