@@ -9,6 +9,7 @@ from struct import pack
 
 from delta import Delta, Transfer
 from exchange import Stop, context
+from turns import Places
 
 TAG = b"deve-notebook.delivery\0"
 
@@ -35,8 +36,9 @@ class Position:
 class Delivery:
     """One writer. Inject eviction and abbreviation instead of modelling time."""
 
-    def __init__(self, peer):
+    def __init__(self, peer, *, places=None):
         self.peer = peer
+        self.places = places if places is not None else Places()
         self.rebuild()
 
     def rebuild(self):

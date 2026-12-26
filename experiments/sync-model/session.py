@@ -57,6 +57,13 @@ class Session:
     def __init__(self, left, right, limit, *, part, window, slice_frames):
         if min(part, slice_frames) < 1 or part + 1 > window:
             raise Stop("incompatible bounds")
+        self.ticket = object()
+        left.places.join(self.ticket)
+        try:
+            right.places.join(self.ticket)
+        except Stop:
+            left.places.leave(self.ticket)
+            raise
         self.logs = (left, right)
         self.binding = tuple(context(log.peer) for log in self.logs)
         self.limit = limit
@@ -96,6 +103,14 @@ class Session:
             pages = x.sender.cut.pages
             yield "plan", (link.target, len(pages))
             for number, ids in enumerate(pages):
+                # Only the sink lends a place. The reverse direction can
+                # continue even while this sender waits for its grant.
+                pool = sink.places
+                if not pool.ask(self.ticket):
+                    yield "queued", number
+                    while self.ticket not in pool.active:
+                        yield None
+                yield "ready", number
                 request = x.request()
                 yield "page", (number, request.direct, ids)
                 if not request.direct:
@@ -115,6 +130,7 @@ class Session:
                     yield "transaction", tuple(f.op.id for f in batch)
                 x.record_page(request)
                 del answer, frames, request
+                pool.release(self.ticket)
                 yield "recorded", number
             if not x.done:
                 raise Stop("short transfer")
@@ -133,7 +149,7 @@ class Session:
             if kind == "transaction":
                 yield Step(i, kind, value)
                 continue
-            reply = kind in ("diff", "have", "hint", "want", "recorded", "done")
+            reply = kind in ("diff", "have", "hint", "queued", "ready", "want", "recorded", "done")
             credit = windows[reply]
             size = 1 + (value[1] if kind == "part" else 0)
             n = credit.send(bytes(size))
@@ -142,7 +158,7 @@ class Session:
             yield Step(i, "credit", (reply, n))
 
     def step(self):
-        """Return None only after polling both directions at the tip."""
+        """Return None if both directions are at tip or waiting for a grant."""
         if not self.lanes:
             raise Stop("retired")
         try:
@@ -167,4 +183,6 @@ class Session:
             raise ValueError(reason)
         for lane in self.lanes:
             lane.close()
+        for log in self.logs:
+            log.places.leave(self.ticket)
         self.lanes = self.follow = ()

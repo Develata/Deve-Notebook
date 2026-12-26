@@ -7,6 +7,7 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import turns
 from delta import Delta
 from exchange import Exchange, Limit
 from replica import Copy, Op, Replica
@@ -14,13 +15,14 @@ from replica import Copy, Op, Replica
 
 def cost(session):
     pages = ids = bodies = 0
-    while not session.done:
+    for _ in range(len(session.sender.cut.pages)):
         request = session.request()
         pages += 1
         if not request.direct:
             ids += len(session.sender.cut.pages[request.number])
         bodies += len(request.ids)
         session.deliver(session.sender.serve(request))
+    assert session.done
     return pages, ids, bodies
 
 
@@ -52,3 +54,12 @@ if __name__ == "__main__":
     print("N old_pages old_IDs old_bodies pages IDs bodies slots heads probes rounds Bloom_B")
     for size in (1000, 4000, 16000):
         print(*probe(size))
+
+    print("Estimated receiver reservations B")
+    print("part base64 maximum_message frame_max codec follower")
+    print(turns.PART, turns.base64_size(turns.PART), turns.max_payload(),
+          turns.FRAME, turns.CODEC, turns.FOLLOWER)
+    print("followers places reserved_B")
+    for peers in (4, turns.FOLLOWERS, turns.FOLLOWERS + 1):
+        for active in (0, turns.PLACES):
+            print(peers, active, turns.cost(peers, active))

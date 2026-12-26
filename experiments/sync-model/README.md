@@ -52,6 +52,7 @@ python3 -I -B probe.py
   is no transport scheduler in that check.
 - [session.py](session.py) interleaves the two directions of §7, one
   delivered message, credit or indivisible writer transaction at a time.
+  Each page requires a Ready, optionally after a Queued.
   Both local cuts are taken back to back after Hello. The existing
   discovery oracle supplies a transcript from those cuts. A page can
   span transactions and a transaction can wake earlier records. Both
@@ -60,7 +61,7 @@ python3 -I -B probe.py
   one. Credit is returned on the lane's next turn. Polling a tip models
   a reliable wake. The model does not encode messages or implement
   the proposed wire hash mapping, watch registration, authentication,
-  resource enforcement, or the host's scheduling of several connections.
+  allocation or the host engine rotation.
 - Outside the duplex traces each incoming original commits separately.
   A simulated reopen replays the retained originals, possibly from an
   earlier prefix, replacing the local epoch. This checks cursor loss
@@ -141,9 +142,9 @@ window, part and slice limits. Fixing the salt makes prefixes repeatable.
 - Lose the connection at every boundary of a trace with an equal group
   of 257 heads, divergent edits and a late root. Check the exact records
   on each side, cursor movement only on Done and exactly the outstanding
-  bodies on reconnection. There are 170 message deliveries including
-  credits and six transactions, giving 177 cuts including the empty one.
-- At each of 146 boundaries of a second trace, including quiescence,
+  bodies on reconnection. There are 188 message deliveries including
+  grants and credits and six transactions, giving 195 cuts including the empty one.
+- At each of 160 boundaries of a second trace, including quiescence,
   append on both sides, waking a parked op on one. Check both cursors
   reach their own tips with one comparison each, without echoing bodies.
 - Stop, abort or disconnect between the two slices of a three-body page.
@@ -154,9 +155,41 @@ window, part and slice limits. Fixing the salt makes prefixes repeatable.
 These are finite checks of one interleaving policy. An ordered connection
 can break after any delivered prefix. Losses within one message are modelled
 as failure to deliver it. The tests do not enumerate all network schedules.
-Two in-memory controls failed as intended. Bypassing the reverse log lost
+Before adding grants, two in-memory controls failed as intended. Bypassing the reverse log lost
 the first committed slice's publication. Setting the cursor to the latest
 tip on Done skipped concurrent admissions in 79 append cases.
+
+### Sharing a receiver
+
+[turns.py](turns.py) charges one fixed reservation per connection
+including an idle codec, and a separate place per incoming page until
+the last transaction. Queued and Ready both use credit. A sender needs
+only the receiver's grant. The program estimates profile sizes with
+P6's high-water formula and compact P6 fields. The largest allowance
+is for a full hint. It simulates neither heap allocation nor a wire
+parser. The last table from `probe.py` gives the trial reservations.
+
+| Followers | No active page | Two active pages |
+|---:|---:|---:|
+| 4 | 14 MiB | 18 MiB |
+| 6 | 19 MiB | 23 MiB |
+| 7 | 21.5 MiB | 25.5 MiB |
+
+Under 24 MiB with both places reserved, the last row fails.
+[test_turns.py](test_turns.py) checks six links to one hub, loss
+during a part and in the queue, progress in the opposite direction,
+handoff after a page, stale tickets, idle use and overflow. It repeats
+all 720 arrival orders with either active peer releasing first and
+the other stalled. Each next grant must go to the oldest remaining
+waiter, even when the last holder asks again immediately.
+
+The old fixed charge allowed only two followers. After changing it,
+25 broken variants failed assertions. They undercharged buffers,
+allowed another join, served the tail first, sent before Ready or
+failed to release. A duplicate join initially escaped behind a full
+list. Testing it before saturation caught it. Two protocol errors were
+also repeated with earlier assertions on the first illegal message
+and on place ownership at Recorded.
 
 ## Original 29 checks on 2026-12-26
 

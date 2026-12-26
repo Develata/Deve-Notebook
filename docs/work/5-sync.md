@@ -411,13 +411,18 @@ withdrawal. Denial, uncertainty or changed binding retires both lanes even
 at idle or mid-part. Drop unsent data. Bytes and the slice already handed
 off may finish. Never acknowledge under lost authority.
 
-Let B = P6 part bytes (256 KiB), W = S2's initial window (2 MiB),
-M = 2B per encoded message, b = S1's 256 frames. Require profile equality.
-Use compact ASCII, literal keys, no escapes, extras or duplicates. Cap
-the envelope and metadata outside arrays and blobs at 4 KiB. A full part
-costs `4 ceil(B/3) = 349,528` base64 bytes. §4's bitmap with 256 IDs and
-a page of b ID/length pairs each cost less. A [v1 frame](1b-b5.md) fits W
-at `4 + 2²⁰ + 64` bytes.
+For this peer profile estimate B = 64 KiB per raw part and M = 128 KiB
+per encoded message. Keep W = 2 MiB per page and per data window,
+b = 256 frames. These are **sync** parameters. They change no P6 limit.
+Require profile equality. Use compact ASCII, literal keys, no escapes,
+extras or duplicates. Allow at most 4 KiB for envelope and metadata
+outside arrays and blobs, including delimiters. A full part needs
+87,384 base64 bytes. The largest budgeted message is the hint at
+108,632 bytes including a full bitmap, 256 quoted hex IDs with commas
+and envelope. A directory vector, the version set and b ID/length pairs
+each fit separately. A [v1 frame](1b-b5.md) fits W at
+`4 + 2²⁰ + 64` bytes. [The sizing calculation](../../experiments/sync-model/turns.py)
+assumes compact headers, including minimal decimal counts.
 
 All data carry binding, lane and consecutive per-sender per-lane number m
 from one. Replies cite the triggering m. Use P6 u64 counts and offsets,
@@ -457,19 +462,25 @@ No in-session retries. Zero counts close empty sequences explicitly.
    source K, marks and Hint after freezing the ordered plan.
 4. **Transfer.** → `Plan(position,pages,slots,skippedVersions)` for the cut,
    thereafter for exactly the next row (same generation, number + 1).
-   Report the mask of filtered rules even if none are common. Send
-   → `Page(index,mode,[(OpId,length)])` with 1..b slots, IDs unique within
-   the plan, lengths ≥ 4+2+64 and sum ≤ W even if all wanted. Abort Limit
-   on an unrepresentable original.
+   Report the mask of filtered rules even if none are common.
+   * When there are pages left, the receiver requests a local place for
+     exactly the next page. If it waits, send ← `Queued(index)` once.
+     Send ← `Ready(index)` on allocation, immediately if possible. Both
+     cite Plan and use normal reply credit. Only Ready permits Page, once.
+     Zero pages use neither. The first grant costs a round trip. A later
+     one can follow the previous page's reply in the same flush.
+   * After Ready send → `Page(index,mode,[(OpId,length)])` with 1..b
+     slots, IDs unique within the plan, lengths ≥ 4+2+64 and sum ≤ W
+     even if all wanted. Abort Limit on an unrepresentable original.
    * Exact gets ← `Want(mask)` for absences from **current** R. Direct
      selects all without Want. No ID outside this page can be requested.
    * Concatenate selected B5 frames in slot order. For z selected bytes
-     send → `Part(page,index,bytes)`, exactly ceil(z/B) ≤ W/B = 8 parts,
+     send → `Part(page,index,bytes)`, exactly ceil(z/B) ≤ W/B = 32 parts,
      full except possibly the last. Zero means none. Reserve first. Check
      lengths, part order and ledger-computed IDs against selected slots
      before dispatch. Apply the staged page in slices below.
    * ← `Recorded(page)` citing Page only after every slot is durable, also
-     on empty Want. Release page storage. No next page until Recorded.
+     on empty Want. Release page storage. Wait for the next Ready.
 5. **Finish.** → `End(pages,slots)` must match Plan and actual counts,
    including zeros. Recheck source heads locally for the cut. Return
    ← `Done(position,states,headGap?)` citing End. Only a matching Done
@@ -565,49 +576,78 @@ between pages. No competing writer.
   No further publication or completion. Resolve unknown outcomes only
   from recovered ledgers (D119, D138).
 
-### Capacity and refusal
+### Followers and receive places
 
-Provisional extra pool 24 MiB, separate from all local reservations.
-At one end of a duplex connection, let U = P6's 64 KiB write slack.
-Use [HostLimits](../../crates/deve-protocol/src/limits.rs) on P6's single
-I/O thread sharing its once-only 9 MiB growth/decode slot. Parse in place.
-Charge before allocation, including spare capacity, queues and metadata.
+**Estimates for a trial.** Charge every connection its high-water codec
+cost even at the tip. U = 64 KiB. Use P6's
+[buffer arithmetic](../../crates/deve-protocol/src/limits.rs) with M
+above, on the same I/O thread and within the once-only growth and decode
+reservation. Keep one bounded parse, one encoded output, one outgoing
+part and a fixed allowance per lane for descriptors, hints, controls,
+timers and bookkeeping. Count spare capacity. Spill larger sets.
 
 ~~~text
-codec = (4M + 1 MiB) + 2(M + U)
-Q = codec + U upgrade + M parse + M encoded output + B outgoing part
-    + 2M (one M per lane for descriptors, hints, counters and controls)
-    + W (one incoming page through last slice) = 8.4375 MiB
-G(p) = 4 MiB shared engine scratch (S1 batch size) + pQ
-floor((24 MiB − 4 MiB)/Q) = 2 peers, G(2) = 21,889,024 bytes
+codec = (4M + 1 MiB) + 2(M + U) = 1,920 KiB
+follower = codec + U upgrade + M parse + M output + B part + 2M metadata
+         = 2.5 MiB
+G(p, a) = 4 MiB shared engine scratch + p × follower + a × W
 ~~~
 
-Use the shared slot for one frame, row or spill job at a time. Stream
-wide results into scratch. Refuse overflow. Reserve from before upgrade
-through last job and cleanup. Two peers may follow or catch up beside
-12 locals. The next gets P6's empty HTTP 503 and close, no queue.
+Within 24 MiB reserve **six followers and two incoming pages**.
+[The model](../../experiments/sync-model/probe.py) gives 14 MiB for
+four followers with no active page, 18 MiB with both places in use,
+23 MiB at six with both places, 25.5 MiB at seven. Reserve for both
+places even if free. Refuse a seventh connection before upgrade with
+the empty P6 HTTP 503. Retain the follower charge until the last
+owner releases it, including jobs left after disconnect. A failed
+second endpoint releases the first. Idle connections still count
+toward six. No fairness promise for an excluded connection.
 
-**Conditional sizing only.** [P6 part 9 §4](2-p6-9.md)'s 12 local slots
-already cost `9,437,184 + 12 × 25,798,397` in reservations. Adding redb
-64, assemblies 64, replicas 96 and views 72 MiB alone exceeds 512,000,000.
-D103 discloses that sum. D104 gates run A's VmHWM through final reads.
-Target 400,000,000 also with peers. That leaves 378,110,976 outside G(2) for
-loads, trees, wake-ups, CommitInfo, views, allocator and D119 checks.
-D137 measured 407,920,640 at 80 MiB. Headroom at 72 is unknown. Require
-joint measurement on two cores, no swap, 512,000,000 bytes before serving.
+Each **receiver** runs one FIFO across its connected peers. Give each
+connection attempt at most one ticket, held or waiting. At the tip,
+during comparison and between units it has none. Release the page
+after its last owner, including the writer, before waiting for further
+network progress. Grant a free place to the oldest waiter. Rejoin at
+the tail even with a long plan. Remove a cancelled waiter immediately.
+A new attempt inherits no place. A connection with work in both
+directions can hold a place at each receiver. Sending streams from
+the frozen plan one part at a time without acquiring a local receive
+place. Serve output and credit even when waiting for a reverse grant.
 
-- Divide a separate temporary disk quota Z equally between peer slots.
-  Spill §5 sets, plans, runs and merge passes within Z/2 each including
-  indexes and simultaneous copies. Charge before growth through deletion.
-  Host removes private scratch on release and sweeps its abandoned files
-  under exclusive ownership before admission. Abort Limit on exhaustion.
-  No transfer total cap. Measure redb reads, pinned pages and spill traffic.
-- Use D137 clocks (handshake 5 s, Hello 10 s, message read/write 30 s,
-  503 write 1 s, drain 5 s), 30 s per required message or blocked credit,
-  60 s for assembly from Direct or sending Want (P6). Drips never extend
-  these. Allow two starts per rolling handshake interval across peers.
-  Idle followers can occupy both slots. Reconnects can repeat full scans.
-  No lifetime work bound. Back off on Busy or 503, fix limits before retry.
+**Candidate fairness argument.** Once queued, at most three other
+waiters are ahead. New arrivals and returning holders cannot pass.
+Every release serves the front or finds it gone. Thus the fourth
+release at latest serves a continuing waiter. This assumes a live
+link, fair engine and I/O polling, finite jobs and eventual completion
+or cancellation of granted pages. A stopped writer gives no elapsed
+time guarantee.
+
+**Whole server still open.** [P6 part 9 §4](2-p6-9.md)'s local
+reservations alone are estimated at `9,437,184 + 12 × 25,798,397`
+bytes. With redb, assemblies, replicas and views their worst-case sum
+already exceeds the host limit. Keep D104 and D137. Require a joint
+run with peers through final reads before serving. Count the entire process, including
+transport, allocator, caches, fixpoints, views and D119 checks.
+Reduce budgets on a miss. Their costs and RSS remain unmeasured here.
+
+- Divide a separate temporary disk quota Z equally between **follower**
+  slots. Keep §5 sets, plans, runs and merge passes within Z/6 per
+  follower, including indexes and simultaneous copies. Charge before
+  growth through deletion. Sweep abandoned files under exclusive
+  ownership before accepting connections. Abort Limit on exhaustion.
+  No transfer total cap. Measure reads, pinned pages and spill traffic.
+- For trials estimate the D137 clocks (handshake 5 s, Hello 10 s,
+  message read/write 30 s, 503 write 1 s, drain 5 s), 30 s per required
+  message or blocked credit and 60 s for assembly from Direct or sending
+  Want. Drips never extend these. While Queued, display **waiting for
+  a transfer place** and suspend only the wait for Ready. Keep normal
+  transport liveness checks and cancellation. After sending Ready,
+  require Page on the ordinary deadline. Limit new starts to two per
+  rolling handshake interval across peers. Back off after Busy or 503.
+  A fresh comparison can repeat full scans.
+
+### Pending originals
+
 - Propose a repository cap on all `pending_frames` including rejections,
   1,024 records and 32 MiB of frame bytes (P6 page and delivery cache).
   Count on open, update by committed table deltas. Before each slice

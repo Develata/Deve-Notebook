@@ -32,9 +32,19 @@ def parked_fork():
     return logs
 
 
+def events_until_idle(session):
+    # All these finite traces have no other users of their two pools.
+    for _ in range(4096):
+        step = session.step()
+        if step is None:
+            return
+        yield step
+    raise AssertionError("the finite trace did not end")
+
+
 class Duplex(unittest.TestCase):
     def finish(self, session):
-        events = list(iter(session.step, None))
+        events = list(events_until_idle(session))
         for i, log in enumerate(session.logs):
             self.assertEqual(session.follow[i].cursor, log.tip)
             self.assertIsNone(session.follow[i].active)
@@ -52,15 +62,16 @@ class Duplex(unittest.TestCase):
         late = Copy(Op(0, target="tree"))
         first = connect(wide_fork())
         trace = []
-        while (step := first.step()) is not None:
+        for step in events_until_idle(first):
             trace.append(step)
             if step.kind == "cut" and step.lane == 0:
                 first.logs[0].commit(late)
         self.assertEqual({e.kind for e in trace}, {
             "hello", "cut", "diff", "dir", "heads", "have", "probe", "boundary",
-            "hint", "plan", "page", "want", "part", "transaction", "recorded",
+            "hint", "plan", "ready", "page", "want", "part", "transaction", "recorded",
             "end", "done", "credit",
         })
+        self.assertEqual((len(trace), sum(e.kind == "transaction" for e in trace)), (194, 6))
         self.assertTrue(any(e.kind == "want" and e.value for e in trace))
         self.assertTrue(any(e.kind == "want" and not e.value for e in trace))
         # Losing a message on an ordered connection delivers just the prefix
@@ -106,6 +117,7 @@ class Duplex(unittest.TestCase):
     @patch("discovery.token_bytes", bytes)
     def test_append_at_every_boundary_including_idle_and_both_handovers(self):
         trace = self.finish(connect(parked_fork()))
+        self.assertEqual(len(trace), 159)
         for cut in range(len(trace) + 1):
             with self.subTest(cut=cut):
                 logs = parked_fork()
@@ -130,7 +142,7 @@ class Duplex(unittest.TestCase):
         for how in ("stop", "abort", "loss"):
             logs = Delivery(peer(Op(1), Op(2, (1,)), Op(3, (2,)))), Delivery(Replica())
             session = connect(logs, frames=2)
-            event = next(e for e in iter(session.step, None) if e.kind == "transaction")
+            event = next(e for e in events_until_idle(session) if e.kind == "transaction")
             self.assertEqual(event.value, (1, 2))
             link = session.follow[0]
             self.assertFalse(link.active.done)
@@ -150,10 +162,12 @@ class Duplex(unittest.TestCase):
             logs = fork()
             session = connect(logs)
             parts = set()
-            while len(parts) < 2:
-                event = session.step()
+            for event in events_until_idle(session):
                 if event.kind == "part":
                     parts.add(event.lane)
+                if len(parts) == 2:
+                    break
+            self.assertEqual(parts, {0, 1})
             self.assertEqual([log.tip.number for log in logs], [0, 0])
             if reason == "support":
                 logs[1].peer.upgrade((1, 2))
