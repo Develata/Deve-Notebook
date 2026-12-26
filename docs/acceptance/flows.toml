@@ -2892,6 +2892,8 @@ lane = "pr"
 features = ["deve-core/testkit"]
 tests = [
   { binary = "deve-core::commands", test = "bootstrap::entry_on_uninitialized_store" },
+  { binary = "deve-ledger::command", test = "bootstrap::bootstrap_finds_a_late_genesis_even_after_invalid_frames" },
+  { binary = "deve-ledger::command", test = "bootstrap::command_entry_fresh_waiting_and_parked" },
 ]
 
 [[flows]]
@@ -2910,6 +2912,8 @@ lane = "pr"
 features = ["deve-core/testkit"]
 tests = [
   { binary = "deve-core::commands", test = "bootstrap::genesis_only_entry_settles" },
+  { binary = "deve-ledger::command", test = "bootstrap::bootstrap_leaves_non_repository_bodies_to_the_trial" },
+  { binary = "deve-ledger::command", test = "bootstrap::command_initialized_entries_match_legacy_differential" },
 ]
 
 [[flows]]
