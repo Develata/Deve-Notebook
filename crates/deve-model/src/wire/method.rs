@@ -121,6 +121,8 @@ methods! {
     Hello => ("hello", Hello<'a>, HelloResult, Ordinary),
     SessionBind => ("session.bind", SessionBind, SessionBindResult, Bind),
     RepoStatus => ("repo.status", Empty, RepoStatusResult, Ordinary),
+    FolderStatus => ("folder.status", Empty, FolderStatusResult, Ordinary),
+    FolderForget => ("folder.forget", FolderForget, Empty, Write),
     StreamOpen => ("stream.open", StreamOpen, Subscription, Ordinary),
     StreamResume => ("stream.resume", StreamResume, Subscription, Ordinary),
     StreamAck => ("stream.ack", StreamAck, Empty, Ordinary),

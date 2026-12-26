@@ -62,6 +62,7 @@ pub(super) enum Job {
     Open(u64, Session),
     Bind(u64, Ticket, SignerKey),
     Status(u64, Ticket),
+    Folder(u64, Ticket, super::folder::Request),
     RequestStatus(u64, Ticket, RequestStatus),
     RequestDetail(u64, Ticket, RequestDetail),
     Refuse(u64, Ticket, Error<'static>),
@@ -190,6 +191,7 @@ impl Worker {
             .name("deve-engine".into())
             .spawn(move || {
                 let mut writer = Writer {
+                    folders: None,
                     engine,
                     missing: Missing::new(limits),
                     reads,
@@ -293,6 +295,7 @@ impl Client {
 }
 
 struct Writer {
+    folders: Option<deve_core::folder::Controls>,
     log: Option<Log>,
     clock: HostClock,
     missing: Missing,
@@ -340,6 +343,13 @@ pub(super) mod faults {
 
 impl Writer {
     fn run(&mut self) {
+        match deve_core::folder::Controls::open(&self.engine) {
+            Ok(folders) => self.folders = Some(folders),
+            Err(error) => {
+                self.fail(error);
+                self.stop_for_failure();
+            }
+        }
         loop {
             while let Ok(job) = self.rx.try_recv() {
                 if !self.receive(job) {
@@ -472,6 +482,7 @@ impl Writer {
                 self.hooks.reached(Point::SessionOpened);
             }
             Job::Status(id, _)
+            | Job::Folder(id, ..)
             | Job::RequestStatus(id, ..)
             | Job::RequestDetail(id, ..)
             | Job::Bind(id, ..)
@@ -560,6 +571,7 @@ impl Writer {
             | Job::Resume(_, t, _)
             | Job::Write { ticket: t, .. }
             | Job::Bind(_, t, _)
+            | Job::Folder(_, t, _)
             | Job::Status(_, t)
                 if self.failure.is_some() =>
             {
@@ -684,6 +696,21 @@ impl Writer {
                         return Completion::Bound(t);
                     }
                     Err(e) => (t, e),
+                }
+            }
+            Job::Folder(_, t, request) => {
+                if t.method().is_some_and(|m| m.class().is_write())
+                    && c.session.as_ref().expect("hello before folder call").key() != self.host
+                {
+                    return answer(t, Err(&Error::CommandNeedsHostSession(Empty {})));
+                }
+                match super::folder::run(
+                    self.folders.as_mut().expect("healthy writer"),
+                    &mut self.engine,
+                    request,
+                ) {
+                    Ok(reply) => return answer(t, reply.as_ref()),
+                    Err(error) => (t, error),
                 }
             }
             Job::Status(_, t) => {

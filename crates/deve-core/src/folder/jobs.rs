@@ -98,15 +98,17 @@ pub(super) fn detach(writer: &mut impl Writer) -> Result<Token> {
 /// a different ID. The single folder worker serializes attach and forget.
 pub(super) fn forget(
     writer: &mut impl Writer,
-    active: Option<Token>,
+    active: &[Token],
     id: Token,
     confirmed: bool,
+    unreadable: bool,
 ) -> Result<()> {
-    if active == Some(id) {
+    if active.contains(&id) {
         return Err(Error::Code(Code::FolderInUse));
     }
     writer.run(move |engine| {
-        engine.store.forget_folder(id, |keys| {
+        engine.store.forget_folder(id, |mut keys| {
+            keys.incomplete |= unreadable;
             if !keys.present {
                 return (false, Err(Error::Code(Code::NoFolder)));
             }

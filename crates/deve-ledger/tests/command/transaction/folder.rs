@@ -558,6 +558,29 @@ fn raw_forget_retains_neighbours_and_global_evidence() {
 }
 
 #[test]
+fn every_readable_active_id_is_protected_on_a_bad_cut() {
+    for missing in [false, true] {
+        let (_db, mut store) = Database::create();
+        rows(&mut store, 1).unwrap();
+        let mut expected = vec![ID];
+        if missing {
+            store.test_drop_folder_table("folder_old").unwrap();
+        } else {
+            let second = [10; 16];
+            let bytes = store.table_rows("folder").unwrap().pop().unwrap().1;
+            store
+                .test_edit_raw_row("folder", &second, Some(&bytes))
+                .unwrap();
+            expected.push(second);
+        }
+        let mut active = Vec::new();
+        let result = store.reader().active_folders(|id| active.push(id));
+        assert!(matches!(result, Err(StoreError::FolderCorrupt(_))));
+        assert_eq!(active, expected);
+    }
+}
+
+#[test]
 fn redb_table_type_failures_still_stop_the_writer() {
     let (_db, mut store) = Database::create();
     rows(&mut store, 1).unwrap();

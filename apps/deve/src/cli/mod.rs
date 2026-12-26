@@ -5,6 +5,7 @@ mod args;
 mod detail;
 mod entry;
 mod error;
+mod folder;
 mod host;
 mod output;
 pub mod path;

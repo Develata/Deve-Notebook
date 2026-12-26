@@ -159,7 +159,6 @@ impl Writer for Connection {
     }
 }
 
-#[cfg(test)]
 impl Writer for Engine {
     fn reader(&self) -> &Reader {
         &self.reader

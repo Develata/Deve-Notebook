@@ -173,7 +173,7 @@ fn stale_binding_and_forget_confirmation_drop_the_whole_job() {
         Err(Error::Stale)
     ));
     assert_eq!(
-        jobs::forget(&mut engine, Some(id), id, true)
+        jobs::forget(&mut engine, &[id], id, true, false)
             .unwrap_err()
             .code(),
         Code::FolderInUse
@@ -190,7 +190,7 @@ fn stale_binding_and_forget_confirmation_drop_the_whole_job() {
         Err(Error::Stale)
     ));
     assert_eq!(
-        jobs::forget(&mut engine, None, id, false)
+        jobs::forget(&mut engine, &[], id, false, false)
             .unwrap_err()
             .code(),
         Code::NeedsConfirmation
@@ -201,7 +201,7 @@ fn stale_binding_and_forget_confirmation_drop_the_whole_job() {
             .unwrap()
     };
     assert!(read(&engine).is_some());
-    jobs::forget(&mut engine, None, id, true).unwrap();
+    jobs::forget(&mut engine, &[], id, true, false).unwrap();
     assert!(read(&engine).is_none());
 }
 
@@ -263,12 +263,12 @@ fn forget_works_after_an_interrupted_or_incompatible_local_row() {
         .test_edit_raw_row("folder_old", &[&id[..], &[5; 16]].concat(), Some(&[1]))
         .unwrap();
     assert_eq!(
-        jobs::forget(&mut engine, None, id, false)
+        jobs::forget(&mut engine, &[], id, false, false)
             .unwrap_err()
             .code(),
         Code::NeedsConfirmation
     );
-    jobs::forget(&mut engine, None, id, true).unwrap();
+    jobs::forget(&mut engine, &[], id, true, false).unwrap();
     assert_eq!(
         engine
             .reader()

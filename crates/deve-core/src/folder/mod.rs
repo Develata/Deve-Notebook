@@ -1,7 +1,11 @@
 //! Decisions for the Markdown folder.
 pub(super) mod base;
 mod bridge;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod controls;
 mod jobs;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use controls::{Controls, Status};
 #[cfg(test)]
 mod tests;
 pub(crate) use bridge::Notify;

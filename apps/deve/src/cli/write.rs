@@ -420,7 +420,7 @@ impl Found {
 
 /// Ask on the terminal. `None` without one. Nobody can end a wait for a person, so it has
 /// a thread of its own, which ends with the process.
-async fn confirmed(
+pub(super) async fn confirmed(
     question: String,
     until: Option<Instant>,
 ) -> Result<Option<bool>, session::Stopped> {

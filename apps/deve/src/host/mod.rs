@@ -2,6 +2,7 @@
 mod answer;
 mod boot;
 mod engine;
+mod folder;
 pub mod log;
 mod missing;
 mod read;

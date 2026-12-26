@@ -259,7 +259,11 @@ engine_undo_intent required
 engine_view_cache_equivalence required
 engine_view_update_storage_error required
 engine_whole_before_v1 required
+folder_attach_refused planned
+folder_author planned
+folder_one_host planned
 folder_records_isolated required
+folder_status_forget required
 init_terminal_refusal_kept required
 ipc_abort_frontier required
 ipc_abort_write required

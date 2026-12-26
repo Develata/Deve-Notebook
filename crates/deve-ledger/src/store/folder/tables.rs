@@ -33,10 +33,26 @@ impl Reader {
     pub fn folder<T>(&self, f: impl FnOnce(&View) -> Result<T>) -> Result<T> {
         self.read_txn(|txn| f(&View::open(txn)?))
     }
+
+    /// Report all readable active IDs, even if an unrelated binding
+    /// is damaged. An error still prevents starting the folder.
+    pub fn active_folders(&self, mut found: impl FnMut(Token)) -> Result<()> {
+        self.read_txn(|txn| {
+            let view = View::available(txn)?;
+            view.bindings(|id, _| found(id))?;
+            view.complete()
+        })
+    }
 }
 
 impl View {
     pub(in crate::store) fn open(txn: &ReadTransaction) -> Result<Self> {
+        let view = Self::available(txn)?;
+        view.complete()?;
+        Ok(view)
+    }
+
+    fn available(txn: &ReadTransaction) -> Result<Self> {
         let mut tables = BTreeMap::new();
         for handle in txn.list_multimap_tables()? {
             if TABLES.contains(&handle.name()) {
@@ -48,10 +64,14 @@ impl View {
                 tables.insert(name, txn.open_table(definition(name))?);
             }
         }
-        if !tables.is_empty() && tables.len() != TABLES.len() {
+        Ok(Self { tables })
+    }
+
+    fn complete(&self) -> Result<()> {
+        if self.exists() && self.tables.len() != TABLES.len() {
             return Err(StoreError::FolderCorrupt("partial folder tables"));
         }
-        Ok(Self { tables })
+        Ok(())
     }
 
     /// Whether attach has ever created the tables.
@@ -107,13 +127,35 @@ impl View {
     /// The only active binding, if any. Ambiguity is corruption.
     pub fn attached(&self) -> Result<Option<(Token, Folder)>> {
         let mut found = None;
-        self.visit::<Folder>(&[], |id, row| {
-            if row.attached && found.replace((id, row)).is_some() {
-                return Err(StoreError::FolderCorrupt("several attached folders"));
-            }
-            Ok(true)
-        })?;
+        self.bindings(|id, row| found = Some((id, row)))?;
         Ok(found)
+    }
+
+    fn bindings(&self, mut found: impl FnMut(Token, Folder)) -> Result<()> {
+        let Some(table) = self.tables.get(Folder::TABLE) else {
+            return Ok(());
+        };
+        let mut error = None;
+        let mut active = false;
+        for pair in table.iter()? {
+            let (key, value) = pair?;
+            let decoded = Folder::parse(key.value())
+                .and_then(|id| Folder::decode(id, value.value()).map(|row| (id, row)));
+            match decoded {
+                Ok((id, row)) if row.attached => {
+                    if active {
+                        error.get_or_insert(StoreError::FolderCorrupt("several attached folders"));
+                    }
+                    active = true;
+                    found(id, row)
+                }
+                Err(e) => {
+                    error.get_or_insert(e);
+                }
+                _ => {}
+            }
+        }
+        error.map_or(Ok(()), Err)
     }
 
     #[cfg(feature = "testkit")]

@@ -7436,3 +7436,55 @@ lane = "pr"
 tests = [
     { binary = "deve::cli_folder", test = "check_reports_the_folder_but_the_ledger_keeps_serving" },
 ]
+
+[[flows]]
+id = "folder_attach_refused"
+outcome = "A refused attach leaves the folder alone and an interrupted first attach can be repeated."
+surface = "cli"
+due = "M1"
+spec = "docs/work/3-rows.md#What this spec adds"
+quote = "Killed at every step of `attach`, a folder can be attached again."
+covers = ["folder.attach","FolderBoundElsewhere","FolderUnsupported"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "folder_one_host"
+outcome = "A copied store cannot take over a running host's folder or reuse a superseded run number after a stop."
+surface = "cli"
+due = "M1"
+spec = "docs/work/3-rows.md#What this spec adds"
+quote = "A second host with a copy of the store gets `FolderInUse`"
+covers = ["folder.attach","folder.detach","FolderInUse","FolderRestored"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "folder_author"
+outcome = "A command and a saved file have different authors whose undo operations are independent."
+surface = "cli"
+due = "M1"
+spec = "docs/work/3-rows.md#What this spec adds"
+quote = "saves have the external editor, and undo by one does not touch the other"
+covers = ["folder.attach","FolderAuthorMissing","ClockUnavailable"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "folder_status_forget"
+outcome = "Status names the local editor and only a detached prefix can be retired, with confirmation for unfinished work."
+surface = "cli"
+due = "M1"
+spec = "docs/work/3-host.md#Commands"
+quote = "`forget` removes the records of a folder that is not attached"
+covers = ["folder.status","folder.forget","NeedsConfirmation","NoFolder","FolderInUse"]
+state = "required"
+lane = "pr"
+tests = [
+    { binary = "deve::cli_folder", test = "status_names_the_author_and_forget_never_retires_an_active_id" },
+    { binary = "deve::cli_folder", test = "status_and_retirement_of_a_damaged_binding_across_restarts" },
+    { binary = "deve::cli_folder", test = "a_rebound_session_cannot_change_the_host_binding" },
+]

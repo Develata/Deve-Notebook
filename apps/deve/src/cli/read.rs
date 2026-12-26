@@ -30,6 +30,8 @@ pub async fn answer(
 ) -> Answer {
     match ask {
         Ask::RepoStatus => repo_status(client, output).await,
+        Ask::FolderStatus => super::folder::status(client, output).await,
+        Ask::FolderForget(id, yes) => super::folder::forget(client, output, id, yes, command).await,
         Ask::TreeList(cut, node) => tree_list(client, output, &cut, &node).await,
         Ask::TreeResolve(cut, root, names) => {
             tree_resolve(client, output, &cut, &root, &names).await

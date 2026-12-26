@@ -204,6 +204,8 @@ impl Expected {
                         .iter()
                         .all(|a| a.state != InclusionState::Unknown || !a.visible)
             }
+            Reply::FolderStatus(s) => s.path.0.starts_with(b"/") && !s.path.0.contains(&0),
+            Reply::FolderForget(_) => true,
             Reply::RepoStatus(s) => s.readable_versions.windows(2).all(|v| v[0] < v[1]),
             Reply::WriteBegin(b) | Reply::FrontierBegin(b) => {
                 b.upload_id > 0 && b.received as usize <= self.number
@@ -293,12 +295,25 @@ impl Expected {
             Error::RepositoryMismatch(_)
             | Error::NotInitialized(_)
             | Error::InitLedgerNotEmpty(_) => method.class() == Class::Settling,
-            Error::CommandNeedsHostSession(_)
-            | Error::AuthorNotBound(_)
+            Error::CommandNeedsHostSession(_) => {
+                matches!(self.original, Method::Command(_) | Method::FolderForget)
+            }
+            Error::AuthorNotBound(_)
             | Error::ClockUnavailable(_)
             | Error::SignRefused(_)
             | Error::DeviceKeyUnavailable(_)
             | Error::BuilderDefect(_) => matches!(self.original, Method::Command(_)),
+            Error::NeedsConfirmation(_) => method == Method::FolderForget,
+            Error::FolderCorrupt(_)
+            | Error::FolderVersionUnsupported(_)
+            | Error::NoFolder(_)
+            | Error::FolderInUse(_)
+            | Error::FolderHalted(_)
+            | Error::FolderRestored(_)
+            | Error::FolderIo(_)
+            | Error::FolderAuthorMissing(_) => {
+                matches!(method, Method::FolderStatus | Method::FolderForget)
+            }
             Error::InvalidAck(_) => method == Method::StreamAck,
             Error::ResourceExhaustedSubscriptions(_) => {
                 matches!(method, Method::StreamOpen | Method::StreamResume)

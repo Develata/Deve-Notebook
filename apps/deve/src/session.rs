@@ -142,6 +142,17 @@ fn explained(error: &wire::Error<'_>) -> String {
         AmbiguousPath, PageCursorInvalidAliasesChanged, PathNotADirectory, PathNotFound,
     };
     match error {
+        wire::Error::FolderVersionUnsupported(_) => {
+            "a newer program wrote these folder records".into()
+        }
+        wire::Error::FolderCorrupt(_) => {
+            "the folder records cannot be read. Edits in the notebook are still available".into()
+        }
+        wire::Error::NoFolder(_) => "there is no such folder binding".into(),
+        wire::Error::FolderInUse(_) => "this folder is in use".into(),
+        wire::Error::NeedsConfirmation(_) => {
+            "review the folder records and confirm with --yes".into()
+        }
         PathNotFound(at) => format!("component {} of the path names nothing", at.component),
         PathNotADirectory(at) => {
             format!("component {} of the path is below a document", at.component)

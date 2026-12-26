@@ -50,6 +50,10 @@ pub enum Command {
 pub enum Ask {
     /// The state of the repository.
     RepoStatus,
+    /// The local Markdown binding.
+    FolderStatus,
+    /// Retire a detached binding and its scoped records.
+    FolderForget([u8; 16], bool),
     /// The nodes in a directory.
     TreeList(Cut, Node),
     /// The node of a path.
@@ -225,6 +229,11 @@ fn command(matches: &ArgMatches, store: Option<OsString>) -> Result<Command, Fai
 fn ask(group: &str, name: &str, args: &ArgMatches) -> Result<Ask, Failure> {
     Ok(match (group, name) {
         ("repo", "status") => Ask::RepoStatus,
+        ("folder", "status") => Ask::FolderStatus,
+        ("folder", "forget") => Ask::FolderForget(
+            *args.get_one("folder-id").expect("required"),
+            args.get_flag("yes"),
+        ),
         ("tree", "list") => {
             let top = Node::Path(start(args), Vec::new());
             Ask::TreeList(cut(args), node(args)?.unwrap_or(top))
@@ -545,6 +554,23 @@ fn tree() -> Clap {
                             "Create the store if none exists: the repository's public \
                              descriptor (root public key and nonce), 96 hex digits",
                         ),
+                ),
+        )
+        .subcommand(
+            group("folder", "The Markdown folder")
+                .subcommand(at_host("status").about("Show the binding and its external editor"))
+                .subcommand(
+                    at_host("forget")
+                        .about("Remove a detached folder's records without deleting files")
+                        .arg(
+                            Arg::new("folder-id")
+                                .value_name("ID")
+                                .required(true)
+                                .value_parser(|s: &str| {
+                                    hex::<16>(s).ok_or("expected 32 hexadecimal digits")
+                                }),
+                        )
+                        .arg(flag("yes").help("Also retire old-file records and open publishes")),
                 ),
         )
         .subcommand(
