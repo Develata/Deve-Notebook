@@ -63,12 +63,21 @@ impl Opening {
             );
         }
         self.lookup = None;
+        let mut saved = self.earlier.clone();
+        if !port.backups {
+            // This editor knows the marks now. It will never send a
+            // backup after put_in, so the durable copy cannot promise
+            // absence to the next editor, even after a clean close.
+            for text in &mut saved {
+                text.perhaps = true;
+            }
+        }
         let batch = Batch::new(
             repo,
             store.clone(),
             port.address,
             key,
-            self.earlier.clone(),
+            saved,
             &mut Ids::default(),
         )
         .expect("restored texts have no edit IDs");

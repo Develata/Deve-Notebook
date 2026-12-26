@@ -249,3 +249,41 @@ fn a_local_limit_pauses_only_this_edit_until_abandon() {
     complete(other.close(vec![])).unwrap();
     complete(driver.records.stop()).unwrap();
 }
+
+#[test]
+fn a_session_without_backups_releases_abandoned_tickets_after_settlement() {
+    let tmp = Scratch::new();
+    let (client, driver) = setup(&tmp);
+    let mut doc = begin(&client, false);
+    for n in 1..=8 {
+        doc.send(edit(n)).unwrap();
+        let item = driver
+            .hub
+            .orders
+            .lock()
+            .unwrap()
+            .ready
+            .pop_front()
+            .unwrap()
+            .freeze();
+        let ticket = Arc::downgrade(&item.work.ticket);
+        if n % 2 == 0 {
+            doc.send(Request::Abandon { edit: EditId(n) }).unwrap();
+        } else {
+            doc.port.push(Message::new(
+                HostEvent::Unknown {
+                    edit: EditId(n),
+                    code: "key".into(),
+                },
+                None,
+                0,
+            ));
+            assert!(matches!(doc.try_next(), Some(HostEvent::Unknown { .. })));
+        }
+        assert!(ticket.upgrade().is_some());
+        driver.hub.orders.lock().unwrap().settle(item.work);
+        assert!(ticket.upgrade().is_none(), "stale request {n}");
+    }
+    complete(doc.close(vec![])).unwrap();
+    complete(driver.records.stop()).unwrap();
+}

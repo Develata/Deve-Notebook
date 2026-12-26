@@ -287,3 +287,14 @@ fn both_an_unreadable_opening_and_a_failed_final_write_reach_the_shell() {
     assert!(disk.status().durable < n);
     assert_eq!(disk.status().failed, Some(io::ErrorKind::StorageFull));
 }
+
+#[test]
+fn a_digest_cannot_rewrite_an_unrelated_takeover() {
+    let disk = Disk::default();
+    let fence = disk.queue(Batch {
+        file: example(),
+        tickets: Vec::new(),
+    });
+    disk.sent();
+    assert_eq!(disk.status().requested, fence);
+}

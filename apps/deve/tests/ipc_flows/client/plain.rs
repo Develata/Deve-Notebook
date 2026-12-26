@@ -75,6 +75,55 @@ fn identical_first_steps_in_two_windows_are_independent() {
 }
 
 #[test]
+fn putting_back_an_earlier_text_without_backups_cannot_leave_a_false_promise() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let mut reader = peer(&host).await;
+        let doc = make_doc(&f, &mut reader, "a").await;
+        let app = Shell::new(&f);
+        app.allow(2); // Two more openings after the last window closed.
+        let mut file = app.client.open(address(doc), true).unwrap();
+        file.start().await.unwrap();
+        // A prior draft that was never sent and has no request number.
+        file.close(vec![deve_editor::Kept {
+            edit: None,
+            perhaps: false,
+            words: vec![deve_editor::Swap {
+                gone: String::new(),
+                come: "竹".into(),
+            }],
+        }])
+        .await
+        .unwrap();
+
+        let mut off = app.open(doc, 64, false).await;
+        let old = off.editor.earlier();
+        assert_eq!(old.len(), 1);
+        assert!(!old[0].perhaps);
+        off.editor.put_in(0, 0).unwrap();
+        off.editor.end_step(0);
+        off.flush();
+        off.settled("a竹").await;
+        assert_eq!(document(&mut reader, At::Tip, doc).await.0, "a竹");
+        off.editor.insert(1, "private").unwrap();
+        off.close().await;
+
+        let again = app.open(doc, 64, true).await;
+        assert_eq!(again.view(), "a竹");
+        let earlier = again.editor.earlier();
+        assert_eq!(earlier.len(), 1);
+        assert_eq!(earlier[0].words[0].come, "竹");
+        assert!(
+            earlier[0].perhaps,
+            "already committed while backups were off"
+        );
+        again.close().await;
+        app.stop().await;
+    });
+}
+
+#[test]
 fn close_before_the_first_tick_and_a_late_answer_do_not_cross_windows() {
     run(async {
         let mut f = Fixture::initialized();

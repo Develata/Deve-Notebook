@@ -108,6 +108,9 @@ impl Hub {
 impl Client {
     /// Reserve a window. The disk claim and the first connection proceed
     /// independently. Use [Document::start] to receive the first version.
+    /// Turning backups off keeps new text out of backups. Old files are still
+    /// taken over. They cannot track what this editor puts back or discards,
+    /// so a later opening offers those texts with a warning.
     pub fn open(&self, address: Address, backups: bool) -> Result<Document, ClientError> {
         let hub = &self.0;
         let mut lobby = hub.lobby.lock().unwrap();
@@ -135,6 +138,7 @@ impl Client {
         let port = Arc::new(Port {
             id,
             address,
+            backups,
             disk,
             ready,
             inner: Mutex::new(Mail {
@@ -158,7 +162,6 @@ impl Client {
         Ok(Document {
             hub: hub.clone(),
             port,
-            backups,
             ids: Ids::default(),
             point: None,
             peer: None,
@@ -199,6 +202,7 @@ pub(crate) struct Peer {
 pub(crate) struct Port {
     pub id: u64,
     pub address: Address,
+    pub backups: bool,
     pub disk: Arc<Disk>,
     ready: Arc<Notify>,
     inner: Mutex<Mail>,
@@ -324,7 +328,6 @@ impl Port {
 pub struct Document {
     hub: Arc<Hub>,
     port: Arc<Port>,
-    backups: bool,
     ids: Ids,
     point: Option<Arc<Point>>,
     peer: Option<Peer>,
@@ -353,7 +356,7 @@ impl Document {
                 }
                 if let Some((mut start, point)) = m.start.take() {
                     start.access = self.port.effective(&m);
-                    start.backups = self.backups;
+                    start.backups = self.port.backups;
                     self.point = Some(point);
                     self.access = Some(start.access.clone());
                     self.peer = m.peer;
@@ -444,7 +447,7 @@ impl Document {
             return Err(ClientError::Order);
         }
         match request {
-            Request::Backup(texts) if self.backups => {
+            Request::Backup(texts) if self.port.backups => {
                 self.backup(texts)?;
             }
             Request::Backup(_) => return Err(ClientError::Order),
@@ -471,6 +474,11 @@ impl Document {
                     request,
                     &mut self.ids,
                 )?;
+                // Only a later backup can ask for this ticket again.
+                // The command itself keeps it through settlement.
+                if !self.port.backups {
+                    self.ids.forget(edit);
+                }
                 let disk = &self.port.disk;
                 let item = Item {
                     owner: self.port.id,
@@ -512,7 +520,7 @@ impl Document {
     /// If a write fails, keep the editor open and retry after fixing the disk.
     pub async fn close(&mut self, texts: Vec<Kept>) -> Result<(), ClientError> {
         if !self.retired {
-            if self.point.is_some() && self.backups && !self.hub.ending() {
+            if self.point.is_some() && self.port.backups && !self.hub.ending() {
                 let fence = self.backup(texts)?;
                 loop {
                     let status = self.port.disk.status();

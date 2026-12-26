@@ -164,7 +164,12 @@ impl Disk {
     /// way, it or a newer backup will carry this change immediately.
     pub fn sent(&self) {
         let mut s = self.state.lock().unwrap();
-        if s.status.requested != 0 && !s.stopping {
+        // A takeover has no numbered edits. In particular it must not
+        // cause ongoing disk writes in a session with backups off.
+        if s.status.requested != 0
+            && !s.stopping
+            && s.latest.as_ref().is_none_or(|b| !b.tickets.is_empty())
+        {
             s.status.requested += 1;
             self.ready.notify_one();
         }
