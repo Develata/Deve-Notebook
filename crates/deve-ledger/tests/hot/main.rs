@@ -24,6 +24,7 @@ mod persistent;
 mod support;
 
 mod a3;
+mod d114;
 mod lifecycle;
 #[cfg(feature = "store-metrics")]
 mod observation;
