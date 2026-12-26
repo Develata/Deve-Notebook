@@ -7763,7 +7763,7 @@ lane = "pr"
 
 [[flows]]
 id = "cli_edit_too_many_changes"
-outcome = "After an edit that plans more than 10,000 ops, the real CLI reports TooManyChanges, says to send the change in parts and keeps the splices as a draft, and an independent read shows the document unchanged."
+outcome = "After an edit that plans more than 10,000 ops, the real CLI reports TooManyChanges, says to send the change in parts and keeps the splices as a draft, and an independent read shows the document unchanged. A later run that is told of the refusal says the same."
 surface = "cli"
 audience = "both"
 phase = "2"
@@ -7776,6 +7776,8 @@ mode = "automated"
 lane = "pr"
 tests = [
   { binary = "deve::cli_drafts", test = "an_edit_of_too_many_changes_is_refused_and_kept" },
+  { binary = "deve::cli_drafts", test = "a_recovered_refusal_of_too_many_changes_says_what_to_do" },
+  { binary = "deve::cli_drafts", test = "a_resend_says_what_to_do_about_a_later_refusal_too" },
 ]
 
 [[flows]]

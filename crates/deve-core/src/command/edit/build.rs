@@ -11,6 +11,13 @@ use std::{cell::RefCell, rc::Rc};
 /// entries have no such limit.
 const MAX_OPS: usize = 10_000;
 
+/// Whether an insert ends at or past `u32::MAX`, the first count of characters
+/// that no replica holds: the store would hold it, and positions inside it
+/// would leave `u32`.
+fn past_the_replica(pos: u32, text: &str) -> bool {
+    u64::from(pos) + text.chars().count() as u64 >= u64::from(u32::MAX)
+}
+
 pub(in crate::command) struct Build<'a> {
     edits: Rc<Vec<Change<'a>>>,
     right: Vec<bool>,
@@ -120,6 +127,15 @@ impl<'a> Build<'a> {
         parents: Frontier,
         changes: Changes<'a>,
     ) -> Result<Decision<'a>> {
+        // A plain refusal, whatever the splices' order: a position that leaves
+        // `u32` would stop the writer.
+        if changes
+            .edits
+            .iter()
+            .any(|e| past_the_replica(e.pos, e.text))
+        {
+            return Ok(refuse(Code::CapacityExceeded, Detail::None));
+        }
         let mut graph = Graph::default();
         let witnesses = [grant, OpId(doc.0)].into();
         let auth_deps = graph.auth_deps(ctx.cut, &parents, &witnesses)?;
@@ -150,9 +166,10 @@ impl<'a> Build<'a> {
         let detail = changes.success();
         let mut cursor = Cursor::start(&plan);
         while cursor.remaining > 0 {
-            // Refused whole, before the first signature. Only the first two
-            // bodies can be too wide (G9), so stopping here hides no earlier
-            // refusal.
+            // Refused whole, before the first signature. At the host's 1 MiB a
+            // body only the first two ops can be too wide (G9): a later one has
+            // at most two parents and no `auth_deps`. So stopping here hides no
+            // earlier refusal.
             if cursor.index == MAX_OPS {
                 return Ok(refuse(Code::TooManyChanges, Detail::None));
             }
@@ -189,5 +206,19 @@ impl<'a> Build<'a> {
 
     pub(in crate::command) fn advance(&self, id: OpId) {
         self.cursor.borrow_mut().advance(self, id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::past_the_replica;
+
+    /// No test can build a base of four billion characters.
+    #[test]
+    fn an_insert_past_the_replica_is_seen_before_a_position_is_formed() {
+        assert!(!past_the_replica(u32::MAX - 2, "a"));
+        assert!(past_the_replica(u32::MAX - 1, "a"));
+        assert!(past_the_replica(u32::MAX - 2, "🙂b"));
+        assert!(!past_the_replica(0, ""));
     }
 }

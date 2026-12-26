@@ -1116,5 +1116,69 @@ fn an_edit_of_too_many_changes_is_refused_and_kept() {
         assert_eq!(exit, 1, "{err}");
         assert!(err.contains("send the change in parts"), "{err}");
         assert_eq!(text(&mut peer, node(doc)).await, "old");
+        let (_, help, _) = said(ask(&f, &["doc", "edit"], &["--help"]));
+        assert!(help.contains("at most 10,000 operations"), "{help}");
+    });
+}
+
+/// What people are told beside a receipt that says `TooManyChanges` (D137).
+const SPLIT: &str = "\n  the edit takes more than 10,000 operations: send the change in parts\n";
+
+/// D137: a refusal that only a later run is told of says what to do, as a first one does.
+#[test]
+fn a_recovered_refusal_of_too_many_changes_says_what_to_do() {
+    with_cli(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let mut peer = host.client().await.0;
+        let doc = make(&f, &mut peer, 300, NodeKind::Doc, NodeId::ROOT, "doc", &[]).await;
+        let old = splice(&f, &mut peer, 301, node(doc), doc, (0, 0), "old").await;
+
+        // The host has recorded the refusal, and the CLI dies before it gives it.
+        let file = splices(&f, "input", &[(0, 0, "x"); 10_001]);
+        let base = format!("heads:{}", id(old));
+        let args = ["--path", "/doc", "--base", &base, "--splices", &file];
+        let (mark, out) = (f.base.path().join("mark"), Path::new("/dev/null"));
+        let step = killed(&ask(&f, &["doc", "edit"], &args), "Send", &mark, out);
+        assert_eq!(step.as_deref(), Ok("Send"));
+        assert_eq!(entries(&f).len(), 1);
+        let (exit, out, err) = said(ask(&f, &["doc", "edit"], &args));
+        assert_eq!(exit, 1, "{err}");
+        assert!(err.contains("RecoveredPending"), "{err}");
+        assert!(out.contains(SPLIT), "{out}");
+        assert!(entries(&f).is_empty());
+    });
+}
+
+/// `resend --all` ends with the words of the first refusal, so each one says its own.
+#[test]
+fn a_resend_says_what_to_do_about_a_later_refusal_too() {
+    with_cli(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let mut peer = host.client().await.0;
+        let doc = make(&f, &mut peer, 300, NodeKind::Doc, NodeId::ROOT, "doc", &[]).await;
+        let old = splice(&f, &mut peer, 301, node(doc), doc, (0, 0), "old").await;
+        let many = vec![(0, "x"); 10_001];
+        for (number, splices) in [(0x41, vec![(100, "x")]), (0x42, many)] {
+            let splices = splices
+                .into_iter()
+                .map(|(pos, text)| Splice { pos, len: 0, text });
+            let edit = Command::DocEdit {
+                doc: node(doc),
+                base: CommandBase {
+                    base: [old].into(),
+                    ..common::writes::base(9)
+                },
+                merge: false,
+                input: EditInput::Splices(splices.collect()),
+            };
+            left(&f, node(doc), number, edit);
+        }
+        let (exit, out, err) = said(ask(&f, &["request", "resend"], &["--all"]));
+        assert_eq!(exit, 1, "{err}");
+        assert!(err.contains("OutOfRange"), "{err}");
+        assert!(out.contains("rejected as TooManyChanges"), "{out}");
+        assert_eq!(out.matches(SPLIT).count(), 1, "{out}");
     });
 }

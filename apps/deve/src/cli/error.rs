@@ -234,13 +234,19 @@ impl Failure {
 
     /// The result of a request is a rejection.
     pub fn rejected(code: Code) -> Self {
-        let text = match code {
-            Code::TooManyChanges => {
-                "the edit takes more than 10,000 operations: send the change in parts"
-            }
-            _ => "the host rejected the request",
-        };
+        let text = Self::advice(code).unwrap_or("the host rejected the request");
         Self::new(code.name(), text)
+    }
+
+    /// What the user can do about a rejection, where its code alone does not say. It goes
+    /// wherever the receipt is shown to people, also by a later run.
+    pub fn advice(code: Code) -> Option<&'static str> {
+        match code {
+            Code::TooManyChanges => {
+                Some("the edit takes more than 10,000 operations: send the change in parts")
+            }
+            _ => None,
+        }
     }
 
     /// Whether a resend can still settle an entry that stays. Where it never can,
