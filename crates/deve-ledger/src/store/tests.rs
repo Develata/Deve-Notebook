@@ -301,6 +301,7 @@ fn late_disk_failure_does_not_advance_delivery() {
     for fault in [
         Failure::from(io::Error::other("snapshot I/O")),
         Failure::Corrupt("snapshot corruption"),
+        Failure::from(io::Error::from_raw_os_error(5)),
     ] {
         let dir = Directory::new();
         let root_key = public_key(&[1; 32]);
@@ -387,24 +388,28 @@ fn late_disk_failure_does_not_advance_delivery() {
         assert!(!discarded.load(Ordering::Relaxed));
         let shared = store.stopped.clone();
         let injected = fault.clone();
-        let result = with_point_observer(
+        let (result, decoded) = with_point_observer(
             move |p, _| {
                 if p == Point::ReaderSnapshot {
                     shared.disk.set(injected.clone()).unwrap();
                 }
             },
-            || reader.advance_delivery(&mut heads),
+            || HookCounts::with_op_ids(|| reader.advance_delivery(&mut heads)),
         );
         assert!(
             discarded.load(Ordering::Relaxed),
             "the snapshot must succeed before the final disk check fails"
         );
+        // An empty step or invalid cut would also be an outer read success.
+        assert_eq!(decoded, [added], "the step must read its tree admission");
         match (fault, result) {
             (Failure::Corrupt(msg), Err(StoreError::StoreCorrupt(actual))) => {
                 assert_eq!(actual, msg)
             }
             (Failure::File(err), Err(StoreError::Io(actual))) => {
-                assert_eq!(actual.to_string(), err.to_string())
+                assert_eq!(actual.kind(), err.kind());
+                assert_eq!(actual.raw_os_error(), err.raw_os_error());
+                assert_eq!(actual.to_string(), err.to_string());
             }
             pair => panic!("unexpected result {pair:?}"),
         }
