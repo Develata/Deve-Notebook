@@ -88,10 +88,11 @@ pub(super) fn rebuild(
     let old = {
         let read = db.begin_read()?;
         match read.open_table(Tab::Counters.definition()) {
+            // S1 §4 excludes the old generation only if its tag and width
+            // still decode. A redb error opening or reading the table is fatal.
             Ok(counters) => counters
                 .get(GENERATION)?
-                .map(|value| bytes::fixed(bytes::payload(value.value())?))
-                .transpose()?,
+                .and_then(|value| bytes::payload(value.value()).and_then(bytes::fixed).ok()),
             Err(redb::TableError::TableDoesNotExist(_)) => None,
             Err(other) => return Err(other.into()),
         }

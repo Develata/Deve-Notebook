@@ -248,7 +248,9 @@ pub(super) fn run(
         .context("missing source")?
         .to_owned();
     // A full run leaves its own evidence, a smoke only this summary of it.
-    let full = (!smoke).then(|| super::artifact_path(&sha, "diff"));
+    let full = (!smoke)
+        .then(|| super::artifact_path(&sha, "diff"))
+        .transpose()?;
     if let Some(evidence) = &full {
         ensure!(!evidence.exists(), "{} exists", evidence.display());
     }
@@ -314,7 +316,11 @@ pub(super) fn run(
         if !smoke {
             check_pressure(&v)?;
         }
-        result["file"] = json!(evidence.strip_prefix(workspace()).unwrap_or(&evidence));
+        result["file"] = if smoke {
+            json!(evidence.strip_prefix(workspace()).unwrap_or(&evidence))
+        } else {
+            json!(format!("evidence/{sha}/p5/diff.json"))
+        };
         result["sha256"] = json!(sha256::hex(&bytes));
         for field in ["scale", "correctness", "candidates", "vmhwm"] {
             result[field] = v[field].clone();

@@ -46,8 +46,8 @@ pub use versions::{
     HEADS_PER_PAGE, Held, NoSuchPage, VersionError, VersionLimits, Versions, fingerprint,
 };
 
-/// Provisional until part 9, which sets it from a measurement.
-const VIEW_BYTES_PROVISIONAL: u64 = 80 << 20;
+/// D137 (1). Check the host high water through the final reads in run A.
+const VIEW_BYTES: u64 = 72 << 20;
 
 /// Inputs fixed for one host lifetime.
 #[derive(Clone)]
@@ -76,7 +76,7 @@ pub struct Config {
     pub view_budget: u64,
     /// Bytes of judging replicas the ledger may keep between requests, by its
     /// estimate. At zero every write reloads its document from the log. A
-    /// default above zero is the owner's to give (P2d, owner item 5).
+    /// default of 96 MiB follows D137 (1).
     pub replica_budget: u64,
     /// Enable idle shutdown.
     pub spawned: bool,
@@ -87,7 +87,7 @@ pub struct Config {
 }
 
 impl Config {
-    /// A manually started host with provisional transport and drain limits.
+    /// A manually started host with the D137 transport and drain defaults.
     pub fn new(store: PathBuf, repo: RepoId, device_dir: PathBuf) -> Self {
         Self {
             store,
@@ -98,8 +98,7 @@ impl Config {
             limits: HostLimits::default(),
             missing: MissingLimits::default(),
             reads: ReadLimits::default(),
-            view_budget: VIEW_BYTES_PROVISIONAL,
-            // D110. Measurement candidate only, pending the owner's decision.
+            view_budget: VIEW_BYTES,
             replica_budget: 96 << 20,
             spawned: false,
             idle: Duration::from_secs(600),

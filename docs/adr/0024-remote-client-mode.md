@@ -64,7 +64,7 @@ Alternatives considered:
      - The UI reaches a host only through the client protocol: commands, events and error codes.
      - Local IPC and remote WebSocket are two transports of the same protocol. A4 compares a command under the same permissions on both.
    - **Shared client crate.**
-     - The client side lives in one crate shared by desktop, Android and iOS/iPadOS (iOS added by D58).
+     - The client side lives in one crate shared by desktop, Android and iOS/iPadOS (iOS added by D58). It is `deve-client`, begun in Phase 6a with the editor's adapter (D141).
      - A browser client reuses it only if O2 picks the self-drawn route.
    - **Versions and capabilities** are exchanged at connect. A host refuses an incompatible session before any write.
    - **Authorization per command.** The server authorizes every command. Local-only commands return a stable error code over WS.

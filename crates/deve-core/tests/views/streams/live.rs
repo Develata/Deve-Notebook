@@ -855,8 +855,8 @@ fn a_mark_ends_at_its_256th_commit() {
     assert_eq!(e.test_recorded_served(), 256);
 }
 
-/// A session of the host's key as one author. `g1` names two, so a grant of
-/// its own binds `P`, and the session opens before `g1` (D69).
+/// A session of the host's key as `P`, under a grant of its own. It opens
+/// before `g1` (D69).
 fn bound(e: &mut Engine, w: &World) -> Session {
     let mut own = w.get("g1").op.clone();
     own.intent = IntentId::from_u64(981);

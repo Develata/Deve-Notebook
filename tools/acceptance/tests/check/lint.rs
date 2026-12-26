@@ -43,7 +43,7 @@ fn deleting_the_only_cover_leaves_the_clause_uncovered() {
         .replacen("required", "planned", 1)
         .replace(
             "tests = [{ binary = \"sample::gate\", test = \"bound\" }]",
-            "",
+            "mode = \"automated\"",
         );
     f.write("flows.toml", &covered);
     f.run(&["lint"], true, false);
@@ -287,19 +287,19 @@ fn unknown_work_item_includes_unused_due_entries() {
 }
 
 #[test]
-fn phase_mismatch_uses_the_base_and_all_defining_plans() {
+fn work_item_uses_the_base_and_all_defining_plans() {
     let f = Fixture::new("phase");
     f.write(
         "docs/work/2.md",
         "| Item | Status |\n|---|---|\n| X | open |\n",
     );
-    let text = MATRIX
-        .replace("\"X\"", "\"X-1\"")
-        .replacen("phase = \"2\"", "phase = \"3\"", 1);
+    let text = MATRIX.replace("\"X\"", "\"X-1\"");
     f.write("flows.toml", &text);
+    f.run(&["lint"], true, false);
+    f.write("docs/work/2.md", "## Y\n");
     let json = f.run(&["lint"], false, false);
-    assert_eq!(json["findings"][0]["code"], "phase_mismatch");
-    assert_eq!(json["findings"][0]["location"], "flows[1] (first)");
+    assert_eq!(json["findings"][0]["code"], "unknown_work_item");
+    assert_eq!(json["findings"][0]["location"], "due");
     f.write("docs/work/3.md", "## X shared\n");
     track(&f, "docs/work/3.md");
     f.run(&["lint"], true, false);

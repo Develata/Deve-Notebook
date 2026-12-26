@@ -70,7 +70,7 @@ fn attempt(f: &Fixture, pin: &str, scratch: &Path, error: Option<&str>) {
     }
 }
 
-fn check(f: &Fixture, error: Option<&str>) {
+pub(super) fn check(f: &Fixture, error: Option<&str>) {
     let temp = tempfile::tempdir_in(f.base.path()).unwrap();
     attempt(f, &f.pin(), temp.path(), error);
     assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);

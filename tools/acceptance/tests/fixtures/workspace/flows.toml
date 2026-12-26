@@ -5,13 +5,10 @@ closed = ["X"]
 id = "first"
 outcome = "The reference file matches."
 surface = "library"
-audience = "both"
-phase = "2"
 due = "X"
 spec = "docs/spec.md#Sample"
 covers = ["X"]
 state = "required"
-mode = "automated"
 lane = "pr"
 tests = [{ binary = "sample::gate", test = "bound" }]
 
@@ -19,12 +16,9 @@ tests = [{ binary = "sample::gate", test = "bound" }]
 id = "second"
 outcome = "The second test completes."
 surface = "library"
-audience = "both"
-phase = "2"
 due = "X"
 spec = "docs/spec.md#Sample"
 covers = ["X"]
 state = "required"
-mode = "automated"
 lane = "pr"
 tests = [{ binary = "sample::gate", test = "second" }]

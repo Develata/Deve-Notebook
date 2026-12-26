@@ -4,7 +4,7 @@ use super::disk::{Key, ReadRows, Tab, Value};
 use super::probes::{decode_kept, dependencies};
 use super::{Result, Store, StoreError, bytes};
 use crate::{State, rules::OpKind};
-use deve_model::{ActorId, Frontier, Grant, Op, OpId, Payload, SignerKey};
+use deve_model::{ActorId, ActorKind, Frontier, Grant, Op, OpId, Payload, SignerKey};
 use redb::{ReadableDatabase, ReadableTable};
 use std::collections::{BTreeSet, HashSet};
 use std::ops::ControlFlow;
@@ -58,11 +58,15 @@ pub struct IdentityCut {
 pub struct AuthorRead {
     /// At least one unrevoked grant exists, including when several authors exist.
     pub has_grant: bool,
-    /// The unique actor across all unrevoked grants, when one exists.
+    /// The default author: the one actor that the unrevoked grants name as
+    /// anything but an external editor, when there is exactly one.
     pub author: Option<ActorId>,
 }
 
-/// Accumulates one key's admitted grants at one version, in any order.
+/// Accumulates one key's admitted grants at one version, in any order. This is
+/// the one place that leaves out an author entry of kind external editor
+/// (D121). Each entry is judged by itself: an actor counts if any unrevoked
+/// grant names it as something else.
 #[derive(Clone, Debug, Default)]
 pub struct AuthorGrants {
     has_grant: bool,
@@ -71,19 +75,22 @@ pub struct AuthorGrants {
 }
 
 impl AuthorGrants {
-    /// Supply the resolved revocation status and the grant's actors. Stop
-    /// once two distinct live actors make the answer final.
+    /// Supply the resolved revocation status and the grant's author entries.
+    /// Stop once two distinct live actors make the answer final.
     pub fn add(
         &mut self,
         revoked: bool,
-        actors: impl IntoIterator<Item = ActorId>,
+        authors: impl IntoIterator<Item = (ActorId, ActorKind)>,
     ) -> ControlFlow<()> {
         if self.ambiguous {
             return ControlFlow::Break(());
         }
         if !revoked {
             self.has_grant = true;
-            for actor in actors {
+            for (actor, kind) in authors {
+                if kind == ActorKind::ExternalEditor {
+                    continue;
+                }
                 if *self.author.get_or_insert(actor) != actor {
                     self.author = None;
                     self.ambiguous = true;
@@ -280,7 +287,7 @@ impl Store {
                     grant.authors
                 };
                 if grants
-                    .add(revoked, authors.into_iter().map(|a| a.actor))
+                    .add(revoked, authors.into_iter().map(|a| (a.actor, a.kind)))
                     .is_break()
                 {
                     break;

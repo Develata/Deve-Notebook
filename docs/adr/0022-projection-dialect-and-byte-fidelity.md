@@ -1,6 +1,8 @@
 # 0022. Projection dialect: standard Markdown, byte-faithful files
 
 - Status: Accepted (owner, 2026-11-19, at r5; decision D24)
+- Amended: 2026-12-25 (D125, with Phase 3's spec): byte equality (§1); `F_B`, ambiguity, and two limits of an external edit (§2); observed versions and the 16 MiB (§3); their gates. Each place names D125.
+- Amended: 2026-12-25 (D132): one limit across the line-ending searches of a save (§2 and its Phase 3 gate).
 - Date: 2026-11-19
 - Revision: r5. Four GPT-6.2 adversarial reviews shaped it:
   - r1: 19 findings (`docs/research/2026-11-19-adr0022-codex-review.md`);
@@ -30,7 +32,7 @@ The ledger is the only authority, and Markdown files are its projection (`docs/a
 
 ### 1. Files carry only document text
 
-- **Byte equality.** After each successful publish of `(DocId, Frontier F)`, the file's bytes equal the document text at `F`, byte for byte.
+- **Byte equality.** At the moment when a publish of `(DocId, Frontier F)` puts the file at its path, the file's bytes equal the document text at `F`, byte for byte. Any program may change it after that, and the document may have gone on since the publish began (D125).
 - **No machine state generated.** The app never generates machine state into a Markdown file:
   - IDs, authors or timestamps;
   - hidden markers, or zero-width and control characters the system inserts;
@@ -52,10 +54,12 @@ The ledger is the only authority, and Markdown files are its projection (`docs/a
 - **Line breaks.** A line break is LF, CR or CRLF (CommonMark 0.31.2 §2.1). This holds in the parser, the editor model, diffing and every text command. U+2028, U+2029 and NEL are ordinary characters. With ropey this means the `cr_lines` feature without `unicode_lines`.
 - **NUL.** CommonMark replaces U+0000 with U+FFFD for parsing (§2.3). That replacement exists only in derived views and maps back to the original range. The source view shows control characters distinguishably.
 - **External edits.** An external edit that changes only line endings is a real edit.
-  - Ingestion aligns the new bytes against the text at the last successfully written Frontier.
-  - It expresses the change as the minimal insertions and deletions of CR and LF characters.
+  - Ingestion aligns the new bytes against the text at `F_B`.
+  - It expresses the change as the minimal insertions and deletions of CR and LF characters. A run of blank lines may be replaced whole if more than 10,000 of its breaks change and neither run lies in the other (D125).
   - Every unchanged character keeps its identity, including surviving CR and LF characters.
-  - If alignment is ambiguous (for example, duplicate lines), the change becomes a candidate branch (architecture §6).
+  - An alignment is ambiguous if a concurrent change touches the range over which a hunk can slide (for example, among duplicate lines). The change then becomes a candidate branch (architecture §6). Otherwise the leftmost alignment is taken (D125).
+- **`F_B`, for every external edit** (D125): the frontier of the version of which the host takes the saved text for an edit. It is the last version that the file held, or an earlier one if the text fits that better (`docs/work/3-intake.md`). The parent of a candidate branch is always the last one.
+- **The size of an external edit.** One save may need at most 100,000 ops (D125). For a save changing only line endings, the [searches over runs of CR and LF](../work/3-intake.md#which-diff) may also account for at most 100,000 insertions and deletions in total (D132). A run needing no search counts as zero and a search that gives up counts as 10,000. Exceeding either limit enters no part of the save. Only this document's projection pauses, the file stays as saved and its bytes remain retrievable.
 - **Generated line breaks.**
   - **Caret positions.** The position between the CR and the LF of a CRLF is not a caret position; a caret there snaps to before the CR.
   - **Line-break insertion.** This primitive (a plain Enter) adds exactly one logical line break at any position, including one between a CR and an LF.
@@ -79,10 +83,10 @@ The ledger is the only authority, and Markdown files are its projection (`docs/a
 - **Failure path.**
   - **New non-UTF-8 file.** It is not ingested, it stays untouched, and it is reported with a stable error code.
   - **Tracked file that becomes non-UTF-8.** The bytes may be read at the file's path, or found in the backup path after an atomic publish swapped them out (architecture §6). The ADR fixes properties; Phase 3 designs the mechanism.
-    - **Retrievable.** Every version of the file's bytes that the host observes stays retrievable until it is explicitly discarded, including versions written later through an old file descriptor.
+    - **Retrievable.** Every version of the file's bytes that the host observes stays retrievable until it is explicitly discarded, including versions written later through an old file descriptor. A version is observed when the transaction that keeps it has returned. Files over 16 MiB are not kept, and nothing is written over them (D125).
     - **No Op from invalid bytes.** No text Op is created from non-UTF-8 bytes. The document keeps its DocId. Its projection pauses with a locatable stable error, and other documents are unaffected.
     - **Resume (D23).**
-      - Bytes read at the file's path: the document resumes when that file is valid UTF-8 again. The valid content `V` is ingested exactly once as an external edit against the document's last successfully written Frontier.
+      - Bytes read at the file's path: the document resumes when that file is valid UTF-8 again, and at most 16 MiB (D125). The valid content `V` is ingested exactly once as an external edit against `F_B` (§2).
       - Bytes found in the backup path: only an explicit recovery resumes.
     - The host's own output is never ingested as an external edit.
     - **Constraints on Phase 3.** Architecture §6's check of the file's path is unchanged. Recovery alone never advances a publish record.
@@ -287,15 +291,16 @@ Ops store text. The dialect governs rendering and generation only. Op v1 carries
 - **File bytes (Phase 3).** Each check reads the real on-disk bytes.
   - **Arbitrary valid UTF-8.** Covers CR, CRLF, mixed endings, BOM, NFD, NUL, U+2028, U+2029, NEL, tabs, and no trailing newline. After publish, a forced rescan and a host restart: the bytes are equal, zero new Ops are counted from the publish, and the Frontier is unchanged.
   - **Non-UTF-8, the cases.** A new file. A tracked file that turns non-UTF-8 at first scan, at the file's path, in the backup path after a crash following the swap, and through a write to an old file descriptor.
-  - **Non-UTF-8, retrievable.** Every version the host observed reads back byte for byte, also after a restart: the first read, and a later write through an old file descriptor. Phase 5's restore into an empty directory includes the versions not yet discarded.
+  - **Non-UTF-8, retrievable.** Every version the host observed, as §3 defines it (D125), reads back byte for byte, also after a restart: the first read, and a later write through an old file descriptor. Phase 5's restore into an empty directory includes the versions not yet discarded.
   - **Non-UTF-8, while paused.** Zero new Ops are counted from the pause.
   - **Non-UTF-8, after resume.** A valid `V` at the file's path is ingested exactly once. A backup-path case resumes only through explicit recovery, and recovery alone advances no publish record.
   - **Non-UTF-8, Phase 3's list.** Each state, the before-first-publish case and each restart point that Phase 3 defines has its own gate. Each gate asserts the actual files, the record that advances, the external-edit base and the authors. The existing Phase 3 crash gates keep passing.
 - **Line-ending ingestion (Phase 3).**
   - Conversions between LF, CR and CRLF in every direction, mixed endings, and a trailing newline added or removed.
-  - The Ops are exactly the minimal CR or LF insertions and deletions. For example, `a\r\nb` → `a\rb` deletes only the LF, and the surviving CR keeps its identity.
+  - The Ops are exactly the minimal CR or LF insertions and deletions, within the limits of §2 (D125). For example, `a\r\nb` → `a\rb` deletes only the LF, and the surviving CR keeps its identity.
+  - Within the op limit, a search count of 100,000 passes. At 100,001, the save adds no Ops, the document pauses with `TooManyChanges` and the saved bytes can be retrieved unchanged after a restart.
   - Every unchanged character keeps its `(ID, value, author)`, including surviving CR and LF characters.
-  - Ambiguous alignment produces a candidate branch.
+  - Ambiguous alignment, as §2 defines it, produces a candidate branch. The same change without a concurrent one produces none (D125).
 - **Enter rule (Phase 6a).**
   - **Primitive.**
     - Input space: every string of length up to 5 over {`a`, CR, LF}, with every range deleted first, empty or not, and the primitive called at the raw deletion point. That is 6,652 cases, including the 142 empty ranges inside a CRLF.
@@ -374,7 +379,7 @@ Other consequences:
 - docs/research/2026-11-19-adr0022-codex-review.md
 - docs/research/2026-11-19-adr0022-codex-delta-review.md
 - docs/research/2026-11-19-adr0022-r3-codex-review.md
-- docs/research/2026-11-18-decision-log.md (D21, D23)
+- docs/research/2026-11-18-decision-log.md (D21, D23, D125)
 - docs/plan/10_rendering.md, docs/plan/03_storage/authority.md (§2.5), docs/acceptance-cases/03_rendering.md, docs/acceptance-cases/12_tech_release.md (legacy behaviour inventory)
 - legacy/v0: docs/plan/00_engineering_constitution.md, docs/plan/02_positioning.md, docs/plan/17_tech_stack.md
 - StickyMD: docs/plan/07_editor_and_ime.md ("AI 数学分隔符语义转换"), crates/stickymd-app/src/flow/editor.rs (rejection samples)

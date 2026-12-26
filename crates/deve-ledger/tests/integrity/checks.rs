@@ -25,27 +25,32 @@ pub(super) fn stopped<T>(answer: Result<T, StoreError>) {
 }
 
 #[test]
-fn rebuild_propagates_an_invalid_generation_or_missing_frame_and_stops_all_handles() {
+fn rebuild_propagates_a_counters_table_error_or_missing_frame_and_stops_all_handles() {
     let world = World::build();
-    for bad_generation in [true, false] {
+    for wrong_table in [true, false] {
         let dir = Directory::new();
         let options = hot_options(u64::MAX);
         let mut store = start(&dir, options);
         seed(&mut store, &world, &["g1", "c0", "t0"]);
         let reader = store.reader();
         reader.initialized().unwrap();
-        let reason = if bad_generation {
-            store
-                .test_edit_raw_row("counters", b"generation", Some(&[1, 2]))
-                .unwrap();
-            "field width"
+        if wrong_table {
+            store.test_retype_table("counters").unwrap();
         } else {
             store
                 .test_remove_log(Target::Doc(first_doc(&world)), 0)
                 .unwrap();
-            "dag_log"
+        }
+        let refused = |result: Result<(), StoreError>| {
+            if wrong_table {
+                let found = result.unwrap_err();
+                assert!(matches!(found, StoreError::Redb(_)), "{found:?}");
+                assert_eq!(found.class(), ErrorClass::Corrupt);
+            } else {
+                corrupt(result, "dag_log");
+            }
         };
-        corrupt(store.rebuild_derived(), reason);
+        refused(store.rebuild_derived());
         stopped(store.initialized());
         stopped(reader.initialized());
         stopped(reader.at_cut(|_| Ok(())));
@@ -64,7 +69,7 @@ fn rebuild_propagates_an_invalid_generation_or_missing_frame_and_stops_all_handl
         // table is no substitute for the offline rebuild's own checks.
         assert!(dir.0.join("ledger.sums").exists());
         for _ in 0..2 {
-            corrupt(Store::recover_derived(&dir.0, repo("R1"), options), reason);
+            refused(Store::recover_derived(&dir.0, repo("R1"), options));
         }
     }
 }

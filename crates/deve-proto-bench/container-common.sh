@@ -9,8 +9,30 @@
 # beside it. P5's runner keeps its own: nv1 is measured at 768,000,000.
 # shellcheck disable=SC2034 # read by the scripts that source this
 wire_memory=512000000
+# The line run A's host peak is judged by (R2, D104). Evidence is at this line
+# and at wire_memory: a run with another figure publishes nothing.
+# shellcheck disable=SC2034 # read by the scripts that source this
+wire_peak_line=400000000
 docker_cmd=(docker --context desktop-linux)
 platform=(--platform linux/arm64)
+
+# All linked checkouts publish beside the same ledger. Only the commit
+# comes from a run receipt. The runners supply the remaining components.
+evidence_dir() {
+    local repo=$1 commit=$2 dir part
+    shift 2
+    [[ $commit =~ ^[0-9a-f]+$ ]] || { echo "Invalid evidence commit" >&2; return 1; }
+    dir=$(
+        unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
+        git -C "$repo" rev-parse --path-format=absolute --git-common-dir
+    ) || return 1
+    [[ $dir = /* ]] || { echo "Missing Git common directory" >&2; return 1; }
+    for part in deve evidence "$commit" "$@"; do
+        dir=$dir/$part
+        [[ ! -L $dir ]] || { echo "Redirected evidence directory: $dir" >&2; return 1; }
+    done
+    printf '%s\n' "$dir"
+}
 
 require_bytes() {
     [[ $2 =~ ^[1-9][0-9]*$ ]] || {
@@ -169,13 +191,23 @@ check_joint() {
             and ($a.memory.host_resident_peak | positive)
             and $a.memory.host_resident_peak >= .host_peak
             and ($a.memory.readings | positive)
-            and $a.memory.readings >= (.samples | length)
+            and $a.memory.readings > (.samples | length)
+            and ($a.stress.host_resident_before | positive)
+            and $a.memory.host_resident_peak >= $a.stress.host_resident_before
             and $a.memory.of_which_during_unlock == (.samples | length)
             and (if $os == "linux" then
                      ($a.memory.host_high_water | positive)
+                     and ($a.memory.host_high_water_before_load | positive)
+                     and $a.memory.host_high_water >= $a.memory.host_high_water_before_load
                      and $a.memory.host_high_water >= ([.samples[].host_hwm] | max)
+                     and ($a.stress.host_high_water_before | positive)
+                     and $a.memory.host_high_water >= $a.stress.host_high_water_before
+                     and ($a.container_config.peak_line | positive)
+                     and $a.peak_line_verdict == (if $a.memory.host_high_water <= $a.container_config.peak_line
+                         then "passed" else "missed" end)
                  else
                      ($a.memory | has("host_high_water")) and $a.memory.host_high_water == null
+                     and ($a.stress | has("host_high_water_before")) and $a.stress.host_high_water_before == null
                  end)
             and .unlock_peak == ([.samples[].unlock_rss] | max)
             and .joint_peak == ([.samples[] | .host_rss + .unlock_rss] | max))
@@ -216,6 +248,8 @@ def check_owner():
 
 
 try:
+    if any(path.is_symlink() for path in (root, *root.parents)):
+        raise OSError(f"redirected evidence path {root}")
     root.mkdir(parents=True, exist_ok=True)
     with part.open("xb") as stage:
         try:
@@ -250,6 +284,7 @@ PY
 # Python. A dangling symlink also occupies a name.
 refuse_published() {
     local path
+    [[ ! -L $1 ]] || { echo "Redirected evidence directory: $1" >&2; exit 1; }
     for path in "$1/$2.json"{,.part,.cases.jsonl} "$1/$2-container"; do
         if [[ -e $path || -L $path ]]; then
             echo "$path already exists: move it away to measure again" >&2
@@ -271,19 +306,52 @@ on_volume() {
 # Copies the files after $3 from /data/$2 on the volume into the directory $3,
 # through image $1, each compared by its SHA-256. Sets kept=no when one does not
 # match, and leaves no partial file.
-# shellcheck disable=SC2034 # kept is read by the caller
+# shellcheck disable=SC2034 # kept and copied are read by the caller
 copy_out() {
     local image=$1 from=$2 to=$3 file sum
     shift 3
     kept=yes
+    copied=
     for file in "$@"; do
         mkdir -p "$to/$(dirname "$file")"
         if sum=$(on_volume "$image" sh -ec 'sha256sum "$1" | cut -d" " -f1' sh "/data/$from/$file") \
             && on_volume "$image" sh -ec 'cat "$1"' sh "/data/$from/$file" > "$to/$file" \
             && [[ $(shasum -a 256 "$to/$file" | cut -d' ' -f1) = "$sum" ]]; then
+            # The volume's digest of the last file, which its copy was
+            # compared with.
+            copied=$sum
             continue
         fi
         rm -f "$to/$file"
         kept=no
     done
+}
+
+# Whether the container whose `docker inspect` is in $1 has exited, with 0.
+ended_cleanly() {
+    jq -e '.[0].State | .Status == "exited" and .ExitCode == 0' "$1" >/dev/null
+}
+
+# The digest of the store that runs B and C take from run A's directory $1, in
+# mode $2. For evidence it is the one among the records that a full run A of
+# commit $4 published in repository $3, so that no directory of a smoke, of a
+# diagnosis or of another commit can slip in. A smoke takes the file that A
+# left beside its store.
+left_by_a() {
+    local from=$1 mode=$2 run_a sha named
+    sha=$(shasum -a 256 "$from/work/store/ledger.redb" | cut -d' ' -f1)
+    named=$from/store.sha256
+    if [[ $mode = full ]]; then
+        run_a=$(evidence_dir "$3" "$4" p6) || return 1
+        named=$run_a/ipc_host_tail_latency-container/store.sha256
+        [[ ! -L $run_a/ipc_host_tail_latency.json && ! -L ${named%/*} && ! -L $named ]] \
+            || fail "redirected run A evidence in $run_a"
+        jq -e --arg commit "$4" \
+            '.source_sha == $commit and .scale == "full" and .exit_code == 0' \
+            "$run_a/ipc_host_tail_latency.json" >/dev/null 2>&1 \
+            || fail "no full run A of $4 is published in $run_a"
+    fi
+    [[ -f $named && $(cat "$named") = "$sha" ]] \
+        || fail "$from: the store is not the one that $named names"
+    echo "$sha"
 }

@@ -344,7 +344,15 @@ fn ipc_candidate_connections() {
                 assert_eq!(config.limits.connections, N);
                 assert_eq!(config.limits.connection_bytes, bytes);
                 assert_eq!(config.replica_budget, 96 << 20);
-                assert_eq!(config.view_budget, 80 << 20);
+                assert_eq!(config.view_budget, 72 << 20);
+                assert_eq!(config.reads.versions.entries, 178);
+                assert_eq!(config.missing.entries, 16);
+                assert_eq!(config.missing.bytes, 24 << 20);
+                assert_eq!(config.limits.handshake_ms, 5_000);
+                assert_eq!(config.limits.hello_ms, 10_000);
+                assert_eq!(config.limits.wire.read_deadline_ms, 30_000);
+                assert_eq!(config.limits.write_ms, 30_000);
+                assert_eq!(config.drain, std::time::Duration::from_secs(5));
                 if budget != bytes {
                     config.limits.connection_bytes = budget;
                 }
@@ -672,8 +680,29 @@ fn ipc_session_author_fixed() {
         let (mut original, h) = host.client().await;
         assert_eq!(h.author, Some(AUTHOR));
         let (mut writer, _) = host.client().await;
+        let mut editor = grant_op(f.repo, f.key(), 20, [f.genesis()].into());
+        let Payload::Grant(g) = &mut editor.payload else {
+            unreachable!()
+        };
+        g.authors[0].actor = ActorId([5; 32]);
+        g.authors[0].kind = ActorKind::ExternalEditor;
+        let added = committed(
+            &mut writer,
+            &Call::EntrySubmit(f.entry(20, &signed(&editor))),
+        )
+        .await;
+        // D121: a session opened beside the editor commits as Alice.
+        let (mut beside, h) = host.client().await;
+        assert_eq!(h.author, Some(AUTHOR));
+        let mut other = create(&f).command.into_command();
+        let Command::DocCreate { name, base, .. } = &mut other else {
+            unreachable!()
+        };
+        (*name, base.intent) = ("beside", IntentId([6; 16]));
+        committed(&mut beside, &Call::Command(command(&f, 6, other))).await;
+
         let bob = ActorId([4; 32]);
-        let mut add = grant_op(f.repo, f.key(), 3, [f.genesis()].into());
+        let mut add = grant_op(f.repo, f.key(), 3, [added.ops[0].op].into());
         let Payload::Grant(g) = &mut add.payload else {
             unreachable!()
         };

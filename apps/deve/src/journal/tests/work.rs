@@ -6,7 +6,7 @@ use super::super::{
     format::Hex,
     step::{After, Answer, End, Open, Role, Stand, Unsendable},
 };
-use deve_model::{SignerKey, request::request_digest};
+use deve_model::{ActorId, SignerKey, request::request_digest};
 use sha2::{Digest, Sha256};
 use std::{fs, time::Duration};
 
@@ -240,6 +240,40 @@ fn a_command_under_an_old_host_key_can_be_given_up() {
     assert_eq!(setup.work(id(2), Role::Abandon), unknown);
     let settled = End::Dequeued(Answer::Committed);
     assert_eq!(setup.work(id(2), Role::Same), settled);
+}
+
+/// The host has the same key, and its session another author now, or none (D128). No session
+/// that is opened now sends the command, so it can be given up. A signed entry still goes.
+#[test]
+fn a_command_of_another_author_can_be_given_up() {
+    let unknown = End::Open(Open::Host(Answer::Unknown));
+    let unbound = End::Open(Open::Host(Answer::Unbound));
+    let refused = End::Open(Open::Host(Answer::Refused));
+    for other in [None, Some(ActorId([9; 32]))] {
+        let mut setup = Setup::new();
+        let own = setup.host.author;
+        setup.leave(&edit(), id(1), command());
+        setup.host.author = other;
+        assert_eq!(setup.work(id(1), Role::List), unbound);
+        for role in [Role::Same, Role::Resend] {
+            let end = setup.work(id(1), role);
+            assert_eq!(end, refused, "it is sent as any other");
+        }
+        // The grants are as they were, and a resend could settle it.
+        setup.host.author = own;
+        assert_eq!(setup.work(id(1), Role::Abandon), unknown);
+        assert_eq!(setup.files("journal"), [entry_name(id(1))]);
+
+        setup.host.author = other;
+        assert_eq!(setup.work(id(1), Role::Abandon), End::Removed);
+        assert_eq!(setup.files("journal"), [""; 0]);
+        assert_eq!(setup.given(), [""; 0]);
+
+        setup.leave(&edit(), id(2), signed());
+        assert_eq!(setup.work(id(2), Role::Abandon), unknown);
+        let settled = End::Dequeued(Answer::Committed);
+        assert_eq!(setup.work(id(2), Role::Same), settled);
+    }
 }
 
 /// The bytes of a rejected record, put together by hand from P7's table.
