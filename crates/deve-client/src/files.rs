@@ -3,6 +3,7 @@
 mod rejected;
 mod replace;
 pub use rejected::Record;
+pub(crate) use rejected::Writing;
 
 use crate::{
     Address,
@@ -114,7 +115,7 @@ fn id(hex: &str) -> Option<FileId> {
     Some(out)
 }
 
-fn prefix(repo: RepoId, at: Address) -> String {
+pub(crate) fn prefix(repo: RepoId, at: Address) -> String {
     format!("{}-{}-{}-", hex(&repo.0), hex(&at.branch.0), hex(&at.doc.0))
 }
 
@@ -344,4 +345,4 @@ impl Drop for Window {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
