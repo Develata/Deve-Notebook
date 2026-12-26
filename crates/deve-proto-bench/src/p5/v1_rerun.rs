@@ -210,6 +210,7 @@ pub(super) fn run(
     (d, w): (u32, u64),
     traces: &Path,
     smoke: bool,
+    previous: Option<std::fs::Metadata>,
 ) -> Result<()> {
     ensure!(smoke || (d, w) == SIGNED, "a rerun takes the signed pair");
     let sha = out["source_sha"]
@@ -223,7 +224,7 @@ pub(super) fn run(
         super::artifact_path(&sha, "diff")
     };
     ensure!(!evidence.exists(), "{} exists", evidence.display());
-    let mut journal = Journal::create(path, &out)?;
+    let mut journal = Journal::create(path, &out, previous)?;
     let mut done = BTreeMap::new();
     for (binary, names) in TESTS {
         let mut names = names.to_vec();

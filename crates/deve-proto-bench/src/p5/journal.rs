@@ -6,7 +6,7 @@
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::{
-    fs::File,
+    fs::{self, File, Metadata},
     io::Write,
     path::{Path, PathBuf},
 };
@@ -15,6 +15,8 @@ pub(super) struct Journal {
     file: File,
     path: PathBuf,
     output: PathBuf,
+    part: PathBuf,
+    previous: Option<Metadata>,
     failures: Vec<String>,
 }
 
@@ -25,10 +27,34 @@ pub fn journal_path(output: &Path) -> PathBuf {
     path.into()
 }
 
+// A trial alone may reuse a single-link regular file it checked before the run.
+// Compare the identity and change time, without reading a possibly large file.
+fn check_name(path: &Path, previous: Option<&Metadata>) -> Result<()> {
+    #[cfg(unix)]
+    let stamp = |m: &Metadata| {
+        use std::os::unix::fs::MetadataExt;
+        (
+            m.dev(),
+            m.ino(),
+            m.len(),
+            m.ctime(),
+            m.ctime_nsec(),
+            m.nlink(),
+        )
+    };
+    match (path.symlink_metadata(), previous) {
+        (Err(e), None) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        (Err(e), _) => Err(e).with_context(|| format!("checking {}", path.display())),
+        #[cfg(unix)]
+        (Ok(now), Some(old)) if now.is_file() && stamp(&now) == stamp(old) => Ok(()),
+        _ => bail!("{} already exists or changed", path.display()),
+    }
+}
+
 impl Journal {
     /// `head` says which source, binary and command the lines belong to.
     /// The file of an earlier failed run is kept, and stops this one.
-    pub fn create(output: &Path, head: &Value) -> Result<Self> {
+    pub fn create(output: &Path, head: &Value, previous: Option<Metadata>) -> Result<Self> {
         let path = journal_path(output);
         let file = File::create_new(&path).with_context(|| {
             let why = if path.exists() {
@@ -38,7 +64,20 @@ impl Journal {
             };
             format!("{} {why}", path.display())
         })?;
+        // A container publisher claims .part and then checks for this journal.
+        // Look in order: if its claim is already gone, its output must be seen.
+        let mut part = output.as_os_str().to_owned();
+        part.push(".part");
+        let part = PathBuf::from(part);
+        if let Err(error) =
+            check_name(&part, None).and_then(|()| check_name(output, previous.as_ref()))
+        {
+            fs::remove_file(&path)?;
+            return Err(error);
+        }
         let mut journal = Self {
+            part,
+            previous,
             file,
             path,
             output: output.to_owned(),
@@ -114,23 +153,30 @@ impl Journal {
     /// Writes the output whole, then drops the file: the output holds every case.
     pub fn publish(self, output: &Value) -> Result<()> {
         self.check()?;
-        let mut part = self.output.clone().into_os_string();
-        part.push(".part");
-        let mut file = File::create(&part)?;
+        let mut file = File::create_new(&self.part)
+            .with_context(|| format!("creating {}", self.part.display()))?;
         file.write_all(&serde_json::to_vec_pretty(output)?)?;
         file.sync_all()?;
-        std::fs::rename(&part, &self.output)?;
-        std::fs::remove_file(&self.path)?;
+        if let Some(old) = &self.previous {
+            // Cooperating publishers cannot change this name under both claims.
+            check_name(&self.output, Some(old))?;
+            fs::rename(&self.part, &self.output)?;
+        } else {
+            // The link installs the complete file or fails if a name got there first.
+            fs::hard_link(&self.part, &self.output)
+                .with_context(|| format!("publishing {}", self.output.display()))?;
+            fs::remove_file(&self.part)?;
+        }
+        crate::spike2::harness::sync_parent(&self.output)?;
+        fs::remove_file(&self.path)?;
         Ok(())
     }
 }
 
 #[test]
 fn a_failed_case_keeps_the_finished_ones() -> Result<()> {
-    let dir = std::env::temp_dir().join(format!("p5-journal-{}", std::process::id()));
-    let _remove = super::fixture::Directory(dir.clone());
-    std::fs::create_dir(&dir)?;
-    let output = dir.join("out.json");
+    let scratch = crate::test_dir::TestDir::create("journal")?;
+    let output = scratch.path().join("out.json");
     let head = json!({"source_sha":"x"});
     let lines = || -> Result<Vec<Value>> {
         std::fs::read_to_string(journal_path(&output))?
@@ -139,7 +185,7 @@ fn a_failed_case_keeps_the_finished_ones() -> Result<()> {
             .collect()
     };
 
-    let mut run = Journal::create(&output, &head)?;
+    let mut run = Journal::create(&output, &head, None)?;
     assert!(run.record("one", Ok((json!({"n":1}), 0)))?.is_some());
     // Written when the case ends, not when the run does.
     assert_eq!(lines()?[1]["result"]["n"], 1);
@@ -159,14 +205,110 @@ fn a_failed_case_keeps_the_finished_ones() -> Result<()> {
     assert_eq!(kept[3]["result"]["n"], 3);
 
     // The next run does not write over them.
-    let error = Journal::create(&output, &head).err().expect("refused");
+    let error = Journal::create(&output, &head, None)
+        .err()
+        .expect("refused");
     assert!(error.to_string().contains("move it away"));
     assert_eq!(lines()?, kept);
     std::fs::remove_file(journal_path(&output))?;
 
-    let mut run = Journal::create(&output, &head)?;
+    let mut run = Journal::create(&output, &head, None)?;
     run.record("one", Ok((json!({}), 0)))?;
     run.publish(&json!({"whole":true}))?;
-    assert!(output.exists() && !journal_path(&output).exists());
+    assert_eq!(
+        fs::read(&output)?,
+        serde_json::to_vec_pretty(&json!({"whole":true}))?
+    );
+    assert!(!journal_path(&output).exists() && !output.with_extension("json.part").exists());
+    Ok(())
+}
+
+#[test]
+fn a_container_claim_or_result_blocks_the_header() -> Result<()> {
+    let dir = crate::test_dir::TestDir::create("container-claim")?;
+    let output = dir.path().join("result.json");
+    let part = dir.path().join("result.json.part");
+    // The other publisher can already have checked for our journal.
+    std::fs::write(&part, b"theirs")?;
+    assert!(Journal::create(&output, &json!({}), None).is_err());
+    assert!(!journal_path(&output).exists());
+    assert_eq!(std::fs::read(&part)?, b"theirs");
+    std::fs::hard_link(&part, &output)?;
+    let error = Journal::create(&output, &json!({}), None)
+        .err()
+        .expect("refused");
+    assert!(error.to_string().contains("result.json.part"), "{error}");
+    std::fs::remove_file(&part)?;
+    assert!(Journal::create(&output, &json!({}), None).is_err());
+    assert!(!journal_path(&output).exists());
+    assert_eq!(std::fs::read(&output)?, b"theirs");
+    Ok(())
+}
+
+#[test]
+fn a_late_result_is_preserved() -> Result<()> {
+    let dir = crate::test_dir::TestDir::create("late-result")?;
+    let output = dir.path().join("result.json");
+    let mut run = Journal::create(&output, &json!({}), None)?;
+    run.record("finished", Ok((json!({"value":1}), 0)))?;
+    let saved = std::fs::read(journal_path(&output))?;
+    std::fs::write(&output, b"theirs")?;
+    let result = run.publish(&json!({"ours":true}));
+    assert_eq!(std::fs::read(&output)?, b"theirs");
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(journal_path(&output))?, saved);
+    Ok(())
+}
+
+#[test]
+fn a_late_part_is_preserved() -> Result<()> {
+    let dir = crate::test_dir::TestDir::create("late-part")?;
+    let output = dir.path().join("result.json");
+    let part = dir.path().join("result.json.part");
+    let run = Journal::create(&output, &json!({}), None)?;
+    std::fs::write(&part, b"theirs")?;
+    let result = run.publish(&json!({"ours":true}));
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(&part)?, b"theirs");
+    assert!(!output.exists() && journal_path(&output).exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_part_link_never_truncates_its_target() -> Result<()> {
+    let dir = crate::test_dir::TestDir::create("link")?;
+    let output = dir.path().join("result.json");
+    let part = dir.path().join("result.json.part");
+    let other = dir.path().join("other.json");
+    let run = Journal::create(&output, &json!({}), None)?;
+    std::fs::write(&other, b"theirs")?;
+    std::os::unix::fs::symlink(&other, &part)?;
+    let result = run.publish(&json!({"ours":true}));
+    assert_eq!(std::fs::read(&other)?, b"theirs");
+    assert!(result.is_err() && part.is_symlink());
+    assert!(!output.exists() && journal_path(&output).exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dangling_name_is_still_taken() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let dir = crate::test_dir::TestDir::create("taken")?;
+    let output = dir.path().join("out.json");
+    let part = dir.path().join("out.json.part");
+    let missing = dir.path().join("missing");
+    for name in [&part, &output] {
+        symlink(&missing, name)?;
+        assert!(Journal::create(&output, &json!({}), None).is_err());
+        assert!(!journal_path(&output).exists() && name.is_symlink());
+        fs::remove_file(name)?;
+    }
+    let run = Journal::create(&output, &json!({}), None)?;
+    symlink(&missing, &output)?;
+    assert!(run.publish(&json!({})).is_err());
+    assert!(journal_path(&output).exists() && output.is_symlink());
+    assert!(!missing.exists());
     Ok(())
 }

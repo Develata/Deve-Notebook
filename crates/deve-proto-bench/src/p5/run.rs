@@ -554,7 +554,7 @@ fn default_path(sha: &str, scenario: &str, trial: bool, grid: bool) -> PathBuf {
 }
 
 // Check explicit destinations too, including ../ and symlinked parents.
-fn check_smoke_path(path: &Path, acceptance: &Path) -> Result<()> {
+fn check_smoke_path(path: &Path, acceptance: &Path) -> Result<Option<std::fs::Metadata>> {
     let parent = path.parent().context("missing output directory")?;
     let dir = if parent.as_os_str().is_empty() {
         Path::new(".")
@@ -569,7 +569,7 @@ fn check_smoke_path(path: &Path, acceptance: &Path) -> Result<()> {
     }
     let meta = match path.symlink_metadata() {
         Ok(meta) => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
     ensure!(meta.is_file(), "expected regular smoke output file");
@@ -578,13 +578,19 @@ fn check_smoke_path(path: &Path, acceptance: &Path) -> Result<()> {
         std::os::unix::fs::MetadataExt::nlink(&meta) == 1,
         "linked smoke output file"
     );
-    Ok(())
+    Ok(Some(meta))
 }
 
-fn git(args: &[&str]) -> Result<String> {
+fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let out = std::process::Command::new("git")
         .args(args)
-        .current_dir(workspace())
+        .current_dir(dir)
+        // Inspect this checkout even when invoked from a hook in another one.
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_OBJECT_DIRECTORY")
         .output()?;
     ensure!(out.status.success(), "git {args:?}: {}", out.status);
     Ok(String::from_utf8(out.stdout)?.trim().to_owned())
@@ -594,14 +600,31 @@ fn git(args: &[&str]) -> Result<String> {
 /// checkout must be at that commit and unchanged when a run starts. It cannot
 /// show that a binary was built from changes since undone.
 pub(super) fn check_checkout(sha: &str) -> Result<()> {
-    let head = git(&["rev-parse", "HEAD"])?;
+    let head = git(workspace(), &["rev-parse", "HEAD"])?;
     ensure!(
         sha == head,
         "the checkout is at {head}, this binary says {sha}"
     );
-    let dirty = git(&["status", "--porcelain"])?;
+    check_clean(workspace())
+}
+
+fn check_clean(dir: &Path) -> Result<()> {
+    let dirty = git(dir, &["status", "--porcelain", "--untracked-files=all"])?;
     ensure!(dirty.is_empty(), "the checkout has changes:\n{dirty}");
     Ok(())
+}
+
+fn source_commit(source: &Value, trial: bool) -> Result<&str> {
+    let sha = source["commit"].as_str().context("missing source commit")?;
+    ensure!(
+        sha.len() == 40 && sha.bytes().all(|c| c.is_ascii_hexdigit()),
+        "expected full SHA in DEVE_BUILD_COMMIT"
+    );
+    ensure!(
+        trial || source.get("working_tree_diff_sha256") == Some(&Value::Null),
+        "a diagnostic source overlay cannot qualify for a full run"
+    );
+    Ok(sha)
 }
 
 /// Run one launcher or private child invocation.
@@ -689,11 +712,7 @@ pub fn run() -> Result<()> {
     );
     corpus::validate(&scenario, &args)?;
     let source = crate::p2d::source_identity()?;
-    let sha = source["commit"].as_str().context("missing source commit")?;
-    ensure!(
-        sha.len() == 40 && sha.bytes().all(|c| c.is_ascii_hexdigit()),
-        "expected full SHA in DEVE_BUILD_COMMIT"
-    );
+    let sha = source_commit(&source, smoke || rehearse)?;
     if args.switch("child") {
         let name = args.get("case").context("missing --case")?;
         if matches!(scenario.as_str(), "keystroke" | "nv1") && smoke && name == "setup" {
@@ -724,8 +743,8 @@ pub fn run() -> Result<()> {
     };
     // The rerun's steps run elsewhere.
     let path = std::path::absolute(path)?;
-    if smoke || rehearse {
-        check_smoke_path(&path, &workspace().join("target/acceptance"))?;
+    let previous = if smoke || rehearse {
+        check_smoke_path(&path, &workspace().join("target/acceptance"))?
     } else {
         // One measurement for a commit. A second would hide the first, and a
         // failed one would leave the first in place.
@@ -739,7 +758,8 @@ pub fn run() -> Result<()> {
             "a full run needs a release build"
         );
         check_checkout(sha)?;
-    }
+        None
+    };
     let machine = crate::p2d::machine()?;
     let os = machine["os"].as_str().context("missing operating system")?;
     let hardware = machine["hardware"].as_str().context("missing hardware")?;
@@ -773,9 +793,9 @@ pub fn run() -> Result<()> {
     if scenario == "v1-rerun" {
         let pair = pair.context("missing pair")?;
         let traces = std::path::absolute(diff::trace_dir(&args))?;
-        return v1_rerun::run(output, &path, &exe, pair, &traces, smoke);
+        return v1_rerun::run(output, &path, &exe, pair, &traces, smoke, previous);
     }
-    let mut journal = Journal::create(&path, &output)?;
+    let mut journal = Journal::create(&path, &output, previous)?;
     let mut results = Vec::new();
     let mut inputs = BTreeMap::new();
     let mut statuses = BTreeMap::new();
@@ -829,6 +849,72 @@ mod tests {
     fn another_commit_is_refused() {
         let error = check_checkout(&"0".repeat(40)).unwrap_err().to_string();
         assert!(error.contains("this binary says 000"), "{error}");
+    }
+
+    #[test]
+    fn hidden_untracked_inputs_make_the_checkout_dirty() -> Result<()> {
+        let scratch = crate::test_dir::TestDir::create("dirty")?;
+        let dir = scratch.path();
+        git(dir, &["init", "--quiet", "--template="])?;
+        git(
+            dir,
+            &["config", "--local", "status.showUntrackedFiles", "no"],
+        )?;
+        check_clean(dir)?;
+        std::fs::write(dir.join("input.rs"), b"untracked")?;
+        assert!(git(dir, &["status", "--porcelain"])?.is_empty());
+        let err = check_clean(dir).unwrap_err().to_string();
+        assert!(err.contains("input.rs"), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn diagnostic_source_is_for_trials_only() -> Result<()> {
+        let sha = "a".repeat(40);
+        let mut source = json!({"commit":sha, "working_tree_diff_sha256":null});
+        assert_eq!(source_commit(&source, false)?, sha);
+        for mark in ["", "diagnostic"] {
+            source["working_tree_diff_sha256"] = json!(mark);
+            assert_eq!(source_commit(&source, true)?, sha);
+            assert!(source_commit(&source, false).is_err());
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_trial_reuses_only_the_regular_output_it_saw() -> Result<()> {
+        use std::fs;
+        let dir = crate::test_dir::TestDir::create("repeat-trial")?;
+        let acceptance = dir.path().join("acceptance");
+        let path = dir.path().join("out.json");
+        let start = || Journal::create(&path, &json!({}), check_smoke_path(&path, &acceptance)?);
+
+        // Also support callers that reserve an empty output before the smoke.
+        fs::File::create_new(&path)?;
+        for i in 0..2 {
+            start()?.publish(&json!(i))?;
+            assert_eq!(fs::read(&path)?, serde_json::to_vec_pretty(&i)?);
+        }
+
+        let other = dir.path().join("other");
+        fs::hard_link(&path, &other)?;
+        assert!(start().is_err());
+        fs::remove_file(&other)?;
+
+        let previous = check_smoke_path(&path, &acceptance)?;
+        fs::write(&path, b"changed")?;
+        assert!(Journal::create(&path, &json!({}), previous).is_err());
+        assert!(!super::super::journal_path(&path).exists());
+        assert_eq!(fs::read(&path)?, b"changed");
+
+        let rerun = start()?;
+        fs::write(&other, b"another")?;
+        fs::rename(&other, &path)?;
+        assert!(rerun.publish(&json!(4)).is_err());
+        assert_eq!(fs::read(&path)?, b"another");
+        assert!(super::super::journal_path(&path).exists());
+        Ok(())
     }
 
     #[test]

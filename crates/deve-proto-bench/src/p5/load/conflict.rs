@@ -268,8 +268,8 @@ fn refused_burst_and_queued_successor() -> Result<()> {
 /// slower than the load. The run still completes and must show it.
 #[test]
 fn slow_writer_shows_its_lag() -> Result<()> {
-    let dir = std::env::temp_dir().join(format!("p5-slow-{}", std::process::id()));
-    let _remove = crate::p5::fixture::Directory(dir.clone());
+    let scratch = crate::test_dir::TestDir::create("slow")?;
+    let dir = scratch.path().join("corpus");
     corpus::prepare(&dir)?;
     let case = Case {
         name: "slow",
