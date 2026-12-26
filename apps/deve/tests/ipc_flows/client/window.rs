@@ -179,7 +179,7 @@ impl Window {
             .unwrap_or_else(|_| {
                 panic!(
                     "no event for {:?}, access {:?}",
-                    self.view(),
+                    self.view().chars().take(48).collect::<String>(),
                     self.editor.access()
                 )
             })
