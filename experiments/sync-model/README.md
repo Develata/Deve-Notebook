@@ -143,7 +143,8 @@ window, part and slice limits. Fixing the salt makes prefixes repeatable.
   of 257 heads, divergent edits and a late root. Check the exact records
   on each side, cursor movement only on Done and exactly the outstanding
   bodies on reconnection. There are 188 message deliveries including
-  grants and credits and six transactions, giving 195 cuts including the empty one.
+  grants and credits and six transactions, giving 195 cuts including
+  the empty one.
 - At each of 160 boundaries of a second trace, including quiescence,
   append on both sides, waking a parked op on one. Check both cursors
   reach their own tips with one comparison each, without echoing bodies.
@@ -155,9 +156,10 @@ window, part and slice limits. Fixing the salt makes prefixes repeatable.
 These are finite checks of one interleaving policy. An ordered connection
 can break after any delivered prefix. Losses within one message are modelled
 as failure to deliver it. The tests do not enumerate all network schedules.
-Before adding grants, two in-memory controls failed as intended. Bypassing the reverse log lost
-the first committed slice's publication. Setting the cursor to the latest
-tip on Done skipped concurrent admissions in 79 append cases.
+Before adding grants, two in-memory controls failed as intended.
+Bypassing the reverse log lost the first committed slice's publication.
+Setting the cursor to the latest tip on Done skipped concurrent
+admissions in 79 append cases.
 
 ### Sharing a receiver
 
@@ -189,7 +191,14 @@ allowed another join, served the tail first, sent before Ready or
 failed to release. A duplicate join initially escaped behind a full
 list. Testing it before saturation caught it. Two protocol errors were
 also repeated with earlier assertions on the first illegal message
-and on place ownership at Recorded.
+and on place ownership at Recorded. Charging two places in the one-place
+alternative also failed the separate seventh-follower check.
+
+A fresh ticket for the same pair initially took a second slot. Use the
+remote replica object for the peer within this one repository. Each end
+rejects another connection in either direction. A late close cannot
+drop a successor. Broken ticket, peer, endpoint and cleanup checks all
+failed. This assumes identity is supplied and models no authentication.
 
 ### Waiting for the writer
 
@@ -222,7 +231,12 @@ parked row, keeps a permanent rejection on reopen, and exercises
 a duplicate and a bad copy. With a version gap a mixed page skips a
 slot, repairs a later one and preserves the reverse transfer. A live
 pass cannot advance over a hole. Check recovery with new comparisons,
-including after upgrade.
+including after upgrade. On a second pair both directions lack a
+required version and both quotas are zero. Stop after every prefix
+of that trace and check no stored child, cursor advance or retained
+place. After reopening and upgrading both endpoints, check agreement.
+Suppressing either Incomplete, advancing on a hole, keeping the place
+or storing a deferred copy failed these checks.
 
 Independently of wire order, cross the 729 four-op graphs below with
 all 24 permutations. Body weights are their reverse topological IDs

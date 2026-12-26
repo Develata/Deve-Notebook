@@ -1,9 +1,9 @@
 """Interruptible duplex trace for the unsigned session draft.
 
-One step delivers one logical message (including credit), or commits one
-writer visit. No bytes, clocks or speculative writes. Discovery is the joint
-oracle already checked by test_comparison: emit its questions and answers
-from the two frozen cuts. Only page requests consult current durable records.
+Each event is a message, credit or writer visit. No bytes, clocks or
+speculative writes. Discovery uses the joint oracle from test_comparison
+on two frozen cuts. Requests, writer decisions and page checks use the
+receiver's current durable records.
 """
 
 from dataclasses import dataclass
@@ -57,9 +57,9 @@ class Session:
         if min(part, slice_frames) < 1 or part + 1 > window:
             raise Stop("incompatible bounds")
         self.ticket = object()
-        left.places.join(self.ticket)
+        left.places.join(self.ticket, right.peer)
         try:
-            right.places.join(self.ticket)
+            right.places.join(self.ticket, left.peer)
         except Stop:
             left.places.leave(self.ticket)
             raise

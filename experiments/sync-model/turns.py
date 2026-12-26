@@ -64,14 +64,14 @@ class Places:
             raise ValueError("empty or oversized pool")
         self.followers = followers
         self.places = places
-        self.live = set()
+        self.live = {}  # Attempt -> remote peer, even while at tip.
         self.active = set()
         self.waiting = deque()
 
-    def join(self, ticket):
-        if ticket in self.live or len(self.live) >= self.followers:
+    def join(self, ticket, peer):
+        if ticket in self.live or peer in self.live.values() or len(self.live) >= self.followers:
             raise Stop("busy")
-        self.live.add(ticket)
+        self.live[ticket] = peer
 
     def ask(self, ticket):
         if ticket not in self.live or ticket in self.waiting or ticket in self.active:
@@ -95,4 +95,4 @@ class Places:
             self.release(ticket)
         elif ticket in self.waiting:
             self.waiting.remove(ticket)
-        self.live.discard(ticket)
+        self.live.pop(ticket, None)

@@ -33,7 +33,7 @@ def parked_fork():
 
 
 def events_until_idle(session):
-    # All these finite traces have no other users of their two pools.
+    # Quiescent includes waiting for another link to release a place.
     for _ in range(4096):
         step = session.step()
         if step is None:

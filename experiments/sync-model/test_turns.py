@@ -41,11 +41,13 @@ class Capacity(unittest.TestCase):
                 turns.Places(*sizes)
         pool = turns.Places(3, 1)
         for key in (0, 1, 2):
-            pool.join(key)
+            pool.join(key, key)
             with self.assertRaises(Stop):
-                pool.join(key)
+                pool.join(key, 9)
+            with self.assertRaises(Stop):
+                pool.join(9, key)
         with self.assertRaises(Stop):
-            pool.join(3)
+            pool.join(3, 3)
         self.assertTrue(pool.ask(0))
         self.assertFalse(pool.ask(1))
         self.assertFalse(pool.ask(2))
@@ -55,7 +57,7 @@ class Capacity(unittest.TestCase):
         with self.assertRaises(Stop):
             pool.release(1)
         pool.leave(1)
-        pool.join(3)
+        pool.join(3, 3)
         self.assertFalse(pool.ask(3))
         pool.leave(0)
         self.assertEqual(pool.active, {2})
@@ -72,7 +74,7 @@ class Capacity(unittest.TestCase):
             for first in order[:2]:
                 pool = turns.Places()
                 for i, key in enumerate(order):
-                    pool.join(key)
+                    pool.join(key, key)
                     self.assertEqual(pool.ask(key), i < 2)
                 current = first
                 for expected in order[2:]:
@@ -112,6 +114,28 @@ def reach(s, kind, lane=0):
 
 
 class SharedReceiver(unittest.TestCase):
+    def test_one_follower_cannot_take_two_places_by_dialling_back(self):
+        leaf, hub = Delivery(peer(Op(1))), Delivery(Replica())
+        first = link(leaf, hub)
+        reach(first, "ready")
+        self.assertIs(leaf.places.live[first.ticket], hub.peer)
+        self.assertIs(hub.places.live[first.ticket], leaf.peer)
+        for source, sink in ((leaf, hub), (hub, leaf)):
+            with self.assertRaisesRegex(Stop, "busy"):
+                link(source, sink)
+        self.assertEqual(hub.places.active, {first.ticket})
+        first.close()
+        second = link(hub, leaf)
+        reach(second, "ready", 1)
+        first.close()
+        for log in (leaf, hub):
+            self.assertEqual(set(log.places.live), {second.ticket})
+        self.assertEqual(hub.places.active, {second.ticket})
+        self.assertTrue(any(e.kind == "recorded" for e in events_until_idle(second)))
+        self.assertEqual(hub.peer.heights, leaf.peer.heights)
+        second.close()
+        self.assertFalse(leaf.places.live or hub.places.live)
+
     def test_idle_overflow_and_disconnection(self):
         hub = Delivery(Replica())
         self.assertEqual((hub.places.followers, hub.places.places), (6, 2))

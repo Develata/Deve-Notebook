@@ -74,8 +74,7 @@ class Pressure(unittest.TestCase):
         old, regression = Op(1, rules=2), Op(2, auth=(1,))
         sink = peer(old, regression, versions=(1, 2))
         self.assertEqual(sink.state[2], Outcome.REJECTED)
-        # A stale estimate on reopen must not cause an eviction, a
-        # reclassification or a false promise that another row fits.
+        # The reopened record still consumes its place.
         sink.reopen()
         log = Delivery(sink, pending=Pending(1, 1))
         q = log.pending
@@ -236,6 +235,44 @@ class MixedPlan(unittest.TestCase):
         self.assertTrue(any(e.kind == "cut" for e in trace))
         self.assertEqual(right.peer.heights.keys(), {1, 2, 3, 4})
         self.assertEqual(fresh.follow[0].cursor, left.tip)
+
+    def test_both_directions_defer_and_recover_after_every_prefix(self):
+        def pair():
+            logs = []
+            for i, rules in ((1, 2), (3, 3)):
+                root = Op(i, rules=rules)
+                child = Op(i + 1, auth=(i,), rules=4)
+                logs.append(Delivery(peer(root, child, versions=(1, rules, 4)),
+                                     pending=Pending(0, 0)))
+            return logs
+
+        events = []
+        with self.assertRaisesRegex(Reset, "deferred"):
+            events.extend(events_until_idle(start(pair())))
+        for kind in ("withheld", "deferred", "incomplete"):
+            self.assertEqual([e.lane for e in events if e.kind == kind], [0, 1])
+        self.assertFalse(any(e.kind in ("recorded", "done", "transaction") for e in events))
+        for cut in range(len(events) + 1):
+            logs = pair()
+            original = [dict(log.peer.kept) for log in logs]
+            s = start(logs)
+            for event in events[:cut]:
+                step = s.step()
+                self.assertEqual((step.kind, step.lane), (event.kind, event.lane))
+                self.assertTrue(all(f.cursor is None for f in s.follow))
+            s.close()
+            for log, kept in zip(logs, original, strict=True):
+                self.assertFalse(log.places.live or log.places.active or log.places.waiting)
+                self.assertEqual(log.peer.kept, kept)
+                self.assertEqual(log.tip.number, 0)
+                log.peer.reopen()
+                log.peer.upgrade((1, 2, 3, 4))
+            fresh = start(logs)
+            list(events_until_idle(fresh))
+            for log in logs:
+                self.assertEqual(log.peer.kept, original[0] | original[1])
+                self.assertEqual(log.peer.heights.keys(), {1, 2, 3, 4})
+            fresh.close()
 
     def test_only_selected_slots_can_be_deferred_and_no_hole_can_finish(self):
         source = peer(Op(1), Op(2), Op(3))

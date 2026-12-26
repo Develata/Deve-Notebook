@@ -28,12 +28,12 @@ repairs. The sender keeps deferred changes and tries again.
 
 ## One person with four devices
 
-The proposal lets the server keep all four connected. Two
-can send a page to it at a time. The others see that they are waiting and take turns
-after each page. An idle phone uses no page. The estimate for sync
-alone is fourteen mebibytes while all four are caught up. Reserve
-eighteen to allow both pages at once. Temporary files and permanent
-history also need disk space.
+The proposal lets the server keep all four connected. Two can send
+a page to it at a time. Other senders see that they are waiting and
+take turns after each page. An idle phone uses no page. The estimate
+for sync alone is fourteen mebibytes while all four are caught up.
+Reserve eighteen to allow both pages at once. Temporary files and
+permanent history also need disk space.
 
 The full server still has to prove it fits its memory budget and
 answers typing promptly. There is no deadline for catching up. A
@@ -383,8 +383,8 @@ applies to all eligible predecessors still needed.
 **Missing dependencies.** Drop the separate gap question from this
 protocol. For any missing ID that a source could answer positively,
 `x ∈ T \ R`, so `x ∉ C` and its DAG cannot be skipped. It is already
-offered by this transfer. An unavailable or deferred ID stays open. Keep the explicit
-question in the signed [B5 §F rules-version fixture](1b-b5.md) and the
+offered by this transfer. An unavailable or deferred ID stays open.
+Keep the explicit question in the signed [B5 §F rules-version fixture](1b-b5.md) and the
 baseline model (see the [fixture study](../research/2026-11-24-b5-fixture-model.md)).
 Test `n2/n3`, isolated `n5` and the negative peer on
 upgrade. A peer's answer cannot stand for all peers.
@@ -674,11 +674,11 @@ scratch walks between pages. No competing writer.
   of a frame, its wake-ups, the Immediate commit, view updates or
   publication. All can keep the next edit waiting past that check.
 - **D137 (3) remains open.** R3 missed its gate. The actual server must
-  meet the owner's p95 target from planned keystroke to answer during
-  large imports, or the owner must revise it, before Phase 5 puts a
-  server into use. Measure A6 separately under continuous edits with
-  peers catching up, including cold start, long opens, median, tail
-  latency and peak memory. This model times nothing.
+  meet the [Phase 5 gate](../roadmap.md) from planned keystroke to
+  answer during large imports, or the owner must revise it, before
+  Phase 5 puts a server into use. Record A6 separately under continuous
+  edits with peers catching up, including cold start, long opens, both
+  latency percentiles and peak memory. This model times nothing.
 - On stop, abort, timeout or loss cancel both lanes, discard partial parts,
   queued slices, replies, credit, watches and positions. A dispatched
   transaction may commit, including later good frames beside a bad copy.
@@ -710,8 +710,11 @@ four followers with no active page, 18 MiB with both places in use,
 places even if free. Refuse a seventh connection before upgrade with
 the empty P6 HTTP 503. Retain the follower charge until the last
 owner releases it, including jobs left after disconnect. A failed
-second endpoint releases the first. Idle connections still count
-toward six. No fairness promise for an excluded connection.
+second endpoint releases the first. Count a bound peer at most once
+within this repository, even if it dials back. Refuse another attempt
+with Busy. Release by attempt, so a delayed close cannot cancel its
+successor. Idle connections still count toward six. There is no
+fairness promise for an excluded connection.
 
 Each **receiver** runs one FIFO across its connected peers. Give each
 connection attempt at most one ticket, held or waiting. At the tip,
@@ -736,8 +739,10 @@ time guarantee.
 reservations alone are estimated at `9,437,184 + 12 × 25,798,397`
 bytes. With redb, assemblies, replicas and views their worst-case sum
 already exceeds the host limit. Keep D104 and D137. Require a joint
-run with peers through final reads before serving. Count the entire process, including
-transport, allocator, caches, fixpoints, views and D119 checks.
+run with peers under D104's CPU and memory limits without swap.
+Enforce run A's high-water gate through final reads before serving.
+Count the entire process, including transport, allocator, caches,
+fixpoints, views and D119 checks.
 Reduce budgets on a miss. Their costs and RSS remain unmeasured here.
 
 - Divide a separate temporary disk quota Z equally between **follower**
@@ -775,9 +780,9 @@ deltas on every path, and preserve pre-existing excess. The rules in S1
 to survive. Do not evict it, expire it or roll back a delivery.
 
 Reserve **one incoming frame at the writer outside the pending quota**.
-Use the staged page through the visit. The largest v1 original
-fits that page. Use the reserve only to judge and deliver one repair. No extra
-parked row can occupy it between visits.
+Use the staged page through the visit. The largest v1 original fits
+that page. Use the reserve to judge a single frame and deliver it if
+eligible. No extra parked row can occupy it between visits.
 
 1. Take the longest prefix fitting the normal slice limits whose
    worst possible additions fit both remaining quotas. Deliver it as
