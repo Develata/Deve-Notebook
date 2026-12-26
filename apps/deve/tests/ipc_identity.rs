@@ -18,7 +18,7 @@ use deve_app::{
     device::{DeviceKey, KeyStore},
     identity_ipc::{HostError, HostPlace, HostStore},
     identity_store::{CutError, Entry, IdentityStore, Opener, SeamCut, SeamError, SubmitError},
-    init::{self, Initialized, Launch, Locations, Mode},
+    init::{self, Initialized, Launch, Locations, Mode, Progress},
     root_file::{self, UnlockOptions},
     root_payload::RootPayload,
 };
@@ -34,7 +34,6 @@ use deve_model::{
 use std::{
     path::Path,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 const NOW: Clock<'static> = &|| Some(1);
@@ -44,7 +43,7 @@ fn place(f: &Fixture, exe: &Path) -> HostPlace {
         exe: exe.to_owned(),
         device_dir: f.device.clone(),
         runtime_dir: Some(f.run.clone()),
-        deadline: Duration::from_secs(30),
+        until: None,
     }
 }
 
@@ -293,10 +292,18 @@ fn adopt_returns_the_devices_author_from_pages_of_one_row() {
             let launch = Launch {
                 exe: deve(),
                 runtime_dir: Some(&front.run),
-                deadline: Duration::from_secs(30),
             };
             let mode = Mode::Adopt(f.repo);
-            let out = init::init(&places, mode, passphrase(), UnlockOptions::Standard, launch);
+            let mut ask = |_| Some(passphrase());
+            let options = UnlockOptions::STANDARD;
+            let out = init::init(
+                &places,
+                mode,
+                &mut ask,
+                options,
+                launch,
+                &Progress::default(),
+            );
             let Ok(Initialized::Adopted { author, .. }) = out else {
                 panic!("{out:?}")
             };

@@ -1,6 +1,21 @@
 # Recovering a repository identity
 
-Verify the repository's `RepoId` through an independent channel first. Keep the original backups and work in a new private directory. Recovery needs two sources. The root file and its passphrase, or a complete paper card, restore the identity that issues grants. To recover the operation history and request receipts, you also need a backup of the repository's ledger. Create, adopt, restore and grant are operation names below. P7 supplies the CLI arguments.
+Verify the repository's `RepoId` through an independent channel first. Keep the original backups and work in a new private directory. Recovery needs two sources. The root file and its passphrase, or a complete paper card, restore the identity that issues grants. To recover the operation history and request receipts, you also need a backup of the repository's ledger.
+
+## Commands
+
+| Below | Command |
+|---|---|
+| Create mode of `init` | `deve init --store DIR --root FILE` |
+| Adopt mode of `init` | `deve init --store DIR --root FILE --adopt REPO` |
+| Restore from a file | `deve root restore --store DIR --repo REPO --root NEW --from BACKUP` |
+| Restore from a paper card | `deve root restore --store DIR --repo REPO --root NEW --card` |
+| Show the card again | `deve root card --store DIR --root FILE` |
+| The drill | `deve root drill --store DIR` |
+
+- `REPO` is the `RepoId` that you know from an independent source. `FILE` and `NEW` must lie outside the store and outside the state root (`~/.deve`, or `--state-dir`).
+- Passphrases and the card are asked for on the terminal. A script gives a passphrase with `--passphrase-fd N` (`--from-passphrase-fd N` for a backup's), and takes the card of `init` with `--card-fd N`.
+- An `init` that was stopped is run again with the same arguments. It never makes a second first grant.
 
 ## Lost machine
 
@@ -18,7 +33,7 @@ Restore from the complete paper card and an independently verified `RepoId`. Wri
 
 ## Lost paper card
 
-Open the root file with the passphrase on a trusted device. Verify the pin and descriptor, then copy the entire card from the recovered root payload. Put away the displayed card. Independently enter the version, all 24 words, the nonce and the printed `RepoId` from the handwritten copy. Complete the drill against the independently saved pin and descriptor. A successful drill verifies only that entry. If someone may have taken the old card, follow the next section.
+Run `deve root card` with the passphrase on a trusted device. It opens the root file, verifies the pin and descriptor, and shows the card. Copy the entire card, and answer `yes`, which clears the screen. Then answer `yes` to check the paper, and enter the version, all 24 words, the nonce and the printed `RepoId` from the handwritten copy. `deve root drill` makes the same check at any later time, without the root file. A successful drill verifies only that entry. If someone may have taken the old card, follow the next section.
 
 ## Copied paper card or exposed root file and passphrase
 
@@ -34,6 +49,8 @@ Someone with a copy can issue root grants too. The v1 root identity cannot be ro
 |---|---|
 | Interrupted before the card was shown, card presentation declined, or receipt lost | Retry with the original configuration and store directories. If the first grant has yet to commit, the retry shows the card again and uses the frozen request bytes. If a matching committed receipt exists, verify it directly. |
 | `InitLedgerNotEmpty` | This configuration cannot start this ledger. The store may hold only a rejected request or a waiting claim. Verify the backup and pin, then adopt with the trusted identity. Run grant if the device needs access. |
+| The first grant was rejected: `init` prints a rejected receipt and stops with its code | No version of Deve is known to make such a grant. Keep the printed receipt and report it. Then run `deve init --recover-rejected --store DIR --root FILE`. It keeps the old record, adds a new first grant behind it as `init.recovery.1`, and sends nothing. Run `init` again to send the new one, after the card. If the new one is rejected too, the same two steps add `init.recovery.2`. |
+| `InitNotRejected`, `InitNoRecord` | `--recover-rejected` is only for a request that was rejected. Run `init` without it. |
 | `InitDeviceChanged` | The answer names the first grant in the record: the person ID, the operation ID, and whether the ledger has admitted that grant. Use adopt mode to create or open the local device key. Use the record's person ID only if the grant is admitted. If it is not, or the answer could not tell, verify the person's identity in the restored ledger's admitted grants before granting the new device access. Create mode for this configuration will keep reporting the device change. |
 | `InitInstanceMismatch` | Verify the real store directory. Move the original ledger back to its recorded location, or restore it from an independent backup. |
 | `RepoConfigCorrupt`, `InitRecordCorrupt` | Preserve the files as found. Restore the trusted configuration or adopt in a new configuration with an independently verified identity. If `init.request` exists and the pin is missing, the owner must independently verify the repository ID in the record. |

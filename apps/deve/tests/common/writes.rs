@@ -4,7 +4,7 @@ use super::{
     Fixture, WAIT,
     cli::{Stream, ask, root, said},
     deve,
-    host::{grant::AUTHOR, run, signal},
+    host::{grant::AUTHOR, run, run_within, signal},
     private,
     reads::Peer,
     relay::{Fate, Seen, behind, method},
@@ -37,7 +37,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// What a `--json` command says, line by line.
@@ -253,7 +253,13 @@ pub async fn end_host(f: &Fixture) {
     let pid = stream.peer_cred().unwrap().pid().unwrap();
     drop(stream);
     signal(pid, libc::SIGTERM);
-    until(Instant::now() + WAIT, || ended(pid));
+    until(Instant::now() + WAIT, || {
+        // One that a command inside this process started is this process's own to wait for.
+        // SAFETY: waitpid takes no pointer here, and asks for this one process.
+        #[allow(unsafe_code)]
+        let waited = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
+        waited == pid || ended(pid)
+    });
 }
 
 /// Whether a process that the test cannot wait for has ended. Its ID is free once its parent
@@ -277,6 +283,12 @@ pub fn ended(pid: i32) -> bool {
 pub fn with_cli(test: impl Future<Output = ()>) {
     deve();
     run(test);
+}
+
+/// The same for a test that repeats a command at each of its steps.
+pub fn with_cli_within(limit: Duration, test: impl Future<Output = ()>) {
+    deve();
+    run_within(limit, test);
 }
 
 /// The writes that reached the relay, by their request IDs.

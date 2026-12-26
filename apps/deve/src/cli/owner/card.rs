@@ -1,0 +1,202 @@
+//! The recovery card on the terminal: shown until it is written down, and typed in again
+//! from the paper. It goes nowhere else but to a descriptor that the caller opened.
+
+use super::{grouped, terminal, unanswered};
+use crate::{
+    cli::{error::Failure, prompt::Terminal},
+    drill::{CardInput, Verified, drill},
+    init::Presented,
+    paper_card::PaperCard,
+};
+use deve_ledger::Descriptor;
+use deve_model::RepoId;
+use std::{fs::File, io::Write, time::Instant};
+use zeroize::Zeroizing;
+
+/// The top of an empty screen, and nothing to scroll back to, as far as the terminal knows
+/// these commands.
+const CLEAR: &str = "\x1b[H\x1b[2J\x1b[3J";
+const WORDS: usize = 24;
+pub const WHAT: &str = "the recovery card is for a terminal";
+
+/// The card as a person copies it.
+fn text(card: &PaperCard) -> Zeroizing<String> {
+    // More than it takes, so that no part of it is left where it was before it grew.
+    let mut text = Zeroizing::new(String::with_capacity(1024));
+    text.push_str("Deve recovery card, version ");
+    text.push_str(&card.version.to_string());
+    text.push_str("\n\n");
+    for (n, word) in card.words.split_whitespace().enumerate() {
+        let number = n + 1;
+        text.push_str(if number < 10 { "  " } else { " " });
+        text.push_str(&number.to_string());
+        text.push(' ');
+        text.push_str(word);
+        match number % 4 {
+            0 => text.push('\n'),
+            _ => (word.len()..10).for_each(|_| text.push(' ')),
+        }
+    }
+    text.push_str("\nnonce       ");
+    text.push_str(&grouped(&card.nonce));
+    text.push_str("\nrepository  ");
+    text.push_str(&grouped(&card.repo));
+    text.push_str("\n\nAnyone who has this card owns the repository.\n");
+    text
+}
+
+/// Write the card to a descriptor. It is not checked then.
+pub fn give(card: &PaperCard, to: &mut File) -> Result<Presented, Failure> {
+    to.write_all(text(card).as_bytes())
+        .map_err(Failure::card_refused)?;
+    Ok(Presented::Shown)
+}
+
+/// Show the card until its user has written it down, and offer to check the paper.
+pub fn show(card: &PaperCard, until: Option<Instant>) -> Result<Presented, Failure> {
+    let root = card.decode()?;
+    let descriptor = Descriptor {
+        root_key: root.public_key(),
+        nonce: root.nonce(),
+    };
+    let mut terminal = terminal(WHAT)?;
+    let failed = |error| unanswered(WHAT, &error);
+    let mut why = String::new();
+    loop {
+        terminal.show(CLEAR).map_err(failed)?;
+        terminal.show(&text(card)).map_err(failed)?;
+        let written = terminal.ask(
+            &format!("{why}\nWrite it down on paper. Type yes once you have: "),
+            until,
+        );
+        // Whatever the answer is, the card is not left on the screen.
+        let cleared = terminal.show(CLEAR);
+        if *written.map_err(failed)? != b"yes\n" {
+            return Err(Failure::card_refused("the card was not written down"));
+        }
+        cleared.map_err(failed)?;
+        let check = terminal.ask(
+            "Type yes to check the paper now, by typing the card in from it. Anything else skips this: ",
+            until,
+        );
+        if *check.map_err(failed)? != b"yes\n" {
+            return Ok(Presented::Shown);
+        }
+        match check_paper(&mut terminal, root.repo_id(), descriptor, until)? {
+            Ok(verified) => return Ok(Presented::Verified(verified)),
+            Err(failure) => {
+                why = format!(
+                    "\nWhat you typed is not this card: {}: {}. Compare the paper with it.\n",
+                    failure.code, failure.text
+                );
+            }
+        }
+    }
+}
+
+/// Have the card typed in from the paper, and compare it with the repository. The inner
+/// error is a card that is not the right one.
+pub fn check_paper(
+    terminal: &mut Terminal,
+    pin: RepoId,
+    descriptor: Descriptor,
+    until: Option<Instant>,
+) -> Result<Result<Verified, Failure>, Failure> {
+    let input = typed(terminal, until)?;
+    Ok(drill(input, pin, descriptor).map_err(Failure::from))
+}
+
+/// Ask for every field of a card. The words are shown while they are typed, since nobody
+/// types 24 of them blindly, and are gone from the screen after that.
+pub fn typed(terminal: &mut Terminal, until: Option<Instant>) -> Result<CardInput, Failure> {
+    let failed = |error| unanswered(WHAT, &error);
+    let mut ask = |question: &str| -> Result<Zeroizing<String>, Failure> {
+        let line = terminal.ask(question, until).map_err(failed)?;
+        Ok(tidied(&line))
+    };
+    // What is no number is no version either.
+    let version = ask("The card's version: ")?.parse().unwrap_or(0);
+    let mut words = Zeroizing::new(String::with_capacity(2 * 4096));
+    let mut line = ask("Its 24 words, on one line or on several: ")?;
+    loop {
+        if !words.is_empty() && !line.is_empty() {
+            words.push(' ');
+        }
+        words.push_str(&line);
+        let enough = words.split(' ').count() >= WORDS;
+        if enough || line.is_empty() || words.len() + 4096 >= words.capacity() {
+            break;
+        }
+        line = tidied(&terminal.line(until).map_err(failed)?);
+    }
+    terminal.show(CLEAR).map_err(failed)?;
+    let mut digits = |question: &str| -> Result<String, Failure> {
+        let line = terminal.ask(question, until).map_err(failed)?;
+        Ok(tidied(&line).replace(' ', ""))
+    };
+    Ok(CardInput {
+        version,
+        nonce: digits("Its nonce: ")?,
+        repo: digits("Its repository: ")?,
+        words,
+    })
+}
+
+/// A line in lower case, with one space between its words and none around them. What is no
+/// text is on no card.
+fn tidied(line: &[u8]) -> Zeroizing<String> {
+    let mut text = Zeroizing::new(String::with_capacity(line.len()));
+    for word in std::str::from_utf8(line).unwrap_or("?").split_whitespace() {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        word.chars().for_each(|c| text.push(c.to_ascii_lowercase()));
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::root_payload::RootPayload;
+
+    /// Every field is on it, each word at its number, and it fits the space that was kept.
+    #[test]
+    fn the_card_says_everything_that_a_restore_asks_for() {
+        let card = PaperCard::encode(&RootPayload::from_seed(&[9; 32], [2; 16]));
+        let shown = text(&card);
+        assert_eq!(shown.capacity(), 1024, "it did not grow");
+        assert!(shown.starts_with("Deve recovery card, version 1\n"));
+        for (n, word) in card.words.split(' ').enumerate() {
+            assert!(shown.contains(&format!(" {} {word}", n + 1)), "{}", *shown);
+        }
+        let digits = shown.replace(' ', "");
+        assert!(digits.contains(&format!("nonce{}\n", card.nonce)));
+        assert!(digits.contains(&format!("repository{}\n", card.repo)));
+        assert!(shown.contains("owns the repository"));
+    }
+
+    /// The longest card there can be: 24 words of eight letters.
+    #[test]
+    fn no_card_outgrows_its_space() {
+        let card = PaperCard {
+            version: u16::MAX,
+            words: Zeroizing::new(["absolute"; 24].join(" ")),
+            nonce: "f".repeat(32),
+            repo: "f".repeat(64),
+        };
+        assert_eq!(text(&card).capacity(), 1024);
+    }
+
+    #[test]
+    fn what_is_typed_is_compared_without_its_spaces_and_case() {
+        for (typed, tidy) in [
+            (&b"  Abandon\tABILITY  able \n"[..], "abandon ability able"),
+            (b"\n", ""),
+            (b"", ""),
+            (b"\xff\n", "?"),
+        ] {
+            assert_eq!(&**tidied(typed), tidy);
+        }
+    }
+}

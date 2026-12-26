@@ -45,9 +45,22 @@ pub fn child() {
 /// Run a command to its step `stop`, a number or a name, and kill it there. Gives that step,
 /// or the command's exit code if it ended before. Its standard output goes to `out`.
 pub fn killed(line: &Process, stop: impl ToString, mark: &Path, out: &Path) -> Result<String, u8> {
+    killed_with(line, stop, mark, out, |_| {})
+}
+
+/// The same, and `prepare` gives the process what is no argument.
+pub fn killed_with(
+    line: &Process,
+    stop: impl ToString,
+    mark: &Path,
+    out: &Path,
+    prepare: impl FnOnce(&mut Process),
+) -> Result<String, u8> {
     let exit = mark.with_added_extension("exit");
     let args: Vec<_> = line.get_args().map(|arg| arg.to_str().unwrap()).collect();
-    let mut child = Process::new(env::current_exe().unwrap())
+    let mut child = Process::new(env::current_exe().unwrap());
+    prepare(&mut child);
+    let mut child = child
         .args(["--exact", "cli_child", "--nocapture"])
         .env(ARGS, serde_json::to_string(&args).unwrap())
         .env(STOP, stop.to_string())

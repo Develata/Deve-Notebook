@@ -13,6 +13,10 @@ pub mod host;
 /// The CLI, killed at a step.
 #[allow(dead_code)]
 pub mod killed;
+/// What the suites of the root key share.
+#[cfg(feature = "owner")]
+#[allow(dead_code)]
+pub mod owner;
 #[allow(dead_code)]
 pub mod pages;
 /// Helpers of the read suites.

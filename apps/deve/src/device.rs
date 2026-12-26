@@ -14,7 +14,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-use crate::key_file::{Directory, LeftoverTemps, parent_directory, uid};
+use crate::key_file::{Directory, LeftoverTemps, Refused, parent_directory, uid};
 
 const MAX_PEM_BYTES: usize = 64 * 1024;
 
@@ -68,9 +68,21 @@ pub enum DeviceKeyError {
     /// The operating system did not supply random key bytes.
     #[error("could not generate a random device key")]
     Random,
+    /// P4 §A.3 refuses the path.
+    #[error("{0}")]
+    PathRefused(&'static str),
     /// A filesystem operation failed.
     #[error("device key I/O failed: {0}")]
-    Io(#[from] io::Error),
+    Io(#[source] io::Error),
+}
+
+impl From<io::Error> for DeviceKeyError {
+    fn from(error: io::Error) -> Self {
+        match Refused::of(&error) {
+            Some(Refused::Path(why)) => Self::PathRefused(why),
+            _ => Self::Io(error),
+        }
+    }
 }
 
 impl DeviceKey {
@@ -91,6 +103,7 @@ impl DeviceKey {
         let directory = Directory::open_or_create_private(directory).map_err(directory_error)?;
         directory
             .publish(
+                None,
                 c"device.key",
                 LeftoverTemps::Remove,
                 |mut file| read_key(&mut file),

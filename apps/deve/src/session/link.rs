@@ -27,7 +27,7 @@ use std::{io, path::Path, time::Duration};
 use tokio::time::{Instant, timeout_at};
 
 /// How long a command waits for a host without `--deadline-ms`.
-const HOST_WAIT: Duration = Duration::from_secs(30);
+pub(crate) const HOST_WAIT: Duration = Duration::from_secs(30);
 
 /// What the host said about a request.
 #[derive(Debug)]

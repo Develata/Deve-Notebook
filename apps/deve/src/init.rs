@@ -1,5 +1,6 @@
 //! Owner initialization. One configuration lock surrounds one exclusive store
 //! handle; the first request is frozen before presentation or settlement.
+mod chain;
 mod record;
 
 use crate::{
@@ -7,11 +8,13 @@ use crate::{
     drill::Verified,
     identity_ipc::{HostError, HostPlace},
     identity_store::{Entry, IdentityStore, Opener, SeamError, SubmitError},
-    key_file::{Directory, LeftoverTemps, parent_directory},
+    key_file::{Directory, LeftoverTemps, Refused, in_time, parent_directory},
     paper_card::PaperCard,
-    root_file::{self, InitRootError, Passphrase, UnlockOptions},
+    root_file::{self, Ask, InitRootError, UnlockOptions},
+    root_payload::RootPayload,
     root_signer::{RootSignError, RootSigner},
 };
+use chain::Chain;
 use deve_ledger::{
     Descriptor, key_is_valid,
     store::{
@@ -23,14 +26,18 @@ use deve_model::{
     ActorId, ActorKind, AuthorEntry, Caps, Frontier, Grant, IntentId, OpId, ProposalScope, RepoId,
     SignerKey,
 };
-use record::Record;
+use record::{Link, Record};
 use std::{
+    cell::Cell,
     ffi::CStr,
     fs::{self, File},
     io::{self, Read, Write},
-    os::unix::{ffi::OsStrExt, fs::DirBuilderExt},
+    os::unix::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::DirBuilderExt,
+    },
     path::{Path, PathBuf},
-    time::Duration,
+    time::Instant,
 };
 
 // A realpath, the largest legal request and the record's fixed-size fields.
@@ -121,6 +128,9 @@ pub enum Initialized {
         device: SignerKey,
         /// Owner's person ID.
         actor: ActorId,
+        /// The author of edits made in files on this device. Absent in a grant that was made
+        /// before D121.
+        editor: Option<ActorId>,
         /// First grant's operation ID.
         grant: OpId,
         /// Durable proof of settlement.
@@ -154,6 +164,18 @@ pub enum InitError {
     /// A recorded instance differs from the currently resolved store path.
     #[error("InitInstanceMismatch")]
     InitInstanceMismatch,
+    /// There is no first request to recover from.
+    #[error("InitNoRecord")]
+    InitNoRecord,
+    /// The first request was not rejected, so nothing may replace it.
+    #[error("InitNotRejected")]
+    InitNotRejected,
+    /// The old receipt could not be given, so nothing was published.
+    #[error("the receipt of the rejected request could not be given")]
+    NotGiven,
+    /// [`UnlockOptions::until`] has passed.
+    #[error("the time ran out")]
+    Deadline,
     /// The first grant cannot be frozen or sent on a nonempty ledger.
     #[error("InitLedgerNotEmpty")]
     InitLedgerNotEmpty,
@@ -172,9 +194,15 @@ pub enum InitError {
     /// The device key could not be read or created.
     #[error(transparent)]
     Device(#[from] DeviceKeyError),
-    /// Filesystem or OS entropy failure.
+    /// A file of the configuration failed.
     #[error(transparent)]
-    Io(#[from] io::Error),
+    Io(io::Error),
+    /// The system failed on the store's directory.
+    #[error(transparent)]
+    StoreIo(io::Error),
+    /// The system has no random bytes.
+    #[error(transparent)]
+    Random(io::Error),
     /// The root signer refused the first grant.
     #[error(transparent)]
     Sign(#[from] RootSignError),
@@ -189,6 +217,15 @@ pub enum InitError {
     Host(#[from] HostError),
 }
 
+impl From<io::Error> for InitError {
+    fn from(error: io::Error) -> Self {
+        match Refused::of(&error) {
+            Some(Refused::Time) => Self::Deadline,
+            _ => Self::Io(error),
+        }
+    }
+}
+
 impl From<SeamError> for InitError {
     fn from(error: SeamError) -> Self {
         match error {
@@ -201,6 +238,8 @@ impl From<SeamError> for InitError {
 fn checkpoint(_stage: &str) {
     #[cfg(test)]
     crate::test_support::checkpoint(_stage);
+    #[cfg(feature = "testkit")]
+    crate::steps::reached(_stage);
 }
 
 fn file_bytes(file: File, limit: u64) -> io::Result<Vec<u8>> {
@@ -230,32 +269,49 @@ fn existing(dir: &Directory, name: &CStr, limit: u64) -> Result<Option<Vec<u8>>,
 }
 
 fn corrupt_file(name: &CStr) -> InitError {
-    if name == c"init.request" {
+    if chain::is_record(name) {
         InitError::InitRecordCorrupt
     } else {
         InitError::RepoConfigCorrupt
     }
 }
 
-fn publish(dir: &Directory, name: &CStr, bytes: &[u8]) -> Result<(), InitError> {
+/// Publish a file of the configuration, or adopt the one that is there if it is the same.
+fn publish(
+    dir: &Directory,
+    name: &CStr,
+    bytes: &[u8],
+    until: Option<Instant>,
+) -> Result<(), InitError> {
     let compare = |file: File| {
         if file_bytes(file, bytes.len() as u64)? != bytes {
             return Err(corrupt_file(name));
         }
         Ok(())
     };
+    publish_with(dir, name, bytes, until, compare)
+}
+
+fn publish_with(
+    dir: &Directory,
+    name: &CStr,
+    bytes: &[u8],
+    until: Option<Instant>,
+    existing: impl FnOnce(File) -> Result<(), InitError>,
+) -> Result<(), InitError> {
     dir.publish(
+        until,
         name,
         LeftoverTemps::Remove,
-        compare,
+        existing,
         Ok(|f: &mut File| Ok(f.write_all(bytes)?)),
         |_, ()| Ok(()),
     )
 }
 
-fn random<const N: usize>() -> io::Result<[u8; N]> {
+fn random<const N: usize>() -> Result<[u8; N], InitError> {
     let mut b = [0; N];
-    getrandom::getrandom(&mut b).map_err(io::Error::other)?;
+    getrandom::getrandom(&mut b).map_err(|error| InitError::Random(io::Error::other(error)))?;
     Ok(b)
 }
 
@@ -273,6 +329,50 @@ fn read_descriptor(bytes: &[u8]) -> Result<Descriptor, InitError> {
     })
 }
 
+/// The pin and the descriptor of a configuration, as far as they were published.
+fn identity(dir: &Directory) -> Result<(Option<RepoId>, Option<Descriptor>), InitError> {
+    let pin = existing(dir, c"repo.pin", 32)?
+        .map(|b| {
+            b.try_into()
+                .map(RepoId)
+                .map_err(|_| InitError::RepoConfigCorrupt)
+        })
+        .transpose()?;
+    let descriptor = existing(dir, c"repo.descriptor", 48)?
+        .as_deref()
+        .map(read_descriptor)
+        .transpose()?;
+    Ok((pin, descriptor))
+}
+
+/// The descriptor in the configuration at `config`, if it has one. It reads only.
+pub fn trusted_descriptor(config: &Path) -> Result<Option<Descriptor>, InitError> {
+    match Directory::open_private(config) {
+        Ok(dir) => Ok(identity(&dir)?.1),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The configuration has to survive the loss of the store.
+fn config_outside_store(places: &Locations<'_>) -> Result<(), InitError> {
+    if let Ok(store_dir) = fs::canonicalize(places.store)
+        && fs::canonicalize(places.config)?.starts_with(store_dir)
+    {
+        return Err(InitError::RepoConfigCorrupt);
+    }
+    Ok(())
+}
+
+/// This device's key, or `None` if it has none.
+fn known_device(places: &Locations<'_>) -> Result<Option<SignerKey>, InitError> {
+    match DeviceKey::open(places.device) {
+        Ok(key) => Ok(Some(key.public_key())),
+        Err(DeviceKeyError::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 fn open_existing<O: Opener>(opener: O, path: &Path, pin: RepoId) -> Result<O::Store, InitError> {
     opener.open(path, pin).map_err(|e| match e {
         SeamError::Store(StoreError::StoreMissing) => InitError::LedgerLost,
@@ -288,7 +388,7 @@ fn realpath(path: &Path) -> Result<PathBuf, InitError> {
         if e.kind() == io::ErrorKind::NotFound {
             InitError::LedgerLost
         } else {
-            e.into()
+            InitError::StoreIo(e)
         }
     })
 }
@@ -302,262 +402,401 @@ fn recorded_instance(store: &Path, record: &Record) -> Result<PathBuf, InitError
     Ok(instance)
 }
 
-fn open_store<O: Opener>(
+/// Open the store of a record, at the place that the record names.
+fn open_recorded<O: Opener>(
     opener: O,
-    places: &Locations<'_>,
-    record: Option<&Record>,
-    adopt: bool,
+    store: &Path,
+    record: &Record,
+    pin: RepoId,
+) -> Result<O::Store, InitError> {
+    let instance = recorded_instance(store, record)?;
+    checkpoint("instance-checked");
+    let open = open_existing(opener, store, pin)?;
+    if fs::canonicalize(store).ok().as_deref() != Some(instance.as_path()) {
+        open.close()?;
+        return Err(InitError::InitInstanceMismatch);
+    }
+    Ok(open)
+}
+
+/// Make the store, or open the one that is there. Gives its real path too.
+fn open_new<O: Opener>(
+    opener: O,
+    store: &Path,
     desc: Descriptor,
     pin: RepoId,
 ) -> Result<(O::Store, PathBuf), InitError> {
-    if adopt {
-        let instance = realpath(places.store)?;
-        return Ok((open_existing(opener, places.store, pin)?, instance));
-    }
-    if let Some(record) = record {
-        let instance = recorded_instance(places.store, record)?;
-        checkpoint("instance-checked");
-        let store = open_existing(opener, places.store, pin)?;
-        if fs::canonicalize(places.store).ok().as_deref() != Some(instance.as_path()) {
-            store.close()?;
-            return Err(InitError::InitInstanceMismatch);
-        }
-        return Ok((store, instance));
-    }
-    match fs::DirBuilder::new().mode(0o700).create(places.store) {
-        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.into()),
+    match fs::DirBuilder::new().mode(0o700).create(store) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(InitError::StoreIo(e)),
         _ => {}
     }
     checkpoint("store-directory");
-    File::open(parent_directory(places.store))?.sync_all()?;
-    let instance = realpath(places.store)?;
+    File::open(parent_directory(store))
+        .and_then(|parent| parent.sync_all())
+        .map_err(InitError::StoreIo)?;
+    let instance = realpath(store)?;
     let store = opener.create(&instance, &desc, pin)?;
     checkpoint("store-open");
     Ok((store, instance))
 }
 
-/// How `init` reaches the repository's host, and starts one when none answers.
+/// How `init` reaches the repository's host, and starts one when none answers. It waits for
+/// it until [`UnlockOptions::until`].
 pub struct Launch<'a> {
     /// The `deve` executable to start.
     pub exe: &'a Path,
     /// `None` uses the account's default.
     pub runtime_dir: Option<&'a Path>,
-    /// The total time to reach a host.
-    pub deadline: Duration,
+}
+
+/// What a run came to know, for whoever says how it ended.
+#[derive(Debug, Default)]
+pub struct Progress {
+    /// The repository, once the root file was opened.
+    pub repo: Cell<Option<RepoId>>,
+    /// Whether its host was reached.
+    pub reached: Cell<bool>,
+    /// Whether an earlier run made the request.
+    pub resumed: Cell<bool>,
 }
 
 /// Create or adopt through the repository's host. This process holds no store.
 pub fn init(
     places: &Locations<'_>,
     mode: Mode<'_>,
-    passphrase: Passphrase,
-    unlock: UnlockOptions,
+    ask: &mut Ask<'_>,
+    options: UnlockOptions,
     launch: Launch<'_>,
+    progress: &Progress,
 ) -> Result<Initialized, InitError> {
-    let host = HostPlace {
+    let host = host(places, launch, options);
+    // The host stamps what it admits, so the seam's clock is not read.
+    run(host, places, mode, ask, options, &|| None, progress)
+}
+
+/// Replace a first request that was rejected by a new one, which the next run in create mode
+/// sends (P7, "A rejected first genesis"). `give` gets the old receipt, and says whether it
+/// was given and flushed. The answer is the number of the new record.
+pub fn recover_rejected(
+    places: &Locations<'_>,
+    ask: &mut Ask<'_>,
+    options: UnlockOptions,
+    launch: Launch<'_>,
+    progress: &Progress,
+    give: &mut dyn FnMut(&Receipt) -> bool,
+) -> Result<(RepoId, u32), InitError> {
+    let host = host(places, launch, options);
+    recover(host, places, ask, options, progress, give)
+}
+
+fn host(places: &Locations<'_>, launch: Launch<'_>, options: UnlockOptions) -> HostPlace {
+    HostPlace {
         exe: launch.exe.to_owned(),
         device_dir: places.device.to_owned(),
         runtime_dir: launch.runtime_dir.map(Path::to_owned),
-        deadline: launch.deadline,
-    };
-    // The host stamps what it admits, so the seam's clock is not read.
-    run(host, places, mode, passphrase, unlock, &|| None)
+        until: options.until.map(Into::into),
+    }
+}
+
+/// A configuration under its lock, and what its files and the root file say.
+struct Attached {
+    dir: Directory,
+    _lock: File,
+    root: RootPayload,
+    /// This device's key.
+    key: Option<SignerKey>,
+    /// The end of the command's time.
+    until: Option<Instant>,
+}
+
+fn descriptor_of(root: &RootPayload) -> Descriptor {
+    Descriptor {
+        root_key: root.public_key(),
+        nonce: root.nonce(),
+    }
 }
 
 pub(crate) fn run<O: Opener>(
     opener: O,
     places: &Locations<'_>,
     mode: Mode<'_>,
-    passphrase: Passphrase,
-    unlock: UnlockOptions,
+    ask: &mut Ask<'_>,
+    options: UnlockOptions,
     clock: Clock<'_>,
+    progress: &Progress,
 ) -> Result<Initialized, InitError> {
+    let until = options.until;
+    in_time(until)?;
     let dir = Directory::open_or_create_private(places.config)?;
     checkpoint("config-directory");
     File::open(parent_directory(places.config))?.sync_all()?;
-    let _lock = dir.lock(c".init.lock")?;
+    let _lock = dir.lock(c".init.lock", until)?;
     checkpoint("init-lock");
-    if let Ok(store_dir) = fs::canonicalize(places.store)
-        && fs::canonicalize(places.config)?.starts_with(store_dir)
-    {
-        return Err(InitError::RepoConfigCorrupt);
-    }
-    let pin = existing(&dir, c"repo.pin", 32)?
-        .map(|b| {
-            b.try_into()
-                .map(RepoId)
-                .map_err(|_| InitError::RepoConfigCorrupt)
-        })
-        .transpose()?;
-    let descriptor = existing(&dir, c"repo.descriptor", 48)?
-        .as_deref()
-        .map(read_descriptor)
-        .transpose()?;
-    // A valid first grant fits G9; its instance is a local realpath. This bound
-    // also prevents an untrusted length from requesting a multi-gigabyte read.
-    let raw = existing(&dir, c"init.request", RECORD_READ_LIMIT)?;
-    let record = raw.as_deref().map(Record::decode).transpose()?;
+    config_outside_store(places)?;
+    let (pin, descriptor) = identity(&dir)?;
+    let chain = Chain::read(&dir)?;
+    progress.resumed.set(chain.is_some());
     let adopt = matches!(mode, Mode::Adopt(_));
     let expected = match mode {
         Mode::Adopt(trusted) => {
             if pin.is_some_and(|p| p != trusted)
-                || record.as_ref().is_some_and(|r| r.entry.repo() != trusted)
+                || (chain.as_ref()).is_some_and(|c| c.active().entry.repo() != trusted)
             {
                 return Err(InitError::IdentityConflict);
             }
             Some(trusted)
         }
-        Mode::Create { .. } if record.is_some() && pin.is_none() => {
+        Mode::Create { .. } if chain.is_some() && pin.is_none() => {
             return Err(InitError::RepoConfigCorrupt);
         }
-        _ => pin,
+        Mode::Create { .. } => pin,
     };
-    let key = if record.is_some() && !adopt {
-        match DeviceKey::open(places.device) {
-            Ok(k) => Some(k.public_key()),
-            Err(DeviceKeyError::Io(e)) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.into()),
-        }
+    in_time(until)?;
+    let key = if chain.is_some() && !adopt {
+        known_device(places)?
     } else {
         Some(DeviceKey::open_or_create(places.device)?.public_key())
     };
     checkpoint("device-published");
-    let root =
-        root_file::open_or_create_for_init(places.root, expected, descriptor, passphrase, unlock)?;
+    let root = root_file::open_or_create_asking(places.root, expected, descriptor, ask, options)?;
     checkpoint("root-published");
     let repo = root.repo_id();
-    let descriptor = Descriptor {
-        root_key: root.public_key(),
-        nonce: root.nonce(),
-    };
-    publish(&dir, c"repo.pin", &repo.0)?;
+    progress.repo.set(Some(repo));
+    let descriptor = descriptor_of(&root);
+    publish(&dir, c"repo.pin", &repo.0, until)?;
     checkpoint("pin-published");
     publish(
         &dir,
         c"repo.descriptor",
         &[descriptor.root_key.0.as_slice(), &descriptor.nonce].concat(),
+        until,
     )?;
-    // The record's full check needs only the pin and the descriptor, so it
-    // runs before any store is reached, in both modes: with the device key
-    // missing no host can open the store, and the verified identifiers could
-    // otherwise never be reported (P6, "init and the identity commands").
-    // Create stops on a record that fails it. Adopt never does (P4b step 6,
-    // P6 O4): the answer then says that the old record could not be read.
-    // `Some(None)`: an adopt found a record that fails it.
-    let verified = match record.as_ref().map(|r| r.verified(repo, descriptor)) {
-        Some(Err(error)) if !adopt => return Err(error),
-        found => found.map(Result::ok),
+    let at = Attached {
+        dir,
+        _lock,
+        root,
+        key,
+        until,
     };
-    // Another key's request cannot be read from a host, so a record under a
-    // missing or another key is answered here, with what a host can tell.
-    if let Some(record) = record.as_ref().filter(|_| !adopt)
-        && key != Some(record.entry.key().creating_key)
-    {
-        let (actor, grant) = verified.flatten().expect("create checked the record");
-        recorded_instance(places.store, record)?;
-        // Without the key no host is started.
-        let admitted = match key {
-            None => None,
-            Some(_) => match open_store(opener, places, Some(record), false, descriptor, repo) {
-                Ok((store, _)) => {
-                    let admitted = store.grant_admitted(grant).ok();
-                    // The report matters more than how the handle closed.
-                    let _ = store.close();
-                    admitted
-                }
-                Err(error @ (InitError::LedgerLost | InitError::InitInstanceMismatch)) => {
-                    return Err(error);
-                }
-                // No host can run.
-                Err(_) => None,
-            },
-        };
-        return Err(InitError::InitDeviceChanged(Box::new(ChangedDevice {
-            actor,
-            grant,
-            admitted,
-        })));
-    }
-    let (mut store, instance) =
-        open_store(opener, places, record.as_ref(), adopt, descriptor, repo)?;
-    let result = (|| match mode {
-        Mode::Adopt(_) => {
-            let device = key.expect("adopt opened a device key");
-            let old_record = match verified {
-                None => OldRecord::Absent,
-                Some(None) => OldRecord::Unreadable,
-                Some(Some((actor, grant))) => OldRecord::Verified {
-                    actor,
-                    grant,
-                    admitted: store.grant_admitted(grant)?,
-                },
-            };
-            Ok(Initialized::Adopted {
-                repo,
-                device,
-                author: store.author(device)?,
-                old_record,
-            })
-        }
+    match mode {
+        Mode::Adopt(_) => adopted(opener, places, &at, chain.as_ref(), progress),
         Mode::Create {
             person,
             device,
             presenter,
         } => {
-            let record = if let Some(record) = record {
-                publish(
-                    &dir,
-                    c"init.request",
-                    raw.as_deref().expect("decoded record"),
-                )?;
-                record
-            } else {
-                if !store.empty()? {
-                    return Err(InitError::InitLedgerNotEmpty);
+            let labels = Labels {
+                person: person.unwrap_or("owner"),
+                device: device.unwrap_or("local-device"),
+            };
+            let (mut store, start) = match chain {
+                Some(chain) => (
+                    open_own(opener, places, &at, &chain, progress)?,
+                    Start::Record(chain),
+                ),
+                None => {
+                    in_time(until)?;
+                    let (store, instance) = open_new(opener, places.store, descriptor, repo)?;
+                    progress.reached.set(true);
+                    (store, Start::New(instance, labels))
                 }
-                let grantee = key.expect("new init opened a device key");
-                let record = first_record(&root, grantee, &instance, person, device)?;
-                publish(&dir, c"init.request", &record.encode()?)?;
-                record
             };
-            checkpoint("record-published");
-            let (actor, grant) = match verified.flatten() {
-                Some(ids) => ids,
-                // The record was made just now.
-                None => record.verified(repo, descriptor)?,
-            };
-            let entry = &record.entry;
-            let status = store.status(entry.key(), entry.digest())?;
-            if let RequestStatus::Receipt(r) = &status
-                && !entry.matches(r)
-            {
-                return Err(InitError::Settlement(Box::new(Settlement::RequestConflict)));
-            }
-            let receipt = finish_first(&dir, &mut store, &root, presenter, entry, status, clock)?;
-            checkpoint("settled");
-            Ok(Initialized::Created {
-                repo,
-                device: entry.key().creating_key,
-                actor,
-                grant,
-                receipt: Box::new(receipt),
-            })
+            let result = finish(&at, &mut store, start, presenter, clock);
+            store.close()?;
+            result
         }
-    })();
+    }
+}
+
+fn adopted<O: Opener>(
+    opener: O,
+    places: &Locations<'_>,
+    at: &Attached,
+    chain: Option<&Chain>,
+    progress: &Progress,
+) -> Result<Initialized, InitError> {
+    let repo = at.root.repo_id();
+    // An old record that fails its full check stops nothing here (P4b step 6, P6 O4): the
+    // answer then says that it could not be read.
+    let old = chain.map(|chain| chain.verified(repo, descriptor_of(&at.root)).ok());
+    let device = at.key.expect("adopt opened a device key");
+    realpath(places.store)?;
+    let store = open_existing(opener, places.store, repo)?;
+    progress.reached.set(true);
+    let read = || {
+        Ok(Initialized::Adopted {
+            repo,
+            device,
+            old_record: match old {
+                None => OldRecord::Absent,
+                Some(None) => OldRecord::Unreadable,
+                Some(Some(first)) => OldRecord::Verified {
+                    actor: first.person.actor,
+                    grant: first.grant,
+                    admitted: store.grant_admitted(first.grant)?,
+                },
+            },
+            author: store.author(device)?,
+        })
+    };
+    let result = read();
     store.close()?;
     result
 }
-fn first_record(
-    root: &crate::root_payload::RootPayload,
-    grantee: SignerKey,
-    instance: &Path,
-    person: Option<&str>,
-    device: Option<&str>,
-) -> Result<Record, InitError> {
-    let mut actor = ActorId(random()?);
-    while actor == ActorId::ROOT {
-        actor = ActorId(random()?);
+
+/// The store of a chain whose active request is this device's own. The records' full check
+/// needs only the root, so it runs before any store is reached: with the device key missing
+/// no host can open the store, and the verified identifiers could otherwise never be
+/// reported (P6, "init and the identity commands").
+fn open_own<O: Opener>(
+    opener: O,
+    places: &Locations<'_>,
+    at: &Attached,
+    chain: &Chain,
+    progress: &Progress,
+) -> Result<O::Store, InitError> {
+    let repo = at.root.repo_id();
+    let first = chain.verified(repo, descriptor_of(&at.root))?;
+    let record = chain.active();
+    if at.key == Some(record.entry.key().creating_key) {
+        let store = open_recorded(opener, places.store, record, repo)?;
+        progress.reached.set(true);
+        return Ok(store);
     }
+    // Another key's request cannot be read from a host, so it is answered here, with what a
+    // host can tell.
+    recorded_instance(places.store, record)?;
+    // Without the key no host is started.
+    let admitted = match at.key {
+        None => None,
+        Some(_) => match open_recorded(opener, places.store, record, repo) {
+            Ok(store) => {
+                progress.reached.set(true);
+                let admitted = store.grant_admitted(first.grant).ok();
+                // The report matters more than how the handle closed.
+                let _ = store.close();
+                admitted
+            }
+            Err(error @ (InitError::LedgerLost | InitError::InitInstanceMismatch)) => {
+                return Err(error);
+            }
+            // No host can run.
+            Err(_) => None,
+        },
+    };
+    Err(InitError::InitDeviceChanged(Box::new(ChangedDevice {
+        actor: first.person.actor,
+        grant: first.grant,
+        admitted,
+    })))
+}
+
+/// What a first grant is to call its person, and its device with that one's editor.
+struct Labels<'a> {
+    person: &'a str,
+    device: &'a str,
+}
+
+/// Where the first request comes from.
+enum Start<'a> {
+    /// An earlier run froze it.
+    Record(Chain),
+    /// It is made now, for the store at this real path.
+    New(PathBuf, Labels<'a>),
+}
+
+/// Settle the active request.
+fn finish(
+    at: &Attached,
+    store: &mut impl IdentityStore,
+    start: Start<'_>,
+    presenter: &mut dyn FnMut(PaperCard) -> Result<Presented, CardRefused>,
+    clock: Clock<'_>,
+) -> Result<Initialized, InitError> {
+    let repo = at.root.repo_id();
+    let chain = match start {
+        Start::Record(chain) => chain,
+        Start::New(instance, labels) => {
+            if !store.empty()? {
+                return Err(InitError::InitLedgerNotEmpty);
+            }
+            let device = at.key.expect("new init opened a device key");
+            let instance = instance.into_os_string().into_vec();
+            let record = first_record(&at.root, device, instance, None, labels)?;
+            let bytes = record.encode()?;
+            Chain::begin(record, bytes)
+        }
+    };
+    // One that was there may not be durable yet.
+    let (name, bytes) = chain.file();
+    publish(&at.dir, &name, bytes, at.until)?;
+    checkpoint("record-published");
+    let first = chain.verified(repo, descriptor_of(&at.root))?;
+    let entry = &chain.active().entry;
+    let receipt = match settled(store, entry)? {
+        Some(receipt) => receipt,
+        None => {
+            match presenter(PaperCard::encode(&at.root))? {
+                Presented::Verified(v) if v.0 != repo => return Err(CardRefused.into()),
+                _ => {}
+            }
+            checkpoint("card-returned");
+            at.dir.sync()?;
+            checkpoint("record-synced");
+            if store.empty()? {
+                in_time(at.until)?;
+                send(store, entry, clock)?
+            } else {
+                // The host may have had this very request from a run that was killed, and
+                // settled it while the card was shown.
+                settled(store, entry)?.ok_or(InitError::InitLedgerNotEmpty)?
+            }
+        }
+    };
+    checkpoint("settled");
+    Ok(Initialized::Created {
+        repo,
+        device: entry.key().creating_key,
+        actor: first.person.actor,
+        editor: first.editor.map(|editor| editor.actor),
+        grant: first.grant,
+        receipt: Box::new(receipt),
+    })
+}
+
+/// An actor's ID that is not the root's, nor this one.
+fn new_actor(taken: ActorId) -> Result<ActorId, InitError> {
+    loop {
+        let actor = ActorId(random()?);
+        if actor != ActorId::ROOT && actor != taken {
+            return Ok(actor);
+        }
+    }
+}
+
+/// A new first request: one person, and the external editor of the device (D121).
+fn first_record(
+    root: &RootPayload,
+    grantee: SignerKey,
+    instance: Vec<u8>,
+    link: Option<Link>,
+    labels: Labels<'_>,
+) -> Result<Record, InitError> {
+    let person = new_actor(ActorId::ROOT)?;
+    let editor = new_actor(person)?;
+    let mut authors = vec![
+        AuthorEntry {
+            actor: person,
+            kind: ActorKind::Person,
+            label: labels.person.into(),
+        },
+        AuthorEntry {
+            actor: editor,
+            kind: ActorKind::ExternalEditor,
+            label: labels.device.into(),
+        },
+    ];
+    authors.sort_by_key(|author| author.actor);
     let intent = IntentId(random()?);
     let key = RequestKey {
         creating_key: grantee,
@@ -565,70 +804,139 @@ fn first_record(
     };
     let grant = Grant {
         grantee,
-        authors: vec![AuthorEntry {
-            actor,
-            kind: ActorKind::Person,
-            label: person.unwrap_or("owner").into(),
-        }],
+        authors,
         main: true,
         proposals: ProposalScope::Any,
         caps: Caps(Caps::ALL_V1),
         lease_term: 0,
         enrolment: None,
-        label: device.unwrap_or("local-device").into(),
+        label: labels.device.into(),
     };
     let frame = RootSigner::new(root).grant(intent, Frontier::root(), Frontier::root(), grant)?;
     Ok(Record {
-        instance: instance.as_os_str().as_bytes().to_vec(),
+        link,
+        instance,
         entry: Entry::new(root.repo_id(), key, vec![frame]).expect("one G9-bounded frame"),
     })
 }
 
-fn finish_first(
-    dir: &Directory,
+/// What the host says of a request: its committed receipt, or `None` if it does not know it.
+/// Every other answer ends the run.
+fn settled(store: &impl IdentityStore, entry: &Entry) -> Result<Option<Receipt>, InitError> {
+    match store.status(entry.key(), entry.digest())? {
+        RequestStatus::Unknown => Ok(None),
+        RequestStatus::Receipt(receipt) => committed(entry, Settlement::Receipt(receipt)).map(Some),
+        RequestStatus::RequestConflict => {
+            Err(InitError::Settlement(Box::new(Settlement::RequestConflict)))
+        }
+        // Status reports a live claim without its missing dependency list.
+        RequestStatus::Waiting => Err(InitError::Settlement(Box::new(Settlement::Waiting {
+            missing: Vec::new(),
+        }))),
+    }
+}
+
+fn send(
     store: &mut impl IdentityStore,
-    root: &crate::root_payload::RootPayload,
-    presenter: &mut dyn FnMut(PaperCard) -> Result<Presented, CardRefused>,
     entry: &Entry,
-    status: RequestStatus,
     clock: Clock<'_>,
 ) -> Result<Receipt, InitError> {
-    match status {
-        RequestStatus::Receipt(r) if r.state == ReceiptState::Committed && entry.matches(&r) => {
-            return Ok(r);
-        }
-        RequestStatus::Receipt(r) => {
-            return Err(InitError::Settlement(Box::new(Settlement::Receipt(r))));
-        }
-        RequestStatus::RequestConflict => {
-            return Err(InitError::Settlement(Box::new(Settlement::RequestConflict)));
-        }
-        RequestStatus::Waiting => {
-            // Status reports a live claim without its missing dependency list.
-            return Err(InitError::Settlement(Box::new(Settlement::Waiting {
-                missing: Vec::new(),
-            })));
-        }
-        RequestStatus::Unknown => {}
-    }
-    match presenter(PaperCard::encode(root))? {
-        Presented::Verified(v) if v.0 != root.repo_id() => return Err(CardRefused.into()),
-        _ => {}
-    }
-    checkpoint("card-returned");
-    dir.sync()?;
-    checkpoint("record-synced");
-    if !store.empty()? {
-        return Err(InitError::InitLedgerNotEmpty);
-    }
     let outcome = store.settle(entry, clock).map_err(|e| match e {
         SubmitError::InitLedgerNotEmpty => InitError::InitLedgerNotEmpty,
         SubmitError::JournalCorrupt => InitError::InitRecordCorrupt,
         SubmitError::Store(e) => e.into(),
         SubmitError::Host(e) => e.into(),
     })?;
+    committed(entry, outcome)
+}
+
+/// The receipt, if this is the one of this request, and commits it.
+fn committed(entry: &Entry, outcome: Settlement) -> Result<Receipt, InitError> {
     match outcome {
-        Settlement::Receipt(r) if r.state == ReceiptState::Committed && entry.matches(&r) => Ok(r),
+        Settlement::Receipt(receipt) if !entry.matches(&receipt) => {
+            Err(InitError::Settlement(Box::new(Settlement::RequestConflict)))
+        }
+        Settlement::Receipt(receipt) if receipt.state == ReceiptState::Committed => Ok(receipt),
         other => Err(InitError::Settlement(Box::new(other))),
     }
+}
+
+/// [`recover_rejected`] over any store. Up to its last step it only reads, in the order in
+/// which [`run`] checks the same things.
+pub(crate) fn recover<O: Opener>(
+    opener: O,
+    places: &Locations<'_>,
+    ask: &mut Ask<'_>,
+    options: UnlockOptions,
+    progress: &Progress,
+    give: &mut dyn FnMut(&Receipt) -> bool,
+) -> Result<(RepoId, u32), InitError> {
+    let until = options.until;
+    in_time(until)?;
+    let dir = match Directory::open_private(places.config) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(InitError::InitNoRecord),
+        opened => opened?,
+    };
+    let _lock = dir.lock(c".init.lock", until)?;
+    let chain = Chain::read(&dir)?.ok_or(InitError::InitNoRecord)?;
+    progress.resumed.set(true);
+    config_outside_store(places)?;
+    let (pin, descriptor) = identity(&dir)?;
+    let pin = pin.ok_or(InitError::RepoConfigCorrupt)?;
+    let key = known_device(places)?;
+    let root = root_file::open_known(places.root, pin, descriptor, ask, options)?;
+    progress.repo.set(Some(pin));
+    let at = Attached {
+        dir,
+        _lock,
+        root,
+        key,
+        until,
+    };
+    let store = open_own(opener, places, &at, &chain, progress)?;
+    let result = replace(&at, &store, &chain, give);
+    store.close()?;
+    result.map(|n| (pin, n))
+}
+
+/// Publish the record that replaces the active one, whose request was rejected.
+fn replace(
+    at: &Attached,
+    store: &impl IdentityStore,
+    chain: &Chain,
+    give: &mut dyn FnMut(&Receipt) -> bool,
+) -> Result<u32, InitError> {
+    let active = chain.active();
+    let entry = &active.entry;
+    let receipt = match store.status(entry.key(), entry.digest())? {
+        RequestStatus::Receipt(receipt)
+            if entry.matches(&receipt) && receipt.state != ReceiptState::Committed =>
+        {
+            receipt
+        }
+        _ => return Err(InitError::InitNotRejected),
+    };
+    if !store.empty()? {
+        return Err(InitError::InitLedgerNotEmpty);
+    }
+    let link = chain.next()?;
+    let old = active.verified(at.root.repo_id(), descriptor_of(&at.root))?;
+    let labels = Labels {
+        person: &old.person.label,
+        device: &old.label,
+    };
+    let key = entry.key().creating_key;
+    let record = first_record(&at.root, key, active.instance.clone(), Some(link), labels)?;
+    let bytes = record.encode()?;
+    let new = Chain::begin(record, bytes);
+    if !give(&receipt) {
+        return Err(InitError::NotGiven);
+    }
+    checkpoint("receipt-given");
+    let (name, bytes) = new.file();
+    // The name was free under the lock, so whoever took it meanwhile is not `init`.
+    let taken = |_: File| Err(InitError::InitRecordCorrupt);
+    publish_with(&at.dir, &name, bytes, at.until, taken)?;
+    checkpoint("recovery-published");
+    Ok(link.n)
 }

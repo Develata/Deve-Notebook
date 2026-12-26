@@ -178,9 +178,10 @@ fn trace_create(
             device: None,
             presenter: &mut present,
         },
-        pass(),
-        UnlockOptions::Standard,
+        &mut asked,
+        UnlockOptions::STANDARD,
         NOW,
+        &Progress::default(),
     );
     (out, TRACE.take().unwrap(), signatures() - before)
 }
@@ -413,9 +414,10 @@ fn pre_p2b_store_is_refused_and_left_logically_untouched() {
         }),
         &p.places(),
         Mode::Adopt(p.pin()),
-        pass(),
-        UnlockOptions::Standard,
+        &mut asked,
+        UnlockOptions::STANDARD,
         NOW,
+        &Progress::default(),
     );
     let trace = TRACE.take().unwrap();
     check_refusal("adopt", out, before);
@@ -867,7 +869,11 @@ fn record_requires_original_ledger_and_verified_device() {
     assert!(!p.config.join("repo.pin").exists());
 }
 
-fn record_bytes(instance: &Path, entry: &Entry, request_repo: Option<RepoId>) -> Vec<u8> {
+pub(super) fn record_bytes(
+    instance: &Path,
+    entry: &Entry,
+    request_repo: Option<RepoId>,
+) -> Vec<u8> {
     use sha2::{Digest, Sha256};
     use std::os::unix::ffi::OsStrExt;
     let mut b = Vec::new();
@@ -909,7 +915,11 @@ fn rechecks_every_public_field_before_reporting_a_changed_device() {
         .0
         .op;
     fs::remove_file(p.dev.join("device.key")).unwrap();
-    for fault in 0..17 {
+    let author = |grant: &Grant, kind| {
+        let of = |author: &&AuthorEntry| author.kind == kind;
+        grant.authors.iter().find(of).unwrap().clone()
+    };
+    for fault in 0..21 {
         let mut op = base.clone();
         let mut k = original_entry.key();
         let mut request_repo = None;
@@ -919,16 +929,31 @@ fn rechecks_every_public_field_before_reporting_a_changed_device() {
         match fault {
             0 => op.repo = root(3).repo_id(),
             1 => request_repo = Some(root(3).repo_id()),
-            2 => grant.authors.push(AuthorEntry {
+            2 | 17 | 18 => grant.authors.push(AuthorEntry {
                 actor: ActorId::from_u64(99),
-                kind: ActorKind::Person,
-                label: "second".into(),
+                kind: match fault {
+                    2 => ActorKind::Person,
+                    17 => ActorKind::ExternalEditor,
+                    _ => ActorKind::Agent,
+                },
+                label: "one too many".into(),
             }),
+            19 => grant.authors = vec![author(grant, ActorKind::ExternalEditor)],
+            20 => {
+                let mut editor = author(grant, ActorKind::ExternalEditor);
+                editor.actor = ActorId::ROOT;
+                grant.authors = vec![author(grant, ActorKind::Person), editor];
+            }
             3 => k.creating_key = who(5),
             4 => op.parents = [OpId::from_u64(7)].into(),
             5 => op.auth_deps = [OpId::from_u64(7)].into(),
-            6 => grant.authors[0].kind = ActorKind::Agent,
-            7 => grant.authors[0].actor = ActorId::ROOT,
+            6 | 7 => {
+                grant.authors = vec![author(grant, ActorKind::Person)];
+                match fault {
+                    6 => grant.authors[0].kind = ActorKind::Agent,
+                    _ => grant.authors[0].actor = ActorId::ROOT,
+                }
+            }
             8 => grant.main = false,
             9 => grant.proposals = ProposalScope::None,
             10 => grant.caps = Caps(Caps::TEXT),
@@ -942,7 +967,7 @@ fn rechecks_every_public_field_before_reporting_a_changed_device() {
             grant.authors.sort_by_key(|a| a.actor);
         }
         let mut f = frame(&op, if fault == 14 { 5 } else { 1 });
-        if fault == 2 {
+        if matches!(fault, 2 | 17..=19) {
             assert!(deve_ledger::decode_frame(&f).is_ok());
         }
         if fault == 15 {
@@ -966,7 +991,7 @@ fn rechecks_every_public_field_before_reporting_a_changed_device() {
         );
         assert_eq!((n, t.sends.len(), t.card_calls), (0, 0, 0));
         assert_eq!(p.record(), corrupt);
-        assert_eq!(p.dev.join("device.key").exists(), fault == 16);
+        assert_eq!(p.dev.join("device.key").exists(), fault >= 16);
     }
     for fault in 0..5 {
         let mut bytes = original.clone();

@@ -5,10 +5,8 @@
 mod common;
 use common::{
     Fixture, Running, deve,
-    host::{
-        grant::{grant_op, signed},
-        run,
-    },
+    host::run,
+    owner::{forged_record, frozen_entry, grant_rows},
     private,
     spawned::Spawner,
     until,
@@ -16,20 +14,16 @@ use common::{
 use deve_app::{
     device::{DeviceKey, KeyStore},
     identity_ipc::HostError,
-    identity_store::Entry,
     init::{
         self, CardRefused, InitError, Initialized, Launch, Locations, Mode, OldRecord, Presented,
+        Progress,
     },
     root_file::{self, UnlockOptions},
     root_payload::RootPayload,
 };
-use deve_ledger::store::{Options, Store, codec::RequestKey, identity::AuthorRead};
-use deve_model::{
-    ActorId, OpId, RepoId, SignerKey,
-    request::record_checksum,
-    wire::{self, *},
-};
-use deve_protocol::client::{Client, Response};
+use deve_ledger::store::{Options, Store, identity::AuthorRead};
+use deve_model::{ActorId, OpId, RepoId, wire::*};
+use deve_protocol::client::Response;
 use std::{
     fs,
     io::{Read, Write},
@@ -74,7 +68,7 @@ impl Machine {
         root_file::seal(&self.root, &payload.encode(), passphrase).unwrap();
     }
 
-    fn init_within(&self, mode: Mode<'_>, deadline: Duration) -> Result<Initialized, InitError> {
+    fn init_within(&self, mode: Mode<'_>, time: Duration) -> Result<Initialized, InitError> {
         let places = Locations {
             device: &self.device,
             config: &self.config,
@@ -84,10 +78,20 @@ impl Machine {
         let launch = Launch {
             exe: &self.spawner.exe,
             runtime_dir: Some(&self.f.run),
-            deadline,
         };
-        let passphrase = "public-ipc-init-test".to_owned().into();
-        init::init(&places, mode, passphrase, UnlockOptions::Standard, launch)
+        let options = UnlockOptions {
+            until: Some(Instant::now() + time),
+            ..UnlockOptions::STANDARD
+        };
+        let mut ask = |_| Some("public-ipc-init-test".to_owned().into());
+        init::init(
+            &places,
+            mode,
+            &mut ask,
+            options,
+            launch,
+            &Progress::default(),
+        )
     }
 
     fn init(&self, mode: Mode<'_>) -> Result<Initialized, InitError> {
@@ -152,33 +156,6 @@ const NO_GRANT: AuthorRead = AuthorRead {
     author: None,
 };
 
-/// A record that is sound in structure and fails the full check: its grant is
-/// signed by a key that is not the repository's root.
-fn forged_record(store: &Path, pin: RepoId) -> Vec<u8> {
-    let creating_key = deve_ledger::public_key(&[9; 32]);
-    let key = RequestKey {
-        creating_key,
-        request_id: [1; 16],
-    };
-    let op = grant_op(pin, creating_key, 1, Default::default());
-    let entry = Entry::new(pin, key, vec![signed(&op)]).unwrap();
-    let blob = |bytes: &mut Vec<u8>, value: &[u8]| {
-        bytes.extend_from_slice(&u32::try_from(value.len()).unwrap().to_be_bytes());
-        bytes.extend_from_slice(value);
-    };
-    let instance = store.canonicalize().unwrap();
-    let mut bytes = 1u16.to_be_bytes().to_vec();
-    bytes.extend_from_slice(&pin.0);
-    blob(&mut bytes, instance.to_str().unwrap().as_bytes());
-    bytes.extend_from_slice(&key.creating_key.0);
-    bytes.extend_from_slice(&key.request_id);
-    bytes.extend_from_slice(&entry.digest());
-    blob(&mut bytes, &entry.encode());
-    let checksum = record_checksum(&bytes);
-    bytes.extend_from_slice(&checksum);
-    bytes
-}
-
 #[test]
 fn init_creates_and_resumes_through_one_host() {
     run(async {
@@ -231,7 +208,7 @@ fn a_changed_device_is_told_what_a_host_can_tell() {
         // A record that fails its check names nothing, whatever the key.
         let record = m.config.join("init.request");
         let good = fs::read(&record).unwrap();
-        fs::write(&record, forged_record(&m.f.store, m.pin())).unwrap();
+        fs::write(&record, forged_record(&m.f.store, m.pin(), |_| {})).unwrap();
         for device in ["device-b", "device-none"] {
             m.device = m.f.base.path().join(device);
             let out = m.create();
@@ -323,7 +300,7 @@ fn adopt_reports_the_old_record_only_as_far_as_it_can_be_read() {
         assert!(m.device.join("device.key").exists());
 
         let record = m.config.join("init.request");
-        fs::write(&record, forged_record(&m.f.store, pin)).unwrap();
+        fs::write(&record, forged_record(&m.f.store, pin, |_| {})).unwrap();
         assert_eq!(
             adopted(m.init(Mode::Adopt(pin))),
             (NO_GRANT, OldRecord::Unreadable)
@@ -335,22 +312,6 @@ fn adopt_reports_the_old_record_only_as_far_as_it_can_be_read() {
         );
         assert!(!record.exists());
     });
-}
-
-/// The grants of the repository, as its host lists them.
-async fn grant_rows(client: &mut Client<tokio::net::UnixStream>) -> Vec<OpId> {
-    let call = Call::IdentityGrants(IdentityGrants {
-        at: At::Tip,
-        grantee: None,
-        page: None,
-    });
-    match client.call(&call).await.unwrap() {
-        Response::Result(Reply::IdentityGrants(answer)) => {
-            assert_eq!(answer.next, None);
-            answer.rows.iter().map(|row| row.op_id).collect()
-        }
-        other => panic!("expected grants, got {other:?}"),
-    }
 }
 
 #[test]
@@ -474,35 +435,6 @@ fn a_host_killed_during_the_first_request_leaves_it_to_settle_once() {
             assert_eq!(grant_rows(&mut c).await, [grant]);
         }
     });
-}
-
-/// The entry frozen in an `init.request`, as a client would submit it.
-fn frozen_entry(record: &[u8]) -> EntrySubmit {
-    // Version, pin, instance, key, request, digest, entry, checksum.
-    let mut rest = &record[2..];
-    let mut take = |n: usize| {
-        let (head, tail) = rest.split_at(n);
-        rest = tail;
-        head
-    };
-    let length = |b: &[u8]| u32::from_be_bytes(b.try_into().unwrap()) as usize;
-    let repo = RepoId(take(32).try_into().unwrap());
-    let instance = length(take(4));
-    take(instance);
-    let creating_key = SignerKey(take(32).try_into().unwrap());
-    let request_id = take(16).try_into().unwrap();
-    let digest = take(32).try_into().unwrap();
-    let entry = length(take(4));
-    let bytes = take(entry);
-    let mut frames = Vec::new();
-    wire::decode_assembled(bytes, false, &mut frames).unwrap();
-    EntrySubmit {
-        repo,
-        creating_key,
-        request_id,
-        digest,
-        frames: Frames::new(frames).unwrap(),
-    }
 }
 
 #[test]

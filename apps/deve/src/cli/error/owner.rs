@@ -1,0 +1,368 @@
+//! The codes of the root key, its card and `init` (S2 §8, "P4's key files" and what the
+//! errata add). Each `match` names every variant, so that a new one gets its code here.
+
+use super::{super::output::Object, Failure};
+use crate::{
+    drill::DrillError,
+    identity_ipc::HostError,
+    init::{InitError, Locations},
+    paper_card::{CardError, RestoreError},
+    root_file::{FileRestoreError, IdentityConflict, InitRootError, RootFileError},
+    root_payload::PayloadError,
+    root_signer::RootSignError,
+    session::{CallError, spelled},
+    state::StateError,
+};
+use deve_ledger::store::{ErrorClass, Settlement, StoreError};
+use deve_model::{
+    RepoId,
+    code::Code,
+    json::Encode,
+    wire::{self, Empty},
+};
+use std::path::Path;
+
+impl Failure {
+    /// Somebody has to be asked, and nobody can be.
+    pub fn terminal_required(what: &str) -> Self {
+        Self::new(
+            "TerminalRequired",
+            format!("{what}, and this process has no terminal"),
+        )
+    }
+
+    /// The terminal is there, and gives no answer.
+    pub fn terminal_failed(what: &str, why: impl ToString) -> Self {
+        Self::new(
+            "TerminalRequired",
+            format!("{what}, and the terminal failed: {}", why.to_string()),
+        )
+    }
+
+    /// The configuration was not finished.
+    pub fn no_descriptor(configuration: &Path) -> Self {
+        Self::new(
+            "RepoConfigCorrupt",
+            format!("{configuration:?} has no repo.descriptor yet: `deve init` writes it"),
+        )
+    }
+
+    /// The card was not written down, or could not be shown.
+    pub fn card_refused(why: impl ToString) -> Self {
+        Self::new("CardRefused", why.to_string())
+    }
+
+    /// An inherited descriptor gives no passphrase.
+    pub fn descriptor(option: &str, why: impl ToString) -> Self {
+        Self::new("InputUnreadable", format!("{option}: {}", why.to_string()))
+    }
+
+    /// No first request is there to recover from.
+    fn no_record() -> Self {
+        Self::new(
+            "InitNoRecord",
+            "this store has no first request here: `deve init` makes one",
+        )
+    }
+
+    /// A state of the configuration that only its owner can put right.
+    fn configuration(code: &str) -> Self {
+        Self::new(
+            code,
+            "the files of the configuration do not belong together: keep them as they are, and see the guide on recovering a repository identity",
+        )
+    }
+
+    /// Why `init` did not come to its end. The receipt of a rejected request is given apart
+    /// from this. `repo` is known once the root file was opened.
+    pub fn init(error: InitError, places: &Locations<'_>, repo: Option<RepoId>) -> Self {
+        let text = error.to_string();
+        let store = places.store;
+        match error {
+            InitError::RepoConfigCorrupt => Self::configuration("RepoConfigCorrupt"),
+            InitError::InitRecordCorrupt => Self::configuration("InitRecordCorrupt"),
+            InitError::InitDeviceChanged(record) => {
+                let state = match record.admitted {
+                    Some(true) => "is in the ledger",
+                    Some(false) => "is not in the ledger",
+                    None => "may be in the ledger or not",
+                };
+                Self::new(
+                    "InitDeviceChanged",
+                    format!(
+                        "the first grant, {}, was made for another device key than this one. It names the person {}, and {state}. `deve init --adopt` attaches this device, and `deve grant` lets it write",
+                        spelled(&record.grant),
+                        spelled(&record.actor)
+                    ),
+                )
+            }
+            InitError::InitInstanceMismatch => Self::new(
+                "InitInstanceMismatch",
+                "the first request was made for a store at another place: move the store back there",
+            ),
+            InitError::InitNoRecord => Self::no_record(),
+            InitError::InitNotRejected => Self::new(
+                "InitNotRejected",
+                "the first request was not rejected, so nothing may replace it: run `deve init`",
+            ),
+            InitError::NotGiven => Self::host_io(text),
+            InitError::Deadline => Self::deadline(),
+            InitError::InitLedgerNotEmpty => Self::new(
+                "InitLedgerNotEmpty",
+                "the store has a history already, and this first request is not in it: `deve init --adopt` attaches this machine to it",
+            ),
+            InitError::LedgerLost => Self::new(
+                "LedgerLost",
+                format!(
+                    "nothing is at {store:?}, where the repository was: restore it from a backup"
+                ),
+            ),
+            InitError::IdentityConflict => IdentityConflict.into(),
+            InitError::Settlement(settlement) => Self::settlement(*settlement),
+            InitError::Root(error) => error.into(),
+            InitError::Device(error) => error.into(),
+            InitError::Io(error) => StateError::opening(places.config, error).into(),
+            InitError::StoreIo(error) => Self::new("StoreIo", format!("{store:?}: {error}")),
+            InitError::Random(error) => Self::random(error),
+            InitError::Sign(error) => error.into(),
+            InitError::Card(error) => Self::card_refused(error),
+            InitError::Store(error) => error.into(),
+            InitError::Host(error) => Self::host(error, store, repo),
+        }
+    }
+
+    /// Why the host of `init` gave no answer.
+    fn host(error: HostError, store: &Path, repo: Option<RepoId>) -> Self {
+        let text = error.to_string();
+        match error {
+            // No host is started before the root file says which repository it is.
+            HostError::Start(error) => Self::start(error, store, repo.expect("it is known")),
+            HostError::Refused(refusal) => Self::call(CallError::Refused(refusal)),
+            HostError::Deadline => Self::deadline(),
+            HostError::ForeignKey => Self::new(
+                "InitDeviceChanged",
+                "the device key was replaced while this command ran: run it again",
+            ),
+            HostError::Device(error) => error.into(),
+            HostError::Connection(_) | HostError::Protocol(_) | HostError::Io(_) => {
+                Self::host_io(text)
+            }
+        }
+    }
+
+    /// Any answer about the first request but its commit.
+    fn settlement(settlement: Settlement) -> Self {
+        let refused = |error: wire::Error<'_>| Self::call(CallError::Refused(error.into()));
+        match settlement {
+            Settlement::Receipt(receipt) => match receipt.state {
+                deve_ledger::store::ReceiptState::Rejected { code, .. } => Self::new(
+                    &code,
+                    "the host rejected the first request: `deve init --recover-rejected` replaces it",
+                ),
+                deve_ledger::store::ReceiptState::Committed => unreachable!("a commit is no error"),
+            },
+            Settlement::Waiting { .. } => Self::new(
+                "RequestWaiting",
+                "the first request waits for operations that this store does not have",
+            ),
+            Settlement::RequestConflict => refused(wire::Error::RequestConflict(Empty {})),
+            Settlement::NotInitialized => Self::not_initialized(),
+            Settlement::InitLedgerNotEmpty => refused(wire::Error::InitLedgerNotEmpty(Empty {})),
+            Settlement::RepositoryMismatch => Self::new(
+                "RepositoryMismatch",
+                "the endpoint's host serves another repository",
+            ),
+            Settlement::EmptySignedEntry => unreachable!("a first request has one frame"),
+        }
+    }
+}
+
+/// `init` reaches the store through its host, which gives its own codes. These are the few
+/// that this process finds itself.
+impl From<StoreError> for Failure {
+    fn from(error: StoreError) -> Self {
+        let code = match (&error, error.class()) {
+            (StoreError::StoreMissing, _) => Code::StoreMissing,
+            (_, ErrorClass::Corrupt) => Code::StoreCorrupt,
+            (_, ErrorClass::CounterOverflow) => Code::CounterOverflow,
+            (_, ErrorClass::Other) => Code::StoreIo,
+        };
+        Self::new(code.name(), error.to_string())
+    }
+}
+
+impl From<RootFileError> for Failure {
+    fn from(error: RootFileError) -> Self {
+        let text = error.to_string();
+        let code = match &error {
+            RootFileError::CiphertextTooLarge => "RootCiphertextTooLarge",
+            RootFileError::MalformedHeader => "RootMalformedHeader",
+            RootFileError::WorkFactorAboveCap { log_n, cap } => {
+                let hint = (*log_n == 18 && *cap < 18).then_some("--allow-logn-18");
+                let detail = Object::new()
+                    .put("log_n", &u32::from(*log_n))
+                    .put("cap", &u32::from(*cap))
+                    .put("hint", &hint);
+                return Self {
+                    detail: Some(detail.value().to_json()),
+                    ..Self::new("RootWorkFactorAboveCap", text)
+                };
+            }
+            RootFileError::WrongPassphraseOrDamagedStanza => "RootWrongPassphraseOrDamaged",
+            RootFileError::DamagedAfterUnwrap => "RootDamagedAfterUnwrap",
+            RootFileError::PayloadTooLarge => "RootPayloadTooLarge",
+            RootFileError::MissingFile => "RootFileMissing",
+            RootFileError::UnsafePath(_) => "UnsafePath",
+            RootFileError::AlreadyExists => "RootFileConflict",
+            RootFileError::EmptyPassphrase => "EmptyPassphrase",
+            RootFileError::Encrypt => "RootEncryptFailed",
+            RootFileError::VerificationMismatch => "RootVerificationMismatch",
+            RootFileError::Lock(_) => "UnlockLockFailed",
+            RootFileError::PathRefused(_) => "KeyPathRefused",
+            RootFileError::Deadline => return Self::deadline(),
+            RootFileError::Io(_) => "KeyFileIo",
+        };
+        Self::new(code, text)
+    }
+}
+
+impl From<PayloadError> for Failure {
+    fn from(error: PayloadError) -> Self {
+        let code = match &error {
+            PayloadError::Length => "RootPayloadMalformed:length",
+            PayloadError::Magic => "RootPayloadMalformed:magic",
+            PayloadError::Version(_) => "RootPayloadMalformed:version",
+            PayloadError::RepoMismatch => "RootPayloadInconsistent",
+            PayloadError::PinMismatch => "RootPinMismatch",
+        };
+        Self::new(code, error.to_string())
+    }
+}
+
+impl From<IdentityConflict> for Failure {
+    fn from(error: IdentityConflict) -> Self {
+        Self::new("IdentityConflict", error.to_string())
+    }
+}
+
+impl From<InitRootError> for Failure {
+    fn from(error: InitRootError) -> Self {
+        let text = error.to_string();
+        match error {
+            InitRootError::File(error) => error.into(),
+            InitRootError::Payload(error) => error.into(),
+            InitRootError::IdentityConflict(error) => error.into(),
+            InitRootError::IdentityNeedsRestore => Self::new(
+                "IdentityNeedsRestore",
+                "the root file of this repository is not there: `deve root restore` makes it from a backup or from the card",
+            ),
+            InitRootError::NoPassphrase => Self::terminal_required(&text),
+        }
+    }
+}
+
+impl From<FileRestoreError> for Failure {
+    fn from(error: FileRestoreError) -> Self {
+        match error {
+            FileRestoreError::File(error) => error.into(),
+            FileRestoreError::Payload(error) => error.into(),
+        }
+    }
+}
+
+impl From<CardError> for Failure {
+    fn from(error: CardError) -> Self {
+        let code = match &error {
+            CardError::Version(_) => "CardMalformed:version",
+            CardError::WordCount => "CardMalformed:word_count",
+            CardError::UnknownWord => "CardMalformed:unknown_word",
+            CardError::Checksum => "CardMalformed:checksum",
+            CardError::Nonce => "CardMalformed:nonce",
+            CardError::Repo => "CardMalformed:repo",
+            CardError::RepoMismatch => "CardRepoMismatch",
+        };
+        Self::new(code, error.to_string())
+    }
+}
+
+impl From<RestoreError> for Failure {
+    fn from(error: RestoreError) -> Self {
+        match error {
+            RestoreError::Card(error) => error.into(),
+            RestoreError::Payload(error) => error.into(),
+            RestoreError::File(error) => error.into(),
+        }
+    }
+}
+
+impl From<DrillError> for Failure {
+    fn from(error: DrillError) -> Self {
+        match error {
+            DrillError::Card(error) => error.into(),
+            DrillError::Pin(error) => error.into(),
+            DrillError::IdentityConflict => IdentityConflict.into(),
+        }
+    }
+}
+
+impl From<RootSignError> for Failure {
+    fn from(error: RootSignError) -> Self {
+        let text = error.to_string();
+        match error {
+            // The text of the ledger's error is its code.
+            RootSignError::Invalid(error) => Self::new(
+                &error.to_string(),
+                "the root key signs no operation that breaks this rule",
+            ),
+            RootSignError::BaseNotRepresentable(detail) => Self {
+                detail: super::super::detail::json(&detail).map(|detail| detail.to_json()),
+                ..Self::new(
+                    Code::BaseNotRepresentable.name(),
+                    "the operation would name more versions than one can",
+                )
+            },
+            RootSignError::RoundTrip => Self::new("SignRefused", text),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device::DeviceKeyError;
+    use std::io;
+
+    fn code(failure: impl Into<Failure>) -> String {
+        failure.into().code
+    }
+
+    /// S2 §8: a path that §A.3 refuses, a link and a pipe are told from another failure.
+    #[test]
+    fn a_refused_path_is_no_failure_of_the_system() {
+        let system = || io::Error::from_raw_os_error(libc::EIO);
+        assert_eq!(code(RootFileError::PathRefused("why")), "KeyPathRefused");
+        assert_eq!(code(DeviceKeyError::PathRefused("why")), "KeyPathRefused");
+        assert_eq!(code(RootFileError::from(system())), "KeyFileIo");
+        assert_eq!(code(DeviceKeyError::from(system())), "KeyFileIo");
+        let link = io::Error::from_raw_os_error(libc::ELOOP);
+        assert_eq!(code(RootFileError::from(link)), "KeyPathRefused");
+    }
+
+    /// The detail says what the user has to know to let it through.
+    #[test]
+    fn a_work_factor_above_the_cap_names_the_option_that_permits_it() {
+        for (log_n, cap, hint) in [
+            (18, 17, r#","hint":"--allow-logn-18""#),
+            (19, 17, ""),
+            (19, 18, ""),
+        ] {
+            let failure = Failure::from(RootFileError::WorkFactorAboveCap { log_n, cap });
+            assert_eq!(failure.code, "RootWorkFactorAboveCap");
+            assert_eq!(
+                failure.detail.unwrap(),
+                format!(r#"{{"log_n":{log_n},"cap":{cap}{hint}}}"#)
+            );
+            assert_eq!(failure.text.contains("--allow-logn-18"), !hint.is_empty());
+        }
+    }
+}

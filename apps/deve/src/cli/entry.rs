@@ -14,6 +14,8 @@ use crate::{
     journal::{Entry, EntryId, Form, Head, Listed, Target, TargetKind},
     session::spelled,
 };
+#[cfg(feature = "owner")]
+use deve_ledger::store::codec::RequestKey;
 use deve_ledger::store::codec::{Detail, decode_detail};
 use deve_model::{
     IntentId,
@@ -291,13 +293,58 @@ pub fn clears(id: EntryId) -> String {
     format!("deve request abandon {id}")
 }
 
-impl Settled<'_> {
-    /// The inline part of the detail. A longer one is in the record.
-    fn detail(&self) -> Option<Detail> {
-        let bytes = self.receipt.detail.as_ref()?;
-        decode_detail(self.receipt.detail_tag, &bytes.0).ok()
-    }
+/// The inline part of a receipt's detail. A longer one is in the rejected record.
+fn detail_of(receipt: &wire::Receipt) -> Option<Detail> {
+    let bytes = receipt.detail.as_ref()?;
+    decode_detail(receipt.detail_tag, &bytes.0).ok()
+}
 
+/// What a receipt says, in short.
+fn result_of(receipt: &wire::Receipt) -> String {
+    match &receipt.state {
+        wire::ReceiptState::Committed => "committed".to_owned(),
+        wire::ReceiptState::Rejected(rejection) => {
+            format!("rejected as {}", rejection.code.name())
+        }
+    }
+}
+
+/// Who made the request of a receipt.
+fn maker(recovered: bool) -> &'static str {
+    match recovered {
+        true => "earlier request ",
+        false => "",
+    }
+}
+
+/// The receipt of a first request, which is in no journal: the line for programs, and those
+/// for people.
+#[cfg(feature = "owner")]
+pub fn first(receipt: &wire::Receipt, recovered: bool) -> (Object, Vec<String>) {
+    let request = Object::new()
+        .put("creating_key", &receipt.creating_key)
+        .put("request_id", &receipt.request_id)
+        .put("digest", &receipt.digest);
+    let detail = detail_of(receipt);
+    let object = Object::new()
+        .put("method", "init")
+        .put("request", &request.value())
+        .put("receipt", receipt)
+        .put("detail", &detail.as_ref().and_then(detail::json))
+        .put("recovered", &recovered);
+    let id = EntryId(RequestKey {
+        creating_key: receipt.creating_key,
+        request_id: receipt.request_id,
+    });
+    let mut lines = vec![
+        format!("{}{}: init", maker(recovered), result_of(receipt)),
+        format!("request {id}"),
+    ];
+    lines.extend(detail.iter().flat_map(detail::lines));
+    (object, lines)
+}
+
+impl Settled<'_> {
     fn is_committed(&self) -> bool {
         matches!(self.receipt.state, wire::ReceiptState::Committed)
     }
@@ -344,7 +391,10 @@ impl Settled<'_> {
             .put("method", self.entry.head.method.as_str())
             .put("request", &request(self.entry))
             .put("receipt", self.receipt)
-            .put("detail", &self.detail().as_ref().and_then(detail::json))
+            .put(
+                "detail",
+                &detail_of(self.receipt).as_ref().and_then(detail::json),
+            )
             .put("next_base", &self.next_base)
             .put("draft", &draft.as_deref())
             .put("draft_without_old", &holds(Holds::WithoutOld))
@@ -357,16 +407,7 @@ impl Settled<'_> {
     /// The lines for people.
     pub fn lines(&self) -> Vec<String> {
         let head = &self.entry.head;
-        let result = match &self.receipt.state {
-            wire::ReceiptState::Committed => "committed".to_owned(),
-            wire::ReceiptState::Rejected(rejection) => {
-                format!("rejected as {}", rejection.code.name())
-            }
-        };
-        let who = match self.recovered {
-            true => "earlier request ",
-            false => "",
-        };
+        let (who, result) = (maker(self.recovered), result_of(self.receipt));
         let mut lines = vec![
             format!("{who}{result}: {}", made_by(head)),
             format!("request {}", EntryId(head.key)),
@@ -375,7 +416,7 @@ impl Settled<'_> {
         if let wire::ReceiptState::Rejected(rejection) = &self.receipt.state {
             lines.extend(Failure::advice(rejection.code).map(str::to_owned));
         }
-        match self.detail() {
+        match detail_of(self.receipt) {
             Some(detail) => lines.extend(detail::lines(&detail)),
             None if self.record.is_some() => {
                 lines.push("its detail is too long to show here: the record has it".into());

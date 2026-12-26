@@ -27,6 +27,8 @@ use deve_model::{RepoId, wire::StartFailure};
 use deve_protocol::limits::HostLimits;
 pub use missing::MissingLimits;
 pub use read::{PageUnits, ReadLimits};
+#[cfg(feature = "owner")]
+pub(crate) use receipt::receipt as receipt_of;
 use std::{
     io::{self, Write},
     path::{Path, PathBuf},

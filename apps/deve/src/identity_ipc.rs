@@ -12,7 +12,7 @@ use crate::{
         SeamGrant, SubmitError,
     },
     key_file, launch,
-    session::{self, CallError, Refusal, Version},
+    session::{self, CallError, HOST_WAIT, Refusal, Version, within},
     state,
 };
 use deve_ledger::{
@@ -40,9 +40,8 @@ use std::{
     os::unix::ffi::OsStringExt,
     path::{Path, PathBuf},
     thread,
-    time::Duration,
 };
-use tokio::runtime::Runtime;
+use tokio::{runtime::Runtime, time::Instant};
 
 /// How often a listing starts again because the host no longer held its
 /// version.
@@ -56,8 +55,9 @@ pub struct HostPlace {
     pub device_dir: PathBuf,
     /// `None` uses the account's default.
     pub runtime_dir: Option<PathBuf>,
-    /// The total time to reach a host.
-    pub deadline: Duration,
+    /// The end of the command's time, which every call is bound to. `None` waits 30 s for a
+    /// host, and without a limit for its answers.
+    pub until: Option<Instant>,
 }
 
 /// Why a host gave no answer.
@@ -70,8 +70,11 @@ pub enum HostError {
     #[error("the host connection failed: {0}")]
     Connection(#[from] Failure),
     /// A refusal that the seam has no own meaning for.
-    #[error("the host refused: {0}")]
-    Refused(String),
+    #[error("the host refused: {}", .0.text)]
+    Refused(Refusal),
+    /// [`HostPlace::until`] has passed.
+    #[error("the time ran out")]
+    Deadline,
     /// An answer that a correct host cannot give.
     #[error("unexpected host answer: {0}")]
     Protocol(&'static str),
@@ -110,7 +113,13 @@ impl Drop for Link {
 pub struct HostStore {
     repo: RepoId,
     key: SignerKey,
+    until: Option<Instant>,
     link: RefCell<Link>,
+}
+
+/// `wait`, but no longer than the command has time.
+async fn in_time<T>(until: Option<Instant>, wait: impl Future<Output = T>) -> Result<T, HostError> {
+    within(until, wait).await.map_err(|_| HostError::Deadline)
 }
 
 /// Runs `job` on its own thread and waits for it.
@@ -122,7 +131,7 @@ fn on_thread<T: Send>(job: impl FnOnce() -> T + Send) -> T {
 }
 
 fn refused(error: wire::Error<'_>) -> HostError {
-    HostError::Refused(error.to_string())
+    HostError::Refused(error.into())
 }
 
 fn unexpected(response: Response<'_>) -> HostError {
@@ -136,7 +145,7 @@ impl From<CallError> for HostError {
     fn from(error: CallError) -> Self {
         match error {
             CallError::Connection(failure) => Self::Connection(failure),
-            CallError::Refused(refusal) => Self::Refused(refusal.text),
+            CallError::Refused(refusal) => Self::Refused(refusal),
             CallError::Unexpected(what) => Self::Protocol(what),
             CallError::NoBranch(_) => Self::Protocol("a branch that nobody asked for"),
         }
@@ -173,20 +182,26 @@ impl HostPlace {
             uid: key_file::uid(),
             descriptor,
         };
-        let deadline = self.deadline;
+        let until = self.until;
         on_thread(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .map_err(HostError::from)?;
             let client = runtime.block_on(async {
-                let started_client = session::start(place, deadline, &mut false).await;
+                let left = |until: Instant| until.saturating_duration_since(Instant::now());
+                let limit = until.map_or(HOST_WAIT, left);
+                if limit.is_zero() {
+                    return Err(HostError::Deadline.into());
+                }
+                let started_client = session::start(place, limit, &mut false).await;
                 let mut client = started_client.map_err(started)?;
                 let sign = |message: &[u8; 99]| {
                     let signed = device.sign(Domain::LocalSession, message);
                     signed.ok().map(Signature)
                 };
-                match client.bind(key, sign).await.map_err(HostError::from)? {
+                let bound = in_time(until, client.bind(key, sign)).await?;
+                match bound.map_err(HostError::from)? {
                     Response::Result(_) => {}
                     Response::Error(error) => return Err(refused(error).into()),
                 }
@@ -195,6 +210,7 @@ impl HostPlace {
             Ok(HostStore {
                 repo,
                 key,
+                until,
                 link: RefCell::new(Link {
                     client,
                     runtime: Some(runtime),
@@ -220,11 +236,15 @@ impl Opener for HostPlace {
 }
 
 impl HostStore {
-    fn with<T: Send>(&self, job: impl AsyncFnOnce(&mut Peer) -> T + Send) -> T {
+    fn with<T: Send, E: From<HostError> + Send>(
+        &self,
+        job: impl AsyncFnOnce(&mut Peer) -> Result<T, E> + Send,
+    ) -> Result<T, E> {
         let mut link = self.link.borrow_mut();
         let Link { client, runtime } = &mut *link;
         let runtime = runtime.as_ref().expect(RUNNING);
-        on_thread(move || runtime.block_on(job(client)))
+        let until = self.until;
+        on_thread(move || runtime.block_on(async { in_time(until, job(client)).await? }))
     }
 }
 
@@ -451,7 +471,7 @@ fn at_a_version(refusal: Refusal) -> Pass {
             Pass::Expired
         }
         ErrorCode::UnknownBase => Pass::Failed(CutError::UnknownBase(None)),
-        _ => HostError::Refused(refusal.text).into(),
+        _ => HostError::Refused(refusal).into(),
     }
 }
 

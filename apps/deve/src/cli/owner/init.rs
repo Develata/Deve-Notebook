@@ -1,0 +1,281 @@
+//! `init` in its three forms. The steps are the library's: here are the places, the user's
+//! part, and what is said of the end.
+
+use super::{Place, RootFile, card, check_terminal, grouped};
+use crate::{
+    cli::{
+        Places,
+        entry::first,
+        error::Failure,
+        output::{Answer, Json, Object, Outcome, Output},
+    },
+    host::receipt_of,
+    init::{
+        self, CardRefused, InitError, Initialized, Launch, Locations, Mode, OldRecord, Progress,
+    },
+    journal,
+    paper_card::PaperCard,
+    session::spelled,
+    state::{self, StateRoot},
+};
+use deve_ledger::store::{Receipt, Settlement};
+use deve_model::{RepoId, wire::Bytes};
+use std::{cell::Cell, fs::File, io::Write, os::unix::ffi::OsStringExt};
+
+/// Which of the three it is.
+pub enum Act {
+    /// Create a repository, or go on with it.
+    Create {
+        /// What the first person is called.
+        person: Option<String>,
+        /// What this device is called.
+        device: Option<String>,
+        /// Where the card goes, else the terminal.
+        card: Option<File>,
+    },
+    /// Attach this machine to a repository that exists.
+    Adopt(RepoId),
+    /// Replace a first request that was rejected.
+    RecoverRejected,
+}
+
+/// The directory of the configurations in the state root.
+const CONFIGURATIONS: &str = "repos";
+
+/// Do it. Its one request is in its own record, so no failure leaves one in the journal, and
+/// the next step is always to run it again.
+pub fn init(output: &mut Output<'_>, place: Place, key: RootFile, act: Act) -> Answer {
+    // Before anything is made: a run that can ask nobody changes nothing.
+    if key.passphrase.is_none() {
+        check_terminal("the passphrase of the root file is needed")?;
+    }
+    if let Act::Create { card: None, .. } = &act {
+        check_terminal(card::WHAT)?;
+    }
+    let Place {
+        common,
+        default_root,
+        exe,
+        began,
+        ..
+    } = place;
+    let directories = journal::DIRECTORIES.into_iter().chain([CONFIGURATIONS]);
+    let places = Places::find(&common, default_root, began, directories)?;
+    let exe = exe.map_err(Failure::host_io)?;
+    let until = places.until.map(|until| until.into_std());
+    let config = state::configuration(&places.root, &places.instance);
+    if !matches!(act, Act::RecoverRejected) {
+        // The configuration is made in a directory that a power loss cannot take away (D107).
+        StateRoot::open(&places.root)?.directory(CONFIGURATIONS)?;
+    }
+    state::below(&places.root, &config)?;
+    places.check_device_dir()?;
+    key.check_place(&places)?;
+
+    let locations = Locations {
+        device: &places.device_dir,
+        config: &config,
+        root: &key.path,
+        store: &places.instance,
+    };
+    let launch = Launch {
+        exe: &exe,
+        runtime_dir: common.runtime_dir.as_deref(),
+    };
+    let options = key.options(until);
+    let progress = Progress::default();
+    // Why the user gave no answer, for which the library has only the fact.
+    let why = Cell::new(None);
+    let mut ask = |new| {
+        let given = key.ask(new, until);
+        given.map_err(|failure| why.set(Some(failure))).ok()
+    };
+    let ran = match act {
+        Act::RecoverRejected => {
+            let mut give = |receipt: &Receipt| given(output, receipt, true);
+            init::recover_rejected(&locations, &mut ask, options, launch, &progress, &mut give)
+                .map(Ran::Recovered)
+        }
+        Act::Adopt(repo) => {
+            let mode = Mode::Adopt(repo);
+            init::init(&locations, mode, &mut ask, options, launch, &progress).map(Ran::Finished)
+        }
+        Act::Create {
+            person,
+            device,
+            card: mut to,
+        } => {
+            let mut presenter = |card: PaperCard| {
+                let presented = match &mut to {
+                    Some(to) => card::give(&card, to),
+                    None => card::show(&card, until),
+                };
+                presented.map_err(|failure| {
+                    why.set(Some(failure));
+                    CardRefused
+                })
+            };
+            let mode = Mode::Create {
+                person: person.as_deref(),
+                device: device.as_deref(),
+                presenter: &mut presenter,
+            };
+            init::init(&locations, mode, &mut ask, options, launch, &progress).map(Ran::Finished)
+        }
+    };
+    if let (true, Some(repo)) = (progress.reached.get(), progress.repo.get()) {
+        output.reached(
+            repo,
+            Bytes(places.instance.clone().into_os_string().into_vec()),
+        );
+    }
+    match ran {
+        Ok(Ran::Recovered((repo, record))) => recovered(output, repo, record),
+        Ok(Ran::Finished(done)) => finished(output, done, progress.resumed.get()),
+        Err(InitError::NotGiven) => Err(ungiven(output)),
+        Err(error) => {
+            if let InitError::Settlement(settlement) = &error
+                && let Settlement::Receipt(receipt) = &**settlement
+            {
+                if !given(output, receipt, progress.resumed.get()) {
+                    return Err(ungiven(output));
+                }
+                output.concluded(Outcome::Refused);
+            }
+            if let InitError::InitDeviceChanged(record) = &error {
+                let found = Object::new()
+                    .put("person", &record.actor)
+                    .put("grant", &record.grant)
+                    .put("admitted", &record.admitted);
+                output.table(found.value());
+            }
+            let failure = Failure::init(error, &locations, progress.repo.get());
+            Err(why.take().unwrap_or(failure).into())
+        }
+    }
+}
+
+enum Ran {
+    Finished(Initialized),
+    Recovered((RepoId, u32)),
+}
+
+/// Give the receipt of the first request, and say whether it was written and flushed.
+fn given(output: &mut Output<'_>, receipt: &Receipt, recovered: bool) -> bool {
+    // The host wrote it, and this is the same value.
+    let receipt = receipt_of(receipt.clone()).expect("a receipt of the wire");
+    let (settled, people) = first(&receipt, recovered);
+    output.settled(settled, &people)
+}
+
+/// The end of a run whose receipt nobody got. The request is in no journal, so this is a
+/// failure like any other, and the next run gives it.
+fn ungiven(output: &mut Output<'_>) -> crate::cli::output::End {
+    output.unsettled(false);
+    output.not_given()
+}
+
+fn recovered(output: &mut Output<'_>, repo: RepoId, record: u32) -> Answer {
+    // The old receipt is given, and the new record is durable.
+    output.concluded(Outcome::Done);
+    output.people(|out| {
+        writeln!(
+            out,
+            "a new first request takes its place, as init.recovery.{record}: `deve init` sends it now"
+        )
+    })?;
+    let result = Object::new().put("repo", &repo).put("record", &record);
+    Ok(Some(Box::new(result.value())))
+}
+
+fn finished(output: &mut Output<'_>, done: Initialized, resumed: bool) -> Answer {
+    let result = match done {
+        Initialized::Created {
+            repo,
+            device,
+            actor,
+            editor,
+            grant,
+            receipt,
+        } => {
+            if !given(output, &receipt, resumed) {
+                return Err(ungiven(output));
+            }
+            output.concluded(Outcome::Done);
+            output.people(|out| {
+                writeln!(out, "repository {}", spelled(&repo))?;
+                writeln!(out, "device {}", grouped(&spelled(&device)))?;
+                writeln!(out, "person {}", spelled(&actor))?;
+                match &editor {
+                    Some(editor) => writeln!(out, "external editor {}", spelled(editor))?,
+                    None => writeln!(
+                        out,
+                        "no external editor: `deve grant` with new:external_editor gives this device one"
+                    )?,
+                }
+                writeln!(out, "grant {}", spelled(&grant))
+            })?;
+            Object::new()
+                .put("repo", &repo)
+                .put("device", &device)
+                .put("person", &actor)
+                .put("external_editor", &editor)
+                .put("grant", &grant)
+        }
+        Initialized::Adopted {
+            repo,
+            device,
+            author,
+            old_record,
+        } => {
+            output.people(|out| {
+                writeln!(out, "repository {}", spelled(&repo))?;
+                writeln!(out, "device {}", grouped(&spelled(&device)))?;
+                match &author.author {
+                    Some(author) => writeln!(out, "author {}", spelled(author))?,
+                    None => writeln!(
+                        out,
+                        "this device has no author of its own here: `deve grant` gives it one"
+                    )?,
+                }
+                match &old_record {
+                    OldRecord::Absent => Ok(()),
+                    OldRecord::Unreadable => {
+                        writeln!(out, "the first request in the configuration cannot be read")
+                    }
+                    OldRecord::Verified {
+                        actor,
+                        grant,
+                        admitted,
+                    } => {
+                        writeln!(out, "first person {}", spelled(actor))?;
+                        let state = match admitted {
+                            true => "in the ledger",
+                            false => "not in the ledger",
+                        };
+                        writeln!(out, "first grant {}, {state}", spelled(grant))
+                    }
+                }
+            })?;
+            let old = match old_record {
+                OldRecord::Absent => Json("\"absent\"".to_owned()),
+                OldRecord::Unreadable => Json("\"unreadable\"".to_owned()),
+                OldRecord::Verified {
+                    actor,
+                    grant,
+                    admitted,
+                } => Object::new()
+                    .put("person", &actor)
+                    .put("grant", &grant)
+                    .put("admitted", &admitted)
+                    .value(),
+            };
+            Object::new()
+                .put("repo", &repo)
+                .put("device", &device)
+                .put("author", &author.author)
+                .put("old_record", &old)
+        }
+    };
+    Ok(Some(Box::new(result.value())))
+}

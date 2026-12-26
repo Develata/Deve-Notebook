@@ -1,5 +1,8 @@
 //! From every error to its one stable code (S2 §8; P7, "Codes of the CLI only").
 
+#[cfg(feature = "owner")]
+mod owner;
+
 use super::{
     output::{Outcome, printable},
     path::PathError,
@@ -345,17 +348,7 @@ impl Failure {
                     ..Start::default()
                 })
             }
-            Stopped::Device(error) => {
-                let code = match &error {
-                    DeviceKeyError::InsecureDirectory => "DeviceKeyInsecureDirectory",
-                    DeviceKeyError::InsecureFile => "DeviceKeyInsecureFile",
-                    DeviceKeyError::InvalidKey => "DeviceKeyInvalid",
-                    DeviceKeyError::Encode => "DeviceKeyEncodeFailed",
-                    DeviceKeyError::Random => "RandomUnavailable",
-                    DeviceKeyError::Io(_) => "KeyFileIo",
-                };
-                Self::new(code, text)
-            }
+            Stopped::Device(error) => error.into(),
         }
     }
 
@@ -435,6 +428,21 @@ impl Failure {
             }
             StartError::Io(error) => Self::host_io(error),
         }
+    }
+}
+
+impl From<DeviceKeyError> for Failure {
+    fn from(error: DeviceKeyError) -> Self {
+        let code = match &error {
+            DeviceKeyError::InsecureDirectory => "DeviceKeyInsecureDirectory",
+            DeviceKeyError::InsecureFile => "DeviceKeyInsecureFile",
+            DeviceKeyError::InvalidKey => "DeviceKeyInvalid",
+            DeviceKeyError::Encode => "DeviceKeyEncodeFailed",
+            DeviceKeyError::Random => "RandomUnavailable",
+            DeviceKeyError::PathRefused(_) => "KeyPathRefused",
+            DeviceKeyError::Io(_) => "KeyFileIo",
+        };
+        Self::new(code, error.to_string())
     }
 }
 

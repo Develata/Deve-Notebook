@@ -98,6 +98,12 @@ pub enum CutError {
     Seam(#[from] SeamError),
 }
 
+impl From<HostError> for CutError {
+    fn from(error: HostError) -> Self {
+        CutError::Seam(error.into())
+    }
+}
+
 impl From<IdentityError> for CutError {
     fn from(error: IdentityError) -> Self {
         match error {
