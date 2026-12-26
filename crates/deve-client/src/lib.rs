@@ -6,7 +6,10 @@ mod files;
 mod identity;
 mod policy;
 mod seal;
+mod shell;
 mod submission;
+
+pub use shell::{Client, Document, Driver, client};
 
 use deve_model::{BranchId, DocId};
 pub use files::{FileError, Files, Record, Saved};

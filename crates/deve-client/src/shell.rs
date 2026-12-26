@@ -1,0 +1,527 @@
+//! The application owns the editor. Only its requests and complete host
+//! events cross this boundary. Never hold a mailbox lock through a call,
+//! a disk operation or the encoding of a command.
+mod events;
+
+use crate::{
+    Address, ClientError, FileError, Files,
+    disk::{Batch, Disk, Records},
+    identity::{Ids, Point},
+    submission::{Binding, Item, Orders, Submission},
+};
+use deve_editor::{Access, Code, EditId, HostEvent, Kept, Request, Start};
+use deve_model::{ActorId, RepoId, SignerKey, wire::Bytes};
+pub(crate) use events::Message;
+use events::Queue;
+use std::{
+    collections::BTreeSet,
+    io,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+};
+use tokio::sync::{Notify, Semaphore};
+
+pub(crate) const WINDOWS: usize = 4;
+
+/// Application handle for this repository. The driver can run on another
+/// thread. Open the same address twice for two independent windows.
+#[derive(Clone)]
+pub struct Client(Arc<Hub>);
+
+/// The single owner of a repository connection. Run once, on a runtime
+/// with a clock, using the application's host connector.
+pub struct Driver {
+    pub(crate) hub: Arc<Hub>,
+    pub(crate) records: Records,
+}
+
+/// Open a repository connection and its driver. The private directory
+/// can also be used for offline recovery through [Files].
+pub fn client(repo: RepoId, store: Bytes, files: Files) -> Result<(Client, Driver), FileError> {
+    let records = Records::open(files.clone())?;
+    let hub = Arc::new(Hub {
+        repo,
+        store,
+        files,
+        lobby: Mutex::default(),
+        orders: Mutex::default(),
+        places: Arc::new(Semaphore::new(WINDOWS)),
+        wake: Arc::new(Notify::new()),
+        clicks: AtomicU64::new(0),
+        shutdown: AtomicBool::new(false),
+    });
+    Ok((Client(hub.clone()), Driver { hub, records }))
+}
+
+pub(crate) struct Hub {
+    pub repo: RepoId,
+    pub store: Bytes,
+    files: Files,
+    lobby: Mutex<Lobby>,
+    pub orders: Mutex<Orders>,
+    places: Arc<Semaphore>,
+    pub wake: Arc<Notify>,
+    clicks: AtomicU64,
+    shutdown: AtomicBool,
+}
+
+#[derive(Default)]
+struct Lobby {
+    next: u64,
+    live: Vec<Arc<Port>>,
+    ended: Option<Code>,
+}
+
+impl Hub {
+    pub fn live(&self) -> Vec<Arc<Port>> {
+        self.lobby.lock().unwrap().live.clone()
+    }
+
+    pub fn ending(&self) -> bool {
+        self.shutdown.load(Ordering::Acquire)
+    }
+
+    pub fn clicks(&self) -> u64 {
+        self.clicks.load(Ordering::Acquire)
+    }
+
+    pub fn end(&self, why: Code) {
+        let mut lobby = self.lobby.lock().unwrap();
+        lobby.ended.get_or_insert_with(|| why.clone());
+        for p in &lobby.live {
+            p.end(why.clone());
+        }
+    }
+
+    pub async fn drained(&self) {
+        let _all = self.places.acquire_many(WINDOWS as u32).await;
+    }
+}
+
+impl Client {
+    /// Reserve a window. The disk claim and the first connection proceed
+    /// independently. Use [Document::start] to receive the first version.
+    pub fn open(&self, address: Address, backups: bool) -> Result<Document, ClientError> {
+        let hub = &self.0;
+        let mut lobby = hub.lobby.lock().unwrap();
+        if let Some(code) = &lobby.ended {
+            return Err(ClientError::Closed(code.clone()));
+        }
+        if hub.ending() || lobby.live.len() >= WINDOWS {
+            return Err(ClientError::Limit);
+        }
+        let place = hub
+            .places
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ClientError::Limit)?;
+        let ready = Arc::new(Notify::new());
+        let shell = ready.clone();
+        let driver = hub.wake.clone();
+        let disk = Disk::open(hub.files.clone(), hub.repo, address, place, move || {
+            shell.notify_one();
+            driver.notify_one();
+        })
+        .map_err(FileError::Io)?;
+        let id = lobby.next;
+        lobby.next += 1;
+        let port = Arc::new(Port {
+            id,
+            address,
+            disk,
+            ready,
+            inner: Mutex::new(Mail {
+                start: None,
+                file_error: None,
+                queue: Queue::default(),
+                access: Access::Paused("Connecting".into()),
+                peer: None,
+                current: None,
+                resync: None,
+                waiting: None,
+                ended: None,
+            }),
+        });
+        lobby.live.push(port.clone());
+        drop(lobby);
+        hub.wake.notify_one();
+        Ok(Document {
+            hub: hub.clone(),
+            port,
+            backups,
+            ids: Ids::default(),
+            point: None,
+            peer: None,
+            access: None,
+            committed: None,
+            retired: false,
+            ended: false,
+        })
+    }
+
+    /// End a retry pause, or drop an overdue call. Repeated clicks cannot
+    /// shorten the ten seconds after a user-initiated drop.
+    pub fn try_now(&self) {
+        self.0.clicks.fetch_add(1, Ordering::Release);
+        self.0.wake.notify_one();
+    }
+
+    /// End the application after closing its editors. Await the driver
+    /// to drain the disk workers. This is allowed to cancel a socket call.
+    pub fn shutdown(&self) {
+        self.0.shutdown.store(true, Ordering::Release);
+        self.0.end("ClientShutdown".into());
+        for port in self.0.live() {
+            port.disk.stop();
+        }
+        self.0.wake.notify_one();
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) struct Peer {
+    pub key: SignerKey,
+    pub author: Option<ActorId>,
+}
+
+pub(crate) struct Port {
+    pub id: u64,
+    pub address: Address,
+    pub disk: Arc<Disk>,
+    ready: Arc<Notify>,
+    inner: Mutex<Mail>,
+}
+
+struct Mail {
+    start: Option<(Start, Arc<Point>)>,
+    file_error: Option<FileError>,
+    queue: Queue,
+    peer: Option<Peer>,
+    access: Access,
+    current: Option<EditId>,
+    resync: Option<Option<EditId>>,
+    waiting: Option<Code>,
+    ended: Option<Code>,
+}
+
+impl Port {
+    fn update(&self, change: impl FnOnce(&mut Mail)) {
+        let mut m = self.inner.lock().unwrap();
+        if m.ended.is_none() {
+            change(&mut m);
+            self.ready.notify_one();
+        }
+    }
+
+    pub fn access(&self, peer: Option<Peer>, access: Access) {
+        let mut m = self.inner.lock().unwrap();
+        let peer = peer.or(m.peer);
+        if m.access != access || m.peer != peer {
+            m.access = access;
+            m.peer = peer;
+            self.ready.notify_one();
+        }
+    }
+
+    pub fn start(&self, start: Start, point: Arc<Point>) {
+        self.update(|m| m.start = Some((start, point)));
+    }
+
+    pub fn failed(&self, error: FileError) {
+        self.update(|m| m.file_error = Some(error));
+    }
+
+    pub fn end(&self, code: Code) {
+        self.update(|m| m.ended = Some(code));
+    }
+
+    pub fn full(&self) -> bool {
+        self.inner.lock().unwrap().queue.full()
+    }
+
+    pub fn push(&self, msg: Message) {
+        self.update(|m| m.queue.push(msg));
+    }
+
+    pub fn request(&self) -> Option<EditId> {
+        self.inner.lock().unwrap().current
+    }
+
+    pub fn resync(&self) -> Option<Option<EditId>> {
+        self.inner.lock().unwrap().resync.take()
+    }
+
+    pub fn admitted(&self, edit: EditId) {
+        self.update(|m| {
+            if m.current == Some(edit) {
+                m.waiting = None;
+            }
+        });
+    }
+
+    fn effective(&self, m: &Mail) -> Access {
+        if self.disk.status().failed.is_some() {
+            Access::Paused("ClientIo".into())
+        } else if let Some(code) = &m.waiting {
+            Access::Paused(code.clone())
+        } else {
+            m.access.clone()
+        }
+    }
+}
+
+/// The shell's end of one opening. Hand over every request returned by
+/// the editor before taking another event. Close with the editor's current
+/// backup, even when its next timer is still in the future.
+pub struct Document {
+    hub: Arc<Hub>,
+    port: Arc<Port>,
+    backups: bool,
+    ids: Ids,
+    point: Option<Arc<Point>>,
+    peer: Option<Peer>,
+    access: Option<Access>,
+    committed: Option<EditId>,
+    retired: bool,
+    ended: bool,
+}
+
+impl Document {
+    /// Wait for the first complete snapshot and durable takeover. A
+    /// failed opening leaves the files available through [Files::saved].
+    pub async fn start(&mut self) -> Result<Start, ClientError> {
+        if self.point.is_some() || self.retired {
+            return Err(ClientError::Order);
+        }
+        loop {
+            {
+                let mut m = self.port.inner.lock().unwrap();
+                if let Some(e) = m.file_error.take() {
+                    m.ended = Some("ClientIo".into());
+                    return Err(e.into());
+                }
+                if let Some(code) = &m.ended {
+                    return Err(ClientError::Closed(code.clone()));
+                }
+                if let Some((mut start, point)) = m.start.take() {
+                    start.access = self.port.effective(&m);
+                    start.backups = self.backups;
+                    self.point = Some(point);
+                    self.access = Some(start.access.clone());
+                    self.peer = m.peer;
+                    return Ok(start);
+                }
+            }
+            self.port.ready.notified().await;
+        }
+    }
+
+    /// Take one event without waiting. Access has only one slot. The
+    /// editor's base changes here, never when the driver queues an event.
+    pub fn try_next(&mut self) -> Option<HostEvent> {
+        if self.retired || self.ended || self.point.is_none() {
+            return None;
+        }
+        let mut m = self.port.inner.lock().unwrap();
+        let access = self.port.effective(&m);
+        if m.ended.is_none() && (self.access.as_ref() != Some(&access) || self.peer != m.peer) {
+            self.peer = m.peer;
+            self.access = Some(access.clone());
+            return Some(HostEvent::Access(access));
+        }
+        while let Some(msg) = m.queue.pop() {
+            self.hub.wake.notify_one();
+            let Some(msg) = msg.for_edit(m.current) else {
+                continue;
+            };
+            let answered = msg.answered();
+            if let Some(point) = msg.point {
+                self.point = Some(point);
+            }
+            if let Some((step, op)) = msg.undo {
+                self.ids.answered(step, op);
+            }
+            if answered
+                && matches!(
+                    msg.event,
+                    HostEvent::Snapshot { .. } | HostEvent::Changed { .. }
+                )
+            {
+                self.committed = m.current;
+            }
+            if answered {
+                m.current = None;
+                m.waiting = None;
+            }
+            return Some(msg.event);
+        }
+        let code = m.ended.clone()?;
+        self.ended = true;
+        Some(HostEvent::Closed { code })
+    }
+
+    /// Wait for the next event after start. None after the terminal event.
+    pub async fn next(&mut self) -> Option<HostEvent> {
+        while self.point.is_some() && !self.retired && !self.ended {
+            if let Some(e) = self.try_next() {
+                return Some(e);
+            }
+            self.port.ready.notified().await;
+        }
+        None
+    }
+
+    fn backup(&mut self, texts: Vec<Kept>) -> Result<u64, ClientError> {
+        let key = self.peer.ok_or(ClientError::Order)?.key;
+        let current = self.port.request();
+        let keep: BTreeSet<_> = texts.iter().filter_map(|t| t.edit).collect();
+        self.ids
+            .retain(|id| current == Some(id) || keep.contains(&id));
+        let batch = Batch::new(
+            self.hub.repo,
+            self.hub.store.clone(),
+            self.port.address,
+            key,
+            texts,
+            &mut self.ids,
+        )
+        .map_err(|_| ClientError::Random)?;
+        Ok(self.port.disk.queue(batch))
+    }
+
+    /// Hand over one request in editor order, without waiting for the
+    /// disk or socket. Backups continue after a terminal host event.
+    pub fn send(&mut self, request: Request) -> Result<(), ClientError> {
+        if self.retired || self.point.is_none() || self.hub.ending() {
+            return Err(ClientError::Order);
+        }
+        match request {
+            Request::Backup(texts) if self.backups => {
+                self.backup(texts)?;
+            }
+            Request::Backup(_) => return Err(ClientError::Order),
+            Request::Submit { edit, .. } => {
+                if self.ended || self.port.request().is_some() {
+                    return Err(ClientError::Order);
+                }
+                let Peer {
+                    key,
+                    author: Some(author),
+                } = self.peer.ok_or(ClientError::Order)?
+                else {
+                    return Err(ClientError::Order);
+                };
+                // A gap can still ask about the last answer until the next submit.
+                if let Some(old) = self.committed.take() {
+                    self.ids.forget(old);
+                }
+                let work = Submission::new(
+                    Binding { key, author },
+                    self.hub.repo,
+                    self.port.address,
+                    self.point.as_ref().unwrap(),
+                    request,
+                    &mut self.ids,
+                )?;
+                let disk = &self.port.disk;
+                let item = Item {
+                    owner: self.port.id,
+                    disk: disk.clone(),
+                    fence: disk.status().requested,
+                    work,
+                };
+                self.port.update(|m| {
+                    m.current = Some(edit);
+                    m.waiting = Some("ClientRequestsFull".into());
+                });
+                let admitted = self.hub.orders.lock().unwrap().admit(item);
+                match admitted {
+                    Err(code) => self.port.update(|m| m.waiting = Some(code.name().into())),
+                    Ok(None) => {}
+                    Ok(Some(item)) => {
+                        self.port.admitted(edit);
+                        let frozen = item.freeze();
+                        self.hub.orders.lock().unwrap().ready.push_back(frozen);
+                    }
+                }
+            }
+            Request::Abandon { edit } => {
+                if self.port.request() != Some(edit) {
+                    return Err(ClientError::Order);
+                }
+                self.hub.orders.lock().unwrap().withdraw(self.port.id);
+                self.port.update(|m| {
+                    m.current = None;
+                    m.waiting = None;
+                });
+            }
+            Request::Resync { edit } => self.port.update(|m| {
+                m.current = edit;
+                m.resync = Some(edit);
+            }),
+        }
+        self.hub.wake.notify_one();
+        Ok(())
+    }
+
+    /// Flush the last text, release its file and return the window slot.
+    /// If a write fails, keep the editor open and retry after fixing the disk.
+    pub async fn close(&mut self, texts: Vec<Kept>) -> Result<(), ClientError> {
+        if !self.retired {
+            if self.point.is_some() && self.backups && !self.hub.ending() {
+                let fence = self.backup(texts)?;
+                loop {
+                    let status = self.port.disk.status();
+                    if status.durable >= fence {
+                        break;
+                    }
+                    if let Some(kind) = status.failed {
+                        return Err(FileError::Io(kind.into()).into());
+                    }
+                    if status.stopped {
+                        return Err(FileError::Io(io::ErrorKind::BrokenPipe.into()).into());
+                    }
+                    self.port.ready.notified().await;
+                }
+            }
+            self.retire();
+        }
+        loop {
+            let status = self.port.disk.status();
+            if status.stopped {
+                return match status.failed {
+                    None => Ok(()),
+                    Some(kind) => Err(FileError::Io(kind.into()).into()),
+                };
+            }
+            self.port.ready.notified().await;
+        }
+    }
+
+    fn retire(&mut self) {
+        if !self.retired {
+            self.retired = true;
+            self.hub
+                .lobby
+                .lock()
+                .unwrap()
+                .live
+                .retain(|p| p.id != self.port.id);
+            self.hub.orders.lock().unwrap().withdraw(self.port.id);
+            self.port.end("ClientClosed".into());
+            self.port.disk.stop();
+            self.hub.wake.notify_one();
+        }
+    }
+}
+
+impl Drop for Document {
+    fn drop(&mut self) {
+        self.retire();
+    }
+}
+
+#[cfg(test)]
+mod tests;

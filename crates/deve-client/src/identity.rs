@@ -49,6 +49,10 @@ impl Ids {
         self.edits.retain(|id, _| keep(*id));
     }
 
+    pub fn forget(&mut self, edit: EditId) {
+        self.edits.remove(&edit);
+    }
+
     pub fn intent(&mut self, step: StepId) -> Result<IntentId, getrandom::Error> {
         Ok(match self.steps.entry(step) {
             Entry::Occupied(e) => *e.get(),
