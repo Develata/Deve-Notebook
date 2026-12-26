@@ -4,6 +4,8 @@ pub(super) mod base;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod files;
 mod names;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod trials;
 
 type Digest = [u8; 32];
 

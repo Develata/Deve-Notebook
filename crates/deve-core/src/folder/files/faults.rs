@@ -11,6 +11,9 @@ use super::unix::Disk;
 use super::*;
 
 pub(in crate::folder) struct Faults {
+    pub locks_both: bool,
+    pub misses_mapping: bool,
+    mapped: Cell<bool>,
     pub disk: Disk,
     _root: TempDir,
     pub calls: RefCell<Vec<(&'static str, PathBuf)>>,
@@ -40,6 +43,9 @@ impl Faults {
         let dir = tempfile::tempdir().unwrap();
         Self {
             disk: Disk::open(dir.path()).unwrap(),
+            locks_both: false,
+            misses_mapping: false,
+            mapped: Cell::new(false),
             _root: dir,
             calls: Default::default(),
             fail: Cell::new(None),
@@ -194,7 +200,11 @@ impl Files for Faults {
     }
     fn hold(&self, p: &Path, how: Hold) -> io::Result<Self::Guard> {
         self.call("hold", p, || {
+            if self.locks_both && how == Hold::Lock {
+                return self.disk.hold(p, Hold::Descriptor);
+            }
             let handle = self.disk.hold(p, how)?;
+            self.mapped.set(how == Hold::Mapping);
             if how == Hold::NewLock {
                 self.undo(&[p], Undo::Create(p.to_owned(), false));
             }
@@ -202,6 +212,12 @@ impl Files for Faults {
         })
     }
     fn open_elsewhere(&self, p: &Path) -> io::Result<bool> {
-        self.call("open", p, || self.disk.open_elsewhere(p))
+        self.call("open", p, || {
+            if self.misses_mapping && self.mapped.take() {
+                Ok(false)
+            } else {
+                self.disk.open_elsewhere(p)
+            }
+        })
     }
 }
