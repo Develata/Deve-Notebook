@@ -1,0 +1,160 @@
+# Phase 6b, macOS: libraries, the platform layer and the tests
+
+- **Status:** proposed on 2026-12-27, with [`6b.md`](6b.md). No code yet. Where the two differ, `6b.md` counts.
+- **How a claim is marked.** **[read]**: in the source or the registry data of the version named. **[tried]**: seen in the [probe](../../experiments/desktop-shell-probe/README.md) on macOS 27.3. **[inferred]**: a conclusion that nothing here shows.
+
+## Libraries
+
+**Result: AppKit directly through `objc2-app-kit`; Core Animation layers over `IOSurface`; `deve-render` with tiny-skia for every pixel; AccessKit for the tree, with `accesskit_macos` on our own view.** On macOS there is no winit, softbuffer, muda, arboard or rfd. ADR 0020 names winit and softbuffer, so this needs the owner ([question 1](6b.md#owner-decisions)).
+
+### Window and text input
+
+| | AppKit through `objc2-app-kit` 0.3.2 | winit 0.30.13 | winit 0.31.0-beta.5 |
+|---|---|---|---|
+| Released, licence | 2025-10, MIT, Zlib or Apache-2.0 [read] | 2026-03, Apache-2.0 [read] | 2026-12, Apache-2.0, a beta [read] |
+| Size of the source | Generated bindings, a feature per class; about 1,900 lines of our own [inferred] | 59,252 lines for all platforms [read] | Split into crates per platform [read] |
+| Composition in the text | Every call reaches our view | `Preedit` and `Commit` events [read] | The same [read] |
+| Replace a range: accent menu, corrections | `replacementRange` is ours to use [tried, by direct calls] | Ignored [read] | Ignored [read] |
+| The text around the caret, for an input method that asks | Ours to answer | `selectedRange` is "not found", the substring is `None` [read] | The same [read] |
+| Text without a key: Character Viewer, dictation | `insertText:` like any other | Lost: it commits only if a composition is marked [read] | A commit of its own [read] |
+| Candidate window at the caret | `firstRectForCharacterRange:` for the range asked for | One area, whatever the range [read] | The same [read] |
+| Menu bar, panels, pasteboard, sleep | The same library | None beyond a default menu [read] | None [read] |
+
+**Why not winit with a view of our own for text.** AppKit talks to the first responder. In winit that is winit's own view, and each click makes it first responder again [inferred from its source]. The other way is to change the methods of winit's class at run time, which breaks with its updates.
+
+**What winit would save** is the window, its events and the scale: perhaps 500 to 700 of the 1,900 lines [inferred]. Everything else in this file calls AppKit in both cases.
+
+**What the direct way costs.** We follow changes of macOS ourselves. The calls into AppKit are `unsafe`. Windows and Linux need a platform module of their own, and there winit and softbuffer remain the plan: the boundary in [`6b.md`](6b.md#the-boundary) does not name them. On Windows a text service beside winit's window has the same question of ownership, and that is for its own spec.
+
+### Drawing surface
+
+| | Layers over `IOSurface` | softbuffer 0.4.8 | wgpu 31.0.1 |
+|---|---|---|---|
+| Licence | System; bindings as above | MIT or Apache-2.0 [read] | MIT or Apache-2.0 [read] |
+| Memory per frame | Two surfaces that stay | A new zeroed buffer for the whole window each frame [read] | Not looked at |
+| Damage | One panel at a time (below) | Ignored on macOS, `age()` is 0 [read] | Ours to do |
+| Byte order | `RGBA` as tiny-skia writes it, no copy [tried] | `0RGB` words: convert each pixel [read] | Any |
+| Evidence | StickyMD: p99 9.5 to 10.8 ms while typing 100 KiB in a virtual machine [read] | Its synchronous commit was about two thirds of StickyMD's draw samples [read] | A GPU build of the UI spike used 382 MB, 257 MB of it for graphics [read] |
+
+The StickyMD numbers are in the [evidence of the desktop probe](../research/2026-12-17-desktop-probe/step1-stickymd-evidence.md), the GPU build in the [UI spike](../../experiments/ui-spike/results/RESULTS.md). softbuffer's unreleased main branch reuses its buffers [read].
+
+### Accessibility
+
+**AccessKit** 0.25.2 (MIT or Apache-2.0, 4,568 lines) is a tree of plain data and works on all three desktops [read]. So the shell builds one tree, and tests read it on every system. `accesskit_macos` 0.27.3 (2,959 lines) gives it to VoiceOver through an adapter on our view [tried with 0.27.2].
+
+- **What it lacks:** it does not report the selection of an item in a list box [read, a known issue]. The tree of files therefore uses the roles of an outline, to be checked with VoiceOver.
+- **It brings `objc2` 0.5 beside our 0.6** [read]. Both work in one process [tried]. The cost is code size and build time, not measured. An update of the crate removes it.
+- **The alternative** is the NSAccessibility protocol by hand: no second `objc2`, but one more tree per platform and no test on Linux.
+
+### The rest
+
+| Need | Choice | Why not the crate |
+|---|---|---|
+| Menu bar | `NSMenu` | muda 0.22.3 is 0.x with frequent breaking versions and brings its own event channel [read] |
+| Clipboard | `NSPasteboard` | arboard 3.7.0 would do for text, but drag and drop needs the pasteboard types anyway |
+| Open panel | `NSOpenPanel` | rfd 0.18.0 wraps this one call |
+| Find fonts | Core Text by name, mapped with `memmap2` 0.9.12 [tried] | fontdb 0.24.0 scans every font folder at the start |
+| Decode images | `image` 0.25.10 with PNG, JPEG, GIF and WebP only | Written in Rust, one code for all platforms, with limits. Apple's decoder would be no dependency, but a second path per platform |
+| Bindings | `objc2` 0.6.5 (MIT) with its `foundation`, `app-kit`, `quartz-core`, `io-surface`, `core-text` crates at 0.3.2 | They are one family |
+
+## The platform layer
+
+Everything here is in the module `macos` of `apps/deve-desktop`. It turns system calls into events of `deve-shell`, and effects of `deve-shell` into system calls. It decides nothing about the notebook.
+
+### Window
+
+- **`NSWindow` with a transparent title bar and full-size content** (D124). The traffic lights stay the system's. Their frame goes to the shell, which keeps the place free. The free area of the top row moves the window through `performWindowDragWithEvent:`, and a double click there follows the system's setting.
+- **One `NSView` per window** is first responder, text input client, drop target and accessibility root. It holds no text and no state of the interface.
+- **Size and scale** arrive as one event with points and scale. Moving to a display of another scale sends a new one, and every panel is drawn again.
+- **Closing, minimising and covering** a window tells the shell that it is hidden. Its surfaces go, its documents stay.
+
+### Panels and pixels
+
+- **Each panel of the shell is a `CALayer`** with its frame in points. The platform gives the shell a surface, and the shell draws the panel into it.
+- **Two surfaces per panel.** A surface that the window server still reads (`isInUse`) is not written. If both are read, that frame waits for the next display cycle.
+- **Rows are padded to 16 pixels,** because `raster::Target` has no stride. `contentsRect` hides the padding [tried].
+- **Sizes grow in steps of 64 points,** so that a live resize does not allocate at every pixel. The part not used is hidden in the same way.
+- **Surfaces carry the sRGB colour space.** Without it a wide display would show other colours [inferred].
+- **Layer changes run without implicit animations,** in the transaction of AppKit's display cycle.
+
+### Text input
+
+The view implements `NSTextInputClient` and hands each call to the text target of the shell that has the focus. That is the document or one of the shell's own fields.
+
+| Call | Goes to |
+|---|---|
+| `insertText:replacementRange:` | `insert(text, range?)` |
+| `setMarkedText:selectedRange:replacementRange:` | `mark(text, selected, range?)` |
+| `unmarkText`, `markedRange`, `hasMarkedText`, `selectedRange` | `unmark()`, `marked()`, `selection()` |
+| `attributedSubstringForProposedRange:actualRange:` | `text(range)`, without attributes |
+| `firstRectForCharacterRange:actualRange:` | `rect(range)`, turned into screen points |
+| `characterIndexForPoint:` | `at(point)` |
+| `doCommandBySelector:` | A table from selectors to commands. So the system's own editing keys work, those that a user changed included |
+
+- **Ranges are UTF-16 offsets,** as Windows uses too. The shell turns them into positions once, at the text target.
+- **Order for a key:** the menu bar first, by AppKit; then the input context; then `doCommandBySelector:`. While a composition is marked, no binding of ours sees a key.
+- **After a change that no input method made,** the view calls `invalidateCharacterCoordinates`. If the text changed under a composition, the shell ends the composition and the view calls `discardMarkedText`.
+- **The accent menu stays on.** StickyMD had to turn it off, because the ranges were dropped.
+- **A recorder** in builds with the feature `trace` writes each of these calls and our answer to a file. It is off in a release. It writes only what is typed into its own test document.
+
+### Clipboard, drop, menu
+
+- **Copy** writes plain Markdown source. Paste reads plain text.
+- **Drop:** a folder on the window or the Dock icon opens it as a repository. A Markdown file on a folder of the tree becomes a document there. Anything else is refused while the pointer is over it, images included until Phase 4 (D125).
+- **Menu bar:** made from the command catalogue of the shell, with its shortcuts and its enabled states. A menu item sends the ID of a command and nothing else.
+
+### Accessibility
+
+- The adapter gets a tree only after a screen reader asked for one. Then it gets changes only.
+- **The document is one text area** with a run for each displayed line (`Layout::lines`). A formula is a run with its TeX source as label. Lines outside the view are not in the tree: scrolling brings them.
+- **Every control** has a role, a name from the catalogue of texts and its actions. Tests find controls by role and name, so a control without them cannot be tested.
+
+## Tests
+
+**Result: three levels. The first runs on Linux and in CI, the second on this Mac without a visible window, the third in a virtual machine.** No level sends input to the host's desktop.
+
+| Level | What runs | How input goes in | What is checked | Lane |
+|---|---|---|---|---|
+| **1** | `deve-shell` with a real `deve` host, no window system | Events of the shell | Effects, accessibility tree, panels, what the host holds afterwards | `pr` |
+| **2** | `apps/deve-desktop` in one process, policy `Prohibited`, window never shown | `window.sendEvent` for pointer and scroll, `performKeyEquivalent:`, direct calls of `NSTextInputClient` that replay recorded traces | Calls answered, tree through NSAccessibility, bytes of the surfaces, timers, processor time | `macos` |
+| **3** | The packaged application in the macOS machine of the [UI spike](../../experiments/ui-spike/macos/README.md) | Events posted inside the guest | Screenshots, the accessibility API from another process, real Pinyin | `external` |
+
+- **Level 2 never hands a key to the input context.** With an input method selected that could open its window on the desktop. The probe also showed that a dead key does not compose there. So composition is checked by replay at level 2, and for real at level 3.
+- **Level 2 uses a pasteboard of its own name,** never the general one.
+- **Pictures are compared only in level 1,** with the fonts that `deve-render` has built in, so an update of macOS changes nothing. They cover panels and shapes. With system fonts the tests check facts: no missing glyph for Chinese, the caret inside its line, no two controls overlapping.
+- **Level 3 starts by hand.** Its connection worked only from Terminal.app, because of the Local Network permission. The script writes the report, and a person starts it. That posted keys reach the Pinyin input method was prepared there but not run, so it is not known yet.
+- **Tests with a host** live in `apps/deve/tests`, beside `editor_adapter_*`, with `deve-shell` as a dev-dependency.
+
+### Rows
+
+To be added to `flows.toml` as `planned` with the first part, surface `desktop`, and each `required` with its part. The second column is the text to quote.
+
+| Row | Promise | Lane | Part |
+|---|---|---|---|
+| `desktop_dependency_boundary` | `deve-shell` depends on no window system, engine or ledger, and builds for Linux, Windows and macOS. | `pr` | M1 |
+| `desktop_open_document` | The shell starts a host if none runs, joins one that the CLI started, and shows the document. | `pr` | M1 |
+| `desktop_typing` | Typed, pasted and undone text reaches the host, and a change by another client appears with the caret in its place. | `pr` | M2 |
+| `desktop_modes` | Live, source and split edit one text, and a preview changes nothing. | `pr` | M2 |
+| `desktop_text_client_trace` | Replaying a recorded trace of an input method gives the text and the answers of the trace. | `macos` | M3, M6 |
+| `desktop_tree` | Create, rename, move, delete and put back work from the tree, and changes by others appear in it. | `pr` | M4 |
+| `desktop_tabs` | A tab that comes back shows the same mode, scroll position and selection, with never more than four documents open. | `pr` | M4 |
+| `desktop_outline` | The outline has every heading, shows the current one, and a choice moves the text there. | `pr` | M5 |
+| `desktop_commands` | Each command works from the palette, its shortcut and the menu bar, and is disabled where it cannot work. | `pr`, `macos` | M5 |
+| `desktop_theme` | A change of the system's appearance redraws every panel and changes no text. | `pr` | M5 |
+| `desktop_connection` | While the host is away the text stays readable and says so, and what was typed arrives after it is back. | `pr` | M7 |
+| `desktop_drafts` | Text that was refused or left by a crash comes back with put back, copy and discard. | `pr` | M7 |
+| `desktop_quit` | Quitting without a host keeps every typed character for the next start. | `pr` | M7 |
+| `desktop_second_start` | A second start opens its document in the first process and ends. | `macos` | M7 |
+| `desktop_no_remote_request` | Opening a document with web images makes no request until the reader asks for one. | `pr` | M8 |
+| `desktop_accessibility` | VoiceOver's interface reads the text, the selection and each control, and can press every button. | `macos` | M8 |
+| `desktop_idle` | Ten seconds after the last input a window has no timer and uses no processor time. | `macos` | M1, M7 |
+| `desktop_vm_window` | In a real session the window opens, resizes, goes full screen and takes keys, a scroll and a drop. | `external` | M8 |
+| `desktop_vm_pinyin` | Pinyin composes inside the text in live mode, and its candidate window stands at the caret. | `external` | M6 |
+| `desktop_latency` | p99 from event to present is at most 16.7 ms for typing and scrolling at 100,000 characters in live, source and pages. | `external` | `6a-gate` |
+
+### Only a person can check
+
+1. The look and the feel of composition with an input method that is not Apple's.
+2. What VoiceOver says, and whether it helps.
+3. The trackpad: momentum, and scrolling by single points.
+4. Colours and sharpness on real displays, also when a window moves between two scales.
