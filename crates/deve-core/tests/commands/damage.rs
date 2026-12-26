@@ -976,11 +976,13 @@ fn a_report_without_a_commit_keeps_the_store_closed_too() {
 }
 
 /// D138. A fault met so early that the header is still the one of the clean
-/// close. That table is trusted, and the next open meets the block again.
+/// close. The table knows of it. So the next open refuses before it removes
+/// the table, also if only another page is still damaged that redb would not
+/// read at an open. It reads all of them only with its debug assertions.
 #[test]
-fn a_fault_early_in_an_open_is_met_by_the_next_one() {
+fn a_fault_early_in_an_open_is_remembered_by_the_table() {
     let c = Confirmed::build();
-    let mut early = 0;
+    let (mut early, mut left) = (0, None);
     for block in 1..c.image.ledger.len() / BLOCK {
         let db = c.image.copy();
         let dir = db.0.path();
@@ -993,14 +995,30 @@ fn a_fault_early_in_an_open_is_met_by_the_next_one() {
         // Bytes 0 to 4095 are as the clean close left them.
         if fs::read(dir.join("ledger.redb")).unwrap()[..BLOCK] == bytes[..BLOCK] {
             early += 1;
+            left = Some((block, fs::read(dir.join("ledger.sums")).unwrap()));
         }
-        for _ in 0..2 {
-            assert!(dir.join("ledger.sums").is_file());
-            assert_eq!(c.restart(dir), Restart::NoOpen, "block {block}");
-        }
+        stays_closed(dir);
     }
     eprintln!("{early} faults before redb wrote the header");
-    assert!(early > 0);
+    let (met, sums) = left.unwrap();
+    let mut unread = 0;
+    for block in (1..c.image.ledger.len() / BLOCK).filter(|&b| b != met) {
+        if sums[block * 16..][..16] == [0; 16] {
+            continue;
+        }
+        let db = c.image.copy();
+        let dir = db.0.path();
+        let mut bytes = c.image.ledger.clone();
+        bytes[block * BLOCK + 5] ^= 1;
+        fs::write(dir.join("ledger.redb"), &bytes).unwrap();
+        // With the table of a sound close redb may start here.
+        unread += u32::from(open(dir).is_ok());
+        fs::write(dir.join("ledger.redb"), &bytes).unwrap();
+        fs::write(dir.join("ledger.sums"), &sums).unwrap();
+        stays_closed(dir);
+    }
+    eprintln!("{unread} damaged blocks that an open alone does not meet");
+    assert!(early > 0 && unread > 0);
 }
 
 /// The limit of D119 (3), not a promise of D138: a kill between the report

@@ -189,7 +189,14 @@ fn a_reader_that_takes_the_lock_during_an_open_costs_no_table() {
         let dir = Directory::new();
         let path = dir.0.join("ledger.redb");
         initialized(&dir.0, Options::default()).close().unwrap();
-        let sums = fs::read(dir.0.join("ledger.sums")).unwrap();
+        // All checksums but the last. That one says that the next open is to
+        // compare the file.
+        let sums = || {
+            let mut table = fs::read(dir.0.join("ledger.sums")).unwrap();
+            let seal = table.split_off(table.len() - 16);
+            (table, seal)
+        };
+        let before = sums();
         let ledger = fs::read(&path).unwrap();
         let reader = Rc::new(FileBackend::new(fs::File::open(&path).unwrap()));
         let consumed = Rc::new(Cell::new(false));
@@ -209,7 +216,8 @@ fn a_reader_that_takes_the_lock_during_an_open_costs_no_table() {
         );
         assert!(matches!(result, Err(StoreError::StoreLocked)), "{result:?}");
         assert!(consumed.get());
-        assert_eq!(fs::read(dir.0.join("ledger.sums")).unwrap(), sums);
+        let after = sums();
+        assert!(after.0 == before.0 && after.1 != before.1);
         assert_eq!(fs::read(&path).unwrap(), ledger);
         reader.unlock_range(Unbounded, Unbounded).unwrap();
         initialized(&dir.0, Options::default()).close().unwrap();

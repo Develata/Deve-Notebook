@@ -16,15 +16,17 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
+use table::Left;
 
 pub(super) const BLOCK: usize = 4096;
 type Sum = [u8; 16];
 const UNSEEN: Sum = [0; 16];
 
-// redb 5.0.0, header.rs. Unchecked little-endian sizes fixed at creation
-// (page, region header pages, region data pages), with our builder settings.
 /// Blocks per request when a whole file is read.
 const CHUNK: usize = 16;
+
+// redb 5.0.0, header.rs. Unchecked little-endian sizes fixed at creation
+// (page, region header pages, region data pages), with our builder settings.
 const GEOMETRY: [u8; 12] = [0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0];
 
 #[derive(Clone, Debug, thiserror::Error)]
@@ -156,15 +158,15 @@ impl<B: StorageBackend> Guard<B> {
         stop: Arc<Stop>,
     ) -> super::Result<(Self, bool, Proof)> {
         let (sums, full) = if let Some(dir) = directory {
-            let (sums, full, clean) = Self::witness(&inner, dir, table::Damaged::Recheck)?;
+            let (sums, left) = Self::witness(&inner, dir, table::Damaged::Recheck)?;
             // D138. redb may start without meeting a reported fault again,
-            // or go back by a commit. So before the table goes, compare all
-            // that it knows, unless the header is that of a clean close.
-            if !full && !clean {
+            // or go back by a commit. So before such a table goes, compare
+            // all that it knows.
+            if left == Some(Left::Suspect) {
                 Self::compare(&inner, &sums).map_err(|e| e.store())?;
             }
             table::remove(dir)?;
-            (sums, full)
+            (sums, left.is_none())
         } else {
             let len = inner.len().map_err(io::Error::from)?;
             if blocks(len).map_err(|e| e.store())? != 0 {
@@ -179,15 +181,12 @@ impl<B: StorageBackend> Guard<B> {
     }
 
     // Read the witness without consuming it. Only a normal open consumes it.
-    // Also say whether redb needs its full check, and whether it closed the
-    // file cleanly. Then the flags (redb 5.0.0, header.rs:59-68) other than
-    // the primary slot (1) say only that the commit is a two-phase one (4):
-    // no recovery required (2), and no primary marked as unflushed (8).
+    // Without one, redb needs its full check.
     fn witness(
         inner: &B,
         dir: &Path,
         damaged: table::Damaged,
-    ) -> super::Result<(Vec<Sum>, bool, bool)> {
+    ) -> super::Result<(Vec<Sum>, Option<Left>)> {
         let len = inner.len().map_err(io::Error::from)?;
         let n = blocks(len).map_err(|e| e.store())?;
         if n == 0 {
@@ -200,14 +199,14 @@ impl<B: StorageBackend> Guard<B> {
         }
         let header = checksum(&head).map_err(|e| e.store())?;
         let mut sums = Vec::new();
-        let full = !table::load(dir, n, &mut sums, header, damaged)?;
-        if full {
+        let left = table::load(dir, n, &mut sums, header, damaged)?;
+        if left.is_none() {
             resize(&mut sums, n, UNSEEN)?;
             sums.fill(UNSEEN);
             // redb must observe the very same header whose sizes we checked.
             sums[0] = header;
         }
-        Ok((sums, full, head[9] & !1 == 4))
+        Ok((sums, left))
     }
 
     /// Compare each block that `sums` knows, and remember nothing new.
@@ -323,7 +322,7 @@ impl Guard<redb::backends::FileBackend> {
             return Err(io::Error::other("expected an empty, unlinked scratch file").into());
         }
         scratch.rewind()?;
-        let (mut sums, ..) = Self::witness(source, directory, table::Damaged::Refuse)?;
+        let (mut sums, _) = Self::witness(source, directory, table::Damaged::Refuse)?;
         let mut buf = vec![0; CHUNK * BLOCK];
         let mut offset = 0;
         for chunk in sums.chunks_mut(CHUNK) {
@@ -409,8 +408,14 @@ impl<B: StorageBackend> StorageBackend for Guard<B> {
             .as_deref()
             .filter(|_| !std::thread::panicking());
         // An open that consumed a table and failed without a fault of the
-        // disk, for example on redb's lock, puts it back as well.
-        let known = self.from_table || self.opened.load(Ordering::Acquire);
+        // disk, for example on redb's lock, puts it back as well. But only
+        // a store that opened and met no fault leaves a sound one.
+        let opened = self.opened.load(Ordering::Acquire);
+        let known = self.from_table || opened;
+        let left = match opened {
+            true => Left::Sound,
+            false => Left::Suspect,
+        };
         if let Some(dir) = directory
             && known
             && self.stop.disk.get().is_none()
@@ -418,7 +423,7 @@ impl<B: StorageBackend> StorageBackend for Guard<B> {
             result = self.call(|sums| {
                 self.length(sums)?;
                 self.inner.sync_data()?;
-                let _ = table::leave(dir, sums);
+                let _ = table::leave(dir, sums, left);
                 Ok(())
             });
         }
@@ -434,7 +439,7 @@ impl<B: StorageBackend> StorageBackend for Guard<B> {
             && let Ok(sums) = self.sums.lock()
             && self.inner.sync_data().is_ok()
         {
-            let _ = table::leave(dir, &sums);
+            let _ = table::leave(dir, &sums, Left::Suspect);
         }
         result.and(self.inner.close())
     }

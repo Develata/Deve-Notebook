@@ -18,10 +18,31 @@ use std::{
 const TABLE: &str = "ledger.sums";
 const TEMP: &str = ".ledger.sums.tmp";
 
-/// Exactly one sum per block in order, then a checksum over those sums.
+/// How a table was left. Only its writer knows, and the ledger's own header
+/// does not tell (D138).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Left {
+    /// By a store that had opened and met no fault of the disk.
+    Sound,
+    /// In any other way. The next open compares the whole file first.
+    Suspect,
+}
+
+impl Left {
+    /// The last checksum covers the sums and then this mark, so a table of
+    /// one kind is never read as one of the other.
+    fn seal(self, mut sums: Sha256) -> Sum {
+        if self == Self::Suspect {
+            sums.update(b"suspect");
+        }
+        sums.finalize()[..16].try_into().unwrap()
+    }
+}
+
+/// Exactly one sum per block in order, then the seal over those sums.
 /// Stream a table of a different length as well. Its own length is never
 /// trusted to choose an allocation.
-fn read(path: &Path, expected: usize, sums: &mut Vec<Sum>) -> io::Result<Option<u64>> {
+fn read(path: &Path, expected: usize, sums: &mut Vec<Sum>) -> io::Result<Option<(u64, Left)>> {
     let meta = fs::symlink_metadata(path)?;
     if !meta.is_file() || !meta.len().is_multiple_of(16) || meta.len() < 16 {
         return Ok(None);
@@ -43,7 +64,12 @@ fn read(path: &Path, expected: usize, sums: &mut Vec<Sum>) -> io::Result<Option<
         }
     }
     input.read_exact(&mut entry)?;
-    Ok((input.read(&mut [0])? == 0 && hash.finalize()[..16] == entry).then_some(n))
+    if input.read(&mut [0])? != 0 {
+        return Ok(None);
+    }
+    let mut kinds = [Left::Sound, Left::Suspect].into_iter();
+    let left = kinds.find(|left| left.seal(hash.clone()) == entry);
+    Ok(left.map(|left| (n, left)))
 }
 
 pub(super) enum Damaged {
@@ -58,11 +84,11 @@ pub(super) fn load(
     sums: &mut Vec<Sum>,
     header: Sum,
     damaged: Damaged,
-) -> Result<bool> {
+) -> Result<Option<Left>> {
     // An ordinary open can discard an unusable table and check the database.
     // An offline check must report a present but unreadable or torn witness.
     let whole = match read(&directory.join(TABLE), expected, sums) {
-        Ok(Some(n)) => Some(n),
+        Ok(Some(table)) => Some(table),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         _ if matches!(damaged, Damaged::Recheck) => None,
         Ok(None) => return Err(StoreError::StoreCorrupt("invalid checksum table")),
@@ -70,13 +96,15 @@ pub(super) fn load(
     };
     #[cfg(feature = "testkit")]
     barrier(Point::SumsReadAfter);
-    let Some(n) = whole else { return Ok(false) };
+    let Some((n, left)) = whole else {
+        return Ok(None);
+    };
     if n != expected as u64 || sums.first() != Some(&header) {
         return Err(StoreError::StoreCorrupt(
             "ledger differs from its closed checksum table",
         ));
     }
-    Ok(true)
+    Ok(Some(left))
 }
 
 /// Only the publication lock holder consumes a table, before any writes.
@@ -98,7 +126,7 @@ pub(in crate::store) fn remove(directory: &Path) -> io::Result<()> {
 }
 
 /// The ledger itself has already been synced under its lock.
-pub(super) fn leave(directory: &Path, sums: &[Sum]) -> io::Result<()> {
+pub(super) fn leave(directory: &Path, sums: &[Sum], left: Left) -> io::Result<()> {
     #[cfg(feature = "testkit")]
     barrier(Point::SumsLedgerSyncAfter);
     let temp = directory.join(TEMP);
@@ -113,7 +141,7 @@ pub(super) fn leave(directory: &Path, sums: &[Sum]) -> io::Result<()> {
     }
     #[cfg(feature = "testkit")]
     barrier(Point::SumsBodyAfter);
-    file.write_all(&hash.finalize()[..16])?;
+    file.write_all(&left.seal(hash))?;
     file.into_inner()?.sync_all()?;
     #[cfg(feature = "testkit")]
     barrier(Point::SumsFileSyncAfter);
