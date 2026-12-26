@@ -46,20 +46,86 @@ fn cli_child() {
     common::killed::child();
 }
 
-/// The script behind "usable" (`2.md`, "Goal and exit"), with the program of this build.
+/// Run the script behind "usable" (`2.md`, "Goal and exit") in `here`, with the program of
+/// this build. The tools of `fake`, each a name and a script, stand before the system's own.
+fn usable(here: &Path, fake: &[(&str, &str)]) -> (bool, String) {
+    let tools = tempfile::tempdir().unwrap();
+    for (name, script) in fake {
+        let tool = tools.path().join(name);
+        fs::write(&tool, format!("#!/bin/sh\n{script}\n")).unwrap();
+        common::mode(&tool, 0o700);
+    }
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/usable.sh");
+    let path = std::env::var("PATH").unwrap();
+    let ended = Command::new("bash")
+        .arg(fs::canonicalize(script).unwrap())
+        .current_dir(here)
+        .env("PATH", format!("{}:{path}", tools.path().display()))
+        .env("DEVE", env!("CARGO_BIN_EXE_deve"))
+        .output()
+        .unwrap();
+    let said = String::from_utf8(ended.stderr).unwrap();
+    (ended.status.success(), said)
+}
+
 #[test]
 fn cli_usable_notebook() {
-    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/usable.sh");
-    let mut line = Command::new("bash");
-    let ended = line
-        .arg(script)
-        .env("DEVE", env!("CARGO_BIN_EXE_deve"))
-        .output();
-    let ended = ended.unwrap();
-    let said = String::from_utf8_lossy(&ended.stderr);
-    assert!(ended.status.success(), "{said}");
+    let here = tempfile::tempdir().unwrap();
+    let (good, said) = usable(here.path(), &[]);
+    assert!(good, "{said}");
+    let last = "usable: created, edited, reopened and read\n";
+    assert!(said.ends_with(last), "{said}");
+}
+
+/// The script removes what it made and nothing else, whatever `mktemp` does: bash 3.2 takes
+/// an empty name for the current directory. The `rm` of this test only notes that it was
+/// asked, so a fault of the script does no harm here.
+#[test]
+fn the_usable_script_removes_only_what_it_made() {
+    let base = tempfile::tempdir().unwrap();
+    let (here, asked) = (base.path().join("here"), base.path().join("asked"));
+    fs::create_dir(&here).unwrap();
+    fs::write(here.join("kept"), "here").unwrap();
+    let rm = format!("echo \"$@\" >> '{}'", asked.display());
+    let names = format!("echo '{}'", here.display());
+    let fails = format!("{names}; exit 1");
+    for mktemp in [
+        "exit 1",
+        "exit 0",
+        &names,
+        &fails,
+        "echo /tmp/deve-usable.aaaaaa/..",
+        "echo /tmp/deve-usable.",
+    ] {
+        let (good, said) = usable(&here, &[("mktemp", mktemp), ("rm", &rm)]);
+        assert!(!good, "{mktemp}: {said}");
+        assert!(
+            said.starts_with("FAIL: no temporary directory"),
+            "{mktemp}: {said}"
+        );
+        assert!(
+            !asked.exists(),
+            "{mktemp}: {:?}",
+            fs::read_to_string(&asked)
+        );
+        assert_eq!(fs::read_to_string(here.join("kept")).unwrap(), "here");
+    }
+}
+
+/// A list of processes that cannot be read is not a list without a host. Only the third one
+/// fails here: the first after the host was told to end.
+#[test]
+fn the_usable_script_fails_without_a_list_of_the_hosts() {
+    let here = tempfile::tempdir().unwrap();
+    let count = here.path().join("count");
+    let ps = format!(
+        "echo >> '{0}'; [ $(wc -l < '{0}') -eq 3 ] && exit 1; exec /bin/ps \"$@\"",
+        count.display()
+    );
+    let (good, said) = usable(here.path(), &[("ps", &ps)]);
+    assert!(!good, "{said}");
     assert!(
-        said.ends_with("usable: created, edited, reopened and read\n"),
+        said.ends_with("FAIL: the hosts cannot be listed\n"),
         "{said}"
     );
 }
