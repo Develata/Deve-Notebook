@@ -7,6 +7,8 @@ use common::{
 };
 use deve_editor::CaretTo;
 use deve_ledger::store::codec::{Detail, Overlap, RangeReason, decode_detail};
+use std::sync::Arc;
+use tokio::sync::watch;
 
 /// Forward a real insertion by a different author on another device.
 /// This leaves the host device its own default author after restart.
@@ -114,12 +116,26 @@ pub(super) async fn exercise() {
         let mut front = Fixture::empty();
         front.store = f.store.clone();
         assert_eq!(front.repo, f.repo);
-        let traffic = relay::relay(&front, &f.run, |s| {
-            if method(s) == "stream.resume" {
-                relay::answered(s, &Error::CursorInvalidEvicted(Empty {}))
-            } else {
+        let bytes = Arc::new(AtomicUsize::new(0));
+        let count = bytes.clone();
+        let (installed, mut latest) = watch::channel(None);
+        let traffic = relay::relay(&front, &f.run, move |s| match method(s).as_str() {
+            "stream.resume" => relay::answered(s, &Error::CursorInvalidEvicted(Empty {})),
+            "doc.edit" => Fate::Count(count.clone()),
+            "stream.ack" => {
+                let call = deve_model::json::parse_call(s).unwrap().unwrap();
+                if let Call::StreamAck(ack) = call
+                    .method(true)
+                    .unwrap()
+                    .decode(Default::default(), &mut Scratch::default())
+                    .unwrap()
+                    && let Some(cursor) = ack.applied_cursor
+                {
+                    installed.send_replace(Some(cursor));
+                }
                 Fate::Pass
             }
+            _ => Fate::Pass,
         });
         let child = Doomed::start(&f, barrier);
         let mut reader = dial(f.socket(), f.repo, f.instance()).await.ok().unwrap();
@@ -156,12 +172,23 @@ pub(super) async fn exercise() {
         let [removed] = send(&f, &mut reader, 3, erase).await.try_into().unwrap();
         let (author, prefix) = foreign_prefix(&f, &mut reader, doc, removed, PREFIX).await;
 
-        drop(reader);
+        // Let the driver queue every competing push without advancing
+        // the editor's base. The command follows the last ACK's reply.
+        let tip = common::streams::Follower::open(reader, Scope::Doc(node(doc))).await;
+        tokio::time::timeout(
+            common::WAIT,
+            latest.wait_for(|c| c.as_ref() == Some(&tip.cursor)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        drop(tip);
         arm(&f);
         s.now = 2;
         s.send(requests);
         kill_at(child, barrier).await;
         s.paused().await;
+        assert_eq!(bytes.load(Ordering::SeqCst), 0, "no reply byte");
         assert!(matches!(s.editor.access(), Access::Paused(_)));
 
         assert_eq!(s.editor.confirmed().text().to_string(), SOURCE);
@@ -201,6 +228,7 @@ pub(super) async fn exercise() {
         check_overlap(&receipt);
         let replay = writes(&traffic, "doc.edit");
         assert_eq!(replay.len(), if durable { 1 } else { 2 });
+        assert_eq!(bytes.load(Ordering::SeqCst) > 0, !durable);
         assert_eq!(cmd, decode(replay.last().unwrap(), &mut Scratch::default()));
         assert_eq!(writes(&traffic, "request.status").len(), 1);
         assert_eq!(writes(&traffic, "stream.open").len(), 2);

@@ -10,9 +10,11 @@ mod client_peer {
     mod upload;
 }
 use client_peer::peer::*;
-use deve_client::Document;
+use deve_client::{Attempt, ClientError, ConnectError, Document};
 use deve_editor::{Access, HostEvent};
 use deve_model::wire::*;
+use deve_protocol::server::Completion;
+use std::sync::atomic::Ordering;
 fn access(d: &mut Document, expected: Access) {
     let got = d.try_next();
     let Some(HostEvent::Access(actual)) = got else {
@@ -50,10 +52,6 @@ fn a_slow_answer_pauses_every_window_without_reconnecting() {
         test.finish().await;
     })
 }
-
-use deve_client::{Attempt, ConnectError};
-use deve_protocol::server::Completion;
-use std::sync::atomic::Ordering;
 
 fn paused(d: &mut Document, code: &str) {
     access(d, Access::Paused(code.into()));
@@ -124,8 +122,6 @@ fn a_read_only_window_can_try_for_an_author_without_a_write() {
         test.finish().await;
     });
 }
-
-use deve_client::ClientError;
 
 async fn fail(test: &mut Test, damaged: bool, error: ConnectError) {
     let offer = test.attempts.recv().await.unwrap();

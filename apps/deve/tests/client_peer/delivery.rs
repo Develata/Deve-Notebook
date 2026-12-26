@@ -200,8 +200,10 @@ fn a_resync_ignores_a_commit_already_queued_behind_the_gap() {
             edit: Some(EditId(1)),
         })
         .unwrap();
-        // The editor consumes the event without its answer if delivered.
-        let _ = d.try_next();
+        assert!(matches!(
+            d.try_next(),
+            Some(HostEvent::Changed { answer: None, .. })
+        ));
         let open = p.pull().await;
         p.opened(open, version(&[op]));
         inclusion(&mut p, &[op], &[op], &[InclusionState::Included]).await;

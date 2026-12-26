@@ -249,9 +249,9 @@ fn giving_up_never_cancels_a_call_or_blocks_a_later_edit() {
         let (t, q3) = p.command().await;
         published(&test, &q);
         p.answer(t, Ok(&reply(&q3, 1)));
-        for _ in 0..2 {
+        for turn in 0..2 {
             match d.next().await {
-                Some(HostEvent::Access(_)) => continue,
+                Some(HostEvent::Access(_)) if turn == 0 => continue,
                 Some(HostEvent::Refused {
                     edit: EditId(3), ..
                 }) => break,

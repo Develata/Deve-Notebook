@@ -24,7 +24,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf},
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
     time::{self, Duration},
 };
 
@@ -217,8 +217,6 @@ pub enum Job {
     History(Ticket, HistoryList),
     Finish(Ticket, RequestStatus, usize),
 }
-
-use tokio::sync::watch;
 
 struct Script {
     tip: watch::Receiver<u64>,

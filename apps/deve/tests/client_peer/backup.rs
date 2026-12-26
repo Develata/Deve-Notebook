@@ -67,20 +67,20 @@ fn an_unwritable_rejection_keeps_the_request_open() {
         advance(0).await;
         advance(100).await;
         let mut b = test.host(SignerKey([18; 32]), Some(AUTHOR), false).await;
-        for _ in 0..4 {
+        for turn in 0..4 {
             match d.next().await {
                 Some(HostEvent::Access(Access::Paused(c))) if c.as_str() == "ClientIo" => break,
-                Some(HostEvent::Access(_)) => {}
-                e => panic!("premature terminal event {e:?}"),
+                Some(HostEvent::Access(_)) if turn < 3 => {}
+                e => panic!("expected a disk pause before the terminal event, got {e:?}"),
             }
         }
         assert!(b.jobs.is_empty());
         fs::rename(&held, &path).unwrap();
         advance(100).await;
         b.resume().await;
-        for _ in 0..4 {
+        for turn in 0..4 {
             match d.next().await {
-                Some(HostEvent::Access(_)) => {}
+                Some(HostEvent::Access(_)) if turn < 3 => {}
                 Some(HostEvent::Unknown {
                     edit: EditId(1), ..
                 }) => break,
