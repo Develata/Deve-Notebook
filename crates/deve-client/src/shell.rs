@@ -21,7 +21,10 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
-use tokio::sync::{Notify, Semaphore};
+use tokio::{
+    sync::{Notify, Semaphore},
+    time::{Duration, Instant},
+};
 
 pub(crate) const WINDOWS: usize = 4;
 
@@ -49,6 +52,7 @@ pub fn client(repo: RepoId, store: Bytes, files: Files) -> Result<(Client, Drive
         orders: Mutex::default(),
         places: Arc::new(Semaphore::new(WINDOWS)),
         wake: Arc::new(Notify::new()),
+        interrupt: Notify::new(),
         clicks: AtomicU64::new(0),
         shutdown: AtomicBool::new(false),
     });
@@ -63,6 +67,7 @@ pub(crate) struct Hub {
     pub orders: Mutex<Orders>,
     places: Arc<Semaphore>,
     pub wake: Arc<Notify>,
+    pub interrupt: Notify,
     clicks: AtomicU64,
     shutdown: AtomicBool,
 }
@@ -138,6 +143,9 @@ impl Client {
                 queue: Queue::default(),
                 access: Access::Paused("Connecting".into()),
                 peer: None,
+                slow: false,
+                elapsed: Duration::ZERO,
+                running: None,
                 current: None,
                 resync: None,
                 waiting: None,
@@ -165,6 +173,7 @@ impl Client {
     /// shorten the ten seconds after a user-initiated drop.
     pub fn try_now(&self) {
         self.0.clicks.fetch_add(1, Ordering::Release);
+        self.0.interrupt.notify_one();
         self.0.wake.notify_one();
     }
 
@@ -176,6 +185,7 @@ impl Client {
         for port in self.0.live() {
             port.disk.stop();
         }
+        self.0.interrupt.notify_one();
         self.0.wake.notify_one();
     }
 }
@@ -200,6 +210,9 @@ struct Mail {
     queue: Queue,
     peer: Option<Peer>,
     access: Access,
+    slow: bool,
+    elapsed: Duration,
+    running: Option<Instant>,
     current: Option<EditId>,
     resync: Option<Option<EditId>>,
     waiting: Option<Code>,
@@ -223,6 +236,37 @@ impl Port {
             m.peer = peer;
             self.ready.notify_one();
         }
+        self.tick(&mut m);
+    }
+
+    pub fn slow(&self, slow: bool) {
+        self.update(|m| {
+            m.slow = slow;
+            self.tick(m);
+        });
+    }
+
+    /// Only the socket task reads the runtime clock. A slow call for
+    /// another window also suspends this window's snapshot deadline.
+    fn tick(&self, m: &mut Mail) {
+        let now = Instant::now();
+        if let Some(start) = m.running.take() {
+            m.elapsed += now - start;
+        }
+        if !matches!(self.effective(m), Access::Paused(_)) {
+            m.running = Some(now);
+        }
+    }
+
+    pub fn active(&self) -> (Duration, bool) {
+        let mut m = self.inner.lock().unwrap();
+        self.tick(&mut m);
+        (m.elapsed, m.running.is_some())
+    }
+
+    pub fn ended(&self) -> bool {
+        let m = self.inner.lock().unwrap();
+        m.ended.is_some() || m.file_error.is_some()
     }
 
     pub fn start(&self, start: Start, point: Arc<Point>) {
@@ -262,7 +306,9 @@ impl Port {
     }
 
     fn effective(&self, m: &Mail) -> Access {
-        if self.disk.status().failed.is_some() {
+        if m.slow {
+            Access::Paused("SlowAnswer".into())
+        } else if self.disk.status().failed.is_some() {
             Access::Paused("ClientIo".into())
         } else if let Some(code) = &m.waiting {
             Access::Paused(code.clone())
@@ -439,12 +485,8 @@ impl Document {
                 let admitted = self.hub.orders.lock().unwrap().admit(item);
                 match admitted {
                     Err(code) => self.port.update(|m| m.waiting = Some(code.name().into())),
-                    Ok(None) => {}
-                    Ok(Some(item)) => {
-                        self.port.admitted(edit);
-                        let frozen = item.freeze();
-                        self.hub.orders.lock().unwrap().ready.push_back(frozen);
-                    }
+                    Ok(false) => {}
+                    Ok(true) => self.port.admitted(edit),
                 }
             }
             Request::Abandon { edit } => {
@@ -524,4 +566,4 @@ impl Drop for Document {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

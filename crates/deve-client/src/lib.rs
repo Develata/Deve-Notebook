@@ -1,6 +1,7 @@
 //! A shared host-signed client for one repository (`docs/work/6a-client.md`).
 
 mod backup;
+mod connection;
 mod delivery;
 mod disk;
 mod files;
@@ -11,6 +12,7 @@ mod seal;
 mod shell;
 mod submission;
 
+pub use connection::{Attempt, ConnectError};
 pub use shell::{Client, Document, Driver, client};
 
 use deve_model::{BranchId, DocId};

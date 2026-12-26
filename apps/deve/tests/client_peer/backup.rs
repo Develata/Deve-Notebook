@@ -1,0 +1,183 @@
+use super::peer::*;
+use crate::paused;
+use deve_client::{ClientError, FileError};
+use deve_editor::{Access, EditId, HostEvent, Kept, Request, Swap};
+use deve_model::{SignerKey, wire::*};
+use std::fs;
+
+fn kept(n: u64, s: &str) -> Kept {
+    Kept {
+        edit: Some(EditId(n)),
+        perhaps: false,
+        words: vec![Swap {
+            gone: String::new(),
+            come: s.into(),
+        }],
+    }
+}
+
+#[test]
+fn a_failed_backup_fences_its_submit_and_a_newer_one_can_release_it() {
+    run(async {
+        let mut test = Test::new();
+        let mut d = test.client.open(DOC, true).unwrap();
+        let mut p = test.connect().await;
+        p.snapshot().await;
+        d.start().await.unwrap();
+        p.applied().await;
+        let path = test.home.path().join("client");
+        let held = test.home.path().join("held");
+        fs::rename(&path, &held).unwrap();
+        let mut texts = vec![kept(1, "x")];
+        d.send(Request::Backup(texts.clone())).unwrap();
+        submit(&mut d, 1, "x");
+        assert!(
+            matches!(d.next().await,Some(HostEvent::Access(Access::Paused(c))) if c.as_str()=="ClientIo")
+        );
+        advance(0).await;
+        assert!(p.jobs.is_empty());
+        fs::rename(&held, &path).unwrap();
+        texts.push(kept(2, "y"));
+        d.send(Request::Backup(texts.clone())).unwrap();
+        let (_held, q) = p.command().await;
+        assert_ne!(q.digest, [0; 32]);
+        assert_eq!(test.files.saved(REPO, DOC).unwrap().texts.len(), 2);
+        d.close(texts).await.unwrap();
+        let offline = test.files.saved(REPO, DOC).unwrap().texts;
+        assert!(offline.iter().all(|t| t.perhaps && t.edit.is_none()));
+        assert_eq!(offline[0].words[0].come, "x");
+        test.finish().await;
+    });
+}
+
+#[test]
+fn an_unwritable_rejection_keeps_the_request_open() {
+    run(async {
+        let mut test = Test::new();
+        let (mut d, mut a) = test.started().await;
+        submit(&mut d, 1, "x");
+        let (t, q) = a.command().await;
+        a.answer(t, Err(&Error::RequestConflict(Empty {})));
+        advance(0).await;
+        paused(&mut d, "RequestConflict");
+        let path = test.home.path().join("client");
+        let held = test.home.path().join("held");
+        fs::rename(&path, &held).unwrap();
+        a.task.abort();
+        advance(0).await;
+        advance(100).await;
+        let mut b = test.host(SignerKey([18; 32]), Some(AUTHOR), false).await;
+        for _ in 0..4 {
+            match d.next().await {
+                Some(HostEvent::Access(Access::Paused(c))) if c.as_str() == "ClientIo" => break,
+                Some(HostEvent::Access(_)) => {}
+                e => panic!("premature terminal event {e:?}"),
+            }
+        }
+        assert!(b.jobs.is_empty());
+        fs::rename(&held, &path).unwrap();
+        advance(100).await;
+        b.resume().await;
+        for _ in 0..4 {
+            match d.next().await {
+                Some(HostEvent::Access(_)) => {}
+                Some(HostEvent::Unknown {
+                    edit: EditId(1), ..
+                }) => break,
+                e => panic!("expected Unknown {e:?}"),
+            }
+        }
+        let records = test.files.rejected().unwrap();
+        assert_eq!(records.len(), 1);
+        let file = fs::read(records[0].path()).unwrap();
+        assert!(file.windows(32).any(|x| x == q.digest));
+        d.close(vec![]).await.unwrap();
+        test.finish().await;
+    });
+}
+
+#[test]
+fn the_last_untimed_backup_is_recovered_once_per_file_before_open() {
+    run(async {
+        let mut test = Test::new();
+        let mut a = test.client.open(DOC, true).unwrap();
+        let mut p = test.connect().await;
+        p.snapshot().await;
+        a.start().await.unwrap();
+        p.applied().await;
+        let mut b = test.client.open(DOC, true).unwrap();
+        p.snapshot().await;
+        b.start().await.unwrap();
+        p.applied().await;
+        a.close(vec![kept(1, "a"), kept(2, "b")]).await.unwrap();
+        b.close(vec![kept(1, "c"), kept(2, "d")]).await.unwrap();
+        advance(0).await;
+        assert_eq!(test.files.saved(REPO, DOC).unwrap().texts.len(), 4);
+        let mut d = test.client.open(DOC, true).unwrap();
+        let mut q = test.connect().await;
+        let mut ids = std::collections::BTreeSet::new();
+        for _ in 0..4 {
+            let Job::Status(t, req) = q.next().await else {
+                panic!("missing check of saved edit")
+            };
+            assert!(ids.insert(req.request_id));
+            assert_eq!(req.digest, [0; 32]);
+            q.answer(
+                t,
+                Ok(&Reply::RequestStatus(RequestStatusResult {
+                    outcome: StatusOutcome::Unknown,
+                })),
+            );
+        }
+        q.snapshot().await;
+        let start = d.start().await.unwrap();
+        q.applied().await;
+        let mut seen = Vec::new();
+        for k in &start.earlier {
+            assert!(k.edit.is_none());
+            seen.push((k.words[0].come.as_str(), k.perhaps));
+        }
+        seen.sort_unstable();
+        assert_eq!(seen, [("a", true), ("b", false), ("c", true), ("d", false)]);
+        assert_eq!(test.files.saved(REPO, DOC).unwrap().texts.len(), 4);
+        d.close(start.earlier).await.unwrap();
+        advance(0).await;
+        let mut next = test.open();
+        let mut last = test.connect().await;
+        last.snapshot().await;
+        assert_eq!(next.start().await.unwrap().earlier.len(), 4);
+        last.applied().await;
+        next.close(vec![]).await.unwrap();
+        test.finish().await;
+    });
+}
+
+#[test]
+fn a_damage_in_a_takeover_is_reported_without_a_stream_or_deletion() {
+    run(async {
+        let mut test = Test::new();
+        let mut d = test.client.open(DOC, true).unwrap();
+        let mut p = test.connect().await;
+        p.snapshot().await;
+        d.start().await.unwrap();
+        p.applied().await;
+        d.close(vec![kept(1, "saved")]).await.unwrap();
+        advance(0).await;
+        let path = fs::read_dir(test.home.path().join("client"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|s| s == "bak"))
+            .unwrap();
+        fs::write(&path, b"new format").unwrap();
+        let mut d = test.open();
+        let b = test.connect().await;
+        assert!(
+            matches!(d.start().await,Err(ClientError::Files(FileError::Unreadable(p))) if p==path)
+        );
+        assert!(b.jobs.is_empty());
+        assert_eq!(fs::read(&path).unwrap(), b"new format");
+        assert_eq!(test.files.saved(REPO, DOC).unwrap().unreadable, [path]);
+        d.close(vec![]).await.unwrap();
+        test.finish().await;
+    });
+}

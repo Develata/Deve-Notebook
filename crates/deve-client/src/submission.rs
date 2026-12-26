@@ -216,23 +216,21 @@ impl Item<Submission> {
 pub(crate) struct Orders {
     used: usize,
     waiting: VecDeque<Item<Submission>>,
-    pub ready: VecDeque<Item<Material>>,
+    pub ready: VecDeque<Item<Submission>>,
 }
 
 impl Orders {
-    pub fn admit(
-        &mut self,
-        item: Item<Submission>,
-    ) -> Result<Option<Item<Submission>>, deve_model::wire::ErrorCode> {
+    pub fn admit(&mut self, item: Item<Submission>) -> Result<bool, deve_model::wire::ErrorCode> {
         if item.work.size > limit() {
             return Err(deve_model::wire::ErrorCode::RequestTooLarge);
         }
         if self.waiting.is_empty() && item.work.size <= limit() - self.used {
             self.used += item.work.size;
-            Ok(Some(item))
+            self.ready.push_back(item);
+            Ok(true)
         } else {
             self.waiting.push_back(item);
-            Ok(None)
+            Ok(false)
         }
     }
 

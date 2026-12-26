@@ -69,15 +69,12 @@ fn a_largest_base_is_sized_before_admission_and_a_largest_request_fits_alone() {
     ));
     assert_eq!(orders.used, 0);
     assert!(orders.waiting.is_empty());
-    let fits = orders
-        .admit(write(1, &point, len))
-        .unwrap()
-        .unwrap()
-        .freeze();
+    assert!(orders.admit(write(1, &point, len)).unwrap());
+    let fits = orders.ready.pop_front().unwrap().freeze();
     assert_eq!(fits.work.plan.bytes().len(), 16 << 20);
     assert_eq!(orders.used, limit());
     assert!(fits.work.wide);
-    assert!(orders.admit(write(2, &version(0), 1)).unwrap().is_none());
+    assert!(!orders.admit(write(2, &version(0), 1)).unwrap());
     orders.withdraw(1);
     assert_eq!(orders.used, limit());
     assert!(orders.next().is_none());
@@ -92,21 +89,22 @@ fn a_small_edit_never_jumps_a_waiting_one_and_close_frees_no_admitted_bytes() {
     let first = write(1, &point, 3);
     let n = first.work.size;
     orders.used = limit() - n * 2;
-    let first = orders.admit(first).unwrap().unwrap().freeze();
-    assert!(!first.work.wide);
+    assert!(orders.admit(first).unwrap());
+    let first = orders.ready.front().unwrap();
+    assert_eq!(first.work.size, n);
     assert_eq!(first.fence, 4);
     assert_eq!(first.disk.status().durable, 0);
     assert_eq!(first.work.edit, EditId(1));
-    orders.ready.push_back(first);
     for owner in 2..=4 {
         let next = write(owner, &point, if owner == 2 { 5 } else { 1 });
-        assert!(orders.admit(next).unwrap().is_none());
+        assert!(!orders.admit(next).unwrap());
     }
     orders.withdraw(1);
     orders.withdraw(3);
     assert_eq!(orders.used, limit() - n);
     assert!(orders.next().is_none());
-    let first = orders.ready.pop_front().unwrap();
+    let first = orders.ready.pop_front().unwrap().freeze();
+    assert!(!first.work.wide);
     orders.settle(first.work);
     let second = orders.next().unwrap();
     assert_eq!(second.owner, 2);

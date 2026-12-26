@@ -10,7 +10,7 @@ use std::{
 
 /// No executor in the client crate. These futures wait only for local
 /// notifications, each tied to one of finitely many actions in a test.
-fn complete<F: Future>(future: F) -> F::Output {
+pub(crate) fn complete<F: Future>(future: F) -> F::Output {
     struct Signal(mpsc::Sender<()>);
     impl Wake for Signal {
         fn wake(self: Arc<Self>) {
@@ -93,9 +93,18 @@ fn newest_access_and_only_the_taken_base() {
         doc.port.access(None, Access::Paused("waiting".into()));
         doc.port.access(None, Access::ReadWrite);
     }
+    let references = Arc::strong_count(doc.point.as_ref().unwrap());
     doc.send(edit(1)).unwrap();
+    // Submission hands the driver a shared base, with no construction
+    // of a frontier or hashing of a potentially 16 MiB request here.
+    assert_eq!(
+        Arc::strong_count(doc.point.as_ref().unwrap()),
+        references + 1
+    );
     assert!(doc.send(edit(2)).is_err());
     let item = driver.hub.orders.lock().unwrap().ready.pop_front().unwrap();
+    let item = item.freeze();
+    assert_eq!(Arc::strong_count(doc.point.as_ref().unwrap()), references);
     let Call::Command(call) = item.work.direct() else {
         panic!()
     };
@@ -140,16 +149,15 @@ fn a_closed_opening_cannot_receive_an_answer_or_let_go_of_its_request() {
     first.send(edit(1)).unwrap();
     also.send(edit(1)).unwrap();
     complete(first.close(vec![kept])).unwrap();
-    let orders = driver.hub.orders.lock().unwrap();
+    let mut orders = driver.hub.orders.lock().unwrap();
     assert_eq!(orders.ready.len(), 2);
     assert_eq!(orders.ready[0].fence, 1);
     assert_eq!(orders.ready[0].disk.status().durable, 2);
-    assert_ne!(
-        orders.ready[0].work.ticket.id,
-        orders.ready[1].work.ticket.id
-    );
-    let id = orders.ready[0].work.ticket.id;
+    let ready = std::mem::take(&mut orders.ready);
     drop(orders);
+    let mut items = ready.into_iter().map(Item::freeze);
+    let id = items.next().unwrap().work.ticket.id;
+    assert_ne!(id, items.next().unwrap().work.ticket.id);
     let mut again = begin(&client, false);
     assert_ne!(old.id, again.port.id);
     old.push(Message::new(

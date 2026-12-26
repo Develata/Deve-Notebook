@@ -552,6 +552,7 @@ dependencies = [
  "bip39",
  "clap",
  "deve",
+ "deve-client",
  "deve-core",
  "deve-editor",
  "deve-ledger",
