@@ -1,0 +1,297 @@
+//! Rooted, descriptor-relative Unix adapter. Never ask the OS to
+//! interpret a multi-component string below the open root.
+mod held;
+mod listing;
+mod stat;
+
+use std::ffi::{CStr, CString, OsStr, OsString};
+use std::fs::{File, OpenOptions, Permissions};
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
+
+use super::{FileId, Files, Hold, Kind, Move, Stat, Time};
+
+pub(in crate::folder) struct Disk {
+    root: File,
+    location: PathBuf,
+    volume: stat::Volume,
+    id: FileId,
+}
+
+const READ: i32 = libc::O_RDONLY | libc::O_NONBLOCK;
+
+fn check(ret: i32) -> io::Result<()> {
+    if ret == -1 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+fn invalid() -> io::Error {
+    io::ErrorKind::InvalidInput.into()
+}
+
+fn blocked() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "path blocked")
+}
+
+fn component(name: &OsStr) -> io::Result<CString> {
+    CString::new(name.as_bytes()).map_err(|_| invalid())
+}
+
+fn open_at(dir: &File, name: &CStr, flags: i32) -> io::Result<File> {
+    // SAFETY: name is a single terminated component. dir remains open.
+    // O_CREAT takes a mode promoted to unsigned int. The returned fd is new.
+    unsafe {
+        let fd = libc::openat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            flags | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            0o600u32,
+        );
+        check(fd)?;
+        Ok(File::from_raw_fd(fd))
+    }
+}
+
+#[cfg(test)]
+impl Disk {
+    pub(super) fn discard(&self, path: &Path) -> io::Result<()> {
+        let (file, s) = self.regular(path, libc::O_WRONLY)?;
+        if s.links != 1 {
+            return Err(blocked());
+        }
+        file.set_len(0)
+    }
+}
+
+impl Disk {
+    pub(in crate::folder) fn open(location: &Path) -> io::Result<Self> {
+        let root = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(location)?;
+        let (volume, attr) = stat::of(&root)?;
+        Ok(Self {
+            root,
+            location: location.to_owned(),
+            volume,
+            id: attr.id,
+        })
+    }
+
+    fn here(&self, (volume, attr): (stat::Volume, Stat)) -> io::Result<Stat> {
+        if volume != self.volume {
+            Err(blocked())
+        } else {
+            Ok(attr)
+        }
+    }
+
+    fn space(&self) -> io::Result<libc::statfs> {
+        let mut out = std::mem::MaybeUninit::uninit();
+        // SAFETY: fstatfs writes out on success, root is a live descriptor.
+        unsafe {
+            check(libc::fstatfs(self.root.as_raw_fd(), out.as_mut_ptr()))?;
+            Ok(out.assume_init())
+        }
+    }
+
+    fn directory(&self, path: &Path) -> io::Result<File> {
+        let mut parent = self.root.try_clone()?;
+        for part in path.components() {
+            let Component::Normal(name) = part else {
+                return Err(invalid());
+            };
+            parent = open_at(&parent, &component(name)?, READ | libc::O_DIRECTORY)?;
+            self.here(stat::of(&parent)?)?;
+        }
+        Ok(parent)
+    }
+
+    fn parent(&self, path: &Path) -> io::Result<(File, CString)> {
+        let name = path.file_name().ok_or_else(invalid)?;
+        Ok((
+            self.directory(path.parent().ok_or_else(invalid)?)?,
+            component(name)?,
+        ))
+    }
+
+    fn regular(&self, path: &Path, flags: i32) -> io::Result<(File, Stat)> {
+        let (dir, name) = self.parent(path)?;
+        if flags & libc::O_EXCL == 0 && self.here(stat::at(&dir, &name)?)?.kind != Kind::File {
+            return Err(blocked());
+        }
+        let file = open_at(&dir, &name, flags | libc::O_NONBLOCK)?;
+        let attr = self.here(stat::of(&file)?)?;
+        if attr.kind != Kind::File {
+            return Err(blocked());
+        }
+        Ok((file, attr))
+    }
+}
+
+impl Files for Disk {
+    type Guard = held::Guard;
+
+    fn root_here(&self) -> io::Result<bool> {
+        let now = Self::open(&self.location)?;
+        // The original directory is pinned, so its inode cannot be reused.
+        Ok(self.volume == now.volume && self.id.inode == now.id.inode)
+    }
+
+    fn free(&self) -> io::Result<u64> {
+        let s = self.space()?;
+        Ok(s.f_bavail.saturating_mul(s.f_bsize as u64))
+    }
+
+    fn filesystem(&self) -> io::Result<String> {
+        let s = self.space()?;
+        #[cfg(target_os = "macos")]
+        {
+            let bytes = s.f_fstypename.map(|b| b as u8);
+            Ok(CStr::from_bytes_until_nul(&bytes)
+                .map_err(|_| blocked())?
+                .to_string_lossy()
+                .into_owned())
+        }
+        #[cfg(target_os = "linux")]
+        Ok(format!("{:#x}", s.f_type))
+    }
+
+    fn stat(&self, path: &Path) -> io::Result<Stat> {
+        if path.as_os_str().is_empty() {
+            return self.here(stat::of(&self.root)?);
+        }
+        let (dir, name) = self.parent(path)?;
+        self.here(stat::at(&dir, &name)?)
+    }
+
+    fn list(&self, path: &Path) -> io::Result<Vec<OsString>> {
+        listing::names(&self.directory(path)?)
+    }
+
+    fn read(&self, path: &Path, limit: usize) -> io::Result<(Stat, Vec<u8>)> {
+        let (file, before) = self.regular(path, READ)?;
+        if before.size > limit as u64 {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        let mut bytes = Vec::with_capacity(before.size as usize);
+        (&file)
+            .take((limit as u64).saturating_add(1))
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > limit {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        if bytes.len() as u64 != before.size
+            || self.here(stat::of(&file)?)? != before
+            || self.stat(path)? != before
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "file changed while reading",
+            ));
+        }
+        Ok((before, bytes))
+    }
+
+    fn mkdir(&self, path: &Path) -> io::Result<()> {
+        let (dir, name) = self.parent(path)?;
+        // SAFETY: the directory and component remain live.
+        check(unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o700) })
+    }
+
+    fn create(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        mode: u32,
+        mtime: Option<Time>,
+    ) -> io::Result<Stat> {
+        let (mut file, _) = self.regular(path, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?;
+        file.write_all(bytes)?;
+        file.set_permissions(Permissions::from_mode(mode & 0o777))?;
+        if let Some(time) = mtime {
+            let times = [
+                libc::timespec {
+                    tv_sec: 0,
+                    tv_nsec: libc::UTIME_OMIT,
+                },
+                libc::timespec {
+                    tv_sec: time.seconds,
+                    tv_nsec: time.nanos.into(),
+                },
+            ];
+            // SAFETY: futimens takes two times and the descriptor stays open.
+            check(unsafe { libc::futimens(file.as_raw_fd(), times.as_ptr()) })?;
+        }
+        self.here(stat::of(&file)?)
+    }
+
+    fn rename(&self, from: &Path, to: &Path, how: Move) -> io::Result<()> {
+        if how == Move::Run
+            && (to != Path::new(".deve/run") || from.parent() != Some(Path::new(".deve/new")))
+        {
+            return Err(invalid());
+        }
+        let (a, x) = self.parent(from)?;
+        let (b, y) = self.parent(to)?;
+        let a = a.as_raw_fd();
+        let b = b.as_raw_fd();
+        #[cfg(target_os = "macos")]
+        {
+            let flags = match how {
+                Move::Exclusive => libc::RENAME_EXCL,
+                Move::Exchange => libc::RENAME_SWAP,
+                Move::Run => 0,
+            };
+            // SAFETY: both directory handles and both names remain live.
+            check(unsafe { libc::renameatx_np(a, x.as_ptr(), b, y.as_ptr(), flags) })
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let flags = match how {
+                Move::Exclusive => libc::RENAME_NOREPLACE,
+                Move::Exchange => libc::RENAME_EXCHANGE,
+                Move::Run => 0,
+            };
+            // SAFETY: both directory handles and names stay live. Linux
+            // renameat2 returns 0 or -1, also via the raw system call.
+            check(unsafe {
+                libc::syscall(libc::SYS_renameat2, a, x.as_ptr(), b, y.as_ptr(), flags) as i32
+            })
+        }
+    }
+
+    fn sync(&self, path: &Path, dir: bool) -> io::Result<()> {
+        let file = if dir {
+            self.directory(path)?
+        } else {
+            self.regular(path, READ)?.0
+        };
+        #[cfg(target_os = "macos")]
+        // SAFETY: F_FULLFSYNC takes a live fd and no additional argument.
+        return check(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) });
+        #[cfg(target_os = "linux")]
+        file.sync_all()
+    }
+
+    fn remove(&self, path: &Path, dir: bool) -> io::Result<()> {
+        let (parent, name) = self.parent(path)?;
+        let flags = if dir { libc::AT_REMOVEDIR } else { 0 };
+        // SAFETY: parent and the single name are live through the call.
+        check(unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), flags) })
+    }
+
+    fn hold(&self, path: &Path, how: Hold) -> io::Result<Self::Guard> {
+        held::hold(self, path, how)
+    }
+
+    fn open_elsewhere(&self, path: &Path) -> io::Result<bool> {
+        held::open(self, path)
+    }
+}

@@ -537,6 +537,7 @@ dependencies = [
  "deve-ledger",
  "deve-model",
  "ignore",
+ "libc",
  "proptest",
  "ropey",
  "serde_json",

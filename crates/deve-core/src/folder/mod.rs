@@ -1,6 +1,8 @@
 //! Decisions for the Markdown folder.
 pub(super) mod base;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod files;
 mod names;
 
 type Digest = [u8; 32];

@@ -38,3 +38,14 @@ In `deve-core/src/folder/names` the caller supplies two ordered listings with di
 - Reversible controls caught swapping identity for path, skipping the staged file, an ambiguous hash, ignoring directory times, using the current ledger name on interrupted arrival, reversing the node order, permitting a reserved name or dot component, forgetting consent on a first miss, and postponing the second observation at exactly ten seconds.
 
 Serves `folder_two_sources`, `folder_names`, `folder_renamed_outside`, `folder_deleted_outside`, `folder_lost_candidacy`, `folder_halted`, `folder_ignore` and `folder_names_random`. Directory transactions, actual renames and recovery, creation of IDs for new entries, statistics of earlier scans and their durable consequences are M4.
+
+## 4. Files
+
+The engine will use one interface in `deve-core/src/folder/files`. The macOS and Linux adapter depends directly on the workspace's `libc` (already linked). No new package. The open folder anchors each relative operation. Open the parents one component at a time without links. Compare device and, where supplied on Linux, mount ID. Recheck attributes before and after a bounded read. Enumerate names as OS strings on independent directory streams. Only the operation for `.deve/run` can replace, and only from `.deve/new`. Other moves are exclusive or exchanges. Mode copies the nine permission bits, never the set-ID bits.
+
+- macOS uses `renameatx_np`, `F_FULLFSYNC`, `O_EXLOCK` and `proc_listpidspath`. Resolve the open parent for libproc and keep no descriptor on the file while asking. Count this process too, so the mapped-only trial has to work. Linux uses `statx`, `renameat2`, `fsync`, `flock` and a write lease. Its fresh create and lock are one call of Files, but two system calls on Linux. A contender that got the lock first prevents this caller from proceeding.
+- The test wrapper works only inside a temporary root of its own. Fail before call n or stop immediately after it, including reads. On simulated power loss undo uncommitted name changes in reverse, as units. A two-directory move needs both syncs. A new file whose name alone is durable loses its bytes. This tests one loss schedule, not all storage hardware, partial sector outcomes or arbitrary outside writes. It is not a claim to have cut power.
+
+- Tests cover absolute and parent paths, intermediate and terminal links, root replacement on the same device, read limits, permissions, mtime, collision, exchange, and a failure or stop after each of eight calls. Four negative controls each failed their own test: accept any root on the volume, force 0600, keep unsynced bytes, require only one directory sync. All restored.
+
+Serves `folder_inside`, `folder_two_renames`, `folder_open_file`, `folder_one_host`, publish, intake and their fault controls.

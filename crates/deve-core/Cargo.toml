@@ -14,6 +14,7 @@ deve-model.workspace = true
 thiserror.workspace = true
 ropey.workspace = true
 ignore.workspace = true
+libc.workspace = true
 
 [features]
 testkit = ["deve-ledger/testkit"]
