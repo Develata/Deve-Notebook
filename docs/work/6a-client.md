@@ -6,6 +6,8 @@
 
 ## What it owns
 
+**An open document** is one document in one window, with one `Editor`; the panes of a split share it. The same document in two windows is open twice. "Per document" below means this.
+
 | Thing | Owner |
 |---|---|
 | The document, its history, the record of every request | the host |
@@ -53,19 +55,21 @@ These are one case for the client: it holds bytes without a receipt and does not
 | It never arrived | `unknown` | sends the same bytes |
 | It waits in the host's queue | `unknown` | sends the same bytes. The host settles the first, and answers the second from its record. |
 | The host died before it was written | `unknown` | sends the same bytes |
+| The host has only a claim of it | `waiting` | sends the same bytes |
 | It committed, and the answer was lost | the receipt | takes it as the answer |
 | It was refused, and the answer was lost | the receipt | writes the rejected record, then says `Refused` |
+| Its ID has another digest: a defect | `RequestConflict` | `Paused` with the code, and never sends it again |
 | The ledger was restored to before it | `unknown` | sends the same bytes; the limit of "exactly once" in `6a-editor.md` holds |
 | The host has another key now | not asked: the client cannot act for the old key | says `Unknown` and drops the bytes. It never asks under the new key, whose `unknown` would mean nothing. |
 
 - **An error without a record** (`6a-editor.md`, the table of answers): `Paused` with the code, and the same bytes again with the pauses of Waiting, unless they would fail again.
 - **A document has one edit in flight,** but it can have more open requests, since giving an edit up does not settle it. They are sent in order. Past their limit in bytes the next one waits under `Paused`.
-- **A slow answer** is no loss (O2). After 10 s without one the editor is told `Paused`, and the client goes on waiting on the same connection.
+- **A slow answer** is no loss (O2). After 10 s without one the editor is told `Paused`, and the client goes on waiting on the same connection. The protocol client allows it: its read deadline begins with the first byte of a message (`transport/tracker.rs`).
 - **Leaving the application** waits for the disk, not for an answer.
 
 ## Streams
 
-- One subscription per open document, resumed from the last cursor whose whole snapshot or commit was put into the shell's queue.
+- One subscription per document, resumed from the last cursor whose whole snapshot or commit was put into the shell's queue.
 - `CursorInvalid` or a `stream.reset`: a new `stream.open`. The old text stays until the new snapshot is complete. The time for a snapshot (30 s, the editor's start value) runs over all attempts and stops only under `Paused`.
 - `ResourceExhausted` is `Paused` with the code, and tried again with pauses. `SnapshotTooLarge` for a new snapshot too is `Closed` for this document alone: the next one would be as large.
 - A version of more than 64 heads is paged with `frontier.heads` before it is installed. A `frontier_ref` is never kept over a connection.
@@ -74,7 +78,7 @@ These are one case for the client: it holds bytes without a receipt and does not
 
 **One directory, one process.** The crate holds a lock file in it, and a second process gets a code. The standard library has no file lock on Android; there the application is one process.
 
-**The backup file,** one per window: version, repository, store, branch, document, the host's key, the IDs of the files it took over, then every `Kept` in order with its mark, `RequestId` and digest, and a SHA-256 over all of it. It is replaced as a whole: temporary file, fsync, rename, fsync of the directory. An empty backup removes the file.
+**The backup file,** one per document: version, repository, store, branch, document, the host's key, the IDs of the files it took over, then every `Kept` in order with its mark, `RequestId` and digest, and a SHA-256 over all of it. It is replaced as a whole: temporary file, fsync, rename, fsync of the directory. An empty backup removes the file.
 
 - **At opening** a window takes over every file of its document that no living window has. Its own file is on the disk with all of that before it removes them, and one that is named in it as taken over is ignored. So a crash between offers nothing twice.
 - **The marks** follow the table in `6a-editor.md`, with one addition: **if the store or the host's key is not the one in the file, every entry with a `RequestId` is marked.** Under another key the host answers `unknown` also for what it committed.
@@ -97,7 +101,7 @@ Worst cases derived from today's `HostLimits`, not measured (D68).
 | Per document: events the shell has not taken | 8 MiB, plus the one that passed it |
 | Per document: versions | 32 bytes per head, for the last event taken and each in the queue |
 | Per document: steps and answered undos | 24 and 32 bytes each, for the session |
-| Per window: backups | the one being written and the newest one waiting; their size is in `6a-editor.md`, "What a crash can lose" |
+| Per document: backups | the one being written and the newest one waiting; their size is in `6a-editor.md`, "What a crash can lose" |
 
 On the host a connection reserves 25,798,397 bytes, whatever it does, and there are 12 ([P6 part 9](2-p6-9.md)).
 
@@ -143,11 +147,16 @@ The tests are new files in `apps/deve/tests` against the real host, with the rel
 
 | | Question | Recommendation |
 |---|---|---|
-| **O1** | One connection per repository and process, or one per open document? | **One, shared.** A connection has room for four streams (8 MiB of windows, 2 MiB at least each), so four open documents, or three beside the file tree of 6b; a fifth is refused with a code. Tabs that are not on screen can give their stream up later (6b). The price: while one document's call waits, the others see no change. One per document has no such wait, but reserves 25.8 MB each on the host and takes them from its 12. |
+| **O1** | One connection per repository and process, or one per open document? | **One, shared.** A connection has room for four streams (8 MiB of windows, 2 MiB at least each), so four open documents, or three beside the file tree of 6b; a fifth is refused with a code. Both numbers are provisional limits of P6. Tabs that are not on screen can give their stream up later (6b). The price: while one document's call waits, the others see no change, since `deve-protocol`'s client has one call at a time. The host would take eight. One per document has no such wait, but reserves 25.8 MB each on the host and takes them from its 12. |
 | **O2** | `6a-editor.md` says that a call without an answer in time drops the connection. A dropped connection keeps its place on the host until its calls are done, so a client that reconnects during one slow write can fill all 12. Change it? | **Yes: keep waiting,** with `Paused` after 10 s. A local host that dies closes the socket. A silent peer exists only over a network: the WebSocket item adds its own test for that. |
 | **O3** | Who writes the rejected record of S2? `rejected/` and its format belong to the CLI's journal, on Unix only. | **This crate, in its own directory.** `deve request list` does not show it. Not taken: the format moved into a shared crate, which couples two stores for the sake of a list. |
 | **O4** | D141 names two dependencies. The table above has five more. | **Read D141 as "of Deve's crates that hold behaviour"** and accept the table. |
 | **O5** | Heads paging and `ends` are needed here and in the CLI. They belong in `deve-protocol::client`, which is not mine, and the CLI's files are P7's. | **Move them there,** as a commit of its own that the CLI takes over when P7 is done. Until then this crate has its own copy, named as such. |
 | **O6** | No push tells that a document went to the trash or a grant was revoked. | **Leave it in 6a:** the next edit is refused, and its text becomes a draft. 6b opens the tree's stream anyway. Not blocking. |
 
-**Docs this item updates:** `docs/acceptance/flows.toml` with the rows, once `6a.md` is there; `6a-editor.md` for O2, the marks under another key and the fixture; this file for each part's record.
+## Docs this item updates
+
+- `docs/acceptance/flows.toml`: the rows, once `6a.md` is there. The four `editor_adapter_*` rows become due with `6a-client`, since `6a-editor` cannot close them.
+- `6a-editor.md`, whose accepted text this contract would change in four places: a silent host (O2); no `request.status` under an old key; every entry with a request marked after a change of store or key; and `SnapshotTooLarge`, which closes the document at the second time and not when the time for a snapshot is over.
+- S2 §1.8, one sentence: the rejected record of an editor's request is kept by its client (O3).
+- This file: each part's record.
