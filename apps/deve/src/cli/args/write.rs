@@ -343,6 +343,10 @@ pub(super) fn nodes() -> [Clap; 2] {
             .subcommand(creates("Make an empty document"))
             .subcommand(
                 on_node("edit", "Change a document's text")
+                    .after_help(
+                        "One edit takes at most 10,000 operations, and a replacement takes at \
+                         least two. Send a larger change in parts.",
+                    )
                     .mut_arg("base", |base| base.required(true))
                     .arg(file("file", "The whole new text, - for standard input"))
                     .arg(file(

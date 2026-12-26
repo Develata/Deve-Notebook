@@ -298,43 +298,100 @@ fn open_clients(plan: &Plan, target: &Target, hot: &[DocId]) -> Result<Opened> {
     Ok((clients, initial))
 }
 
+/// Fails unless the process that listens on the host's socket is `pid`, whose
+/// memory the run samples.
+fn listens(target: &Target, pid: u32) -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let peer = runtime.block_on(client::connect(target))?.peer;
+    ensure!(
+        peer.and_then(|p| u32::try_from(p).ok()) == Some(pid),
+        "the socket's listener is {peer:?}, the sampled process is {pid}"
+    );
+    Ok(())
+}
+
 /// The host's memory over a run, as sampled.
 #[derive(Default)]
-struct Peak {
+pub(super) struct Peak {
     resident: u64,
     high_water: Option<u64>,
     samples: u64,
+    /// Linux keeps a `VmHWM`, so there a reading without one fails the run.
+    needs_high_water: bool,
+    /// Set by one such reading and never cleared.
+    missed: bool,
 }
 
 impl Peak {
-    fn record(&mut self, resident: u64, high_water: Option<u64>) {
-        self.resident = self.resident.max(resident);
-        self.high_water = self.high_water.max(high_water);
+    pub(super) fn new(needs_high_water: bool) -> Self {
+        Self {
+            needs_high_water,
+            ..Self::default()
+        }
+    }
+
+    /// Every reading of the host up to the boundary comes here, one that gets
+    /// no pair with the unlock's too, so that its high water is in the maximum.
+    pub(super) fn note(&mut self, reading: Option<Memory>) {
+        let high_water = reading.and_then(|m| m.high_water);
+        self.missed |= self.needs_high_water && high_water.is_none_or(|h| h == 0);
+        if let Some(memory) = reading {
+            self.resident = self.resident.max(memory.resident);
+            self.high_water = self.high_water.max(high_water);
+        }
+    }
+
+    /// A reading that counts as a sample.
+    pub(super) fn record(&mut self, memory: Memory) {
+        self.note(Some(memory));
         self.samples += 1;
     }
 
-    fn sample(&mut self, host: &Host) {
-        if let Some(memory) = host.memory() {
-            self.record(memory.resident, memory.high_water);
+    fn sample(&mut self, host: &Host) -> Option<Memory> {
+        let reading = host.memory();
+        match reading {
+            Some(memory) => self.record(memory),
+            None => self.note(None),
         }
+        reading
     }
 
-    /// End the load *after* the independent reads. Share this sample with
-    /// stress so that neither side can miss a peak at the boundary.
+    pub(super) fn samples(&self) -> u64 {
+        self.samples
+    }
+
+    #[cfg(test)]
+    pub(super) fn resident(&self) -> u64 {
+        self.resident
+    }
+
+    /// The load's last sample, shared with stress so that neither side can
+    /// miss a peak at the boundary. Gives it and the figure that the line
+    /// judges: the highest `VmHWM` read up to here (D104). `/proc`'s counters
+    /// are approximate, so no comparison of one with another refuses anything,
+    /// only a reading that is missing or zero.
     fn finish(&mut self, last: Option<Memory>) -> Result<(Memory, u64)> {
         let last = last.context("no host memory at the end of the load")?;
+        // Into the figures first, so that a run that fails keeps them.
+        self.record(last);
         ensure!(last.resident > 0, "no final resident reading");
-        if cfg!(target_os = "linux") {
-            let high = last.high_water.context("no final VmHWM")?;
-            ensure!(
-                high >= self.resident.max(last.resident) && Some(high) >= self.high_water,
-                "invalid final VmHWM"
-            );
-        }
-        self.record(last.resident, last.high_water);
-        // Linux R2 uses the kernel high water. A native smoke can supply
-        // a line on a system that offers only sampled RSS.
+        ensure!(!self.missed, "a host reading came without VmHWM (D104)");
+        // A native smoke can supply a line on a system that offers only
+        // sampled RSS.
         Ok((last, self.high_water.unwrap_or(self.resident)))
+    }
+
+    /// [`Self::finish`] after `reads`: the end check is part of the load, so
+    /// the last sample comes after it.
+    fn close<T>(
+        &mut self,
+        reads: impl FnOnce() -> T,
+        sample: impl FnOnce() -> Option<Memory>,
+    ) -> (T, Result<(Memory, u64)>) {
+        let seen = reads();
+        (seen, self.finish(sample()))
     }
 }
 
@@ -901,10 +958,11 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         instance: layout.instance()?,
         author: process::host_writer(&setup.meta)?.author,
     };
-    let mut peak = Peak::default();
+    // With `--attach`, nothing else ties the sampled process to the socket.
+    listens(&target, host.pid())?;
+    let mut peak = Peak::new(cfg!(target_os = "linux"));
     let (clients, initial) = open_clients(&plan, &target, &hot)?;
-    peak.sample(&host);
-    let at_start = host.memory();
+    let at_start = peak.sample(&host);
     let sh = worker::start(&plan.params, initial, plan.people + plan.agents);
     let stage = Stage {
         plan: &plan,
@@ -921,10 +979,9 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         let measured = (|| -> Result<Value> {
             ensure!(driven.failure.is_none(), "not run: the load failed");
             let before = still_connected(&mut driven.seats, &target, connections)?;
-            let mut record = joint.measure(&artifact, &mut host, |rss, high| {
-                peak.record(rss, high);
-                unlock_readings += 1;
-            })?;
+            let sampled = peak.samples();
+            let mut record = joint.measure(&artifact, &mut host, &mut peak)?;
+            unlock_readings = peak.samples() - sampled;
             let after = still_connected(&mut driven.seats, &target, connections)?;
             record["connections_before_unlock"] = json!(before);
             record["connections_after_unlock"] = json!(after);
@@ -960,14 +1017,14 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
             .build()?;
         runtime.block_on(bounded(verify(&target, &hot, &watched, &imports)))
     };
-    let (differ, imports_differ, check_error) = match &driven.failure {
+    let reads = || match &driven.failure {
         Some(_) => (None, None, None),
         None => match check() {
             Ok((differ, imports)) => (Some(differ), Some(imports), None),
             Err(e) => (None, None, Some(format!("{e:#}"))),
         },
     };
-    let boundary = peak.finish(host.memory());
+    let ((differ, imports_differ, check_error), boundary) = peak.close(reads, || host.memory());
     let host_cgroup = || attach.map(|pid| cgroup(&format!("/proc/{pid}/root")));
     let before_stress = host_cgroup();
 
@@ -1194,31 +1251,70 @@ mod tests {
     #[test]
     fn include_the_end_check_before_stress() {
         use super::{Memory, Peak};
-        let mut peak = Peak::default();
-        peak.record(9, Some(10));
+        let mut peak = Peak::new(true);
+        // An earlier RSS above every high water, as counters kept per CPU can
+        // read.
+        peak.record(Memory {
+            resident: 12,
+            high_water: Some(10),
+        });
         assert!(peak.finish(None).is_err());
-        assert!(peak.finish(Some(Memory::default())).is_err());
-        let mut last = Memory {
-            resident: 8,
-            high_water: None,
+        // A last reading that is refused still leaves its high water.
+        let mut refused = Peak::new(true);
+        let empty = Memory {
+            resident: 0,
+            high_water: Some(12),
         };
-        if cfg!(target_os = "linux") {
-            assert!(peak.finish(Some(last)).is_err());
-            last.high_water = Some(9);
-            assert!(peak.finish(Some(last)).is_err());
-            let impossible = Memory {
-                resident: 12,
-                high_water: Some(11),
-            };
-            assert!(peak.finish(Some(impossible)).is_err());
-        }
-        last.high_water = Some(11);
-        let (before, judged) = peak.finish(Some(last)).unwrap();
-        assert_eq!(peak.samples, 2);
-        assert_eq!(peak.resident, 9);
-        assert_eq!(peak.high_water, before.high_water);
+        assert!(refused.finish(Some(empty)).is_err());
+        assert_eq!(refused.high_water, Some(12));
+        // The sample is there only once the reads have run.
+        let read = std::cell::Cell::new(false);
+        let last = Memory {
+            resident: 8,
+            high_water: Some(11),
+        };
+        let ((), boundary) = peak.close(|| read.set(true), || read.get().then_some(last));
+        let (before, judged) = boundary.unwrap();
+        assert_eq!(before.high_water, Some(11));
+        // Judged is the highest VmHWM, not the higher RSS.
         assert_eq!(judged, 11);
+        assert_eq!(
+            (peak.resident, peak.high_water, peak.samples),
+            (12, Some(11), 2)
+        );
         assert_eq!(peak_line_verdict(Some(10), Some(judged)), "missed");
+        // A later reading below an earlier one refuses and lowers nothing.
+        let fallen = Memory {
+            resident: 8,
+            high_water: Some(9),
+        };
+        let (before, judged) = peak.finish(Some(fallen)).unwrap();
+        assert_eq!((before.high_water, judged), (Some(9), 11));
+    }
+
+    #[test]
+    fn every_host_reading_counts_and_one_without_vmhwm_fails_the_run() {
+        use super::{Memory, Peak};
+        let at = |high_water| Memory {
+            resident: 8,
+            high_water,
+        };
+        // A reading that is no sample, which no later one reaches, is judged.
+        let mut peak = Peak::new(true);
+        peak.note(Some(at(Some(12))));
+        assert_eq!(peak.samples(), 0);
+        assert_eq!(peak.finish(Some(at(Some(11)))).unwrap().1, 12);
+
+        for bad in [None, Some(at(None)), Some(at(Some(0)))] {
+            let mut peak = Peak::new(true);
+            peak.note(bad);
+            assert!(peak.finish(Some(at(Some(11)))).is_err(), "kept");
+            assert!(Peak::new(true).finish(bad).is_err(), "as the last");
+            // A system without the mark is judged by what it has.
+            let mut peak = Peak::new(false);
+            peak.note(bad);
+            assert_eq!(peak.finish(Some(at(Some(11)))).unwrap().1, 11);
+        }
     }
 
     #[test]

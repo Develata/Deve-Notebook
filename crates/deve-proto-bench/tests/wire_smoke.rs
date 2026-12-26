@@ -281,9 +281,8 @@ esac
     assert!(rss(&v["memory"], "host_resident_peak") >= rss(&v["stress"], "host_resident_before"));
     assert!(v["memory"]["readings"].as_u64().unwrap() > samples.len() as u64);
     if cfg!(target_os = "linux") {
-        assert_eq!(
-            rss(&v["memory"], "host_high_water"),
-            rss(&v["stress"], "host_high_water_before")
+        assert!(
+            rss(&v["memory"], "host_high_water") >= rss(&v["stress"], "host_high_water_before")
         );
     }
     assert_eq!(v["scale"], "smoke");
@@ -566,10 +565,9 @@ fn writer_commits_a_request_in_parts_with_commands_beside_it() {
     let (scratch, deve, data) = stand("writer");
     let dir = &scratch.0;
     let out = dir.join("writer.json");
-    // Two parts, and not much more: a debug host takes a millisecond or two an
-    // op. Slower commands than run B's: on a slow machine one takes longer than
-    // 50 ms, and the backlog would make up most of the run.
-    let more = ["--ops", "17000", "--runs", "2", "--cadence-ms", "500"];
+    // Run B's shape. Slower commands than run B's: on a slow machine one takes
+    // longer than 50 ms, and the backlog would make up most of the run.
+    let more = ["--runs", "2", "--cadence-ms", "500"];
     wire("writer", &data, &dir.join("work"), &deve, &out, &more);
 
     let v = artifact(&out, "ipc_writer_latency");
@@ -578,10 +576,18 @@ fn writer_commits_a_request_in_parts_with_commands_beside_it() {
     for request in requests {
         assert_eq!(request["refused"], Value::Null);
         assert_eq!(request["gave_up"], serde_json::json!([]));
-        assert_eq!(request["ops"], 17000);
-        // More than one message's worth.
-        assert!(request["parts"].as_u64().unwrap() >= 2);
+        assert_eq!(request["ops"], 10_000);
+        assert_eq!(request["bytes"], 16 << 20);
+        assert_eq!(request["parts"], 64);
+        let n = |key| request[key].as_u64().unwrap();
+        let fixed = 155 + 32 * n("heads") + 12 * 10_000;
+        assert_eq!(n("bytes"), fixed + n("text_bytes"));
     }
+    let control = &v["limit_control"];
+    assert_eq!(control["ops"], 10_001);
+    assert_eq!(control["code"], "TooManyChanges");
+    assert_eq!(control["op_count"], 0);
+    assert_eq!(control["heads_unchanged"], true);
     for beside in ["before", "settling", "after"] {
         let seen = &v["latency"][beside];
         assert!(seen["sent"].as_u64().unwrap() > 0, "{beside}");

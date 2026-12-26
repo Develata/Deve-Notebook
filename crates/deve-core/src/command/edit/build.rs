@@ -3,9 +3,21 @@
 //! envelope. Neither intermediate bodies nor chunk IDs accumulate.
 use super::{Change, compare::Changes};
 use crate::command::{Context, Decision, Plan, Recipe, graph::Graph, refuse};
-use deve_ledger::store::{Prepared, Result, StoreError};
+use deve_ledger::store::{Prepared, Result, StoreError, codec::Detail};
 use deve_model::{DocId, Frontier, Op, OpId, Payload, Target, code::Code, request::CommandBase};
 use std::{cell::RefCell, rc::Rc};
+
+/// Ops that one `doc.edit` plans, at most (D137). Undo, redo and signed
+/// entries have no such limit.
+const MAX_OPS: usize = 10_000;
+
+/// Whether a splice's `pos` plus the characters that it inserts is at or past
+/// `u32::MAX`. Below that every position of its chain fits `u32`, at a gap one
+/// past `pos` too. It guards positions only: what a replica holds is B5's to
+/// judge.
+fn past_the_position_guard(pos: u32, text: &str) -> bool {
+    u64::from(pos) + text.chars().count() as u64 >= u64::from(u32::MAX)
+}
 
 pub(in crate::command) struct Build<'a> {
     edits: Rc<Vec<Change<'a>>>,
@@ -116,6 +128,15 @@ impl<'a> Build<'a> {
         parents: Frontier,
         changes: Changes<'a>,
     ) -> Result<Decision<'a>> {
+        // A plain refusal, whatever the splices' order: a position that leaves
+        // `u32` would stop the writer.
+        if changes
+            .edits
+            .iter()
+            .any(|e| past_the_position_guard(e.pos, e.text))
+        {
+            return Ok(refuse(Code::CapacityExceeded, Detail::None));
+        }
         let mut graph = Graph::default();
         let witnesses = [grant, OpId(doc.0)].into();
         let auth_deps = graph.auth_deps(ctx.cut, &parents, &witnesses)?;
@@ -146,6 +167,13 @@ impl<'a> Build<'a> {
         let detail = changes.success();
         let mut cursor = Cursor::start(&plan);
         while cursor.remaining > 0 {
+            // Refused whole, before the first signature. At the host's 1 MiB a
+            // body only the first two ops can be too wide (G9): a later one has
+            // at most two parents and no `auth_deps`. So stopping here hides no
+            // earlier refusal.
+            if cursor.index == MAX_OPS {
+                return Ok(refuse(Code::TooManyChanges, Detail::None));
+            }
             let op = cursor.next(&plan)?;
             let id = match graph.build_bounded(ctx.cut, &op, true, plan.limit)? {
                 Ok(id) => id,
@@ -179,5 +207,21 @@ impl<'a> Build<'a> {
 
     pub(in crate::command) fn advance(&self, id: OpId) {
         self.cursor.borrow_mut().advance(self, id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::past_the_position_guard as past;
+
+    /// No test can build a base of four billion characters.
+    #[test]
+    fn the_position_guard_is_on_pos_plus_the_characters_inserted() {
+        assert!(!past(u32::MAX - 2, "a"));
+        assert!(past(u32::MAX - 1, "a"));
+        assert!(past(u32::MAX - 2, "🙂b"));
+        // One character of four bytes.
+        assert!(!past(u32::MAX - 2, "🙂"));
+        assert!(!past(0, ""));
     }
 }

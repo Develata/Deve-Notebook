@@ -12,7 +12,7 @@ source "$here/container-common.sh"
 # The host container's memory, and the line its peak is judged by (R2).
 # WIRE_MEMORY and WIRE_PEAK_LINE replace them for one run.
 MEMORY=${WIRE_MEMORY:-$wire_memory}
-PEAK_LINE=${WIRE_PEAK_LINE:-400000000}
+PEAK_LINE=${WIRE_PEAK_LINE:-$wire_peak_line}
 
 usage() {
     cat >&2 <<'USAGE'
@@ -27,7 +27,7 @@ Usage: run-wire-container.sh prepare REPO COMMIT TRACES NEW_DIR
   is no evidence.
   A run leaves its store in DIR/<run>/work: --from takes that directory.
   WIRE_MEMORY and WIRE_PEAK_LINE replace the container's memory and the peak
-  line, in bytes, for that run.
+  line, in bytes, for that run: a diagnosis, which publishes nothing.
   remove drops the image, the volume and any container left. The results in DIR
   stay.
 USAGE
@@ -122,8 +122,11 @@ run() {
     repo=$(jq -er .repo "$dir/run.json")
     image=$name:arm64
     evidence=$repo/target/acceptance/$commit/p6
-    [[ $mode != full ]] || refuse_published "$evidence" "$row"
-    [[ $mode != full ]] || refuse_published "$evidence/linux" "$joint"
+    local publishable=no
+    [[ $mode != full || $MEMORY != "$wire_memory" || $PEAK_LINE != "$wire_peak_line" ]] \
+        || publishable=yes
+    [[ $publishable != yes ]] || refuse_published "$evidence" "$row"
+    [[ $publishable != yes ]] || refuse_published "$evidence/linux" "$joint"
     owner_sha=$(on_volume "$image" sha256sum /usr/local/bin/key_evidence | cut -d' ' -f1)
     # The host takes CPUs 0 and 1: the driver needs others.
     cpus=$("${docker_cmd[@]}" info --format '{{.NCPU}}')
@@ -180,15 +183,25 @@ run() {
     finish
     trap - EXIT INT TERM
     # The artifact, and the store as the load left it, which runs B and C take
-    # with --from. The volume keeps them until both copies match.
-    local kept
-    copy_out "$image" "$id" "$out" "$row.json" "$joint.json" work/store/ledger.redb
-    [[ $kept != yes ]] || on_volume "$image" sh -ec 'rm -rf "$1"' sh "/data/$id"
+    # with --from. The store is copied only once the host has ended, or the run
+    # fails, and the volume keeps both until the copies match.
+    local kept whole ended=no store_sha=
+    ! ended_cleanly "$host/container-state.json" || ended=yes
+    copy_out "$image" "$id" "$out" "$row.json" "$joint.json"
+    whole=$kept
+    if [[ $ended = yes ]]; then
+        copy_out "$image" "$id" "$out" work/store/ledger.redb
+        [[ $kept = yes ]] || whole=no
+        store_sha=$copied
+    fi
+    [[ $ended != yes || $whole != yes ]] || on_volume "$image" sh -ec 'rm -rf "$1"' sh "/data/$id"
     if [[ $code != 0 ]]; then
         cat "$out/driver.log" >&2
         fail "$id: the driver failed with exit $code"
     fi
-    [[ $kept = yes ]] \
+    [[ $ended = yes ]] \
+        || fail "$id: the host did not end cleanly, see host/container-state.json; its store stays in /data/$id on the volume"
+    [[ $whole = yes ]] \
         || fail "$id: not all of the run could be copied out; copy /data/$id from the volume before remove"
 
     check_cgroup "$out/cgroup.txt" "$MEMORY" "$id"
@@ -201,12 +214,20 @@ run() {
     check_joint "$out/$row.json" "$out/$joint.json" "$owner_sha" linux
     jq -r '"peak line: \(.peak_line_verdict), host peak \(.memory.host_high_water) bytes"' \
         "$out/$row.json"
+    # Only of a run that passed: the digest that the store's copy was compared
+    # with. B and C take it from the published record.
+    echo "$store_sha" > "$out/store.sha256"
     if [[ $mode = full ]]; then
         "${docker_cmd[@]}" run "${platform[@]}" --rm \
             --mount "type=bind,src=$host,dst=/host,readonly" "$image" \
             wire host-check --host-evidence /host || fail "$id is no evidence"
-        publish "$evidence" "$row" "$out/$row.json" "$host"/* "$out/cgroup.txt" "$out/host.log"
-        publish "$evidence/linux" "$joint" "$out/$joint.json" "$host"/* "$out/$row.json" "$out/driver.log"
+        if [[ $publishable = yes ]]; then
+            publish "$evidence" "$row" "$out/$row.json" "$host"/* "$out/cgroup.txt" "$out/host.log" \
+                "$out/store.sha256"
+            publish "$evidence/linux" "$joint" "$out/$joint.json" "$host"/* "$out/$row.json" "$out/driver.log"
+        else
+            echo "$id is a diagnosis, at $MEMORY bytes and the line $PEAK_LINE: nothing is published"
+        fi
     fi
     echo "$id passed. Its results are in $out"
 }

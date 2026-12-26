@@ -79,6 +79,17 @@ fn status(heard: &Heard) -> Option<&'static str> {
     })
 }
 
+/// What the reader of a rejected receipt can do about it.
+fn advised(heard: &Heard) -> Option<&'static str> {
+    match heard {
+        Heard::Receipt(receipt, _) => match &receipt.state {
+            ReceiptState::Rejected(rejection) => Failure::advice(rejection.code),
+            ReceiptState::Committed => None,
+        },
+        _ => None,
+    }
+}
+
 /// What became of one entry, for the programs that asked for it.
 fn row(id: EntryId, state: &str) -> Object {
     Object::new().put("id", &id).put("state", state)
@@ -139,7 +150,7 @@ impl Work<'_, '_> {
                     continue;
                 };
                 let here = self.found.has(head.as_ref());
-                let (mut said, mut why) = (None, None);
+                let (mut said, mut why, mut advice) = (None, None, None);
                 if ask && here && failed.is_none() && matches!(state, State::Orphaned) {
                     match self.work(&mut work).await {
                         Ok(Worked {
@@ -149,6 +160,7 @@ impl Work<'_, '_> {
                         Ok(worked) => {
                             said = worked.heard.as_ref().and_then(status);
                             why = worked.heard.as_ref().and_then(rejected);
+                            advice = worked.heard.as_ref().and_then(advised);
                             if let (None, step::End::Open(open)) = (said, worked.end) {
                                 let open_for = Failure::open(open, &worked);
                                 match open {
@@ -162,7 +174,7 @@ impl Work<'_, '_> {
                     }
                 }
                 let code = why.map(|why| why.code);
-                self.listed(id, head.as_ref(), &state, said, code.as_deref())?;
+                self.listed(id, head.as_ref(), &state, said, code.as_deref(), advice)?;
                 rows.push(entry_row(id, head.as_ref(), &state, said, code.as_deref()));
             }
         }
@@ -197,6 +209,7 @@ impl Work<'_, '_> {
         state: &State,
         said: Option<&str>,
         code: Option<&str>,
+        advice: Option<&str>,
     ) -> Result<(), End> {
         let mut words = vec![name(state).to_owned(), id.to_string()];
         words.extend([said, code].into_iter().flatten().map(str::to_owned));
@@ -204,8 +217,10 @@ impl Work<'_, '_> {
         if let Some(head) = head.filter(|head| !self.found.has(Some(head))) {
             words.push(format!("at {}", line(&of_file(&head.instance))));
         }
-        self.output
-            .people(|out| writeln!(out, "{}", words.join(" ")))
+        self.output.people(|out| {
+            writeln!(out, "{}", words.join(" "))?;
+            advice.iter().try_for_each(|text| writeln!(out, "  {text}"))
+        })
     }
 
     async fn resend(mut self, journal: Option<Journal<'_>>, id: Option<EntryId>) -> Answer {

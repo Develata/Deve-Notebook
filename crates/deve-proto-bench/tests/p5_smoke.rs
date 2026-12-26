@@ -548,6 +548,9 @@ fn p5_peaks_smoke() {
     assert_eq!(v["cases"].as_array().unwrap().len(), 8);
     let c = case(&v, "committed_inserts");
     assert_eq!(c["event_admissions"], c["splices"]);
+    // One insert past what a `doc.edit` plans (D137), refused with no op.
+    assert_eq!(c["over_limit"]["splices"], 10_001);
+    assert_eq!(c["over_limit"]["receipt"]["pages"], 0);
     assert!(c["receipt"]["pages"].as_u64().unwrap() > 1);
     assert!(
         case(&v, "refused_splices")["receipt"]["pages"]

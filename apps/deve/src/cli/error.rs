@@ -237,6 +237,18 @@ impl Failure {
         Self::new(code.name(), "the host rejected the request")
     }
 
+    /// What the user can do about a rejection, where its code alone does not say. It is
+    /// said with the receipt, or with its status, on standard output, and nowhere else, so
+    /// a later run says it too and no run says it twice.
+    pub fn advice(code: Code) -> Option<&'static str> {
+        match code {
+            Code::TooManyChanges => {
+                Some("the edit takes more than 10,000 operations: send the change in parts")
+            }
+            _ => None,
+        }
+    }
+
     /// Whether a resend can still settle an entry that stays. Where it never can,
     /// [`open`](Self::open) says so and names `request abandon`.
     pub fn may_settle(open: Open, worked: &Worked) -> bool {

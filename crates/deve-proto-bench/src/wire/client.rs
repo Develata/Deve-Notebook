@@ -58,10 +58,13 @@ pub(super) struct Connected {
     pub author: ActorId,
     pub host_key: SignerKey,
     pub limits: Limits,
+    /// The process that listens on the socket, where the system names it.
+    pub peer: Option<i32>,
 }
 
 pub(super) async fn hello(target: &Target) -> Result<Connected> {
     let io = UnixStream::connect(&target.socket).await?;
+    let peer = io.peer_cred()?.pid();
     let instance = Bytes(target.instance.clone());
     let mut client = Client::connect(io, &HostLimits::default(), target.repo, instance).await?;
     let call = Call::Hello(Hello {
@@ -81,6 +84,7 @@ pub(super) async fn hello(target: &Target) -> Result<Connected> {
         author: author.context("the host's sessions have no author")?,
         host_key,
         limits,
+        peer,
     })
 }
 
