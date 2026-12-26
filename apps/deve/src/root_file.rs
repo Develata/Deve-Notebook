@@ -1,9 +1,8 @@
 //! The binary age wrapper for opaque root payloads (P4 §A.4).
 
-use std::ffi::CStr;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use age::secrecy::ExposeSecret;
@@ -121,6 +120,17 @@ pub enum RootFileError {
     /// [`UnlockOptions::until`] has passed.
     #[error("the time ran out")]
     Deadline,
+    /// The directory of the root file could not be made durable where it lies.
+    #[error("cannot make sure that the directory {} survives a power loss: {source}", path.display())]
+    Volatile {
+        /// The directory.
+        path: PathBuf,
+        /// The system's error.
+        source: io::Error,
+    },
+    /// The system has no random bytes for a new root.
+    #[error("the system has no random bytes: {0}")]
+    Random(#[source] io::Error),
     /// A root file filesystem operation failed.
     #[error("root file I/O failed: {0}")]
     Io(#[source] io::Error),
@@ -252,11 +262,13 @@ pub(crate) fn open_or_create_asking(
         }
         #[cfg(test)]
         crate::test_support::checkpoint("generating");
-        let payload = RootPayload::generate()?;
+        let payload = RootPayload::generate().map_err(RootFileError::Random)?;
         let bytes = payload.encode();
         let lock = write_temporary::<WRITE_LOG_N>(file, &bytes, passphrase.clone(), options)?;
         Ok((payload, bytes, lock))
     };
+    // Also for a file that is there: whoever made it may have died before this.
+    survives(path, &directory)?;
     directory.publish(
         options.until,
         &name,
@@ -295,6 +307,16 @@ fn find(path: &Path, expected: Option<RepoId>) -> Result<(Directory, bool), Init
         Err(error) if missing(&error) => Ok((directory, false)),
         Err(error) => Err(error.into()),
     }
+}
+
+/// The only root must not be lost with its directory, which may be new (D107).
+fn survives(path: &Path, directory: &Directory) -> Result<(), RootFileError> {
+    directory
+        .sync_name()
+        .map_err(|source| RootFileError::Volatile {
+            path: parent_directory(path).to_owned(),
+            source,
+        })
 }
 
 fn expected_payload(
@@ -372,7 +394,7 @@ pub fn restore(
     check_seal_input(&payload, &destination_passphrase)?;
     seal_in::<WRITE_LOG_N>(
         &destination_dir,
-        &destination_name,
+        destination,
         LeftoverTemps::Preserve,
         &payload,
         destination_passphrase,
@@ -392,7 +414,7 @@ pub(crate) fn restore_payload(
     let directory = open_parent(path)?;
     seal_in::<WRITE_LOG_N>(
         &directory,
-        &filename(path)?,
+        path,
         LeftoverTemps::Preserve,
         &payload,
         passphrase,
@@ -410,7 +432,7 @@ fn seal_at<const LOG_N: u8>(
     let directory = open_parent(path)?;
     seal_in::<LOG_N>(
         &directory,
-        &filename(path)?,
+        path,
         LeftoverTemps::Remove,
         payload,
         passphrase,
@@ -428,17 +450,20 @@ fn check_seal_input(payload: &[u8], passphrase: &Passphrase) -> Result<(), RootF
     Ok(())
 }
 
+/// Seal the file at `path`, whose open directory is `directory`.
 fn seal_in<const LOG_N: u8>(
     directory: &Directory,
-    name: &CStr,
+    path: &Path,
     leftovers: LeftoverTemps,
     payload: &[u8],
     passphrase: Passphrase,
     options: UnlockOptions,
 ) -> Result<(), RootFileError> {
+    let name = filename(path)?;
+    survives(path, directory)?;
     directory.publish(
         options.until,
-        name,
+        &name,
         leftovers,
         |file| {
             let existing = read(file, passphrase.clone(), options)?;

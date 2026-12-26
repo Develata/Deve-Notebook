@@ -601,6 +601,105 @@ fn a_restored_machine_adopts_its_repository() {
     });
 }
 
+/// O2: a repository that was adopted exists. If its ledger is lost, `init` makes no second one
+/// under its ID, also when the disk failed under the adoption.
+#[test]
+fn an_adopted_repository_is_never_begun_again() {
+    with_cli_within(LONG, async {
+        for step in [None, Some("root-published"), Some("adoption-published")] {
+            let f = round();
+            f.create(Default::default());
+            let mut adopt = owner(&f, &["init"], &["--adopt", &f.pin()]);
+            let config = configuration(&f);
+            let marker = config.join("repo.adopted");
+            match step {
+                None => {
+                    with_passphrase(&mut adopt);
+                    assert_eq!(tells(adopt).exit, 0);
+                    end_host(&f).await;
+                    assert_eq!(fs::read(&marker).unwrap(), f.repo.0);
+                }
+                Some(step) => {
+                    let passphrase = holding(PASS).into_raw_fd().to_string();
+                    adopt.args(["--json", "--passphrase-fd", &passphrase]);
+                    let at = config.clone();
+                    let made = common::writes::inside(&adopt, move |now| {
+                        if now == step {
+                            break_syncs(&at);
+                        }
+                    });
+                    let (exit, out) = made.join().unwrap();
+                    assert_eq!(exit, 1, "{step}: {out}");
+                    assert!(!config.join("repo.pin").exists(), "{step}");
+                    let kept = step == "adoption-published";
+                    assert_eq!(marker.exists(), kept, "{step}");
+                    if !kept {
+                        // No marker and no pin: nothing here knows of that repository.
+                        continue;
+                    }
+                }
+            }
+            for gone in ["ledger.redb", ""] {
+                let lost = f.store.join(gone);
+                match gone {
+                    "" => fs::remove_dir_all(&lost).unwrap(),
+                    _ => fs::remove_file(&lost).unwrap(),
+                }
+                let told = initialize(&f, &[]);
+                assert_eq!((told.exit, told.code()), (1, "LedgerLost"), "{told:?}");
+                assert!(!lost.exists() && !config.join("init.request").exists());
+            }
+        }
+    });
+}
+
+/// D107: the directory of the root file can be new, and the root is nowhere else. If it
+/// cannot be made durable where it lies, no root is made or restored, and the text names it.
+#[test]
+fn the_only_root_is_not_put_where_a_power_loss_takes_it() {
+    with_cli_within(LONG, async {
+        let f = round();
+        let from = root_path(&f);
+        let repo = f.pin();
+        let (passphrase, old) = (|| holding(PASS).into_raw_fd().to_string(), "--from");
+        for restore in [false, true] {
+            let keys = f.base.path().join(format!("keys-{restore}"));
+            common::private(&keys);
+            let file = keys.join("root.age");
+            let card = fs::File::create(f.base.path().join("card")).unwrap();
+            let card = card.into_raw_fd().to_string();
+            let new = passphrase();
+            let words: &[&str] = if restore {
+                &["root", "restore"]
+            } else {
+                &["init"]
+            };
+            let mut line = common::cli::in_places(&f, &root(&f), words, &["--json"]);
+            line.arg("--store").arg(&f.store).arg("--root").arg(&file);
+            line.args(["--passphrase-fd", &new]);
+            if restore {
+                line.args(["--repo", &repo, "--from-passphrase-fd", &passphrase()]);
+                line.arg(old).arg(&from);
+            } else {
+                line.args(["--card-fd", &card]);
+            }
+            let above = f.base.path().to_owned();
+            let made = common::writes::inside(&line, move |step| {
+                if step == "directory-above" {
+                    break_syncs(&above);
+                }
+            });
+            let (exit, out) = made.join().unwrap();
+            let told = common::writes::heard(exit, &out);
+            assert_eq!((told.exit, told.code()), (1, "KeyFileIo"), "{told:?}");
+            let message = told.last["error"]["message"].as_str().unwrap();
+            assert!(message.contains(keys.to_str().unwrap()), "{message}");
+            assert!(!file.exists());
+        }
+        assert!(!configuration(&f).join("repo.pin").exists());
+    });
+}
+
 /// A new place for one round of a test.
 fn round() -> Fixture {
     let f = Fixture::empty();
@@ -671,6 +770,7 @@ fn a_killed_init_is_finished_by_the_next() {
             "config-directory",
             "init-lock",
             "device-published",
+            "directory-above",
             "root-published",
             "pin-published",
             "store-directory",

@@ -266,6 +266,16 @@ impl Directory {
         }
     }
 
+    /// Make this directory's own name durable in the one above it, which is found from the
+    /// open directory: a path can be `.`, or lead through links.
+    #[cfg(feature = "owner")]
+    pub(crate) fn sync_name(&self) -> io::Result<()> {
+        let above = Self(self.open_at(c"..", libc::O_RDONLY | libc::O_DIRECTORY)?);
+        #[cfg(feature = "testkit")]
+        crate::steps::reached("directory-above");
+        above.sync()
+    }
+
     /// The same open directory once more.
     pub(crate) fn again(&self) -> io::Result<Self> {
         self.0.try_clone().map(Self)

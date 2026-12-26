@@ -1230,3 +1230,178 @@ fn kills_at_random_offsets_during_first_publication() {
         assert_eq!(open(&base.join("store"), &root(1)).ops().unwrap().len(), 1);
     }
 }
+
+/// Another configuration that adopted the repository of `p`.
+fn adopts(p: &Paths, base: &Path) -> Paths {
+    let mut other = Paths::new(base);
+    other.config = base.join("adopted");
+    let out = other.run(Mode::Adopt(p.pin()));
+    assert!(matches!(out, Ok(Initialized::Adopted { .. })), "{out:?}");
+    other
+}
+
+/// An adopted repository exists, so its configuration never begins one, whatever became of
+/// the store: a second ledger under the same ID could never be told from the first.
+#[test]
+fn an_adopted_configuration_never_begins_a_ledger() {
+    fixtures(2, 1);
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    let p = Paths::new(base);
+    created(p.create().unwrap());
+    let q = adopts(&p, base);
+    assert_eq!(fs::read(q.config.join("repo.adopted")).unwrap(), p.pin().0);
+    // Not one that made its own.
+    assert!(!p.config.join("repo.adopted").exists());
+
+    let refused = |expected: &str, what: &str| {
+        let (out, trace, signed) = trace_create(&q, false, false);
+        assert_eq!(out.unwrap_err().to_string(), expected, "{what}");
+        assert_eq!(
+            (trace.sends.len(), trace.card_calls, signed),
+            (0, 0, 0),
+            "{what}"
+        );
+        assert!(!q.config.join("init.request").exists(), "{what}");
+    };
+    refused("InitLedgerNotEmpty", "the ledger is there");
+    let away = base.join("away");
+    fs::rename(q.store.join("ledger.redb"), &away).unwrap();
+    refused("LedgerLost", "the ledger is gone");
+    assert!(!q.store.join("ledger.redb").exists());
+    let stays = base.join("stays");
+    fs::rename(&q.store, &stays).unwrap();
+    refused("LedgerLost", "the store is gone");
+    assert!(!q.store.exists());
+    fs::create_dir(&q.store).unwrap();
+    db(&q.store, &root(1)).close().unwrap();
+    refused("LedgerLost", "an empty ledger is there");
+    assert!(open(&q.store, &root(1)).identity_empty().unwrap());
+
+    // A request of its own goes on as before, also after its repository was adopted there.
+    fs::remove_dir_all(&q.store).unwrap();
+    fs::rename(&stays, &q.store).unwrap();
+    fs::rename(&away, q.store.join("ledger.redb")).unwrap();
+    p.run(Mode::Adopt(p.pin())).unwrap();
+    assert!(p.config.join("repo.adopted").exists());
+    let (out, trace, signed) = trace_create(&p, false, false);
+    created(out.unwrap());
+    assert_eq!((trace.sends.len(), signed), (0, 0));
+}
+
+/// The marker is there before the pin, so an adoption that failed or was killed is one too.
+/// Without it a pin looks like a creation that was stopped.
+#[test]
+fn an_adoption_that_was_stopped_begins_no_ledger_either() {
+    if let Some((scratch, _)) = test_support::worker() {
+        fixtures(2, 1);
+        let mut q = Paths::new(&scratch);
+        q.config = scratch.join("adopted");
+        q.run(Mode::Adopt(root(1).repo_id())).unwrap();
+        return;
+    }
+    for stage in ["adoption-published", "pin-published"] {
+        fixtures(2, 1);
+        let tmp = TempDir::new().unwrap();
+        let base = tmp.path();
+        let p = Paths::new(base);
+        created(p.create().unwrap());
+        let test =
+            "identity_tests::initialization::an_adoption_that_was_stopped_begins_no_ledger_either";
+        let mut child = Process::spawn(test, base, "adopts", stage, "");
+        wait(base, "adopts", stage);
+        assert!(!child.kill().success());
+        let mut q = Paths::new(base);
+        q.config = base.join("adopted");
+        assert_eq!(q.config.join("repo.pin").exists(), stage == "pin-published");
+        fs::remove_dir_all(&q.store).unwrap();
+        let out = q.create();
+        assert!(
+            matches!(out, Err(InitError::LedgerLost)),
+            "{stage}: {out:?}"
+        );
+        assert!(!q.store.exists());
+        // Another root is not its own.
+        let mut other = Paths::new(base);
+        other.config = q.config.clone();
+        other.root = base.join("another.age");
+        crate::root_file::seal(&other.root, &root(3).encode(), pass()).unwrap();
+        assert!(other.create().is_err());
+        assert!(!q.store.exists());
+    }
+
+    // It found no store, and then `init` makes none.
+    fixtures(2, 1);
+    let tmp = TempDir::new().unwrap();
+    let q = Paths::new(tmp.path());
+    crate::root_file::seal(&q.root, &root(1).encode(), pass()).unwrap();
+    for mode in [
+        Mode::Adopt(root(1).repo_id()),
+        Mode::Adopt(root(1).repo_id()),
+    ] {
+        let out = q.run(mode);
+        assert!(matches!(out, Err(InitError::LedgerLost)), "{out:?}");
+    }
+    let out = q.create();
+    assert!(matches!(out, Err(InitError::LedgerLost)), "{out:?}");
+    assert!(!q.store.exists());
+}
+
+/// The marker names the repository of its configuration, and no other file does it for it.
+#[test]
+fn a_marker_that_is_none_stops_both_modes() {
+    fixtures(2, 1);
+    let tmp = TempDir::new().unwrap();
+    let p = Paths::new(tmp.path());
+    created(p.create().unwrap());
+    let q = adopts(&p, tmp.path());
+    let marker = q.config.join("repo.adopted");
+    for bytes in [&[][..], &[7; 31], &[7; 33], &root(3).repo_id().0] {
+        fs::write(&marker, bytes).unwrap();
+        for out in [q.create(), q.run(Mode::Adopt(p.pin()))] {
+            assert!(
+                matches!(out, Err(InitError::RepoConfigCorrupt)),
+                "{bytes:?}: {out:?}"
+            );
+        }
+    }
+}
+
+/// D107: the only root lies in a directory that a power loss leaves where it is, before the
+/// pin says that there is one. That holds for a file that is found too: who made it may have
+/// been killed before.
+#[test]
+fn the_directory_of_the_root_file_is_durable() {
+    fixtures(2, 1);
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().to_owned();
+    let mut p = Paths::new(&base);
+    p.root = base.join("keys/root.age");
+    fs::create_dir(base.join("keys")).unwrap();
+    for round in 0..2 {
+        test_support::forget_synced();
+        let seen = std::rc::Rc::new(Cell::new(0));
+        let (count, base, root) = (seen.clone(), base.clone(), p.root.clone());
+        let check = move |stage: &str| {
+            if stage == "root-published" {
+                assert!(test_support::is_durable(&base, &root, round == 0));
+                count.set(count.get() + 1);
+            }
+        };
+        created(test_support::observed(check, || p.create()).unwrap());
+        assert_eq!(seen.get(), 1);
+        // As if the first run had been killed right after it made the root.
+        for name in ["init.request", "repo.pin", "repo.descriptor"] {
+            fs::remove_file(p.config.join(name)).unwrap();
+        }
+        fs::remove_dir_all(&p.store).unwrap();
+    }
+    // A restore makes it too.
+    test_support::forget_synced();
+    fs::create_dir(base.join("other")).unwrap();
+    let restored = base.join("other/root.age");
+    let options = UnlockOptions::STANDARD;
+    let pin = root(1).repo_id();
+    crate::root_file::restore(&p.root, &restored, pin, pass(), pass(), options).unwrap();
+    assert!(test_support::is_durable(&base, &restored, true));
+}

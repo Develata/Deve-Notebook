@@ -200,7 +200,8 @@ fn act(scratch: &Path) {
     fixtures(2, 1);
     let p = Paths::new(scratch);
     assert_eq!(p.recover().unwrap(), (p.pin(), 1));
-    assert!(is_durable(&p.config, &p.active().0, true));
+    // With the directory that it is in, which whoever made it may not have made durable.
+    assert!(is_durable(scratch, &p.active().0, true));
     created(p.create().unwrap());
 }
 

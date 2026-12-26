@@ -117,7 +117,7 @@ impl Failure {
             InitError::LedgerLost => Self::new(
                 "LedgerLost",
                 format!(
-                    "nothing is at {store:?}, where the repository was: restore it from a backup"
+                    "the ledger that was at {store:?} is gone, or nothing is in it: restore it from a backup"
                 ),
             ),
             InitError::IdentityConflict => IdentityConflict.into(),
@@ -358,7 +358,8 @@ impl From<RootFileError> for Failure {
             RootFileError::Lock(_) => "UnlockLockFailed",
             RootFileError::PathRefused(_) => "KeyPathRefused",
             RootFileError::Deadline => return Self::deadline(),
-            RootFileError::Io(_) => "KeyFileIo",
+            RootFileError::Random(error) => return Self::random(error),
+            RootFileError::Io(_) | RootFileError::Volatile { .. } => "KeyFileIo",
         };
         Self::new(code, text)
     }

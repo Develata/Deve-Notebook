@@ -8,7 +8,7 @@ use crate::{
     drill::Verified,
     identity_ipc::{HostError, HostPlace},
     identity_store::{Entry, IdentityStore, Opener, SeamError, SubmitError},
-    key_file::{Directory, LeftoverTemps, Refused, in_time, parent_directory},
+    key_file::{Directory, LeftoverTemps, Refused, in_time, sync_parent},
     paper_card::PaperCard,
     root_file::{self, Ask, InitRootError, UnlockOptions},
     root_payload::RootPayload,
@@ -179,7 +179,8 @@ pub enum InitError {
     /// The first grant cannot be frozen or sent on a nonempty ledger.
     #[error("InitLedgerNotEmpty")]
     InitLedgerNotEmpty,
-    /// Restore the missing ledger from backup.
+    /// Restore the ledger from backup: it is missing, or the store of a configuration that
+    /// adopted its repository has nothing in it.
     #[error("LedgerLost")]
     LedgerLost,
     /// Independent identities differ.
@@ -329,15 +330,18 @@ fn read_descriptor(bytes: &[u8]) -> Result<Descriptor, InitError> {
     })
 }
 
+/// The repository that a file of the configuration names.
+fn named(dir: &Directory, name: &CStr) -> Result<Option<RepoId>, InitError> {
+    let read = |bytes: Vec<u8>| {
+        let id = bytes.try_into().map_err(|_| InitError::RepoConfigCorrupt)?;
+        Ok(RepoId(id))
+    };
+    existing(dir, name, 32)?.map(read).transpose()
+}
+
 /// The pin and the descriptor of a configuration, as far as they were published.
 fn identity(dir: &Directory) -> Result<(Option<RepoId>, Option<Descriptor>), InitError> {
-    let pin = existing(dir, c"repo.pin", 32)?
-        .map(|b| {
-            b.try_into()
-                .map(RepoId)
-                .map_err(|_| InitError::RepoConfigCorrupt)
-        })
-        .transpose()?;
+    let pin = named(dir, c"repo.pin")?;
     let descriptor = existing(dir, c"repo.descriptor", 48)?
         .as_deref()
         .map(read_descriptor)
@@ -353,6 +357,11 @@ pub fn trusted_descriptor(config: &Path) -> Result<Option<Descriptor>, InitError
         Err(error) => Err(error.into()),
     }
 }
+
+/// The marker of an adoption: the ID that its owner gave. Whoever knows it knows a
+/// repository that exists, so nothing in this configuration begins one. It is there from
+/// before the pin, which alone looks like a creation that was stopped.
+const ADOPTED: &CStr = c"repo.adopted";
 
 /// The configuration has to survive the loss of the store.
 fn config_outside_store(places: &Locations<'_>) -> Result<(), InitError> {
@@ -431,9 +440,7 @@ fn open_new<O: Opener>(
         _ => {}
     }
     checkpoint("store-directory");
-    File::open(parent_directory(store))
-        .and_then(|parent| parent.sync_all())
-        .map_err(InitError::StoreIo)?;
+    sync_parent(store).map_err(InitError::StoreIo)?;
     let instance = realpath(store)?;
     let store = opener.create(&instance, &desc, pin)?;
     checkpoint("store-open");
@@ -529,17 +536,25 @@ pub(crate) fn run<O: Opener>(
     in_time(until)?;
     let dir = Directory::open_or_create_private(places.config)?;
     checkpoint("config-directory");
-    File::open(parent_directory(places.config))?.sync_all()?;
+    sync_parent(places.config)?;
     let _lock = dir.lock(c".init.lock", until)?;
     checkpoint("init-lock");
     config_outside_store(places)?;
     let (pin, descriptor) = identity(&dir)?;
+    let adopted = named(&dir, ADOPTED)?;
+    if let (Some(pin), Some(adopted)) = (pin, adopted)
+        && pin != adopted
+    {
+        return Err(InitError::RepoConfigCorrupt);
+    }
+    // An adoption that was stopped before the pin knows the repository already.
+    let known = pin.or(adopted);
     let chain = Chain::read(&dir)?;
     progress.resumed.set(chain.is_some());
     let adopt = matches!(mode, Mode::Adopt(_));
     let expected = match mode {
         Mode::Adopt(trusted) => {
-            if pin.is_some_and(|p| p != trusted)
+            if known.is_some_and(|known| known != trusted)
                 || (chain.as_ref()).is_some_and(|c| c.active().entry.repo() != trusted)
             {
                 return Err(InitError::IdentityConflict);
@@ -549,7 +564,7 @@ pub(crate) fn run<O: Opener>(
         Mode::Create { .. } if chain.is_some() && pin.is_none() => {
             return Err(InitError::RepoConfigCorrupt);
         }
-        Mode::Create { .. } => pin,
+        Mode::Create { .. } => known,
     };
     in_time(until)?;
     let key = if chain.is_some() && !adopt {
@@ -563,6 +578,10 @@ pub(crate) fn run<O: Opener>(
     let repo = root.repo_id();
     progress.repo.set(Some(repo));
     let descriptor = descriptor_of(&root);
+    if adopt {
+        publish(&dir, ADOPTED, &repo.0, until)?;
+        checkpoint("adoption-published");
+    }
     publish(&dir, c"repo.pin", &repo.0, until)?;
     checkpoint("pin-published");
     publish(
@@ -579,7 +598,7 @@ pub(crate) fn run<O: Opener>(
         until,
     };
     match mode {
-        Mode::Adopt(_) => adopted(opener, places, &at, chain.as_ref(), progress),
+        Mode::Adopt(_) => adopt_store(opener, places, &at, chain.as_ref(), progress),
         Mode::Create {
             person,
             device,
@@ -594,6 +613,7 @@ pub(crate) fn run<O: Opener>(
                     open_own(opener, places, &at, &chain, progress)?,
                     Start::Record(chain),
                 ),
+                None if adopted.is_some() => return Err(lost(opener, places, repo, progress)?),
                 None => {
                     in_time(until)?;
                     let (store, instance) = open_new(opener, places.store, descriptor, repo)?;
@@ -608,7 +628,26 @@ pub(crate) fn run<O: Opener>(
     }
 }
 
-fn adopted<O: Opener>(
+/// Why nothing begins in a configuration that adopted its repository: that one's ledger is
+/// lost, or it is there, and has a history.
+fn lost<O: Opener>(
+    opener: O,
+    places: &Locations<'_>,
+    repo: RepoId,
+    progress: &Progress,
+) -> Result<InitError, InitError> {
+    realpath(places.store)?;
+    let store = open_existing(opener, places.store, repo)?;
+    progress.reached.set(true);
+    let empty = store.empty()?;
+    store.close()?;
+    Ok(match empty {
+        true => InitError::LedgerLost,
+        false => InitError::InitLedgerNotEmpty,
+    })
+}
+
+fn adopt_store<O: Opener>(
     opener: O,
     places: &Locations<'_>,
     at: &Attached,
@@ -877,6 +916,7 @@ pub(crate) fn recover<O: Opener>(
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(InitError::InitNoRecord),
         opened => opened?,
     };
+    sync_parent(places.config)?;
     let _lock = dir.lock(c".init.lock", until)?;
     let chain = Chain::read(&dir)?.ok_or(InitError::InitNoRecord)?;
     progress.resumed.set(true);

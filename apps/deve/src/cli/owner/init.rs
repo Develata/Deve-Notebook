@@ -64,9 +64,15 @@ pub fn init(output: &mut Output<'_>, place: Place, key: RootFile, act: Act) -> A
     let exe = exe.map_err(Failure::host_io)?;
     let until = places.until.map(|until| until.into_std());
     let config = state::configuration(&places.root, &places.instance);
-    if !matches!(act, Act::RecoverRejected) {
-        // The configuration is made in a directory that a power loss cannot take away (D107).
-        StateRoot::open(&places.root)?.directory(CONFIGURATIONS)?;
+    // The configuration lies in a directory that a power loss cannot take away (D107). A
+    // recovery makes none.
+    match act {
+        Act::RecoverRejected => {
+            if let Some(root) = StateRoot::find(&places.root)? {
+                root.find_directory(CONFIGURATIONS)?;
+            }
+        }
+        _ => drop(StateRoot::open(&places.root)?.directory(CONFIGURATIONS)?),
     }
     state::below(&places.root, &config)?;
     places.check_device_dir()?;
@@ -278,4 +284,62 @@ fn finished(output: &mut Output<'_>, done: Initialized, resumed: bool) -> Answer
         }
     };
     Ok(Some(Box::new(result.value())))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{cli, test_support::traced};
+    use std::{
+        ffi::OsString,
+        fs::{self, DirBuilder, File},
+        io,
+        os::{fd::IntoRawFd, unix::fs::DirBuilderExt},
+    };
+
+    /// D107: a recovery makes no directory, and makes durable those that it finds, down to
+    /// the one of its records.
+    #[test]
+    fn a_recovery_makes_its_directories_durable_and_none_of_them() {
+        let scratch = tempfile::tempdir().unwrap();
+        let base = scratch.path().canonicalize().unwrap();
+        let private = |name: &str| {
+            let mut directory = DirBuilder::new();
+            directory.mode(0o700).create(base.join(name)).unwrap();
+        };
+        private("store");
+        fs::write(base.join("passphrase"), "public-p7-test").unwrap();
+        for (there, expected) in [
+            (&[][..], &[][..]),
+            (&["root"], &["parent-synced"]),
+            (
+                &["root/repos"],
+                &["parent-synced", "directory-synced", "root-synced"],
+            ),
+        ] {
+            there.iter().for_each(|name| private(name));
+            let given = File::open(base.join("passphrase")).unwrap().into_raw_fd();
+            let mut args: Vec<OsString> = vec!["init".into(), "--recover-rejected".into()];
+            args.extend(["--passphrase-fd".into(), given.to_string().into()]);
+            for (option, place) in [
+                ("--store", "store"),
+                ("--state-dir", "root"),
+                ("--root", "root.age"),
+            ] {
+                args.extend([option.into(), base.join(place).into()]);
+            }
+            let stages = traced(|| {
+                let exit = cli::run(cli::Env {
+                    args,
+                    exe: Ok("/usr/bin/false".into()),
+                    out: Box::new(io::sink()),
+                    err: Box::new(io::sink()),
+                    ..cli::Env::product()
+                });
+                assert_eq!(exit, 1);
+            });
+            assert_eq!(stages, expected);
+            let made = fs::read_dir(base.join("root")).map_or(0, Iterator::count);
+            assert_eq!(made, usize::from(there == ["root/repos"]));
+        }
+    }
 }
