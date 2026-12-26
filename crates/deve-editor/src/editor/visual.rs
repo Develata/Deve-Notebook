@@ -581,14 +581,16 @@ fn has_object(
     Ok(false)
 }
 
-/// Whether a caret is drawn at the same stop for both places. No two texts end in
-/// one place, since a step from there leads further on in the source. What they
-/// show says nothing: a blank line shows as little as the next one.
+/// Whether a caret for one place looks like the one for the other: at the same
+/// stop, and drawn there on the same side of a wrap or of a change of direction.
+/// No two texts end in one place, since a step from there leads further on in the
+/// source. What they show says nothing: a blank line shows as little as the next.
 fn looks_the_same(layout: &Layout<'_>, one: Place, other: Place) -> Result<bool, QueryError> {
     let stop = |place| {
         let passage = layout.passage(place)?;
         let end = passage.text.len();
-        Ok((passage.places(end..end)[1], passage.at))
+        let caret = layout.caret(place)?;
+        Ok((passage.places(end..end)[1], passage.at, caret.rect))
     };
     Ok(stop(one)? == stop(other)?)
 }

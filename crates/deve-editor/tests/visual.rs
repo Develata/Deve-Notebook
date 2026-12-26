@@ -6,8 +6,8 @@ use deve_editor::{
     Pos, Revision, RunId, Selection, Start, Text, Unit, VisualError,
 };
 use deve_render::{
-    Affinity, Layout, Length, Mode, Object, ObjectKind, Passage, Point, Pos as Place, QueryError,
-    Size, Stale, Stamp, Step, TextRevision,
+    Affinity, ExternalState, Layout, Length, Mode, Object, ObjectKind, Passage, Point,
+    Pos as Place, QueryError, Size, Stale, Stamp, Step, TextRevision,
 };
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
@@ -941,6 +941,35 @@ fn a_word_step_goes_by_what_is_displayed() {
     }
 }
 
+/// A diagram that cannot be drawn is shown as its source. That is text like any
+/// other, and no object as a whole.
+#[test]
+fn a_diagram_shown_as_its_source_is_text() {
+    for (source, heads) in [("A-->B", [15, 19, 26]), ("-->", [24, 24, 24])] {
+        let mut e = open(&format!("a\n\n```mermaid\n{source}\n```\n\nb"));
+        let mut p = Pane::new(&mut e, Mode::Preview);
+        e.select(0, Selection::caret(Pos(1)));
+        let s = p.update(&mut e);
+        // While it is drawn it is one word.
+        let on = Motion::Word(Direction::Forward);
+        e.move_visual(0, &p.view, &s, on, false).unwrap();
+        let end = 3 + 11 + source.len() as u32 + 4;
+        assert_eq!(e.selection().head, Pos(end), "{source}");
+
+        let id = e.frame().unwrap().document.id().clone();
+        let diagram = p.resources.externals(&id).next().unwrap();
+        p.resources
+            .set_external(diagram, ExternalState::Failed)
+            .unwrap();
+        e.select(0, Selection::caret(Pos(1)));
+        let s = p.update(&mut e);
+        for head in heads {
+            e.move_visual(0, &p.view, &s, on, false).unwrap();
+            assert_eq!(e.selection().head, Pos(head), "{source}");
+        }
+    }
+}
+
 /// The caret stands inside of an entity, and is drawn at the start of the text.
 /// A key that goes there moves nothing on screen. With the shift key it selects
 /// nothing then, and not a half of the entity.
@@ -998,10 +1027,20 @@ fn a_key_with_shift_goes_where_the_caret_would_be_seen_to_go() {
         Motion::Up,
         Motion::Down,
     ];
+    // The two sides of a wrap or of a change of direction are one place in the
+    // text and two on screen, also if hidden source lies between them.
+    let wrap = format!(
+        "{}**b**[t](u) &amp;{}",
+        "word ".repeat(11),
+        " word".repeat(11)
+    );
     let own = [
         "a\n\n\n\nb",
         "&eacute;&amp;\n\n&amp;",
         "**a**\n***\n\n\n**b**",
+        "ab **אב**[t](u)**אב** אב**c**",
+        "אב[t](u)אב **c** אב",
+        &wrap,
     ];
     let own = own.map(String::from).into_iter();
     let (mut moved, mut stayed) = (0, 0);
@@ -1018,7 +1057,8 @@ fn a_key_with_shift_goes_where_the_caret_would_be_seen_to_go() {
                     let head = e.frame().unwrap().selection.head;
                     ask(e, p, &s, |layout| {
                         let passage = layout.passage(head)?;
-                        Ok((ends(&passage), passage.at))
+                        let caret = layout.caret(head)?;
+                        Ok((ends(&passage), passage.at, caret.rect))
                     })
                 };
                 // A preview can show nothing at all.
@@ -1038,6 +1078,33 @@ fn a_key_with_shift_goes_where_the_caret_would_be_seen_to_go() {
                     assert_eq!(is, Selection { anchor: at, head }, "{what}");
                     moved += usize::from(head != at);
                     stayed += usize::from(head != to);
+                }
+            }
+            // A held key comes as far with the shift key as without it. Between
+            // lines of different directions `Left` and `Right` can go in circles.
+            for from in [Pos(0), e.view().end()] {
+                for key in keys {
+                    e.select(0, Selection::caret(from));
+                    let s = p.update(&mut e);
+                    let head = e.frame().unwrap().selection.head;
+                    if ask(&mut e, &mut p, &s, |layout| layout.caret(head)).is_none() {
+                        continue;
+                    }
+                    let mut last = |extend| {
+                        e.select(0, Selection::caret(from));
+                        let head = |e: &mut Editor| e.frame().unwrap().selection.head;
+                        for _ in 0..2 * text.len() + 10 {
+                            let before = head(&mut e);
+                            press(&mut e, &mut p, &s, key, extend);
+                            if head(&mut e) == before {
+                                let caret = ask(&mut e, &mut p, &s, |layout| layout.caret(before));
+                                return Some(caret.map(|caret| caret.rect));
+                            }
+                        }
+                        None
+                    };
+                    let (plain, extended) = (last(false), last(true));
+                    assert_eq!(plain, extended, "{text:?} {mode:?} {key:?} from {from:?}");
                 }
             }
         }
