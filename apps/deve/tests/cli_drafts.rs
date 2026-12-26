@@ -1120,7 +1120,7 @@ fn an_edit_of_too_many_changes_is_refused_and_kept() {
         // Once, with the receipt. The last line stays general.
         let (exit, out, err) = said(ask(&f, &["doc", "edit"], &args));
         assert_eq!(exit, 1, "{err}");
-        assert_eq!(out.matches(SPLIT).count(), 1, "{out}");
+        assert_eq!(advised(&out), 1, "{out}");
         assert!(!err.contains("in parts"), "{err}");
         assert_eq!(text(&mut peer, node(doc)).await, "old");
         let (_, help, _) = said(ask(&f, &["doc", "edit"], &["--help"]));
@@ -1129,7 +1129,12 @@ fn an_edit_of_too_many_changes_is_refused_and_kept() {
 }
 
 /// What people are told beside a receipt that says `TooManyChanges` (D137).
-const SPLIT: &str = "\n  the edit takes more than 10,000 operations: send the change in parts\n";
+const SPLIT: &str = "  the edit takes more than 10,000 operations: send the change in parts";
+
+/// How often `out` says it. Two such lines in a row count as two.
+fn advised(out: &str) -> usize {
+    out.lines().filter(|line| *line == SPLIT).count()
+}
 
 /// D137: a refusal that only a later run is told of says what to do, as a first one does.
 #[test]
@@ -1152,12 +1157,13 @@ fn a_recovered_refusal_of_too_many_changes_says_what_to_do() {
         let (exit, out, err) = said(ask(&f, &["request", "list"], &["--status"]));
         assert_eq!(exit, 0, "{err}");
         assert!(out.contains("rejected TooManyChanges"), "{out}");
-        assert_eq!(out.matches(SPLIT).count(), 1, "{out}");
+        assert_eq!(advised(&out), 1, "{out}");
+        assert!(!err.contains("in parts"), "{err}");
         assert_eq!(entries(&f).len(), 1);
         let (exit, out, err) = said(ask(&f, &["doc", "edit"], &args));
         assert_eq!(exit, 1, "{err}");
         assert!(err.contains("RecoveredPending"), "{err}");
-        assert_eq!(out.matches(SPLIT).count(), 1, "{out}");
+        assert_eq!(advised(&out), 1, "{out}");
         assert!(!err.contains("in parts"), "{err}");
         assert!(entries(&f).is_empty());
     });
@@ -1192,7 +1198,7 @@ fn a_resend_says_what_to_do_about_a_later_refusal_too() {
         assert_eq!(exit, 1, "{err}");
         assert!(err.contains("OutOfRange"), "{err}");
         assert!(out.contains("rejected as TooManyChanges"), "{out}");
-        assert_eq!(out.matches(SPLIT).count(), 1, "{out}");
+        assert_eq!(advised(&out), 1, "{out}");
         assert!(!err.contains("in parts"), "{err}");
     });
 }

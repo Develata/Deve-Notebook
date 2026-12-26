@@ -220,6 +220,8 @@ mod tests {
         assert!(!past(u32::MAX - 2, "a"));
         assert!(past(u32::MAX - 1, "a"));
         assert!(past(u32::MAX - 2, "🙂b"));
+        // One character of four bytes.
+        assert!(!past(u32::MAX - 2, "🙂"));
         assert!(!past(0, ""));
     }
 }
