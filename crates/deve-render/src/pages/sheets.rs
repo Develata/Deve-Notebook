@@ -1,6 +1,6 @@
 //! Arrangement of the sheets. No cut depends on this geometry.
 
-use super::{Breaks, Jump, Map, Paper, Part, breaks::Piece};
+use super::{Breaks, Map, Paper, Part, breaks::Piece};
 use crate::{
     Point, Rect, Size,
     block::{Units, length},
@@ -10,11 +10,13 @@ pub(crate) struct Sheets {
     pub paper: Paper,
     pub breaks: Breaks,
     pub offset: [f64; 2],
-    pub jump: Option<Jump>,
     pub exact: bool,
     /// The number table, as of update. Reading ahead must not change an answer.
     pub numbered: bool,
     pub viewport: Size,
+    /// How many screens on each side are laid out: so many that the line
+    /// nearest to a point on screen is among them.
+    pub reach: f64,
     #[cfg(test)]
     pub visits: usize,
     #[cfg(test)]
@@ -26,13 +28,13 @@ impl Sheets {
         Self {
             paper,
             viewport,
+            reach: 1.0,
             #[cfg(test)]
             visits: 0,
             #[cfg(test)]
             passes: 0,
             breaks: Breaks::new(paper.height()),
             offset: [0.0, 0.0],
-            jump: None,
             exact: false,
             numbered: false,
         }
@@ -134,31 +136,15 @@ impl Sheets {
         })
     }
 
-    /// In a narrow viewport a gap between rows or columns can fill the
-    /// whole screen. Keep the adjacent sheets for hits, even in the empty
-    /// space at the end of the last row.
+    /// The sheets that are laid out.
     pub fn near(&self) -> impl Iterator<Item = u32> + use<'_> {
-        let visible = self.window(1.0);
-        let gap = self.viewport.width() > 0.0
-            && self.viewport.height() > 0.0
-            && self.window(1.0).next().is_none();
-        let [dx, dy] = self.pitch();
-        let [x, y] = self.offset;
-        let col = (x / dx) as u32;
-        let row = (y / dy) as u32;
-        let cols = self.columns();
-        let count = self.breaks.count();
-        let nearby = gap
-            .then_some(row)
-            .into_iter()
-            .flat_map(move |row| row.saturating_sub(1)..=row.saturating_add(1).min(self.rows() - 1))
-            .flat_map(move |row| {
-                let start = row * cols;
-                let last = cols.min(count - start) - 1;
-                let first = col.min(last);
-                start + first..=start + first.saturating_add(1).min(last)
-            });
-        visible.chain(nearby)
+        self.window(self.reach)
+    }
+
+    /// Whether there are sheets that are not laid out, if any shall be.
+    pub fn has_more(&self) -> bool {
+        let is_shown = self.viewport.width() > 0.0 && self.viewport.height() > 0.0;
+        is_shown && self.near().count() < self.breaks.count() as usize
     }
 
     /// The blocks of the sheets that are laid out, in the order of the text

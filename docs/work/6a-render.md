@@ -224,7 +224,7 @@ pub struct ScrollState {
 - **One line stays where it is:** the line of the main selection's head while it is on screen, otherwise the first visible one. Heights far away are estimates, and an absolute position would jump when one is corrected; the spike did so. Reveals, previews, late sizes, changes by others and corrected heights all move the other lines around this one. It moves only by `Scroll`, when its text is deleted (then to the place the deletion left), or at the ends of the document.
 - **It follows the edits** by `Document::map` with `After`. If the way is too long, `Report::anchor` says `Reset`: the view then shows the line that has the old offset, cut to the length of the text. A host that knows better sends `To`.
 - **A hidden pane** needs no layout. `follow` moves its anchor along and drops its layout, in O(replacements since the last call); the next `update` makes a new one. A host that calls it now and then never sees a `Reset`; one that does not may see it after 8,192 changes.
-- **A jump to a page** goes where the page is by what is known. `jump` is `Pending` until its place is exact, and the view keeps the top of that page in place while `advance` finds the breaks above. Then it is `Arrived`, or `NoSuchPage` if the document turns out to be shorter; the last page is shown in that case. Any other movement ends the jump. A page is not an error of the call, because a host cannot know the count before it is exact.
+- **A jump to a page** goes where the page is by what is known. `jump` is `Pending` until its place is exact, and the view keeps the top of that page in place while `advance` finds the breaks above. Then it is `Arrived`, or `NoSuchPage` if the document turns out to be shorter; the last page is shown in that case. The view goes there once: from then on one line stays as always, also if another text changes what is on that page. `jump` goes on to say how it ended until the next movement. That also ends one that is pending; another text area or other settings do not. A page is not an error of the call, because a host cannot know the count before it is exact.
 
 ### What is revealed
 
@@ -402,7 +402,7 @@ pub struct Link<'a> { pub range: Range<usize>, pub class: TargetClass, pub targe
 
 - **"Not laid out", "not broken yet" and "nothing there" are different answers** in every query. The first group can meet a place without a layout and says so; the second is about the viewport and has an answer for every input. No query lays out, and none guesses.
 - **A `Need` is the question itself,** with its stamp. `prepare` lays out until the question has an answer, also if it leads over several blocks that show nothing. So the same query under the same stamp then succeeds, and one round is enough. What is prepared stays at least until the next `update`. It costs the block of the place, for `step` and `snap` also the ones after it up to the next stop, and for `paint_page` those of one page. It never looks for page breaks: that can take the whole document, so it is `advance`'s, in portions, and the answer until then is `NotBroken`.
-- **`hit` takes every point.** One outside the text goes to the nearest line and there to the nearest stop.
+- **`hit` takes every point.** One outside the text goes to the nearest line and there to the nearest stop. If no sheet on screen has a line, as when a preview fills one, that line is on the nearest sheet that has.
 - **`caret` outside the screen** gives the rectangle where it would be. `exact` is false while a height between it and the screen is an estimate or, in `Pages`, a break. To bring it on screen, the host sends `Scroll::To`.
 - **`Caret::x` is about the text and not about the screen.** It counts from the left edge of the text area in which the place stands: that of its page in `Pages`, that of the flow in `Scroll`. All pages have the same one. So it is right also where `rect` is not exact, and no pan, zoom or change of the column changes it. The editor keeps the one from before the first key and gives it to each `Up { x }` and `Down { x }`.
 - **`rects`** gives the visible part of a range, so an empty result means that nothing of it is on screen.
@@ -1490,8 +1490,9 @@ at that block. The next unchanged block with the same input ends it, even
 if every page number after it changed. A new width discards the layout.
 Columns, zoom, gap and pan change only where each sheet stands.
 The view keeps the layouts of visible sheets and about one screen on
-each side for keyboard movement. A gap that fills the viewport takes
-its hits from the nearest sheets. For each run of adjacent sheets in
+each side for keyboard movement. If nothing on screen has a line, it doubles
+that distance until it goes one screen beyond the nearest line, which then
+answers a hit. For each run of adjacent sheets in
 this window the view finds the first estimate by index and fills from
 there with the new measurements. The old index still locates other
 columns. Reflow reconciles the provisional cuts before the next lookup.
@@ -1515,7 +1516,7 @@ bound the layouts it holds.
 from there to the viewport. The queries, previews and display list use
 that map. Inverting it gives the local point for a hit. Vertical movement
 keeps x in the unzoomed text area. `paint_page` maps just that page to
-its own paper, without the screen arrangement. A jump follows its page
+its own paper, without the screen arrangement. A pending jump follows its page
 through successive estimates while the scroll request is `Keep` and no
 pointer is down.
 A jump arrives when the start is known. An image later on the page

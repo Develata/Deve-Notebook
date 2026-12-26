@@ -2,6 +2,7 @@
 
 mod clip;
 mod held;
+mod jumps;
 mod overhang;
 mod smash;
 
@@ -445,7 +446,7 @@ fn reflow_after_edits_agrees_with_a_new_view_in_each_mode() {
         }]);
         p.update(Scroll::Keep);
         p.finish();
-        let pages = p.update(Scroll::Keep).scroll.pages.unwrap();
+        let pages = p.update(Scroll::Page(0)).scroll.pages.unwrap();
         assert!(pages.exact);
         p.view.assert_sound();
         let answers: Vec<_> = (0..pages.count)
@@ -915,6 +916,58 @@ fn a_hit_in_a_gap_takes_the_nearer_line_even_when_the_paper_is_offscreen() {
         let at = layout.hit(point(12.0, y)).at;
         assert_eq!(layout.line(at).unwrap().text, text);
     }
+    // Two screens further there is still no paper.
+    pane.size = Size::new(120.0, 1.0).unwrap();
+    for (y, text) in [(3.0, "second"), (2.0, "third")] {
+        pane.update(by(y));
+        let layout = pane.show();
+        let at = layout.hit(point(12.0, 0.0)).at;
+        assert_eq!(layout.line(at).unwrap().text, text);
+    }
+}
+
+/// A preview alone on a sheet has no line that a caret could go to. The nearest one
+/// can be on a sheet more than one screen away.
+#[test]
+fn a_hit_on_a_sheet_without_a_line_goes_to_the_nearest_sheet_that_has_one() {
+    let row = "| a | b |\n|---|---|\n";
+    let text = format!("{row}{}\n\nend", "| c | d |\n".repeat(3));
+    let open = |height| {
+        let mut pane = Pane::new(&text, Mode::Live, 60.0, height);
+        pane.settings.table = crate::TableSource::Whole;
+        pane.settings.flow = paper(100.0, 104.0, 1, 1.0);
+        pane.selections = vec![caret(after(3))];
+        pane.update(Scroll::Keep);
+        pane.finish();
+        pane
+    };
+    let mut all = open(600.0);
+    all.update(Scroll::Page(0));
+    let at = all.show().companion().unwrap().rect.y;
+    let sheet = all.show().page(1).unwrap().rect;
+    assert!((sheet.y..sheet.y + sheet.height).contains(&at));
+    let mut found = std::collections::BTreeSet::new();
+    // With the second height one of both lines is just laid out where the other is nearer.
+    for (height, y) in [10.0, 36.0]
+        .map(|h| (0..=108).map(move |y| (h, y)))
+        .into_iter()
+        .flatten()
+    {
+        let mut pane = open(height);
+        pane.update(Scroll::Page(1));
+        pane.update(by(y as f32));
+        let top = pane.show().page(1).unwrap().rect.y;
+        for y in [0.5, height - 0.5] {
+            // Beside the text area, so that it is not on the preview.
+            let hit = pane.show().hit(point(2.0, y)).at;
+            let same = point(2.0, y - top + sheet.y);
+            assert_eq!(hit, all.show().hit(same).at, "{y} from {top}");
+            found.insert(hit.offset);
+        }
+    }
+    // The end of the table and the line after it.
+    assert_eq!(found.len(), 2);
+    assert!(!found.contains(&0));
 }
 
 #[test]

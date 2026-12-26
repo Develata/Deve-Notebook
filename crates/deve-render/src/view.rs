@@ -22,7 +22,7 @@ use crate::{
     heights::{Heights, Stretch},
     math::Definitions,
     numbers::{List, Numbers, Table},
-    pages::{Cuts, Flow, Sheets},
+    pages::{Cuts, Flow, Jump, Sheets},
     preview::Picture,
     query::{Layout, Need, Spot},
     resources::Resources,
@@ -130,6 +130,8 @@ pub struct View {
     listed: Option<TextRevision>,
     heights: Heights,
     pub(crate) sheets: Option<Sheets>,
+    /// The last page that was asked for, until the next movement.
+    jump: Option<Jump>,
     /// What the height of a block was found with. If that is an estimate, no
     /// numbers and no images.
     bases: Vec<Basis>,
@@ -197,6 +199,7 @@ impl View {
             revision: doc.revision(),
             settings: None,
             sheets: None,
+            jump: None,
             book: None,
             viewport: Size::default(),
             area: (0.0, 0.0),
@@ -741,7 +744,7 @@ impl View {
         let width = room.min(metrics.column.get());
         let area = match input.settings.flow {
             Flow::Scroll => {
-                self.sheets = None;
+                (self.sheets, self.jump) = (None, None);
                 ((wide - width) * 0.5, width)
             }
             Flow::Pages(paper) => {

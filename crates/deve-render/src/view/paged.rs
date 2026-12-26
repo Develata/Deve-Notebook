@@ -6,7 +6,7 @@ use crate::{
     Align, Document, Jump, JumpState, Mode, Pages, Point, Resources, Scroll, ScrollState, Size,
     block::{Guess, Units, length, units},
     heights::Stretch,
-    pages::Map,
+    pages::{Map, Part},
 };
 
 impl View {
@@ -50,7 +50,7 @@ impl View {
                     count: s.breaks.count(),
                     exact,
                 }),
-                jump: s.jump,
+                jump: self.jump,
             },
             None => ScrollState {
                 content: Size::of(self.viewport.width(), length(total.height)),
@@ -62,6 +62,19 @@ impl View {
         }
     }
 
+    /// The page that an update goes to. One that was asked for before and is not
+    /// exact yet waits while the pointer is down. Nothing else says so.
+    fn goal(&self, scroll: Scroll) -> Option<u32> {
+        match scroll {
+            Scroll::Page(page) => Some(page),
+            Scroll::Keep if self.press.is_none() => {
+                let pending = |jump: &Jump| jump.state == JumpState::Pending;
+                self.jump.filter(pending).map(|jump| jump.page)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn place_pages(
         &mut self,
         doc: &Document,
@@ -70,15 +83,14 @@ impl View {
         stay: Stay,
         without_anchor: bool,
     ) {
-        let sheets = self.sheets.as_ref().expect("paged flow");
-        let (old, previous) = (sheets.offset, sheets.jump);
-        // One that is pending goes on when the pointer is up.
-        let waiting = previous.filter(|_| scroll == Scroll::Keep && self.press.is_some());
-        let jump = match scroll {
-            Scroll::Page(n) => Some(n),
-            Scroll::Keep if waiting.is_none() => previous.map(|j| j.page),
-            _ => None,
-        };
+        let previous = self.jump;
+        let goal = self.goal(scroll);
+        if scroll != Scroll::Keep {
+            self.jump = None;
+        }
+        let sheets = self.sheets.as_mut().expect("paged flow");
+        sheets.reach = 1.0;
+        let old = sheets.offset;
         let anchor = match scroll {
             Scroll::To { at, align } => Stay {
                 at,
@@ -88,7 +100,7 @@ impl View {
             _ => stay,
         };
         let target = if !self.slots.is_empty()
-            && jump.is_none()
+            && goal.is_none()
             && (!without_anchor || matches!(scroll, Scroll::To { .. }))
         {
             let (block, y, h) = self.line_of(doc, res, anchor.at);
@@ -112,9 +124,8 @@ impl View {
             s.breaks.refresh(&self.heights);
             s.exact = exact;
             s.numbered = numbered;
-            s.jump = waiting;
             let [mut x, mut y] = old;
-            if let Some(page) = jump {
+            if let Some(page) = goal {
                 let n = page.min(s.breaks.count() - 1);
                 let state = if page != n {
                     if exact {
@@ -131,7 +142,7 @@ impl View {
                 } else {
                     JumpState::Pending
                 };
-                s.jump = Some(Jump { page, state });
+                self.jump = Some(Jump { page, state });
                 let origin = s.origin(n);
                 x = origin[0];
                 y = origin[1];
@@ -186,11 +197,34 @@ impl View {
                     self.lay(doc, res, block);
                 }
             }
-            break;
+            if self.has_near_line() {
+                break;
+            }
+            self.sheets.as_mut().expect("paged flow").reach *= 2.0;
         }
         let sheets = self.sheets.as_ref().expect("paged flow");
         self.top = units(sheets.offset().y());
-        self.is_news |= old != sheets.offset || previous != sheets.jump;
+        self.is_news |= old != sheets.offset || previous != self.jump;
+    }
+
+    /// Whether what is laid out reaches one screen further than the nearest line,
+    /// so that this one answers a hit, or is the whole text.
+    fn has_near_line(&self) -> bool {
+        let s = self.sheets.as_ref().expect("paged flow");
+        let extra = (s.reach - 1.0) as f32 * s.viewport.height();
+        let mut near = s.near().flat_map(|n| s.parts(n, false));
+        near.any(|part| self.has_line(part, extra)) || !s.has_more()
+    }
+
+    /// Whether a line of this part of a block is laid out, and at most this far
+    /// above or below the screen.
+    fn has_line(&self, Part { block, map }: Part, extra: f32) -> bool {
+        let lines = self.laid(block).map_or(&[][..], |laid| &laid.lines);
+        lines.iter().any(|line| {
+            (map.start..map.end).contains(&line.top)
+                && map.at(line.top) < self.viewport.height() + extra
+                && map.at(line.top + line.height) > -extra
+        })
     }
 
     /// Fill each run of sheets from its first unseen block using the
