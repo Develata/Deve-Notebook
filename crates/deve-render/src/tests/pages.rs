@@ -1,5 +1,6 @@
 //! Breaks as a reader and an editor see them.
 
+mod clip;
 mod held;
 mod overhang;
 
@@ -275,6 +276,11 @@ fn pixels(pane: &Pane, list: &DisplayList) -> Vec<u8> {
     bytes
 }
 
+/// The mask of a clip adds up to one step of rounding.
+fn is_near(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= 1)
+}
+
 #[test]
 fn an_export_has_its_own_paper_and_matches_the_pixels_of_a_whole_sheet() {
     let mut pane = Pane::new("a\nb\nc\nd", Mode::Source, 170.0, 52.0);
@@ -291,7 +297,7 @@ fn an_export_has_its_own_paper_and_matches_the_pixels_of_a_whole_sheet() {
             .any(|c| c == pane.settings.palette.code || c == pane.settings.palette.text)
     );
     for (row, one) in all.chunks_exact(4 * 170).zip(second.chunks_exact(4 * 80)) {
-        assert_eq!(one, &row[4 * 90..]);
+        assert!(is_near(one, &row[4 * 90..]));
         assert!(row[4 * 80..4 * 90].iter().all(|v| *v == 0));
     }
     pane.settings.flow = paper(60.0, 32.0, 1, 1.75);

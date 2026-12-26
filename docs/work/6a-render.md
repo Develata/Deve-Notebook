@@ -440,6 +440,14 @@ Paper, margins, columns, gap and zoom are settings. Columns, zoom and scrolling 
 
 `DisplayList` is one batch of flat arrays: glyph runs, glyphs, rectangles, paths, external rectangles, and the order to paint them. The caller keeps the value and its memory from frame to frame. It has two layers, **backgrounds** and **content**: the host paints the first, then its own selections and marks from `rects`, then the second, then the caret. Colours are already resolved from the palette. An external rectangle carries its `ExternalId`.
 
+**Clips (D139).** In `Pages` the ink of one sheet never reaches another sheet or the gap between them. The list says so by itself: `Draw::Clip(i)` stands in the order of both layers, before what belongs to a sheet. Every painter, the host's own too, does this:
+
+- Each layer begins with the viewport as its clip.
+- `Draw::Clip(i)` paints nothing. From there on, everything of this layer goes only inside of `rectangles()[i].rect` and the viewport, up to the next `Clip`, which replaces it.
+- That holds for the host's pixels of a `Draw::External` too. A host that paints these apart from the order takes the last `Clip` before each.
+
+What the host adds between the layers needs no clip, since `rects` are inside of their sheet. A float stands over all sheets, after a `Clip` with the whole viewport. A list of `Scroll` or of `paint_page` has none.
+
 `raster::draw(&DisplayList, &mut Resources, Target)` paints a layer with tiny-skia into the host's `&mut [u8]`. A host with its own painter reads the arrays instead.
 
 ### Fonts
@@ -1339,9 +1347,8 @@ invalidates a moved drawing even if the owner is unchanged.
 An unmeasured block has no known ink. For a colour bitmap with unknown
 extent, the extra allowance reaches only through the laid-out margin.
 In page flow each line or complete table band belongs to one sheet.
-Only that sheet submits its formulas. The viewport still clips the list
-as a whole. Ink can reach into the gap between sheets. Per-sheet clipping
-for the two painters remains an open decision.
+Only that sheet submits its formulas, and its clip keeps their ink on it
+("Painting", D139).
 
 **Colours.** `Settings::palette` supplies straight RGBA bytes. A change gives
 a new stamp and keeps the layout. A colour written in a formula stays as
@@ -1365,7 +1372,10 @@ The raster reads outlines in those files with skrifa. Position, colour,
 synthetic slant and emboldening enter at draw time. A colour glyph uses
 Swash at the requested pixel size rounded up, at most 512 pixels per em
 for the intermediate bitmap. The surface still uses the requested scale.
-A larger surface than the viewport needs one byte per pixel for the clip.
+A clip that is smaller than the surface needs one byte per pixel, in one
+buffer for all clips of a layer. A new clip costs its own pixels and those
+of the one before. The papers of all sheets are painted before the first
+clip, so that no edge of a paper is cut twice.
 External pixels remain the host's. A host using the raster can supply them
 after the selection and before the content, leaving the float on top.
 
@@ -1410,6 +1420,14 @@ the same rule, or make a jump disagree with a one-pixel round trip.
 All three passed after the correction. A separate control limits retained
 owners with colour glyphs. On macOS the package passed 431 regular tests
 with 15 ignored. Formatting and both host and Linux-target clippy passed.
+
+**Clips, 2026-12-26 (D139).** `tests/pages/clip.rs` has a painter of its
+own, which knows only the text under "Painting" and makes a box of each
+glyph, path and image. With it every sheet on screen is, pixel by pixel,
+the sheet of `paint_page`, and nothing is painted in a gap: two cases by
+hand and 60 random pages in one to three columns. The built-in painter
+does the same up to one row of tiny-skia's four rows of samples, since a
+sheet lies elsewhere on the surface. The tests failed before.
 Independent code review of the press correction found no further blocker
 in that scope. These checks leave device input, page clipping and the
 formal 6a resource measurements open.

@@ -117,7 +117,7 @@ impl Glyphs {
 impl Canvas<'_> {
     pub(super) fn glyphs(&mut self, run: &GlyphRun, glyphs: &[Glyph], res: &mut Resources) {
         let paint = paint(run.color);
-        let mask = self.mask.as_ref();
+        let mask = self.clip.mask();
         let face = run.face;
         let color = res.fonts.book.color_face(face);
         let em = run.size * self.scale;

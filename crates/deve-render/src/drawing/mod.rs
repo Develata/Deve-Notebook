@@ -32,6 +32,11 @@ pub enum Draw {
     Path(usize),
     /// In [`DisplayList::externals`].
     External(usize),
+    /// In [`DisplayList::rectangles`]. It paints nothing, and its colour has no
+    /// meaning. What follows in this layer is painted only inside of it, up to
+    /// the next clip, which replaces it. Each layer begins with the viewport as
+    /// its clip. Without this the ink of one sheet would reach another.
+    Clip(usize),
 }
 
 /// A stretch of glyphs sharing a face and ink. The origin of each is absolute.
@@ -102,8 +107,10 @@ pub struct ExternalRect {
 }
 
 /// A snapshot of both layers. Reuse one by passing it to [`crate::Layout::paint`]
-/// again. Each [`Self::order`] refers to these arrays alone. Clip both layers
-/// to [`Self::viewport`].
+/// again. Each [`Self::order`] refers to these arrays alone. A painter follows it
+/// entry by entry, clips both layers to [`Self::viewport`] and obeys each
+/// [`Draw::Clip`] for all that comes after it, the pixels of a
+/// [`Draw::External`] too.
 #[derive(Default)]
 pub struct DisplayList {
     pub(crate) book: Option<Arc<Book>>,
@@ -247,15 +254,23 @@ impl DisplayList {
         let Some(mut pen) = self.begin(view, viewport) else {
             return;
         };
+        let whole = rect(0.0, 0.0, viewport.width(), viewport.height());
+        let paper = pen.settings.palette.paper;
+        // All the paper first, so that its own clip does not cut its edges once
+        // more. A sheet that is exported alone has the viewport as its clip.
+        let first = pen.out.rectangles.len();
+        if export.is_some() {
+            pen.background(whole, paper);
+        } else {
+            for n in sheets.visible() {
+                pen.background(sheets.rect(n), paper);
+            }
+        }
         let visible = sheets.visible().take_while(|_| export.is_none());
-        for n in export.into_iter().chain(visible) {
-            let page = if export.is_some() {
-                rect(0.0, 0.0, viewport.width(), viewport.height())
-            } else {
-                sheets.rect(n)
-            };
-            pen.place(0.0, 0.0, 1.0);
-            pen.background(page, pen.settings.palette.paper);
+        for (i, n) in export.into_iter().chain(visible).enumerate() {
+            if export.is_none() {
+                pen.clip(first + i);
+            }
             for part in sheets.parts(n, export.is_some()) {
                 let map = part.map;
                 let laid = view.laid(part.block).expect("the sheet is laid out");
@@ -280,6 +295,11 @@ impl DisplayList {
         if export.is_none()
             && let Some((picture, area)) = view.float()
         {
+            pen.out.rectangles.push(Rectangle {
+                rect: whole,
+                color: paper,
+            });
+            pen.clip(pen.out.rectangles.len() - 1);
             let zoom = sheets.paper.zoom();
             pen.place(area.x, area.y, zoom);
             pen.preview(
@@ -335,6 +355,12 @@ impl Pen<'_> {
             b,
             ((u16::from(a) * u16::from(self.opacity) + 127) / 255) as u8,
         ]
+    }
+
+    /// Both layers go on inside of this rectangle.
+    fn clip(&mut self, rectangle: usize) {
+        self.out.background.push(Draw::Clip(rectangle));
+        self.out.content.push(Draw::Clip(rectangle));
     }
 
     fn background(&mut self, rect: Rect, color: Color) {

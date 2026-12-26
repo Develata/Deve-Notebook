@@ -654,6 +654,7 @@ fn check_order(out: &DisplayList) {
                 assert_eq!(i, externals);
                 externals += 1;
             }
+            Draw::Clip(i) => assert!(i < rectangles.len()),
         }
     }
     assert!(rectangles.iter().all(|&seen| seen));
