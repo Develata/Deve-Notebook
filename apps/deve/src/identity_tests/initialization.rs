@@ -1,6 +1,8 @@
 use super::*;
 use crate::identity_store::{CutError, Direct, Opener, SeamCut, SeamError, SubmitError};
 use crate::init::{CardRefused, OldRecord};
+use crate::root_file::InitRootError;
+use crate::root_payload::PayloadError;
 use crate::test_support::{self, Process};
 use deve_ledger::store::{StoreError, identity::AuthorRead};
 use redb::{
@@ -1313,20 +1315,45 @@ fn an_adoption_that_was_stopped_begins_no_ledger_either() {
         assert!(!child.kill().success());
         let mut q = Paths::new(base);
         q.config = base.join("adopted");
-        assert_eq!(q.config.join("repo.pin").exists(), stage == "pin-published");
+        let pinned = q.config.join("repo.pin");
+        assert_eq!(pinned.exists(), stage == "pin-published");
         fs::remove_dir_all(&q.store).unwrap();
+        // It knows its repository, with a pin or without one: no other root is its own, and
+        // none is made.
+        let mut other = Paths::new(base);
+        other.config = q.config.clone();
+        other.root = base.join("another.age");
+        let out = other.create();
+        assert!(
+            matches!(
+                out,
+                Err(InitError::Root(InitRootError::IdentityNeedsRestore))
+            ),
+            "{stage}: {out:?}"
+        );
+        assert!(!other.root.exists());
+        crate::root_file::seal(&other.root, &root(3).encode(), pass()).unwrap();
+        let out = other.create();
+        assert!(
+            matches!(
+                out,
+                Err(InitError::Root(InitRootError::Payload(
+                    PayloadError::PinMismatch
+                )))
+            ),
+            "{stage}: {out:?}"
+        );
+        let out = other.run(Mode::Adopt(root(3).repo_id()));
+        assert!(
+            matches!(out, Err(InitError::IdentityConflict)),
+            "{stage}: {out:?}"
+        );
+        assert_eq!(pinned.exists(), stage == "pin-published");
         let out = q.create();
         assert!(
             matches!(out, Err(InitError::LedgerLost)),
             "{stage}: {out:?}"
         );
-        assert!(!q.store.exists());
-        // Another root is not its own.
-        let mut other = Paths::new(base);
-        other.config = q.config.clone();
-        other.root = base.join("another.age");
-        crate::root_file::seal(&other.root, &root(3).encode(), pass()).unwrap();
-        assert!(other.create().is_err());
         assert!(!q.store.exists());
     }
 

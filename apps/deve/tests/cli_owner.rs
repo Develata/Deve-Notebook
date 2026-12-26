@@ -89,6 +89,13 @@ fn the_usable_script_removes_only_what_it_made() {
     let rm = format!("echo \"$@\" >> '{}'", asked.display());
     let names = format!("echo '{}'", here.display());
     let fails = format!("{names}; exit 1");
+    // It is there, and its name begins as that of one that the script made.
+    let another = tempfile::Builder::new()
+        .prefix("deve-usable.")
+        .suffix("-other")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let others = format!("echo '{}'", another.path().display());
     for mktemp in [
         "exit 1",
         "exit 0",
@@ -96,6 +103,7 @@ fn the_usable_script_removes_only_what_it_made() {
         &fails,
         "echo /tmp/deve-usable.aaaaaa/..",
         "echo /tmp/deve-usable.",
+        &others,
     ] {
         let (good, said) = usable(&here, &[("mktemp", mktemp), ("rm", &rm)]);
         assert!(!good, "{mktemp}: {said}");
