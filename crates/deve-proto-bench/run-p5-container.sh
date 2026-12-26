@@ -115,10 +115,84 @@ run_container() {
     code=$(cat "$receipt")
 }
 
+# The P5 image emits these two reports. Bind both to the clean build and
+# prepared corpus. Smoke makes its own corpus. The load records its actual
+# command, including this run's unique output path, and one spike2 child.
+check_report() {
+    local report=$1 frames=
+    [[ -f $report && ! -L $report ]] || return 1
+    if [[ $mode != smoke ]]; then
+        # Production setup returns the digest of ledger-setup.frames.
+        frames=$(jq -ers 'if length == 1 then .[0].content_digest else false end' "$dir/setup.json") || return 1
+    fi
+    jq -es --arg commit "$commit" --arg phase "$phase" --arg mode "$mode" \
+        --arg scenario "$scenario" --arg frames "$frames" --args '
+        def count: type == "number" and isfinite and . >= 0 and . == floor;
+        def positive: count and . > 0;
+        def digest: type == "string" and test("^[0-9a-f]{64}$");
+        def saturation:
+            .schema == "deve-proto-bench/spike2-saturation/v1"
+            and .platform == ["linux", "aarch64"] and .setup_frames_sha256 == $frames
+            and (.prepared_request_ids_and_digests_sha256 | digest)
+            and .seconds == 20 and (.prepared | positive)
+            and (.transactions | positive) and .transactions < .prepared
+            and (.backend_data_sync_calls | positive)
+            and (.elapsed_ns_including_final_transaction | positive)
+            and .transaction_latency.count == .transactions
+            and .transactions_per_second.count == .seconds
+            and .fsyncs_per_second.count == .seconds
+            and ([.transactions_per_second,.fsyncs_per_second]
+                | all([.p50,.p95,.p99,.max,.sum] | all(count)))
+            and (.transaction_latency | [.p50_ns,.p95_ns,.p99_ns,.max_ns,.sum_ns] | all(count));
+        def load:
+            .source_sha == $commit and .machine.source == .source
+            and .seed == 182 and .scale == $mode and .scenario == $scenario
+            and (.binary_identity | digest) and .exit_code == 0
+            and (.command[0] | split("/") | last == "p5")
+            and .command[1:] == $ARGS.positional
+            and .child_exit_codes == {spike2:0}
+            and (.cases | type == "array" and length == 1)
+            and .cases[0].case == "spike2" and .cases[0].findings == []
+            and (.latency | type == "object" and length > 0) and .latency == .cases[0].latency
+            and .vmhwm.source == "VmHWM" and (.vmhwm.bytes | positive)
+            and .vmhwm.bytes == .cases[0].VmHWM
+            # The outer record also includes the P2d comparison artifact.
+            and (. as $record | all("ledger-setup.frames", "imports.frames",
+                "ledger-setup.json", "ledger.redb";
+                ($record.inputs_sha256[.] | digest)
+                and $record.inputs_sha256[.] == $record.cases[0].inputs_sha256[.]))
+            and ($mode == "smoke" or .inputs_sha256["ledger-setup.frames"] == $frames);
+        length == 1 and (.[0] |
+            .source == {commit:$commit, working_tree_diff_sha256:null}
+            and .profile == "release" and ($mode == "smoke" or ($frames | digest))
+            and (if $phase == "saturation" then saturation else load end))
+    ' -- "${args[@]}" --out "/data/results/$id/$scenario.json" < "$report" >/dev/null
+}
+
+# A missing record is an incomplete export. A complete dump that shows the
+# wrong limits is an environment failure, checked after collection as before.
+check_load_export() {
+    local result=$1/$scenario.json dump=$1/cgroup.txt
+    [[ ! -e $result.cases.jsonl && ! -L $result.cases.jsonl &&
+       ! -e $result.part && ! -L $result.part && -f $dump && ! -L $dump ]] || return 1
+    jq -es --arg cid "$cid" 'length == 1 and
+        (.[0] | type == "array" and length == 1 and .[0].Id == $cid)' \
+        "$host/container-state.json" >/dev/null || return 1
+    awk '
+        /^== / { section = $2; next }
+        section == "memory.max" && /^(max|[0-9]+)$/ { memory++ }
+        section == "memory.swap.max" && /^(max|[0-9]+)$/ { swap++ }
+        section == "memory.events" && /^oom_kill [0-9]+$/ { kills++ }
+        section == "cpuset.cpus.effective" && /^[0-9,-]+$/ { cpus++ }
+        END { exit (memory != 1 || swap != 1 || kills != 1 || cpus != 1) }
+    ' "$dump" || return 1
+    check_report "$result"
+}
+
 # Called once, either on the ordinary path or from EXIT. A failed export
 # leaves the stopped container and its volume available for recovery.
 collect() {
-    local copied=yes
+    local copied=yes code=${1:-} results=$control/results file
     [[ -n $phase ]] || return 0
     if [[ -z $cid ]] && ! identify; then
         echo "No verified $phase container to collect. See $control" >&2
@@ -136,10 +210,26 @@ collect() {
     if [[ -n $waiter ]]; then wait "$waiter" || true; fi
     if [[ $phase = saturation ]]; then
         "${docker_cmd[@]}" logs "$cid" > "$out/saturation.json" 2> "$out/saturation.log" || copied=no
+        if [[ $copied = yes && $code = 0 ]]; then
+            check_report "$out/saturation.json" || copied=no
+        fi
     else
         "${docker_cmd[@]}" inspect "$cid" > "$host/container-state.json" || copied=no
         "${docker_cmd[@]}" logs "$cid" > "$out/log.txt" 2>&1 || copied=no
-        "${docker_cmd[@]}" cp "$cid:/data/results/$id/." "$out/" || copied=no
+        # Check what this copy actually returned, never a file already in
+        # the run directory. Keep partial files and failed case journals too.
+        mkdir "$results" || return 1
+        "${docker_cmd[@]}" cp "$cid:/data/results/$id/." "$results/" || copied=no
+        if [[ $copied = yes && $code = 0 ]]; then
+            check_load_export "$results" || copied=no
+        fi
+        for file in "$results"/*; do
+            [[ -e $file || -L $file ]] || continue
+            # BSD and GNU mv -n can succeed without moving the file.
+            if [[ ! -f $file || -L $file ]] || ! mv -n "$file" "$out/" || [[ -e $file ]]; then
+                copied=no
+            fi
+        done
     fi
     if [[ $copied != yes ]]; then
         echo "Incomplete export to $out. Recover $phase from $cid before remove" >&2
@@ -165,7 +255,7 @@ finish() {
     local status=0
     defer_signal=yes
     stop_sampling
-    collect || status=1
+    collect "$code" || status=1
     phase=
     cid=
     launched=no
@@ -230,8 +320,6 @@ run() {
             ' sh "$id-saturation"
         finish
         [[ $code = 0 ]] || fail "$id saturation failed with exit $code"
-        jq -es 'length == 1 and (.[0] | type == "object")' "$out/saturation.json" >/dev/null \
-            || fail "$id: incomplete saturation report"
     fi
     # Let start_sampling record its child PID before an exit can interrupt it.
     defer_signal=yes
@@ -263,13 +351,6 @@ run() {
     fi
 
     check_cgroup "$out/cgroup.txt" "$MEMORY" "$id" 0-1
-    [[ ! -e $out/$scenario.json.cases.jsonl && ! -L $out/$scenario.json.cases.jsonl ]] \
-        || fail "$id: unfinished case journal"
-    jq -es --arg commit "$commit" --arg mode "$mode" --arg scenario "$scenario" '
-        length == 1 and (.[0] | .source_sha == $commit and .scale == $mode and .scenario == $scenario
-        and .exit_code == 0 and .vmhwm.source == "VmHWM" and .vmhwm.bytes > 0
-        and (.source.working_tree_diff_sha256 == null))
-    ' "$out/$scenario.json" >/dev/null || fail "$id: $scenario.json is not this run's"
     if [[ $mode = full ]]; then
         # P2d's own checks: no gap in the samples, both power profiles off, the
         # container's limits.

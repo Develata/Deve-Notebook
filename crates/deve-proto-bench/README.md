@@ -844,8 +844,12 @@ crates/deve-proto-bench/run-p5-container.sh remove "$DIR"
   gap in the Low Power Mode samples, both power profiles off, the container's limits.
   Only then is the output copied to `target/acceptance/<commit>/p5/`, never over an
   existing one, with the host's and the cgroup's files in `<scenario>-container/`.
-- If export fails, recover the stopped container's results by ID before `remove`.
-  It only removes containers with verified launch and export records. Inspect any
+- After a zero exit, the runner checks the exported report before marking the
+  container as copied. If export fails, recover the stopped container's results
+  by ID before `remove`. Look in the run's `containers.*/results/` for files
+  that could not be moved into the run directory. A complete export can still
+  fail the resource checks. `remove` only removes containers with verified
+  launch and export records. Inspect any
   leftover `.json.part`, `.json.cases.jsonl` or `<scenario>-container/` before retrying.
 - `rehearsal` is `--rehearse`: the real corpus, all its digest checks, and P2d's
   diagnostic load of 60 s and 3 minutes. It tries the path and is no evidence.

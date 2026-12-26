@@ -17,6 +17,8 @@ import unittest
 BENCH = Path(__file__).resolve().parents[1]
 BASH = os.environ.get("TEST_BASH", "/bin/bash")
 MEMORY = "768000000"
+COMMIT = "a" * 40
+FRAMES = "c" * 64
 DUMP = """== memory.max
 768000000
 == memory.swap.max
@@ -72,7 +74,8 @@ case $cmd in
         if [[ $1 = --format ]]; then
             echo "$3 $(cat "$3.label")"
         else
-            echo '[{"Id":"fixture"}]'
+            [[ $fault != wrong-container ]] || set -- "$writer"
+            printf '[{"Id":"%s"}]\n' "$1"
         fi ;;
     start) ;;
     wait)
@@ -82,11 +85,22 @@ case $cmd in
         elif [[ $1 = "$writer" && $fault = saturation ]]; then echo 7
         else echo 0; fi ;;
     stop) [[ $fault != stop ]] ;;
-    logs) echo '{"commits":1}'; [[ $fault != logs ]] ;;
+    logs)
+        if [[ $1 = "$writer" && $fault != empty ]]; then cat saturation; fi
+        [[ $fault != logs ]] ;;
     cp)
         [[ $1 = "$load:/data/results/"* ]]
-        cp dump "$2/cgroup.txt"
-        cp result "$2/$scenario.json"
+        path=${1#*:}
+        file=${path%/.}/$scenario.json
+        [[ $fault != stale ]] || file=/data/results/earlier/$scenario.json
+        jq --arg path "$file" '.command[-1] = $path' result > actual
+        [[ $fault != no-dump ]] && cp dump "$2/cgroup.txt"
+        if [[ $fault = no-result ]]; then
+            # Only the older local copy exists. The CLI itself returned 0.
+            cp actual "$2/../../$scenario.json"
+        else
+            cp actual "$2/$scenario.json"
+        fi
         if [[ $fault = scenario || $fault = unfinished ]]; then
             echo failed > "$2/$scenario.json.cases.jsonl"
         fi
@@ -106,7 +120,7 @@ class Container(unittest.TestCase):
         self.root = Path(work.name).resolve()
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        for tool in ["awk", "cat", "cp", "date", "dirname", "grep", "jq", "mkdir", "mktemp", "sed"]:
+        for tool in ["awk", "cat", "cp", "date", "dirname", "grep", "jq", "mkdir", "mktemp", "mv", "sed"]:
             (self.bin / tool).symlink_to(shutil.which(tool))
         self.exe("docker", DOCKER)
         self.exe("sleep", "#!/bin/sh\nexec /bin/sleep 0.05\n")
@@ -116,9 +130,10 @@ class Container(unittest.TestCase):
         self.dir = self.root / "run dir"
         self.dir.mkdir()
         (self.dir / "ready").touch()
-        data = dict(repo=str(self.root), commit="abc", name="p5-1-2")
+        data = dict(repo=str(self.root), commit=COMMIT, name="p5-1-2")
         (self.dir / "run.json").write_text(json.dumps(data))
-        self.evidence = self.root / "target/acceptance/abc/p5"
+        (self.dir / "setup.json").write_text(json.dumps(dict(content_digest=FRAMES)))
+        self.evidence = self.root / "target/acceptance" / COMMIT / "p5"
         self.result = self.evidence / "nv1.json"
         self.writer, self.load = "a" * 64, "b" * 64
         self.env = dict(PATH=str(self.bin), P2D_AC_POWER="yes", P2D_NO_POWER_AUTOMATION="yes",
@@ -136,8 +151,51 @@ class Container(unittest.TestCase):
                               text=True, env={**self.env, **values}, timeout=15)
 
     def runner(self, fault="", mode="full", scenario="nv1", remove=False):
-        data = dict(source_sha="abc", scale=mode, scenario=scenario, exit_code=0,
-                    vmhwm=dict(source="VmHWM", bytes=1), source=dict(working_tree_diff_sha256=None))
+        source = dict(commit=COMMIT, working_tree_diff_sha256=None)
+        rates = dict(count=20, p50=0, p95=0, p99=1, max=1, sum=1)
+        saturation = dict(schema="deve-proto-bench/spike2-saturation/v1",
+                          platform=["linux", "aarch64"], profile="release", source=source.copy(),
+                          setup_frames_sha256=FRAMES, prepared_request_ids_and_digests_sha256="f" * 64,
+                          seconds=20, transactions=2, prepared=25000, backend_data_sync_calls=2,
+                          elapsed_ns_including_final_transaction=20000000001,
+                          transaction_latency=dict(count=2, p50_ns=1, p95_ns=2, p99_ns=2, max_ns=2, sum_ns=3),
+                          transactions_per_second=rates, fsyncs_per_second=rates)
+        if fault == "object":
+            saturation = {}
+        elif fault == "diagnostic":
+            saturation["source"]["working_tree_diff_sha256"] = "b" * 64
+        elif fault == "other-setup":
+            saturation["setup_frames_sha256"] = "d" * 64
+        elif fault == "bad-count":
+            saturation["transactions"] = "2"
+        (self.root / "saturation").write_text(json.dumps(saturation))
+        corpus = {key: FRAMES for key in ["ledger-setup.frames", "imports.frames",
+                                         "ledger-setup.json", "ledger.redb"]}
+        command = ["p5", scenario, "--seed", "182"]
+        if mode == "smoke":
+            corpus["ledger-setup.frames"] = "e" * 64
+            command += ["--smoke"]
+        else:
+            command += ["--corpus", "/data/corpus"]
+            if mode == "rehearsal":
+                command += ["--rehearse"]
+        peak = "1" if fault == "string" else 1
+        latency = dict(undo=dict(count=1))
+        case = dict(case="spike2", findings=[], VmHWM=peak, inputs_sha256=corpus, latency=latency)
+        inputs = {**corpus, "docs/research/2026-12-14-p2d-spike2.json": "d" * 64}
+        data = dict(source_sha=COMMIT, scale=mode, scenario=scenario, exit_code=0, seed=182,
+                    vmhwm=dict(source="VmHWM", bytes=peak), source=source, profile="release",
+                    command=command + ["--out", "pending"], machine=dict(source=source),
+                    inputs_sha256=inputs, binary_identity="b" * 64, cases=[case], latency=latency,
+                    child_exit_codes=dict(spike2=0))
+        if fault == "no-source":
+            del data["source"]
+        elif fault == "no-diff":
+            del source["working_tree_diff_sha256"]
+        elif fault == "wrong-commit":
+            source["commit"] = "b" * 40
+        elif fault == "wrong-frames":
+            inputs["ledger-setup.frames"] = corpus["ledger-setup.frames"] = "e" * 64
         (self.root / "result").write_text(json.dumps(data))
         args = 'remove "$dir"' if remove else 'run "$dir" "$scenario" "$mode"'
         script = 'export test_pid=$$; exec "$bash" "$runner" ' + args
@@ -183,7 +241,7 @@ class Container(unittest.TestCase):
     def test_full(self):
         run = self.runner()
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertEqual(self.result.read_bytes(), (self.root / "result").read_bytes())
+        self.assertEqual(self.result.read_bytes(), (self.root / "actual").read_bytes())
         self.assertFalse(self.result.with_suffix(".json.part").exists())
         beside = self.evidence / "nv1-container"
         self.assertEqual((beside / "cgroup.txt").read_text(), DUMP)
@@ -224,6 +282,70 @@ class Container(unittest.TestCase):
         self.assertNotEqual(self.runner("scenario").returncode, 0)
         journal, = self.dir.glob("*/nv1.json.cases.jsonl")
         self.assertEqual(journal.read_text(), "failed\n")
+        self.assertFalse(self.result.exists())
+        self.assertIn("rm " + self.load, self.calls)
+
+    def retained(self, fault, phase="load"):
+        cid = self.writer if phase == "saturation" else self.load
+        run = self.runner(fault)
+        self.assertNotEqual(run.returncode, 0, run.stderr)
+        self.assertIn(f"Recover {phase} from {cid}", run.stderr)
+        self.assertNotIn("rm " + cid, self.calls)
+        self.assertFalse(list(self.dir.glob(f"*/containers.*/{phase}.copied")))
+        self.assertFalse(self.result.exists())
+        if phase == "saturation":
+            self.assertNotIn("start " + self.load, self.calls)
+
+    def test_empty_saturation_log(self):
+        self.retained("empty", "saturation")
+
+    def test_placeholder_saturation(self):
+        self.retained("object", "saturation")
+
+    def test_diagnostic_saturation(self):
+        self.retained("diagnostic", "saturation")
+
+    def test_wrong_saturation_corpus(self):
+        self.retained("other-setup", "saturation")
+
+    def test_malformed_saturation_count(self):
+        self.retained("bad-count", "saturation")
+
+    def test_load_wrong_output_path(self):
+        self.retained("stale")
+
+    def test_load_ignores_file_outside_fresh_copy(self):
+        self.retained("no-result")
+        older, = self.dir.glob("*/nv1.json")
+        self.assertEqual(older.read_bytes(), (self.root / "actual").read_bytes())
+
+    def test_load_no_source(self):
+        self.retained("no-source")
+
+    def test_load_absent_diff_is_not_null(self):
+        self.retained("no-diff")
+
+    def test_load_wrong_source_commit(self):
+        self.retained("wrong-commit")
+
+    def test_load_wrong_setup(self):
+        self.retained("wrong-frames")
+
+    def test_load_string_peak(self):
+        self.retained("string")
+
+    def test_load_other_container(self):
+        self.retained("wrong-container")
+
+    def test_load_missing_dump(self):
+        self.retained("no-dump")
+
+    def test_complete_dump_with_wrong_limits(self):
+        (self.root / "dump").write_text(DUMP.replace("0-1", "2-3"))
+        run = self.runner()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("rm " + self.load, self.calls)
+        self.assertTrue(list(self.dir.glob("*/containers.*/load.copied")))
         self.assertFalse(self.result.exists())
 
     def test_native_claim_after_shell_preflight(self):
@@ -304,12 +426,10 @@ exec real-python "$@"
                         self.assertEqual(cases.read_text(), "unfinished")
 
     def test_unfinished_journal_blocks_success(self):
-        self.assertNotEqual(self.runner("unfinished").returncode, 0)
-        self.assertFalse(self.result.exists())
+        self.retained("unfinished")
 
     def test_multiple_documents(self):
-        self.assertNotEqual(self.runner("multiple").returncode, 0)
-        self.assertFalse(self.result.exists())
+        self.retained("multiple")
 
     def test_failed_logs(self):
         self.assertNotEqual(self.runner("logs").returncode, 0)
