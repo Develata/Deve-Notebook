@@ -9,6 +9,8 @@
 mod common;
 
 mod trusted {
+    mod d114;
+
     use super::common::replay_past::{
         Applied, RefPast, WrongPast, asked_since, text_questions, tree_questions,
     };

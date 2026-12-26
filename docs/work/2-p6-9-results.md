@@ -1180,3 +1180,19 @@ SHA-256 of `p5/covers.json` is
 `39ee858ee242fd095bcad7e19028f1d32f7a8ec2cb0a592bd2d1e1b3f540df44`.
 This is a separate study. D114(3), the bound on load work, remains
 open.
+
+The [load work analysis](../research/2026-12-26-d114-load-work.md)
+at `aa9ac1cc9` separates kernel questions, tree cover visits and
+logical R-index reads. In the three-chain examples both tree and
+text ask 980 questions at k = 9. The tree also makes 648 visits
+when settling its nine covers.
+
+After adding reverts, alternating between branches and repeatedly
+joining and forking, the signed text example with 155 events and 190
+parent edges gives 997 questions, but 754,272 local visits on load.
+With 173 events and 288 edges it gives 997 questions and 1,780,920
+visits. Both give 771,039 control list entries in propagation. The
+tests deliver signed batches and compare the reopened document with
+the reference interpreter. These examples and the finite bounds on
+visits do not extend the above timing results to other histories.
+The response to these costs remains open.

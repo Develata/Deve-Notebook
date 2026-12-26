@@ -6,6 +6,8 @@
 //! own assertions.
 
 mod common;
+#[path = "tree_load/incomparable.rs"]
+mod incomparable;
 #[path = "tree_load/net.rs"]
 mod net;
 
