@@ -793,7 +793,7 @@ The handlers for `\sideset` and ordered `\dv` and `\pdv` now move each argument 
 - `\providecommand` wrote out the old definition to compare it with what an unknown command draws. 900 times a definition of 30,000 letters were 27 MB. It now compares token by token and stops at the first difference.
 - `*{n}{…}` in the columns of an array repeated up to 256 tokens of any length: 10 MB for a command of 40,000 letters. Now each 32 bytes of a token count as one.
 
-What the others do beside RaTeX's count grows with what they read. They move their arguments, and may write a sign as a few tokens. `\begin` and `\end` also copy the names of the open environments, and look ahead to the end of theirs: RaTeX reads at most 32 levels, and expands at most 1,000 macros.
+What the others do beside RaTeX's count grows with what they read. They move their arguments, and may write a sign as a few tokens. `\begin` and `\end` also copy the names of the open environments, and look ahead to the end of theirs. An end that comes out of a macro is not seen, so each of many environments could read all that is left. What a formula reads ahead in total is therefore limited to 262,144 tokens, four times its longest text; beyond that it is an error like those of RaTeX's own limits. What a handler notes in the macro table has a name with a blank, which no formula can write.
 
 Twelve planted defects are caught, one of them only since a case was added: an empty column, repeated without a limit.
 

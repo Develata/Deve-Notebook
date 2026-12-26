@@ -19,9 +19,12 @@ use super::{
 type Expansion = ParseResult<Vec<Token>>;
 type Handler = fn(&mut MacroExpander<'_>) -> Expansion;
 
+// The macro table is all that a handler can store something in. A name with a blank is
+// none that a formula can write.
+
 /// Defined while a formula is expanded, if something in it is only near to what
 /// LaTeX draws.
-const MARKED: &str = r"\deve@marked";
+const MARKED: &str = "deve marked";
 
 /// A command that draws an `x`.
 pub(super) const PROBE: &str = r"\deve@probe";
@@ -125,7 +128,7 @@ struct Alias {
     name: &'static str,
     other: &'static str,
     /// Changes its rows first.
-    rows: Option<fn(&mut MacroExpander<'_>)>,
+    rows: Option<fn(&mut MacroExpander<'_>) -> ParseResult<()>>,
     /// Whether the result is only near to that of LaTeX.
     near: bool,
     /// Whether it has to be the whole of a display, and is set over the line.
@@ -142,7 +145,11 @@ const fn over_line(name: &'static str, other: &'static str, wide: Wide) -> Alias
     }
 }
 
-const fn same(name: &'static str, other: &'static str, rows: fn(&mut MacroExpander<'_>)) -> Alias {
+const fn same(
+    name: &'static str,
+    other: &'static str,
+    rows: fn(&mut MacroExpander<'_>) -> ParseResult<()>,
+) -> Alias {
     Alias {
         name,
         other,
@@ -335,21 +342,34 @@ fn star(me: &mut MacroExpander<'_>) -> bool {
 
 /// What `tokens`, which are reversed, say.
 fn plain(tokens: &[Token]) -> String {
+    #[cfg(test)]
+    READ.with(|read| read.set(read.get() + tokens.len()));
     tokens.iter().rev().map(|t| t.text.as_str()).collect()
 }
 
-/// Whether `tokens`, in reading order, say `text`. It stops at the first one that
+/// Whether `tokens`, which are reversed, say `text`. It stops at the first one that
 /// does not go on with it: a formula can ask about a long definition at every
 /// step, and nothing counts that.
-fn says<'a>(mut tokens: impl Iterator<Item = &'a str>, text: &str) -> bool {
+fn says(tokens: &[Token], text: &str) -> bool {
     let mut rest = text;
-    tokens.all(|token| match rest.strip_prefix(token) {
-        Some(next) => {
-            rest = next;
-            true
+    let mut tokens = tokens.iter().rev();
+    tokens.all(|token| {
+        #[cfg(test)]
+        READ.with(|read| read.set(read.get() + 1));
+        match rest.strip_prefix(token.text.as_str()) {
+            Some(next) => {
+                rest = next;
+                true
+            }
+            None => false,
         }
-        None => false,
     }) && rest.is_empty()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many tokens [`plain`] and [`says`] have read.
+    static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn count(tokens: &[Token]) -> ParseResult<usize> {
@@ -402,8 +422,7 @@ fn is_defined(me: &MacroExpander<'_>, name: &str) -> bool {
     let now = me.get_macro(name);
     if !LATEX_LACKS.split(' ').any(|n| n == name) {
         // See `unknown`.
-        let is_red = |tokens: &[Token]| says(tokens.iter().rev().map(|t| &*t.text), &red(name));
-        let is_unknown = matches!(now, Some(Tokens { tokens, .. }) if is_red(tokens));
+        let is_unknown = matches!(now, Some(Tokens { tokens, .. }) if says(tokens, &red(name)));
         return me.is_defined(name) && !is_unknown;
     }
     // One of these is defined if its meaning is not the one it began with.
@@ -736,9 +755,9 @@ fn begin(me: &mut MacroExpander<'_>) -> Expansion {
             me.set_macro_global(WIDE.to_owned(), MacroDefinition::Text(text));
         }
         if let Some(rows) = alias.rows {
-            rows(me);
+            rows(me)?;
         }
-        keep_last_row(me);
+        keep_last_row(me)?;
         return Ok(out.text(&format!("{{{}}}", alias.other)).done());
     }
     if is_outer && matches!(text.as_str(), "align" | "align*") {
@@ -746,12 +765,12 @@ fn begin(me: &mut MacroExpander<'_>) -> Expansion {
     }
     let out = out.group(name);
     if !is_array {
-        keep_last_row(me);
+        keep_last_row(me)?;
         return Ok(out.done());
     }
     let columns = argument(me)?;
     let columns = columns_of(me, columns)?;
-    keep_last_row(me);
+    keep_last_row(me)?;
     Ok(out.group(columns).done())
 }
 
@@ -779,7 +798,7 @@ fn end(me: &mut MacroExpander<'_>) -> Expansion {
 }
 
 /// The name of the last environment that is set over the line.
-const WIDE: &str = r"\deve@wide";
+const WIDE: &str = "deve wide";
 
 /// What the last of these environments is. If it is not the whole formula, the
 /// formula is wrong in LaTeX.
@@ -794,14 +813,13 @@ pub(super) fn wide(gullet: &MacroExpander<'_>) -> Option<Wide> {
 }
 
 /// The names of the open environments as they were written, the innermost last,
-/// each as a token without a place. The macro table is all that a handler can
-/// store something in.
-const OPEN: &str = r"\deve@open";
+/// each as a token without a place.
+const OPEN: &str = "deve open";
 
-fn open_environments(me: &MacroExpander<'_>) -> Vec<Token> {
+fn open_environments<'a>(me: &'a MacroExpander<'_>) -> &'a [Token] {
     match me.get_macro(OPEN) {
-        Some(MacroDefinition::Tokens { tokens, .. }) => tokens.clone(),
-        _ => Vec::new(),
+        Some(MacroDefinition::Tokens { tokens, .. }) => tokens,
+        _ => &[],
     }
 }
 
@@ -814,14 +832,14 @@ fn set_open_environments(me: &mut MacroExpander<'_>, tokens: Vec<Token>) {
 }
 
 fn open_environment(me: &mut MacroExpander<'_>, name: &str) {
-    let mut names = open_environments(me);
+    let mut names = open_environments(me).to_vec();
     names.push(Token::new(name, 0, 0));
     set_open_environments(me, names);
 }
 
 /// The name of the innermost open environment, which is open no longer.
 fn close_environment(me: &mut MacroExpander<'_>) -> Option<String> {
-    let mut names = open_environments(me);
+    let mut names = open_environments(me).to_vec();
     let name = names.pop()?.text;
     set_open_environments(me, names);
     Some(name)
@@ -874,11 +892,19 @@ impl Addresses {
 ///
 /// If the environment has no end, that is the end of the input. Everything goes
 /// back to where it was read from.
-fn cells(me: &mut MacroExpander<'_>, mut f: impl FnMut(&mut Vec<Token>, &mut Token)) {
+///
+/// An end that comes out of a macro is not seen, so each of many environments could
+/// read all that is left. What they read together is limited by [`MOST_AHEAD`].
+fn cells(
+    me: &mut MacroExpander<'_>,
+    mut f: impl FnMut(&mut Vec<Token>, &mut Token),
+) -> ParseResult<()> {
     let (mut out, mut cell, mut depth) = (Vec::new(), Vec::new(), 0);
+    let mut read = 0;
     let mut addresses = Addresses::default();
     loop {
         let mut token = me.pop_token();
+        read += 1;
         let percent = addresses.percent_after(&token.text);
         me.lexer.set_catcode('%', percent);
         let text = token.text.as_str();
@@ -899,7 +925,30 @@ fn cells(me: &mut MacroExpander<'_>, mut f: impl FnMut(&mut Vec<Token>, &mut Tok
     }
     out.reverse();
     me.push_tokens(out);
+    let before = match me.get_macro(AHEAD) {
+        Some(MacroDefinition::Tokens { num_args, .. }) => *num_args,
+        _ => 0,
+    };
+    let read = before + read;
+    if read > MOST_AHEAD {
+        // Not a second time with a repair: see `Trouble`.
+        return Err(ParseError::msg("Macro resource limit: tokens read ahead"));
+    }
+    let note = MacroDefinition::Tokens {
+        tokens: Vec::new(),
+        num_args: read,
+    };
+    me.set_macro_global(AHEAD.to_owned(), note);
+    Ok(())
 }
+
+/// How many tokens were read ahead for the ends of environments, as the count of
+/// arguments of a macro.
+const AHEAD: &str = "deve ahead";
+
+/// Four times the most tokens that a formula of 64 KiB can have. A usual environment
+/// reads its own two or three times, and those around it do so again.
+const MOST_AHEAD: usize = 4 * (64 << 10);
 
 fn is_row_end(token: &str) -> bool {
     matches!(token, r"\\" | r"\cr")
@@ -907,31 +956,29 @@ fn is_row_end(token: &str) -> bool {
 
 /// RaTeX drops a last row whose last cell is empty, whatever its other cells
 /// hold. So that cell gets a group without content.
-///
-/// RaTeX reads 32 levels at most, so no token is looked at more often.
-fn keep_last_row(me: &mut MacroExpander<'_>) {
+fn keep_last_row(me: &mut MacroExpander<'_>) -> ParseResult<()> {
     let mut is_first = true;
     cells(me, |cell, end| {
         if !is_first && end.text == r"\end" && cell.iter().all(Token::is_space) {
             cell.extend(Out::default().text("{}").0);
         }
         is_first = is_row_end(&end.text);
-    });
+    })
 }
 
 /// `eqnarray` has the relation in a column of its own.
-fn join_relation(me: &mut MacroExpander<'_>) {
+fn join_relation(me: &mut MacroExpander<'_>) -> ParseResult<()> {
     let mut column = 0;
     cells(me, |_, end| {
         column = if end.text == "&" { column + 1 } else { 0 };
         if column == 2 {
             r"\relax".clone_into(&mut end.text);
         }
-    });
+    })
 }
 
 /// `cases*` has text in its second column.
-fn second_is_text(me: &mut MacroExpander<'_>) {
+fn second_is_text(me: &mut MacroExpander<'_>) -> ParseResult<()> {
     let mut column = 0;
     cells(me, |cell, end| {
         if column == 1 {
@@ -941,7 +988,7 @@ fn second_is_text(me: &mut MacroExpander<'_>) {
             cell.extend(Out::default().text("}").0);
         }
         column = if end.text == "&" { column + 1 } else { 0 };
-    });
+    })
 }
 
 /// The next group of `rest`, a stack, without its braces and reversed.
@@ -1041,7 +1088,7 @@ fn close_between_rows(me: &mut MacroExpander<'_>) -> Expansion {
 /// A text at the end of a row, which `Spread::take` takes out of it. `gap` is
 /// the space above and below it.
 fn text_between_rows(me: &mut MacroExpander<'_>, gap: f64) -> Expansion {
-    let around = open_environments(me).pop();
+    let around = open_environments(me).last();
     if !around.is_some_and(|name| WITH_TEXTS.contains(&name.text.trim_end_matches('*'))) {
         mark(me);
     }
@@ -1236,6 +1283,47 @@ mod tests {
         }
     }
 
+    /// The end of an environment can come out of a macro, where nobody sees it ahead.
+    #[test]
+    fn looking_ahead_for_the_end_of_an_environment_is_limited() {
+        let hidden = r"\def\e{\end{matrix}}".to_owned();
+        let text = hidden + &r"\begin{matrix}x\e ".repeat(100);
+        assert!(expanded(&(text.clone() + "x")).is_ok());
+        let error = expanded(&(text + &"x".repeat(30_000))).unwrap_err();
+        assert!(error.message.contains("resource limit"), "{error:?}");
+        // Usual ones, of the longest text that is read.
+        let row = "a&b&c\\\\".repeat(20);
+        let one = format!(r"\begin{{cases*}}{row}\end{{cases*}}");
+        let many = one.repeat((64 << 10) / one.len());
+        assert!(expanded(&many).is_ok());
+        let deep = r"\begin{matrix}".repeat(32) + &"a&b".repeat(1_000);
+        assert!(expanded(&(deep + &r"\end{matrix}".repeat(32))).is_ok());
+    }
+
+    /// A formula can write any name of letters and `@`.
+    #[test]
+    fn no_definition_of_a_formula_is_a_note_of_the_table() {
+        for note in [MARKED, WIDE, OPEN, AHEAD] {
+            let read = Out::default().text(note).0;
+            assert!(read.iter().all(|token| token.text != note), "{note}");
+        }
+        for name in [r"\deve@open", r"\deve@wide", r"\deve@marked"] {
+            let mut me = MacroExpander::new("", Mode::Math);
+            install(&mut me);
+            let tokens = Out::default().text("multline").done();
+            me.set_macro(
+                name.to_owned(),
+                MacroDefinition::Tokens {
+                    tokens,
+                    num_args: 0,
+                },
+            );
+            me.set_text_macro(r"\deve@wide", "multline");
+            assert_eq!(open_environments(&me).len(), 0, "{name}");
+            assert!(wide(&me).is_none() && !marked(&me), "{name}");
+        }
+    }
+
     /// What is left of `tex` when nothing in it can be expanded any more.
     fn expanded(tex: &str) -> ParseResult<String> {
         let mut me = MacroExpander::new(tex, Mode::Math);
@@ -1265,25 +1353,26 @@ mod tests {
 
     /// RaTeX expands 1,000 macros in a formula. A call with a default is three.
     #[test]
-    fn a_command_with_a_default_can_be_called_three_hundred_times() {
+    fn a_command_with_a_default_can_be_called_333_times() {
         for call in [r"\a", r"\a[y]"] {
-            let tex = r"\newcommand{\a}[1][]{b}".to_owned() + &call.repeat(300);
-            assert_eq!(expanded(&tex).unwrap(), "b".repeat(300));
+            let calls = |n| r"\newcommand{\a}[1][]{b}".to_owned() + &call.repeat(n);
+            // The definition is one too.
+            assert_eq!(expanded(&calls(333)).unwrap(), "b".repeat(333));
+            let error = expanded(&calls(334)).unwrap_err();
+            assert!(error.message.contains("Too many expansions"));
         }
     }
 
     #[test]
     fn a_definition_is_read_only_as_far_as_it_agrees() {
-        assert!(says([r"\a", "b", "c"].into_iter(), r"\abc"));
-        assert!(!says([r"\a", "b"].into_iter(), r"\abc"));
-        assert!(!says([r"\a", "b", "c", "d"].into_iter(), r"\abc"));
-        assert!(says([].into_iter(), "") && !says([].into_iter(), "a"));
-        for (token, looks) in [("a", 5), ("x", 1)] {
-            let mut count = 0;
-            let long = std::iter::repeat_n(token, 30_000).inspect(|_| count += 1);
-            assert!(!says(long, "aaaa"));
-            assert_eq!(count, looks);
-        }
+        let says = |tokens: &[&str], text| {
+            let tokens = tokens.iter().rev().map(|token| Token::new(*token, 0, 0));
+            says(&tokens.collect::<Vec<_>>(), text)
+        };
+        assert!(says(&[r"\a", "b", "c"], r"\abc"));
+        assert!(!says(&[r"\a", "b"], r"\abc"));
+        assert!(!says(&[r"\a", "b", "c", "d"], r"\abc"));
+        assert!(says(&[], "") && !says(&[], "a"));
         // What an unknown command draws is not a definition, and all else is one.
         let mut me = MacroExpander::new("", Mode::Math);
         install(&mut me);
@@ -1293,6 +1382,20 @@ mod tests {
         for body in ["y", &long, &red(r"\fo")] {
             define(&mut me, r"\foo".into(), Out::default().text(body).done(), 0);
             assert!(is_defined(&me, r"\foo"));
+        }
+        // The question itself reads no more, however long the definition is.
+        let start = red(r"\foo");
+        let most = Out::default().text(&start).0.len() + 1;
+        for (body, most) in [("a".repeat(30_000), 1), (start + &"a".repeat(30_000), most)] {
+            define(
+                &mut me,
+                r"\foo".into(),
+                Out::default().text(&body).done(),
+                0,
+            );
+            READ.set(0);
+            assert!(is_defined(&me, r"\foo"));
+            assert_eq!(READ.get(), most);
         }
     }
 

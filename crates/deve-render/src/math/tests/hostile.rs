@@ -280,7 +280,7 @@ fn long_arguments() -> Vec<String> {
             sources.push(format!("{name}{arguments}"));
         }
     }
-    // The name of an environment is kept, in a macro that anyone can write.
+    // The name of an environment is kept, where no formula can ask for it.
     let name = "中".repeat(1400) + r"x\sqrt\sum+";
     sources.push(format!(r"\begin{{{name}}}\deve@open"));
     // An unknown command draws its name, which may be long too.
