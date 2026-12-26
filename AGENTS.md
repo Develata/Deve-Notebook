@@ -39,7 +39,7 @@ The matrix check reuses a recorded pass only when every input of a row is unchan
 
 Heavy suites run in release only, once per input. Older specs that list them in debug as well are amended by this table.
 
-**Build caches go when their work is over (D99).** That is the end of the run for a fresh `CARGO_TARGET_DIR` and for mutation runs, and the merge for a part, its reviews and controls and the integration checkout included. Delete only Cargo's own folders (`debug`, `release`, `doc`, `<target triple>`, and the same inside `product`), by exact path and when nothing uses them. `acceptance/`, `nextest/`, reports and logs are evidence and stay.
+**Build caches go when their work is over (D99).** That is the end of the run for a fresh `CARGO_TARGET_DIR` and for mutation runs, and the merge for a part, its reviews and controls and the integration checkout included. Delete only Cargo's own folders (`debug`, `release`, `doc`, `<target triple>`, and the same inside `product`), by exact path and when nothing uses them. New evidence lives in `<git common dir>/deve/evidence/`, for all worktrees together. That directory, the earlier `acceptance/` and `nextest/`, reports and logs stay.
 
 Changes to `deve-crdt`, `deve-ledger`, sync or history also need property or differential tests and a cross-model review before they land.
 

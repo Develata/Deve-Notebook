@@ -11,11 +11,35 @@ pub fn family(key: &str) -> &str {
     key.split([':', '{']).next().unwrap()
 }
 
+#[derive(Debug, PartialEq)]
 enum Kind<'a> {
     Headings(&'a str),
     Table(&'a str),
     Literals,
 }
+
+// D89 fixes the extractor and allowed surfaces as well as the document.
+// Match the same sorted alternatives used by the coverage check.
+const WIRE: &str = "docs/work/2-p6-wire.md";
+const IPC: &[Option<&str>] = &[Some("ipc")];
+const EITHER: &[Option<&str>] = &[Some("cli"), Some("ipc")];
+const REQUIRED: &[(&str, Kind<'_>, &[Option<&str>])] = &[
+    (WIRE, Kind::Headings("Method"), IPC),
+    (WIRE, Kind::Headings("Push"), IPC),
+    ("docs/work/2-p6-wire.md#Errors", Kind::Table("Code"), EITHER),
+    (
+        "docs/work/2-p6-wire.md#Type `EndpointReason`",
+        Kind::Table("Start code"),
+        EITHER,
+    ),
+    (
+        "crates/deve-model/src/code.rs#codes!",
+        Kind::Literals,
+        &[None],
+    ),
+    ("docs/work/2.md#Gate map", Kind::Table("Gate"), &[None]),
+    ("docs/work/2-p6.md#Scope", Kind::Table("#"), &[None]),
+];
 
 // None in the coverage index means a row on any surface. Sort alternatives
 // so repeated obligations count once even when the order differs.
@@ -42,18 +66,27 @@ fn surfaces<'a>(fields: &mut Fields<'a, '_>) -> Option<Vec<Option<&'a str>>> {
 }
 
 pub fn check(
-    entries: &Value,
+    entries: Option<&Value>,
     covered: &BTreeSet<(&str, Option<&str>)>,
     sources: &mut Sources<'_>,
     report: &mut Report,
 ) {
-    let Some(entries) = entries.as_array() else {
-        report.add(
-            "invalid_type",
-            "obligations",
-            "obligations must be an array",
-        );
-        return;
+    let mut required = if sources.production() {
+        REQUIRED.iter().collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let entries: &[Value] = match entries {
+        Some(Value::Array(entries)) => entries,
+        None => &[],
+        Some(_) => {
+            report.add(
+                "invalid_type",
+                "obligations",
+                "obligations must be an array",
+            );
+            &[]
+        }
     };
     let mut missing = BTreeSet::new();
     for (i, entry) in entries.iter().enumerate() {
@@ -88,6 +121,9 @@ pub fn check(
         let (Some(spec), Some(kind)) = (spec, kind) else {
             continue;
         };
+        required.retain(|(path, extractor, allowed)| {
+            *path != spec || *extractor != kind || *allowed != surfaces
+        });
         let keys = match extract(sources, spec, kind) {
             Ok(keys) => keys,
             Err(error) => {
@@ -113,6 +149,17 @@ pub fn check(
                 );
             }
         }
+    }
+    for (spec, kind, surfaces) in required {
+        let names = surfaces
+            .iter()
+            .map(|s| s.unwrap_or("any"))
+            .collect::<Vec<_>>();
+        report.add(
+            "missing_obligation_source",
+            "obligations",
+            format!("missing {spec} {kind:?} on {} surface", names.join(" or ")),
+        );
     }
 }
 

@@ -28,7 +28,7 @@ fn command_artifact_reuse_and_local_revocation() {
     let record = read(f.records().pop().unwrap());
     let sha = record["source"]["commit"].as_str().unwrap();
     let artifact =
-        f.0.join("target/acceptance")
+        f.0.join(".git/deve/evidence")
             .join(sha)
             .join(env::consts::OS)
             .join("first.json");
@@ -156,6 +156,12 @@ fn command_contracts_and_planned_selection() {
     let f = commands("command-contracts");
     for (changed, code) in [
         (
+            COMMANDS
+                .replacen("mode = \"automated\"\n", "", 1)
+                .replace(", \"docs\"", ""),
+            "missing_field",
+        ),
+        (
             COMMANDS.replace("inputs = [\"input.txt\", \"docs\"]", ""),
             "missing_inputs",
         ),
@@ -248,29 +254,157 @@ fn missing_bash_blocks_execution() {
 }
 
 #[test]
+fn command_rows_cannot_reuse_junit_records() {
+    let f = commands("command-kind");
+    f.write("flows.toml", &COMMANDS.replace("first.json", "report.xml"));
+    f.run(FIRST, true, false);
+    let path = f.records().pop().unwrap();
+    let record = fs::read_to_string(&path).unwrap();
+    fs::write(
+        path,
+        super::resign(&record.replace("command_sha256", "junit_sha256")),
+    )
+    .unwrap();
+    let row = &f.run(FIRST, false, false)["rows"][0];
+    assert_eq!(row["invalid_record"], true);
+    assert_eq!(row["status"], "RAN PASS");
+}
+
+#[test]
+fn a_matching_command_digest_outside_the_shared_root_is_invalid() {
+    let f = commands("command-legacy");
+    f.run(FIRST, true, false);
+    let path = f.records().pop().unwrap();
+    let record = fs::read_to_string(&path).unwrap();
+    let parsed = read(path.clone());
+    let report = parsed["report"].as_str().unwrap();
+    let legacy = f.0.join("target/acceptance");
+    fs::create_dir_all(&legacy).unwrap();
+    let old = legacy.join("first.json");
+    let bytes = fs::read(report).unwrap();
+    fs::write(&old, &bytes).unwrap();
+    fs::write(
+        path,
+        super::resign(&record.replace(report, old.to_str().unwrap())),
+    )
+    .unwrap();
+    let run = f.run(FIRST, false, false);
+    assert_eq!(run["rows"][0]["invalid_record"], true);
+    assert_eq!(run["rows"][0]["status"], "RAN PASS");
+    assert_eq!(fs::read(old).unwrap(), bytes);
+}
+
+#[test]
 fn corrupted_command_evidence_requires_a_fresh_run() {
     let f = commands("command-invalid");
     f.run(&["check"], true, false);
-    f.write("target/acceptance/second.json", "{}");
+    f.write(".git/deve/evidence/second.json", "{}");
     let invalid = f.run(&["check"], false, false);
     assert_eq!(invalid["rows"][1]["invalid_record"], true);
     assert_eq!(invalid["rows"][1]["status"], "BLOCKED");
     assert_eq!(invalid["rows"][0]["status"], "REUSED PASS");
     assert_eq!(
-        fs::read_to_string(f.0.join("target/acceptance/second.json")).unwrap(),
+        fs::read_to_string(f.0.join(".git/deve/evidence/second.json")).unwrap(),
         "{}"
     );
     let forced = f.run(&["check", "--no-reuse"], false, false);
     assert_eq!(forced["rows"][0]["status"], "RAN PASS");
     assert_eq!(forced["rows"][1]["status"], "BLOCKED");
     fs::rename(
-        f.0.join("target/acceptance/second.json"),
+        f.0.join(".git/deve/evidence/second.json"),
         f.0.join("preserved"),
     )
     .unwrap();
     f.run(&["check", "--no-reuse"], true, false);
     let clean = f.run(&["check"], true, false);
     assert_eq!(clean["rows"][1]["status"], "REUSED PASS");
+}
+
+#[cfg(unix)]
+#[test]
+fn overlapping_worktrees_preserve_reports_and_command_evidence() {
+    use std::{net::UdpSocket, time::Duration};
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(90)))
+        .unwrap();
+    // This same test binary is the command's rendezvous helper. The first
+    // check holds its JUnit open until the linked check finishes pruning.
+    if let Ok(addr) = env::var("DEVE_FIXTURE_PAUSE") {
+        socket.connect(addr).unwrap();
+        socket.send(b"ready").unwrap();
+        socket.recv(&mut [0]).unwrap();
+        return;
+    }
+
+    let a = commands("overlapping");
+    let b = a.linked();
+    let rows = COMMANDS.rsplit_once("[[flows]]").unwrap().0.to_owned()
+        + "[[flows]]"
+        + super::MATRIX.rsplit_once("[[flows]]").unwrap().1;
+    let rows = rows.replace("cat input.txt", r#"if test -n "$DEVE_FIXTURE_PAUSE"; then "$HELPER" --exact commands::overlapping_worktrees_preserve_reports_and_command_evidence || exit 1; fi; cat input.txt"#);
+    for f in [&a, &b] {
+        f.write("flows.toml", &rows);
+    }
+    a.write("input.txt", "primary");
+    b.write("input.txt", "linked");
+    let root = a.0.join(".git/deve/evidence");
+    let junit = root.join("nextest");
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| {
+            a.with_env(
+                &["check", "--no-reuse"],
+                true,
+                &[
+                    ("HELPER", env::current_exe().unwrap().to_str().unwrap()),
+                    (
+                        "DEVE_FIXTURE_PAUSE",
+                        &socket.local_addr().unwrap().to_string(),
+                    ),
+                ],
+            )
+        });
+        let (_, addr) = socket.recv_from(&mut [0; 8]).unwrap();
+        let in_flight = fs::read_dir(&junit)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path()
+            .join("report.xml");
+        let initial = fs::read(&in_flight).unwrap();
+        let linked = b.run(&["check", "--no-reuse"], true, false);
+        let record = read(a.records().pop().unwrap());
+        let path = PathBuf::from(record["report"].as_str().unwrap());
+        let bytes = fs::read(&path).unwrap();
+        socket.send_to(b"!", addr).unwrap();
+        let primary = first.join().unwrap();
+        assert_ne!(
+            linked["rows"][0]["fingerprint"],
+            primary["rows"][0]["fingerprint"]
+        );
+        assert!(path.starts_with(&root));
+        assert!(
+            linked["rows"][0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("evidence/concurrent/")
+        );
+        assert!(
+            fs::read(path).unwrap() == bytes,
+            "overwrote linked command evidence"
+        );
+        assert_eq!(fs::read(in_flight).unwrap(), initial);
+        assert_eq!(fs::read_dir(&junit).unwrap().count(), 2);
+        assert_eq!(a.records().len(), 2);
+    });
+    for f in [&a, &b] {
+        let result = f.run(&["check"], true, false);
+        for row in result["rows"].as_array().unwrap() {
+            assert_eq!(row["status"], "REUSED PASS", "{result}");
+        }
+        assert!(!f.0.join("target/acceptance").exists());
+    }
 }
 
 #[test]
@@ -404,7 +538,7 @@ fn executable_mode_is_part_of_each_command_file_digest() {
     );
     assert_eq!(denied["rows"][0]["status"], "NOT TESTED");
     assert_eq!(
-        read(f.0.join("target/acceptance/second.json"))["exit_code"],
+        read(f.0.join(".git/deve/evidence/second.json"))["exit_code"],
         126
     );
 }
@@ -425,7 +559,7 @@ fn edits_outside_declared_inputs_fail_only_the_writer() {
                 .contains("tracked files")
         );
         assert_eq!(
-            read(f.0.join("target/acceptance/second.json"))["verdict"],
+            read(f.0.join(".git/deve/evidence/second.json"))["verdict"],
             "NOT TESTED"
         );
     }
@@ -462,13 +596,14 @@ fn ignored_directory_warns_and_clippy_config_is_local_to_clippy() {
 
 #[cfg(unix)]
 #[test]
-fn publish_uses_cargo_target_and_rejects_redirection_or_foreign_files() {
+fn publish_ignores_cargo_target_and_rejects_redirection_or_foreign_files() {
     use std::os::unix::fs::symlink;
     let f = commands("command-target");
-    fs::create_dir(f.0.join("real")).unwrap();
+    fs::create_dir_all(f.0.join("real/acceptance")).unwrap();
+    f.write("real/acceptance/second.json", "old notes");
     symlink("real", f.0.join("target")).unwrap();
     f.run(&["check"], true, false);
-    let dest = f.0.join("real/acceptance/second.json");
+    let dest = f.0.join(".git/deve/evidence/second.json");
     assert_eq!(read(dest.clone())["row"], "second");
     let first = read(f.records().pop().unwrap());
     let foreign = fs::read(first["report"].as_str().unwrap()).unwrap();
@@ -478,26 +613,15 @@ fn publish_uses_cargo_target_and_rejects_redirection_or_foreign_files() {
     assert_eq!(denied["rows"][1]["status"], "BLOCKED");
     assert_eq!(fs::read(&dest).unwrap(), foreign);
     let custom = [("CARGO_TARGET_DIR", "custom")];
+    fs::rename(&dest, f.0.join("preserved")).unwrap();
     f.with_env(&["check", "--no-reuse"], true, &custom);
-    assert!(f.0.join("custom/acceptance/second.json").is_file());
-    let tracked = "custom/acceptance/second.json";
-    assert!(
-        std::process::Command::new("git")
-            .current_dir(&f.0)
-            .args(["add", "-f", tracked])
-            .status()
-            .unwrap()
-            .success()
+    assert_eq!(read(dest)["row"], "second");
+    assert_eq!(
+        fs::read_to_string(f.0.join("real/acceptance/second.json")).unwrap(),
+        "old notes"
     );
-    let denied = f.with_env(&["check", "--no-reuse"], false, &custom);
-    assert_eq!(denied["rows"][0]["status"], "RAN PASS");
-    assert!(
-        denied["rows"][1]["reason"]
-            .as_str()
-            .unwrap()
-            .contains("tracked artifact")
-    );
-    symlink(f.0.join("docs"), f.0.join("custom/acceptance/link")).unwrap();
+    assert!(!f.0.join("custom/acceptance").exists());
+    symlink(f.0.join("docs"), f.0.join(".git/deve/evidence/link")).unwrap();
     f.write(
         "flows.toml",
         &COMMANDS.replace("second.json", "link/sub/note.txt"),
@@ -511,10 +635,11 @@ fn publish_uses_cargo_target_and_rejects_redirection_or_foreign_files() {
         "input.txt",
         "docs/notes.md",
         "target/other.json",
+        "target/acceptance/second.json",
     ] {
         f.write(
             "flows.toml",
-            &COMMANDS.replace("target/acceptance/second.json", path),
+            &COMMANDS.replace("evidence/second.json", path),
         );
         assert_eq!(
             f.run(&["lint"], false, false)["findings"][0]["code"],
@@ -656,7 +781,7 @@ fn selection_fields_must_be_requested_together() {
             );
             let check = f.run(FIRST, false, false);
             assert_eq!(check["rows"][0]["status"], "BLOCKED", "{check}");
-            assert!(!f.0.join("target/acceptance").exists());
+            assert!(!f.0.join(".git/deve/evidence").exists());
             assert!(!f.0.join(".git/deve/acceptance-ledger/first").exists());
         }
     }
@@ -729,7 +854,7 @@ fn changed_input_revokes_the_starting_fingerprint_across_heads() {
     assert_eq!(row["status"], "BLOCKED");
     assert!(f.records().is_empty());
     let artifact =
-        f.0.join("target/acceptance")
+        f.0.join(".git/deve/evidence")
             .join(&head)
             .join(env::consts::OS)
             .join("first.json");
@@ -939,7 +1064,7 @@ fn broken_post_run_matrix_still_revokes_and_reports_invalid_stdout() {
 fn edited_same_row_artifact_is_preserved() {
     let f = commands("checksum");
     f.run(SECOND, true, false);
-    let path = f.0.join("target/acceptance/second.json");
+    let path = f.0.join(".git/deve/evidence/second.json");
     let mut data = read(path.clone());
     data["stdout_excerpt"] = "edited".into();
     let edited = serde_json::to_vec_pretty(&data).unwrap();
@@ -960,7 +1085,7 @@ fn missing_field_supersedes_an_earlier_pass() {
     };
     f.write("flows.toml", &matrix("echo 4"));
     f.run(SECOND, true, false);
-    let artifact = || read(f.0.join("target/acceptance/second.json"));
+    let artifact = || read(f.0.join(".git/deve/evidence/second.json"));
     assert_eq!(artifact()["script_exit_code"], 4);
     f.write("flows.toml", &matrix("true"));
     let failed = f.run(SECOND, false, false);
@@ -977,7 +1102,7 @@ fn late_ledger_failure_cannot_leave_a_passing_command_artifact() {
     let f = selection_fixture("late-failure", "cat response.json");
     let record = seed(&f, VALID);
     // Fail pruning after both records have been published.
-    f.write("target/nextest", "not a directory");
+    f.write(".git/deve/evidence/nextest", "not a directory");
     let failed = f.run(&["check", "--no-reuse"], false, false);
     assert_eq!(failed["rows"][0]["fingerprint"], record["fingerprint"]);
     let data = read(PathBuf::from(record["report"].as_str().unwrap()));
@@ -987,10 +1112,14 @@ fn late_ledger_failure_cannot_leave_a_passing_command_artifact() {
     for row in failed["rows"].as_array().unwrap() {
         assert_eq!(row["status"], "BLOCKED");
     }
-    let path = f.0.join("target/acceptance/second.json");
+    let path = f.0.join(".git/deve/evidence/second.json");
     assert!(!path.exists() || read(path)["verdict"] == "BLOCKED");
     assert!(f.records().is_empty());
-    fs::rename(f.0.join("target/nextest"), f.0.join("preserved")).unwrap();
+    fs::rename(
+        f.0.join(".git/deve/evidence/nextest"),
+        f.0.join("preserved"),
+    )
+    .unwrap();
     for row in f.run(&["check"], true, false)["rows"].as_array().unwrap() {
         assert_eq!(row["status"], "RAN PASS");
     }

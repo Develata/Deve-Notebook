@@ -335,23 +335,15 @@ pub fn tracked_state(root: &Path) -> Result<[u8; 32]> {
         .into())
 }
 
-fn artifact_path(root: &Path, target: &Path, pattern: &str, source: &Source) -> Result<PathBuf> {
+fn artifact_path(root: &Path, evidence: &Path, pattern: &str, source: &Source) -> Result<PathBuf> {
     let relative = pattern
-        .strip_prefix("target/")
-        .ok_or("missing target prefix")?
+        .strip_prefix("evidence/")
+        .ok_or("missing evidence prefix")?
         .replace("{source_sha}", &source.commit)
         .replace("{os}", &source.os);
-    fs::create_dir_all(target)?;
-    let target = target.canonicalize()?;
-    let path = target.join(relative);
-    let parent = path.parent().ok_or("missing artifact parent")?;
-    for dir in parent.ancestors().take_while(|dir| *dir != target) {
-        if dir.is_symlink() {
-            return Err(format!("redirected artifact path: {}", dir.display()).into());
-        }
-    }
-    fs::create_dir_all(parent)?;
-    if parent.canonicalize()? != parent || path.is_symlink() {
+    let path = evidence.join(relative);
+    crate::ledger::directory(path.parent().ok_or("missing artifact parent")?)?;
+    if path.is_symlink() {
         return Err(format!("redirected artifact path: {}", path.display()).into());
     }
     if let Ok(local) = path.strip_prefix(root)
@@ -400,13 +392,13 @@ impl Run {
     pub fn publish(
         &mut self,
         root: &Path,
-        target: &Path,
+        evidence: &Path,
         row: &str,
         external: &External,
         source: &Source,
         fp: &str,
     ) -> Result<(PathBuf, String)> {
-        let path = artifact_path(root, target, &external.artifact, source)?;
+        let path = artifact_path(root, evidence, &external.artifact, source)?;
         let parent = path.parent().unwrap();
         let replace = path.try_exists()?;
         if replace && !owned(&path, row)? {

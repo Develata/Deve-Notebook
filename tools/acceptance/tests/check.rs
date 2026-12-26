@@ -61,6 +61,26 @@ impl Fixture {
                 .unwrap()
                 .success()
         );
+        Self::populate(tool, root)
+    }
+
+    #[cfg(unix)]
+    fn linked(&self) -> Self {
+        let root = self.0.with_extension("linked");
+        assert!(
+            Command::new("git")
+                .current_dir(&self.0)
+                .args(["worktree", "add", "--quiet", "--detach", "--no-checkout"])
+                .arg(&root)
+                .arg("HEAD")
+                .status()
+                .unwrap()
+                .success()
+        );
+        Self::populate(Path::new(env!("CARGO_MANIFEST_DIR")), root)
+    }
+
+    fn populate(tool: &Path, root: PathBuf) -> Self {
         copy(&tool.join("tests/fixtures/workspace"), &root);
         fs::create_dir_all(root.join("docs/work")).unwrap();
         fs::write(root.join("docs/work/2.md"), "## X fixture\n").unwrap();
@@ -360,7 +380,7 @@ fn lint_closed_and_external_inputs() {
             .filter(|s| !s.starts_with("tests ="))
             .collect::<Vec<_>>()
             .join("\n")
-            .replace("\"required\"", "\"planned\""),
+            .replace("\"required\"", "\"planned\"\nmode = \"automated\""),
     );
     assert_eq!(
         f.run(&["lint"], false, false)["findings"][0]["code"],
@@ -862,6 +882,126 @@ fn failure_is_local_and_does_not_publish_corruption_reruns() {
 }
 
 #[test]
+fn shared_junit_is_verified_against_each_record_before_reuse() {
+    let f = Fixture::new("shared-junit");
+    f.run(&["check"], true, false);
+    let first: Value = serde_json::from_slice(&fs::read(&f.records()[0]).unwrap()).unwrap();
+    let report = Path::new(first["report"].as_str().unwrap());
+    let saved = fs::read(report).unwrap();
+    for bytes in [&[][..], &[saved.as_slice(), b"\n"].concat()] {
+        fs::write(report, bytes).unwrap();
+        let rerun = f.run(&["check"], false, false);
+        assert_eq!(rerun["findings"].as_array().unwrap().len(), 2);
+        for row in rerun["rows"].as_array().unwrap() {
+            assert_eq!(row["status"], "RAN PASS");
+            assert_eq!(row["invalid_record"], true);
+        }
+    }
+    f.run(&["check", "--no-reuse"], true, false);
+    let hit = f.run(&["check"], true, false);
+    for row in hit["rows"].as_array().unwrap() {
+        assert_eq!(row["status"], "REUSED PASS");
+    }
+}
+
+// Preserve the exact field order of a valid ledger record, including its checksum.
+fn resign(record: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let (body, _) = record.rsplit_once(r#""checksum":""#).unwrap();
+    let empty = format!(r#"{body}"checksum":""}}"#);
+    format!(r#"{body}"checksum":"{:x}"}}"#, Sha256::digest(empty))
+}
+
+#[test]
+fn mismatched_evidence_cannot_borrow_a_shared_digest() {
+    let f = Fixture::new("wrong-evidence");
+    f.run(&["check"], true, false);
+    let path = f.records().pop().unwrap();
+    let original = fs::read_to_string(&path).unwrap();
+    let record = serde_json::from_str::<Value>(&original).unwrap();
+    assert_eq!(resign(&original), original);
+    for changed in [
+        original.replace("junit_sha256", "command_sha256"),
+        original.replace(record["junit_sha256"].as_str().unwrap(), &"a".repeat(64)),
+    ] {
+        fs::write(&path, resign(&changed)).unwrap();
+        let rerun = f.run(&["check"], false, false);
+        assert_eq!(rerun["rows"][0]["invalid_record"], true);
+        assert_eq!(rerun["rows"][0]["status"], "RAN PASS");
+        assert_eq!(rerun["rows"][1]["status"], "REUSED PASS");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn shared_evidence_never_follows_old_records_or_redirected_directories() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new("old-record");
+    let check = ["check", "--row", "first"];
+    f.run(&check, true, false);
+    let path = f.records().pop().unwrap();
+    let original = fs::read_to_string(&path).unwrap();
+    let record = serde_json::from_str::<Value>(&original).unwrap();
+    let report = record["report"].as_str().unwrap();
+    let old = f.0.join("target/nextest/acceptance-legacy");
+    fs::create_dir_all(&old).unwrap();
+    // A valid digest and a re-signed record still cannot authorize an old path.
+    let saved = old.join("report.xml");
+    let bytes = fs::read(report).unwrap();
+    fs::write(&saved, &bytes).unwrap();
+    let evidence = f.0.join(".git/deve/evidence");
+    let nextest = evidence.join("nextest");
+    let elsewhere = evidence.join("report.xml");
+    fs::write(&elsewhere, &bytes).unwrap();
+    symlink(&old, nextest.join("link")).unwrap();
+    for other in [
+        saved.clone(),
+        elsewhere,
+        nextest.join("../report.xml"),
+        nextest.join("link/report.xml"),
+    ] {
+        fs::write(
+            &path,
+            resign(&original.replace(report, other.to_str().unwrap())),
+        )
+        .unwrap();
+        let rerun = f.run(&check, false, false);
+        assert_eq!(rerun["rows"][0]["invalid_record"], true);
+        assert_eq!(rerun["rows"][0]["status"], "RAN PASS");
+    }
+    fs::rename(&nextest, evidence.join("saved")).unwrap();
+    symlink(old.parent().unwrap(), &nextest).unwrap();
+    fs::write(
+        old.join("nextest.toml"),
+        "report-name = \"acceptance-legacy\"\n",
+    )
+    .unwrap();
+    let entries = || {
+        fs::read_dir(old.parent().unwrap())
+            .unwrap()
+            .map(|item| item.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = entries();
+    let blocked = f.run(&check, false, false);
+    assert_ne!(blocked["rows"][0]["status"], "RAN PASS");
+    // A command-only run still prunes after publication.
+    f.write(
+        "flows.toml",
+        include_str!("fixtures/workspace/commands.toml"),
+    );
+    let blocked = f.run(&check, false, false);
+    assert_eq!(blocked["rows"][0]["status"], "BLOCKED");
+    assert_eq!(entries(), before);
+    assert_eq!(fs::read(saved).unwrap(), bytes);
+    fs::rename(&evidence, f.0.join(".git/deve/safe")).unwrap();
+    symlink(f.0.join("target"), &evidence).unwrap();
+    f.run(&["check", "--no-reuse"], false, false);
+    assert_eq!(entries(), before);
+    assert!(!f.0.join("target/second.json").exists());
+}
+
+#[test]
 fn input_changes_force_execution_and_keep_eight() {
     let f = Fixture::new("inputs");
     let check = || f.run(&["check", "--row", "first"], true, false)["rows"][0]["status"].clone();
@@ -891,7 +1031,7 @@ fn input_changes_force_execution_and_keep_eight() {
         assert_eq!(check(), "RAN PASS", "unchanged fingerprint for {path}");
     }
     assert_eq!(f.records().len(), 8);
-    let reports = f.0.join("target/nextest");
+    let reports = f.0.join(".git/deve/evidence/nextest");
     let dirs = fs::read_dir(&reports)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
@@ -953,7 +1093,7 @@ fn observation_cannot_bind_tests() {
     let f = Fixture::new("observe");
     f.write(
         "flows.toml",
-        &MATRIX.replacen("mode =", "kind = \"observation\"\nmode =", 1),
+        &MATRIX.replacen("tests =", "kind = \"observation\"\ntests =", 1),
     );
     let json = f.run(&["check"], false, true);
     assert_eq!(json["rows"][0]["kind"], "observation");
@@ -1180,7 +1320,7 @@ fn features_are_local_and_single_selection_has_same_identity() {
     assert_eq!(result["rows"][1]["status"], "RAN PASS");
     for bad in [
         MATRIX.replacen("#Sample", "#Missing", 1),
-        MATRIX.replacen("mode = \"automated\"", "mode = 42", 1),
+        MATRIX.replacen("tests =", "mode = 42\ntests =", 1),
     ] {
         f.write("flows.toml", &bad);
         let result = f.run(&["check"], false, false);
@@ -1220,6 +1360,33 @@ fn regression_file_keeps_failure_and_independent_success() {
         f.run(&["check"], true, false)["rows"][1]["status"],
         "REUSED PASS"
     );
+}
+
+#[test]
+fn release_discovery_and_execution_do_not_build_an_unbound_integration() {
+    let f = Fixture::new("narrow");
+    f.write(
+        "flows.toml",
+        &MATRIX.replace("tests =", "heavy = true\ntests ="),
+    );
+    f.write(
+        "sample/tests/unbound.rs",
+        "compile_error!(\"unbound release target\");",
+    );
+    let run = f.run(&["check"], true, false);
+    for result in run["rows"].as_array().unwrap() {
+        assert_eq!(result["status"], "RAN PASS");
+    }
+    // Test names remain exact even when discovery builds just one binary.
+    f.write(
+        "flows.toml",
+        &MATRIX
+            .replace("tests =", "heavy = true\ntests =")
+            .replace("\"second\" }", "\"bound_suffix\" }"),
+    );
+    let mixed = f.run(&["check"], false, false);
+    assert_eq!(mixed["rows"][0]["status"], "REUSED PASS");
+    assert_eq!(mixed["rows"][1]["status"], "NOT TESTED");
 }
 
 #[test]
@@ -1368,6 +1535,87 @@ fn lint_rejects_patch_and_nonmember_paths() {
 }
 
 #[test]
+fn changed_inputs_revoke_the_starting_pass_even_outside_the_selected_row() {
+    let f = Fixture::new("in-run-change");
+    // The last row stays byte-identical. The new target belongs to a package
+    // outside its dependency closure and needs no manifest edit.
+    fs::create_dir_all(f.0.join("extra/tests")).unwrap();
+    fs::create_dir_all(f.0.join("extra/src")).unwrap();
+    f.write("extra/src/lib.rs", "");
+    f.write(
+        "extra/Cargo.toml",
+        &include_str!("fixtures/workspace/other/Cargo.toml").replace("other", "extra"),
+    );
+    f.write(
+        "Cargo.toml",
+        &include_str!("fixtures/workspace/Cargo.toml").replace("\"other\"", "\"other\", \"extra\""),
+    );
+    f.write(
+        "Cargo.lock",
+        &format!(
+            "{}\n[[package]]\nname=\"extra\"\nversion=\"0.0.0\"\n",
+            include_str!("fixtures/workspace/Cargo.lock")
+        ),
+    );
+    f.write(
+        "sample/tests/gate.rs",
+        r#"#[test] #[ignore] fn second() {
+        if let Ok(path) = std::fs::read_to_string("../armed") {
+            std::fs::rename("../incoming", format!("../{path}")).unwrap();
+            std::fs::rename("../armed","../fired").unwrap();
+        }
+    }"#,
+    );
+    let clause = "obligations = [{ spec = \"docs/spec.md#Sample\", kind = \"headings\", prefix = \"Method\" }]\n";
+    f.write("docs/spec.md", "# Sample\n## Method `X`\n");
+    let rows = MATRIX.replace("tests =", "heavy = true\ntests =");
+    let matrix = format!("{clause}{rows}");
+    let (header, flows) = matrix.split_once("[[flows]]").unwrap();
+    let (_, last) = flows.split_once("[[flows]]").unwrap();
+    let selected = ["check", "--row", "second"];
+    let check = || f.run(&selected, true, false)["rows"][0].clone();
+    f.write("flows.toml", &matrix);
+    let seed = check();
+    let record =
+        f.0.join(".git/deve/acceptance-ledger/second")
+            .join(format!("{}.json", seed["fingerprint"].as_str().unwrap()));
+    let collision = "extra/tests/gate.rs";
+    let new_target = "#[test] fn different() {}";
+    for (destination, incoming, input) in [
+        (
+            "flows.toml",
+            &format!("{header}[[flows]]{last}")[..],
+            "matrix",
+        ),
+        ("flows.toml", &rows, "matrix"),
+        (collision, new_target, "test targets named gate"),
+    ] {
+        assert!(record.is_file());
+        f.write("armed", destination);
+        f.write("incoming", incoming);
+        let result = f.run(&["check", "--row", "second", "--no-reuse"], false, false);
+        assert_eq!(fs::read_to_string(f.0.join(destination)).unwrap(), incoming);
+        assert_eq!(result["rows"][0]["status"], "BLOCKED");
+        assert_eq!(
+            result["rows"][0]["reason"],
+            format!("input changed during check: {input}")
+        );
+        assert_eq!(result["execution_checked"], false);
+        assert!(!record.exists());
+        fs::remove_file(f.0.join("fired")).unwrap();
+        fs::remove_file(f.0.join(destination)).unwrap();
+        f.write("flows.toml", &matrix);
+        assert_eq!(check()["status"], "RAN PASS");
+        assert_eq!(check()["status"], "REUSED PASS");
+    }
+    // Changes between checks must also invalidate a discovery-free heavy hit.
+    f.write(collision, new_target);
+    let result = f.run(&selected, false, false);
+    assert_eq!(result["rows"][0]["status"], "BLOCKED");
+    assert_eq!(result["findings"][0]["code"], "discovery");
+}
+
+#[test]
 fn writing_a_new_input_blocks_only_dependent_passes() {
     let f = Fixture::new("changed");
     fs::create_dir(f.0.join("other/tests")).unwrap();
@@ -1415,7 +1663,7 @@ fn observation_is_overdue_after_closure() {
             )
             .replace(
                 "tests = [{ binary = \"sample::gate\", test = \"bound\" }]",
-                "",
+                "mode = \"automated\"",
             ),
     );
     let result = f.run(&["check"], false, false);

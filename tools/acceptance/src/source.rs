@@ -14,6 +14,16 @@ pub struct Sources<'a> {
 }
 
 impl<'a> Sources<'a> {
+    pub fn production(&self) -> bool {
+        self.matrix.is_some()
+            && self.matrix
+                == self
+                    .root
+                    .join(crate::matrix::PRODUCTION)
+                    .canonicalize()
+                    .ok()
+    }
+
     pub fn new(root: &'a Path, matrix: &Path) -> Self {
         Self {
             root,
@@ -44,6 +54,10 @@ impl<'a> Sources<'a> {
             })
             .as_deref()
             .map_err(Clone::clone)
+    }
+
+    pub fn row_ids(&mut self) -> Result<&str, String> {
+        self.read("docs/acceptance/row-ids.txt")
     }
 
     pub fn rust(&mut self, path: &str) -> Result<&str, String> {

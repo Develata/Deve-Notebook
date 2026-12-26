@@ -2,6 +2,162 @@ use super::*;
 
 const VALID: &str = include_str!("../tests/fixtures/valid.toml");
 const TEST: &str = r#"{ binary = "deve-ledger::command", test = "transaction::example" }"#;
+const REAL_MATRIX: &str = include_str!("../../../docs/acceptance/flows.toml");
+
+fn production(input: &str) -> Report {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let alias = root.join("docs/acceptance/../acceptance/flows.toml");
+    lint(input, &root, &alias)
+}
+
+#[test]
+fn production_id_inventory_is_tracked_sorted_and_exact_in_both_directions() {
+    use std::fs;
+    let ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("target/ids-{ns}"));
+    fs::create_dir_all(root.join("docs/acceptance")).unwrap();
+    crate::git(&root, &["init", "-q"]).unwrap();
+    let matrix = root.join(PRODUCTION);
+    fs::write(&matrix, VALID).unwrap();
+    let file = "docs/acceptance/row-ids.txt";
+    let inventory = "conditional_shell conditional\nfuture_script planned\nrequired_script required\nverified_shape required\n";
+    let errors = |input: &str| {
+        lint(input, &root, &matrix)
+            .findings
+            .into_iter()
+            .filter(|f| {
+                matches!(
+                    f.code,
+                    "row_inventory" | "missing_row" | "unlisted_row" | "row_state"
+                )
+            })
+            .map(|f| (f.code, f.message))
+            .collect::<Vec<_>>()
+    };
+    let write = |text: &str| fs::write(root.join(file), text).unwrap();
+    write(inventory);
+    assert_eq!(errors(VALID)[0].0, "row_inventory"); // untracked
+    crate::git(&root, &["add", "--", file]).unwrap();
+    assert!(errors(VALID).is_empty());
+    for (id, old, new) in [
+        ("required_script", "required", "planned"),
+        ("future_script", "planned", "required"),
+        ("conditional_shell", "conditional", "planned"),
+    ] {
+        let (head, tail) = VALID.split_once(id).unwrap();
+        let edit = tail.replacen(
+            &format!("state = \"{old}\""),
+            &format!("state = \"{new}\""),
+            1,
+        );
+        let differences = errors(&format!("{head}{id}{edit}"));
+        assert_eq!(differences.len(), 1, "{differences:?}");
+        let (code, message) = &differences[0];
+        assert_eq!(*code, "row_state");
+        assert!(
+            message.contains(id)
+                && message.contains(&format!("matrix {new}"))
+                && message.contains(&format!("row-ids.txt {old}")),
+            "{message}"
+        );
+    }
+    let changed = errors(&changed("verified_shape", "another_shape"));
+    assert_eq!(changed.len(), 2);
+    for (code, name) in [
+        ("missing_row", "verified_shape"),
+        ("unlisted_row", "another_shape"),
+    ] {
+        assert!(
+            changed
+                .iter()
+                .any(|(k, msg)| *k == code && msg.contains(name))
+        );
+    }
+    let removed = VALID
+        .split_once("[[flows]]")
+        .unwrap()
+        .1
+        .split_once("[[flows]]")
+        .unwrap()
+        .0;
+    let lost = errors(&VALID.replace(&format!("[[flows]]{removed}"), ""));
+    assert_eq!(lost.len(), 1);
+    assert_eq!(lost[0].0, "missing_row");
+    assert!(lost[0].1.contains("verified_shape"));
+    for bad in [
+        "verified_shape planned",
+        "z wrong",
+        "z required extra",
+        "z  planned",
+        "z",
+        "",
+    ] {
+        write(&format!("{inventory}{bad}\n"));
+        assert!(
+            errors(VALID)
+                .iter()
+                .any(|(code, _)| *code == "row_inventory")
+        );
+    }
+    write(&inventory.replace(
+        "conditional_shell conditional\nfuture_script planned",
+        "future_script planned\nconditional_shell conditional",
+    ));
+    assert_eq!(errors(VALID)[0].0, "row_inventory");
+    fs::remove_file(root.join(file)).unwrap();
+    assert_eq!(errors(VALID)[0].0, "row_inventory");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn production_requires_each_obligation_source_even_with_a_path_alias() {
+    let missing = |input: &str| {
+        production(input)
+            .findings
+            .into_iter()
+            .filter(|f| f.code == "missing_obligation_source")
+            .map(|f| f.message)
+            .collect::<Vec<_>>()
+    };
+    let header = REAL_MATRIX.split_once("[[flows]]").unwrap().0;
+    let declarations = header
+        .split_once("obligations = [\n")
+        .unwrap()
+        .1
+        .split_once("\n]")
+        .unwrap()
+        .0;
+    let sources: Vec<_> = declarations.lines().collect();
+    assert_eq!(sources.len(), 7);
+    let all = format!("obligations = [\n{declarations}\n]");
+    for replacement in ["", "obligations = []", "obligations = 0"] {
+        assert_eq!(missing(&header.replace(&all, replacement)).len(), 7);
+    }
+    for line in &sources {
+        let found = missing(&header.replace(line, ""));
+        assert_eq!(found.len(), 1, "{line}: {found:?}");
+        let source = line.split('"').nth(1).unwrap();
+        assert!(found[0].contains(source), "{found:?}");
+    }
+    let duplicate = missing(&header.replace(sources[0], sources[1]));
+    assert_eq!(duplicate.len(), 1);
+    assert!(duplicate[0].contains("Method"));
+    for (before, after) in [
+        (r#"surface = "ipc""#, r#"surface = ["ipc", "library"]"#),
+        (r#", surface = ["ipc", "cli"]"#, ""),
+        (r#"column = "Code""#, r#"column = "Other""#),
+    ] {
+        assert_eq!(missing(&header.replacen(before, after, 1)).len(), 1);
+    }
+    let reversed = sources.into_iter().rev().collect::<Vec<_>>().join("\n");
+    let permuted = header
+        .replace(declarations, &reversed)
+        .replace(r#"["ipc", "cli"]"#, r#"["cli", "ipc"]"#);
+    assert!(missing(&permuted).is_empty());
+}
 
 fn check(input: &str) -> Report {
     use std::{fs, sync::OnceLock};
@@ -102,16 +258,14 @@ fn missing_wrong_type_and_undeclared_values() {
         );
     }
     rejects(
-        &changed(r#"phase = "2""#, "phase = 2"),
+        &changed("state = \"required\"", "state = 2"),
         "invalid_type",
-        "phase must be",
+        "state must be",
     );
     for (key, old, bad) in [
         ("surface", "library", "socket"),
-        ("audience", "agent", "robot"),
-        ("phase", "2", "0"),
         ("state", "required", "passed"),
-        ("mode", "automated", "automatic"),
+        ("mode", "agent", "automatic"),
         ("lane", "pr", "all"),
         ("due", "P6", "P8"),
     ] {
@@ -123,6 +277,18 @@ fn missing_wrong_type_and_undeclared_values() {
             "invalid_choice",
             &format!("{key} value {bad:?}"),
         );
+    }
+}
+
+#[test]
+fn only_a_test_binding_can_infer_automated_mode() {
+    let with_mode = |value: &str| changed("tests =", &format!("mode = {value}\ntests ="));
+    assert!(check(&with_mode("\"automated\"")).findings.is_empty());
+    rejects(&with_mode("false"), "invalid_type", "mode must be");
+    rejects(&with_mode("\"automatic\""), "invalid_choice", "mode value");
+    rejects(&changed("mode = \"agent\"", ""), "missing_field", "mode");
+    for key in ["phase", "audience"] {
+        rejects(&format!("{VALID}\n{key} = \"old\""), "unknown_field", key);
     }
 }
 
@@ -140,10 +306,12 @@ fn mode_reason_only_for_owner_judgment() {
             "mode_reason must be a non-blank string",
         );
     }
-    for mode in ["automated", "agent"] {
-        let line = format!(r#"mode = "{mode}""#);
+    for (mode, line) in [
+        ("automated", "lane = \"pr\""),
+        ("agent", "mode = \"agent\""),
+    ] {
         rejects(
-            &changed(&line, &format!("{line}\nmode_reason = \"Unused.\"")),
+            &changed(line, &format!("{line}\nmode_reason = \"Unused.\"")),
             "unexpected_mode_reason",
             &format!("{mode} rows must omit mode_reason"),
         );
@@ -165,7 +333,7 @@ fn results_cannot_be_stored_in_the_matrix() {
 #[test]
 fn required_evidence_and_test_keys() {
     rejects(
-        &changed(&format!("tests = [{TEST}]"), "").replace(
+        &changed(&format!("tests = [{TEST}]"), "mode = \"automated\"").replace(
             "features = [\"deve-ledger/store\", \"deve-ledger/testkit\"]",
             "",
         ),
@@ -209,7 +377,7 @@ fn required_evidence_and_test_keys() {
         &changed(
             &format!("tests = [{TEST}]"),
             &format!(
-                "tests = [{TEST}]\nexternal = {{ artifact = \"target/acceptance/receipt.json\", fields = [\"source_sha\", \"toolchain\", \"os\", \"verdict\"] }}"
+                "tests = [{TEST}]\nexternal = {{ artifact = \"evidence/receipt.json\", fields = [\"source_sha\", \"toolchain\", \"os\", \"verdict\"] }}"
             ),
         ),
         "conflicting_evidence",
@@ -435,7 +603,7 @@ fn bindings_require_consistent_state_mode_lane_and_features() {
             "\nmode_reason = \"Owner needed.\""
         };
         rejects(
-            &changed("mode = \"automated\"", &format!("mode = \"{mode}\"{extra}")),
+            &changed("tests =", &format!("mode = \"{mode}\"{extra}\ntests =")),
             "tests_mode",
             "automated",
         );
@@ -459,14 +627,18 @@ fn artifact_paths_binding_and_gate_verdict() {
         "/tmp/a",
         "x/../a",
         "C:/a",
-        "target/acceptance/../a",
-        "target/acceptance/{nope}",
-        "target/acceptance/{os",
-        "target/acceptance/x}",
-        "target/acceptance/{{os}}",
+        "target/acceptance/old.json",
+        "evidence/nextest/acceptance-x/report.xml",
+        "evidence/NexTest",
+        "evidence/concurrent/a",
+        "evidence/../a",
+        "evidence/{nope}",
+        "evidence/{os",
+        "evidence/x}",
+        "evidence/{{os}}",
     ] {
         rejects(
-            &changed("target/acceptance/{source_sha}/script.json", path),
+            &changed("evidence/{source_sha}/script.json", path),
             "artifact_path",
             "relative",
         );
