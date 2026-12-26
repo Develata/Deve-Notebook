@@ -187,6 +187,55 @@ Each run had 19 cases, starting with the unchanged control. The nine cases below
 
 The native watcher, `poll` and `poll-hash` each named all 19 paths in each run. That does not tell which intermediate writes each saw. The scripts of this trial are not in the repository, so it cannot be repeated from here. The trial checked the save API and the resulting files. It did not check interactive prompts, trace system calls or run the Deve host. M7's [`folder_editors`](../../docs/work/3-rows.md#what-this-spec-adds) still has to check that every text enters the ledger once while the host publishes.
 
+### Vim with an old buffer on macOS
+
+On APFS the system Vim 9.1.1752 saved over another writer's file
+without a prompt when the writer kept the original mtime, even when
+the size, inode or both changed. With default backup settings it
+asked for confirmation at differences as small as one nanosecond in
+either direction. This describes these files, editor and commands.
+
+From this directory, on a file system that supports exchange and
+nanosecond mtimes, choose new directories outside Vim's backup skip
+patterns. Use Vim with scripting and English messages. The run here
+used the debug build of the same exchange helper.
+
+```bash
+cargo build --locked
+python3 vim-stale.py target/debug/projection-trials out/vim-forward
+python3 vim-stale.py target/debug/projection-trials out/vim-reverse --reverse
+```
+
+Each case starts a fresh Vim in Ex mode with no user startup files,
+viminfo or swap. The file is `# Demo\nAAA\n`, with an integral-second
+mtime in the past. Vim replaces the second line in its buffer with
+`local pending` and signals that the buffer is modified. A different
+process writes in place or exchanges a staged file, substituting
+`BBB` or `peer version` for `AAA`. It sets the requested mtime and
+checks the file before allowing Vim to continue. Vim records the
+buffer and disk text separately and attempts an ordinary `:write`.
+The answer to a change prompt is `n`. Check the feedback, modified
+flag, file after exit, backup and exchanged file. An exit code alone
+can miss an interrupted save.
+
+| Backup settings | No other writer | Same mtime | Different mtime | Nonzero differences tested |
+|---|---:|---:|---:|---|
+| Defaults here (`auto`, `writebackup`, `nobackup`) | 1 | 4 | 24 | ±1 ns, ±999,999 ns, ±1 s |
+| Each of `yes`, `no`, `auto`, each keeping or discarding the backup | 6 | 24 | 120 | ±4 s, ±1 s, +0.5 s |
+
+Both orders gave the same outcome in every case. Per order, all 35
+attempts in the first two columns wrote the local buffer. The other
+144 prompted, left the buffer modified and kept the external file.
+Of the 35 writes, the ten with `backupcopy=yes` preserved the inode
+at the time of the save. The other 25 changed it. Where a backup
+was kept, it held the file as it was just before Vim saved. After
+every exchange the displaced file still held the original text.
+
+This checks what can be overwritten by an editor. It does not run the
+Deve host or establish that the ledger recorded either edit. M7's
+[`folder_editors`](../../docs/work/3-rows.md#what-this-spec-adds)
+is still due.
+
 ## What the watcher reports
 
 | | FSEvents | inotify | `poll` | `poll-hash` |
@@ -222,5 +271,5 @@ Nothing was run on Windows. From [ReplaceFileW](https://learn.microsoft.com/en-u
 
 - Power loss, on any system. Windows, iOS and Android.
 - btrfs, XFS, ZFS, NFS, SMB, a folder kept by iCloud, Dropbox or Syncthing, and a bind mount of a Linux host. Docker's volume is a bind mount of an ext4 directory, which comes close.
-- VS Code outside the [macOS trial](#vs-code-with-an-old-buffer-on-macos). Obsidian, JetBrains and Zed were not run. GNU nano was run on Linux only.
+- VS Code outside the [macOS trial](#vs-code-with-an-old-buffer-on-macos). The Obsidian trial did not reach a save. JetBrains and Zed were not run. GNU nano was run on Linux only.
 - How long a file is short on a slow or busy disk. The delays here were made.

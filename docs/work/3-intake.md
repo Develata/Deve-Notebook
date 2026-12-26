@@ -26,7 +26,7 @@ Nearly every editor truncates the file and writes it again, so a scan can find i
 
 ## Which version it is an edit of
 
-A program may have loaded an older version than `N` and then save over it. In the [macOS trial](../../experiments/projection-trials/RESULTS.md#vs-code-with-an-old-buffer-on-macos), VS Code 1.149.0's `TextDocument.save()` overwrote a newer file of the same size even after an exchange. A script can do the same (gate A1). The old buffer lacks what came since. Taking the save as an edit of `N` would count what the writer never saw as a deletion.
+A program may have loaded an older version than `N` and then save over it. In the [macOS trial](../../experiments/projection-trials/RESULTS.md#vs-code-with-an-old-buffer-on-macos), VS Code 1.149.0's `TextDocument.save()` overwrote a newer file of the same size even after an exchange. With the original mtime, [Vim 9.1.1752](../../experiments/projection-trials/RESULTS.md#vim-with-an-old-buffer-on-macos) wrote an old buffer over an exchanged file of a different size without prompting. A script can do the same (gate A1). The old buffer lacks what came since. Taking the save as an edit of `N` would count what the writer never saw as a deletion.
 
 ### What can be known about a writer
 
