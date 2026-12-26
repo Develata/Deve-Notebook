@@ -4,10 +4,6 @@
 //! area. Heights are whole numbers of 1/64 of a logical unit and count from the
 //! top of the block, so that a sum of them is the same in every order.
 
-mod overhang;
-use overhang::Overhang;
-pub(crate) use overhang::Spill;
-
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use crate::{
@@ -110,8 +106,9 @@ pub(crate) struct Laid {
     /// One for each row.
     pub lines: Vec<Line>,
     pub sets: Vec<Set>,
-    /// Formulas with suppressed height or depth, in the order of the sets.
-    pub overhangs: Box<[Overhang]>,
+    /// The numbers of the sets whose ink can leave their line: their formula has a
+    /// `\smash`. Ascending.
+    pub smashed: Box<[u32]>,
     /// Where the pieces of the formulas are, to the right of their [`Set::x`] and
     /// below the baseline, in em.
     pub places: Vec<[f32; 2]>,
@@ -410,7 +407,14 @@ pub(crate) fn lay_out(
         top: 0,
         height: panel,
     }));
-    laid.find_overhangs(&setter.fonts.book);
+    let is_smashed = |set: &Set| match &laid.shown.objects[set.object as usize].thing {
+        Thing::Formula(formula) => formula.smashed,
+        _ => false,
+    };
+    let sets = laid.sets.iter().zip(0..);
+    laid.smashed = sets
+        .filter_map(|(set, i)| is_smashed(set).then_some(i))
+        .collect();
     laid
 }
 

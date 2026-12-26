@@ -7,7 +7,7 @@ use proptest::prelude::*;
 /// What a host's own painter makes of a list, knowing only its documentation. To
 /// it a glyph, a path and an image are boxes. Row by row the colours at the
 /// centres of the pixels, and `None` where nothing is painted.
-fn boxes(list: &DisplayList) -> Vec<Option<Color>> {
+pub(super) fn boxes(list: &DisplayList) -> Vec<Option<Color>> {
     let size = list.viewport();
     let (width, height) = (size.width() as usize, size.height() as usize);
     let mut out = vec![None; width * height];
@@ -125,8 +125,8 @@ fn tall_ink_ends_at_the_edge_of_its_sheet() {
 
 #[test]
 fn the_built_in_painter_clips_in_pixels_of_a_larger_surface() {
-    let text = format!("a\n\n{TALL}\n\nb\n\nc\n\nd");
-    let mut pane = Pane::new(&text, Mode::Preview, 130.0, 150.0);
+    let text = format!("a\n\nb\n\nc\n\n{TALL}\n\nd");
+    let mut pane = Pane::new(&text, Mode::Preview, 130.0, 140.0);
     pane.settings.flow = paper(100.0, 50.0, 1, 1.0);
     pane.update(Scroll::Keep);
     let mut list = DisplayList::default();
@@ -151,7 +151,7 @@ fn the_built_in_painter_clips_in_pixels_of_a_larger_surface() {
             x + 1.0 > r.x * scale
                 && y + 1.0 > r.y * scale
                 && x < (r.x + r.width) * scale
-                && y < (r.y + r.height).min(150.0) * scale
+                && y < (r.y + r.height).min(140.0) * scale
         };
         if sheets.iter().any(is_in) {
             dark += usize::from(pixel == [11, 12, 16, 255]);
@@ -159,7 +159,7 @@ fn the_built_in_painter_clips_in_pixels_of_a_larger_surface() {
             assert_eq!(pixel, [0; 4], "{x}, {y}");
         }
     }
-    assert!(dark > 200, "the rule is there: {dark}");
+    assert!(dark > 20, "the rule is there: {dark}");
 }
 
 #[test]

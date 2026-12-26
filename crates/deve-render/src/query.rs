@@ -790,7 +790,7 @@ impl<'a> Layout<'a> {
         if self.view.sheets.is_some() {
             out.paint_sheets(self.view, None);
         } else {
-            out.paint(self.view, self.visible().map(|(_, top, laid)| (top, laid)));
+            out.paint(self.view);
         }
     }
 

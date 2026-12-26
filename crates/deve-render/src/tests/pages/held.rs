@@ -148,12 +148,8 @@ fn drag(pane: &mut Pane, y: f32) -> bool {
     };
     let old: HashMap<String, (f32, f32)> = place(pane);
     // One line of them is still known when it has left the screen.
-    let word = old
-        .keys()
-        .next()
-        .map(|line| line.split_inclusive(' ').next());
-    let one = word.flatten().map(|word| {
-        let word = word.trim_end().to_owned() + " ";
+    let one = pane.screen().first().map(|(line, _)| {
+        let word = line.split(' ').next().unwrap().to_owned() + " ";
         after(pane.doc.text().find(&word).unwrap())
     });
     let caret = |pane: &Pane| one.map(|at| pane.show().caret(at).unwrap().rect);

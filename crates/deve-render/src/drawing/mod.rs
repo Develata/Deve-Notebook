@@ -7,7 +7,7 @@ use std::{ops::Range, sync::Arc};
 
 use crate::{
     Color, ExternalId, FaceId, Font, Rect, Segment, Settings, Size, View,
-    block::{Laid, Units, length, units},
+    block::{length, units},
     fonts::Book,
 };
 
@@ -212,11 +212,8 @@ impl DisplayList {
         })
     }
 
-    pub(crate) fn paint<'a>(
-        &mut self,
-        view: &View,
-        blocks: impl Iterator<Item = (Units, &'a Laid)>,
-    ) {
+    /// Also blocks around the viewport, for the ink that leaves their lines.
+    pub(crate) fn paint(&mut self, view: &View) {
         let (settings, viewport, _) = view.painting();
         let Some(mut pen) = self.begin(view, viewport) else {
             return;
@@ -225,22 +222,21 @@ impl DisplayList {
             rect(0.0, 0.0, viewport.width(), viewport.height()),
             settings.palette.paper,
         );
-        // Even when a press translates held ink across a corrected
-        // line position, only the logically visible blocks draw text.
-        for (top, laid) in view.extra_ink(true) {
-            pen.part(laid, view.left(), top, 0..0, 0..laid.height);
-        }
-        for (top, laid) in blocks {
+        let mut companion = None;
+        for (block, top, laid) in view.around() {
             pen.block(laid, view.left(), top);
+            if view.room().is_some_and(|(owner, _)| owner == block) {
+                companion = view.panel().map(|(picture, area)| {
+                    let (x, y) = (view.left() + area.x, length(top + laid.room));
+                    (picture, rect(x, y, area.width, area.height))
+                });
+            }
         }
-        for (top, laid) in view.extra_ink(false) {
-            pen.part(laid, view.left(), top, 0..0, 0..laid.height);
+        if let Some((picture, area)) = companion {
+            pen.preview(picture, area, view.left(), false);
         }
-        if let Some((picture, rect)) = view.painted_companion() {
-            pen.preview(picture, rect, view.left(), false);
-        }
-        if let Some((picture, rect)) = view.float() {
-            pen.preview(picture, rect, view.left(), true);
+        if let Some((picture, area)) = view.float() {
+            pen.preview(picture, area, view.left(), true);
         }
     }
 
@@ -256,37 +252,24 @@ impl DisplayList {
         };
         let whole = rect(0.0, 0.0, viewport.width(), viewport.height());
         let paper = pen.settings.palette.paper;
-        // All the paper first, so that its own clip does not cut its edges once
-        // more. A sheet that is exported alone has the viewport as its clip.
-        let first = pen.out.rectangles.len();
-        if export.is_some() {
-            pen.background(whole, paper);
-        } else {
-            for n in sheets.visible() {
-                pen.background(sheets.rect(n), paper);
-            }
-        }
         let visible = sheets.visible().take_while(|_| export.is_none());
-        for (i, n) in export.into_iter().chain(visible).enumerate() {
+        for n in export.into_iter().chain(visible) {
+            let page = export.map_or_else(|| sheets.rect(n), |_| whole);
+            pen.place(0.0, 0.0, 1.0);
+            pen.background(page, paper);
+            // The viewport is the clip of a sheet alone.
             if export.is_none() {
-                pen.clip(first + i);
+                pen.clip_to_last();
             }
             for part in sheets.parts(n, export.is_some()) {
                 let map = part.map;
                 let laid = view.laid(part.block).expect("the sheet is laid out");
                 let rows = map.in_view(units(viewport.height()));
-                let empty = rows.is_empty();
                 let owns_panel = view.room().is_some_and(|(block, _)| block == part.block)
                     && (map.start..map.end).contains(&laid.room);
-                if empty && laid.overhangs.is_empty() && !owns_panel {
-                    continue;
-                }
                 pen.place(map.x, map.y, map.scale);
                 pen.part(laid, 0.0, -map.start, rows, map.start..map.end);
-                if owns_panel
-                    && let Some((picture, mut panel)) = view.panel()
-                    && (!empty || picture.shot().is_some_and(|s| !s.laid.overhangs.is_empty()))
-                {
+                if owns_panel && let Some((picture, mut panel)) = view.panel() {
                     panel.y = length(laid.room - map.start);
                     pen.preview(picture, panel, 0.0, false);
                 }
@@ -299,7 +282,7 @@ impl DisplayList {
                 rect: whole,
                 color: paper,
             });
-            pen.clip(pen.out.rectangles.len() - 1);
+            pen.clip_to_last();
             let zoom = sheets.paper.zoom();
             pen.place(area.x, area.y, zoom);
             pen.preview(
@@ -357,10 +340,11 @@ impl Pen<'_> {
         ]
     }
 
-    /// Both layers go on inside of this rectangle.
-    fn clip(&mut self, rectangle: usize) {
-        self.out.background.push(Draw::Clip(rectangle));
-        self.out.content.push(Draw::Clip(rectangle));
+    /// The content goes on inside of the last rectangle. Nothing in the background
+    /// leaves the text area of its sheet.
+    fn clip_to_last(&mut self) {
+        let last = self.out.rectangles.len() - 1;
+        self.out.content.push(Draw::Clip(last));
     }
 
     fn background(&mut self, rect: Rect, color: Color) {

@@ -440,7 +440,7 @@ Paper, margins, columns, gap and zoom are settings. Columns, zoom and scrolling 
 
 `DisplayList` is one batch of flat arrays: glyph runs, glyphs, rectangles, paths, external rectangles, and the order to paint them. The caller keeps the value and its memory from frame to frame. It has two layers, **backgrounds** and **content**: the host paints the first, then its own selections and marks from `rects`, then the second, then the caret. Colours are already resolved from the palette. An external rectangle carries its `ExternalId`.
 
-**Clips (D139).** In `Pages` the ink of one sheet never reaches another sheet or the gap between them. The list says so by itself: `Draw::Clip(i)` stands in the order of both layers, before what belongs to a sheet. Every painter, the host's own too, does this:
+**Clips (D139).** In `Pages` the ink of one sheet never reaches another sheet or the gap between them. The list says so by itself: `Draw::Clip(i)` stands in the order of the content, before what belongs to a sheet. The background has none today, since nothing in it leaves the text area. Every painter, the host's own too, does this:
 
 - Each layer begins with the viewport as its clip.
 - `Draw::Clip(i)` paints nothing. From there on, everything of this layer goes only inside of `rectangles()[i].rect` and the viewport, up to the next `Clip`, which replaces it.
@@ -601,7 +601,7 @@ an image by https: never in wanted; Blocked, with a load action; on the gesture
 
 ### Limits that are known
 
-- **A frame costs what its blocks cost, each whole.** Finding the logical window takes O(visible blocks + log of all blocks). A block visible in part is laid out entirely. A paragraph of 100,000 characters is one block. A key in it reads and lays out all of it, source line by source line ("R3: layout"). Whether the layouts of its other lines should be kept is decided at 6a's measurement (D68). Beyond the blocks on screen, an `update` reads at most 64 formulas for equation numbers. Drawing may also need blocks whose formulas reach into the window from outside it. See R4 for the extra work.
+- **A frame costs what its blocks cost, each whole.** Finding the logical window takes O(visible blocks + log of all blocks). A block visible in part is laid out entirely. A paragraph of 100,000 characters is one block. A key in it reads and lays out all of it, source line by source line ("R3: layout"). Whether the layouts of its other lines should be kept is decided at 6a's measurement (D68). Beyond the blocks on screen, an `update` reads at most 64 formulas for equation numbers. Drawing also paints the formulas with a smash of the blocks up to one screen around (R4).
 - **A key copies the text once inside this crate** and parses all of it: O(length), no matter how small the edit. No text crosses the boundary for it.
 - **Showing newer source while a parse or a formula is late** (D66) is *not offered,* and no such delay is reported. `edit` returns when the blocks are there, and `update` when every formula on screen is read and laid out; until then the old text is on screen. `Document` does not know `View` or `Resources`, so a host can run `edit` on another thread, but it cannot show the new text meanwhile.
 - **An edited diagram outside of its companion** has the size of a placeholder until its new picture is there, so the text below moves twice. This is what the other pane of split mode shows. Only the companion keeps the last picture.
@@ -911,8 +911,8 @@ has strokes inside the viewport. On paper without margins, its ink
 can also reach the gap between sheets. The picture comparisons do not
 close these cases, the application gate or the matrix row.
 
-**Follow-up, 2026-12-26.** R4 below tracks measured overhangs as of
-`33eff78d0`. The separate question about the gap between sheets remains.
+**Follow-up, 2026-12-26.** Both are closed in R4: "Ink outside a line", and
+the clip of each sheet (D139).
 
 For 089 keep the relation boxes and their labels at the positions chosen
 by TeX layout. Give the facing ends of directly adjacent extensible arrows
@@ -1318,37 +1318,21 @@ has no size yet gets a placeholder. Blocked and failed objects already have
 their text in the layout.
 
 **Ink outside a line (2026-12-26).** A `\smash` can remove height or depth
-without hiding the formula. Once a block is measured, keep the vertical
-intervals of any such formula that reaches past its line. Use the placed
-glyphs with the painter's outlines and weight, rules, strokes, path control
-points and error mark. Round the bounds outwards in units of 1/64. Merge
-touching intervals and keep gaps. A live companion contributes at its
-own position. This leaves line metrics, scrolling, hit testing, selections
-and cursor motion unchanged.
+without hiding the formula, so its ink can be on screen while its line is
+not. The rule is short: a formula with a smash is painted whenever its block
+is laid out for the frame, and the clip does the rest. In scroll flow that
+is every block up to one screen above and below the viewport. On a sheet it
+is every formula whose line or table band belongs to that sheet. All this
+goes in the order of the text, in one pass, so nothing is painted twice. A
+live companion is painted with its block in the same way. Line metrics,
+scrolling, hit testing, selections and cursor motion know nothing of it.
 
-In scroll flow a sparse tree over the height index records ink beyond
-block bounds. A node encloses the ink below it relative to the start of
-its range. The split puts a whole Fenwick bucket on the left, so a height
-change repairs the path in O(log B) for B blocks, apart from computing the
-intervals. A new block list carries the surviving measurements in linear
-time. Doubt about a measurement removes its ink. Selecting a frame visits
-the intersecting envelopes and checks each candidate leaf by binary search
-on its intervals. Overlapping envelopes with large gaps can force a visit
-to every indexed block. Sorting H hits costs O(H log H). Each selected
-owner may cost a whole layout and keeps it through paint.
-
-The drawing list includes these extra owners in document order, once
-each. During a press their positions follow the old first visible block
-through corrections to estimated heights. Recheck ownership even when
-that block stands still. A jump can bring the same owner's corrected ink
-into view after its held position leaves the screen. The end of a press
-invalidates a moved drawing even if the owner is unchanged.
-
-An unmeasured block has no known ink. For a colour bitmap with unknown
-extent, the extra allowance reaches only through the laid-out margin.
-In page flow each line or complete table band belongs to one sheet.
-Only that sheet submits its formulas, and its clip keeps their ink on it
-("Painting", D139).
+**The limit:** in scroll flow, ink that goes further than one screen past
+its block is not painted while the block is further away than that. A smash
+of ordinary size reaches a few lines, so only a window that is lower than
+that can show the limit. On sheets there is none. An index of the measured
+ink of all blocks stood here before. It had no such limit, but needed its
+own tree, its own invalidation and rules of its own under a press.
 
 **Colours.** `Settings::palette` supplies straight RGBA bytes. A change gives
 a new stamp and keeps the layout. A colour written in a formula stays as
@@ -1374,8 +1358,7 @@ Swash at the requested pixel size rounded up, at most 512 pixels per em
 for the intermediate bitmap. The surface still uses the requested scale.
 A clip that is smaller than the surface needs one byte per pixel, in one
 buffer for all clips of a layer. A new clip costs its own pixels and those
-of the one before. The papers of all sheets are painted before the first
-clip, so that no edge of a paper is cut twice.
+of the one before.
 External pixels remain the host's. A host using the raster can supply them
 after the selection and before the content, leaving the float on top.
 
@@ -1405,32 +1388,21 @@ and the dependency boundary script and its self-test passed. The 15 ignored
 tests, portable builds, workspace gates and independent review are pending.
 No shell or comparison by eye was run here.
 
-**Overhang checks, 2026-12-26.** The old drawing lost the visible part
-of a smashed fraction when the line left the viewport. Controls compare
-the cropped frame with the same drawing in a tall window, require actual
-ink, check glyphs and positions, and allow up to 32 byte levels per
-channel at rasterization. Other cases cover both directions past the
-layout margin, disjoint intervals, a live companion, translucent rules
-in document order and table bands on separate sheets. The index is also
-checked against a scan through measurements, invalidations and edits.
+**Ink outside a line, checks, 2026-12-26.** `tests/pages/smash.rs` compares,
+for 150 random texts of ordinary formulas with a smash, what a window shows
+with that part of a window which shows everything: in scroll flow and on
+sheets, in preview and live, while scrolling and with the pointer down. A
+second property drags over blocks that are not measured yet, and the ink
+moves with the text. Both passed with the index and pass with the rule.
+`tests/pages/overhang.rs` keeps the cases by hand and states the limit.
 
-Three press controls failed before the last correction. A delayed
-reference could invalidate an owner's measurement, leave two copies of
-the same rule, or make a jump disagree with a one-pixel round trip.
-All three passed after the correction. A separate control limits retained
-owners with colour glyphs. On macOS the package passed 431 regular tests
-with 15 ignored. Formatting and both host and Linux-target clippy passed.
-
-**Clips, 2026-12-26 (D139).** `tests/pages/clip.rs` has a painter of its
-own, which knows only the text under "Painting" and makes a box of each
+**Clips, checks, 2026-12-26 (D139).** `tests/pages/clip.rs` has a painter of
+its own, which knows only the text under "Painting" and makes a box of each
 glyph, path and image. With it every sheet on screen is, pixel by pixel,
-the sheet of `paint_page`, and nothing is painted in a gap: two cases by
+the sheet of `paint_page`, and nothing is painted in a gap: one text by
 hand and 60 random pages in one to three columns. The built-in painter
 does the same up to one row of tiny-skia's four rows of samples, since a
 sheet lies elsewhere on the surface. The tests failed before.
-Independent code review of the press correction found no further blocker
-in that scope. These checks leave device input, page clipping and the
-formal 6a resource measurements open.
 
 ## D130 checks
 

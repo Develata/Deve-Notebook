@@ -20,6 +20,9 @@ impl Pen<'_> {
         self.part(laid, left, top, rows, 0..laid.height);
     }
 
+    /// What `visible` has of the block. A formula with a smash can have ink
+    /// anywhere, so it is painted whenever its line is one of `owned`. The clip
+    /// says how much of it is seen.
     pub(super) fn part(
         &mut self,
         laid: &Laid,
@@ -28,44 +31,26 @@ impl Pen<'_> {
         visible: std::ops::Range<Units>,
         owned: std::ops::Range<Units>,
     ) {
-        if !visible.is_empty() {
-            self.frames(laid, left, top, visible.clone());
-        }
-
-        // Page ownership follows the logical line (a table band cannot
-        // split). Ink uses the actual viewport, even across a margin.
-        let (origin, scale, height) = (self.origin[1], self.scale, self.out.viewport.height());
-        let mut extra = laid
-            .owned_overhangs(owned)
-            .iter()
-            .filter_map(|o| {
-                let set = &laid.sets[o.index as usize];
-                let line = laid.lines[set.row as usize];
-                if !visible.is_empty()
-                    && line.top < visible.end
-                    && line.top + line.height > visible.start
-                {
-                    return None;
-                }
-                let baseline = top + line.baseline;
-                let local = |y| units((y - origin) / scale) - baseline;
-                if !o.uncertain && !o.spans.overlaps(local(0.0)..local(height)) {
-                    return None;
-                }
-                Some((set, length(baseline)))
+        // An empty range within a line would meet it.
+        let visible = if visible.is_empty() { 0..0 } else { visible };
+        self.frames(laid, left, top, visible.clone());
+        let place = |set: &Set| laid.lines[set.row as usize];
+        let smashed = laid.smashed.iter().map(|i| &laid.sets[*i as usize]);
+        let mut others = smashed
+            .filter(|set| {
+                let line = place(set);
+                let is_in = line.top < visible.end && line.top + line.height > visible.start;
+                !is_in && owned.contains(&line.top)
             })
             .peekable();
-        for row in laid
-            .rows_in(visible.clone())
-            .filter(|_| !visible.is_empty())
-        {
-            while let Some((set, baseline)) = extra.next_if(|(set, _)| (set.row as usize) < row) {
-                self.object(laid, set, left, baseline);
+        for row in laid.rows_in(visible.clone()) {
+            while let Some(set) = others.next_if(|set| (set.row as usize) < row) {
+                self.object(laid, set, left, length(top + place(set).baseline));
             }
             self.row(laid, row, left, top);
         }
-        for (set, baseline) in extra {
-            self.object(laid, set, left, baseline);
+        for set in others {
+            self.object(laid, set, left, length(top + place(set).baseline));
         }
     }
 

@@ -44,12 +44,6 @@ impl View {
         };
         let [below, beside] = subjects;
         let [was_below, was_beside] = [self.companion.take(), self.float.take()];
-        let spills = |p: &Option<Picture>| {
-            p.as_ref()
-                .and_then(Picture::shot)
-                .is_some_and(|s| !s.laid.overhangs.is_empty())
-        };
-        let was_spilling = spills(&was_below);
         let looks = [&was_below, &was_beside].map(|one| one.as_ref().map(Picture::look));
         let width = self.area.1;
         let panel = (width - 2.0 * padding).max(0.0);
@@ -69,15 +63,10 @@ impl View {
             };
             Some((one.place.block, room))
         });
-        // A replacement of equal logical height may reach a different
-        // window. In that case remeasure the owner of the preview.
-        let ink_changed = looks[0] != new[0] && (was_spilling || spills(&self.companion));
         let old = std::mem::replace(&mut self.room, room);
-        let prior = old.map(|(block, _)| block);
-        let next = room.map(|(block, _)| block).filter(|i| Some(*i) != prior);
-        for block in prior.into_iter().chain(next) {
+        for block in [old, room].into_iter().flatten().map(|(block, _)| block) {
             let room = self.room_of(block);
-            if self.bases[block].room != room || ink_changed {
+            if self.bases[block].room != room {
                 self.doubt(block);
                 self.bases[block].room = room;
                 self.laid.remove(&self.slots[block].id);
@@ -350,32 +339,7 @@ impl View {
         })
     }
 
-    /// The panel or the ink that still extends out of it in scroll flow.
-    pub(crate) fn painted_companion(&self) -> Option<(&Picture, Rect)> {
-        let (block, room) = self.room?;
-        let picture = self.companion.as_ref()?;
-        let (top, laid) = self.placed(block)?;
-        let y = top + laid.room;
-        if y >= self.screen() || y + room.height <= 0 {
-            let shot = picture.shot()?;
-            let near = self.near.contains(&self.slots[block].id);
-            if !shot.laid.reaches(-y..self.screen() - y, near) {
-                return None;
-            }
-        }
-        let (x, width) = self.area().column(picture.place.depth);
-        Some((
-            picture,
-            Rect {
-                x: x + self.left(),
-                y: length(y),
-                width,
-                height: length(room.height),
-            },
-        ))
-    }
-
-    /// Logical visibility for queries and external requests.
+    /// The companion with its rectangle, if it is on screen.
     pub(crate) fn companion(&self) -> Option<(&Picture, Rect)> {
         let (picture, area) = self.panel()?;
         let map = self.companion_map()?;

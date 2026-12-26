@@ -3,6 +3,7 @@
 mod clip;
 mod held;
 mod overhang;
+mod smash;
 
 use super::pane::{Pane, after, by, caret, point};
 use crate::{
