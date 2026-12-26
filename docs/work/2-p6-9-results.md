@@ -530,12 +530,43 @@ after the keystroke. In every such case the writer had received the
 keystroke by entry dispatch and it was at its connection's queue head.
 The dispatch scan found it eligible in 1,967 cases. In the other 389
 the writer still awaited `ReplyFree` after a Pull. In 387 of
-these, the release was submitted after dispatch, at most 69,583 ns
-later. In two it had already been submitted. The writer received
-all 389 releases after the entry published. No connection took
-two turns while a measured keystroke was eligible and waiting.
-That observation checks these traces only. It gives no general
-fairness guarantee.
+these, the release submission stamp fell after the entry start stamp,
+at most 69,583 ns later. In two it fell earlier. The sender stamps
+before sending and the writer stamps the start after selection. The
+earlier stamp alone does not show the release was available to the
+scan. The writer received all 389 releases after the entry published.
+No connection took two turns while a measured keystroke was eligible
+and waiting. This says nothing about the duration of a busy slot.
+
+**An earlier slot release alone would not change these turns.** Match
+the writer's job and queue records by dispatch number, connection,
+kind, request key and submit and start stamps. All 389 cases with a
+held reply involved the same two connections. The immediately
+preceding job was a Pull on the keystroke connection C. The importing
+connection E had already received service before that Pull. The
+keystroke was at the head of C's queue at the next selection. Its
+release reached the writer only after E's publication. All 389 answers
+took more than 16 ms.
+
+The writer rotates the ring to the selected connection and returns
+that connection to the tail. Thus E was ahead of C immediately after
+the Pull. Connection identifiers are not reused in the run. New
+registrations append, retirement preserves the remaining order and a
+scan without a selection does not rotate. There was no intervening
+selection. With the same queues, ring and other eligibility flags,
+making C eligible at that scan still picks E. In the other 1,967
+cases C was eligible already. Selecting C over E in either situation
+would change the dispatch rule.
+
+The consecutive turns matter. From an order E, D, C after the Pull,
+selecting D while E is unavailable leaves C, E, D. C can then precede
+E. The two connections' last service numbers alone cannot prove the
+order. The check rejected twelve changes to the witness conditions,
+including an intervening turn. It makes no prediction for a run with
+different timings or a different order of arrivals. A read-only
+Qwen4-Max review of the writer and argument found the witnesses
+sufficient for that selection. It did not inspect the run data.
+The release could still affect a subsequent selection.
 
 As a scale check, subtract from each answer just its wait overlapping
 the 1,967 eligible cases above. The resulting p95 is 16.019 ms.
