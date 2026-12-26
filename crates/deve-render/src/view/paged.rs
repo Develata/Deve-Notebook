@@ -82,10 +82,11 @@ impl View {
         self.press.is_some() && self.sheets.as_ref().is_some_and(has_run)
     }
 
-    /// Lets the sheets be broken again.
+    /// Lets the sheets be broken again. If that gives others, the heights that waited
+    /// are the news.
     pub(super) fn release(&mut self) {
         if let Some(sheets) = &mut self.sheets {
-            self.is_news |= sheets.release();
+            sheets.release();
         }
     }
 
@@ -131,8 +132,6 @@ impl View {
         let sheets = self.sheets.as_mut().expect("paged flow");
         sheets.reach = 1.0;
         let old = sheets.offset;
-        // The same place, if the content above the sheets becomes another one.
-        let mut from = old;
         loop {
             let numbered = self.unread() == 0 && !self.has_other_numbers();
             let s = self.sheets.as_mut().expect("paged flow");
@@ -142,7 +141,8 @@ impl View {
             let to = match (goal, &target) {
                 (Some(page), _) => self.go_to(page),
                 (None, Some(target)) => self.keep(target, &anchor, scroll),
-                (None, None) => from,
+                // There is no line near the screen, so there is none at all.
+                (None, None) => old,
             };
             let to = match scroll {
                 Scroll::By(delta) => [to[0] + f64::from(delta.x()), to[1] + f64::from(delta.y())],
@@ -161,8 +161,7 @@ impl View {
                 s.passes += 1;
             }
             if is_held {
-                if let Some(more) = self.extend(doc, res) {
-                    from[1] += more;
+                if self.extend(doc, res) {
                     continue;
                 }
             } else if self.measure(doc, res) {
@@ -302,40 +301,32 @@ impl View {
         true
     }
 
-    /// Adds a sheet to the held ones, if one near the screen is missing. The answer
-    /// is how much more content there is above them then.
-    fn extend(&mut self, doc: &Document, res: &mut Resources) -> Option<f64> {
+    /// Adds a sheet to the held ones, if one near the screen is missing.
+    fn extend(&mut self, doc: &Document, res: &mut Resources) -> bool {
         let s = self.sheets.as_mut().expect("paged flow");
         let (near, own) = (s.near(), s.numbers());
         let is_above = near.start < own.start;
         if near.is_empty() || !is_above && near.end <= own.end {
-            return None;
+            return false;
         }
-        let mut is_taken = false;
         let heights = &self.heights;
-        let more = s.grow(is_above, |run, breaks| {
-            is_taken = run.take(breaks, heights, is_above);
-        });
-        if is_taken {
-            return Some(more);
+        if s.grow(|run, breaks| run.take(breaks, heights, is_above)) {
+            return true;
         }
-        // The breaks do not know it. That they have other sheets is news.
-        self.is_news = true;
+        // The breaks do not know it.
         let run = s.run().expect("it is held");
-        Some(match is_above {
-            true => {
-                let start = run.upper().expect("a sheet is above");
-                let (sheet, is_top) = self.climb(doc, res, start);
-                let s = self.sheets.as_mut().expect("paged flow");
-                s.grow(true, |run, _| run.add_above(sheet, is_top))
-            }
-            false => {
-                let start = run.lower().expect("a sheet is below");
-                let (sheet, end) = self.fill_sheet(doc, res, start);
-                let s = self.sheets.as_mut().expect("paged flow");
-                s.grow(false, |run, _| run.add_below(sheet, end))
-            }
-        })
+        if is_above {
+            let start = run.upper().expect("a sheet is above");
+            let (sheet, is_top) = self.climb(doc, res, start);
+            let s = self.sheets.as_mut().expect("paged flow");
+            s.grow(|run, _| run.add_above(sheet, is_top));
+        } else {
+            let start = run.lower().expect("a sheet is below");
+            let (sheet, end) = self.fill_sheet(doc, res, start);
+            let s = self.sheets.as_mut().expect("paged flow");
+            s.grow(|run, _| run.add_below(sheet, end));
+        }
+        true
     }
 
     /// Fills a sheet from its upper edge. Beside it the answer is where the text goes

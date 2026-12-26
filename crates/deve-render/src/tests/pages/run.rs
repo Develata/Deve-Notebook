@@ -2,12 +2,12 @@
 
 use std::{collections::HashMap, ops::Range};
 
-use proptest::{prelude::*, sample::Index};
+use proptest::prelude::*;
 
 use super::{Pane, after, by, caret, paper, point};
 use crate::{
     Align, Delta, Flow, Mode, Rect, Scroll, Size, block::Units, pages::Extent,
-    source::tests::runner,
+    source::tests::runner, tests::pane::offset,
 };
 
 /// What the host does while the pointer is down.
@@ -18,13 +18,13 @@ enum Act {
     By(f32, f32),
     /// Lays out so many blocks ahead.
     Ahead(usize),
-    To(Index),
+    To(f64),
     Page(u32),
     Size(f32, f32),
     /// The columns and the zoom.
     Paper(u32, f32),
     /// Somebody else writes so many words.
-    Edit(Index, usize),
+    Edit(f64, usize),
 }
 
 fn act() -> impl Strategy<Value = Act> {
@@ -32,11 +32,11 @@ fn act() -> impl Strategy<Value = Act> {
         2 => Just(Act::Keep),
         12 => (-1.0..1.0_f32, -1.5..1.5_f32).prop_map(|(x, y)| Act::By(x, y)),
         3 => (1..12_usize).prop_map(Act::Ahead),
-        1 => any::<Index>().prop_map(Act::To),
+        1 => (0.0..1.0_f64).prop_map(Act::To),
         1 => (0..40_u32).prop_map(Act::Page),
         1 => (40.0..400.0_f32, 10.0..250.0_f32).prop_map(|(w, h)| Act::Size(w, h)),
         1 => (1..5_u32, zooms()).prop_map(|(columns, zoom)| Act::Paper(columns, zoom)),
-        1 => (any::<Index>(), 1..30_usize).prop_map(|(at, words)| Act::Edit(at, words)),
+        1 => ((0.0..1.0_f64), 1..30_usize).prop_map(|(at, words)| Act::Edit(at, words)),
     ]
 }
 
@@ -72,7 +72,7 @@ struct Case {
     columns: u32,
     zoom: f32,
     size: (f32, f32),
-    start: Index,
+    start: f64,
     /// There is one at the start of the text.
     has_caret: bool,
     /// How many blocks are laid out ahead of the press.
@@ -84,7 +84,7 @@ fn cases() -> impl Strategy<Value = Case> {
     let modes = prop::sample::select(vec![Mode::Preview, Mode::Live, Mode::Source]);
     let sheet = (60.0..160.0_f32, 24.0..140.0_f32);
     let place = (
-        any::<Index>(),
+        (0.0..1.0_f64),
         any::<bool>(),
         prop::sample::select(vec![0, 0, 5, 20, 60]),
     );
@@ -137,9 +137,9 @@ fn new(pane: &Pane) -> Pane {
     new
 }
 
-fn to(pane: &Pane, place: Index) -> Scroll {
+fn to(pane: &Pane, place: f64) -> Scroll {
     Scroll::To {
-        at: after(place.index(pane.doc.text().len() + 1)),
+        at: after(offset(pane.doc.text(), place)),
         align: Align::Start,
     }
 }
@@ -268,6 +268,19 @@ fn answers(pane: &Pane) -> Vec<String> {
     pages.chain(lines).chain(carets).chain(hits).collect()
 }
 
+/// Each sheet that is known ends where the next one begins.
+fn is_continuous(pane: &Pane) {
+    let show = pane.show();
+    let count = pane.view.sheets.as_ref().unwrap().count();
+    let mut end = Some(0);
+    for page in (0..count).map(|n| show.page(n)) {
+        if let (Ok(page), Some(end)) = (&page, end) {
+            assert_eq!(page.range.start, end, "{page:?}");
+        }
+        end = page.ok().map(|page| page.range.end);
+    }
+}
+
 /// The held sheets by what is on them, the column of the first one, and how many
 /// sheets a row has.
 #[derive(Clone)]
@@ -313,9 +326,13 @@ fn pages(pane: &mut Pane) -> Vec<(Range<usize>, Rect)> {
 }
 
 /// Holds a view and does what the case says. `check` sees the pane after each act.
-fn hold(case: &Case, mut check: impl FnMut(&Act, &Pane)) -> Pane {
+fn hold(case: &Case, check: impl FnMut(&Act, &Pane)) -> Pane {
+    run(case, true, check)
+}
+
+fn run(case: &Case, is_down: bool, mut check: impl FnMut(&Act, &Pane)) -> Pane {
     let mut pane = case.pane();
-    pane.is_down = true;
+    pane.is_down = is_down;
     pane.update(Scroll::Keep);
     check(&Act::Keep, &pane);
     for one in &case.acts {
@@ -342,7 +359,7 @@ fn hold(case: &Case, mut check: impl FnMut(&Act, &Pane)) -> Pane {
             // The preview of what the caret is in would be the one of before.
             Act::Edit(..) if case.has_caret => Scroll::Keep,
             Act::Edit(at, words) => {
-                let at = at.index(pane.doc.text().len() + 1);
+                let at = offset(pane.doc.text(), *at);
                 pane.edit(at..at, &"new ".repeat(*words));
                 Scroll::Keep
             }
@@ -393,6 +410,7 @@ fn has_each_line_once(case: &Case) {
         }
         let truth = truth.get_or_insert_with(|| Truth::of(&new(pane)));
         truth.check(pane);
+        is_continuous(pane);
     });
 }
 
@@ -460,6 +478,9 @@ fn is_as_new(case: &Case) {
     let at = pane.view.stays();
     let place = |pane: &Pane, at| pane.show().line(at).map(|line| line.rect);
     let old = place(&pane, at);
+    let count = pane.view.sheets.as_ref().unwrap().count();
+    let known = (0..count).filter_map(|n| pane.show().page(n).ok());
+    let exact: Vec<_> = known.filter(|page| page.exact).collect();
     // There can be formulas alone.
     let corner = pane.show().hit(point(0.0, 0.0)).at;
     assert!(old.is_ok() || place(&pane, corner).is_err());
@@ -476,8 +497,69 @@ fn is_as_new(case: &Case) {
         assert!((new.y - old.y).abs() < 0.05, "{old:?} to {new:?}");
     }
     let mut new = new(&pane);
-    assert_eq!(pages(&mut pane), pages(&mut new));
+    let all = pages(&mut pane);
+    for page in exact {
+        assert_eq!(all[page.number as usize].0, page.range);
+    }
+    assert_eq!(all, pages(&mut new));
     assert_eq!(pane.screen(), new.screen());
+}
+
+each!(
+    a_hold_changes_nothing_if_all_is_laid_out,
+    heavy_a_hold_changes_nothing_if_all_is_laid_out,
+    0x6a_0074,
+    is_as_without
+);
+
+fn is_as_without(case: &Case) {
+    let case = Case {
+        ahead: usize::MAX,
+        // Nothing is an estimate after them.
+        acts: { case.acts.iter() }
+            .filter(|one| !matches!(one, Act::Edit(..)))
+            .cloned()
+            .collect(),
+        ..case.clone()
+    };
+    // What is known of each sheet, where they are, and the lines on screen.
+    let shown = |is_down| {
+        let mut all = Vec::new();
+        run(&case, is_down, |_, pane| {
+            let show = pane.show();
+            let count = pane.view.sheets.as_ref().unwrap().count();
+            let pages: Vec<_> = (0..count + 2).map(|n| show.page(n)).collect();
+            let rects: Vec<_> = pages.iter().flatten().map(|page| page.rect).collect();
+            let pages = { pages.into_iter() }.map(|page| page.map(|page| (page.range, page.exact)));
+            let pages = pages.collect::<Vec<_>>();
+            all.push((pages, rects, lines(pane), pane.size, pane.view.stays()));
+        });
+        all
+    };
+    for (i, (held, free)) in shown(true).iter().zip(&shown(false)).enumerate() {
+        // Each update rounds the place of the line that stays to 1/64, in both. So a
+        // line at an edge can also be missing.
+        let off = 0.05 + i as f32 / 32.0;
+        let is_same = |one: &Rect, other: &Rect| {
+            let away = (one.x - other.x).abs().max((one.y - other.y).abs());
+            assert!(away < off, "{one:?} and {other:?} after {i} acts");
+        };
+        assert_eq!(held.0, free.0);
+        held.1.iter().zip(&free.1).for_each(|(a, b)| is_same(a, b));
+        let is_on = |r: &Rect| {
+            let is_on = |at: f32, long: f32, screen| at + long > off && at < screen - off;
+            is_on(r.x, r.width, held.3.width()) && is_on(r.y, r.height, held.3.height())
+        };
+        for (own, all) in [(&held.2, &free.2), (&free.2, &held.2)] {
+            for (at, r) in own.iter().filter(|(_, r)| is_on(r)) {
+                is_same(r, &all[at]);
+            }
+        }
+        // Another size or zoom goes around the first line, and that is one at an edge.
+        if held.4 != free.4 {
+            break;
+        }
+    }
 }
 
 each!(
@@ -504,6 +586,122 @@ fn has_another_stamp(case: &Case) {
     pane.is_down = false;
     pane.update(Scroll::Keep);
     check(&pane);
+}
+
+/// One of them ends in the space behind the last sheet that is held, or before the
+/// first one.
+#[test]
+fn a_movement_by_less_than_two_screens_stays_in_the_run() {
+    let mut case = Case {
+        text: "word words and words\n\n".repeat(40),
+        mode: Mode::Preview,
+        area: (60.0, 38.0),
+        columns: 1,
+        zoom: 0.5,
+        size: (40.0, 16.0),
+        start: 0.5,
+        has_caret: false,
+        ahead: usize::MAX,
+        acts: Vec::new(),
+    };
+    // One sheet and the gap are 39 high.
+    for y in 0..39 {
+        for screens in [1.99, -1.99] {
+            case.acts = vec![Act::By(0.0, y as f32 / 32.0); 2];
+            case.acts.push(Act::By(0.0, screens));
+            only_scrolls(&case);
+        }
+    }
+}
+
+/// The breaks have the sheets at the end, but not how many come before them.
+#[test]
+fn sheets_behind_the_run_are_not_known_if_it_has_its_own() {
+    let text = "word words and words that go on for some lines\n\n".repeat(60);
+    let mut pane = Pane::new(&text, Mode::Preview, 160.0, 150.0);
+    pane.settings.flow = paper(100.0, 100.0, 1, 1.0);
+    pane.update(Scroll::Page(u32::MAX));
+    pane.update(Scroll::Page(0));
+    pane.is_down = true;
+    pane.update(Scroll::Keep);
+    let run = |pane: &Pane| pane.view.sheets.as_ref().unwrap().numbers().end;
+    let count = |pane: &Pane| pane.view.sheets.as_ref().unwrap().count();
+    assert!(pane.show().page(count(&pane) - 1).is_ok());
+    let mut has_own = false;
+    while run(&pane) < count(&pane) {
+        pane.update(by(100.0));
+        is_continuous(&pane);
+        let is_last = run(&pane) == count(&pane);
+        let last = pane.show().page(count(&pane) - 1);
+        assert_eq!(last.is_ok(), is_last);
+        has_own = true;
+    }
+    assert!(has_own);
+}
+
+/// A blank line can be behind a sheet that is full, or behind one that is not.
+#[test]
+fn a_blank_line_is_where_the_breaks_have_it() {
+    let mut case = Case {
+        text: "word\n\n$$\\rule{1em}{12em}$$\n\nword\n\nword\n\n".repeat(9),
+        mode: Mode::Preview,
+        area: (100.0, 60.0),
+        columns: 1,
+        zoom: 1.0,
+        size: (140.0, 100.0),
+        start: 0.5,
+        has_caret: false,
+        ahead: usize::MAX,
+        acts: Vec::new(),
+    };
+    for place in 40..60 {
+        for i in 0..5 {
+            case.acts = vec![Act::To(f64::from(place * 5 + i) / 500.0)];
+            is_as_without(&case);
+        }
+    }
+}
+
+/// The blocks stay, but each formula is another one.
+#[test]
+fn other_macros_break_other_sheets() {
+    let text = "$$\\h$$\n\nword words and words\n\n".repeat(40);
+    let mut pane = Pane::new(&text, Mode::Preview, 160.0, 150.0);
+    pane.settings.flow = paper(100.0, 100.0, 1, 1.0);
+    pane.settings.macros = r"\newcommand{\h}{x}".into();
+    pane.update(Scroll::Keep);
+    pane.is_down = true;
+    for macros in [r"\newcommand{\h}{\rule{1em}{4em}}", r"\newcommand{\h}{y}"] {
+        pane.settings.macros = macros.into();
+        for _ in 0..4 {
+            pane.update(by(100.0));
+            Truth::of(&new(&pane)).check(&pane);
+            is_continuous(&pane);
+        }
+    }
+}
+
+#[test]
+fn a_far_movement_does_not_lay_out_what_is_between() {
+    let text = "word words and words\n\n".repeat(3_000);
+    let end = after(text.len() - 9);
+    let align = Align::Start;
+    for scroll in [
+        Scroll::To { at: end, align },
+        by(50_000.0),
+        Scroll::Page(700),
+    ] {
+        let mut pane = Pane::new(&text, Mode::Preview, 160.0, 150.0);
+        pane.settings.flow = paper(100.0, 100.0, 1, 1.0);
+        pane.update(Scroll::Keep);
+        pane.is_down = true;
+        pane.update(Scroll::Keep);
+        let before = pane.view.work();
+        pane.update(scroll);
+        let laid = pane.view.work() - before;
+        assert!((1..100).contains(&laid), "{laid} blocks for {scroll:?}");
+        assert!(pane.view.sheets.as_ref().unwrap().numbers().start > 300);
+    }
 }
 
 /// Everything was on screen since the press, and the way back is as long.

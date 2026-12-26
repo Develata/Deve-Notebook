@@ -222,11 +222,6 @@ impl Run {
         self.above.is_some()
     }
 
-    /// Whether the breaks have the same sheets.
-    pub fn agrees(&self) -> bool {
-        self.above.is_some() && self.below.is_some()
-    }
-
     /// Whether the text begins, and whether it ends on it.
     pub fn ends(&self) -> [bool; 2] {
         [self.is_top, self.end.is_none()]
@@ -267,8 +262,8 @@ impl Run {
     pub(super) fn piece(&self, breaks: &Breaks, block: usize, y: Units) -> (u32, Piece) {
         let place = (block, y);
         if self.upper().is_some_and(|start| place < start.place()) {
-            let (n, piece) = breaks.piece(block, y);
-            return (n.min(self.first - 1), piece);
+            // Its number is less than `first`, which counts all the text up to the run.
+            return breaks.piece(block, y);
         }
         if let Some(end) = self.end.filter(|end| place >= end.place()) {
             let (n, piece) = breaks.piece(block, y);
@@ -289,12 +284,11 @@ impl Run {
         let parts = self.sheet(n).map_or(&[][..], |sheet| &sheet.parts);
         let next = parts.partition_point(|part| part.0 <= block);
         let part = parts[..next].last();
-        let piece = match part {
-            Some((own, piece)) if *own == block => *piece,
-            // A block without a line stands behind the one before it.
-            _ => Piece::none(part.map_or(0, |(_, piece)| piece.place(piece.end))),
-        };
-        (n, piece)
+        match part {
+            Some((own, piece)) if *own == block => (n, *piece),
+            Some((_, piece)) => breaks.behind(n, *piece),
+            None => (n, Piece::none(0)),
+        }
     }
 
     /// Whether a place is on a sheet of the run.
@@ -396,6 +390,7 @@ impl Run {
         self.count = self.numbers().end.saturating_add(after);
     }
 }
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;

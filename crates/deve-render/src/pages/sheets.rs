@@ -83,9 +83,8 @@ impl Sheets {
         self.run.as_ref()
     }
 
-    /// Lets the run go. Whether the breaks have other sheets than it had.
-    pub fn release(&mut self) -> bool {
-        self.run.take().is_some_and(|run| !run.agrees())
+    pub fn release(&mut self) {
+        self.run = None;
     }
 
     /// The sheets near the screen stay from here on, if there are some.
@@ -100,22 +99,15 @@ impl Sheets {
         }
     }
 
-    /// Adds to the run at one end. What was on it stays where it is on screen, but
-    /// the content above it can be another one: the answer is how much more.
+    /// Adds to the run at one end. The content above it can be another one then, so
+    /// the offset has to be found again.
     ///
     /// **Pre:** there is a run.
-    pub fn grow(&mut self, is_above: bool, add: impl FnOnce(&mut Run, &Breaks)) -> f64 {
-        let old = self.numbers();
-        let before = self.origin(old.start)[1];
-        if let Some(run) = &mut self.run {
-            add(run, &self.breaks);
-            run.count(&self.breaks);
-        }
-        let new = self.numbers();
-        let added = if is_above { new.len() - old.len() } else { 0 };
-        let more = self.origin(new.start + added as u32)[1] - before;
-        self.offset[1] += more;
-        more
+    pub fn grow<T>(&mut self, add: impl FnOnce(&mut Run, &Breaks) -> T) -> T {
+        let run = self.run.as_mut().expect("there is a run");
+        let answer = add(run, &self.breaks);
+        run.count(&self.breaks);
+        answer
     }
 
     /// The sheets of the run.

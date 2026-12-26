@@ -4,8 +4,8 @@ use std::{collections::HashMap, ops::Range};
 
 use super::{Pane, by, caret, paper};
 use crate::{
-    Align, Anchor, Delta, Flow, JumpState, Mode, Page, Point, QueryError, Scroll, Selection, Size,
-    tests::pane::after,
+    Align, Anchor, Delta, DisplayList, Flow, JumpState, Mode, Page, Point, QueryError, Scroll,
+    Selection, Size, tests::pane::after,
 };
 
 /// Paragraphs of 1 to 30 words, all of them different. The estimates of their
@@ -385,6 +385,62 @@ fn other_columns_are_held_too() {
     let next = pane.update(Scroll::Keep);
     assert_eq!((pane.screen(), pages(&pane)), shown);
     assert_eq!((next.scroll, next.stamp), (first.scroll, first.stamp));
+}
+
+/// Another text ends what was held. The heights that waited are not lost with it.
+#[test]
+fn what_is_found_ahead_enters_with_another_text() {
+    let mut pane = pane(80, paper(100.0, 100.0, 1, 1.0), 160.0, 150.0);
+    pane.update(Scroll::Keep);
+    pane.is_down = true;
+    pane.update(Scroll::Keep);
+    assert_eq!(advance(&mut pane, usize::MAX), 0);
+    assert!(!pane.update(Scroll::Keep).scroll.pages.unwrap().exact);
+    let end = pane.doc.text().len();
+    pane.edit(end..end, "last");
+    pane.update(Scroll::Keep);
+    // The block that is new.
+    assert_eq!(advance(&mut pane, 0), 1);
+}
+
+/// Its height waits for the release, but the host shall load it now.
+#[test]
+fn a_picture_that_comes_into_view_is_wanted_first() {
+    let text = words(40) + "![a](a.png)\n\n" + &words(20) + "![b](b.png)\n\n" + &words(9);
+    let mut pane = Pane::new(&text, Mode::Preview, 160.0, 150.0);
+    pane.settings.flow = paper(100.0, 100.0, 1, 1.0);
+    pane.update(Scroll::Keep);
+    pane.is_down = true;
+    let mut out = DisplayList::default();
+    let mut seen = Vec::new();
+    for _ in 0..400 {
+        let wanted = pane.update(by(40.0)).wanted;
+        pane.show().paint(&mut out);
+        if let [shown] = out.externals() {
+            assert_eq!(wanted[0], shown.id);
+            seen.push(shown.id);
+        }
+    }
+    seen.dedup();
+    assert_eq!(seen.len(), 2);
+}
+
+/// The sheets that come in above after the change do not move the others.
+#[test]
+fn sheets_stay_in_their_new_columns() {
+    for columns in [1, 3, 4] {
+        let mut pane = pane(80, paper(100.0, 100.0, 2, 1.0), 560.0, 150.0);
+        pane.update(to(&pane, "w40x0 "));
+        pane.is_down = true;
+        for _ in 0..12 {
+            assert!(drag(&mut pane, -35.0));
+        }
+        pane.settings.flow = paper(100.0, 100.0, columns, 1.0);
+        pane.update(Scroll::Keep);
+        for _ in 0..12 {
+            assert!(drag(&mut pane, -35.0));
+        }
+    }
 }
 
 /// All sheets are of one row, but the first of the text stands at the right.

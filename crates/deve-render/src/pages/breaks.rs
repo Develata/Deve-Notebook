@@ -331,6 +331,17 @@ impl Breaks {
         ((at / self.room).min(Units::from(u32::MAX)) as u32, piece)
     }
 
+    /// Where a block without a line is that comes after this piece of a sheet: behind
+    /// it, or on the next sheet if this one is full.
+    pub(super) fn behind(&self, page: u32, piece: Piece) -> (u32, Piece) {
+        let at = piece.place(piece.end);
+        // What is made smaller takes a whole sheet.
+        match piece.scale < 1.0 || at >= self.room {
+            true => (page.saturating_add(1), Piece::none(0)),
+            false => (page, Piece::none(at)),
+        }
+    }
+
     /// Where a sheet begins. `None` behind the last one, and if there is no text.
     pub fn start(&self, page: u32) -> Option<Start> {
         let block = self.index.at(Units::from(page) * self.room)?;

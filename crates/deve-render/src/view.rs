@@ -622,6 +622,11 @@ impl View {
             }
         }
         assert_eq!((known, &doubts), (self.aside.known, &self.aside.doubts));
+        if self.press.is_none()
+            && let Some(sheets) = &self.sheets
+        {
+            assert_eq!(sheets.numbers(), sheets.near());
+        }
     }
 
     /// Whether a preview shows something from before.

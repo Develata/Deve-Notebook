@@ -1563,7 +1563,8 @@ breaks, and blank sheets kept their columns).
   so. At the release it goes on, as nothing has ended it, and shows the top of
   its page. Any movement ends it, here too.
 - **At the release** everything flows as if there had been no pointer, around the
-  line that stays. If the breaks did not agree with the run, that is news.
+  line that stays. If that gives other sheets, some height has waited, and that is
+  news.
 - **The cost.** A held update looks at the sheets near the screen, and not at the
   rest of the run or of the text. One more sheet takes its lines, and at most
   the blocks that they are in are laid out. Since a window has whole rows, paper
@@ -1623,37 +1624,58 @@ is one rule in one place now (`View::goal`). The jump has moved from the sheets
 to the view, so another text area does not lose it.
 
 The code has grown. The files concerned had 4,023 lines without their tests and
-have 4,711, or 3,133 and 3,628 without comments and blank lines. `run.rs` has 398
-of them, `sheets.rs` grew by 130, `view/paged.rs` by 153 and `view.rs` by 34.
-`breaks.rs` shrank by 19 and `view/press.rs` by 11. The breaks know nothing of
+have 4,704, or 3,133 and 3,620 without comments and blank lines. `run.rs` has 392
+of them, `sheets.rs` grew by 122, `view/paged.rs` by 144 and `view.rs` by 39.
+`breaks.rs` shrank by 8 and `view/press.rs` by 11. The breaks know nothing of
 the pointer any more.
 
-`tests/pages/run.rs` has four properties of random texts, papers, movements,
-sizes and edits, against the lines of a view that never saw a pointer:
+`tests/pages/run.rs` has five properties of random texts, papers, movements,
+sizes and edits, most of them against a view that never saw a pointer:
 
 - Between the sheets of a run no line is missing or there twice, none is divided,
   and none leaves its sheet, by its lower edge too. Each sheet is full from one of
-  its ends, but for the first and the last of the text.
+  its ends, but for the first and the last of the text. Each `page` that is known
+  ends where the next one begins.
 - What was held is still held after every movement by less than two screens, with
   its column, and the lines on screen move together, as far as was asked.
 - After the release the line that stays is where it was, and all sheets are those
-  of a new view.
+  of a new view, also each that was `exact` before.
+- If all was laid out before the press, sheets, lines and places are those of the
+  same movements without a pointer, up to the rounding of each update to 1/64. If
+  that lets another line at the edge stay, the comparison ends there.
 - Two answers that differ have two stamps.
 
-A longer movement has no line that is on screen before and after it. So only the
-first, third and fourth property say something about it. In `pages/run.rs` two
-more compare a sheet that is filled from above with the breaks, and one that is
-filled from below with a plain search for the longest stretch. The work of a
+A longer movement has no line that is on screen before and after it. So the second
+property says nothing about it. In `pages/run.rs` two more compare a sheet that is
+filled from above with the breaks, and one that is filled from below with a plain
+search for the longest stretch. The work of a
 `Keep` without news is counted, not timed: after a drag over more than 900
 sheets it reads only those near the screen. The test of pins in `breaks.rs` is
 gone with them. The sequences of the review are cases in `tests/pages/held.rs`.
 
-The properties found two faults of this change. A movement by less than two
-screens could end in the gap behind the run and leave it. And with only blank
-paper on screen the release kept the offset, although the content above it became
-another one. So the nearest line is the anchor there. Beyond the 200 cases of a
-normal run, 20,000 or more of each property passed once in the development
-profile. The heavy versions, with 50,000 each, have not run.
+The properties found three faults of this change. A movement by less than two
+screens could end in the gap behind the run and leave it. With only blank paper
+on screen the release kept the offset, although the content above it became
+another one. So the nearest line is the anchor there. And a blank line behind a
+full sheet was at the end of that sheet in the run, and on the next one in the
+breaks. A scroll to it went to another place with the pointer down.
+
+Beyond the 200 cases of a normal run, 20,000 of each of the five properties passed
+once in the development profile. The heavy versions, with 50,000 each, have not run.
+
+Of 39 planted defects, tests catch 37. One more never ends: if the start of the
+text is not known as such, the run looks for a sheet above it for ever. What ends
+this loop is that a climb without a line says that the text begins. The last one
+cannot be seen. `Sheets::change` lets the run go, but no path of any test comes
+there with a run: with an assertion in its place all tests pass. It stays as a
+guard. A pending jump that ran during a press was caught only by the test with an
+edit. That is right, since the breaks do not change otherwise, so its page stays
+where it is.
+
+The first round had more survivors. They led to the fourth property, to two checks
+(no gap between known pages, and without a pointer the run is what is near the
+screen), to seven cases, and to the removal of rules that nothing needed: the
+offset that was carried along when a sheet came in above, and two notes of news.
 
 An independent walk checks page ownership and source ranges with
 positive gaps, insertions and reversals. A grid is built only for a
