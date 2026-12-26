@@ -22,6 +22,9 @@ class Capacity(unittest.TestCase):
         self.assertEqual(turns.cost(6, 2), 23 << 20)
         self.assertLessEqual(turns.cost(turns.FOLLOWERS, 2), turns.POOL)
         self.assertGreater(turns.cost(turns.FOLLOWERS + 1, 2), turns.POOL)
+        self.assertEqual(turns.cost(7, 1), 23 * turns.MIB + 512 * turns.KIB)
+        self.assertLessEqual(turns.cost(7, 1), turns.POOL)
+        self.assertGreater(turns.cost(8, 1), turns.POOL)
 
     def test_messages_fit_without_a_larger_idle_codec(self):
         self.assertEqual(turns.PART * 32, turns.PAGE)

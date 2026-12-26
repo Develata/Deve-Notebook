@@ -169,11 +169,11 @@ P6's high-water formula and compact P6 fields. The largest allowance
 is for a full hint. It simulates neither heap allocation nor a wire
 parser. The last table from `probe.py` gives the trial reservations.
 
-| Followers | No active page | Two active pages |
-|---:|---:|---:|
-| 4 | 14 MiB | 18 MiB |
-| 6 | 19 MiB | 23 MiB |
-| 7 | 21.5 MiB | 25.5 MiB |
+| Followers | No active page | One active page | Two active pages |
+|---:|---:|---:|---:|
+| 4 | 14 MiB | 16 MiB | 18 MiB |
+| 6 | 19 MiB | 21 MiB | 23 MiB |
+| 7 | 21.5 MiB | 23.5 MiB | 25.5 MiB |
 
 Under 24 MiB with both places reserved, the last row fails.
 [test_turns.py](test_turns.py) checks six links to one hub, loss

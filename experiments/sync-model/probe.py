@@ -61,5 +61,5 @@ if __name__ == "__main__":
           turns.FRAME, turns.CODEC, turns.FOLLOWER)
     print("followers places reserved_B")
     for peers in (4, turns.FOLLOWERS, turns.FOLLOWERS + 1):
-        for active in (0, turns.PLACES):
+        for active in range(turns.PLACES + 1):
             print(peers, active, turns.cost(peers, active))

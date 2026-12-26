@@ -1,20 +1,92 @@
-# Phase 5 draft · Catch-up between two peers
+# Catching up between devices
 
-**Unsigned proposal under D112.** Follow admissions while connected.
-On reconnect, compare heads once, find a common past and reconcile the
-remainder. A single chain missing only its supported, unrecorded tip
-takes one head, at most one probe and one original. In the 20,000-edit
-model with 10,000 missing, two writers seeing each other two edits
-late take **13 probe rounds, 28 probes and 16,131 candidates**.
-With five writers and delay five the counts are **10, 86 and 13,091**.
+## What you see
 
-The [model](../../experiments/sync-model/README.md) compares both exchanges.
-Proofs are **candidates**. The other model family checked §2 to §4 by
-hand and stressed the bounds of §3 on 60,000 small graphs, with no open
-blocker (2026-12-26). Nothing is checked formally. D142 settles the
-direction. Signed text, gates, interfaces and storage stay unchanged.
-Product work waits for owner sign-off of the whole draft. Acceptance
-follows Phases 2, 3 and 4.
+You change the title of a note on your phone while your laptop is
+offline. On the laptop you add a paragraph to the same note on the
+same branch. When the devices meet, either directly or through your
+server, each finds what the other lacks. Once both edits are accepted,
+both devices show the new title and the paragraph. Each keeps the
+original author. A proposal on another branch stays a proposal.
+While connected, the devices keep sharing new changes.
+
+They compare short descriptions of the history and ask about individual
+changes. They send original signed changes, including changes to folders
+and permissions, across all branches. Earlier versions can contain
+text you have since deleted. Local typing drafts and the answers the
+host saved for your commands stay on your device.
+
+If the link breaks, progress already saved survives an ordinary
+disconnect. The devices compare again when they meet. They may repeat
+questions or send a copy twice. They check what each actually kept
+before claiming a transfer is complete. A device can save a change
+that depends on an earlier one and wait to show it. It skips versions
+it cannot read and looks again after an upgrade. You see when a
+transfer is queued, a change is waiting or a version was skipped.
+When space for waiting changes runs out, the receiver still takes
+repairs. The sender keeps deferred changes and tries again.
+
+## One person with four devices
+
+The proposal lets the server keep all four connected. Two
+can send a page to it at a time. The others see that they are waiting and take turns
+after each page. An idle phone uses no page. The estimate for sync
+alone is fourteen mebibytes while all four are caught up. Reserve
+eighteen to allow both pages at once. Temporary files and permanent
+history also need disk space.
+
+The full server still has to prove it fits its memory budget and
+answers typing promptly. There is no deadline for catching up. A
+missing change, short contacts or too little space can prevent it.
+A transfer confirmation is no promise of a backup. Recovery can lose
+a confirmed change.
+
+## Decisions for the owner
+
+1. **One connection in both directions.** I recommend the separate
+   sync profile in §7 using the existing framing. Both sides can make
+   progress together, at the cost of tracking two exchanges and their
+   credit. The alternative is to alternate directions by whole unit.
+   A long catch-up would delay the first edit going the other way.
+2. **Six followers, two receiving places.** I recommend this trial
+   within the estimated 24 MiB allowance. A seventh connection must
+   retry, and each page needs a grant. One place would fit a seventh
+   follower but a single slow upload could then occupy all receiving
+   capacity.
+3. **When waiting records fill up.** I recommend the ledger judge one
+   more frame at a time before it commits, as in §7. Deliver every
+   usable repair, defer excess growth and keep scanning. This needs
+   a new ledger operation and can repeat work on reconnect. The
+   alternative is to defer every new change that would have to wait,
+   saving space but requiring more repeat offers after repairs.
+4. **Reading a common point in history.** I recommend bounded ledger
+   reads for the covers, position, membership, original bytes, record
+   states and ordered rows. Keep the storage engine private. This
+   expands the read interface and can repeat scans. The alternative
+   is to copy the whole committed history to temporary storage at
+   each comparison, with disk and read cost even for one missing edit.
+5. **Temporary space.** I recommend a configured disk allowance split
+   equally among follower slots. A wide history may have to stop even
+   with other shares idle. A shared pool lets one large comparison
+   finish more often but can crowd out every other device.
+
+## Status and evidence
+
+**Unsigned under D112 (4) and D149.** Product work waits for the owner's
+signature on the whole draft. Keep the signed rules, gates, formats and
+interfaces unchanged here. Acceptance follows Phases 2, 3 and 4.
+The [model](../../experiments/sync-model/README.md) gives the commands
+for all experimental counts. Resource sizes and deadlines proposed for
+trials are estimates. Format widths, decision references and acceptance
+thresholds are inputs from the cited specifications. Proofs remain
+**candidates**. The earlier review of §§2–4 does not cover this revision.
+
+**Settled by D142.** Compare heads by group on reconnect. Keep no peer
+cursor. Use Bloom only as a hint and repair in order. Name at most 256
+recorded, unadmitted IDs only to an authenticated peer of the same
+repository. Use existing membership probes and bounded scratch. A
+derived index needs measured scan costs first. The gap question stays
+in the B5 fixture. A5 is unchanged.
 
 ## Cuts and assumptions
 
@@ -181,6 +253,13 @@ Thus `D ⊆ X`. Both limits hold by construction and `M ⊆ S \ A`.
 Probes are distinct nonheads. Each further round needs a fresh negative
 probe. With b IDs per page even serial replies cost at most `P/b + r`
 pairs. H can equal N. Here d includes parked and opaque gaps.
+
+**Counts.** A [chain](../../experiments/sync-model/probe.py) missing
+only its supported, unrecorded tip takes one head, at most one probe
+and one original. In the 20,000-edit typing model with 10,000 missing,
+two writers seeing each other two edits late take **13 probe rounds,
+28 probes and 16,131 candidates**. With five writers and delay five
+the counts are **10, 86 and 13,091**.
 
 **Growth.** After step 1 write `a = 2|M| − 1 − |X|`. If step 2 expands
 s ≤ a more, step 3 proves q of them missing and f ≥ 1 probes are
@@ -752,25 +831,6 @@ already admitted on arrival, so one pass suffices under those assumptions.
 Version holes, holds, unavailable history and interrupted passes are
 outside this argument. An incomplete attempt makes no cover claim.
 
-## Owner decisions
-
-**Settled by D142 (2026-12-26).** Compare on reconnect and keep no cursor
-for a peer. Compare heads by group. Keep the Bloom summary as a hint, over
-recorded originals, with exact repair in order. Name at most 256 recorded,
-unadmitted IDs, only to an authenticated peer of the same repository. Use
-existing membership probes and bounded scratch: a derived index needs
-measured scan costs first. The gap question stays only in the B5 fixture,
-and A5 is unchanged.
-
-**Owner questions.** I recommend §7's duplex profile and shared turn for trials.
-
-1. Approve a bounded ledger read interface for the all-target cut,
-   original frames, record states, membership and ordered row visits,
-   plus pending accounting? Keep redb inside the ledger. Approve factoring
-   P6 helpers at the host boundary without changing its wire?
-2. Permit the ledger preparation in §7, with an outside repair turn
-   and explicit deferral only for excess pending growth?
-
 ## Future acceptance
 
 Run the [model checks](../../experiments/sync-model/README.md) now.
@@ -784,6 +844,18 @@ when implementing the [Phase 5 gates](../roadmap.md).
 | `sync_upgrade` | Reopen parked gaps, contact every peer and exercise all three B5 cases in §5. |
 | `sync_agreement` | Static LAN and relay-only deployments, competing and reordered copies. Compare admissions, L heads and authors. |
 | `sync_adoption` | Partial adoption and cross-device undo over real sync. Compare text, author and approver at each step. |
+
+For `sync_resume`, also require these real cases.
+
+- Connect six followers, keep two busy, stall or drop a holder and a
+  waiter, reject a seventh and let it retry. Check page handoff, bounded
+  use under full duplex, the reverse lane and local edits becoming
+  runnable during a writer visit. Withdraw permission at idle, after
+  queueing and during a transaction. Check disk and publications.
+- Saturate each pending limit. Keep held and rejected originals, deliver
+  an unnamed ancestor and a parent, and defer only excess growth on a
+  mixed page. Check later pages, both ends after a kill, zero effects
+  of withheld trials, no skipped positions and progress on reoffer.
 
 These checks leave deployment, authentication, G4 export, remote mode,
 A6 under continuous edits and all five product obligations open.
