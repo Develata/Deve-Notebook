@@ -1,5 +1,6 @@
 //! The table is disposable, except that a *whole* table that disagrees
-//! with the ledger witnesses a different close. Refuse it without removal.
+//! with the ledger witnesses a different close, or a fault that the store
+//! met (D138). Refuse it without removal.
 use super::{Sum, UNSEEN};
 #[cfg(feature = "testkit")]
 use crate::store::{Point, crash::barrier};

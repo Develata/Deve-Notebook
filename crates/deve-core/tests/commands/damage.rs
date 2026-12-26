@@ -207,28 +207,35 @@ impl Case {
     }
 
     // One coherent version across all answers, even if the first open or
-    // commit failed. No table after a kill can promise freshness (D119).
+    // commit failed. Only without a table may it be the one before (D119),
+    // and a store that reported damage left a table when it closed (D138).
     fn reopened(&self, dir: &Path, may_have_written: bool) {
-        let mut allowed = vec![&self.current, &self.old];
+        let mut allowed = vec![&self.current];
+        let witnessed = dir.join("ledger.sums").exists();
+        if !witnessed {
+            allowed.push(&self.old);
+        }
         if may_have_written {
             allowed.push(&self.after);
         }
-        self.reopened_from(dir, &allowed);
+        self.reopened_from(dir, &allowed, witnessed);
     }
 
-    fn reopened_from(&self, dir: &Path, allowed: &[&Rows]) {
+    fn reopened_from(&self, dir: &Path, allowed: &[&Rows], witnessed: bool) {
+        let mut refused = false;
         for _ in 0..2 {
             let mut e = match open(dir) {
                 Ok(e) => e,
                 Err(error) => {
                     assert_eq!(error.class(), ErrorClass::Corrupt, "{error:?}");
-                    assert!(
-                        !dir.join("ledger.sums").exists()
-                            || fs::read(dir.join("ledger.sums")).unwrap() == self.image.sums
-                    );
+                    // Before D138 this open used the table up. The second
+                    // one could then go back to the commit before.
+                    assert_eq!(dir.join("ledger.sums").exists(), witnessed);
+                    refused = true;
                     continue;
                 }
             };
+            assert!(!(witnessed && refused), "a refused store opened");
             let mut versions = allowed.to_vec();
             for (i, t) in TABLES.iter().enumerate() {
                 match e.test_store().table_rows(t) {
@@ -464,8 +471,9 @@ fn a_bad_page_and_table_never_seed_an_unverified_reopen() {
             sums[at / BLOCK * 16] ^= 1;
             fs::write(table, sums).unwrap();
         }
-        c.reopened(dir, false);
-        c.reopened(dir, false);
+        for _ in 0..2 {
+            c.reopened_from(dir, &[&c.current, &c.old], false);
+        }
     }
 }
 
@@ -580,6 +588,8 @@ fn damage_case(late: bool) {
                 );
                 found[usize::from(faults == 2 || faults == 6 || faults == 8)] += 1;
             }
+            // D138. The table is there again, also after a reported fault.
+            assert!(dir.join("ledger.sums").exists());
             c.reopened(dir, wrote);
         }
     }
@@ -633,11 +643,14 @@ fn faults_inside_a_transaction_losing_each_header_write() {
         }
         if seen.headers.len() == 1 {
             // No header naming this commit reached the captured file.
-            c.reopened_from(killed.0.path(), &[&c.current]);
+            c.reopened_from(killed.0.path(), &[&c.current], false);
         } else {
-            c.reopened_from(killed.0.path(), &[&c.current, &c.after]);
+            c.reopened_from(killed.0.path(), &[&c.current, &c.after], false);
         }
-        c.reopened_from(dir, &[&c.current, &c.after]);
+        // D138. Whether the read of this run or the close met the old
+        // header, a table is left, and it names the new one.
+        assert!(dir.join("ledger.sums").exists());
+        c.reopened_from(dir, &[&c.current, &c.after], true);
     }
 }
 
@@ -684,6 +697,8 @@ fn faults_inside_a_transaction() {
         if let Err(error) = e.close() {
             assert!(full || error.class() == ErrorClass::Corrupt, "{error:?}");
         }
+        // A failed write leaves no table: nobody knows what the file holds.
+        assert_eq!(dir.join("ledger.sums").exists(), !full);
         c.reopened(dir, true);
         seen
     };
@@ -698,4 +713,220 @@ fn faults_inside_a_transaction() {
     }
     assert!(paired > 0);
     assert_eq!(run(&[(1, Damage::Full)]).hits, 1);
+}
+
+/// A store at rest, and commits for one session. The last is confirmed, and
+/// then a block that it wrote is damaged.
+struct Confirmed {
+    image: Image,
+    frames: Vec<Vec<u8>>,
+    last: OpId,
+}
+
+/// The store is still open, and one byte of its file has changed.
+struct Damaged {
+    db: Db,
+    engine: Engine,
+    at: usize,
+    byte: u8,
+}
+
+impl Confirmed {
+    fn build() -> Self {
+        let db = Db::host();
+        let mut e = db.engine();
+        let made = committed(&mut e, 10, &create("damage test"));
+        let doc = NodeId(made.inline_ops[0].id.0);
+        let r = request(Command::DocEdit {
+            doc,
+            base: CommandBase {
+                base: next(&e, &create("damage test"), &made),
+                ..base(11)
+            },
+            merge: true,
+            input: request::EditInput::Splices(vec![request::Splice {
+                pos: 0,
+                len: 0,
+                text: "a",
+            }]),
+        });
+        let first = committed(&mut e, 11, &r).inline_ops[0].id;
+        let mut edit = op(&e, first);
+        edit.parents = [first].into();
+        let mut frames = (0..34).map(|i| {
+            edit.intent = IntentId::from_u64(1000 + i);
+            signed(&edit, "K")
+        });
+        // With fewer commits redb refuses here instead of going back, and
+        // the test would show nothing.
+        for frame in frames.by_ref().take(30) {
+            write(&mut e, &frame).unwrap();
+        }
+        let frames: Vec<_> = frames.collect();
+        e.close().unwrap();
+        let body = deve_ledger::parse_frame(&frames[3]).unwrap().body;
+        Self {
+            image: Image::take(&db),
+            last: deve_ledger::op_id(body),
+            frames,
+        }
+    }
+
+    /// Damage the `n`th block that the last commit wrote. `None` past the end.
+    fn damaged(&self, n: usize) -> Option<Damaged> {
+        let db = self.image.copy();
+        let path = db.0.path().join("ledger.redb");
+        let mut engine = open(db.0.path()).unwrap();
+        let mut before = vec![];
+        for frame in &self.frames {
+            before = fs::read(&path).unwrap();
+            let ack = write(&mut engine, frame).unwrap();
+            assert_eq!(ack.responses, [Response::New(State::Admitted)]);
+        }
+        let live = fs::read(&path).unwrap();
+        let at = (1..live.len() / BLOCK)
+            .filter_map(|b| (b * BLOCK..(b + 1) * BLOCK).find(|&i| before.get(i) != Some(&live[i])))
+            .nth(n)?;
+        let damaged = Damaged {
+            db,
+            engine,
+            at,
+            byte: live[at],
+        };
+        damaged.set(live[at] ^ 1);
+        Some(damaged)
+    }
+
+    /// Whether the confirmed commit is there. `None` if the store refuses.
+    fn kept(&self, dir: &Path) -> Option<bool> {
+        let mut e = match open(dir) {
+            Ok(e) => e,
+            Err(error) => {
+                assert_eq!(error.class(), ErrorClass::Corrupt, "{error:?}");
+                return None;
+            }
+        };
+        let kept = match e.test_store().state(&self.last) {
+            Ok(state) => state.is_some(),
+            Err(error) => {
+                assert_eq!(error.class(), ErrorClass::Corrupt, "{error:?}");
+                return None;
+            }
+        };
+        e.close().ok().map(|()| kept)
+    }
+}
+
+impl Damaged {
+    fn dir(&self) -> &Path {
+        self.db.0.path()
+    }
+
+    fn set(&self, byte: u8) {
+        let mut file = fs::File::options()
+            .write(true)
+            .open(self.dir().join("ledger.redb"))
+            .unwrap();
+        file.seek(SeekFrom::Start(self.at as u64)).unwrap();
+        file.write_all(&[byte]).unwrap();
+    }
+
+    /// Whether a read of the open store meets the damage.
+    fn reported(&mut self) -> bool {
+        let store = self.engine.test_store();
+        let Some(error) = TABLES.iter().find_map(|t| store.table_rows(t).err()) else {
+            return false;
+        };
+        assert!(
+            matches!(error, StoreError::StoreCorrupt("changed ledger block")),
+            "{error:?}"
+        );
+        true
+    }
+
+    fn close(self) -> Db {
+        assert!(self.engine.close().is_err());
+        self.db
+    }
+}
+
+/// D138. The running store finds the damage itself. No restart may then come
+/// back without the commit it had confirmed, and no check may pass.
+#[test]
+fn damage_the_store_reported_does_not_undo_a_confirmed_commit() {
+    let c = Confirmed::build();
+    let (mut reported, mut refused, mut undone) = (0, 0, 0);
+    for n in 0.. {
+        let Some(mut d) = c.damaged(n) else { break };
+        if !d.reported() {
+            continue;
+        }
+        reported += 1;
+        let (at, byte) = (d.at, d.byte);
+        let db = d.close();
+        let dir = db.0.path();
+        let table = dir.join("ledger.sums");
+        assert!(table.is_file());
+        // Every refusal leaves the table, so the next open refuses as well.
+        for _ in 0..3 {
+            assert!(matches!(
+                Store::check(dir, repo("R1"), |_| tempfile::tempfile()),
+                Err(StoreError::StoreCorrupt("changed ledger block"))
+            ));
+            assert!(matches!(
+                Store::recover_derived(dir, repo("R1"), Options::default()),
+                Err(StoreError::StoreCorrupt("changed ledger block"))
+            ));
+            match c.kept(dir) {
+                None => refused += 1,
+                Some(kept) => assert!(kept, "block {n}: a confirmed commit is gone"),
+            }
+            assert!(table.is_file());
+        }
+        let left = Image::take(&db);
+        // If the disk gives the right bytes again, nothing stays closed.
+        let whole = left.copy();
+        let mut bytes = left.ledger.clone();
+        bytes[at] = byte;
+        fs::write(whole.0.path().join("ledger.redb"), bytes).unwrap();
+        assert_eq!(c.kept(whole.0.path()), Some(true));
+        // The way out in the guide, and what it can cost. It also shows that
+        // the table alone keeps the store from going back.
+        let forced = left.copy();
+        fs::remove_file(forced.0.path().join("ledger.sums")).unwrap();
+        undone += u32::from(c.kept(forced.0.path()) == Some(false));
+    }
+    eprintln!("{reported} reported, {refused} opens refused, {undone} undone without the table");
+    assert!(refused > 0);
+    assert!(undone > 0);
+}
+
+/// D119 (3) stays for a kill between the report and the close, and for a
+/// table that cannot be written. The next open is one after a crash. It may
+/// go back by one commit, and no table claims anything else.
+#[test]
+fn without_a_table_after_the_report_the_next_open_is_one_after_a_crash() {
+    let c = Confirmed::build();
+    let mut undone = [0; 2];
+    for n in 0.. {
+        let Some(mut d) = c.damaged(n) else { break };
+        if !d.reported() {
+            continue;
+        }
+        let killed = Db(tempfile::tempdir().unwrap());
+        for item in fs::read_dir(d.dir()).unwrap() {
+            let item = item.unwrap();
+            fs::copy(item.path(), killed.0.path().join(item.file_name())).unwrap();
+        }
+        let temp = d.dir().join(".ledger.sums.tmp");
+        fs::create_dir(&temp).unwrap();
+        let unwritten = d.close();
+        fs::remove_dir(temp).unwrap();
+        for (i, db) in [killed, unwritten].iter().enumerate() {
+            assert!(!db.0.path().join("ledger.sums").exists());
+            undone[i] += u32::from(c.kept(db.0.path()) == Some(false));
+        }
+    }
+    eprintln!("undone after a kill and without a table: {undone:?}");
+    assert!(undone[0] > 0 && undone[0] == undone[1]);
 }

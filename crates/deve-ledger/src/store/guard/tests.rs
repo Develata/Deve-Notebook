@@ -12,6 +12,15 @@ fn open_memory(dir: &Path) -> (Guard<InMemoryBackend>, bool, Proof) {
     Guard::new(file, Some(dir), Arc::default()).unwrap()
 }
 
+/// The next open of the same file, with the table that the last one left.
+fn again<B: StorageBackend>(disk: Guard<B>, dir: &Path) -> crate::store::Result<Guard<B>> {
+    assert!(dir.join("ledger.sums").is_file());
+    Guard::new(disk.inner, Some(dir), Arc::default()).map(|(disk, full, _)| {
+        assert!(!full && disk.from_table);
+        disk
+    })
+}
+
 #[test]
 fn a_computed_checksum_cannot_be_the_unseen_marker() {
     assert!(matches!(remembered(UNSEEN), Err(Failure::Corrupt(_))));
@@ -92,7 +101,15 @@ fn first_header_and_length_are_remembered_before_redb_reads() {
         assert!(disk.sync_data().is_err());
         proof.opened();
         disk.close().unwrap();
-        assert!(!dir.0.join("ledger.sums").exists());
+        // D138. The table was missing here before, and the next open would
+        // have taken the changed header or length for the right one.
+        let left = fs::read(dir.0.join("ledger.sums")).unwrap();
+        assert_eq!(left.len(), 3 * 16);
+        assert!(matches!(
+            again(disk, &dir.0),
+            Err(StoreError::StoreCorrupt(_))
+        ));
+        assert_eq!(fs::read(dir.0.join("ledger.sums")).unwrap(), left);
     }
 }
 
@@ -273,7 +290,135 @@ fn concurrent_partial_writes_and_the_first_disk_error_are_serialized() {
     disk.inner.read(base, &mut out).unwrap();
     assert_eq!(out[0], 99);
     disk.close().unwrap();
-    assert!(!dir.0.join("ledger.sums").exists());
+    // D138. No table was left here before, so nothing would have remembered
+    // that the store wrote 15. Now each open meets the block again, although
+    // redb never opens and each consumes the table, until it is right.
+    let mut disk = disk;
+    for _ in 0..2 {
+        disk = again(disk, &dir.0).unwrap();
+        assert!(!dir.0.join("ledger.sums").exists());
+        disk.read(0, &mut [0; BLOCK]).unwrap();
+        assert!(disk.read(base, &mut [0; 1]).is_err());
+        disk.close().unwrap();
+    }
+    disk.inner.write(base, &[15]).unwrap();
+    let disk = again(disk, &dir.0).unwrap();
+    disk.read(base, &mut out).unwrap();
+    assert_eq!(out, [15, 16, 17, 18, 19, 20, 21, 22]);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Broken {
+    Len,
+    Read,
+    SetLen,
+    Write,
+    Sync,
+}
+
+/// Each call fails that `broken` names. A failed write has written half.
+#[derive(Debug)]
+struct Failing {
+    file: InMemoryBackend,
+    broken: Arc<Mutex<Vec<Broken>>>,
+}
+impl Failing {
+    fn check(&self, call: Broken) -> Result<(), BackendError> {
+        if self.broken.lock().unwrap().contains(&call) {
+            return Err(io::Error::from_raw_os_error(5).into());
+        }
+        Ok(())
+    }
+}
+impl StorageBackend for Failing {
+    fn len(&self) -> Result<u64, BackendError> {
+        self.check(Broken::Len)?;
+        self.file.len()
+    }
+    fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), BackendError> {
+        self.check(Broken::Read)?;
+        self.file.read(offset, out)
+    }
+    fn set_len(&self, len: u64) -> Result<(), BackendError> {
+        self.check(Broken::SetLen)?;
+        self.file.set_len(len)
+    }
+    fn sync_data(&self) -> Result<(), BackendError> {
+        self.check(Broken::Sync)?;
+        self.file.sync_data()
+    }
+    fn write(&self, offset: u64, data: &[u8]) -> Result<(), BackendError> {
+        if self.check(Broken::Write).is_err() {
+            self.file.write(offset, &data[..data.len() / 2])?;
+        }
+        self.check(Broken::Write)?;
+        self.file.write(offset, data)
+    }
+}
+
+/// D138. A failed read or length changes no remembered checksum, so the table
+/// is as good as after a mismatch. After a failed write, resize or sync the
+/// file may hold the old bytes, the new ones or a part. A table would refuse
+/// a commit that is whole, so there is none. Nor is there one if the open had
+/// no table and did not finish, or if the ledger cannot be synced.
+#[test]
+fn a_failed_call_leaves_a_table_only_if_it_changed_no_checksum() {
+    use Broken::*;
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Known {
+        Nothing,
+        Opened,
+        Table,
+    }
+    for known in [Known::Nothing, Known::Opened, Known::Table] {
+        for call in [Len, Read, SetLen, Write, Sync] {
+            for sync_too in [false, true] {
+                let ctx = format!("{known:?}, {call:?}, sync fails too: {sync_too}");
+                let dir = Directory::new();
+                let table = dir.0.join("ledger.sums");
+                let file = InMemoryBackend::new();
+                file.set_len(3 * BLOCK as u64).unwrap();
+                file.write(12, &GEOMETRY).unwrap();
+                let broken = Arc::new(Mutex::new(vec![]));
+                let file = Failing {
+                    file,
+                    broken: broken.clone(),
+                };
+                let (mut disk, _, proof) = Guard::new(file, Some(&dir.0), Arc::default()).unwrap();
+                let base = BLOCK as u64;
+                disk.write(base, &[1; BLOCK]).unwrap();
+                if known != Known::Nothing {
+                    proof.opened();
+                }
+                if known == Known::Table {
+                    disk.close().unwrap();
+                    disk = again(disk, &dir.0).unwrap();
+                }
+                *broken.lock().unwrap() = vec![call];
+                let failed = match call {
+                    Len => disk.len().map(|_| ()),
+                    // Of a partial write, the read of the old bytes fails.
+                    Read => disk.write(base, &[2]),
+                    SetLen => disk.set_len(base),
+                    Write => disk.write(base, &[2; BLOCK]),
+                    Sync => disk.sync_data(),
+                };
+                let error = StoreError::from(redb::Error::from(failed.unwrap_err()));
+                assert_eq!(error.class(), ErrorClass::Other, "{ctx}");
+                *broken.lock().unwrap() = if sync_too { vec![Sync] } else { vec![] };
+                disk.close().unwrap();
+                let left = matches!(call, Len | Read) && known != Known::Nothing && !sync_too;
+                assert_eq!(table.exists(), left, "{ctx}");
+                if left {
+                    // The fault has passed, and nothing is refused.
+                    let mut out = [0; BLOCK];
+                    let disk = again(disk, &dir.0).unwrap();
+                    disk.read(base, &mut out).unwrap();
+                    assert_eq!(out, [1; BLOCK], "{ctx}");
+                }
+            }
+        }
+    }
 }
 
 #[test]

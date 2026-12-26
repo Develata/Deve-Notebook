@@ -47,11 +47,25 @@ The host has stopped when its socket is gone and the last line of its log begins
 A store that fails under a running host stops it with `StoreCorrupt`, `StoreIo` or `CounterOverflow`: every connection is closed with that code and the process exits 1. The log then holds `store_failed cause=<code>`, then `close_failed` if closing the store failed too, and no `closed` line. A write that got no answer may or may not be in the store: the client asks for it again under the same request ID.
 
 - After `StoreIo`, look at the disk, then start again.
-- After `StoreCorrupt`, copy the store directory first, since opening a store can rewrite its header, then start again once. If the same code returns, rebuild the derived tables or restore a backup, as below.
+- After `StoreCorrupt`, copy the store directory first, since opening a store can rewrite its header, then start again once. If the same code returns, go on with [When a store stays closed](#when-a-store-stays-closed).
+
+## When a store stays closed
+
+A host that finds a changed page stops with `StoreCorrupt` and leaves in `ledger.sums` what the ledger should hold. As long as the page is wrong, each start, `deve check` and `deve recover` refuse with `StoreCorrupt` as well. That is on purpose: the damaged page may belong to your last edit, and a start without that file could go back to the state before it without a word.
+
+1. **Copy the store directory,** with `ledger.sums`, and keep the copy. Look at the disk too: it returned bytes that were not written there. If the fault was a passing one and the bytes are right again, the store simply starts, with nothing lost.
+2. **If `ledger.sums` is not there,** the host was killed before it could leave it, or could not write it. Then the next start or `deve recover` is like one after a crash: it can go back by an edit without a word, and one that you already made may have done so. Compare with what you last saw.
+3. **Run `deve recover`** ([below](#rebuilding-the-derived-tables)). If only derived rows are wrong and every page is whole, this mends the store. If it refuses with `StoreCorrupt` too, a page is damaged. Go on here.
+4. **Restore a backup** if you have one, [as below](#restoring-a-backup). You lose what came after it.
+5. **Without a backup,** or if it is too old, stop the host, move **only `ledger.sums`** out of the store directory and start once. The host checks the whole ledger and takes the last commit that is whole.
+   - **This can cost the last confirmed edit,** and nothing will say so. Look at the documents you edited last.
+   - If the damage lies in older data, the start fails with `StoreCorrupt` again, and only a backup helps.
+
+The damage may also lie in an unused part of a page. Then step 5 costs nothing, but you cannot tell from outside.
 
 ## When the files disagree
 
-The ledger is `ledger.redb`. After a clean shutdown you will usually see `ledger.sums` beside it. It holds the checksums the host uses to detect changed pages. Opening consumes the file. If it is missing, unreadable or damaged, the next start checks the ledger in full and can take longer. A file called `.ledger.sums.tmp` left by an interrupted shutdown is ignored.
+The ledger is `ledger.redb`. After a clean shutdown, or after a host that found a changed page, you will usually see `ledger.sums` beside it. It holds the checksums the host uses to detect changed pages. Opening consumes the file. If it is missing, unreadable or damaged, the next start checks the ledger in full and can take longer. A file called `.ledger.sums.tmp` left by an interrupted shutdown is ignored.
 
 A complete checksum file that disagrees with the ledger's size or header stops both startup and `deve recover` with `StoreCorrupt`. Keep a copy of the directory as found. If the files may have been damaged, restore a known good backup. Rebuilding derived tables cannot repair a damaged ledger page.
 
@@ -70,8 +84,11 @@ copy the store directory, then run `deve recover --store '/path/to/store' --repo
 
 ## Checking a store offline
 
-Stop the host. Allow space for about one more copy of the ledger in the
-system temporary directory, outside the store. Run
+Stop the host. The check makes a private copy of the ledger, so it needs
+about that much space in the temporary directory. The variable `TMPDIR`
+chooses the place, which must lie outside the store. On many Linux systems
+`/tmp` is kept in memory: for a large ledger name a directory on a disk,
+as in `TMPDIR=/var/tmp deve check …`. Run
 
 ```bash
 deve check --store <dir> --repo <hex>
@@ -91,7 +108,8 @@ For `StoreLocked`, stop the other process first. For `PinMismatch`,
 check the path and repository ID. For `StoreIo`, check read access and
 temporary space. An unreadable or malformed checksum file fails this
 diagnostic even if startup could proceed without it. For `StoreCorrupt`,
-preserve the directory and see [When the files disagree](#when-the-files-disagree).
+preserve the directory and see [When a store stays closed](#when-a-store-stays-closed)
+and [When the files disagree](#when-the-files-disagree).
 An argument error exits with 2.
 
 ## Rebuilding the derived tables

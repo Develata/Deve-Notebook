@@ -1,7 +1,7 @@
 # What a damaged store may answer
 
 - **Phase:** 2, owned by P5 (D133), a part of its own after P6's step 1 and before P8's phase exit.
-- **Status: accepted (D119, 2026-12-24),** all three decisions as recommended. Implemented for review on 2026-12-25. The first version patched redb. Two cross-model reviews found ways past that check and a flaw in the original theorem ([record](../research/2026-12-24-damaged-store/reviews.md)). Two Opus agents of the author's model family reviewed the replacement design and each found four blockers. The joint review of the code and proofs saw the last four fixes and gave a conditional result. **The missing H3 paths and follow-up changes await independent verification in that review (D118). Full gates and acceptance measurements remain open.**
+- **Status: accepted (D119, 2026-12-24),** all three decisions as recommended. Implemented for review on 2026-12-25. The first version patched redb. Two cross-model reviews found ways past that check and a flaw in the original theorem ([record](../research/2026-12-24-damaged-store/reviews.md)). Two Opus agents of the author's model family reviewed the replacement design and each found four blockers. The joint review of the code and proofs saw the last four fixes and gave a conditional result. A further cross-model review (2026-12-26) read the H3 paths and the later changes. It accepted the mechanism and asked for one fix, in `rebuild.rs`, which is a change of its own. Its other finding led to D138: [what a store leaves after it reported a fault](#after-a-reported-fault-d138). **That change and its proof await their review (D118 (3)). Full gates and acceptance measurements remain open.**
 - **It amends,** with the code: the error rule of D78 (`2-p5.md`, "Errors on a damaged store", accepted in D79) one sentence of S1 §9, and S1 §1 (`2-s1.md`): opening and closing gain a step, and a closed store has a second file. Making a store also removes an old table.
 - **Evidence:** [the experiment](../research/2026-12-24-damaged-store/README.md), on `be8fd7c13` with redb 5.0.0.
 
@@ -42,12 +42,12 @@ A **remembering disk** stands between redb and the file. It is a `StorageBackend
 
 - For each block of 4 KiB it keeps the checksum of what this process last wrote to it, or, if it never wrote, of what it first read from it. It also keeps the length of the file.
 - A read whose checksum differs, or a length that differs, is an error of the disk.
-- **It has three states.** It starts *unproven*. Our code makes it *sound* when redb has opened the store. The first error switches it *off*, and so does a call from a thread that is unwinding from a panic. Off, it writes nothing and answers each call with that first error, so the store stops with its true cause, as P6 asks: `StoreCorrupt` for what the disk itself found, and `StoreIo` for a full or a failing disk.
+- **It has three states.** It starts *unproven*. Our code makes it *sound* when redb has opened the store. The first error switches it *off*, and so does a call from a thread that is unwinding from a panic. Off, it carries out no more calls of redb and answers each with that first error, so the store stops with its true cause, as P6 asks: `StoreCorrupt` for what the disk itself found, and `StoreIo` for a full or a failing disk.
 - **Opening makes sure of the first reads,** in one of two ways:
-  - **With the table.** A sound disk that is closed writes its checksums into a file `ledger.sums` beside the store, with a checksum over them. It makes the file durable before that, so that the table never outlives a change of the file that was lost. The next opening reads the table, under the store's lock, and compares the length and the header block. Then it removes it, durably, before anything is written, so a crash never leaves an old one.
-  - **Without a table** redb checks the whole file (`set_check_integrity_on_open`), and the disk compares the three sizes in the header that no checksum of redb covers. It remembers the header that it looked at, so redb gets the same one. This happens after a crash, for a new store, and if the table is damaged, cannot be read or could not be written.
+  - **With the table.** A sound disk that is closed writes its checksums into a file `ledger.sums` beside the store, with a checksum over them. So does one whose first error was a changed block, a changed length or a failed read ([D138](#after-a-reported-fault-d138)). It makes the file durable before that, so that the table never outlives a change of the file that was lost. The next opening reads the table, under the store's lock, and compares the length and the header block. Then it removes it, durably, before anything is written, so a crash never leaves an old one.
+  - **Without a table** redb checks the whole file (`set_check_integrity_on_open`), and the disk compares the three sizes in the header that no checksum of redb covers. It remembers the header that it looked at, so redb gets the same one. This happens after a crash, after a failed write, resize or sync, for a new store, and if the table is damaged, cannot be read or could not be written.
 - **A whole table that does not match the file is refused** (`StoreCorrupt`), and stays. One of the two is not what was closed here: the header was damaged, or an older file was put in place of this one. Without the table redb could go back to an older commit without a word. A backup is a copy of the whole directory ([guide](../guide/host.md)), so it brings its own table.
-- **The way out** is to remove `ledger.sums`. The next opening then checks the whole file, and nothing says any more whether it is the last one. It is needed when a sound store has an old table: a backup was copied over an older backup in the same folder, or a build without this mechanism wrote to the store. The guide says to copy into an empty folder. `init` removes a table that has no store.
+- **The way out** is to remove `ledger.sums`. The next opening then checks the whole file, and nothing says any more whether it is the last one. It is needed when there is no backup for a store that reported damage (D138), and when a sound store has an old table: a backup was copied over an older backup in the same folder, or a build without this mechanism wrote to the store. The guide says to copy into an empty folder. `init` removes a table that has no store.
 
 | | |
 |---|---|
@@ -70,7 +70,7 @@ The [measurement below](#execution-and-resource-check) records the costs of a si
 **Hypotheses.**
 
 - **H1 (checksums).** Among the blocks and pages that occur in the history of the store, no two different ones have the same checksum. It holds against accidents, not against someone who edits the file on purpose.
-- **H2 (redb).** On an honest disk whose image holds commit `k`, redb answers and commits as on a sound store with content `C_k`. A read transaction sees one commit, whatever else runs or fails beside it. This is redb's own correctness. It does not depend on what lies in pages that are not reachable, since redb writes a page before it reads it again, nor on the unused bytes of a page, which its checksum leaves out.
+- **H2 (redb).** On an honest disk whose image holds commit `k`, redb answers and commits as on a sound store with content `C_k`. A read transaction sees one commit, whatever else runs or fails beside it. It may also stop after any of its writes, if all writes until then were carried out: the image then holds the last commit that was synced, or the one that was being made, and redb opens it with one of the two. This is redb's own correctness. It does not depend on what lies in pages that are not reachable, since redb writes a page before it reads it again, nor on the unused bytes of a page, which its checksum leaves out.
 - **H3 (errors stop).** Our code makes no answer of a storage error. A call that meets one sets the store's stop, and no call begins after that. A write is answered only after its commit was synced.
 
 **Lemma 1 (a disk that remembers is honest).** Up to its first error, every run on the remembering disk is a run on an honest disk, with some image `I`. Afterwards every data access through that backend ends in the first error. Close still releases the file lock.
@@ -81,14 +81,15 @@ Nothing is assumed about the program. That is what the patch could not have: it 
 
 **In the code.** [`Guard::call`](../../crates/deve-ledger/src/store/guard.rs) serializes length checks, reads, writes, resizes and syncs, including recording the first fault. Partial reads check whole enclosing blocks. For a partial write, check the old blocks, substitute just the bytes being written and remember the resulting whole blocks. After a shrink the suffix is forgotten. A later extension starts at zeros. Tentative entries made before a failed write or resize can never be used because the same lock covers switching off. The all-zero entry denotes an unseen block. Computing that value for a real block is an error. H1 covers the table's own checksum as well as block and page checksums. None of this covers damaged process memory.
 
-**Lemma 2 (opening fixes the content).** If the store opens, the image `I` of lemma 1 holds a commit `k`. If it was opened with a table, `k` is the last commit before the table was written.
+**Lemma 2 (opening fixes the content).** If the store opens, the image `I` of lemma 1 holds a commit `k`. If it was opened with a table, `k` is the last commit before the table was written, or one that was being made then and was never confirmed.
 
 *Proof.* By induction on the sessions of the store.
 
 - *Without a table.* redb's full check has read every page reachable from the selected root and compared it with the checksum in the page above, and the root with the one in its slot. The sizes in the header were compared too; the counts of regions must give the length of the file, or redb computes them from it. By H1 the bytes that these checksums cover are those that were written for that commit, and by lemma 1 no later read gives anything else.
-- *With a table.* Only a sound disk writes one. So redb had opened successfully and the remembering disk had met no data I/O or comparison error through the final ledger sync. By induction its image held a commit, and by H2 the file, as its disk saw it, held the last one, `n`, when it was closed. The table has the checksum of each block that was read or written since the last full check. A block without an entry was not, so it is not reachable in `n`: the check read what was reachable then, and what became reachable later was written. The first read of every other block is compared with its entry. So `I` holds `n`. ∎
+- *With a table that a sound disk left.* So redb had opened successfully and the remembering disk had met no data I/O or comparison error through the final ledger sync. By induction its image held a commit, and by H2 the file, as its disk saw it, held the last one, `n`, when it was closed. The table has the checksum of each block that was read or written since the last full check. A block without an entry was not, so it is not reachable in `n`: the check read what was reachable then, and what became reachable later was written. The first read of every other block is compared with its entry. So `I` holds `n`.
+- *With a table that a store with a fault left (D138).* Let `e` be the first error of that disk, and let `J` be the image that its checksums describe: in each block the last value written, or else the first one read, or else the one in the table with which it opened. The call that ended in `e` was a comparison, a read or a question for the length. It wrote nothing, and all writes before it were carried out. By lemma 1 the run up to `e` is a run on an honest disk, and to stop there leaves `J` on that disk. That is a crash without a lost write. Such a table is left only if redb had opened the store or the opening had a table itself. In both cases the image held a commit when the session began, by the full check or by induction. So by H2 `J` holds `n`, the last commit that was confirmed, or the one that was being made. The file was synced before the table was written, so no write is lost later. A block without an entry is reachable in neither, as above. A half-written commit may name one, and then redb finds a wrong checksum there, as it would on `J`, and goes back to `n`. The next opening compares the header, the length and the first read of each other block with `J`. Either it meets a difference, which is an error, or `I` agrees with `J` in all that redb reads, and it opens with one of the two commits. An error leaves a table for the same `J`, or for one that a crash of redb's repair may leave, to which this case applies again. ∎
 
-**Witness and publication order.** In the table case choose the previously witnessed bytes for the blocks lemma 1 left arbitrary that have an entry. In the full-check case rely on redb 5.0.0's verified root selection and traversal (H2). [Opening](../../crates/deve-ledger/src/store/lifecycle.rs) checks bytes 12–23 of the header for this builder's three fixed sizes and remembers the entire first block. Only success of `create_with_backend` gives permission to leave a table. Earlier redb cleanup cannot publish one. A partial or unreadable table contributes no entries to the full check.
+**Witness and publication order.** In the table case choose the previously witnessed bytes for the blocks lemma 1 left arbitrary that have an entry. In the full-check case rely on redb 5.0.0's verified root selection and traversal (H2). [Opening](../../crates/deve-ledger/src/store/lifecycle.rs) checks bytes 12–23 of the header for this builder's three fixed sizes and remembers the entire first block. Without a table at the start, only success of `create_with_backend` gives permission to leave one, and earlier redb cleanup cannot publish one. An opening that consumed a table and met an error of D138 may also leave one. redb locks the file before its first access and the lock lasts until the inner close, so such an error implies that the file is still ours. A partial or unreadable table contributes no entries to the full check.
 
 As in S1, this uses one store directory per ledger, working file locks, atomic same-directory rename and the specified durability of file and directory syncs. The directory publication lock serializes openers through acquisition of redb's lock. The data-file lock excludes another owner from a successful probe until close. With that lock held, close syncs the ledger before [publishing the table](../../crates/deve-ledger/src/store/guard/table.rs). A crash before rename leaves at most an ignored temporary file. After rename either the complete table or no table survives. At the next open the old name is durably absent before any ledger write. A crash before that point leaves the ledger unchanged. A deliberate file replacement outside the protocol can invalidate freshness even with checksums.
 
@@ -97,6 +98,8 @@ In redb 5.0.0, `db.rs::close_database` finishes the allocator work before `page_
 **Theorem (two answers).** Let H1 to H3 hold, and let the store be open with content `C_k`. Every call that is answered has the answer of a sound store with content `C_k` to the same calls on the same schedule. Every other call ends in an error.
 
 *Proof.* Let `e` be the first error of the disk. A call that was answered before `e` belongs to a run on an honest disk that holds commit `k` (lemmas 1 and 2), so its answer is that of the sound store (H2). A call that is answered after `e` had begun before the stop and met no error itself (H3). If it writes, its commit was synced (H3), and so before `e`, since after `e` the disk is off. What it reads belongs to one commit that was complete before `e`, and comes from the disk before `e` or from redb's cache. So its answer is the same as if `e` had not come yet. ∎
+
+**The theorem speaks of one open store.** It promises nothing about the next opening, which may select an older commit after a crash (limit 1 below). The exception is a table: with one, also after a reported fault, lemma 2 rules that out.
 
 A commit that ends in an error may have happened or not, as today.
 
@@ -133,9 +136,9 @@ So freshness needs a witness outside the file. After a clean close the table is 
 
 ## What stays open, by its nature or by choice
 
-1. **Freshness after a crash.** redb commits with one sync. After an unclean stop it cannot tell a damaged last commit from an unfinished one, and goes back to the commit before. With the product's page cache it did so in the experiment for every lost write of the last commit, and for 8 to 11 of 137 flipped bits. The device then lacks a commit that it had confirmed. Two-phase commits cost one more sync each, and turn lost and damaged pages into errors. A lost header still goes back, and so does one flag in it that no checksum covers (byte 9, bit 0).
+1. **Freshness after a crash.** This covers a kill before a store that reported a fault could leave its table (D138). redb commits with one sync. After an unclean stop it cannot tell a damaged last commit from an unfinished one, and goes back to the commit before. With the product's page cache it did so in the experiment for every lost write of the last commit, and for 8 to 11 of 137 flipped bits. The device then lacks a commit that it had confirmed. Two-phase commits cost one more sync each, and turn lost and damaged pages into errors. A lost header still goes back, and so does one flag in it that no checksum covers (byte 9, bit 0).
 2. **Repair.** The store says that it is damaged, and does not mend itself. A repair would write a new file from the primary tables, or fetch from a peer. Neither exists.
-3. **Harmless damage is refused too.** A block is checked as a whole, so a flipped bit in the unused end of a page is an error as well: 376 of 548 flipped bits in the closed file, against 209 for the patch.
+3. **Harmless damage is refused too.** A block is checked as a whole, so a flipped bit in the unused end of a page is an error as well: 376 of 548 flipped bits in the closed file, against 209 for the patch. After a report such damage keeps the store closed (D138).
 4. **Pages nobody reads** can rot unnoticed until they are read.
 5. **Memory that goes bad** is not covered: a page in redb's cache, or the table itself.
 
@@ -153,7 +156,7 @@ So freshness needs a witness outside the file. After a clean close the table is 
 ## Decisions of the owner (D119)
 
 1. **The rule.** Two answers for faults of the disk, with the three kinds of fault as above. It amends D78 and S1 §9. *Recommended.*
-2. **The mechanism.** The remembering disk, with `ledger.sums` beside the closed store, and an open that is refused when the two do not match. It amends S1 §1. *Recommended.* It replaces the fork of redb that the first version proposed; nothing public is needed.
+2. **The mechanism.** The remembering disk, with `ledger.sums` beside the closed store, and an open that is refused when the two do not match. It amends S1 §1. *Recommended.* D138 amends it: a store that met a changed block leaves the file too. It replaces the fork of redb that the first version proposed; nothing public is needed.
 3. **Freshness after a crash.** *Recommended:* decide it together with D111's backup gate, since both need a witness outside the file. Until then it is a known limit.
 
 ### H3 in the ledger (P5, 2026-12-25)
@@ -171,6 +174,7 @@ On macOS arm64, `cargo test --locked -p deve-ledger --features store,testkit --t
 - **Crash tests:** a kill at each step of opening and closing. The table is there only after a complete close, and a failure to write it costs a full check and nothing else.
 - **The guide** (`host.md`): the new file, a backup into an empty folder, and the way out above.
 - **Matrix:** a row for a damaged page under the host, which reports `StoreCorrupt` and stops.
+- **After a report (D138):** a row for a store that stays closed, and the tests [below](#d138-2026-12-26).
 - **Measured once, at acceptance:** the memory of the table, a commit, an open and a close.
 - **Review:** cross-model, of the code with the proofs beside it (D118).
 
@@ -273,6 +277,51 @@ other mappings and the file cache. The first open with D119 had to
 check the file in full. These single observations give no latency
 percentile or host memory bound. A post-crash open on the final host
 needs its own measurement.
+
+### After a reported fault (D138)
+
+A store that reported damage does not go back to an older commit by itself.
+Before D138 it could. The disk was off, so the close left no table, and the
+next opening took the damaged last commit for an unfinished one. In a probe
+with a small redb cache, 31 of 32 blocks whose damage the running store had
+reported cost the confirmed commit this way, and `deve check` passed on all 32.
+
+**The rule.** The close leaves the table if the first error of the disk
+changed none of the remembered checksums.
+
+| First error of the disk | Table | Why |
+|---|---|---|
+| A block or the length differs from what is remembered | yes | The comparison comes before any change of the checksums. They still describe the file as it should be |
+| A read, or the question for the length, fails | yes | The same holds. A sector that fails today and gives other bytes tomorrow would otherwise cost the commit. If the fault passes, the next opening finds all as it should be, so this costs nothing |
+| A write, a resize or a sync fails, a full disk among them | no | The block may hold the old bytes, the new ones or a part of them. A table would refuse a store that is whole. The next opening checks the file. If nothing else is wrong with the disk, it goes back at most over a commit that nobody confirmed |
+| A thread is unwinding, or redb asks for something impossible | no | Nothing is known about the program |
+
+D138 names the first row. The second goes one step further, for the same
+reason and by the same proof.
+
+- **An opening that fails** leaves a table after such an error only if it had
+  one itself. It has consumed it, so it puts back what it knows. Without one,
+  nobody has checked the file yet, and a table would let the next opening skip
+  the full check.
+- **The ledger is synced first,** as at every close. If the sync fails or the
+  table cannot be written, there is none.
+- **The next opening** meets the block again. The header and the length are
+  compared before redb starts, other blocks in redb's repair or at their first
+  read. Each refusal leaves the table for the one after it. `deve check` and
+  `deve recover` refuse as well.
+- **If the bytes are right again,** the store opens with its last commit. A
+  damaged page that no commit uses any more should not close the store either:
+  redb's repair reads only the pages of a commit. This follows from its code,
+  and no test here covers it. `deve check` reads all recorded blocks.
+- **What it costs.** Damage in the unused part of a page that is in use keeps
+  the store closed, although no answer would have been wrong. The way out is
+  above.
+
+**What stays as it was (D119 (3)).** A kill between the report and the end of
+the close leaves no table, nor does one during a later opening, between the
+removal of the table and its return. The same goes for a table that cannot be
+written, and for an unclean stop without a report. The next opening is then
+one after a crash.
 
 ### Checking a stopped store without changing it
 
@@ -408,3 +457,41 @@ one byte to `Read`. A two-byte input returned one and left one unread.
 The review did not execute tests. These controls make no claim about
 freshness, all business rules, hostile path changes or cleanup on a
 filesystem that violates the lock and unlink assumptions.
+
+### D138, 2026-12-26
+
+The rule and its proof are [above](#after-a-reported-fault-d138). The change is
+in `guard.rs`, in `Failure` and in `close`.
+
+| Test | What it shows |
+|---|---|
+| `damage_the_store_reported_does_not_undo_a_confirmed_commit` | One bit flipped in each block that the last of four commits wrote, with an open store and a cold cache. 19 blocks are reported. Three times in a row the check, the recovery and the opening refuse. With the byte put back the commit is there. With the table removed, all 19 openings go back by one commit |
+| `without_a_table_after_the_report_the_next_open_is_one_after_a_crash` | A copy of the files between the report and the close, and a table that cannot be written: no table, and the older commit, 19 of 19 each. This is the limit of D119 (3) |
+| `a_failed_call_leaves_a_table_only_if_it_changed_no_checksum` | Each kind of call of the disk fails, in a store without a proof, an open one and an opening with a table, and with a sync that fails as well |
+| `a_store_that_reported_damage_does_not_start_again` | The product binary: `repo status`, `host`, `check` and `recover` refuse twice with `StoreCorrupt`. With the right bytes the host starts and still has the receipt. Row `cli_damaged_store_stays_closed` |
+
+**Five older tests said the opposite** and are turned round: two of the guard,
+`faults_after_open`, `faults_inside_a_transaction_losing_each_header_write` and
+`ipc_damaged_page_stops_host`. The older commit is now allowed only where no
+table was left.
+
+**Negative control:** no table after a mismatch, that is, `kept_the_sums`
+always false. Five of the damage tests, three of the guard and both product
+tests fail. With a table after *every* fault, `faults_inside_a_transaction`
+(a full disk) and two guard tests fail. With none after a failed opening,
+`faults_at_rest`, `faults_after_open`, the first test of the table and two
+guard tests fail. The source was restored after each.
+
+```sh
+cargo test --locked -p deve-ledger --features store,testkit,store-metrics
+cargo test --locked -p deve-core --test commands -- damage::
+cargo test --locked -p deve --test cli_recover --test ipc_fatal
+```
+
+On macOS arm64, test profile: 854 tests of `deve-ledger` passed with 18
+ignored, 13 damage tests of `deve-core`, and 81 of `deve` in `cli_recover`,
+`ipc_fatal`, `entry`, `host`, `ipc_resume` and `ipc_commit_errors`. The numbers
+19 of 19 are from this platform and this store. Clippy for both targets,
+formatting and the matrix lint passed. Not run: the heavy suites, Linux, the
+workspace, and the new row through `check`. The kill was modelled by a copy of
+the files, not by a signal. The kills during a later opening were not tested.

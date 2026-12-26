@@ -5449,6 +5449,23 @@ tests = [{ binary = "deve::ipc_fatal", test = "ipc_damaged_page_stops_host" }]
 control = { spec = "docs/work/2-damaged-store.md#The work", quote = "without the disk it must find wrong answers" }
 
 [[flows]]
+id = "cli_damaged_store_stays_closed"
+outcome = "After a running store has reported a damaged page of its last commit, both ways to start, deve check and deve recover refuse with StoreCorrupt, each time. With the right bytes back, the host starts and still has the confirmed write."
+surface = "cli"
+audience = "both"
+phase = "2"
+due = "P8"
+spec = "docs/work/2-damaged-store.md#After a reported fault (D138)"
+quote = "A store that reported damage does not go back to an older commit by itself."
+covers = ["D138", "D119", "StoreCorrupt"]
+state = "required"
+mode = "automated"
+lane = "linux+macos"
+features = ["deve-ledger/store", "deve-ledger/testkit"]
+tests = [{ binary = "deve::cli_recover", test = "a_store_that_reported_damage_does_not_start_again" }]
+control = { spec = "docs/work/2-damaged-store.md#D138, 2026-12-26", quote = "no table after a mismatch" }
+
+[[flows]]
 id = "ipc_stale_socket"
 outcome = "When a stale socket file exists, only the process holding the matching database lock can remove it and publish the endpoint, while a file, or a listener that holds no database lock, at the name gets EndpointRefused:NameInUse and stays."
 surface = "ipc"
