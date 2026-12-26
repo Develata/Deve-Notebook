@@ -26,7 +26,7 @@ Nearly every editor truncates the file and writes it again, so a scan can find i
 
 ## Which version it is an edit of
 
-A program may have loaded an older version than `N`, and then saves over it. VS Code does so without a question if the length is the same (read), and a script always does (gate A1). Its text lacks what came since. As an edit of `N` it would delete that, and nobody wanted it.
+A program may have loaded an older version than `N` and then save over it. In the [macOS trial](../../experiments/projection-trials/RESULTS.md#vs-code-with-an-old-buffer-on-macos), VS Code 1.149.0's `TextDocument.save()` overwrote a newer file of the same size even after an exchange. A script can do the same (gate A1). The old buffer lacks what came since. Taking the save as an edit of `N` would count what the writer never saw as a deletion.
 
 ### What can be known about a writer
 

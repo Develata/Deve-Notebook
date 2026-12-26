@@ -1,6 +1,6 @@
 # Projection trials: what file systems, editors and watchers do
 
-Run on 2026-12-24 for Phase 3 ([roadmap](../../docs/roadmap.md)). This file holds what was **observed**. What was only read says so and names the source. The spec draws the conclusions; the first section lists what it has to cope with.
+Run from 2026-12-24 to 2026-12-26 for Phase 3 ([roadmap](../../docs/roadmap.md)). This file holds what was **observed**. What was only read says so and names the source. The spec draws the conclusions. The first section lists what it has to cope with.
 
 `P` is the path of a document, `S` the file that takes its place, and the *slot* the name under which `P`'s old file lies afterwards.
 
@@ -14,7 +14,7 @@ Run on 2026-12-24 for Phase 3 ([roadmap](../../docs/roadmap.md)). This file hold
 6. **A watcher is a hint.** It loses events in a burst, and says so. On Linux it sees no write through a mapping, and goes on watching the old folder when another takes its place; it says neither.
 7. **A scan by size and mtime misses a change that keeps both.** On macOS a write through a mapping moves the mtime only at `msync`, `munmap` or the end of the process.
 8. **On Linux our own reading wakes the watcher**, as `notify` is configured by default.
-9. **VS Code saves over a newer version of the same length without a question** (read, not run).
+9. **VS Code 1.149.0 on macOS saved an old buffer over a newer file of the same size**, even after an exchange. It refused to overwrite a newer file of a different size ([trial](#vs-code-with-an-old-buffer-on-macos)).
 
 ## How it was run
 
@@ -157,10 +157,35 @@ How long a slot must be kept follows from this: until the system says that nobod
 | Foundation, `.atomic` | the same | new | no | no | `a.md.sb-XXXXXXXX-XXXXXX` |
 | Foundation, `replaceItemAt` | the same, prepared outside the folder | new | no | no | |
 
-**VS Code, read in the source of 1.151.1, not run:**
+**VS Code 1.151.1, source only:**
 
 - It opens a text file with `w` (on Windows with `r+`, and truncates), writes in place, then calls `fdatasync` ([diskFileSystemProvider.ts](https://github.com/microsoft/vscode/blob/1.151.1/src/vs/platform/files/node/diskFileSystemProvider.ts#L435)). So it belongs to nano's row.
-- It refuses to save over a changed file only if the mtime on disk is **newer** than the one it read **and** the size differs ([fileService.ts](https://github.com/microsoft/vscode/blob/1.151.1/src/vs/platform/files/common/fileService.ts#L502-L537)). Its comment calls this a compromise. A version of ours with the same length, or with an older mtime, is overwritten without a question.
+- Its conflict check requires both a **newer** mtime on disk and a different size from the file it read ([fileService.ts](https://github.com/microsoft/vscode/blob/1.151.1/src/vs/platform/files/common/fileService.ts#L502-L537)). Its comment calls this a compromise.
+
+### VS Code with an old buffer on macOS
+
+On 2026-12-26 the installed VS Code **1.149.0** ran as a local Extension Development Host (`--extensionDevelopmentPath`, `--extensionTestsPath`). Five pilot runs timed out. A sixth finished three cases. The counts below cover only the two full runs.
+
+Each full run used fresh user data, an empty user extensions directory and no workspace folder. The test checked that `files.autoSave` was off and `files.saveConflictResolution` had its default value `askUser`.
+
+1. For each case open a separate Markdown file containing `# Demo\nAAA\n` (UTF-8, LF) with the initial mtime set two minutes in the past. With `TextEditor.edit`, replace the buffer with `# Demo\nlocal pending\n`, leaving it dirty and the file unchanged.
+2. In another process write the file in place or exchange it with a staged file. Keep the heading and final LF. Use `B`, `BBB` or `peer version` for the second line. Set the mtime relative to the file as opened. Check the bytes, mtime and inode. The control leaves the file alone.
+3. After the writer exits, wait 1,200 ms in one run and add no wait in the other. Call `TextDocument.save()`. At `onWillSaveTextDocument` the buffer still held the local edit and the file still held the writer's text, or the original in the control.
+
+Each run had 19 cases, starting with the unchanged control. The nine cases below ran once per method and gave the same results in both runs. Size and mtime are relative to the file first opened.
+
+| Change in mtime | Shorter | Same size | Longer |
+|---|---|---|---|
+| +4 s | refused | saved | refused |
+| 0 | saved | saved | saved |
+| −4 s | saved | saved | saved |
+
+- **Saved** (14 overwrites and one control per run). The call returned `true` and `onDidSaveTextDocument` fired once. The buffer was clean and the file held the local edit.
+- **Refused** (4 per run). The call returned `false` and `onDidSaveTextDocument` did not fire. The local edit stayed dirty and the other writer's file was unchanged. Only then did the test revert the buffer.
+- **Read back.** In all 38 cases the inode at the path was the same before and after the save attempt. All 18 exchanges left the original file in the slot. After closing and reopening each document, its text agreed with a direct read of the file. A fresh VS Code process with a new profile received the file names and locations without the expected results. It opened all 38 and read the same texts. All reopened buffers were clean.
+- **Checks on the evidence.** For each run the checker rejected all ten altered copies of observations, including a flipped save result, a missing save event and wrong text on the fresh read.
+
+The native watcher, `poll` and `poll-hash` each named all 19 paths in each run. That does not tell which intermediate writes each saw. The trial checked the save API and the resulting files. It did not check interactive prompts, trace system calls or run the Deve host. M7's [`folder_editors`](../../docs/work/3-rows.md#what-this-spec-adds) still has to check that every text enters the ledger once while the host publishes.
 
 ## What the watcher reports
 
@@ -197,5 +222,5 @@ Nothing was run on Windows. From [ReplaceFileW](https://learn.microsoft.com/en-u
 
 - Power loss, on any system. Windows, iOS and Android.
 - btrfs, XFS, ZFS, NFS, SMB, a folder kept by iCloud, Dropbox or Syncthing, and a bind mount of a Linux host. Docker's volume is a bind mount of an ext4 directory, which comes close.
-- VS Code, Obsidian, JetBrains and Zed were not run. GNU nano was run on Linux only.
+- VS Code outside the [macOS trial](#vs-code-with-an-old-buffer-on-macos). Obsidian, JetBrains and Zed were not run. GNU nano was run on Linux only.
 - How long a file is short on a slow or busy disk. The delays here were made.
