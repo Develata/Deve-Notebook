@@ -5436,7 +5436,7 @@ tests = [{ binary = "deve::host_rows", test = "ipc_stale_socket" }]
 
 [[flows]]
 id = "ipc_resend"
-outcome = "After the host is killed before commit, after durable commit before any reply byte or after a partial reply, resending the same multi-op command over raw IPC settles once and returns the original receipt wherever it was durable, with one complete effect on an independent read. A retried editor undo returns the same op. A queued edit can still commit after disconnect and an unknown status, so a skipped deletion must not hide it in the backup."
+outcome = "After the host is killed before commit, after durable commit before any reply byte or after a partial reply, resending the same multi-op command over raw IPC settles once and returns the original receipt wherever it was durable, with one complete effect on an independent read. A retried editor undo returns the same op. A queued edit can still commit after disconnect and an unknown status, so a skipped deletion must not hide it in the backup. A lost checkbox reply settles once on the original document across a rename and reuse of its former name."
 surface = "ipc"
 audience = "both"
 phase = "2"
@@ -5451,6 +5451,7 @@ tests = [
   { binary = "deve::ipc_kills", test = "ipc_resend" },
   { binary = "deve::ipc_flows", test = "editor::an_undo_resent_after_losing_the_reply_is_redone_by_its_returned_id" },
   { binary = "deve::ipc_flows", test = "editor::a_skipped_deletion_leaves_the_real_queued_insert_first_in_the_backup" },
+  { binary = "deve::ipc_flows", test = "editor::a_lost_task_check_recovers_once_on_the_renamed_document" },
 ]
 
 [[flows]]

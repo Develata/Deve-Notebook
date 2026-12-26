@@ -1284,6 +1284,55 @@ trip. The row has no command artifacts. The first Linux copy of the
 evidence tried to collect such a directory too. Collecting only what
 the row binds succeeded.
 
+**A task check across host loss (2026-12-26).**
+`editor::a_lost_task_check_recovers_once_on_the_renamed_document`
+takes the checkbox plan from a real frame. The editor replaces the
+space in `- [ ] 竹🌱`. Another connection removes that same space
+and forwards a prefix signed by a second author's device. The
+prefix contains a non-BMP scalar. Kill the host
+before commit or after publication, in both cases before any reply
+byte. The paused editor still shows the check, with one pending
+scalar and the original confirmed text.
+
+After restart, rename the document and create a different one with
+the old name. Read the first document before recovery. For the
+pre-commit stop, the original request is unknown and gets sent again.
+For the later stop, status alone returns the receipt. Check both
+included ops (including the overlapping Delete), the original text
+runs and the new character's identity at the installed frontier.
+Check the scalar caret, empty queue and a second, inert check at the
+new byte offset. Reopen again and query the original request ID and
+digest. Require the same receipt, exactly one two-op edit, the same
+document and text runs, and an empty namesake.
+
+The receipt must report the dirty gap at 3 followed by the broken
+run at 3..4. At the screen boundary the only change is the prefix.
+After the final reopen, undo the other connection's erase. The
+check remains. Undo the check next. The original space returns as
+part of the original eight-scalar run, with the prefix intact
+and still attributed to the second author.
+
+On macOS the two stops and all twelve parent tests in `ipc_flows`
+passed. The ignored test starts the host for this case in its own
+process. The fixture keeps the original call alive in memory and
+supplies the snapshot and answer together. The check uses the host
+key. Recovery with a different creating key has its own tests in
+[`ipc_rebind`](../../apps/deve/tests/ipc_rebind.rs).
+
+**Controls on macOS.** The first test missed a misnamed character
+at both stops. Giving the editor the Delete's ID instead of the
+Insert's kept the displayed text but replaced `x` with `x`. Checking
+the reported splices caught it. After adding the second author,
+each of six changes failed at both stops. They disabled merge,
+misnamed the new character, followed the old filename, changed the
+request ID, undid the check first or attributed the prefix to the
+host's author. The original test passed before and after.
+
+Qwen4-Max via Qoder, with xhigh requested, reviewed the fixture and
+then the change to two authors. Neither review found a blocker. The
+final test also checks the host key and default author in each new
+hello. It does not enumerate all grants.
+
 This fixture checks the editor's requests and their order. It does not write an E5 backup file, exercise a production adapter, kill the client OS process, or check Phase 3 publication. Those checks stay with their owning items.
 
 ### First code review of `E2`

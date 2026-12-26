@@ -217,12 +217,17 @@ impl<'a> Session<'a> {
         }
     }
 
-    async fn show(&mut self, now: u64, answer: Option<Answer>, expected: &str) {
+    async fn show(
+        &mut self,
+        now: u64,
+        answer: Option<Answer>,
+        expected: &str,
+    ) -> deve_editor::Changes {
         let (text, names, heads) = snapshot(&mut self.reader, self.doc).await;
         assert_eq!(text.to_string(), expected, "the second connection");
         let revision = Revision(self.bases.len() as u64);
         self.bases.push(heads);
-        self.editor.take(
+        let changes = self.editor.take(
             now,
             HostEvent::Snapshot {
                 revision,
@@ -233,6 +238,7 @@ impl<'a> Session<'a> {
         );
         assert_eq!(self.editor.revisions(), (revision, revision));
         assert!(self.editor.closed().is_none());
+        changes
     }
 }
 
@@ -309,9 +315,10 @@ fn a_formula_command_keeps_the_other_authors_text_through_undo_redo_and_reopen()
         let (doc, after, at) = {
             let host = f.start();
             let mut s = Session::open(&f, &host, "", 4).await;
-            let (other, grant) = second_author(&f, &mut s.writer).await;
+            let key = DeviceKey::open(&f.device).unwrap();
+            let (other, grant) = second_author(&f, &mut s.writer, key.public_key()).await;
             let deps = (other, grant, [s.doc, grant].into());
-            let frame = signed_insert(&f, deps, s.doc, Frontier::root(), 0, SOURCE);
+            let frame = signed_insert(&f, &key, deps, s.doc, Frontier::root(), 0, SOURCE);
             let typed = committed(
                 s.writer
                     .call(&Call::EntrySubmit(f.entry(51, &frame)))
@@ -581,5 +588,314 @@ fn a_skipped_deletion_leaves_the_real_queued_insert_first_in_the_backup() {
         let (after, runs, _) = document(&mut s.reader, At::Tip, s.doc).await;
         assert_eq!(after, "pb");
         assert_eq!(runs.last().unwrap().0, receipt.ops[0].op);
+    });
+}
+
+/// Forward a real insertion by a different author on another device.
+/// This leaves the host device its own default author after restart.
+async fn foreign_prefix(
+    f: &Fixture,
+    peer: &mut Peer,
+    doc: OpId,
+    parent: OpId,
+    text: &str,
+) -> (ActorId, OpId) {
+    let (device, key) = common::recovery::other_key(f);
+    assert_ne!(key, f.key());
+    let (author, grant) = second_author(f, peer, key).await;
+    assert_ne!(author, AUTHOR);
+    let frame = signed_insert(
+        f,
+        &device,
+        (author, grant, [grant].into()),
+        doc,
+        [parent].into(),
+        0,
+        text,
+    );
+    let submit = Call::EntrySubmit(f.entry(51, &frame));
+    (author, committed(peer.call(&submit).await.unwrap()))
+}
+
+async fn interrupt_check(
+    f: &Fixture,
+    call: &Call<'_>,
+    barrier: common::doomed::Barrier,
+    word: &str,
+) {
+    use crate::common::{
+        doomed::{Doomed, arm},
+        host::raw_to,
+    };
+
+    let child = Doomed::start(f, barrier);
+    let mut raw = raw_to(f).await;
+    arm(f);
+    raw.call("check", call).await;
+    assert_eq!(child.said(), word);
+    drop(child);
+    assert!(raw.rest().await.is_empty(), "no reply byte");
+}
+
+async fn reuse_task_name(f: &Fixture, reader: &mut Peer, doc: OpId) -> (OpId, usize) {
+    let rename = Command::TreeRename {
+        node: node(doc),
+        base: base(5, &[doc]),
+        name: "kept.md",
+    };
+    let renamed = send(f, reader, 5, rename).await;
+    let other = make(
+        f,
+        reader,
+        6,
+        NodeKind::Doc,
+        NodeId::ROOT,
+        "one.md",
+        &renamed,
+    )
+    .await;
+    assert_ne!(doc, other);
+    (other, renamed.len() + 1)
+}
+
+async fn recover_check(f: &Fixture, call: &Call<'_>, durable: bool) -> Receipt {
+    use crate::common::recovery::{Unresolved, recover};
+    use deve_ledger::store::codec::{Detail, Overlap, RangeReason, decode_detail};
+
+    // Ask for the original request. Only an unknown needs a resend.
+    let write = Unresolved::call(f.key(), call);
+    let found = recover(f, &write, None).await.unwrap();
+    match &found.step.status {
+        Some(StatusOutcome::Unknown) => assert!(!durable),
+        Some(StatusOutcome::Receipt(r)) => {
+            assert!(durable);
+            assert_eq!(r.as_ref(), found.receipt());
+        }
+        other => panic!("unexpected status: {other:?}"),
+    }
+    assert_eq!(found.step.answer.is_none(), durable);
+    let receipt = found.receipt();
+    assert_eq!(receipt.state, ReceiptState::Committed);
+    assert_eq!(receipt.op_count, 2);
+    let bytes = &receipt.detail.as_ref().expect("inline overlap").0;
+    assert_eq!(receipt.detail_bytes, bytes.len() as u64);
+    assert_eq!(
+        decode_detail(receipt.detail_tag, bytes).unwrap(),
+        Detail::Overlaps(vec![
+            Overlap {
+                splice_index: 0,
+                lo: 3,
+                hi: 3,
+                reason: RangeReason::GapBroken,
+            },
+            Overlap {
+                splice_index: 0,
+                lo: 3,
+                hi: 4,
+                reason: RangeReason::RunBroken,
+            }
+        ])
+    );
+    receipt.clone()
+}
+
+async fn undo_task_edit(
+    f: &Fixture,
+    writer: &mut Peer,
+    n: u8,
+    heads: Frontier,
+    target_intent: IntentId,
+) {
+    let undo = Command::UndoIntent {
+        base: CommandBase {
+            branch: BranchId::MAIN,
+            base: heads,
+            intent: IntentId([n; 16]),
+        },
+        target_author: AUTHOR,
+        target_intent,
+    };
+    assert_eq!(send(f, writer, n, undo).await.len(), 1);
+}
+
+/// Lose the answer to a real syntax command. Before the editor reconnects,
+/// another client gives the original name to a different document.
+#[test]
+fn a_lost_task_check_recovers_once_on_the_renamed_document() {
+    use crate::common::{
+        doomed::Barrier,
+        faults::{op_count, request},
+    };
+    use deve_editor::{Access, CaretTo, Code};
+
+    const SOURCE: &str = "- [ ] 竹🌱";
+    const CHECKED: &str = "- [x] 竹🌱";
+    const PREFIX: &str = "前🌱\n\n";
+    const MERGED: &str = "前🌱\n\n- [x] 竹🌱";
+
+    run(async {
+        for (barrier, word) in [
+            (Barrier::BeforeCommit, "commit before BeforeCommit"),
+            (Barrier::AfterCommit, "commit after Published"),
+        ] {
+            let f = Fixture::initialized();
+            let host = f.start();
+            let mut s = Session::open(&f, &host, SOURCE, 64).await;
+            let doc = s.doc;
+            let typed = document(&mut s.reader, At::Tip, doc).await.1[0].0;
+            let plan = s
+                .editor
+                .frame()
+                .unwrap()
+                .document
+                .set_checked(2..5, true)
+                .unwrap();
+            s.editor.apply_plan(1, &plan, CaretTo::Carried).unwrap();
+            assert_eq!(s.editor.view().to_string(), CHECKED);
+            let edit = sent(&mut s.editor);
+            let call = Call::Command(s.call(&edit));
+            let (original_id, original_digest) = request(&call);
+
+            // Remove the very space the checkbox replaces. With merge off
+            // this is a conflict. S2 still requires a real Delete with merge on.
+            let erase = Command::DocEdit {
+                doc: node(doc),
+                base: base(3, &[typed]),
+                merge: false,
+                input: EditInput::Splices(vec![Splice {
+                    pos: 3,
+                    len: 1,
+                    text: "",
+                }]),
+            };
+            let [removed] = send(&f, &mut s.reader, 3, erase).await.try_into().unwrap();
+            let (author, prefix) = foreign_prefix(&f, &mut s.reader, doc, removed, PREFIX).await;
+            drop(s.reader);
+            drop(s.writer);
+            drop(host);
+            let before = op_count(&f);
+
+            interrupt_check(&f, &call, barrier, word).await;
+            let paused = Access::Paused(Code::from("offline"));
+            s.editor.take(2, HostEvent::Access(paused.clone()));
+            assert_eq!(s.editor.access(), &paused);
+            assert_eq!(s.editor.confirmed().text().to_string(), SOURCE);
+            assert_eq!(s.editor.view().to_string(), CHECKED);
+            let marks = s.editor.pending_text();
+            assert_eq!(marks.len(), 1);
+            assert_eq!(marks[0], Pos(3)..Pos(4));
+            assert!(s.editor.requests().is_empty());
+
+            let host = f.start();
+            let (reader, hello) = host.client().await;
+            assert_eq!(hello.host_key, f.key());
+            assert_eq!(hello.author, Some(AUTHOR));
+            s.reader = reader;
+            s.writer = host.client().await.0;
+            let (other, tree_ops) = reuse_task_name(&f, &mut s.reader, doc).await;
+            let durable = barrier == Barrier::AfterCommit;
+            let prior = document(&mut s.reader, At::Tip, doc).await;
+            let unchecked = format!("{PREFIX}- [] 竹🌱");
+            assert_eq!(prior.0, if durable { MERGED } else { unchecked.as_str() });
+
+            let receipt = recover_check(&f, &call, durable).await;
+            let [delete, insert] = &receipt.ops[..] else {
+                panic!("one deletion and one insertion")
+            };
+
+            assert_ne!(delete.op, insert.op);
+            assert_ne!(delete.op, removed);
+            // Independently verify both ops at the version being installed.
+            let saved = document(&mut s.reader, At::Tip, doc).await;
+            assert_eq!(saved.0, MERGED);
+            for op in [delete.op, insert.op] {
+                let at = At::Frontier(saved.2.clone());
+                assert_eq!(
+                    inclusion(&mut s.reader, at, op).await.0,
+                    InclusionState::Included
+                );
+            }
+            assert_eq!(
+                saved.1,
+                [
+                    (prefix, 0, 4, author),
+                    (typed, 0, 3, AUTHOR),
+                    (insert.op, 0, 1, AUTHOR),
+                    (typed, 4, 4, AUTHOR),
+                ]
+            );
+            let answer = Answer {
+                edit: edit.id,
+                names: vec![names(insert.op, 0, 1)],
+                place: None,
+            };
+            // The checkbox is already on screen. Only the prefix is new.
+            let changes = s.show(3, Some(answer), MERGED).await;
+            assert_eq!(
+                changes.splices(),
+                [deve_editor::Splice {
+                    at: Pos(0),
+                    len: 0,
+                    text: PREFIX.into()
+                }]
+            );
+            assert_eq!(s.bases.last(), Some(&saved.2));
+            s.editor.take(4, HostEvent::Access(Access::ReadWrite));
+            assert_eq!(s.editor.access(), &Access::ReadWrite);
+            assert_eq!(s.editor.view().to_string(), MERGED);
+            assert_eq!(s.editor.selection(), Selection::caret(Pos(12)));
+            assert!(s.editor.pending().next().is_none());
+            assert!(s.editor.drafts().is_empty());
+
+            // The task is still parsed, and setting it again is a no-op.
+            let start = PREFIX.len() + 2;
+            let again = s
+                .editor
+                .frame()
+                .unwrap()
+                .document
+                .set_checked(start..start + 3, true)
+                .unwrap();
+            assert!(
+                s.editor
+                    .apply_plan(5, &again, CaretTo::Carried)
+                    .unwrap()
+                    .is_identity()
+            );
+            assert!(s.editor.requests().is_empty());
+            drop(s);
+            drop(host);
+
+            // The rename, the new document and exactly one two-op check.
+            assert_eq!(op_count(&f), before + tree_ops + 2);
+            let host = f.start();
+            let (mut reader, hello) = host.client().await;
+            assert_eq!(hello.host_key, f.key());
+            assert_eq!(hello.author, Some(AUTHOR));
+            let StatusOutcome::Receipt(stored) =
+                lookup(&mut reader, original_id, original_digest).await
+            else {
+                panic!("no receipt for the original request after reopening")
+            };
+            assert_eq!(stored.as_ref(), &receipt);
+            let entries = list(&mut reader, NodeId::ROOT).await;
+            assert!(entries.contains(&(node(doc), "kept.md".into())));
+            assert!(entries.contains(&(node(other), "one.md".into())));
+            assert_eq!(document(&mut reader, At::Tip, doc).await, saved);
+            let (text, runs, _) = document(&mut reader, At::Tip, other).await;
+            assert!(text.is_empty() && runs.is_empty());
+
+            // Undo the other connection's erase first. The check's own
+            // Delete still hides the space until we undo the check too.
+            let (mut writer, _) = host.client().await;
+            undo_task_edit(&f, &mut writer, 7, saved.2, IntentId([3; 16])).await;
+            let (text, runs, heads) = document(&mut reader, At::Tip, doc).await;
+            assert_eq!(text, MERGED);
+            assert_eq!(runs, saved.1);
+            undo_task_edit(&f, &mut writer, 8, heads, intent(edit.step)).await;
+            let (text, runs, _) = document(&mut reader, At::Tip, doc).await;
+            assert_eq!(text, format!("{PREFIX}{SOURCE}"));
+            assert_eq!(runs, [(prefix, 0, 4, author), (typed, 0, 8, AUTHOR)]);
+        }
     });
 }
