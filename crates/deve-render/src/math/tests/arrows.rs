@@ -60,6 +60,24 @@ fn span(item: &Item) -> [f32; 2] {
     [left, right]
 }
 
+fn rigid_ends(after: &[&Item], before: &[&Item]) {
+    assert_eq!(after.len(), before.len());
+    for (i, (a, b)) in after.iter().zip(before).enumerate() {
+        let [left, right] = span(b);
+        let last = i + 1 == after.len();
+        let (new, old) = (points(a), points(b));
+        assert_eq!(new.len(), old.len());
+        for ([x, y], [u, v]) in new.into_iter().zip(old) {
+            assert_eq!(y, v);
+            if u - left < 0.379 {
+                near(x - u, if i == 0 { 0.0 } else { 1.0 / 18.0 });
+            } else if right - u < 0.379 {
+                near(x - u, if last { 0.0 } else { -1.0 / 18.0 });
+            }
+        }
+    }
+}
+
 #[test]
 fn the_tips_move_intact_and_the_labels_stay() {
     let (_, six) = corpus::formulas().find(|&(id, _)| id == 89).unwrap();
@@ -73,19 +91,7 @@ fn the_tips_move_intact_and_the_labels_stay() {
             let gap = span(pair[1])[0] - span(pair[0])[1];
             assert!(gap >= 2.0 / 18.0 - 0.001, "{source} gap {gap}");
         }
-        for (i, (a, b)) in after.iter().zip(&before).enumerate() {
-            let [left, right] = span(b);
-            let (new, old) = (points(a), points(b));
-            assert_eq!(new.len(), old.len());
-            for ([x, y], [u, v]) in new.into_iter().zip(old) {
-                assert_eq!(y, v);
-                if u - left < 0.379 {
-                    near(x - u, if i == 0 { 0.0 } else { 1.0 / 18.0 });
-                } else if right - u < 0.379 {
-                    near(x - u, if i + 1 == count { 0.0 } else { -1.0 / 18.0 });
-                }
-            }
-        }
+        rigid_ends(&after, &before);
     }
 }
 
@@ -133,6 +139,12 @@ fn each_extensible_relation_keeps_the_width_and_separates_both_ends() {
         near(triple.width, 3.0 * alone.width);
         let arrows = paths(&triple);
         assert_eq!(arrows.len(), 3, "{name}");
+        let spaced = clean(&[source.as_str(); 3].join(r"\kern0pt"));
+        unchanged_except_paths(&triple, &spaced);
+        rigid_ends(&arrows, &paths(&spaced));
+        if matches!(name, "xtwoheadrightarrow" | "xtwoheadleftarrow") {
+            near(alone.width, 0.888);
+        }
         for pair in arrows.windows(2) {
             let gap = span(pair[1])[0] - span(pair[0])[1];
             assert!(gap >= 2.0 / 18.0 - 0.001, "{name} gap {gap}");
@@ -208,6 +220,11 @@ fn ordinary_relations_accents_and_cd_keep_their_ink() {
     ] {
         let before = clean(&format!(r"\mathchoice{{}}{{}}{{}}{{}}{source}"));
         let prefix = r"\mathchoice{}{\xrightarrow{}\xleftarrow{}}{}{}";
-        assert!(before == clean(&format!("{prefix}{source}")), "{source}");
+        let input = format!("{prefix}{source}");
+        let mut engine = Engine::new(1 << 20);
+        let definitions = engine.definitions("");
+        let mut read = engine.read(&definitions, &input, true).unwrap();
+        assert!(tree::correct(read.all()).arrows >= 2);
+        assert!(before == clean(&input), "{source}");
     }
 }

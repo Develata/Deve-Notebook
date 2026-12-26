@@ -922,11 +922,13 @@ bounded by the number of boxes.
 
 At each polygon vertex interpolate the horizontal displacement between
 the two end shifts over the middle 1/8 em, holding it constant elsewhere.
-The maximum drop is 2/18 em, so the transformed x coordinate increases
-strictly. The first and last 0.379 em move rigidly even at the minimum
-width of 0.888 em. Shared vertices stay joined. This is a local drawing
-choice, with no claim of a TeX spacing rule or a minimum number of clear
-pixels at every scale.
+The map is continuous. In real arithmetic its x slope on the middle
+interval is at least 1 − 8 × (2/18) = 1/9. It is 1 on either side.
+The first and last 0.379 em move rigidly even at the minimum width,
+since 0.888/2 − 1/16 = 0.3815. Equal vertices in the same path stay
+equal. This argument concerns vertices. The renderer joins the new
+vertices with straight edges. It gives no general polygon topology
+guarantee, TeX spacing rule or minimum clearance in pixels at every scale.
 
 Four of the first six controls failed on the touching tips, including
 the content-layer raster at 40 px/em. All six passed with the change.
@@ -935,6 +937,20 @@ The 1,040-arrow line and the short case near the width limit both stay
 clean. The package passed 438 regular tests, with 15 ignored, and both
 clippy targets. Keep the first picture review above as a record of
 its own revision.
+
+At `8b8629e83` the 203 fresh pairs (200 pdfLaTeX, three XeLaTeX)
+differed from the preceding comparison in 089 alone. Two independent
+Codex readers compared that result with LaTeX. One read the new picture
+before seeing the reference. Both distinguished all six relations, their
+directions and labels. A narrow gap remains visible at the facing tips
+at this size. Several arrows are longer than in LaTeX.
+
+Qwen4-Max reviewed the change and its argument separately. The slope
+and the scope of equal vertices above answer its two qualifications.
+The tests now check rigid end vertices in triples of each of the 22
+relations, pin both double-headed arrows with empty labels at 0.888 em
+and verify the two arrows in an unused math choice enable the negative
+control.
 
 ## R3: layout
 

@@ -125,9 +125,9 @@ fn row(boxes: &mut [LayoutBox]) {
 /// Give each facing end a 1/18 em bearing inside its box. Translate
 /// vertices at either end rigidly, interpolating their displacement
 /// across the middle 1/8 em. A 0.378 em double head fits before that
-/// interval even at the minimum width of 0.888 em. The displacement
-/// drops by at most 2/18 em, so x stays strictly increasing and two
-/// paths sharing a vertex still meet there.
+/// interval even at the minimum width of 0.888 em. In real arithmetic
+/// the new x has slope at least 1 - 8 * (2/18) = 1/9 in that interval
+/// and 1 elsewhere. Equal vertices within this path stay equal.
 fn inset(commands: &mut [PathCommand], width: f64, left: bool, right: bool) {
     let start = if left { 1.0 / 18.0 } else { 0.0 };
     let end = if right { -1.0 / 18.0 } else { 0.0 };
