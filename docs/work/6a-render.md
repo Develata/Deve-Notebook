@@ -1664,7 +1664,7 @@ Beyond the 200 cases of a normal run, 20,000 of each of the five properties pass
 once in the development profile (seeds `0x6a_0070` to `0x6a_0074`, each plus 13).
 The heavy versions, with 50,000 each, have not run.
 
-Of 39 planted defects, tests catch 37. One more never ends: if the start of the
+Of 40 planted defects, tests catch 38. One more never ends: if the start of the
 text is not known as such, the run looks for a sheet above it for ever. What ends
 this loop is that a climb without a line says that the text begins. The last one
 cannot be seen. `Sheets::change` lets the run go, but no path of any test comes
