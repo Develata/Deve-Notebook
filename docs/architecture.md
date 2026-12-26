@@ -72,6 +72,8 @@ iOS/iPadOS 壳        引擎在 App 进程内运行，另有远程模式（Phase
 web client           形态未定【开 O2】
 plugins/*            进程外插件，作为 Actor 接入
         │
+deve-client          各原生客户端共用：连接与重连、请求记录、流、编辑器与 host 之间的适配；
+                     只依赖 deve-editor 与 deve-protocol
 deve-protocol        `deve.v1` 会话：握手、限额、分段上传、客户端会话代码；
                      跑在任意字节流上，仓库内只依赖 deve-model
 deve-sync            peer 协议：握手认证、heads + Bloom 对账、分页续传、传输
@@ -95,8 +97,8 @@ deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；c
   - 它从不自行写入或解释账本字节：提交、回执与停止状态都交给 `deve-ledger`。
   - 缓存条目只有在版本证明（精确的 R heads 或固定版本）相符时才会被使用，任何缺口都会让条目冷加载；提交出错时不发布任何事件。
   - 命令的 ID 从不取自 rope。【定 D56，P5-5】
-- `deve-editor`、`deve-render` 可以被外部宿主直接链接：它们只依赖 `deve-model` 和一套由宿主实现的编辑接口，不依赖 `deve-core`、`deve-ledger` 或 `redb`。文档读写、权限、回执、历史和平台能力都由宿主经这套接口提供；Deve 自己的界面实现同一接口，经 `deve-protocol` 访问 host。外部渲染宿主的依赖树里没有 `deve-core`、`deve-ledger`、`redb`。【定 D57，ADR 0026】不与 StickyMD 共享仓库，需要的逻辑带出处与测试逐项移植【定 D22】。
-- 分页视图是派生视图，和实时、源码、分屏、预览四种模式正交，可以直接编辑；页码不写进文件，也不进账本；断页与页面几何归 `deve-render`。【定 D60，ADR 0021】
+- `deve-editor`、`deve-render` 可以被外部宿主直接链接：它们只依赖 `deve-model` 和一套由宿主实现的编辑接口，不依赖 `deve-core`、`deve-ledger` 或 `redb`。文档读写、权限、回执、历史和平台能力都由宿主经这套接口提供；Deve 自己由 `deve-client` 实现同一接口，经 `deve-protocol` 访问 host；它没有窗口代码，桌面、Android、iOS/iPadOS 共用【定 D141，ADR 0024】。外部渲染宿主的依赖树里没有 `deve-core`、`deve-ledger`、`redb`。【定 D57，ADR 0026】不与 StickyMD 共享仓库，需要的逻辑带出处与测试逐项移植【定 D22】。
+- 分页视图是派生视图，和实时、源码、分屏、预览四种模式正交，可以直接编辑（预览模式不可编辑【定 D141】）；页码不写进文件，也不进账本；断页与页面几何归 `deve-render`。【定 D60，ADR 0021】
 - 数学渲染识别 `$`、`$$`、`` $`…`$ ``、```` ```math ````，以及 `\(…\)`、`\[…\]`；生成只用 `$` 形式，另有一键命令把后两种转为 `$` 形式【定 D21】。
 - 依赖沿用已有选择：`redb`、`ed25519-dalek`、`sha2`、`ropey`；每个新依赖都要说明内存代价（512 MB 目标【定 D104】）。整篇替换的 diff 由 `deve-core` 自己实现，有工作量预算，不用 `similar`【定 D56】。
 
