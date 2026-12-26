@@ -470,6 +470,95 @@ da8e2e4622b81369a3127df90b35fa73daa25642fe2b560f692512fc19596a06
 180a2175481317dfe761a3eb0defc7e5465c7addda90a0b87627fb39daa6d6a5
 ```
 
+### Entry service and writer turns
+
+A further full Linux diagnostic used
+`b584b2d92444473e28a4f0fd6b387af00f84cdea` on 2026-12-26 UTC. The
+workload, round robin, frame checks and durability stayed as in A.
+The diagnostic added host clocks, a queue scan and a second trace.
+Desktop services were active at times. No user input was observed.
+The host high water was 390,082,560 B. The container reached its
+512,000,000 B limit with swap off and no OOM kills. All five imports
+completed. Of 29,941 commands, 29,940 committed and one returned
+`GapBroken`. Keep A's original numbers for R2 and R3.
+
+The two traces joined on the writer's dispatch order. There were
+286,077 jobs, including 39,524 writes (29,941 commands, 12 stress
+writes and 9,571 entries). A stream advance confirmed the size of
+every entry. The entries admitted
+611,735 frames. All passed through strict verification and a stored
+grant read. Entry service took 165.326 s in total, measured from
+dispatch through publication. Its median was 17.419 ms, p95 19.265 ms.
+7,588 entries took more than 16 ms.
+
+| Part of entry service | Calls | Exclusive seconds |
+|---|---:|---:|
+| File backend `sync_data` inside commit | 9,571 | 96.425 |
+| Strict verification of new frames | 611,735 | 14.779 |
+| Reachability index | 611,735 | 14.080 |
+| Rest of commit | 9,571 | 9.586 |
+| Other admission work | 611,735 | 7.961 |
+| Grant read and decode after the header check | 611,735 | 6.360 |
+| Genesis check | 9,571 | 2.914 |
+| Incoming decode | 611,735 | 2.861 |
+
+These are selected non-overlapping elapsed times, including any time
+descheduled. The clock charged only the innermost scope. One further
+sync occurred inside an entry outside its commit phase. During entry
+settlement the backend saw 6,357,864 writes of
+26,006,490,048 B in total and 2,808,181 reads of 11,513,647,104 B.
+These are logical I/O counts. They do not measure physical traffic.
+The median in-commit file sync took 9.971 ms, p95 11.488 ms.
+The sync scope alone accounted for 58.3% of entry service.
+
+| Keystrokes by planned time | Count | Answer p95, ms | Over 16 ms |
+|---|---:|---:|---:|
+| Inside an import | 2,428 | 62.734 | 2,408 |
+| Outside | 21,842 | 8.394 | 33 |
+| All | 24,270 | 30.416 | 2,441 |
+
+The in-window waits totalled 69.562 s, of which 65.638 s overlapped
+entry service. Of the 2,428 waits, 2,322 intersected two entries.
+Each of these also intersected one Pull on the same connection. In
+each, exactly one of the two entries was submitted after the
+keystroke. Another 103 waits intersected one entry. Of those entries,
+34 were submitted after the keystroke and 69 were not. Three waits
+intersected no entries.
+
+Across all waits, there were 2,356 intersections with entries submitted
+after the keystroke. In every such case the writer had received the
+keystroke by entry dispatch and it was at its connection's queue head.
+The dispatch scan found it eligible in 1,967 cases. In the other 389
+the writer still awaited `ReplyFree` after a Pull. In 387 of
+these, the release was submitted after dispatch, at most 69,583 ns
+later. In two it had already been submitted. The writer received
+all 389 releases after the entry published. No connection took
+two turns while a measured keystroke was eligible and waiting.
+That observation checks these traces only. It gives no general
+fairness guarantee.
+
+As a scale check, subtract from each answer just its wait overlapping
+the 1,967 eligible cases above. The resulting p95 is 16.019 ms.
+Subtracting all 2,356 later cases instead gives 14.108 ms. The first
+leaves 23,051 answers at or below 16 ms, six short of rank 23,057.
+These are calculations on fixed records. A change in the order of
+service would change the waits themselves.
+
+There are totals for inner scopes, but no absolute times. For entry
+length L, overlap h and combined duration p of disjoint scopes, their
+contribution to the overlap is between max(0, h + p − L) and min(h, p).
+Subtract each bound per entry per keystroke before taking the nearest
+rank. Even taking the largest possible overlap for the genesis check,
+incoming decode and grant together leaves p95 at 27.874 ms. This
+does not predict a speedup. It provides no basis to skip validation,
+change fairness, or relax durability.
+
+The SHA-256 of the manifest binding the inputs, raw jobs, samples
+and second trace is
+`24f5d1429fd5449f7842805a2766156f865ccfe791cc1e111631a8eb759d270b`.
+The joined entry summary has SHA-256
+`85f8cf770474cf76300998de25bfb3fbb16fc4f073ac1c27a43369873af8412f`.
+
 ## H12, macOS
 
 Native arm64 ran the same seed and corpus with twelve connections,
@@ -747,6 +836,80 @@ still concerns the unreduced workload.
 | macOS 16,384 | `7be147c83977b16fff4af61bb464747f45090b3309c96969adf68e3b43cb7e9c` |
 | Linux 10,000 | `cb44666bf1ef088d10e3875cfbaef4289cefd460338c7067ddad8b45edd451ac` |
 | Linux 16,384 | `bdf6ca66960d7e7663a1ddc5e352a3c499999575d0d860ba5a3a9fd93ff160a0` |
+
+### Exact size with 10,000 insertions, diagnostic only
+
+On 2026-12-26 UTC, driver `06f63a4c5f7b43a6577c8cbf08c4e2a3efe444e1`
+settled 16 MiB edits through B's sender and receipt checks. It used
+A's final store and B's 50 ms small commands and one-second connection
+probes. Each run started from a fresh copy, using the 8 MiB flush
+loop on Linux. Its three requests went to distinct cold documents.
+Each had six heads and 10,000 insertions at the same gap. The
+canonical form took 347 + 12 × 10,000 + 16,656,869 = 16,777,216 B
+in 64 parts. Four uses 4,164,217 four-byte scalars and one ASCII
+character. ASCII uses 16,656,869 one-byte characters. The request
+digests matched across systems and builds for each shape and document.
+
+The first runs used the original hosts at `6fb684615`. Finish runs from the
+acknowledgment of the last part through the big request's answer,
+including the upload check, any resend, queue and settlement. For
+each row pool the small commands whose interval from scheduled time
+to answer overlapped finish. The fraction counts how many of them
+went out at or after the big request's answer (`sent ≥ answered`).
+This differs from selecting commands *scheduled* after that answer.
+Both p99s use the overlapping commands with different starting times.
+
+| Host | Shape | Three finishes, s | Sent late / overlapping | From plan p99, ms | From send p99, ms |
+|---|---|---|---:|---:|---:|
+| Linux | Four | 4.614 / 7.804 / 3.570 | 316 / 319 | 7640.824 | 2.115 |
+| Linux | ASCII | 5.345 / 6.583 / 5.118 | 338 / 341 | 6420.450 | 2.084 |
+| macOS | Four | 1.286 / 2.979 / 1.513 | 113 / 116 | 2927.009 | 1502.967 |
+| macOS | ASCII | 1.298 / 1.519 / 1.532 | 85 / 88 | 1524.012 | 1521.376 |
+
+Of the overlapping commands, one per large request went out before
+the large one was answered. The rest were waiting behind it at the sender.
+For example, for Linux Four, p99 from send is rank 316 of 319. It
+leaves out the three longest waits. Looking only at that column
+would miss the queue.
+
+The next runs timed the write transaction on a separate host build,
+`2e6e35301ee28b11a55484c9973afc64fcb7c141`. It sampled just the three large
+requests per run. Span starts when the immediate write
+transaction is returned and ends when commit returns. Body ends just
+before calling commit. Acquisition and release occur within the calls.
+Body is a lower bound on the hold, and the interval from starting
+the transaction call through commit return is an upper bound. The
+probe wrote after the transaction. The times belong to these runs
+alone. Do not subtract them from the earlier sender times.
+
+| Host | Shape | Three transaction spans, s | Three bodies, s |
+|---|---|---|---|
+| Linux | Four | 4.628 / 2.783 / 2.685 | 4.101 / 1.779 / 1.561 |
+| Linux | ASCII | 4.489 / 6.005 / 4.627 | 3.801 / 3.291 / 3.192 |
+| macOS | Four | 1.051 / 1.296 / 1.310 | 0.852 / 0.782 / 0.784 |
+| macOS | ASCII | 1.046 / 1.494 / 1.343 | 0.785 / 0.860 / 0.796 |
+
+All 24 requests committed with 10,000 operations each. There was no
+small-command or connection refusal. The four Linux runs each reached
+the shared 512,000,000 B limit, with swap off and no OOM kills. This
+gives no safe bound on memory or duration, even at this operation
+count. The one-second calibration in D136 concerns the signed diff
+cases. These runs are diagnostic (`other`, publication disabled).
+They leave the original B result and `ipc_writer_latency` row open.
+
+The input check re-encoded each request and verified its digest.
+Independent time checks rebuilt the windows, queue delays and nearest
+ranks from the raw samples. The run checks rejected 140 mutations
+across eight runs (two OSes × two shapes × two host builds).
+The following hashes cover the original-host
+`nv2-result.json` files.
+
+| Host | Shape | SHA-256 |
+|---|---|---|
+| Linux | Four | `e1bbf769b11213e4405cbb4fb013c7b4c93f9e7f5c6a4092ba875d93902afd43` |
+| Linux | ASCII | `e908383c5406317f537bc247f0fdf80d2da34a87c5fa0f4bb423f61d11d6bc29` |
+| macOS | Four | `7f6ca8ad6577d6b52772315735a7bbbc97708ddcf3b248927b171ba794da7d1a` |
+| macOS | ASCII | `1589beeb08eb693e74a94855749c9b804d1d729648e464c7a255c3185cdcf763` |
 
 ### How many operations a single edit builds
 
