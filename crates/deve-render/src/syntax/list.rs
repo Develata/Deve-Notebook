@@ -6,10 +6,11 @@ use crate::{
     source::model::{Kind, MarkKind, Within},
 };
 
-/// The requested state at a list marker or a gap in its first line.
+/// What an Enter does at a list marker or a gap in its first line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListAction {
-    /// Put a break and a fresh marker at this gap, if missing.
+    /// Put a break and a fresh marker at this gap, each time anew: an Enter is
+    /// a click and no target state.
     Continue,
     /// Leave a plain empty line in place of an empty item.
     Exit,
@@ -89,11 +90,7 @@ impl Document {
                     let at = preferred.len() + base + 1;
                     insertion.replace_range(at..at + 1, " ");
                 }
-                // Reissuing the same intent at this gap sees its own result.
-                let prefix = &insertion[preferred.len()..];
-                if !break_at(right).is_some_and(|br| right[br.len()..].starts_with(prefix)) {
-                    plan.replace(at..at, insertion);
-                }
+                plan.replace(at..at, insertion);
             }
             ListAction::Exit => {
                 // A blank first line need not mean an empty item.

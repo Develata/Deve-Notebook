@@ -1588,9 +1588,11 @@ enum SyntaxError { Range, NotTask, NotItem, NonIdempotent }
   A join can be unsafe even where a delimiter change alone succeeds.
   A second conversion of the mapped selection must give no edits. Otherwise
   the entire command returns `NonIdempotent`, with no applicable plan.
-- Structural Enter has two explicit targets. `Continue` puts a line break
-  and the next marker at the named gap unless already there. `Exit` clears
-  an empty item, with no work on an already empty line. The editor chooses
+- Structural Enter has two actions. `Continue` puts a line break and the
+  next marker at the named gap, each time anew. An Enter is a click and no
+  target state, and "two real clicks are two intents" (ADR 0022); that a
+  retried request lands once is the ledger's work (A1). `Exit` clears an
+  empty item, with no work on an already empty line. The editor chooses
   the action. In particular no rule here decides whether an empty item came
   from a toolbar, what a key does in a quote, or how a plain Enter works.
   The byte examples are ADR 0022 §2 and `RENDER-RICH-003`.
@@ -1599,8 +1601,7 @@ enum SyntaxError { Range, NotTask, NotItem, NonIdempotent }
 line, including an indented one. It uses the document's block path and
 task mark. Continue inserts the first separator of the base (LF if none),
 the written indent and marker, with an unchecked box for a task. It copies
-any written digits and leaves numbering policy to the host. At the same
-gap a break followed by that prefix already meets the target. Exit drops
+any written digits and leaves numbering policy to the host. Exit drops
 the prefix of an empty item, refusing one with a continuation. If that
 would fuse a preceding CR with a surviving LF, a single LF completes the
 CR to keep two breaks. Reissuing Exit at the resulting gap is a no-op,
@@ -1679,6 +1680,11 @@ their named tests. They allowed an old revision, rewrote the entire task
 box, repeated a list prefix, joined inside a text argument, ignored
 changed TeX, or accepted a failed second pass. The restored sources
 matched the originals before the test run.
+
+**Enter, 2026-12-26.** Until the review `Continue` gave no edit where the
+same marker already followed, so Enter in the middle of a list did nothing.
+`every_enter_makes_an_item_also_above_one_with_the_same_marker` failed on
+that code. So the third of the six defects above is now the rule.
 
 **Task box follow-up, same day.** Two failures were reproduced. A marker
 at EOF admitted a check, and a legal empty task with a trailing space
