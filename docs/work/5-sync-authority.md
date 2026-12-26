@@ -10,7 +10,7 @@
 
 - **Each end judges the other by its own ledger alone.** A server is a device like any other.
 - **A grant limits writing, not reading.** Each member, the server too, gets all documents, proposals and history.
-- **To renew,** the root signs a new grant for the key before the old one ends. The session goes on.
+- **To renew,** the root signs a new grant before the old one ends. The session goes on.
 
 ### First contact
 
@@ -43,20 +43,20 @@ ADR 0024's session proof, made by both ends:
 - **HTTPS through a reverse proxy:** the server's origin, as in ADR 0024. The proxy sees everything, so it must be the user's own.
 - **A direct connection** (question 2): 32 bytes that TLS 1.3 derives for this connection only ([RFC 9266](https://www.rfc-editor.org/rfc/rfc9266)). A relay has two such values.
 
-**A failed step 3 always gets the same answer,** so strangers learn nothing. Only a former member that proved its key is told that its grant has ended, or gets the signed revocation.
+**A failed step 3 always gets the same answer,** so strangers learn nothing about members. Only a former member that proved its key learns that its grant ended, or gets the revocation.
 
 ## When a right ends
 
 - **The session ends** when the commit that admits the revocation is published, or at the grant's end. Both directions close, even inside a page.
-- **What was sent** may still arrive. Recorded ops stay, and a running transaction may commit: B5 judges ops, not sessions.
+- **What was sent** may still arrive. Recorded ops stay: B5 judges ops, not sessions.
 - **Nothing more goes out,** not even older history.
 - **Other members go on** until the revocation reaches them, without a bound in v1.
-- **After a restore** a host has forgotten later grants and revocations. It first syncs with the owner's device, whose key `deve join` can name again.
+- **An end that lacks the other's current grant refuses it:** after a restore, or if it was off while grants were renewed. `deve join` then names the owner's device again, and a restored host, which has forgotten revocations too, syncs with that first.
 
 ### A revoked device
 
 - **It can read and export its copy,** and gets nothing new.
-- **Its earlier edits stay valid:** an op is refused only if the revocation is in its past (B5 §B.4). But no host takes them from this device (question 3). They stay in its ledger.
+- **Its earlier edits stay valid:** an op is refused only if the revocation is in its past (B5 §B.4). But no host takes them from this device (question 3).
 - **After a new grant** it delivers them with their old signatures. After a theft that grant is for a new key.
 
 ## Strangers
@@ -69,7 +69,7 @@ ADR 0024's session proof, made by both ends:
 
 ## What the session gets
 
-1. **A binding:** the SHA-256 of the signed message, new for each connection. The draft's "epochs" are undefined in v1.
+1. **A binding:** the SHA-256 of the signed message, new for each connection. The draft's "epochs" come with rules v2 (D31).
 2. **Yes or no before each use:** a flag in memory. Checking it and handing over one message share a lock with the publication of a revocation, which never waits for the network.
 3. **A notice** when the flag falls. It never rises again.
 
@@ -87,13 +87,13 @@ ADR 0024's session proof, made by both ends:
 2. **Device with the root key:** grant that key (question 1). It shows the invitation.
 3. **Server:** paste the invitation. Then enter the server's address on the device.
 
-Later devices join as above, with the server in the invitation. If it has accounts, ADR 0024's enrolment can replace the scan.
+Later devices join as above, with the server in the invitation. ADR 0024's enrolment can replace the scan.
 
 ## Questions for the owner
 
 | # | Recommendation | Cost | Alternative |
 |---|---|---|---|
-| 1 | **The server's grant lets it write nothing:** only `UNDO_OWN`, for an actor that no other grant names, so it has nothing to undo (read in the code, not tried) | To write itself, it needs another grant | A device's grant. Whoever breaks into the server can then write, without a bound in v1 (D31) |
-| 2 | **Without a proxy, hosts encrypt by themselves,** with TLS and a throwaway certificate. The proof says who is there | A TLS server in our program, beside the client that HTTPS needs anyway | HTTPS only. Two devices at home then need a certificate or a tunnel |
-| 3 | **A revoked device delivers its earlier edits only after a new grant** | Until then they are missing elsewhere | It delivers without reading, like ADR 0024's outbox. So can a thief, for ever, and §7 needs one-way sessions |
-| 4 | **A revocation signed by the root counts even while its dependencies are missing,** for sessions and signing, since a revoked device gets it alone | Changes S2 §2.6, which left this open. A faulty one blocks a device until it is judged | Only admitted ones count. A revoked device then goes on signing |
+| 1 | **The server's grant lets it write nothing:** only `UNDO_OWN`, for an actor that no other grant names, so it has nothing to undo (read in the code, not tried) | With a folder of files (Phase 3) it needs one that writes | A device's grant. Whoever breaks into the server can then write, without a bound in v1 (D31) |
+| 2 | **Without a proxy, hosts encrypt by themselves,** with TLS and a throwaway certificate. The proof says who is there | A TLS server in our program | HTTPS only. Two devices at home then need a certificate or a tunnel |
+| 3 | **A revoked device delivers its earlier edits only after a new grant** | Until then they are missing elsewhere. Stricter than ADR 0024 for remote devices | It delivers without reading, as there. So can a thief, for ever, and §7 needs one-way sessions |
+| 4 | **A revocation signed by the root counts even while its dependencies are missing,** for sessions and signing, since a revoked device gets it alone | Changes S2 §2.6. A faulty one blocks a device until it is judged | Only admitted ones count. A revoked device then goes on signing |
