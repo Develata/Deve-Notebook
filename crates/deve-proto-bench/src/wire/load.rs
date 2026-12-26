@@ -298,25 +298,68 @@ fn open_clients(plan: &Plan, target: &Target, hot: &[DocId]) -> Result<Opened> {
     Ok((clients, initial))
 }
 
+/// Fails unless the process that listens on the host's socket is `pid`, whose
+/// memory the run samples.
+fn listens(target: &Target, pid: u32) -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let peer = runtime.block_on(client::connect(target))?.peer;
+    ensure!(
+        peer.and_then(|p| u32::try_from(p).ok()) == Some(pid),
+        "the socket's listener is {peer:?}, the sampled process is {pid}"
+    );
+    Ok(())
+}
+
 /// The host's memory over a run, as sampled.
 #[derive(Default)]
-struct Peak {
+pub(super) struct Peak {
     resident: u64,
     high_water: Option<u64>,
     samples: u64,
+    /// Linux keeps a `VmHWM`, so there a reading without one fails the run.
+    needs_high_water: bool,
+    /// Set by one such reading and never cleared.
+    missed: bool,
 }
 
 impl Peak {
-    fn record(&mut self, resident: u64, high_water: Option<u64>) {
-        self.resident = self.resident.max(resident);
-        self.high_water = self.high_water.max(high_water);
+    fn new(needs_high_water: bool) -> Self {
+        Self {
+            needs_high_water,
+            ..Self::default()
+        }
+    }
+
+    /// Every reading of the host up to the boundary comes here, one that gets
+    /// no pair with the unlock's too, so that its high water is in the maximum.
+    pub(super) fn note(&mut self, reading: Option<Memory>) {
+        let high_water = reading.and_then(|m| m.high_water);
+        self.missed |= self.needs_high_water && high_water.is_none_or(|h| h == 0);
+        if let Some(memory) = reading {
+            self.resident = self.resident.max(memory.resident);
+            self.high_water = self.high_water.max(high_water);
+        }
+    }
+
+    /// A reading that counts as a sample.
+    pub(super) fn record(&mut self, memory: Memory) {
+        self.note(Some(memory));
         self.samples += 1;
     }
 
-    fn sample(&mut self, host: &Host) {
-        if let Some(memory) = host.memory() {
-            self.record(memory.resident, memory.high_water);
+    fn sample(&mut self, host: &Host) -> Option<Memory> {
+        let reading = host.memory();
+        match reading {
+            Some(memory) => self.record(memory),
+            None => self.note(None),
         }
+        reading
+    }
+
+    pub(super) fn samples(&self) -> u64 {
+        self.samples
     }
 
     /// The load's last sample, shared with stress so that neither side can
@@ -327,10 +370,8 @@ impl Peak {
     fn finish(&mut self, last: Option<Memory>) -> Result<(Memory, u64)> {
         let last = last.context("no host memory at the end of the load")?;
         ensure!(last.resident > 0, "no final resident reading");
-        if cfg!(target_os = "linux") {
-            ensure!(last.high_water.is_some_and(|h| h > 0), "no final VmHWM");
-        }
-        self.record(last.resident, last.high_water);
+        self.record(last);
+        ensure!(!self.missed, "a host reading came without VmHWM (D104)");
         // A native smoke can supply a line on a system that offers only
         // sampled RSS.
         Ok((last, self.high_water.unwrap_or(self.resident)))
@@ -911,10 +952,11 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         instance: layout.instance()?,
         author: process::host_writer(&setup.meta)?.author,
     };
-    let mut peak = Peak::default();
+    // With `--attach`, nothing else ties the sampled process to the socket.
+    listens(&target, host.pid())?;
+    let mut peak = Peak::new(cfg!(target_os = "linux"));
     let (clients, initial) = open_clients(&plan, &target, &hot)?;
-    peak.sample(&host);
-    let at_start = host.memory();
+    let at_start = peak.sample(&host);
     let sh = worker::start(&plan.params, initial, plan.people + plan.agents);
     let stage = Stage {
         plan: &plan,
@@ -931,10 +973,9 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         let measured = (|| -> Result<Value> {
             ensure!(driven.failure.is_none(), "not run: the load failed");
             let before = still_connected(&mut driven.seats, &target, connections)?;
-            let mut record = joint.measure(&artifact, &mut host, |rss, high| {
-                peak.record(rss, high);
-                unlock_readings += 1;
-            })?;
+            let sampled = peak.samples();
+            let mut record = joint.measure(&artifact, &mut host, &mut peak)?;
+            unlock_readings = peak.samples() - sampled;
             let after = still_connected(&mut driven.seats, &target, connections)?;
             record["connections_before_unlock"] = json!(before);
             record["connections_after_unlock"] = json!(after);
@@ -1204,21 +1245,15 @@ mod tests {
     #[test]
     fn include_the_end_check_before_stress() {
         use super::{Memory, Peak};
-        let mut peak = Peak::default();
+        let mut peak = Peak::new(true);
         // An earlier RSS above every high water, as counters kept per CPU can
         // read.
-        peak.record(12, Some(10));
+        peak.record(Memory {
+            resident: 12,
+            high_water: Some(10),
+        });
         assert!(peak.finish(None).is_err());
         assert!(peak.finish(Some(Memory::default())).is_err());
-        if cfg!(target_os = "linux") {
-            for high_water in [None, Some(0)] {
-                let last = Memory {
-                    resident: 8,
-                    high_water,
-                };
-                assert!(peak.finish(Some(last)).is_err());
-            }
-        }
         // The sample is there only once the reads have run.
         let read = std::cell::Cell::new(false);
         let last = Memory {
@@ -1242,6 +1277,31 @@ mod tests {
         };
         let (before, judged) = peak.finish(Some(fallen)).unwrap();
         assert_eq!((before.high_water, judged), (Some(9), 11));
+    }
+
+    #[test]
+    fn every_host_reading_counts_and_one_without_vmhwm_fails_the_run() {
+        use super::{Memory, Peak};
+        let at = |high_water| Memory {
+            resident: 8,
+            high_water,
+        };
+        // A reading that is no sample, which no later one reaches, is judged.
+        let mut peak = Peak::new(true);
+        peak.note(Some(at(Some(12))));
+        assert_eq!(peak.samples(), 0);
+        assert_eq!(peak.finish(Some(at(Some(11)))).unwrap().1, 12);
+
+        for bad in [None, Some(at(None)), Some(at(Some(0)))] {
+            let mut peak = Peak::new(true);
+            peak.note(bad);
+            assert!(peak.finish(Some(at(Some(11)))).is_err(), "kept");
+            assert!(Peak::new(true).finish(bad).is_err(), "as the last");
+            // A system without the mark is judged by what it has.
+            let mut peak = Peak::new(false);
+            peak.note(bad);
+            assert_eq!(peak.finish(Some(at(Some(11)))).unwrap().1, 11);
+        }
     }
 
     #[test]

@@ -23,7 +23,8 @@ Usage: run-wire-rows.sh linux DIR writer|ready|idle full|smoke [FROM]
        run-wire-rows.sh macos DIR writer|ready|idle|joint full|smoke [FROM]
   linux takes the DIR of `run-wire-container.sh prepare`, which also removes it.
   FROM is a run directory of run A, whose store the run starts from. full needs
-  it for writer and ready (on macOS too: the same file), and needs
+  it for writer and ready (on macOS too: the same file), takes only the store
+  that a published full A of the same commit names, and needs
   P2D_AC_POWER=yes and P2D_NO_POWER_AUTOMATION=yes. smoke sets up its own small
   corpus and is no evidence.
 USAGE
@@ -70,16 +71,6 @@ check_row() {
         and .exit_code == 0 and .binary_identity == $host
         and ($store == "" or .inputs_sha256.store_db == $store)
     ' "$1" >/dev/null || fail "$1 is not this run's, or did not pass"
-}
-
-# The digest of the store in run A's directory $1: the one that A wrote when it
-# passed, or the run stops.
-left_by_a() {
-    local sha
-    sha=$(shasum -a 256 "$1/work/store/ledger.redb" | cut -d' ' -f1)
-    [[ -f $1/store.sha256 && $(cat "$1/store.sha256") = "$sha" ]] \
-        || fail "$1: the store is not the one that run A left"
-    echo "$sha"
 }
 
 prepare_macos() {
@@ -145,7 +136,7 @@ macos() {
     fi
     if [[ -n $from ]]; then
         from=$(cd "$from" && pwd -P)
-        store_sha=$(left_by_a "$from")
+        store_sha=$(left_by_a "$from" "$mode" "$repo" "$commit")
         args+=(--from "$from/work")
     fi
     out=$dir/$row-$mode-$(date +%s)
@@ -234,7 +225,10 @@ linux() {
     repo=$(jq -er .repo "$dir/run.json")
     image=$name:arm64
     evidence=$repo/target/acceptance/$commit/p6/linux
-    if [[ $mode = full ]]; then
+    # Another limit than D104's is a diagnosis: it publishes nothing.
+    local publishable=no
+    [[ $mode != full || $MEMORY != "$wire_memory" ]] || publishable=yes
+    if [[ $publishable = yes ]]; then
         for name_of in "${files[@]}"; do refuse_published "$evidence" "$name_of"; done
     fi
     # The host takes CPUs 0 and 1: the driver needs others.
@@ -266,7 +260,7 @@ linux() {
     fi
     # Run A's store, onto the volume: the copy has to have its digest.
     if [[ -n $from ]]; then
-        store_sha=$(left_by_a "$from")
+        store_sha=$(left_by_a "$from" "$mode" "$repo" "$commit")
         [[ $(on_volume -i "$image" sh -ec '
                 mkdir -p "$1/store"
                 cat > "$1/store/ledger.redb"
@@ -323,7 +317,11 @@ linux() {
             --mount "type=bind,src=$host,dst=/host,readonly" "$image" \
             wire host-check --host-evidence /host --held memory || fail "$id is no evidence"
         for name_of in "${files[@]}"; do
-            publish "$evidence" "$name_of" "$out/$name_of.json" "$host"/* "$out/cgroup.txt" "$out/driver.log"
+            if [[ $publishable = yes ]]; then
+                publish "$evidence" "$name_of" "$out/$name_of.json" "$host"/* "$out/cgroup.txt" "$out/driver.log"
+            else
+                echo "$id is a diagnosis, at $MEMORY bytes: $name_of is not published"
+            fi
         done
     fi
     echo "$id passed. Its results are in $out"

@@ -2,7 +2,11 @@
 //! Neither child belongs to the other. In the Linux runner the owner is
 //! beside the driver, outside the server's memory cgroup (D104).
 
-use super::{artifact, process::Host};
+use super::{
+    artifact,
+    load::Peak,
+    process::{Host, Memory},
+};
 use crate::{args::Args, spike2::corpus::sha256_file};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -56,8 +60,12 @@ fn released(statm: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn read(host: &Host, owner: u32) -> Result<Option<Sample>> {
-    let server = host.memory().context("missing host memory")?;
+fn read(host: &Host, owner: u32, peak: &mut Peak) -> Result<Option<Sample>> {
+    let server = host.memory();
+    // Before the pairing: the reading counts also when the owner has gone, or
+    // the pair is dropped because the owner's process ended beside it (D104).
+    peak.note(server);
+    let server = server.context("missing host memory")?;
     let Some(unlock) = Host::Attached(owner).memory() else {
         let statm = std::fs::read_to_string(format!("/proc/{owner}/statm"))
             .context("missing owner memory")?;
@@ -74,7 +82,7 @@ fn read(host: &Host, owner: u32) -> Result<Option<Sample>> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn read(host: &Host, owner: u32) -> Result<Option<Sample>> {
+fn read(host: &Host, owner: u32, _: &mut Peak) -> Result<Option<Sample>> {
     // A single ps for both processes. Never rely on its output order.
     let ids = format!("{},{}", host.pid(), owner);
     let out = Command::new("ps")
@@ -197,12 +205,7 @@ impl Joint {
         Ok(())
     }
 
-    pub fn measure(
-        &self,
-        head: &Value,
-        host: &mut Host,
-        mut record: impl FnMut(u64, Option<u64>),
-    ) -> Result<Value> {
+    pub fn measure(&self, head: &Value, host: &mut Host, peak: &mut Peak) -> Result<Value> {
         ensure!(
             head["inputs_sha256"]["owner_binary"] == sha256_file(&self.helper)?
                 && head["inputs_sha256"]["owner_fixture"] == sha256_file(&self.fixture)?,
@@ -213,7 +216,7 @@ impl Joint {
         let start = Instant::now();
         let (pid, samples) = observe(&mut command, |pid| {
             let begin_ns = start.elapsed().as_nanos() as u64;
-            let Some(mut pair) = read(host, pid)? else {
+            let Some(mut pair) = read(host, pid, peak)? else {
                 return Ok(None);
             };
             pair.begin_ns = begin_ns;
@@ -224,7 +227,10 @@ impl Joint {
         host.running()?;
         let (host_peak, unlock_peak, joint_peak) = peaks(&samples)?;
         for pair in &samples {
-            record(pair.host_rss, pair.host_hwm);
+            peak.record(Memory {
+                resident: pair.host_rss,
+                high_water: pair.host_hwm,
+            });
         }
         Ok(json!({
             "host_pid": host.pid(), "unlock_pid": pid,

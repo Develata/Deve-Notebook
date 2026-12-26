@@ -966,15 +966,15 @@ target/release/wire load --corpus "$CORPUS" --work "$NEW_DIR" \
   four connections, so more clients need a host built for them.
 - `--memory-limit` and `--peak-line` are recorded. They set no limit: the container
   does. `peak_line_verdict` in the artifact says `passed`, `missed` or `not judged`.
-  On Linux R2 uses the host's `VmHWM` through the independent reads after
-  the unlock. A completed load can miss the line and still exit zero.
+  On Linux R2 uses the highest `VmHWM` of the host's readings through the independent
+  reads after the unlock. A completed load can miss the line and still exit zero.
 - `--work` must not exist. It gets a copy of the store, checked against the setup
   record, the device key of the corpus's first person and the host's runtime directory.
   The host's log is `host.log` there.
 - With the host in a container of its own, `wire prepare --corpus DIR --work NEW_DIR`
   makes the directory on the shared volume and prints the repository to pin. `load`
   then takes `--attach PID` instead of `--host`, and needs the host's PID namespace to
-  read its binary and its memory.
+  read its binary and its memory. It stops unless the socket's listener is that PID.
 - For H12 add `--key-evidence EXE --joint-out NEW_FILE` together. Build the owner
   example separately with `cargo build --locked --release -p deve --features owner --example key_evidence`.
   The driver calls `seal17` on a fresh file in the private work directory before the
@@ -1049,10 +1049,13 @@ differs from what it should be.
 
 At the end, every connection at once sends a `doc.edit` of nearly a message's limit into a
 cold document of its own, and then each reads that document's snapshot. The artifact's
-`stress` starts with the last sample of the load. Linux records the same value in
-`memory.host_high_water` and `stress.host_high_water_before`. The runner checks that
-value against the requested line and the reported verdict. Only the subsequent
-stress activity lies outside R2. The host's interleaving affects its peak.
+`stress` starts with the last sample of the load. On Linux `memory.host_high_water`,
+which R2 judges, is the highest `VmHWM` of all the host's readings up to that sample,
+those that get no pair with the unlock's included, and `stress.host_high_water_before`
+is that sample's own, which is no higher. A reading without `VmHWM`, or with zero,
+fails the run. The runner checks the highest against the requested line and the
+reported verdict. Only the subsequent stress activity lies outside R2. The host's
+interleaving affects its peak.
 
 The artifact is written before this step, with `stress_error` "did not finish" and
 `exit_code` 1, and again after it: a host that dies in the step takes, in a container,
@@ -1132,7 +1135,8 @@ volume, with the host's PID namespace. It needs Docker Desktop and `jq`.
 Full wire runs, including native runs, also need Python 3 and hard links in
 the evidence directory for exclusive publication.
 `WIRE_MEMORY` and `WIRE_PEAK_LINE` (400,000,000, R2) replace the two figures for a run,
-and the artifact records them, both containers' cgroups among `container_config`. What it
+and the artifact records them, both containers' cgroups among `container_config`. Such a
+run is a diagnosis: `full` with either figure changed publishes nothing. What it
 shares with `run-p5-container.sh` (the records of the host, the power samples, the
 limit's check, publishing) is `container-common.sh`, and both check an evidence run with
 P2d's rules.
@@ -1149,11 +1153,14 @@ On Linux run A uses the server build (`--no-default-features`). The owner exampl
 runs in the driver's container outside the host's memory limit. The runner checks
 both records and on `full` publishes `p6/ipc_host_tail_latency.json` and
 `p6/linux/ipc_joint_unlock_measurement.json`. A failed command, fewer than two usable
-pairs, a failed load or stress, a digest mismatch or a wrong peak stops publication.
+pairs, a failed load or stress, a host that did not exit with 0, a digest mismatch or a
+wrong peak stops publication.
 
-A run leaves its store in `DIR/<run>/work`, which `--from` takes; the volume keeps the
-run until the copies of its artifact and store match. A run that passed also writes the
-store's SHA-256 to `DIR/<run>/store.sha256`. The host's cgroup is in the
+A run leaves its store in `DIR/<run>/work`, which `--from` takes. The store is copied
+once the host has exited with 0, and the volume keeps the run until the copies of its
+artifact and store match. A run that passed writes the digest that the store's copy was
+compared with to `DIR/<run>/store.sha256`, and a published one has that file among its
+records. The host's cgroup is in the
 artifact before and after the last step. `full` is D40's 12 clients, and the shipped host takes four: it needs the candidate
 build of [2-p6-9.md](../../docs/work/2-p6-9.md), section 4.
 
@@ -1171,9 +1178,11 @@ publishes it under `target/acceptance/<commit>/p6/linux` or `macos`.
   `load.json` stays with its evidence. Nothing limits or places the processes.
 
 `FROM` is a run directory of run A, whose store the run starts from: `full` needs it for
-`writer` and `ready`, on macOS too. The runner stops unless the store there still has the
-digest of its `store.sha256`. The driver's own `--from` compares only its copy with the
-file.
+`writer` and `ready`, on macOS too. For `full` the store there has to have the digest that
+a published full run A of the same commit names, in
+`target/acceptance/<commit>/p6/ipc_host_tail_latency-container/store.sha256`; a smoke
+compares it with the directory's own `store.sha256`. The driver's own `--from` compares
+only its copy with the file.
 
 ```sh
 crates/deve-proto-bench/run-wire-rows.sh linux "$DIR" writer smoke
