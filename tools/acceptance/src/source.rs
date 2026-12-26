@@ -56,6 +56,10 @@ impl<'a> Sources<'a> {
             .map_err(Clone::clone)
     }
 
+    pub fn row_ids(&mut self) -> Result<&str, String> {
+        self.read("docs/acceptance/row-ids.txt")
+    }
+
     pub fn rust(&mut self, path: &str) -> Result<&str, String> {
         check_path(path)?;
         if path.starts_with("docs/") || !path.ends_with(".rs") {

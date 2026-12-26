@@ -13,6 +13,13 @@ outward surface, or guards an invariant, crash recovery, a build boundary or
 external evidence. Rows planned before D86 stay, and no existing row is
 deleted or merged (D89).
 
+Keep `docs/acceptance/row-ids.txt` under version control beside the
+production matrix (D133). Add each new ID by hand, one per line in
+strictly increasing order. Lint checks both directions, including when
+the production path is supplied explicitly. It names a vanished row
+(`missing_row`) or an unlisted ID (`unlisted_row`). The tool never
+updates the list. Independent fixtures need no inventory.
+
 ## Schema
 
 The top-level `due` array declares the accepted work-item IDs. Each must be

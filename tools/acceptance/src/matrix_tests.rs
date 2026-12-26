@@ -11,6 +11,73 @@ fn production(input: &str) -> Report {
 }
 
 #[test]
+fn production_id_inventory_is_tracked_sorted_and_exact_in_both_directions() {
+    use std::fs;
+    let ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("target/ids-{ns}"));
+    fs::create_dir_all(root.join("docs/acceptance")).unwrap();
+    crate::git(&root, &["init", "-q"]).unwrap();
+    let matrix = root.join(PRODUCTION);
+    fs::write(&matrix, VALID).unwrap();
+    let file = "docs/acceptance/row-ids.txt";
+    let inventory = "conditional_shell\nfuture_script\nrequired_script\nverified_shape\n";
+    let errors = |input: &str| {
+        lint(input, &root, &matrix)
+            .findings
+            .into_iter()
+            .filter(|f| matches!(f.code, "row_inventory" | "missing_row" | "unlisted_row"))
+            .map(|f| (f.code, f.message))
+            .collect::<Vec<_>>()
+    };
+    let write = |text: &str| fs::write(root.join(file), text).unwrap();
+    write(inventory);
+    assert_eq!(errors(VALID)[0].0, "row_inventory"); // untracked
+    crate::git(&root, &["add", "--", file]).unwrap();
+    assert!(errors(VALID).is_empty());
+    let changed = errors(&changed("verified_shape", "another_shape"));
+    assert_eq!(changed.len(), 2);
+    for (code, name) in [
+        ("missing_row", "verified_shape"),
+        ("unlisted_row", "another_shape"),
+    ] {
+        assert!(
+            changed
+                .iter()
+                .any(|(k, msg)| *k == code && msg.contains(name))
+        );
+    }
+    let removed = VALID
+        .split_once("[[flows]]")
+        .unwrap()
+        .1
+        .split_once("[[flows]]")
+        .unwrap()
+        .0;
+    let lost = errors(&VALID.replace(&format!("[[flows]]{removed}"), ""));
+    assert_eq!(lost.len(), 1);
+    assert_eq!(lost[0].0, "missing_row");
+    assert!(lost[0].1.contains("verified_shape"));
+    for bad in ["future_script", "not an id", ""] {
+        write(&format!("{inventory}{bad}\n"));
+        assert!(
+            errors(VALID)
+                .iter()
+                .any(|(code, _)| *code == "row_inventory")
+        );
+    }
+    write(&inventory.replace(
+        "conditional_shell\nfuture_script",
+        "future_script\nconditional_shell",
+    ));
+    assert_eq!(errors(VALID)[0].0, "row_inventory");
+    fs::remove_file(root.join(file)).unwrap();
+    assert_eq!(errors(VALID)[0].0, "row_inventory");
+}
+
+#[test]
 fn production_requires_each_obligation_source_even_with_a_path_alias() {
     let missing = |input: &str| {
         production(input)

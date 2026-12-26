@@ -273,6 +273,9 @@ pub fn lint(input: &str, repo: &Path, matrix: &Path) -> Report {
             executable,
         );
     }
+    if sources.production() {
+        check_ids(&ids, &mut sources, &mut report);
+    }
     obligations::check(
         document.get("obligations"),
         &covered,
@@ -280,6 +283,38 @@ pub fn lint(input: &str, repo: &Path, matrix: &Path) -> Report {
         &mut report,
     );
     report
+}
+
+fn check_ids(ids: &BTreeSet<&str>, sources: &mut Sources<'_>, report: &mut Report) {
+    let text = match sources.row_ids() {
+        Ok(text) => text,
+        Err(error) => {
+            report.add("row_inventory", "matrix", error);
+            return;
+        }
+    };
+    let mut expected = BTreeSet::new();
+    for id in text.lines() {
+        if !valid_id(id) || expected.last().is_some_and(|last| *last >= id) {
+            report.add("row_inventory", "matrix",
+                format!("row-ids.txt requires one ID per line in strictly increasing order, found {id:?}"));
+        }
+        expected.insert(id);
+    }
+    for id in expected.difference(ids) {
+        report.add(
+            "missing_row",
+            "row-ids.txt",
+            format!("missing matrix row {id:?}"),
+        );
+    }
+    for id in ids.difference(&expected) {
+        report.add(
+            "unlisted_row",
+            id,
+            format!("matrix row {id:?} missing from row-ids.txt"),
+        );
+    }
 }
 
 fn base(item: &str) -> &str {
