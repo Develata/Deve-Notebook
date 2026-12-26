@@ -179,6 +179,12 @@ fn sides(selection: Selection) -> (Affinity, Affinity) {
     }
 }
 
+/// Whether the line of a place goes from right to left.
+fn runs_left(layout: &Layout<'_>, at: Place) -> Result<bool, QueryError> {
+    let x = |end| Ok::<_, QueryError>(layout.caret(layout.step(at, end)?)?.x);
+    Ok(x(Step::LineStart)? > x(Step::LineEnd)?)
+}
+
 impl Editor {
     /// Attach on demand. The first frame parses the text, later frames only
     /// convert the selection. A document too large for the renderer stays editable.
@@ -276,7 +282,40 @@ impl Editor {
         self.place_selection(selection, before.1 != affinities.1);
     }
 
+    /// The edge of the next word that has a stop beyond the caret. A preview
+    /// hides whole words, such as the address of a link: their edges have the
+    /// stop where the caret already is. Without such a word it stays.
+    fn displayed_word(
+        &self,
+        layout: &Layout<'_>,
+        from: Place,
+        direction: Direction,
+    ) -> Result<Place, QueryError> {
+        let affinity = match direction {
+            Direction::Back => Before,
+            Direction::Forward => After,
+        };
+        let mut at = self.selection.head;
+        loop {
+            let edge = self.view.step(at, Unit::Word, direction);
+            if edge == at {
+                return Ok(from);
+            }
+            at = edge;
+            let offset = self.view.byte_of(at).expect("a word in this text").0;
+            let stop = layout.snap(Place { offset, affinity })?;
+            let is_beyond = match direction {
+                Direction::Back => stop.offset < from.offset,
+                Direction::Forward => stop.offset > from.offset,
+            };
+            if is_beyond {
+                return Ok(stop);
+            }
+        }
+    }
+
     /// Move the head in the current layout. When extending, its anchor stays.
+    /// Without extending, a step out of a selection goes to its edge.
     pub fn move_visual(
         &mut self,
         now: u64,
@@ -289,18 +328,16 @@ impl Editor {
         let from = selection.head;
         let mut x = None;
         let place = match motion {
-            Motion::Word(direction) => {
-                let at = self.view.step(self.selection.head, Unit::Word, direction);
-                let offset = self.view.byte_of(at).expect("a word in this text").0;
-                let affinity = if direction == Direction::Back {
-                    Before
-                } else {
-                    After
+            Motion::Word(direction) => self.displayed_word(&layout, from, direction)?,
+            // Out of a selection to its edge, as in `go`.
+            Motion::Left | Motion::Right | Motion::Previous | Motion::Next
+                if !extend && !self.selection.is_empty() =>
+            {
+                let first = match motion {
+                    Motion::Previous => true,
+                    Motion::Next => false,
+                    _ => (motion == Motion::Left) != runs_left(&layout, from)?,
                 };
-                layout.snap(Place { offset, affinity })?
-            }
-            Motion::Previous | Motion::Next if !extend && !self.selection.is_empty() => {
-                let first = motion == Motion::Previous;
                 if (selection.anchor.offset < from.offset) == first {
                     selection.anchor
                 } else {
@@ -329,7 +366,13 @@ impl Editor {
                     }
                     Motion::Word(_) => unreachable!(),
                 };
-                layout.step(from, step)?
+                let to = layout.step(from, step)?;
+                // From hidden source the nearest stop can lie the other way.
+                match motion {
+                    Motion::Previous if to.offset > from.offset => from,
+                    Motion::Next if to.offset < from.offset => from,
+                    _ => to,
+                }
             }
         };
         // The displayed string can have a stop *inside* a source cluster.

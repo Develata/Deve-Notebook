@@ -446,8 +446,8 @@ The editor sends it
 
 - one interval after the content first differed from the last backup. If it is the same again by then, there is nothing to send, so an edit that is typed and answered within a second is never written;
 - at once when a draft is made, put back or discarded, and when an edit with text is refused. An undo or redo that is refused has none, and what else waits keeps its time.
-- before a later submission could pass an unsent deletion that was in the file and that others did in full. Both requests could otherwise be `unknown` after a crash and only the deletion would have the mark. The editor asks for this write when it skips one or more such edits and both backups have pending text. Duty 6 orders the write before the submission.
-- on closing if the last backup still held pending text. A closed editor asks for no timer, so the last write also clears edits that cancelled without leaving a draft.
+- before a later submission could pass an unsent deletion that was in the file and that others did in full. Both requests could otherwise be `unknown` after a crash and only the deletion would have the mark. The editor asks for this write whenever it skips such an edit, also in the rare case that the file did not have it. Duty 6 orders the write before the submission.
+- on closing, if one is waiting for its time. A closed editor asks for no timer, so the last write also clears edits that cancelled without leaving a draft.
 
 **Why nothing comes back twice.** The number says whose a text is. If the edit is in the document, so is its text, and the host leaves the entry out. A text that is put back gets the number of its new edit, and that backup is on the disk before the edit leaves (duty 6). Its first edit may still arrive, and the mark says so for as long as the text exists. So at no moment does the disk offer as "not in the document" a text that is on its way there.
 
@@ -505,7 +505,7 @@ With `n` the length of the document, `k` the pieces of a change set, `e` the edi
 | A snapshot | O(n + m log m) to form and check the report, then the change set above if applied. Across e queued edits the report can carry Θ(n) new bytes each time. | the text and its names, plus the change set's allocations |
 | An edit that leaves the view, or a draft that goes back | Each join of e edits with q pieces and w inserted bytes costs O((e + q + w) log(e + 1)) by pairing neighbours. Add O(s) for steps, rope edits, the text copied for a draft and the cost of carrying it. A departing chain can join prefixes and suffixes again for each draft on it. | Each join allocates at most its work in bytes, in addition to the rope and the carries. |
 | A new step, an undo or a redo, and the question whether there is one | O(s). The editor keeps every step until it is undone and a new text follows. | none, or that of the lists |
-| A backup | Walk the chain, apply its changes to a shared copy and copy the inserted and deleted text. A skip can bring a write forward as above. | the edits, text and changed rope nodes |
+| A backup | Walk the chain, apply its changes to a shared copy and copy the inserted and deleted text. A skipped edit brings a write forward, as above. | the edits, text and changed rope nodes |
 | A frame | nothing: the renderer reads the chunks it shows from the view | — |
 
 Tests count allocations at two document sizes, and the looks at chunks of names for a snapshot and for a change set with many pieces. In `the_editor_does_not_see_the_length`, typing one more `字` in the open batch allocated 296 bytes in three calls for both 2,000 and 2,000,000 scalars. No time is measured before acceptance (D68).
@@ -736,7 +736,7 @@ The host owns one `View` per pane. It borrows a `Frame` from the editor to get t
 
 The two places that advance the view in E1 publish the same change to the attached document. Its revision is the editor's version, independent of acknowledgements. The previous rope root converts a change's old scalar endpoints to bytes while the insertions are borrowed. Failure to represent a new document detaches it. The text and requests still belong to the editor. A new attachment has a new identity, so an old place cannot be carried across it.
 
-Horizontal steps and line ends ask the layout. Word steps ask E2 first and snap the result. Vertical steps keep one x. Extending keeps the anchor. Moving to the other side of a wrap or a bidirectional run ends typing even at the same scalar offset. A second click on a word selects the segment on the hit's side of the boundary. Dragging from it selects whole segments, keeping the original one even when direction changes. Remote changes carry that segment like the selection. Backspace from a caret next to a displayed formula first enters its source. Backspace with a selection, or with no preceding formula, is E2's deletion.
+Horizontal steps and line ends ask the layout. Word steps ask E2 and snap the result. A preview hides whole words, such as the address of a link, so they go on to the first word edge with a stop beyond the caret, and stay if there is none. `Next`, `Previous` and the word steps never move the head against their direction, also from hidden source. Out of a selection, a step by a cluster goes to its edge, as in E2. For `Left` and `Right` the direction of the head's line decides which edge that is. Vertical steps keep one x. Extending keeps the anchor. Moving to the other side of a wrap or a bidirectional run ends typing even at the same scalar offset. A second click on a word selects the segment on the hit's side of the boundary. Dragging from it selects whole segments, keeping the original one even when direction changes. Remote changes carry that segment like the selection. Backspace from a caret next to a displayed formula first enters its source. Backspace with a selection, or with no preceding formula, is E2's deletion.
 
 **Checks on 2026-12-25.** The new joint tests run against the public renderer with its built-in fonts. A repeated identical update can keep its generation. Changing the mode makes a genuinely old one. The tests include other views and documents, `follow`, an offscreen query prepared and retried, a step and hit inside a source cluster, mixed direction, an edit on both sides of a four-byte character, vertical movement across another author's insertion, dragging in both directions, held reveal, formula Backspace and a selection beside a formula. An initial bidi example moved on screen but left the previous batch open. It now checks that the edit leaves immediately. The existing randomized host replay checks the attached document and both selection offsets after each event.
 
@@ -747,6 +747,20 @@ The 11 joint tests caught 11 individual changes to document identity, stamp, edi
 The review also proposed changing a visual affinity when the head passes the anchor. The two meanings differ. Click just before the `e` of `abcdefgh`, extend right, then back over the anchor to select `d`. When another author adds `X` just before `e`, the hit still names `e` at byte 5. The backward selection still ends after `d` at byte 4. The shell uses the new frame's selection, never the map of two old hits. Both pointer and key tests exercise this case. The view follows a line separately with `View::bring`. Keeping the original side until an edit preserves the correct line at a wrap. Undo and redo already end a vertical movement on input, and a later user move clears the pending caret placement. Formula entry is a caret move under D126.
 
 After the review the integration branch passed the same checks with 12 joint tests (176 total) and 164 without layout. The new crossing test covers both ways of moving the head. Before the fix the detach assertion got `NoLayout` instead of `Document`.
+
+**Claude's review, 2026-12-26.** It read what `33f94b6b0` adds to this crate after `0288e6fbc`. The revision and the plans are sound: a plan cannot reach another text. Three faults were in the movements. The tests of the first two failed before the fix. The third was found by a probe over random texts, and the second test now holds it.
+
+| Fault | Before | Test |
+|---|---|---|
+| `Left` and `Right` out of a selection took a step from its head | `aa bbb cccc` with 3..6 selected: 5 and 7, not 3 and 6 | `a_step_out_of_a_selection_goes_to_its_edge`, in both directions of writing |
+| A word that a preview hides stopped the key for good | `x`, `[a](foo)` and `next` as three paragraphs: forward stayed at 5 | `a_key_gets_on_in_its_direction_until_nothing_is_displayed_there`, also with 400 random texts in every mode |
+| From hidden source a step could go the wrong way | A preview of `$x$אב` with a space behind it: `Next` from 6 went to 5 | the same |
+
+Two rules of the backup became simpler. A skipped edit hurries the backup, without a look at what the last file had. A closed session counts what waits as due. The tests of `f15950ee8` and `9086edcda` pass unchanged. `a_deletion_that_others_did_takes_no_mark_from_the_text_behind_it` also kills the client at every moment around such a skip.
+
+**Negative controls.** 12 single changes, each caught by a test. The control for `Next` survived at first, and the test now also starts in hidden source at the far end of the text. A thirteenth, which wrote at every skip, was caught by nothing. It is the simpler rule above and is no control any more.
+
+The crate has 185 tests with layout and 165 without. Host clippy with warnings denied passed both ways. **Not run on this version:** the portable builds, the host tests and the workspace gates.
 
 ## What the editor needs from `deve-render`
 

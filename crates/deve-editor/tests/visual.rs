@@ -845,3 +845,153 @@ fn the_last_hit_and_the_selection_follow_different_neighbors() {
         p.update(&mut e);
     }
 }
+
+/// Out of a selection a step goes to its edge, as in `Editor::go`. Which one is
+/// at the left depends on the direction of the line.
+#[test]
+fn a_step_out_of_a_selection_goes_to_its_edge() {
+    let (left, right) = (Motion::Left, Motion::Right);
+    for (text, first, last) in [
+        ("aa bbb cccc", left, right),
+        ("aa\nbbb cccc", left, right),
+        ("אב גדה ו", right, left),
+        ("אב\nגדה ו", right, left),
+    ] {
+        let mut e = open(text);
+        let mut p = Pane::new(&mut e, Mode::Source);
+        let s = p.update(&mut e);
+        for (anchor, head) in [(1, 5), (5, 1)] {
+            for (motion, to) in [
+                (first, 1),
+                (last, 5),
+                (Motion::Previous, 1),
+                (Motion::Next, 5),
+            ] {
+                let (anchor, head) = (Pos(anchor), Pos(head));
+                e.select(0, Selection { anchor, head });
+                e.move_visual(0, &p.view, &s, motion, false).unwrap();
+                let to = Selection::caret(Pos(to));
+                assert_eq!(e.selection(), to, "{text:?} {anchor:?} {motion:?}");
+                // With the shift key it is a step of the head.
+                e.select(0, Selection { anchor, head });
+                e.move_visual(0, &p.view, &s, motion, true).unwrap();
+                assert_eq!(e.selection().anchor, anchor);
+                assert_ne!(e.selection().head, head);
+            }
+        }
+    }
+}
+
+const PIECES: [&str; 25] = [
+    "a",
+    "bc ",
+    "字",
+    " ",
+    "\n",
+    "\n\n",
+    "**",
+    "*",
+    "`",
+    "$x$",
+    "$$y+z$$",
+    "[t](http://e.org/p)",
+    "\u{301}",
+    "🤷‍♀️",
+    "- ",
+    "> ",
+    "# ",
+    "&amp;",
+    "\\",
+    "<b>",
+    "- [ ] ",
+    "| a | b |\n|---|---|\n| c | d |\n",
+    "\r\n",
+    "![i](q.png)",
+    "אב",
+];
+
+/// Random Markdown, always the same.
+fn texts(count: u32) -> impl Iterator<Item = String> {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut draw = move |below: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % below as u64) as usize
+    };
+    (0..count).map(move |_| {
+        let len = 1 + draw(9);
+        (0..len).map(|_| PIECES[draw(PIECES.len())]).collect()
+    })
+}
+
+/// In a preview a whole word can be hidden, such as the address of a link. A key
+/// that ended there would never come out of it. And a caret can stand in hidden
+/// source, beyond the last stop on its side: a key does not take it back.
+#[test]
+fn a_key_gets_on_in_its_direction_until_nothing_is_displayed_there() {
+    let mut e = open("x\n\n[a](foo)\n\nnext");
+    let mut p = Pane::new(&mut e, Mode::Preview);
+    let s = p.update(&mut e);
+    let forward = Motion::Word(Direction::Forward);
+    let heads = [1, 5, 17].map(|head| {
+        e.move_visual(0, &p.view, &s, forward, false).unwrap();
+        (e.selection().head.0, head)
+    });
+    assert!(heads.iter().all(|(is, head)| is == head), "{heads:?}");
+
+    let (mut moved, mut ends) = (0, 0);
+    let keys = [
+        (Motion::Next, true),
+        (Motion::Previous, false),
+        (forward, true),
+        (Motion::Word(Direction::Back), false),
+    ];
+    for text in texts(400) {
+        for mode in [Mode::Live, Mode::Source, Mode::Preview] {
+            for (motion, on) in keys {
+                let mut e = open(&text);
+                let (start, end) = match on {
+                    true => (Pos(0), e.view().end()),
+                    false => (e.view().end(), Pos(0)),
+                };
+                let mut p = Pane::new(&mut e, mode);
+                e.select(0, Selection::caret(end));
+                let s = p.update(&mut e);
+                let _ = e.move_visual(0, &p.view, &s, motion, false);
+                assert_eq!(e.selection().head, end, "{text:?} {mode:?} {motion:?}");
+                e.select(0, Selection::caret(start));
+                loop {
+                    let what = format!("{text:?} {mode:?} {motion:?} at {:?}", e.selection());
+                    let s = p.update(&mut e);
+                    let from = e.selection().head;
+                    match e.move_visual(0, &p.view, &s, motion, false) {
+                        Ok(()) => {}
+                        // A preview can show nothing at all.
+                        Err(VisualError::Query(QueryError::NoSuchPlace)) => break,
+                        Err(error) => panic!("{error:?}: {what}"),
+                    }
+                    let to = e.selection().head;
+                    assert!(if on { to >= from } else { to <= from }, "{to:?}: {what}");
+                    if to != from {
+                        moved += 1;
+                        continue;
+                    }
+                    let f = e.frame().unwrap();
+                    let layout = p.view.layout(f.document, &s).unwrap();
+                    let step = if on { Step::Next } else { Step::Previous };
+                    let stop = layout.step(f.selection.head, step).unwrap();
+                    let stop = e.view().pos_of(Byte(stop.offset)).unwrap();
+                    let more = match on {
+                        true => e.view().ceil_grapheme(stop) > to,
+                        false => e.view().floor_grapheme(stop) < to,
+                    };
+                    assert!(!more, "stuck before {stop:?}: {what}");
+                    ends += 1;
+                    break;
+                }
+            }
+        }
+    }
+    assert!(moved > 10_000 && ends > 4_000, "{moved} {ends}");
+}
