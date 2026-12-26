@@ -43,13 +43,18 @@ impl Shell {
     }
 
     pub fn at(f: &Fixture, home: impl AsRef<Path>) -> Self {
+        Self::connect(f.repo, f.instance(), f.socket(), home)
+    }
+
+    pub fn connect(
+        repo: deve_model::RepoId,
+        store: Bytes,
+        addr: std::path::PathBuf,
+        home: impl AsRef<Path>,
+    ) -> Self {
         let files = Files::open(home).unwrap();
-        let (client, driver) = client(f.repo, f.instance(), files.clone()).unwrap();
-        let (addr, permits, attempts) = (
-            f.socket(),
-            Arc::new(Semaphore::new(1)),
-            Arc::new(AtomicUsize::new(0)),
-        );
+        let (client, driver) = client(repo, store, files.clone()).unwrap();
+        let (permits, attempts) = (Arc::new(Semaphore::new(1)), Arc::new(AtomicUsize::new(0)));
         let (gate, tries) = (permits.clone(), attempts.clone());
         let driver = tokio::spawn(driver.run(move |repo, store| {
             let (addr, gate) = (addr.clone(), gate.clone());
@@ -193,4 +198,29 @@ impl Window {
         self.flush();
         self.port.close(self.editor.backup()).await.unwrap();
     }
+}
+
+/// Inspect the actual command sent to the relay with the product decoder.
+pub fn decode<'a>(raw: &'a str, scratch: &'a mut deve_model::json::Scratch) -> CommandCall<'a> {
+    let env = deve_model::json::parse_call(raw).unwrap().unwrap();
+    let Call::Command(call) = env
+        .method(true)
+        .unwrap()
+        .decode(Default::default(), scratch)
+        .unwrap()
+    else {
+        panic!("a command")
+    };
+    call
+}
+
+pub async fn receipt(peer: &mut Peer, cmd: &CommandCall<'_>, count: usize) -> Box<Receipt> {
+    let StatusOutcome::Receipt(r) = common::host::lookup(peer, cmd.request_id, cmd.digest).await
+    else {
+        panic!("missing receipt")
+    };
+    assert_eq!(r.state, ReceiptState::Committed);
+    assert_eq!(r.op_count, count as u64);
+    assert_eq!(r.ops.len(), count);
+    r
 }

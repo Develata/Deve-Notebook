@@ -1,4 +1,6 @@
 //! Drive the real socket client and editor. No translation in this fixture.
+mod crash;
+mod editing;
 mod window;
 
 use super::*;
