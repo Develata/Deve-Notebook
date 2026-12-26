@@ -13,7 +13,8 @@ use common::{
 };
 use deve_app::host::{self, Config, Env, Hooks, Point};
 use deve_ledger::store::{
-    RequestStatus, Store, StoreError, ViewUpdateFault, with_repair_observer, with_view_update_fault,
+    ErrorClass, RequestStatus, Store, StoreError, ViewUpdateFault, with_repair_observer,
+    with_view_update_fault,
 };
 use deve_model::wire::*;
 use deve_protocol::{client::Client, limits::HostLimits};
@@ -207,26 +208,34 @@ fn ipc_view_update_failure() {
         for (fault, cause) in [
             (ViewUpdateFault::Io, "StoreIo"),
             (ViewUpdateFault::Corrupt, "StoreCorrupt"),
+            (ViewUpdateFault::RedbCorrupt, "StoreCorrupt"),
         ] {
             let f = Fixture::initialized();
             let prepared = prepare(&f).await;
             let call = prepared.write(&f, "new ");
             let (id, digest) = request(&call);
-            let host = faulted(&f, move |run| with_view_update_fault(1, fault, run));
+            let watch = Watch::default();
+            let host = f.start_with(|_, env| {
+                env.hooks = Arc::new(watch.clone());
+                env.engine_scope = Some(Box::new(move |run| with_view_update_fault(1, fault, run)));
+            });
             let mut subscriber = watching(&host, prepared.scope()).await;
             let expected = match fault {
                 ViewUpdateFault::Io => Error::StoreIo(unknown()),
-                ViewUpdateFault::Corrupt => Error::StoreCorrupt(unknown()),
+                ViewUpdateFault::Corrupt | ViewUpdateFault::RedbCorrupt => {
+                    Error::StoreCorrupt(unknown())
+                }
             };
             let (mut writer, _) = host.connected().await;
             writer.call("w", &call).await;
             subscriber.close(1011, cause).await;
             writer.error(Some("w"), expected).await;
             writer.close(1011, cause).await;
+            watch.told_before_answer(&[1, 2], 2);
             let stopped = stopped_by(host);
             assert_eq!(
-                matches!(stopped, StoreError::StoreCorrupt(_)),
-                matches!(fault, ViewUpdateFault::Corrupt),
+                stopped.class() == ErrorClass::Corrupt,
+                !matches!(fault, ViewUpdateFault::Io),
                 "{stopped:?}"
             );
 

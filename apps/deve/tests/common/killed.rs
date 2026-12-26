@@ -22,12 +22,12 @@ const EXIT: &str = "DEVE_CLI_TEST_EXIT";
 /// The body of the test `cli_child`, which each suite with such a CLI has.
 pub fn child() {
     let Ok(args) = env::var(ARGS) else { return };
-    let stop: usize = env::var(STOP).unwrap().parse().unwrap();
+    let stop = env::var(STOP).unwrap();
     let mark = PathBuf::from(env::var_os(MARK).unwrap());
-    let taken = Cell::new(0);
+    let taken = Cell::new(0_usize);
     steps::observe(move |step| {
         taken.set(taken.get() + 1);
-        if taken.get() == stop {
+        if step == stop || taken.get().to_string() == stop {
             fs::write(&mark, step).unwrap();
             // Only the kill ends this.
             thread::sleep(Duration::from_secs(600));
@@ -42,9 +42,9 @@ pub fn child() {
     fs::write(PathBuf::from(env::var_os(EXIT).unwrap()), exit.to_string()).unwrap();
 }
 
-/// Run a command to its step number `stop`, and kill it there. Gives that step, or the
-/// command's exit code if it ended before. Its standard output goes to `out`.
-pub fn killed(line: &Process, stop: usize, mark: &Path, out: &Path) -> Result<String, u8> {
+/// Run a command to its step `stop`, a number or a name, and kill it there. Gives that step,
+/// or the command's exit code if it ended before. Its standard output goes to `out`.
+pub fn killed(line: &Process, stop: impl ToString, mark: &Path, out: &Path) -> Result<String, u8> {
     let exit = mark.with_added_extension("exit");
     let args: Vec<_> = line.get_args().map(|arg| arg.to_str().unwrap()).collect();
     let mut child = Process::new(env::current_exe().unwrap())

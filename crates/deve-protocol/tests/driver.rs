@@ -87,7 +87,7 @@ impl Pair {
         );
         self.task.await.unwrap().unwrap();
         assert!(self.io.read_u8().await.is_err());
-        assert_eq!(self.tx.send(Completion::Halt), Err(SendError::Closed));
+        assert_eq!(self.tx.send(Completion::Halt(None)), Err(SendError::Closed));
     }
     async fn timeout(mut self, kind: &str) {
         let r = self.task.await.unwrap();
@@ -99,7 +99,7 @@ impl Pair {
             "{r:?}"
         );
         assert!(matches!(self.jobs.recv().await, Some(Job::Closed)));
-        assert_eq!(self.tx.send(Completion::Halt), Err(SendError::Closed));
+        assert_eq!(self.tx.send(Completion::Halt(None)), Err(SendError::Closed));
     }
 }
 
@@ -137,7 +137,7 @@ fn upgrade_and_limit() {
                 assert!(p.task.await.unwrap().is_err());
             } else {
                 assert!(headers.contains("sec-websocket-protocol: deve.v1\r\n"));
-                p.tx.send(Completion::Close(Stop::Clean)).unwrap();
+                p.tx.send(Completion::Close(None)).unwrap();
                 p.close(1001, "").await;
             }
         }
@@ -265,7 +265,7 @@ fn handshake_and_hello() {
         time::advance(Duration::from_secs(1)).await;
         p.tx.send(Completion::Opened(t, None)).unwrap();
         p.json().await;
-        p.tx.send(Completion::Close(Stop::Clean)).unwrap();
+        p.tx.send(Completion::Close(None)).unwrap();
         p.close(1001, "").await;
     });
 }
@@ -334,7 +334,7 @@ fn write_and_assembly_clocks() {
         p.text(r#"{"jsonrpc":"2.0","id":"f","method":"frontier.finish","params":{"upload_id":1}}"#)
             .await;
         assert_eq!(p.json().await["error"]["message"], "UnknownUpload");
-        p.tx.send(Completion::Close(Stop::Clean)).unwrap();
+        p.tx.send(Completion::Close(None)).unwrap();
         p.close(1001, "").await;
     });
 }
@@ -416,41 +416,149 @@ fn suspended_error() {
             assert_eq!(p.json().await["error"]["message"], "StoreStopped");
             assert!(matches!(p.jobs.recv().await, Some(Job::Free)));
             assert!(p.jobs.try_recv().is_err());
-            p.tx.send(Completion::Close(Stop::CounterOverflow)).unwrap();
+            p.tx.send(Completion::Halt(Some(ErrorCode::CounterOverflow)))
+                .unwrap();
+            p.tx.send(Completion::Close(Some(ErrorCode::CounterOverflow)))
+                .unwrap();
             p.close(1011, "CounterOverflow").await;
         }
     });
 }
 
+/// The most that can wait in the inbox before the driver polls it: a failure
+/// and then a drain, or a drain during which a write fails.
 #[test]
 fn bounded_channel() {
     run(async {
-        let mut p = pair(HostLimits::default(), 2048);
+        for drain_first in [false, true] {
+            let mut p = pair(HostLimits::default(), 2048);
+            p.ready().await;
+            p.text(STATUS).await;
+            p.text(&bind()).await;
+            let Some(Job::Call(call)) = p.jobs.recv().await else {
+                panic!()
+            };
+            assert!(matches!(p.jobs.recv().await, Some(Job::Proof(..))));
+            let Some(Job::Bind(t, _)) = p.jobs.recv().await else {
+                panic!()
+            };
+            let cause = || Completion::Halt(Some(ErrorCode::StoreIo));
+            let failed = answer(call, Error::StoreIo(FatalDetail { outcome: None }));
+            let bound = Completion::Bound(t);
+            let close = Completion::Close(Some(ErrorCode::StoreIo));
+            let messages = if drain_first {
+                [Completion::Halt(None), cause(), failed, bound, close]
+            } else {
+                [cause(), failed, bound, Completion::Halt(None), close]
+            };
+            // No driver poll until every nonblocking send has returned.
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    for message in messages {
+                        p.tx.send(message).unwrap();
+                    }
+                })
+                .join()
+                .unwrap();
+            });
+            assert_eq!(p.json().await["error"]["message"], "StoreIo");
+            assert_eq!(p.json().await["id"], "b");
+            p.close(1011, "StoreIo").await;
+        }
+    });
+}
+
+/// The reviewer's sequence: a call sent after the failure is not answered
+/// ahead of the failing one. It is not read at all.
+#[test]
+fn a_fatal_cause_stops_input_ahead_of_the_failing_answer() {
+    run(async {
+        let mut p = pair(HostLimits::default(), 4096);
         p.ready().await;
         p.text(STATUS).await;
-        p.text(&bind()).await;
-        let Some(Job::Call(call)) = p.jobs.recv().await else {
+        let Some(Job::Call(t)) = p.jobs.recv().await else {
             panic!()
         };
-        assert!(matches!(p.jobs.recv().await, Some(Job::Proof(..))));
-        let Some(Job::Bind(t, _)) = p.jobs.recv().await else {
-            panic!()
-        };
-        // No driver poll until all four nonblocking sends have returned.
-        std::thread::scope(|s| {
-            s.spawn(|| {
-                p.tx.send(Completion::Halt).unwrap();
-                p.tx.send(answer(call, Error::StoreIo(FatalDetail { outcome: None })))
-                    .unwrap();
-                p.tx.send(Completion::Bound(t)).unwrap();
-                p.tx.send(Completion::Close(Stop::StoreIo)).unwrap();
-            })
-            .join()
+        p.tx.send(Completion::Halt(Some(ErrorCode::StoreIo)))
             .unwrap();
-        });
-        assert_eq!(p.json().await["error"]["message"], "StoreIo");
-        assert_eq!(p.json().await["id"], "b");
+        p.text(&STATUS.replace("\"s\"", "\"q\"")).await;
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        p.tx.send(answer(t, Error::StoreIo(FatalDetail { outcome: None })))
+            .unwrap();
+        assert_eq!(p.json().await["id"], "s");
+        // The answer was taken, and the next thing the host hears is the end
+        // of the connection: the second call never reached it.
+        assert!(matches!(p.jobs.recv().await, Some(Job::Free)));
+        p.tx.send(Completion::Close(Some(ErrorCode::StoreIo)))
+            .unwrap();
         p.close(1011, "StoreIo").await;
+    });
+}
+
+/// The count at the codec: of a run of three pushes, the one being written when
+/// the cause comes is finished, and the two behind it are never handed over.
+#[test]
+fn a_fatal_cause_drops_every_push_not_begun() {
+    run(async {
+        let mut p = pair(HostLimits::default(), 512);
+        p.ready().await;
+        p.text(&format!(
+            r#"{{"jsonrpc":"2.0","id":"o","method":"stream.open","params":{{"branch":"{}","scope":"tree","window_bytes":{}}}}}"#,
+            "00".repeat(16),
+            2 << 20,
+        ))
+        .await;
+        assert_eq!(p.json().await["id"], "o");
+        let pull = loop {
+            match p.jobs.recv().await.unwrap() {
+                Job::Pull(pull) => break pull,
+                Job::Free => {}
+                _ => panic!("a job before the pull"),
+            }
+        };
+        let next = Cursor::Live {
+            at: Position {
+                generation: [1; 16],
+                number: 1,
+                prefix: [2; 32],
+            },
+            change: 0,
+            scalars: 0,
+            part: 0,
+            staged: 0,
+        };
+        // Each is far over the pipe, so the first is still being written.
+        let pages = (0..3)
+            .map(|i| Page::Push {
+                text: format!(r#""{}""#, i.to_string().repeat(4096)),
+                next,
+                installs: None,
+            })
+            .collect();
+        p.tx.send(Completion::Pages(pull.subscription, pages))
+            .unwrap();
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        p.tx.send(Completion::Halt(Some(ErrorCode::StoreIo)))
+            .unwrap();
+        p.tx.send(Completion::Close(Some(ErrorCode::StoreIo)))
+            .unwrap();
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            p.frame(1).await,
+            format!(r#""{}""#, "0".repeat(4096)).into_bytes()
+        );
+        // The next frame on the wire is the Close.
+        assert_eq!(
+            p.frame(8).await,
+            [&1011_u16.to_be_bytes()[..], b"StoreIo"].concat()
+        );
+        p.task.await.unwrap().unwrap();
     });
 }
 
@@ -467,7 +575,8 @@ fn halt_and_drain() {
         let Some(Job::Call(second)) = p.jobs.recv().await else {
             panic!()
         };
-        p.tx.send(Completion::Halt).unwrap();
+        p.tx.send(Completion::Halt(Some(ErrorCode::StoreCorrupt)))
+            .unwrap();
         p.text(STATUS).await;
         p.tx.send(answer(
             first,
@@ -483,11 +592,43 @@ fn halt_and_drain() {
             }),
         ))
         .unwrap();
-        p.tx.send(Completion::Close(Stop::StoreCorrupt)).unwrap();
+        // The drain that follows, whose Close names the cause.
+        p.tx.send(Completion::Halt(None)).unwrap();
+        p.tx.send(Completion::Close(Some(ErrorCode::StoreCorrupt)))
+            .unwrap();
         assert_eq!(p.json().await["error"]["message"], "StoreStopped");
         assert!(matches!(p.jobs.recv().await, Some(Job::Free)));
         assert!(matches!(p.jobs.recv().await, Some(Job::Closed)));
         p.close(1011, "StoreCorrupt").await;
+    });
+}
+
+#[test]
+fn a_close_s_reason_is_the_one_known_when_it_was_issued() {
+    run(async {
+        let mut p = pair(HostLimits::default(), 4096);
+        p.ready().await;
+        p.text(STATUS).await;
+        let Some(Job::Call(t)) = p.jobs.recv().await else {
+            panic!()
+        };
+        let large = Reply::RepoStatus(RepoStatusResult {
+            repo: context().repo,
+            instance: Bytes(vec![0; 128 << 10]),
+            state: RepoState::Initialized,
+            readable_versions: vec![1],
+        });
+        p.tx.send(Completion::Answer(t.answer(Ok(&large)).ok().unwrap()))
+            .unwrap();
+        assert!(matches!(p.jobs.recv().await, Some(Job::Free)));
+        // A drain's Close reaches the driver while the answer still fills the
+        // pipe. What is sent behind it is not taken.
+        p.tx.send(Completion::Close(None)).unwrap();
+        tokio::task::yield_now().await;
+        p.tx.send(Completion::Halt(Some(ErrorCode::StoreIo)))
+            .unwrap();
+        assert_eq!(p.json().await["id"], "s");
+        p.close(1001, "").await;
     });
 }
 
@@ -515,7 +656,7 @@ fn full_duplex() {
             panic!()
         };
         assert_eq!(p.json().await["id"], "s");
-        p.tx.send(Completion::Close(Stop::Clean)).unwrap();
+        p.tx.send(Completion::Close(None)).unwrap();
         assert_eq!(p.frame(8).await, [3, 233]);
         p.task.await.unwrap().unwrap();
         assert!(matches!(p.jobs.recv().await, Some(Job::Closed)));
@@ -545,7 +686,7 @@ fn pong_backpressure() {
             assert_eq!(p.frame(10).await, [n; 125]);
         }
         assert!(matches!(p.jobs.recv().await, Some(Job::Call(_))));
-        p.tx.send(Completion::Close(Stop::Clean)).unwrap();
+        p.tx.send(Completion::Close(None)).unwrap();
         p.close(1001, "").await;
     });
 }

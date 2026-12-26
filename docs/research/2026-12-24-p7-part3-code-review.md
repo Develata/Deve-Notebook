@@ -55,7 +55,7 @@ The assumption that decides B2 and B3 is stated once, in part 4's record in [`2-
 | B1 | The directory that was opened and the path whose ancestors were compared could be two. | The way up goes from each open directory to its own parent (`openat(fd, "..")`), since `74b3ec11d`. | `a_directory_is_judged_by_where_it_is` |
 | B2 | A name in the target's directory is linked and removed by its name, which another process can have given to another file. | **No change,** by the assumption. | |
 | B3 | The temporary name can be the one that the user asked for. | **No change,** by the assumption. | |
-| B4 | The text promises no file after a kill, and after the link there is one. | **An error in the signed text,** with the owner. The product and its test are right. | `a_killed_checkout_leaves_its_target_whole_or_absent` |
+| B4 | The text promises no file after a kill, and after the link there is one. | **An error in the signed text,** corrected by D116. The product and its test are right. | `a_killed_checkout_leaves_its_target_whole_or_absent` |
 | B5 | A slow disk could carry a checkout past its deadline, and it still published. | The clock is read right before the link. A call into the file system is not interrupted. | `a_checkout_that_is_late_at_the_disk_leaves_nothing` |
 | B6 | The reported version had the first page's reference, which the host may have dropped by then. | It has the last page's | `a_file_is_named_by_the_last_reference_to_its_version` |
 | B7 | Known heads were registered again between two pages only, not for the calls before them. | For each call, once. A listing goes on by the tree's own version, which is most often narrow. | `a_version_is_named_again_before_the_first_page`, `a_listing_goes_on_without_the_reference_that_led_to_it` |

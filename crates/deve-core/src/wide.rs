@@ -11,7 +11,6 @@ use std::num::NonZeroUsize;
 use std::ops::{
     Bound,
     Bound::{Excluded, Included, Unbounded},
-    RangeBounds,
 };
 
 /// Documents in strictly increasing raw ID order. The repository's tree comes
@@ -231,6 +230,17 @@ impl Engine {
     }
 }
 
+#[cfg(feature = "testkit")]
+thread_local! {
+    static ENTRIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Testkit: the tree entries the pages on this thread have read, and no more.
+#[cfg(feature = "testkit")]
+pub(crate) fn take_entries() -> u64 {
+    ENTRIES.replace(0)
+}
+
 fn parts<'v>(
     views: &mut crate::cache::Views,
     cut: &ReadCut<'_>,
@@ -269,9 +279,10 @@ fn parts<'v>(
             {
                 return Err(ReadError::PageCursorInvalid);
             }
-            let mut entries = tree
-                .iter()
-                .filter(|(id, _)| (tree_start, Unbounded).contains(id));
+            let entries = tree.from(tree_start);
+            #[cfg(feature = "testkit")]
+            let entries = entries.inspect(|_| ENTRIES.set(ENTRIES.get() + 1));
+            let mut entries = entries;
             let nodes = entries
                 .by_ref()
                 .take(left)

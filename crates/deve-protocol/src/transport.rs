@@ -175,8 +175,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
         })
     }
 
-    pub fn reading(&mut self, enabled: bool) {
-        self.ws.get_mut().reading(enabled, Instant::now());
+    /// Runs or pauses the read deadline. One that has passed is not paused
+    /// away: it is the end, as at [Socket::check].
+    pub fn reading(&mut self, enabled: bool) -> Result<(), Error> {
+        let now = Instant::now();
+        let io = self.ws.get_mut();
+        if !enabled && io.deadline.is_some_and(|end| end <= now) {
+            return Err(Error::Timeout("read"));
+        }
+        io.reading(enabled, now);
+        Ok(())
     }
     pub fn check(&self) -> Result<(), Error> {
         let now = Instant::now();
@@ -281,15 +289,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
         self.drained().await?;
         self.message().await
     }
-    /// The next text message. Cancelling loses nothing.
+    /// The next text message. A wait that is dropped leaves the read
+    /// deadline running and may leave a pong unsent, so the socket is not for
+    /// use after it: a caller drops both.
     pub async fn message(&mut self) -> Result<Text, Error> {
         match self.message_or(pin!(std::future::pending())).await? {
             Some(text) => Ok(text),
             None => unreachable!("a pending future never completes"),
         }
     }
-    /// [Socket::message], given up when `stop` completes: `None`. `stop` is
-    /// polled only while a message is awaited, never while a pong or a close
+    /// [Socket::message], given up when `stop` completes: `None`, and the
+    /// socket stays in use, which dropping the future would not allow. `stop`
+    /// is polled only while a message is awaited, never while a pong or a close
     /// is on its way out. A message that is half here when this returns, with
     /// or without a whole one before it, keeps what is left of its read
     /// deadline, which does not run until the next call.
@@ -297,25 +308,27 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
         &mut self,
         mut stop: Pin<&mut impl Future<Output = ()>>,
     ) -> Result<Option<Text>, Error> {
-        self.reading(true);
+        self.reading(true)?;
         loop {
             let event = std::future::poll_fn(|cx| {
+                // A deadline that has passed is the end, whatever the caller
+                // would give up.
+                self.check()?;
                 if stop.as_mut().poll(cx).is_ready() {
                     return Poll::Ready(Ok(None));
                 }
-                self.check()?;
                 let r = self.read(cx);
                 self.arm(cx, None);
                 r.map_ok(Some)
             })
             .await?;
             let Some(event) = event else {
-                self.reading(false);
+                self.reading(false)?;
                 return Ok(None);
             };
             match event {
                 Event::Text(s) => {
-                    self.reading(false);
+                    self.reading(false)?;
                     return Ok(Some(s));
                 }
                 Event::Control => self.drained().await?,
@@ -326,7 +339,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
                         Event::Binary(_) => Some(1003),
                         _ => None,
                     };
-                    self.reading(false);
+                    self.reading(false)?;
                     if let Some(code) = code {
                         self.close(code, "")?;
                     }

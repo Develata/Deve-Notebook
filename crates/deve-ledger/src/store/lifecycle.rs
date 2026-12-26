@@ -190,7 +190,7 @@ fn open_locked(
         #[cfg(feature = "testkit")]
         observations,
         #[cfg(feature = "testkit")]
-        rebuild_fault: false,
+        rebuild_fault: None,
     };
     let info = if options.limits != old_limits {
         let (_, info) = store.run_delivery_with(
@@ -275,7 +275,7 @@ pub(super) fn binding(txn: &redb::ReadTransaction, pin: RepoId) -> Result<(Signe
         return Err(StoreError::PinMismatch);
     }
     if !key_is_valid(&root_key) {
-        return Err(LedgerError::InvalidRootKey.into());
+        return Err(StoreError::StoreCorrupt("descriptor root key"));
     }
     Ok((
         root_key,
@@ -307,7 +307,7 @@ pub(super) fn recover(directory: &Path, pin: RepoId, options: Options<'_>) -> Re
         &versions,
         options.entropy,
         #[cfg(feature = "testkit")]
-        false,
+        None,
         #[cfg(feature = "testkit")]
         false,
     )?;
@@ -365,8 +365,11 @@ fn connect(
         redb::DatabaseError::Storage(redb::StorageError::Corrupted(_)) => {
             StoreError::StoreCorrupt("redb")
         }
-        redb::DatabaseError::Storage(redb::StorageError::Io(ref err))
-            if err.kind() == io::ErrorKind::InvalidData =>
+        // redb reports a file that is no database as an I/O error of the kind
+        // `InvalidData`, and only while it opens one. Later that kind is the
+        // storage's own, so `class` does not read it.
+        redb::DatabaseError::Storage(redb::StorageError::Io(ref error))
+            if error.kind() == io::ErrorKind::InvalidData =>
         {
             StoreError::StoreCorrupt("redb")
         }

@@ -5,15 +5,21 @@
 //! Everything else a page needs is in the view cache, by (branch, scope,
 //! position), or is read again: the scope's heads by one scan of the delivery
 //! rows, its view by a replay. At a view budget of 0 every page does both.
+//!
+//! A page marks its view, and a commit that updates a marked view keeps here
+//! the step it made (part 9, option C). Its characters are read from the live
+//! view, so a stream that follows one holds no replica of its own. A page
+//! gives the same bytes whichever way its step was made.
 
-use crate::events::{RunEdit, RunEdits, TreeChange, tree_changes};
+use crate::events::{Recorded, RecordedDelta, RunEdit, RunEdits, TreeChange, tree_changes};
 use crate::read::Scope;
 use crate::version::{self, ViewTarget};
 use crate::{Engine, TextRun};
 use deve_ledger::store::{
-    DeliveryHeads, DeliveryPosition, LiveCutInvalid, Result, StoreError, TextView, TreeView,
+    DeliveryHeads, DeliveryPosition, ErrorClass, LiveCutInvalid, Result, StoreError, TextView,
+    TreeView, frontier_heap_bytes,
 };
-use deve_model::{BranchId, Frontier, OpId, Target};
+use deve_model::{BranchId, Frontier, Target};
 
 /// Where a stream has got to in the commit after its position: a change of
 /// that commit's list, and the scalars already taken of it.
@@ -153,16 +159,23 @@ impl Changes {
     }
 
     fn charge(&self) -> u64 {
+        #[cfg(feature = "testkit")]
+        WALKED.set(WALKED.get() + self.len() as u64);
         let bytes = match self {
-            Self::Text { runs, .. } => std::mem::size_of_val(runs.as_slice()),
+            Self::Text { runs, .. } => runs.capacity() * size_of::<RunEdit>(),
             Self::Tree(list) => {
                 let names = list.iter().flat_map(|c| [&c.before, &c.after]);
-                std::mem::size_of_val(list.as_slice())
-                    + names.flatten().map(|n| n.name.len()).sum::<usize>()
+                list.capacity() * size_of::<TreeChange>()
+                    + names.flatten().map(|n| n.name.capacity()).sum::<usize>()
             }
         };
         bytes as u64
     }
+}
+
+#[cfg(feature = "testkit")]
+thread_local! {
+    static WALKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The commit after a position.
@@ -172,6 +185,32 @@ struct Step {
     /// The scope's own heads after it: what its view is loaded at.
     heads: Frontier,
     changes: Changes,
+    /// Whether a commit recorded it: only then does a stream that holds a
+    /// replica drop it for this step.
+    recorded: bool,
+    /// The bytes of its lists and sets, taken once: a page walks none of them.
+    held: u64,
+}
+
+impl Step {
+    fn new(
+        next: DeliveryPosition,
+        version: Frontier,
+        heads: Frontier,
+        changes: Changes,
+        recorded: bool,
+    ) -> Self {
+        let ids = |f: &Frontier| frontier_heap_bytes(f) as u64;
+        let held = ids(&version) + ids(&heads) + changes.charge();
+        Self {
+            next,
+            version,
+            heads,
+            changes,
+            recorded,
+            held,
+        }
+    }
 }
 
 /// What the cache keeps of one scope at one delivery position.
@@ -186,13 +225,19 @@ pub(crate) struct Cut {
 }
 
 impl Cut {
-    fn new(position: DeliveryPosition) -> Self {
+    pub(crate) fn new(position: DeliveryPosition) -> Self {
         Self {
             position,
             heads: None,
             view: None,
             step: None,
         }
+    }
+
+    /// The scope's version at `next`, if the step kept here ends there.
+    pub(crate) fn version_at(&self, next: DeliveryPosition) -> Option<&Frontier> {
+        let step = self.step.as_ref().filter(|step| step.next == next)?;
+        Some(&step.version)
     }
 
     /// Keeps what `other`, of the same position, has and this does not.
@@ -204,15 +249,8 @@ impl Cut {
 
     /// Estimated bytes, or `None` when the view cannot say.
     pub(crate) fn charge(&self) -> Option<u64> {
-        let ids = |f: &Frontier| (f.len() * size_of::<OpId>()) as u64;
-        let heads = self
-            .heads
-            .as_ref()
-            .map_or(0, |h| h.heads().iter().map(ids).sum());
-        let step = self
-            .step
-            .as_ref()
-            .map_or(0, |s| ids(&s.version) + ids(&s.heads) + s.changes.charge());
+        let heads = self.heads.as_ref().map_or(0, |h| h.heap_bytes() as u64);
+        let step = self.step.as_ref().map_or(0, |s| s.held);
         let view = match &self.view {
             Some(view) => view.charge()?,
             None => 0,
@@ -353,27 +391,15 @@ impl Engine {
     }
 
     /// N4: the cut a stream of `scope` opens at: the latest position and the
-    /// scope's version there, the groups' heads read with it in one snapshot.
+    /// scope's version there.
     pub fn stream_open(
         &self,
         branch: BranchId,
         scope: Scope,
     ) -> Result<(DeliveryPosition, Frontier)> {
-        let mut wanted = groups(branch, scope);
-        if branch != BranchId::MAIN {
-            wanted.extend(groups(BranchId::MAIN, scope));
-        }
-        let cut = self.reader.live_tip(&wanted)?;
-        // Covering between admitted ops never changes: reducing later is exact.
-        let union: Frontier = cut
-            .heads
-            .iter()
-            .flat_map(|group| group.iter().copied())
-            .collect();
-        let version = self
-            .reader
-            .at_cut(|current| version::maximal(&current, &union))?;
-        Ok((cut.position, version))
+        // A proposal's groups come merged with `MAIN`'s by the parents' cover.
+        let heads = self.reader.delivery_tip_heads(&groups(branch, scope))?;
+        Ok((heads.position(), self.version_of(scope, &heads)?))
     }
 
     /// The scope's version at a position a client resumes from, or why the
@@ -396,10 +422,31 @@ impl Engine {
                 Err(reason) => return Ok(Err(reason)),
             },
         };
-        let version = self.version_of(&heads)?;
+        let version = self.version_of(scope, &heads)?;
         cut.heads = Some(heads);
         self.views.put_cut(key, cut);
         Ok(Ok(version))
+    }
+
+    /// The scope's version at `next`, for the `commit.end` of a commit whose
+    /// changes a stream has had. It is the kept step's, so a stream that
+    /// another has overtaken scans no delivery rows for it: it reads the one
+    /// row that checks `next`. With no step it is what [Self::stream_resume]
+    /// reads.
+    pub fn stream_version(
+        &mut self,
+        branch: BranchId,
+        scope: Scope,
+        next: DeliveryPosition,
+    ) -> Result<std::result::Result<Frontier, LiveCutInvalid>> {
+        // The log first: what the cache holds never outlives its position.
+        if let Err(reason) = self.reader.live_cut(next, &[])? {
+            return Ok(Err(reason));
+        }
+        match self.views.step_version((scope.target(), branch), next) {
+            Some(version) => Ok(Ok(version.clone())),
+            None => self.stream_resume(branch, scope, next),
+        }
     }
 
     /// N5: offers `sink` the changes of the commit after `at`, from `offset`,
@@ -416,7 +463,9 @@ impl Engine {
     ) -> Result<StreamStep> {
         let result = self.page(branch, scope, at, offset, limit, sink);
         // Some of it is found outside a read, which would have stopped.
-        if let Err(error @ StoreError::StoreCorrupt(_)) = &result {
+        if let Err(error) = &result
+            && error.class() == ErrorClass::Corrupt
+        {
             self.reader.stop_after_commit_error(error);
         }
         result
@@ -431,14 +480,41 @@ impl Engine {
         limit: StreamLimit,
         sink: &mut dyn FnMut(StreamChange<'_>) -> Taken,
     ) -> Result<StreamStep> {
-        // The log first: what the cache holds never outlives its position.
-        match self.reader.live_cut(at, &[])? {
+        // The log first: what the cache holds never outlives its position. A
+        // position it serves has the whole row of the commit after it.
+        let tip = match self.reader.live_cut(at, &[])? {
             Err(reason) => return Ok(StreamStep::Invalid(reason)),
-            Ok(cut) if cut.high_water == at.number => return Ok(StreamStep::Tip),
-            Ok(_) => {}
-        }
+            Ok(cut) => cut.high_water == at.number,
+        };
         let key = (scope.target(), branch);
+        // Every page keeps the mark: the commits after it record their steps.
+        self.views.follow(key);
+        if tip {
+            // Followed, and so in use: the view is what the next commit
+            // records from.
+            self.views.renew_live(key);
+            return Ok(StreamStep::Tip);
+        }
         let mut here = self.views.take_cut(key, at).unwrap_or_else(|| Cut::new(at));
+        // A step a commit recorded lies beside the replica that brought the
+        // stream here. The live view serves its characters, so the replica
+        // goes. Without one the replica is advanced, as if no step were kept.
+        // So it is for a step another stream built: the commits after it may
+        // have recorded none, and the replica is what reads them.
+        if here.view.is_some()
+            && let Some(step) = &here.step
+        {
+            // A tree's step holds its changes: the replica another follower
+            // left at its end is all this one needs beside it.
+            let tree = matches!(step.changes, Changes::Tree(_));
+            if step.recorded && self.views.live_holds(key, step.next)
+                || tree && self.views.cut_holds_view(key, step.next.number)
+            {
+                here.view = None;
+            } else {
+                here.step = None;
+            }
+        }
         let mut next = None;
         if here.step.is_none() {
             next = match self.build_step(branch, scope, &mut here)? {
@@ -447,9 +523,35 @@ impl Engine {
             };
         }
         let step = here.step.as_ref().expect("the step was built");
+        #[cfg(feature = "testkit")]
+        if next.is_none() && step.recorded {
+            self.recorded_served += 1;
+        }
         if step.changes.len() > limit.changes || step.changes.bytes() > limit.text_bytes {
             // The stream ends here; what was built for it is not kept.
             return Ok(StreamStep::TooLarge);
+        }
+        // A kept step: the stream's heads go on by its commit, as a built
+        // step's do, so the next one costs no scan of the delivery rows.
+        if next.is_none()
+            && let Some(mut heads) = here.heads.take()
+        {
+            match self.reader.advance_delivery(&mut heads)? {
+                Ok(Some(_)) => {
+                    let heads = Some(heads);
+                    next = Some(Cut {
+                        heads,
+                        ..Cut::new(step.next)
+                    });
+                }
+                Ok(None) => return Err(StoreError::StoreCorrupt("delivery tip")),
+                Err(reason) => return Ok(StreamStep::Invalid(reason)),
+            }
+        }
+        // A stream that holds no replica goes on by the live view, a tree
+        // stream too: the pages renew it as the writes do.
+        if next.as_ref().is_none_or(|cut| cut.view.is_none()) {
+            self.views.renew_live(key);
         }
         let outcome = if !step.changes.holds(offset) {
             StreamStep::BadOffset
@@ -460,7 +562,10 @@ impl Engine {
                 let held = next.as_ref().and_then(|cut: &Cut| cut.view.as_ref());
                 view = match held {
                     Some(CutView::Text(view)) => Some(&**view),
-                    _ => self.views.stream_text(key, step.next.number),
+                    _ => {
+                        let live = self.views.live_text(key, step.next);
+                        live.or_else(|| self.views.stream_text(key, step.next.number))
+                    }
                 };
                 if view.is_none() {
                     let mut cut = next.take().unwrap_or_else(|| Cut::new(step.next));
@@ -481,10 +586,107 @@ impl Engine {
         Ok(outcome)
     }
 
+    /// Keeps the step a commit recorded for a followed view as the stream's
+    /// entry at the position before it. A step whose view is not there is not
+    /// kept, and the cache may have no room for one: the stream builds it. An
+    /// error ends the commit as an error of the update does; a run the view
+    /// does not hold is corruption.
+    pub(crate) fn keep_step(&mut self, record: Recorded) -> Result<()> {
+        let key = (record.scope.target(), record.branch);
+        // The cache may have dropped the view the commit updated: then there
+        // is nothing to read the step from, and the cut stays as it is.
+        if !self.views.live_holds(key, record.next) {
+            return Ok(());
+        }
+        let changes = match record.delta {
+            RecordedDelta::Text(runs) => {
+                let runs = join(runs);
+                #[cfg(feature = "testkit")]
+                let runs = self.test_spoiled(runs);
+                let view = self.views.live_text(key, record.next).ok_or_else(missing)?;
+                let bytes = text_bytes(view, &runs)?;
+                Changes::Text { runs, bytes }
+            }
+            RecordedDelta::Tree(list) => Changes::Tree(list),
+        };
+        // The tree's tip is its heads as they are, and a stream's version is
+        // their maximal members. A document's tip already is, and one head is.
+        let step = Step::new(record.next, record.version, record.heads, changes, true);
+        // The live view serves this step's characters. A replica a stream held
+        // here left in the commit's update, before its trim.
+        let mut cut = Cut::new(record.at);
+        cut.step = Some(step);
+        self.views.put_cut(key, cut);
+        Ok(())
+    }
+
     /// Testkit: drops every stream entry of the view cache.
     #[cfg(feature = "testkit")]
     pub fn evict_stream_cuts(&mut self) {
         self.views.evict_cuts();
+    }
+
+    /// Testkit: drops every live view of the cache but the `MAIN` tree.
+    #[cfg(feature = "testkit")]
+    pub fn evict_live_views(&mut self) {
+        self.views.evict_live();
+    }
+
+    /// Testkit: the commits at which a mark set from now on ends. At 0 no
+    /// commit records a step.
+    #[cfg(feature = "testkit")]
+    pub fn test_set_mark_commits(&mut self, commits: u16) {
+        self.views.set_mark_commits(commits);
+    }
+
+    /// Testkit: the next update of a document view reports a run it does not
+    /// hold.
+    #[cfg(feature = "testkit")]
+    pub fn test_spoil_next_update(&mut self) {
+        self.views.spoil_update = true;
+    }
+
+    /// Testkit: the next recorded document step names a run no view holds.
+    #[cfg(feature = "testkit")]
+    pub fn test_spoil_next_record(&mut self) {
+        self.spoil_record = true;
+    }
+
+    #[cfg(feature = "testkit")]
+    fn test_spoiled(&mut self, mut runs: Vec<RunEdit>) -> Vec<RunEdit> {
+        if std::mem::take(&mut self.spoil_record) {
+            runs.push(RunEdit::Insert {
+                pos: 0,
+                op: deve_model::OpId([0xff; 32]),
+                offset: 0,
+                len: 1,
+            });
+        }
+        runs
+    }
+
+    /// Testkit: the marks held.
+    #[cfg(feature = "testkit")]
+    pub fn test_marks(&self) -> usize {
+        self.views.marks()
+    }
+
+    /// Testkit: changes walked to charge steps since last taken.
+    #[cfg(feature = "testkit")]
+    pub fn test_take_charged_changes(&self) -> u64 {
+        WALKED.replace(0)
+    }
+
+    /// Testkit: cache entries looked at for a stream's replica since last taken.
+    #[cfg(feature = "testkit")]
+    pub fn test_take_stream_visits(&self) -> u64 {
+        self.views.take_visits()
+    }
+
+    /// Testkit: pages that found a step a commit recorded.
+    #[cfg(feature = "testkit")]
+    pub fn test_recorded_served(&self) -> u64 {
+        self.recorded_served
     }
 
     /// The scope's visible heads at `at`, read from the delivery rows after it.
@@ -498,9 +700,14 @@ impl Engine {
         self.reader.delivery_heads(at, &groups(branch, scope))
     }
 
-    /// `heads_L` of the union of a scope's heads. Covering between admitted
-    /// ops does not change, so the current cut answers for a past position.
-    fn version_of(&self, heads: &DeliveryHeads) -> Result<Frontier> {
+    /// A scope's version from the visible heads of its groups (S2 §5.3): the
+    /// tree's are its version, `T`; a document's is `heads_L(D ∪ T)`.
+    /// Covering between admitted ops does not change, so the current cut
+    /// answers for a past position.
+    fn version_of(&self, scope: Scope, heads: &DeliveryHeads) -> Result<Frontier> {
+        if let Scope::Tree = scope {
+            return Ok(heads.heads()[0].clone());
+        }
         let union: Frontier = heads
             .heads()
             .iter()
@@ -592,17 +799,37 @@ impl Engine {
             ViewTarget::Tree => Changes::Tree(Vec::new()),
         };
         let next = commit.position();
-        here.step = Some(Step {
-            next,
-            version: self.version_of(&heads)?,
-            heads: heads.heads()[0].clone(),
-            changes,
-        });
+        let version = self.version_of(scope, &heads)?;
+        let own = heads.heads()[0].clone();
+        here.step = Some(Step::new(next, version, own, changes, false));
         Ok(Ok(Cut {
             position: next,
             heads: Some(heads),
             view,
             step: None,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deve_model::OpId;
+
+    /// What a stream's entry holds beside its view: each set of heads is a
+    /// tree of its own, with room for eleven names.
+    #[test]
+    fn a_cut_is_charged_for_the_nodes_its_sets_hold() {
+        let position = DeliveryPosition {
+            generation: [0; 16],
+            number: 0,
+            fingerprint: [0; 32],
+        };
+        let one = Frontier::from([OpId([1; 32])]);
+        let mut cut = Cut::new(position);
+        let bare = cut.charge().unwrap();
+        let changes = Changes::Tree(Vec::new());
+        cut.step = Some(Step::new(position, one.clone(), one, changes, false));
+        assert!(cut.charge().unwrap() >= bare + 2 * 11 * 32);
     }
 }

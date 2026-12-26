@@ -259,6 +259,53 @@ fn one_snapshot_runs_at_a_time_and_live_streams_take_turns() {
 }
 
 #[test]
+fn a_subscription_that_ends_does_not_move_the_turns_of_the_others() {
+    // The one that ends waited longest, waits, or was just asked for, and the
+    // next turn is the first of those that are left.
+    for (gone, next) in [(1, 2), (2, 1), (3, 1)] {
+        let mut s = streams(4, 8192);
+        for _ in 0..3 {
+            open(&mut s, 2048);
+        }
+        // The first is asked for again: the others came behind it.
+        for id in [1, 1, 2] {
+            assert_eq!(pulled(&mut s).subscription, id);
+            give(&mut s, id, 10, live(4), Some(4));
+            sent(&mut s);
+        }
+        assert_eq!(pulled(&mut s).subscription, 3);
+        ok(close(&mut s, gone));
+        give(&mut s, 3, 10, live(4), Some(4));
+        let _ = s.take_push();
+        assert_eq!(pulled(&mut s).subscription, next, "{gone} ended");
+    }
+}
+
+/// One stream is served, ends while its run is being built, and a new one is
+/// opened meanwhile: the stream that was waiting is next, not the new one.
+#[test]
+fn a_stream_is_not_passed_over_for_one_that_came_later() {
+    let mut s = streams(4, 8192);
+    open(&mut s, 2048);
+    open(&mut s, 2048);
+    // Both snapshots, then turns until the second is the one asked for.
+    let mut pull = pulled(&mut s);
+    for _ in 0..4 {
+        if pull.subscription == 2 && !matches!(pull.cursor, Cursor::Open) {
+            break;
+        }
+        give(&mut s, pull.subscription, 10, live(4), Some(4));
+        sent(&mut s);
+        pull = pulled(&mut s);
+    }
+    assert_eq!(pull.subscription, 2);
+    assert_eq!(open(&mut s, 2048)["subscription"], 3);
+    ok(close(&mut s, 2));
+    give(&mut s, 2, 10, live(4), Some(4));
+    assert_eq!(pulled(&mut s).subscription, 1);
+}
+
+#[test]
 fn a_reset_needs_no_credit_and_ends_the_subscription() {
     let mut s = streams(4, 8192);
     open(&mut s, 1024);
@@ -348,6 +395,35 @@ fn a_resume_is_judged_by_the_host_and_then_waits_for_the_log() {
     let t = ask(&mut s);
     s.resumed(t, judged(3)).unwrap();
     error(reply(&mut s), "ResourceExhausted:Subscriptions");
+}
+
+/// What the engine judged before the cause comes ahead of it among the
+/// completions, so a resume succeeds, and none of its pushes starts: neither one
+/// the run already brought nor one that comes after the cause.
+#[test]
+fn a_resume_ahead_of_the_cause_succeeds_and_no_run_is_queued_after_it() {
+    let mut s = streams(4, 8000);
+    let resume = json!({
+        "branch":"00".repeat(16),"scope":"tree","cursor":serde_json::from_str::<Value>(&Bytes(vec![1]).to_json()).unwrap(),
+        "frontier_fingerprint":"00".repeat(32),"window_bytes":1500,
+    });
+    send(&mut s, &msg("r", "stream.resume", resume));
+    let t = s.host_mut().jobs.pop().expect("the host judges it");
+    let judged = Resumed {
+        branch: BranchId([0; 16]),
+        scope: Scope::Tree,
+        window_bytes: 1500,
+        from: at(3),
+    };
+    s.resumed(t, Ok(judged)).unwrap();
+    assert_eq!(reply(&mut s)["result"]["subscription"], 1);
+    pulled(&mut s);
+    s.fail();
+    let free = s.host_mut().free;
+    give(&mut s, 1, 100, live(4), None);
+    assert_eq!(s.host_mut().free, free + 1);
+    assert_eq!(s.take_push(), None);
+    assert!(pulls(&mut s).is_empty());
 }
 
 /// A made-up host of one stream: its pushes by place, each with its length and
@@ -551,5 +627,27 @@ fn a_close_or_a_halt_inside_a_run() {
     sent(&mut s);
     sent(&mut s);
     assert!(s.take_push().is_none());
+    assert!(pulls(&mut s).is_empty());
+}
+
+/// From a fatal cause on, no message is taken, nothing is asked for and
+/// nothing that was queued starts.
+#[test]
+fn a_failure_stops_every_call_and_every_push() {
+    let mut s = streams(4, 8000);
+    open(&mut s, 2048);
+    pulled(&mut s);
+    give(&mut s, 1, 100, snapshot(1), None);
+    assert!(pulls(&mut s).is_empty());
+    s.fail();
+    assert_eq!(s.take_push(), None);
+    assert!(!s.can_read());
+    assert!(matches!(
+        s.receive(0, Input::Text("{}")),
+        Err(SessionError::Paused)
+    ));
+    assert!(s.host_mut().jobs.is_empty() && s.take_close().is_none());
+    // A commit wakes a stream that has credit, and asks for nothing now.
+    s.tip(9);
     assert!(pulls(&mut s).is_empty());
 }

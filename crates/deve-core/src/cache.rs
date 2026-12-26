@@ -1,22 +1,42 @@
 //! Current and immutable branch replicas share one byte-budgeted LRU.
 
-use crate::events::{CommitEvent, Interest, RunEdits, ViewChanges, ViewDelta, tree_changes};
+use crate::events::{
+    CommitEvent, Interest, Recorded, RecordedDelta, RunEdits, ViewChanges, ViewDelta, tree_changes,
+};
 use crate::read::{DocumentPage, ReadError, Scope, document_page};
 use crate::rope::Viewer;
 use crate::stream::{Cut, CutView};
 use crate::version::{self, ViewTarget};
 use deve_ledger::store::{
     CommitInfo, DeliveryPosition, ReadCut, Reader, Result, StoreError, TextView, TreeView,
-    ViewReplayWork,
+    ViewReplayWork, frontier_heap_bytes,
 };
 use deve_model::{BranchId, DocId, Frontier, NodeKind, OpId};
 use std::borrow::Cow;
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 type Key = (ViewTarget, BranchId);
 const MAIN_TREE: Key = (ViewTarget::Tree, BranchId::MAIN);
+
+/// The commits of a followed view, with no page of a stream of it in between,
+/// at which its mark ends. Provisional.
+const MARK_COMMITS: u16 = 256;
+
+/// The marks held at most: one for each stream the candidate limits let be open
+/// at once, 12 connections (D103) of 8 subscriptions. A stream with credit pages
+/// after every commit, so at the cap the mark followed longest ago is a closed
+/// stream's or one that waits for credit. Losing a mark costs a replay.
+const MOST_MARKS: usize = 12 * 8;
+
+/// What a followed view is held to.
+struct Mark {
+    /// The use that was its last page.
+    followed: u128,
+    /// The commits of its view since then.
+    commits: u16,
+}
 
 // Keep live keys contiguous by target. Only the current MAIN tree is exempt.
 // The two indexes share a single copy of each immutable version. `Cut` is what
@@ -59,7 +79,23 @@ struct Entry {
     charge: Option<u64>,
 }
 
+/// A bound on one item's share of the nodes of a std B-tree of them: a node
+/// holds up to eleven and, below the root, at least five; an internal node has
+/// twelve edges beside them. A test holds it against the allocator.
+const fn share(item: usize) -> u64 {
+    let leaf = (16 + 11 * item).next_multiple_of(16);
+    (leaf + 12 * size_of::<usize>()).div_ceil(5) as u64
+}
+
+/// What an entry's places in `entries` and `by_use` cost, whatever it holds.
+const SLOT: u64 =
+    share(size_of::<CacheKey>() + size_of::<Entry>()) + share(size_of::<(u128, CacheKey)>());
+
+/// What a stream's view of a document costs in `texts` beside that.
+const TEXT_SLOT: u64 = share(size_of::<(Key, u64)>());
+
 impl Entry {
+    /// What the entry holds, its places in the indexes included.
     fn charge(&self) -> Option<u64> {
         match &self.replica {
             Replica::Tree(view) => view.charge(),
@@ -67,15 +103,22 @@ impl Entry {
             Replica::Text(view, viewer) => view
                 .charge()?
                 .checked_add(viewer.as_ref().map_or(0, Viewer::charge)),
-        }
+        }?
+        .checked_add(self.beside())
+    }
+
+    /// What it costs beside its replica.
+    fn beside(&self) -> u64 {
+        SLOT + frontier_heap_bytes(&self.heads) as u64
     }
 
     fn set_interest(&mut self, interested: bool, budget: u64) -> bool {
+        let beside = self.beside();
         if let Replica::Text(view, viewer) = &mut self.replica {
             if interested && viewer.is_none() {
                 *viewer = view
                     .charge()
-                    .and_then(|base| budget.checked_sub(base))
+                    .and_then(|base| budget.checked_sub(base)?.checked_sub(beside))
                     .and_then(|available| Viewer::from_view(view, available));
                 return viewer.is_some();
             } else if !interested {
@@ -83,6 +126,17 @@ impl Entry {
             }
         }
         true
+    }
+}
+
+/// The text replica of a stream's entry.
+fn text_of(entry: &Entry) -> Option<&TextView> {
+    match &entry.replica {
+        Replica::Cut(cut) => match &cut.view {
+            Some(CutView::Text(view)) => Some(view),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -129,6 +183,8 @@ struct Slot {
 pub(crate) struct Loads {
     tree: OnceCell<Slot>,
     text: OnceCell<Slot>,
+    /// The resident text the command read in place.
+    borrowed: Cell<Option<Key>>,
 }
 
 impl Loads {
@@ -142,18 +198,24 @@ impl Loads {
 
     /// The views to store once the command has settled.
     pub(crate) fn kept(self) -> Kept {
-        Kept(
-            [self.tree, self.text]
+        Kept {
+            loaded: [self.tree, self.text]
                 .into_iter()
                 .filter_map(OnceCell::into_inner)
                 .map(|slot| (slot.key, slot.entry, slot.held))
                 .collect(),
-        )
+            borrowed: self.borrowed.get(),
+        }
     }
 }
 
-/// The loaded views the cache will keep after the command settles.
-pub(crate) struct Kept(Vec<(Key, Entry, Held)>);
+/// What the cache does with a settled command's views.
+pub(crate) struct Kept {
+    /// The loaded views it will keep.
+    loaded: Vec<(Key, Entry, Held)>,
+    /// The resident text the command read, whose age it renews.
+    borrowed: Option<Key>,
+}
 
 /// View-cache work counted independently of the ledger's judging cache.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -186,7 +248,8 @@ pub struct CacheCharge {
     pub fixed: Option<Frontier>,
     /// The delivery position of a stream's entry, or None for a view.
     pub position: Option<u64>,
-    /// Estimated bytes, including the viewer and fixed key where present.
+    /// Estimated bytes, including the viewer, the fixed key and the places in
+    /// the indexes.
     /// Only the exempt MAIN tree may exceed the charge representation.
     pub bytes: Option<u64>,
 }
@@ -211,11 +274,21 @@ pub(crate) struct Views {
     use_id: u128,
     by_use: BTreeSet<(u128, CacheKey)>,
     entries: BTreeMap<CacheKey, Entry>,
+    /// The entries at a delivery position that hold a text replica.
+    texts: BTreeSet<(Key, u64)>,
     main: Option<Entry>,
     applied: DeliveryPosition,
     tip: DeliveryPosition,
     work: ViewWork,
+    /// The views a stream follows, at most [`MOST_MARKS`]. A commit records the
+    /// step of a followed view it updates.
+    marks: BTreeMap<Key, Mark>,
+    mark_commits: u16,
     pub(crate) interest: Interest,
+    #[cfg(feature = "testkit")]
+    visits: std::cell::Cell<u64>,
+    #[cfg(feature = "testkit")]
+    pub(crate) spoil_update: bool,
 }
 
 impl Views {
@@ -227,11 +300,18 @@ impl Views {
             use_id: 0,
             by_use: BTreeSet::new(),
             entries: BTreeMap::new(),
+            texts: BTreeSet::new(),
             main: None,
             applied: position,
             tip: position,
             work: ViewWork::default(),
+            marks: BTreeMap::new(),
+            mark_commits: MARK_COMMITS,
             interest: Interest::default(),
+            #[cfg(feature = "testkit")]
+            visits: std::cell::Cell::new(0),
+            #[cfg(feature = "testkit")]
+            spoil_update: false,
         };
         reader.at_cut(|cut| {
             let heads = cut.heads(MAIN_TREE.0.target(), MAIN_TREE.1)?;
@@ -328,6 +408,7 @@ impl Views {
     ) -> Result<Cow<'v, TextView>> {
         let key = (ViewTarget::Doc(doc), branch);
         if let Some(view) = self.current_text(doc, branch, heads) {
+            loads.borrowed.set(Some(key));
             return Ok(Cow::Borrowed(view));
         }
         if let Some(slot) = loads.text.get()
@@ -345,12 +426,17 @@ impl Views {
         })
     }
 
-    /// Stores the views a settled command kept, as a read stores a load.
+    /// Stores the views a settled command kept, as a read stores a load, and
+    /// renews the age of the text it read in place: the commit that follows
+    /// and the streams of the document need that view.
     pub(crate) fn keep(&mut self, kept: Kept) {
         if self.applied != self.tip {
             return;
         }
-        for (key, mut entry, _held) in kept.0 {
+        if let Some(key) = kept.borrowed {
+            self.renew(&Live(key));
+        }
+        for (key, mut entry, _held) in kept.loaded {
             self.use_id += 1;
             entry.used = self.use_id;
             self.remove(&Live(key));
@@ -359,9 +445,93 @@ impl Views {
         self.trim();
     }
 
+    /// A page of a stream of `key`: the commits after it record their steps,
+    /// until the mark ends. A cache that keeps nothing marks nothing.
+    pub(crate) fn follow(&mut self, key: Key) {
+        if self.budget == 0 {
+            return;
+        }
+        if self.marks.len() >= MOST_MARKS && !self.marks.contains_key(&key) {
+            let oldest = self.marks.iter().min_by_key(|(_, mark)| mark.followed);
+            if let Some((&oldest, _)) = oldest {
+                self.marks.remove(&oldest);
+            }
+        }
+        self.use_id += 1;
+        let followed = self.use_id;
+        let mark = Mark {
+            followed,
+            commits: 0,
+        };
+        self.marks.insert(key, mark);
+    }
+
+    /// Counts a commit against the marks of what it admits to, resident or
+    /// not, and ends those that are old. An admission to `MAIN` is one to
+    /// every branch's view of the target.
+    fn age_marks(&mut self, admitted: &BTreeSet<Key>) {
+        let mut changed = BTreeSet::new();
+        for &key @ (target, branch) in admitted {
+            let last = if branch == BranchId::MAIN {
+                (target, BranchId([u8::MAX; 16]))
+            } else {
+                key
+            };
+            changed.extend(self.marks.range(key..=last).map(|(&key, _)| key));
+        }
+        for key in changed {
+            let mark = self.marks.get_mut(&key).expect("a mark");
+            mark.commits = mark.commits.saturating_add(1);
+            if mark.commits >= self.mark_commits {
+                self.marks.remove(&key);
+            }
+        }
+    }
+
+    /// The live view of `key`, if it holds every op admitted up to `next`.
+    fn live(&self, key: Key, next: DeliveryPosition) -> Option<&Entry> {
+        let applied = self.applied;
+        (applied.generation == next.generation && applied.number >= next.number)
+            .then(|| self.get(key))
+            .flatten()
+    }
+
+    /// Whether a stream need not hold a view of `key` to go on from `next`.
+    pub(crate) fn live_holds(&self, key: Key, next: DeliveryPosition) -> bool {
+        self.live(key, next).is_some()
+    }
+
+    /// The text of the live view of a document, as [`Self::live`].
+    pub(crate) fn live_text(&self, key: Key, next: DeliveryPosition) -> Option<&TextView> {
+        match &self.live(key, next)?.replica {
+            Replica::Text(view, _) => Some(view),
+            _ => None,
+        }
+    }
+
+    /// Makes the live view of `key` the newest entry, if there is one.
+    pub(crate) fn renew_live(&mut self, key: Key) {
+        self.renew(&Live(key));
+    }
+
+    fn renew(&mut self, key: &CacheKey) {
+        if let Some(entry) = self.entries.get_mut(key) {
+            self.by_use.remove(&(entry.used, key.clone()));
+            self.use_id += 1;
+            entry.used = self.use_id;
+            self.by_use.insert((entry.used, key.clone()));
+        }
+    }
+
     /// The position of the last commit the views are updated for.
     pub(crate) fn tip(&self) -> DeliveryPosition {
         self.tip
+    }
+
+    /// Takes the tip back to `position`, after a commit whose maintenance
+    /// failed. The engine has stopped.
+    pub(crate) fn restore_tip(&mut self, position: DeliveryPosition) {
+        self.tip = position;
     }
 
     /// Takes what is kept of `key` at `position`.
@@ -370,6 +540,43 @@ impl Views {
             Replica::Cut(cut) if cut.position == position => Some(*cut),
             _ => None,
         }
+    }
+
+    /// Whether a stream's replica of the scope is kept at commit `number`.
+    pub(crate) fn cut_holds_view(&self, key: Key, number: u64) -> bool {
+        match self
+            .entries
+            .get(&At(key, number))
+            .map(|entry| &entry.replica)
+        {
+            Some(Replica::Cut(cut)) => cut.view.is_some(),
+            _ => false,
+        }
+    }
+
+    /// The version of the step kept before `next`, if one is.
+    pub(crate) fn step_version(&self, key: Key, next: DeliveryPosition) -> Option<&Frontier> {
+        match &self
+            .entries
+            .get(&At(key, next.number.checked_sub(1)?))?
+            .replica
+        {
+            Replica::Cut(cut) => cut.version_at(next),
+            _ => None,
+        }
+    }
+
+    /// Takes the replica of the entry at `position`, which stays with what
+    /// else it has, and is charged for that alone. It does not trim.
+    fn take_replica(&mut self, key: Key, position: DeliveryPosition) -> Option<CutView> {
+        let cache_key = At(key, position.number);
+        let mut entry = self.remove(&cache_key)?;
+        let replica = match &mut entry.replica {
+            Replica::Cut(cut) if cut.position == position => cut.view.take(),
+            _ => None,
+        };
+        self.insert(cache_key, entry);
+        replica
     }
 
     /// Keeps `cut`, with what is already kept of its position, if it fits.
@@ -392,14 +599,26 @@ impl Views {
     /// A stream's view of a document at commit `number` or later: it holds
     /// every op admitted up to there.
     pub(crate) fn stream_text(&self, key: Key, number: u64) -> Option<&TextView> {
-        let mut streams = self.entries.range(At(key, number)..=At(key, u64::MAX));
-        streams.find_map(|(_, entry)| match &entry.replica {
-            Replica::Cut(cut) => match &cut.view {
-                Some(CutView::Text(view)) => Some(&**view),
-                _ => None,
-            },
-            _ => None,
-        })
+        let mut held = self.texts.range((key, number)..=(key, u64::MAX));
+        let found = held.next().and_then(|&(key, number)| {
+            #[cfg(feature = "testkit")]
+            self.visits.set(self.visits.get() + 1);
+            text_of(self.entries.get(&At(key, number))?)
+        });
+        #[cfg(feature = "testkit")]
+        {
+            let mut all = self.entries.range(At(key, number)..=At(key, u64::MAX));
+            let walked = all.find_map(|(_, entry)| text_of(entry));
+            let same = |a: &TextView, b: &TextView| std::ptr::eq(a, b);
+            assert_eq!(found.is_some(), walked.is_some(), "the index of text cuts");
+            assert!(found.zip(walked).is_none_or(|(a, b)| same(a, b)));
+        }
+        found
+    }
+
+    #[cfg(feature = "testkit")]
+    pub(crate) fn take_visits(&self) -> u64 {
+        self.visits.replace(0)
     }
 
     /// A stream's view of `key` at `heads`, counted as a load.
@@ -441,6 +660,29 @@ impl Views {
         }
     }
 
+    #[cfg(feature = "testkit")]
+    pub(crate) fn evict_live(&mut self) {
+        let live: Vec<_> = self
+            .entries
+            .keys()
+            .filter(|key| matches!(key, Live(_)))
+            .cloned()
+            .collect();
+        for key in live {
+            self.remove(&key);
+        }
+    }
+
+    #[cfg(feature = "testkit")]
+    pub(crate) fn marks(&self) -> usize {
+        self.marks.len()
+    }
+
+    #[cfg(feature = "testkit")]
+    pub(crate) fn set_mark_commits(&mut self, commits: u16) {
+        self.mark_commits = commits;
+    }
+
     pub(crate) fn take_work(&mut self) -> ViewWork {
         std::mem::take(&mut self.work)
     }
@@ -462,7 +704,9 @@ impl Views {
         self.bytes = 0;
         self.by_use.clear();
         self.entries.clear();
+        self.texts.clear();
         self.main = None;
+        self.marks.clear();
     }
 
     pub(crate) fn rebuilt(&mut self, reader: &Reader) -> Result<()> {
@@ -524,6 +768,9 @@ impl Views {
         }
         let entry = self.entries.remove(key)?;
         self.by_use.remove(&(entry.used, key.clone()));
+        if let At(key, number) = key {
+            self.texts.remove(&(*key, *number));
+        }
         self.bytes -= u128::from(entry.charge.expect("resident entry charge"));
         Some(entry)
     }
@@ -536,10 +783,18 @@ impl Views {
         entry
             .charge()?
             .checked_add(match key {
-                Live(_) | At(..) => 0,
-                Fixed(_, f) => (f.len() * size_of::<OpId>()) as u64,
+                Live(_) => 0,
+                At(..) if text_of(entry).is_some() => TEXT_SLOT,
+                At(..) => 0,
+                Fixed(_, f) => Self::fixed_charge(f),
             })
             .filter(|&charge| charge <= self.budget)
+    }
+
+    /// The key of a fixed view, which the two indexes share.
+    fn fixed_charge(heads: &Frontier) -> u64 {
+        let shared = 2 * size_of::<usize>() + size_of::<Frontier>() + frontier_heap_bytes(heads);
+        shared as u64
     }
 
     fn insert(&mut self, key: CacheKey, mut entry: Entry) {
@@ -549,6 +804,11 @@ impl Views {
             entry.charge = Some(charge);
             self.bytes += u128::from(charge);
             self.by_use.insert((entry.used, key.clone()));
+            if let At(key, number) = &key
+                && text_of(&entry).is_some()
+            {
+                self.texts.insert((*key, *number));
+            }
             self.entries.insert(key, entry);
         }
     }
@@ -682,7 +942,14 @@ impl Views {
         })
     }
 
-    pub(crate) fn update(&mut self, reader: &Reader, commit: &CommitInfo) -> Result<CommitEvent> {
+    /// Applies `commit` to the resident views. Beside the commit's event it
+    /// gives the record of each followed view it updated.
+    pub(crate) fn update(
+        &mut self,
+        reader: &Reader,
+        commit: &CommitInfo,
+    ) -> Result<(CommitEvent, Vec<Recorded>)> {
+        let reset = || (CommitEvent::reset(commit), Vec::new());
         self.tip = commit.position();
         let previous = self.applied;
         self.applied = self.tip;
@@ -691,7 +958,7 @@ impl Views {
             || previous.number.checked_add(1) != Some(self.tip.number)
         {
             self.clear();
-            return Ok(CommitEvent::reset(commit));
+            return Ok(reset());
         }
 
         let watched = self.interest.keys();
@@ -700,6 +967,7 @@ impl Views {
             .iter()
             .filter_map(|entry| Some((ViewTarget::from_target(entry.target)?, entry.branch)))
             .collect();
+        self.age_marks(&admitted);
         let mut touched = BTreeSet::new();
         for key @ (target, branch) in admitted {
             if branch == BranchId::MAIN {
@@ -736,7 +1004,7 @@ impl Views {
         } else {
             let Ok(prior) = reader.live_cut(previous, &groups)? else {
                 self.clear();
-                return Ok(CommitEvent::reset(commit));
+                return Ok(reset());
             };
             prior.heads
         };
@@ -769,6 +1037,9 @@ impl Views {
         })?;
 
         let mut deltas = BTreeMap::new();
+        let mut followed = BTreeMap::new();
+        // Replicas of streams whose followed view is updated and kept.
+        let mut aside = Vec::new();
         touched.extend(missing);
         for key in touched {
             let mut entry = self
@@ -777,16 +1048,31 @@ impl Views {
                 .expect("resident or loaded view");
             let live = watched.contains(&key);
             if let Some(heads) = after.remove(&key) {
+                let marked = self.marks.contains_key(&key);
                 let delta = match &mut entry.replica {
                     Replica::Text(view, viewer) => {
                         let mut sink = RunEdits::default();
                         if !reader.update_text(view, commit, &mut sink)? {
                             self.clear();
-                            return Ok(CommitEvent::reset(commit));
+                            return Ok(reset());
                         }
-                        let edits = sink.finish(view);
+                        #[cfg(feature = "testkit")]
+                        if std::mem::take(&mut self.spoil_update) {
+                            deve_ledger::store::ChangeSink::insert(
+                                &mut sink,
+                                0,
+                                OpId([0xff; 32]),
+                                0,
+                                1,
+                            );
+                        }
+                        let edits = sink.finish(view)?;
                         if let Some(viewer) = viewer.as_mut().filter(|_| live) {
                             viewer.apply(&edits);
+                        }
+                        if marked {
+                            let runs = RecordedDelta::Text(sink.into_runs());
+                            followed.insert(key, (heads.clone(), runs));
                         }
                         ViewDelta::Text(edits)
                     }
@@ -794,9 +1080,14 @@ impl Views {
                         let old = view.nodes();
                         if !reader.update_tree(view, commit)? {
                             self.clear();
-                            return Ok(CommitEvent::reset(commit));
+                            return Ok(reset());
                         }
-                        ViewDelta::Tree(reader.at_cut(|cut| tree_changes(&cut, old, view.nodes()))?)
+                        let list = reader.at_cut(|cut| tree_changes(&cut, old, view.nodes()))?;
+                        if marked {
+                            let list = RecordedDelta::Tree(list.clone());
+                            followed.insert(key, (heads.clone(), list));
+                        }
+                        ViewDelta::Tree(list)
                     }
                     Replica::Cut(_) => unreachable!("only replicas are live"),
                 };
@@ -807,8 +1098,27 @@ impl Views {
             if entry.set_interest(live, self.budget) {
                 self.insert(Live(key), entry);
             }
+            // The live view serves the step this commit records, so the
+            // replica a stream holds there goes before the budget is held:
+            // the view, the older of the two, would be the one to leave.
+            if followed.contains_key(&key)
+                && self.get(key).is_some()
+                && let Some(replica) = self.take_replica(key, previous)
+            {
+                aside.push((key, replica));
+            }
         }
         self.trim();
+        // Where the view left all the same, the replica is what the stream has.
+        for (key, replica) in aside {
+            if self.get(key).is_none() {
+                let mut cut = Cut::new(previous);
+                cut.view = Some(replica);
+                self.put_cut(key, cut);
+            }
+        }
+        let mut recorded = Vec::with_capacity(followed.len());
+        let next = self.tip;
         let views = reader.at_cut(|cut| {
             let keys: BTreeSet<_> = watched.into_iter().chain(deltas.keys().copied()).collect();
             keys.into_iter()
@@ -817,10 +1127,22 @@ impl Views {
                         ViewTarget::Tree => (Scope::Tree, None),
                         ViewTarget::Doc(doc) => (Scope::Document(doc), Some(doc)),
                     };
+                    let version = version::branch_tip(&cut, branch, doc, false)?;
+                    if let Some((heads, delta)) = followed.remove(&key) {
+                        recorded.push(Recorded {
+                            at: previous,
+                            next,
+                            branch,
+                            scope,
+                            version: version.clone(),
+                            heads,
+                            delta,
+                        });
+                    }
                     Ok(ViewChanges {
                         branch,
                         scope,
-                        version: version::branch_tip(&cut, branch, doc, false)?,
+                        version,
                         delta: deltas
                             .remove(&key)
                             .unwrap_or_else(|| ViewDelta::empty(target)),
@@ -828,7 +1150,7 @@ impl Views {
                 })
                 .collect::<Result<Vec<_>>>()
         })?;
-        Ok(CommitEvent::from_commit(commit, views))
+        Ok((CommitEvent::from_commit(commit, views), recorded))
     }
 
     #[cfg(feature = "testkit")]
@@ -888,5 +1210,166 @@ impl Views {
     #[cfg(feature = "testkit")]
     pub(crate) fn miss(&mut self, commit: &CommitInfo) {
         self.tip = commit.position();
+    }
+}
+
+#[cfg(all(test, feature = "testkit"))]
+mod tests {
+    use super::*;
+    use crate::{
+        allocations,
+        support::{World, key, repo},
+    };
+    use deve_ledger::{Descriptor, encode_frame, store::Store};
+    use deve_model::NodeId;
+
+    /// The replica of a few characters, as a store gives it.
+    fn text_view() -> TextView {
+        let dir = tempfile::tempdir().unwrap();
+        let w = World::build();
+        let descriptor = Descriptor {
+            root_key: key("R"),
+            nonce: [0; 16],
+        };
+        let clock = || Some(0);
+        let mut store = Store::create(
+            dir.path(),
+            &descriptor,
+            repo("R1"),
+            Default::default(),
+            &clock,
+        )
+        .unwrap();
+        for name in ["g1", "g4", "c0", "t0"] {
+            let f = w.get(name);
+            let frame = encode_frame(&f.body, &f.signature);
+            store.deliver(&frame, &clock).unwrap();
+        }
+        let doc = NodeId(w.id("c0").0);
+        let heads = Frontier::from([w.id("t0")]);
+        let view = store
+            .reader()
+            .at_cut(|cut| cut.text_view(doc, &heads, BranchId::MAIN))
+            .unwrap();
+        view.expect("t0 is admitted").0
+    }
+
+    fn empty(position: DeliveryPosition) -> Views {
+        Views {
+            budget: u64::MAX,
+            bytes: 0,
+            use_id: 0,
+            by_use: BTreeSet::new(),
+            entries: BTreeMap::new(),
+            texts: BTreeSet::new(),
+            main: None,
+            applied: position,
+            tip: position,
+            work: ViewWork::default(),
+            marks: BTreeMap::new(),
+            mark_commits: MARK_COMMITS,
+            interest: Interest::default(),
+            visits: std::cell::Cell::new(0),
+            spoil_update: false,
+        }
+    }
+
+    /// What the entries charge covers what the cache frees with them: their
+    /// replicas and heads, a fixed view's key, and in the three indexes, entry
+    /// for entry, all but the roots. At most one node of each index lies beside
+    /// the budget. The entries go in and out as the cache does it.
+    #[test]
+    fn entries_charge_their_places_in_the_indexes() {
+        let position = DeliveryPosition {
+            generation: [0; 16],
+            number: 0,
+            fingerprint: [0; 32],
+        };
+        let view = text_view();
+        // A node of a std B-tree of `item`s, with the edges of an internal one.
+        let node = |item: usize| (16 + 11 * item).next_multiple_of(16) + 12 * size_of::<usize>();
+        let slots =
+            node(size_of::<CacheKey>() + size_of::<Entry>()) + node(size_of::<(u128, CacheKey)>());
+        let text_slots = node(size_of::<(Key, u64)>());
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(slots + text_slots, 3_680, "the bytes P6 names");
+        let (slots, text_slots) = (slots as u128, text_slots as u128);
+        let roots = slots + text_slots;
+        let key: Key = (ViewTarget::Tree, BranchId::MAIN);
+        let cache_key = |i: u64| match i % 3 {
+            2 => {
+                let mut name = [0; 32];
+                name[..8].copy_from_slice(&i.to_be_bytes());
+                Fixed(key, Arc::new(Frontier::from([OpId(name)])))
+            }
+            _ => At(key, i),
+        };
+        // Every third entry holds a text, which `texts` indexes too.
+        let entry = |i: u64| {
+            let mut cut = Cut::new(position);
+            if i.is_multiple_of(3) {
+                cut.view = Some(CutView::Text(Box::new(view.clone())));
+            }
+            Entry {
+                replica: Replica::Cut(Box::new(cut)),
+                heads: Frontier::from([OpId([1; 32])]),
+                used: u128::from(i),
+                charge: None,
+            }
+        };
+        let live = || allocations::snapshot().live;
+        for n in [1_u64, 2, 6, 11, 12, 100, 1000] {
+            // None kept, which leaves empty roots; all; one in four.
+            for keep in [0, 1, 4] {
+                let made = n * keep.max(1);
+                let mut views = empty(position);
+                let before = live();
+                for i in 0..made {
+                    views.insert(cache_key(i), entry(i));
+                }
+                for i in (0..made).filter(|i| keep == 0 || i % keep != 0) {
+                    views.remove(&cache_key(i));
+                }
+                let held = live().wrapping_sub(before) as u128;
+                assert!(
+                    held <= views.bytes + roots,
+                    "{n} of {keep}: {held} held, {} charged",
+                    views.bytes
+                );
+                // Each kind of index alone: the entries move aside, so that only
+                // nodes are freed.
+                let kept = views.entries.len() as u128;
+                let places: u128 = views
+                    .entries
+                    .iter()
+                    .map(|(k, e)| {
+                        let fixed = match k {
+                            Fixed(_, f) => Views::fixed_charge(f),
+                            _ => 0,
+                        };
+                        // What was charged, less the replica, the heads and the key.
+                        u128::from(e.charge.unwrap() - fixed - (e.charge().unwrap() - SLOT))
+                    })
+                    .sum();
+                let slot_places = kept * u128::from(SLOT);
+                let mut aside = Vec::with_capacity(views.entries.len());
+                let before = live();
+                aside.extend(std::mem::take(&mut views.entries));
+                drop(std::mem::take(&mut views.by_use));
+                let nodes = before.wrapping_sub(live()) as u128;
+                assert!(
+                    nodes <= slot_places + slots,
+                    "{n} of {keep}: {nodes} in nodes, {slot_places} charged for slots"
+                );
+                let before = live();
+                drop(std::mem::take(&mut views.texts));
+                let nodes = before.wrapping_sub(live()) as u128;
+                let text_places = places - slot_places;
+                assert!(
+                    nodes <= text_places + text_slots,
+                    "{n} of {keep}: {nodes} in text nodes, {text_places} charged for them"
+                );
+            }
+        }
     }
 }

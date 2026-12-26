@@ -154,3 +154,288 @@ fn finish_checks_decode_then_digest_then_repository() {
     refuse(&foreign, wrong, mismatch(request.digest()));
     engine.close().unwrap();
 }
+
+/// The tip is what wakes the streams: a commit whose views failed to update
+/// does not move it, though core has taken its position by then.
+#[cfg(feature = "testkit")]
+#[test]
+fn a_failed_view_update_publishes_no_tip() {
+    use deve_ledger::store::{ViewUpdateFault, with_view_update_fault};
+    run(async {
+        let db = Db::new();
+        // With room for views, making a node updates a resident one.
+        let key = Box::new(DeviceKey::open(&db.config.device_dir).unwrap());
+        let engine = Engine::new(
+            db.store(),
+            db.dir.path(),
+            8 << 20,
+            key,
+            Box::new(|| Some(1)),
+        )
+        .unwrap();
+        let host = db.context.host_key;
+        let session = engine.open_session(host).unwrap();
+        let services = Services {
+            clock: Arc::new(|| Some(1)),
+            hooks: Arc::new(()),
+            log: None,
+            // The first update of a resident document.
+            scope: Some(Box::new(|run| {
+                with_view_update_fault(1, ViewUpdateFault::Io, run)
+            })),
+        };
+        let instance = &db.context.instance.0;
+        let mut worker =
+            Worker::start(engine, session, host, &db.config, instance, services).unwrap();
+        let mut a = db.connect(&worker, 1).await;
+        let grant = db.entry(1, &db.grant(1, Frontier::root()));
+        committed(&a.write(&Call::EntrySubmit(grant)).await);
+        a.disconnect().await;
+        // A new hello takes the author the grant names.
+        let mut a = db.connect(&worker, 2).await;
+        let before = *worker.tip.borrow();
+        assert!(matches!(
+            a.call(&db.command(2, create())).await,
+            Response::Error(Error::StoreIo(_))
+        ));
+        (&mut worker.stopped).await.unwrap();
+        a.disconnect().await;
+        worker.queue.wait_idle().await;
+        assert_eq!(*worker.tip.borrow(), before);
+        assert!(worker.shutdown().is_err());
+    });
+}
+
+/// The host publishes nothing after a failure. A commit that updated its views
+/// and then failed to read its answer has moved core's tip: no stream is woken
+/// for it.
+#[cfg(feature = "testkit")]
+#[test]
+fn a_failed_answer_publishes_no_tip() {
+    run(async {
+        let db = Db::new();
+        let engine = Engine::new(
+            db.store(),
+            db.dir.path(),
+            8 << 20,
+            Box::new(DeviceKey::open(&db.config.device_dir).unwrap()),
+            Box::new(|| Some(1)),
+        )
+        .unwrap();
+        let host = db.context.host_key;
+        let session = engine.open_session(host).unwrap();
+        let services = Services {
+            clock: Arc::new(|| Some(1)),
+            hooks: Arc::new(()),
+            log: None,
+            scope: Some(Box::new(|run| {
+                faults::ANSWER.set(true);
+                run()
+            })),
+        };
+        let instance = &db.context.instance.0;
+        let mut worker =
+            Worker::start(engine, session, host, &db.config, instance, services).unwrap();
+        let mut a = db.connect(&worker, 1).await;
+        let grant = db.entry(1, &db.grant(1, Frontier::root()));
+        committed(&a.write(&Call::EntrySubmit(grant)).await);
+        a.disconnect().await;
+        let mut a = db.connect(&worker, 2).await;
+        let before = *worker.tip.borrow();
+        assert!(matches!(
+            a.call(&db.command(2, create())).await,
+            Response::Error(Error::StoreIo(_))
+        ));
+        (&mut worker.stopped).await.unwrap();
+        a.disconnect().await;
+        worker.queue.wait_idle().await;
+        assert_eq!(*worker.tip.borrow(), before);
+        assert!(worker.shutdown().is_err());
+    });
+}
+
+/// A session that cannot be read again stops the host and takes nothing from
+/// the answer of the commit that was settled before it.
+#[cfg(feature = "testkit")]
+#[test]
+fn a_failed_session_refresh_keeps_the_settled_answer() {
+    run(async {
+        let db = Db::new();
+        let engine = Engine::new(
+            db.store(),
+            db.dir.path(),
+            8 << 20,
+            Box::new(DeviceKey::open(&db.config.device_dir).unwrap()),
+            Box::new(|| Some(1)),
+        )
+        .unwrap();
+        let host = db.context.host_key;
+        let session = engine.open_session(host).unwrap();
+        let (events, mut reached) = tokio::sync::mpsc::unbounded_channel();
+        let services = Services {
+            clock: Arc::new(|| Some(1)),
+            hooks: Arc::new(Events(events)),
+            log: None,
+            scope: Some(Box::new(|run| {
+                faults::REFRESH.set(true);
+                run()
+            })),
+        };
+        let instance = &db.context.instance.0;
+        let mut worker =
+            Worker::start(engine, session, host, &db.config, instance, services).unwrap();
+        let mut a = db.connect(&worker, 1).await;
+        let grant = db.entry(1, &db.grant(1, Frontier::root()));
+        let write = a.write(&Call::EntrySubmit(grant)).await;
+        assert_eq!(committed(&write).op_count, 1);
+        (&mut worker.stopped).await.unwrap();
+        // The connection had the cause before the answer it asked for.
+        let sent: Vec<Point> = std::iter::from_fn(|| reached.try_recv().ok())
+            .filter(|p| matches!(p, Point::Halt(_) | Point::Answer(_)))
+            .collect();
+        assert_eq!(sent, [Point::Halt(1), Point::Answer(1)]);
+        a.disconnect().await;
+        worker.queue.wait_idle().await;
+        assert!(worker.shutdown().is_err());
+    });
+}
+
+/// A failed run of pushes has no answer to come ahead of: every connection has
+/// the cause at once, without a drain.
+#[cfg(feature = "testkit")]
+#[test]
+fn a_failed_run_of_pushes_tells_every_connection() {
+    run(async {
+        let db = Db::new();
+        let engine = Engine::new(
+            db.store(),
+            db.dir.path(),
+            8 << 20,
+            Box::new(DeviceKey::open(&db.config.device_dir).unwrap()),
+            Box::new(|| Some(1)),
+        )
+        .unwrap();
+        let host = db.context.host_key;
+        let session = engine.open_session(host).unwrap();
+        let (events, mut reached) = tokio::sync::mpsc::unbounded_channel();
+        let services = Services {
+            clock: Arc::new(|| Some(1)),
+            hooks: Arc::new(Events(events)),
+            log: None,
+            scope: Some(Box::new(|run| {
+                faults::PULL.set(true);
+                run()
+            })),
+        };
+        let instance = &db.context.instance.0;
+        let mut worker =
+            Worker::start(engine, session, host, &db.config, instance, services).unwrap();
+        let mut idle = db.register(&worker, 1);
+        let mut subscriber = db.connect(&worker, 2).await;
+        let open = Call::StreamOpen(StreamOpen {
+            branch: BranchId::MAIN,
+            scope: Scope::Tree,
+            window_bytes: 2 << 20,
+        });
+        assert!(matches!(
+            subscriber.call(&open).await,
+            Response::Result(Reply::StreamOpen(_))
+        ));
+        (&mut worker.stopped).await.unwrap();
+        let mut told = vec![Point::Halt(1), Point::Halt(2)];
+        while !told.is_empty() {
+            let point = reached.recv().await.expect("the engine tells both");
+            told.retain(|wanted| *wanted != point);
+        }
+        assert!(matches!(
+            idle.try_recv(),
+            Some(server::Completion::Halt(Some(ErrorCode::StoreIo)))
+        ));
+        assert!(idle.try_recv().is_none());
+        worker.queue.send(Job::Closed(1));
+        subscriber.disconnect().await;
+        worker.queue.wait_idle().await;
+        assert!(worker.shutdown().is_err());
+    });
+}
+
+/// The three places that can find the store failed, and one order after each:
+/// every connection has the cause before the greeting's watch says it, before
+/// the host is told to stop and before the next answer.
+#[cfg(feature = "testkit")]
+#[test]
+fn every_failure_is_broadcast_before_it_is_said_elsewhere() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Site {
+        Write,
+        Refresh,
+        Run,
+    }
+    run(async {
+        for site in [Site::Write, Site::Refresh, Site::Run] {
+            let db = Db::new();
+            let mut store = db.store();
+            if site == Site::Write {
+                store.fail_settlement_at(SettlementFault::AfterCommit);
+            }
+            let engine = Engine::new(
+                store,
+                db.dir.path(),
+                8 << 20,
+                Box::new(DeviceKey::open(&db.config.device_dir).unwrap()),
+                Box::new(|| Some(1)),
+            )
+            .unwrap();
+            let host = db.context.host_key;
+            let session = engine.open_session(host).unwrap();
+            let (seen, mut points) = tokio::sync::mpsc::unbounded_channel();
+            let (reached, held) = tokio::sync::oneshot::channel();
+            let (release, gate) = std::sync::mpsc::channel();
+            // The connection that is served is the last the broadcast comes to.
+            let hooks = HoldAt {
+                point: Point::Halt(1),
+                seen,
+                held: Mutex::new(Some((reached, gate))),
+            };
+            let services = Services {
+                clock: Arc::new(|| Some(1)),
+                hooks: Arc::new(hooks),
+                log: None,
+                scope: Some(Box::new(move |run| {
+                    faults::REFRESH.set(site == Site::Refresh);
+                    faults::PULL.set(site == Site::Run);
+                    run()
+                })),
+            };
+            let instance = &db.context.instance.0;
+            let mut worker =
+                Worker::start(engine, session, host, &db.config, instance, services).unwrap();
+            let _idle = db.register(&worker, 2);
+            let mut a = db.connect(&worker, 1).await;
+            let call = match site {
+                Site::Run => Call::StreamOpen(StreamOpen {
+                    branch: BranchId::MAIN,
+                    scope: Scope::Tree,
+                    window_bytes: 2 << 20,
+                }),
+                _ => Call::EntrySubmit(db.entry(1, &db.grant(1, Frontier::root()))),
+            };
+            let failing = tokio::task::spawn_local(async move {
+                let _ = a.client.call(&call).await;
+                a
+            });
+            held.await.unwrap();
+            assert!(worker.hello.borrow().is_ok(), "{site:?}: the watch");
+            assert!(worker.stopped.try_recv().is_err(), "{site:?}: the stop");
+            let answered =
+                std::iter::from_fn(|| points.try_recv().ok()).any(|p| p == Point::Answer(1));
+            assert!(!answered, "{site:?}: the answer");
+            release.send(()).unwrap();
+            (&mut worker.stopped).await.unwrap();
+            failing.await.unwrap().disconnect().await;
+            worker.queue.send(Job::Closed(2));
+            worker.queue.wait_idle().await;
+            assert!(worker.shutdown().is_err());
+        }
+    });
+}

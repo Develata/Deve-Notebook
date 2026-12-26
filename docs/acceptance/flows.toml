@@ -5080,6 +5080,22 @@ tests = [
 ]
 
 [[flows]]
+id = "store_trial_first_cause"
+outcome = "When a command's preparation or trial fails with a storage error and undoing the trial fails too, the store returns the first error, and reopening finds the rows unchanged."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Failures (part 8)"
+quote = "the store returns the first"
+covers = ["fatal"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-ledger/store", "deve-ledger/testkit"]
+tests = [{ binary = "deve-ledger::command", test = "transaction::a_failed_restoration_does_not_replace_the_storage_error_before_it" }]
+
+[[flows]]
 id = "store_open_refusals"
 outcome = "Following one store from an absent database through creation and successive opens, ordinary open and recovery report StoreMissing before creation and leave an empty directory empty; ordinary open reports PinMismatch for the wrong repository and SchemaUnsupported with the found version for an unsupported schema."
 surface = "library"
@@ -5381,6 +5397,22 @@ state = "required"
 mode = "automated"
 lane = "linux+macos"
 tests = [{ binary = "deve::ipc_fatal", test = "ipc_corruption_stop" }]
+
+[[flows]]
+id = "store_redb_corruption"
+outcome = "Corruption that redb finds is named as corruption this crate finds is: the host reports StoreCorrupt to the caller, to the call queued behind it and in both Closes, and the store stops from a read, a page of a stream, an identity read, a rebuild and a commit. A start names it too."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Failures (part 8)"
+quote = "corruption that redb finds, in either of the errors redb wraps it in, is `StoreCorrupt` like this crate's own"
+covers = ["fatal", "StoreCorrupt"]
+state = "required"
+mode = "automated"
+lane = "linux+macos"
+features = ["deve-ledger/store", "deve-ledger/testkit"]
+tests = [{ binary = "deve::ipc_fatal", test = "ipc_redb_corruption_stop" }, { binary = "deve-ledger", test = "store::tests::errors_redb_finds_are_classed_as_its_own" }, { binary = "deve-ledger::command", test = "transaction::corruption_redb_finds_stops_a_commit" }, { binary = "deve-ledger::integrity", test = "checks::corruption_redb_finds_stops_a_rebuild" }, { binary = "deve-ledger::integrity", test = "checks::corruption_redb_finds_stops_an_identity_read" }, { binary = "deve-ledger::command", test = "view_updates::command_view_update_errors_keep_class_and_leave_the_stop_to_the_caller" }, { binary = "deve-ledger::store_reference", test = "store_cases::lifecycle::a_table_of_another_definition_is_corruption" }, { binary = "deve-ledger::store_reference", test = "store_cases::lifecycle::a_file_that_is_no_database_is_corruption" }, { binary = "deve-core::views", test = "streams::a_page_that_fails_ends_like_any_read" }, { binary = "deve::host", test = "a_table_of_another_definition_fails_the_start_as_corruption" }]
 
 [[flows]]
 id = "ipc_stale_socket"
@@ -6655,6 +6687,21 @@ lane = "linux+macos"
 tests = [{ binary = "deve::ipc_streams", test = "ipc_stream_multipart_window" }]
 
 [[flows]]
+id = "ipc_snapshot_first_part"
+outcome = "A subscriber whose client does not acknowledge snapshot.begin still receives the first part, which the host builds within what the begin leaves of the window."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#7c, as built"
+quote = "No end releases `snapshot.begin`'s credit, so the client acknowledges it as it does a part"
+covers = ["subscription-backpressure"]
+state = "required"
+mode = "automated"
+lane = "linux+macos"
+tests = [{ binary = "deve::ipc_streams", test = "ipc_snapshot_first_part_fits_beside_begin" }, { binary = "deve-protocol::streams_io", test = "a_first_part_longer_than_the_begin_leaves_follows_the_begin_ack" }]
+
+[[flows]]
 id = "ipc_next_base_registration_bound"
 outcome = "For a next_base exceeding 524,287 heads, client registration without a host reference gets FrontierTooWide at frontier.begin, while a live host-issued reference resolves the entire version."
 surface = "ipc"
@@ -6758,6 +6805,21 @@ state = "required"
 mode = "automated"
 lane = "linux+macos"
 tests = [{ binary = "deve::entry", test = "ipc_signal_shutdown" }, { binary = "deve::entry", test = "ipc_signal_shutdown_inherited_ignore" }, { binary = "deve::entry", test = "failed_publication_inherited_ignore" }]
+
+[[flows]]
+id = "ipc_drain_takes_no_call"
+outcome = "While the host drains, a connection that already exists has no further call taken: a stream.open gets no answer and starts no stream."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#7c, as built"
+quote = "Once a drain has begun the session takes no message either"
+covers = ["shutdown"]
+state = "required"
+mode = "automated"
+lane = "linux+macos"
+tests = [{ binary = "deve::host", test = "drain_orders_answers_and_unlock" }]
 
 [[flows]]
 id = "cli_runtime_acl"
@@ -7300,7 +7362,7 @@ tests = [{ binary = "deve::ipc_streams", test = "ipc_ack_behind_calls" }]
 
 [[flows]]
 id = "ipc_subscription_limits"
-outcome = "Opening or resuming a stream past the number of streams or the total window is refused with ResourceExhausted:Subscriptions, the open ones go on, and after one closes the same call succeeds."
+outcome = "Opening or resuming a stream past the number of streams or the total window is refused with ResourceExhausted:Subscriptions, the open ones go on, and after one closes the same call succeeds. The client library refuses the call itself at its own number of streams, ended ones not yet taken included."
 surface = "ipc"
 audience = "both"
 phase = "2"
@@ -7311,7 +7373,7 @@ covers = ["O10", "stream.open", "ResourceExhausted:Subscriptions"]
 state = "required"
 mode = "automated"
 lane = "linux+macos"
-tests = [{ binary = "deve::ipc_resume", test = "ipc_subscription_limits" }]
+tests = [{ binary = "deve::ipc_resume", test = "ipc_subscription_limits" }, { binary = "deve-protocol::streams_io", test = "a_subscription_counts_until_its_reset_is_taken" }]
 
 [[flows]]
 id = "ipc_view_update_failure"
@@ -7372,6 +7434,66 @@ state = "required"
 mode = "automated"
 lane = "linux+macos"
 tests = [{ binary = "deve::ipc_fatal", test = "ipc_fatal_blocked_subscriber" }]
+
+[[flows]]
+id = "ipc_fatal_queued_pushes"
+outcome = "When the host stops on a store failure, a connection has the cause ahead of the failing answer: from then on no message of it is taken and no push still queued starts, and it gets a Close with that code."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Failures (part 8)"
+quote = "Publish no event after the cause."
+covers = ["C30", "fatal"]
+state = "required"
+mode = "automated"
+lane = "linux+macos"
+tests = [{ binary = "deve::ipc_fatal", test = "ipc_fatal_drops_queued_pushes" }, { binary = "deve-protocol::protocol", test = "streams::a_failure_stops_every_call_and_every_push" }, { binary = "deve-protocol::driver", test = "a_close_s_reason_is_the_one_known_when_it_was_issued" }, { binary = "deve-protocol::driver", test = "a_fatal_cause_stops_input_ahead_of_the_failing_answer" }, { binary = "deve-protocol::driver", test = "a_fatal_cause_drops_every_push_not_begun" }, { binary = "deve", test = "host::engine::tests::fatal_write_has_unknown_outcome_and_stops_the_queue" }]
+
+[[flows]]
+id = "ipc_fatal_greeting_order"
+outcome = "Wherever the store is found failed, every connection, one registered afterwards included, has the cause before any answer that follows, and a hello that the failure overtakes is answered StoreStopped behind it."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#7c, as built"
+quote = "only then does the watch the greeting reads say the cause and is the host told to stop"
+covers = ["fatal", "shutdown"]
+state = "required"
+mode = "automated"
+lane = "linux+macos"
+tests = [{ binary = "deve", test = "host::engine::tests::a_connection_registered_after_the_failure_is_told_before_its_answer" }, { binary = "deve", test = "host::engine::tests::a_greeting_does_not_tell_of_a_failure_ahead_of_the_engine" }, { binary = "deve", test = "host::engine::tests::a_greeting_that_tells_of_the_failure_comes_behind_the_cause" }, { binary = "deve", test = "host::engine::tests::a_connection_greeted_before_its_registration_is_answered_only_at_hello" }, { binary = "deve", test = "host::engine::tests::finish::every_failure_is_broadcast_before_it_is_said_elsewhere" }]
+
+[[flows]]
+id = "ipc_stop_close_reason"
+outcome = "A Close has the reason that was true when the host issued it, also when the store fails after that, and no answer of a settled write lies behind a Close."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#7c, as built"
+quote = "the driver takes nothing after it"
+covers = ["shutdown", "fatal"]
+state = "required"
+mode = "automated"
+lane = "linux+macos"
+tests = [{ binary = "deve-protocol::driver", test = "a_close_s_reason_is_the_one_known_when_it_was_issued" }, { binary = "deve", test = "host::engine::tests::a_drain_closes_behind_the_answer_of_every_write_it_found" }]
+
+[[flows]]
+id = "protocol_client_ack_order"
+outcome = "A client acknowledges nothing past a version or an event its application has not taken, sends what it owes below that before it gives the next event, one subscription after the other, and frees what a reset or a closed session held."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#7c, as built"
+quote = "an ack never passes what the application still owes"
+covers = ["stream.ack", "deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+tests = [{ binary = "deve-protocol::streams_io", test = "a_plain_ack_does_not_pass_a_version_that_is_not_installed" }, { binary = "deve-protocol::streams_io", test = "an_owed_ack_goes_out_before_the_next_event" }, { binary = "deve-protocol::streams_io", test = "an_owed_ack_goes_to_each_subscription_in_turn" }, { binary = "deve-protocol::streams_io", test = "an_owed_ack_does_not_pass_an_event_that_was_not_taken" }, { binary = "deve-protocol::terminal_memory", test = "a_reset_and_a_closed_session_free_what_they_held" }]
 
 [[flows]]
 id = "ipc_rebind_recovery"
@@ -8685,6 +8807,7 @@ lane = "pr"
 control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Renew the deadline on each fragment and `read_clock` fails." }
 tests = [
     { binary = "deve-protocol::driver", test = "read_clock" },
+    { binary = "deve-protocol", test = "transport::tests::a_message_whose_last_read_ends_late_is_not_taken" },
 ]
 
 [[flows]]

@@ -167,8 +167,9 @@ fn a_failed_fsync_after_the_end_is_a_notice() {
         let told = heard(code, &out);
         assert_eq!((told.exit, told.settled.len()), (0, 0), "{told:?}");
         let why = told.last["notices"]["unsynced"].as_str().unwrap();
-        assert!(!why.contains("result"), "{why}");
-        assert!(why.contains("may still be carried out"), "{why}");
+        // Also if no host has it now: one could take it then.
+        let expected = "a request that was given up may be back after a power loss, and may still be carried out: StateIo";
+        assert!(why.starts_with(expected), "{why}");
         let told = tell(&f, &["doc", "create"], &["--path", "/c"]);
         assert_eq!(told.last["notices"], json!({"orphaned": 0}));
     });
@@ -718,9 +719,9 @@ fn the_path_of_a_record_is_one_line() {
         assert_eq!(said(create()).0, 0);
         let (exit, out, _) = said(create());
         assert_eq!(exit, 1);
-        let last = out.lines().last().unwrap();
-        assert!(last.starts_with("  record /"), "{out}");
-        assert!(last.contains("/st\\n\\tate/rejected/"), "{out}");
+        let mut lines = out.lines();
+        let record = lines.find(|line| line.starts_with("  record /")).unwrap();
+        assert!(record.contains("/st\\n\\tate/rejected/"), "{out}");
         let told = told(create());
         let record = told.own()["record"].as_str().unwrap();
         assert!(fs::exists(record).unwrap(), "for programs it is the path");

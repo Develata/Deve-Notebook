@@ -220,6 +220,14 @@ impl TreeView {
         self.replica.iter()
     }
 
+    /// Borrows the placements from `lower` on, in the same order.
+    pub fn from(
+        &self,
+        lower: std::ops::Bound<NodeId>,
+    ) -> impl Iterator<Item = (NodeId, &TreeEntry)> + '_ {
+        self.replica.range((lower, std::ops::Bound::Unbounded))
+    }
+
     pub(super) fn preview<T: ReadableTable<Key, Value>>(
         &mut self,
         rows: &Rows<T>,

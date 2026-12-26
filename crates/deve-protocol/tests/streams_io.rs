@@ -10,8 +10,22 @@ use deve_protocol::{
     limits::HostLimits,
     server::*,
 };
-use std::{borrow::Cow, future::Future, time::Duration};
-use tokio::{sync::watch, time};
+use std::{
+    borrow::Cow,
+    future::Future,
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    task::{Context as TaskContext, Poll},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    sync::watch,
+    time,
+};
 
 fn run(test: impl Future<Output = ()>) {
     tokio::runtime::Builder::new_current_thread()
@@ -88,13 +102,18 @@ struct Made {
     wide_after: u64,
     /// What each part of a commit inserts.
     text: String,
+    /// The snapshot's part is one byte more than the window leaves beside
+    /// `snapshot.begin`.
+    crowded: bool,
+    /// The bytes of the `snapshot.begin` sent.
+    begin: usize,
 }
 
 impl Made {
     fn answer(&self, completion: Completion) {
         self.tx.send(completion).unwrap();
     }
-    fn page(&self, pull: Pull) -> Page {
+    fn page(&mut self, pull: Pull) -> Page {
         let (subscription, message) = (pull.subscription, pull.message);
         let installs = |at: Position| Some(at.number);
         let encoded = |push: &Push<'_>| Outgoing::Push(push).to_json();
@@ -116,6 +135,7 @@ impl Made {
                     prefix: [0; 32],
                 };
                 let staged = push.staged_bytes();
+                self.begin = encoded(&push).len();
                 let next = Cursor::Snapshot {
                     at,
                     next: SnapshotNext::Start,
@@ -130,7 +150,23 @@ impl Made {
                 staged,
                 ..
             } => {
-                let push = snapshot_text(subscription, message, "ab");
+                let mut push = snapshot_text(subscription, message, "ab");
+                if self.crowded {
+                    let short = encoded(&snapshot_text(subscription, message, "a")).len();
+                    // One byte a scalar, and the run's `len` grows by a digit
+                    // a power of ten.
+                    let want = WINDOW as usize - self.begin + 1;
+                    let mut scalars = want - short;
+                    loop {
+                        push = snapshot_text(subscription, message, &"a".repeat(scalars));
+                        let long = encoded(&push).len();
+                        if long <= want {
+                            break;
+                        }
+                        scalars -= long - want;
+                    }
+                    assert_eq!(encoded(&push).len(), want);
+                }
                 let next = Cursor::Snapshot {
                     at,
                     next: SnapshotNext::End,
@@ -243,6 +279,26 @@ async fn connected_with(
     wide_after: u64,
     text: String,
 ) -> (Client<tokio::io::DuplexStream>, watch::Sender<u64>) {
+    connected_to(parts, wide_after, text, false).await
+}
+
+async fn connected_to(
+    parts: u32,
+    wide_after: u64,
+    text: String,
+    crowded: bool,
+) -> (Client<tokio::io::DuplexStream>, watch::Sender<u64>) {
+    connected_over(parts, wide_after, text, crowded, |io| io).await
+}
+
+/// `wrap` sets the client's end of the transport.
+async fn connected_over<S: AsyncRead + AsyncWrite + Unpin>(
+    parts: u32,
+    wide_after: u64,
+    text: String,
+    crowded: bool,
+    wrap: impl FnOnce(tokio::io::DuplexStream) -> S,
+) -> (Client<S>, watch::Sender<u64>) {
     let limits = HostLimits::default();
     let (near, far) = tokio::io::duplex(64 * 1024);
     let admission = Admission::new(limits.clone()).unwrap();
@@ -254,6 +310,8 @@ async fn connected_with(
         parts,
         wide_after,
         text,
+        crowded,
+        begin: 0,
     };
     let context = Context {
         repo: REPO,
@@ -264,19 +322,11 @@ async fn connected_with(
     };
     let reservation = admission.reserve().unwrap();
     tokio::spawn(serve(far, reservation, context, host, rx.with_tip(seen)));
-    let mut client = Client::connect(near, &limits, REPO, instance())
+    let mut client = Client::connect(wrap(near), &limits, REPO, instance())
         .await
         .unwrap();
-    let hello = Call::Hello(Hello {
-        version: 1,
-        client: ClientInfo {
-            name: "t".into(),
-            version: "1".into(),
-        },
-        required_capabilities: Default::default(),
-    });
     assert!(matches!(
-        client.call(&hello).await.unwrap(),
+        client.call(&hello()).await.unwrap(),
         Response::Result(Reply::Hello(_))
     ));
     (client, tip)
@@ -286,9 +336,11 @@ fn open() -> Call<'static> {
     Call::StreamOpen(StreamOpen {
         branch: BRANCH,
         scope: Scope::Doc(DOC),
-        window_bytes: 2 << 20,
+        window_bytes: WINDOW,
     })
 }
+
+const WINDOW: u32 = 2 << 20;
 
 async fn event(client: &mut Client<tokio::io::DuplexStream>) -> Event {
     time::timeout(Duration::from_secs(5), client.next_event())
@@ -313,8 +365,20 @@ async fn install(client: &mut Client<tokio::io::DuplexStream>, done: &Installabl
 }
 
 async fn quiet(client: &mut Client<tokio::io::DuplexStream>) {
-    let waited = time::timeout(Duration::from_secs(5), client.next_event()).await;
-    assert!(waited.is_err(), "{waited:?}");
+    let waited = client.event_or(time::sleep(Duration::from_secs(5))).await;
+    assert!(matches!(waited, Ok(None)), "{waited:?}");
+}
+
+/// The begin's credit comes back once it is staged, as a part's does: a part
+/// too long to lie beside it follows.
+#[test]
+fn a_first_part_longer_than_the_begin_leaves_follows_the_begin_ack() {
+    run(async {
+        let (mut client, _tip) = connected_to(1, u64::MAX, "c".into(), true).await;
+        client.call(&open()).await.unwrap();
+        let snapshot = installable(&mut client).await;
+        assert_eq!(snapshot.message, 3);
+    });
 }
 
 #[test]
@@ -361,35 +425,37 @@ fn a_version_without_heads_holds_credit_until_it_is_installed() {
         let snapshot = installable(&mut client).await;
         install(&mut client, &snapshot).await;
         tip.send(10).unwrap();
-        // Credit for parts comes back, up to the end of commit 3: two more
-        // commits arrive past it, and no third.
-        let mut held = Vec::new();
-        for number in 2u8..=5 {
-            let commit = installable(&mut client).await;
-            assert_eq!(commit.cursor.0[0], number);
-            held.push(commit);
-        }
+        let two = installable(&mut client).await;
+        assert_eq!(two.cursor.0[0], 2);
+        let three = installable(&mut client).await;
+        assert_eq!(three.cursor.0[0], 3);
+        // Nothing past a version without heads is offered.
         still(&mut client).await;
         // An ack built by hand may name an older cursor than what it consumes:
         // it lifts no hold.
         let by_hand = Call::StreamAck(StreamAck {
             subscription: 1,
-            consumed_message: held[1].message,
-            applied_cursor: Some(held[0].cursor.clone()),
+            consumed_message: three.message,
+            applied_cursor: Some(two.cursor.clone()),
         });
         let reply = client.call(&by_hand).await.unwrap();
         assert!(matches!(reply, Response::Result(Reply::StreamAck(_))));
         still(&mut client).await;
-        // Installing commit 3 frees only up to the end of commit 4, which also
-        // waits for its heads.
-        install(&mut client, &held[0]).await;
+        // Installing an end before the held one lifts nothing either.
+        install(&mut client, &two).await;
         still(&mut client).await;
-        install(&mut client, &held[1]).await;
-        assert_eq!(installable(&mut client).await.cursor.0[0], 6);
-        still(&mut client).await;
-        install(&mut client, &held[2]).await;
-        assert_eq!(installable(&mut client).await.cursor.0[0], 7);
-        still(&mut client).await;
+        // Each install brings the next commit, which holds in its turn.
+        let mut held = three;
+        for number in 4u8..=7 {
+            install(&mut client, &held).await;
+            held = installable(&mut client).await;
+            assert_eq!(held.cursor.0[0], number);
+            let Content::Commit(parts) = &held.content else {
+                panic!("{held:?}")
+            };
+            assert_eq!(parts.len(), 1);
+            still(&mut client).await;
+        }
     });
 }
 
@@ -433,8 +499,8 @@ fn a_wait_that_is_given_up_loses_nothing() {
 
 /// Nothing more for a while.
 async fn still(client: &mut Client<tokio::io::DuplexStream>) {
-    let waited = time::timeout(Duration::from_secs(1), client.next_event()).await;
-    assert!(waited.is_err(), "another event");
+    let waited = client.event_or(time::sleep(Duration::from_secs(1))).await;
+    assert!(matches!(waited, Ok(None)), "another event");
 }
 
 #[test]
@@ -515,27 +581,313 @@ fn installing_in_order_is_accepted_when_heads_are_not_listed() {
         let second = installable(&mut client).await;
         let third = installable(&mut client).await;
         assert_eq!(third.version, version(3, true));
-        let fourth = installable(&mut client).await;
         // Installing in order is accepted: each cursor is still installable.
-        for done in [&snapshot, &second, &third, &fourth] {
+        for done in [&snapshot, &second, &third] {
             install(&mut client, done).await;
         }
+        let fourth = installable(&mut client).await;
+        install(&mut client, &fourth).await;
     });
 }
 
 /// A client session that has opened subscription 1.
-fn subscribed() -> Session {
-    let mut s = Session::new(REPO, instance());
-    let hello = Call::Hello(Hello {
+/// The message a `stream.ack` names, which the wire writes as text or a number.
+fn consumed(call: &serde_json::Value) -> u64 {
+    let value = &call["params"]["consumed_message"];
+    let text = value.as_str().and_then(|text| text.parse().ok());
+    value.as_u64().or(text).expect("a message number")
+}
+
+/// What a host that pushes on its own says before each of its answers, in the
+/// order of the calls.
+async fn scripted(far: tokio::io::DuplexStream, mut answers: impl FnMut(&str) -> Vec<String>) {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{
+        Message,
+        handshake::server::{Request, Response as HttpResponse},
+    };
+    let mut ws = tokio_tungstenite::accept_hdr_async(far, |_: &Request, mut r: HttpResponse| {
+        r.headers_mut()
+            .insert("Sec-WebSocket-Protocol", "deve.v1".parse().unwrap());
+        Ok(r)
+    })
+    .await
+    .unwrap();
+    while let Some(Ok(Message::Text(call))) = ws.next().await {
+        for said in answers(&call) {
+            ws.send(Message::text(said)).await.unwrap();
+        }
+    }
+}
+
+/// The host's side of three resumed streams: one whose commits come one after
+/// another, and two others. `owing` names those of the two that get a part of a
+/// commit before the first of the first's.
+fn three_streams(
+    owing: &'static [u32],
+    said: Arc<Mutex<Vec<(u64, u32)>>>,
+) -> impl FnMut(&str) -> Vec<String> {
+    let mut resumed = 0;
+    let mut ends = 0;
+    move |call: &str| {
+        let value: serde_json::Value = serde_json::from_str(call).unwrap();
+        let id = value["id"].as_str().unwrap().to_string();
+        let result = |reply: &Reply<'_>| Outgoing::Result(&id, reply).to_json();
+        let mut commit = || {
+            ends += 1;
+            Outgoing::Push(&end(ends, 0)).to_json()
+        };
+        match value["method"].as_str().unwrap() {
+            "hello" => vec![result(&greeting())],
+            "stream.resume" => {
+                resumed += 1;
+                vec![result(&Reply::StreamResume(Subscription {
+                    subscription: resumed,
+                    window_bytes: WINDOW,
+                }))]
+            }
+            "repo.status" => {
+                let mut pushes: Vec<String> = owing
+                    .iter()
+                    .map(|&subscription| {
+                        Outgoing::Push(&insert(subscription, 1, 0, "ab")).to_json()
+                    })
+                    .collect();
+                pushes.push(commit());
+                pushes.push(result(&Reply::RepoStatus(RepoStatusResult {
+                    repo: REPO,
+                    instance: instance(),
+                    state: RepoState::Initialized,
+                    readable_versions: vec![1],
+                })));
+                pushes
+            }
+            "stream.ack" => {
+                let subscription = value["params"]["subscription"].as_u64().unwrap() as u32;
+                let message = consumed(&value);
+                said.lock().unwrap().push((message, subscription));
+                let answer = result(&Reply::StreamAck(Empty {}));
+                // The next commit is there before the answer to an install.
+                if subscription == 1 {
+                    vec![commit(), answer]
+                } else {
+                    vec![answer]
+                }
+            }
+            other => panic!("{other}"),
+        }
+    }
+}
+
+/// A stream whose events never stop does not keep another's credit back: what
+/// is owed goes out before an event is offered, one acknowledgement for each
+/// subscription.
+#[test]
+fn an_owed_ack_goes_out_before_the_next_event() {
+    run(async {
+        for owing in [&[2][..], &[2, 3]] {
+            let said = Arc::new(Mutex::new(Vec::new()));
+            let (near, far) = tokio::io::duplex(64 * 1024);
+            let server = tokio::spawn(scripted(far, three_streams(owing, said.clone())));
+            let limits = HostLimits::default();
+            let mut client = Client::connect(near, &limits, REPO, instance())
+                .await
+                .unwrap();
+            client.call(&hello()).await.unwrap();
+            let resume = Call::StreamResume(StreamResume {
+                branch: BRANCH,
+                scope: Scope::Doc(DOC),
+                cursor: Bytes(vec![1]),
+                frontier_fingerprint: version(1, false).fingerprint,
+                window_bytes: WINDOW,
+            });
+            for _ in 0..3 {
+                client.call(&resume).await.unwrap();
+            }
+            let status = Call::RepoStatus(Empty {});
+            client.call(&status).await.unwrap();
+            for round in 0..3 {
+                let done = installable(&mut client).await;
+                assert_eq!(done.subscription, 1);
+                // Both parts were acknowledged before the first event was
+                // given, and nothing is owed after that.
+                let parts: Vec<(u64, u32)> = said
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .copied()
+                    .filter(|&(_, subscription)| subscription != 1)
+                    .collect();
+                let expected: Vec<(u64, u32)> = owing.iter().map(|&s| (1, s)).collect();
+                assert_eq!(parts, expected, "round {round}");
+                install(&mut client, &done).await;
+            }
+            server.abort();
+        }
+    });
+}
+
+/// Nor does a subscription whose parts keep coming keep the others' credit
+/// back: each has one acknowledgement in turn.
+#[test]
+fn an_owed_ack_goes_to_each_subscription_in_turn() {
+    run(async {
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let seen = said.clone();
+        let (near, far) = tokio::io::duplex(64 * 1024);
+        let (mut resumed, mut parts) = (0, 1);
+        let answers = move |call: &str| {
+            let value: serde_json::Value = serde_json::from_str(call).unwrap();
+            let id = value["id"].as_str().unwrap().to_string();
+            let result = |reply: &Reply<'_>| Outgoing::Result(&id, reply).to_json();
+            match value["method"].as_str().unwrap() {
+                "hello" => vec![result(&greeting())],
+                "stream.resume" => {
+                    resumed += 1;
+                    vec![result(&Reply::StreamResume(Subscription {
+                        subscription: resumed,
+                        window_bytes: WINDOW,
+                    }))]
+                }
+                "repo.status" => {
+                    let status = RepoStatusResult {
+                        repo: REPO,
+                        instance: instance(),
+                        state: RepoState::Initialized,
+                        readable_versions: vec![1],
+                    };
+                    vec![
+                        Outgoing::Push(&insert(1, 1, 0, "ab")).to_json(),
+                        Outgoing::Push(&insert(2, 1, 0, "ab")).to_json(),
+                        Outgoing::Push(&Push::CommitEnd(CommitEnd {
+                            subscription: 3,
+                            message: 1,
+                            parts: 0,
+                            cursor: Bytes(vec![1]),
+                            version: version(1, false),
+                        }))
+                        .to_json(),
+                        result(&Reply::RepoStatus(status)),
+                    ]
+                }
+                "stream.ack" => {
+                    let subscription = value["params"]["subscription"].as_u64().unwrap() as u32;
+                    let message = consumed(&value);
+                    seen.lock().unwrap().push((message, subscription));
+                    let answer = result(&Reply::StreamAck(Empty {}));
+                    // The first's next part is there before the answer, so it
+                    // is owed again at once: forty times, then no more.
+                    if subscription == 1 && parts < 40 {
+                        parts += 1;
+                        let next = insert(1, parts, parts as u32 - 1, "ab");
+                        vec![Outgoing::Push(&next).to_json(), answer]
+                    } else {
+                        vec![answer]
+                    }
+                }
+                other => panic!("{other}"),
+            }
+        };
+        let server = tokio::spawn(scripted(far, answers));
+        let limits = HostLimits::default();
+        let mut client = Client::connect(near, &limits, REPO, instance())
+            .await
+            .unwrap();
+        client.call(&hello()).await.unwrap();
+        let resume = Call::StreamResume(StreamResume {
+            branch: BRANCH,
+            scope: Scope::Doc(DOC),
+            cursor: Bytes(vec![1]),
+            frontier_fingerprint: version(1, false).fingerprint,
+            window_bytes: WINDOW,
+        });
+        for _ in 0..3 {
+            client.call(&resume).await.unwrap();
+        }
+        client.call(&Call::RepoStatus(Empty {})).await.unwrap();
+        assert_eq!(installable(&mut client).await.subscription, 3);
+        assert_eq!(*said.lock().unwrap(), [(1, 1), (1, 2)]);
+        server.abort();
+    });
+}
+
+/// Credit past an event that was not taken is not owed yet: the event is given,
+/// and the part after it is acknowledged when it has been.
+#[test]
+fn an_owed_ack_does_not_pass_an_event_that_was_not_taken() {
+    run(async {
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let seen = said.clone();
+        let (near, far) = tokio::io::duplex(64 * 1024);
+        let answers = move |call: &str| {
+            let value: serde_json::Value = serde_json::from_str(call).unwrap();
+            let id = value["id"].as_str().unwrap().to_string();
+            let result = |reply: &Reply<'_>| Outgoing::Result(&id, reply).to_json();
+            let granted = Subscription {
+                subscription: 1,
+                window_bytes: WINDOW,
+            };
+            match value["method"].as_str().unwrap() {
+                "hello" => vec![result(&greeting())],
+                "stream.resume" => vec![result(&Reply::StreamResume(granted))],
+                "repo.status" => {
+                    let status = RepoStatusResult {
+                        repo: REPO,
+                        instance: instance(),
+                        state: RepoState::Initialized,
+                        readable_versions: vec![1],
+                    };
+                    vec![
+                        Outgoing::Push(&end(1, 0)).to_json(),
+                        Outgoing::Push(&insert(1, 2, 0, "ab")).to_json(),
+                        result(&Reply::RepoStatus(status)),
+                    ]
+                }
+                "stream.ack" => {
+                    let message = consumed(&value);
+                    seen.lock().unwrap().push(message);
+                    vec![result(&Reply::StreamAck(Empty {}))]
+                }
+                other => panic!("{other}"),
+            }
+        };
+        let server = tokio::spawn(scripted(far, answers));
+        let limits = HostLimits::default();
+        let mut client = Client::connect(near, &limits, REPO, instance())
+            .await
+            .unwrap();
+        client.call(&hello()).await.unwrap();
+        let resume = Call::StreamResume(StreamResume {
+            branch: BRANCH,
+            scope: Scope::Doc(DOC),
+            cursor: Bytes(vec![1]),
+            frontier_fingerprint: version(1, false).fingerprint,
+            window_bytes: WINDOW,
+        });
+        client.call(&resume).await.unwrap();
+        client.call(&Call::RepoStatus(Empty {})).await.unwrap();
+        let done = installable(&mut client).await;
+        assert_eq!(done.message, 1);
+        assert!(said.lock().unwrap().is_empty());
+        quiet(&mut client).await;
+        assert_eq!(*said.lock().unwrap(), [2]);
+        server.abort();
+    });
+}
+
+fn hello() -> Call<'static> {
+    Call::Hello(Hello {
         version: 1,
         client: ClientInfo {
             name: "t".into(),
             version: "1".into(),
         },
         required_capabilities: Default::default(),
-    });
-    s.start(&hello).unwrap();
-    let greeting = Reply::Hello(HelloResult {
+    })
+}
+
+fn greeting() -> Reply<'static> {
+    Reply::Hello(HelloResult {
         repo: REPO,
         instance: instance(),
         host_key: HOST,
@@ -544,8 +896,13 @@ fn subscribed() -> Session {
         version: 1,
         capabilities: Default::default(),
         limits: HostLimits::default().wire,
-    });
-    s.receive(&Outgoing::Result("1", &greeting).to_json())
+    })
+}
+
+fn subscribed() -> Session {
+    let mut s = Session::new(REPO, instance());
+    s.start(&hello()).unwrap();
+    s.receive(&Outgoing::Result("1", &greeting()).to_json())
         .unwrap();
     s.start(&open()).unwrap();
     let granted = Reply::StreamOpen(Subscription {
@@ -676,4 +1033,440 @@ fn a_reset_drops_what_was_staged() {
         })
     );
     assert!(feed(&mut s, &snapshot_text(1, 3, "ab")).is_err());
+}
+
+/// The client's end of a transport that can stop giving bytes, and counts
+/// those it took.
+#[derive(Clone, Default)]
+struct Flow {
+    left: Arc<Mutex<Option<usize>>>,
+    sent: Arc<AtomicUsize>,
+}
+
+struct Stalls {
+    io: tokio::io::DuplexStream,
+    flow: Flow,
+}
+
+impl AsyncRead for Stalls {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let Some(left) = *self.flow.left.lock().unwrap() else {
+            return Pin::new(&mut self.io).poll_read(cx, buf);
+        };
+        if left == 0 {
+            return Poll::Pending;
+        }
+        let mut few = vec![0; left.min(buf.remaining())];
+        let mut read = ReadBuf::new(&mut few);
+        std::task::ready!(Pin::new(&mut self.io).poll_read(cx, &mut read))?;
+        let got = read.filled().len();
+        buf.put_slice(read.filled());
+        *self.flow.left.lock().unwrap() = Some(left - got);
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for Stalls {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        data: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let taken = std::task::ready!(Pin::new(&mut self.io).poll_write(cx, data))?;
+        self.flow.sent.fetch_add(taken, Ordering::Relaxed);
+        Poll::Ready(Ok(taken))
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
+/// A wait for a push that runs into its read deadline, or that is dropped
+/// with a message half read, takes the connection with it: nothing more is
+/// sent on it (`2-p6-wire.md`, "Deadlines").
+#[test]
+fn a_wait_that_fails_or_is_dropped_takes_the_connection() {
+    run(async {
+        for dropped in [false, true] {
+            let flow = Flow::default();
+            let held = flow.clone();
+            let (mut client, tip) = connected_over(1, u64::MAX, "c".into(), false, |io| Stalls {
+                io,
+                flow: held,
+            })
+            .await;
+            client.call(&open()).await.unwrap();
+            let Event::Installable(snapshot) = client.next_event().await.unwrap() else {
+                panic!("a snapshot first")
+            };
+            assert!(client.installed(&snapshot).await.is_ok());
+            // Nothing is owed any more.
+            let wait = time::sleep(Duration::from_secs(1));
+            assert!(client.event_or(wait).await.unwrap().is_none());
+            *flow.left.lock().unwrap() = Some(5);
+            tip.send(2).unwrap();
+            if dropped {
+                let waited = time::timeout(Duration::from_secs(1), client.next_event()).await;
+                assert!(waited.is_err(), "{waited:?}");
+            } else {
+                let waited = client.next_event().await;
+                assert!(waited.is_err(), "{waited:?}");
+            }
+            assert_eq!(*flow.left.lock().unwrap(), Some(0));
+            let sent = flow.sent.load(Ordering::Relaxed);
+            let close = Call::StreamClose(StreamClose { subscription: 1 });
+            let after = client.call(&close).await;
+            assert!(matches!(after, Err(Failure::State)), "{dropped}: {after:?}");
+            assert_eq!(flow.sent.load(Ordering::Relaxed), sent);
+        }
+    });
+}
+
+/// A wait that is dropped while an acknowledgement is on its way takes the
+/// connection, and nothing that was staged by then is offered.
+#[test]
+fn a_dropped_wait_offers_nothing_that_was_staged() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{
+        Message,
+        handshake::server::{Request, Response as HttpResponse},
+    };
+    run(async {
+        let (near, far) = tokio::io::duplex(64 * 1024);
+        // A host that never answers the acknowledgement of `snapshot.begin`,
+        // and sends the whole of an empty snapshot before it would.
+        let server = tokio::spawn(async move {
+            let mut ws =
+                tokio_tungstenite::accept_hdr_async(far, |_: &Request, mut r: HttpResponse| {
+                    r.headers_mut()
+                        .insert("Sec-WebSocket-Protocol", "deve.v1".parse().unwrap());
+                    Ok(r)
+                })
+                .await
+                .unwrap();
+            let granted = Reply::StreamOpen(Subscription {
+                subscription: 1,
+                window_bytes: WINDOW,
+            });
+            let begin = Push::SnapshotBegin(SnapshotBegin {
+                subscription: 1,
+                message: 1,
+                version: version(1, false),
+            });
+            let end = Push::SnapshotEnd(SnapshotEnd {
+                subscription: 1,
+                message: 2,
+                parts: 0,
+                bytes: begin.staged_bytes(),
+                cursor: Bytes(vec![1]),
+                fingerprint: version(1, false).fingerprint,
+            });
+            for said in [
+                vec![Outgoing::Result("1", &greeting()).to_json()],
+                vec![
+                    Outgoing::Result("2", &granted).to_json(),
+                    Outgoing::Push(&begin).to_json(),
+                ],
+                vec![Outgoing::Push(&end).to_json()],
+            ] {
+                assert!(ws.next().await.unwrap().unwrap().is_text());
+                for text in said {
+                    ws.send(Message::text(text)).await.unwrap();
+                }
+            }
+            ws.next().await;
+        });
+        let limits = HostLimits::default();
+        let mut client = Client::connect(near, &limits, REPO, instance())
+            .await
+            .unwrap();
+        client.call(&hello()).await.unwrap();
+        client.call(&open()).await.unwrap();
+        let waited = time::timeout(Duration::from_secs(1), client.next_event()).await;
+        assert!(waited.is_err(), "{waited:?}");
+        let after = client.next_event().await;
+        assert!(matches!(after, Err(Failure::State)), "{after:?}");
+        server.abort();
+    });
+}
+
+/// A commit of no visible change.
+fn end(message: u64, parts: u32) -> Push<'static> {
+    Push::CommitEnd(CommitEnd {
+        subscription: 1,
+        message,
+        parts,
+        cursor: Bytes(vec![message as u8]),
+        version: version(1, false),
+    })
+}
+
+/// The snapshot of an empty document whose version lists no heads: messages 1
+/// and 2, after which the subscription holds.
+fn wide_snapshot() -> Session {
+    let mut s = subscribed();
+    let begin = Push::SnapshotBegin(SnapshotBegin {
+        subscription: 1,
+        message: 1,
+        version: version(1, true),
+    });
+    let end = Push::SnapshotEnd(SnapshotEnd {
+        subscription: 1,
+        message: 2,
+        parts: 0,
+        bytes: begin.staged_bytes(),
+        cursor: Bytes(vec![1]),
+        fingerprint: version(1, true).fingerprint,
+    });
+    feed(&mut s, &begin).unwrap();
+    feed(&mut s, &end).unwrap();
+    s
+}
+
+fn installables(s: &mut Session) -> Vec<u64> {
+    std::iter::from_fn(|| s.event())
+        .map(|event| match event {
+            Event::Installable(done) => done.message,
+            Event::Reset { .. } => 0,
+        })
+        .collect()
+}
+
+/// A caller without [Client] installs through the session, and only the held
+/// end releases what follows it.
+#[test]
+fn a_session_releases_a_held_end_once_installed() {
+    let mut s = wide_snapshot();
+    feed(&mut s, &end(3, 0)).unwrap();
+    let Some(Event::Installable(snapshot)) = s.event() else {
+        panic!("the held snapshot")
+    };
+    assert!(s.event().is_none());
+    // An earlier end, installed again, releases nothing.
+    let older = Installable {
+        subscription: 1,
+        message: 1,
+        version: version(1, false),
+        cursor: Bytes(vec![1]),
+        content: Content::Snapshot(Vec::new()),
+    };
+    for (id, done, released) in [("3", &older, vec![]), ("4", &snapshot, vec![3])] {
+        let sent = s.installed(done).unwrap();
+        assert!(sent.contains("stream.ack"), "{sent}");
+        let answered = Outgoing::Result(id, &Reply::StreamAck(Empty {})).to_json();
+        assert!(s.receive(&answered).unwrap().is_some());
+        assert_eq!(installables(&mut s), released, "{id}");
+    }
+}
+
+/// An ended subscription counts until its reset has been taken, so that what
+/// is kept of ended ones stays within the limit.
+#[test]
+fn a_subscription_counts_until_its_reset_is_taken() {
+    let mut s = subscribed();
+    let limit = HostLimits::default().subscriptions;
+    // Each subscription brings a whole snapshot and then its reset, and
+    // nothing is taken. Calls are numbered from 3 after `subscribed`.
+    for id in 1..=limit {
+        if id > 1 {
+            s.start(&open()).unwrap();
+            let granted = Reply::StreamOpen(Subscription {
+                subscription: id,
+                window_bytes: WINDOW,
+            });
+            let call = (id + 1).to_string();
+            s.receive(&Outgoing::Result(&call, &granted).to_json())
+                .unwrap();
+        }
+        let begin = Push::SnapshotBegin(SnapshotBegin {
+            subscription: id,
+            message: 1,
+            version: version(1, false),
+        });
+        let end = Push::SnapshotEnd(SnapshotEnd {
+            subscription: id,
+            message: 2,
+            parts: 0,
+            bytes: begin.staged_bytes(),
+            cursor: Bytes(vec![1]),
+            fingerprint: version(1, false).fingerprint,
+        });
+        let reset = Push::StreamReset(StreamReset {
+            subscription: id,
+            message: 3,
+            code: ErrorCode::CursorInvalidEvicted,
+            detail: SnapshotLimit { limit: None },
+        });
+        for push in [begin, end, reset] {
+            feed(&mut s, &push).unwrap();
+        }
+    }
+    let resume = Call::StreamResume(StreamResume {
+        branch: BRANCH,
+        scope: Scope::Doc(DOC),
+        cursor: Bytes(vec![1]),
+        frontier_fingerprint: version(1, false).fingerprint,
+        window_bytes: WINDOW,
+    });
+    for call in [open(), resume] {
+        let refused = s.start(&call);
+        assert!(matches!(refused, Err(Failure::State)), "{refused:?}");
+    }
+    // Closing an ended subscription gives it up: its reset and its place go.
+    let close = Call::StreamClose(StreamClose { subscription: 2 });
+    s.start(&close).unwrap();
+    let closed = Reply::StreamClose(Empty {});
+    let call = (limit + 2).to_string();
+    s.receive(&Outgoing::Result(&call, &closed).to_json())
+        .unwrap();
+    s.start(&open()).unwrap();
+    // Each reset is all that is left of its subscription.
+    let offered: Vec<(bool, u32)> = std::iter::from_fn(|| s.event())
+        .map(|event| match event {
+            Event::Installable(done) => (false, done.subscription),
+            Event::Reset { subscription, .. } => (true, subscription),
+        })
+        .collect();
+    let ended = (1..=limit).filter(|&id| id != 2).map(|id| (true, id));
+    assert_eq!(offered, ended.collect::<Vec<_>>());
+}
+
+/// A caller of the bare session cannot acknowledge past what it has not taken,
+/// so the host cannot be drawn past a window of it.
+#[test]
+fn an_ack_does_not_pass_an_event_that_was_not_taken() {
+    let ack = |message| {
+        Call::StreamAck(StreamAck {
+            subscription: 1,
+            consumed_message: message,
+            applied_cursor: None,
+        })
+    };
+    let answer = |s: &mut Session, id: &str| {
+        let answered = Outgoing::Result(id, &Reply::StreamAck(Empty {})).to_json();
+        assert!(s.receive(&answered).unwrap().is_some());
+    };
+    let mut s = subscribed();
+    // An empty snapshot, messages 1 and 2, and one commit of one part.
+    let begin = Push::SnapshotBegin(SnapshotBegin {
+        subscription: 1,
+        message: 1,
+        version: version(1, false),
+    });
+    let snapshot = Push::SnapshotEnd(SnapshotEnd {
+        subscription: 1,
+        message: 2,
+        parts: 0,
+        bytes: begin.staged_bytes(),
+        cursor: Bytes(vec![1]),
+        fingerprint: version(1, false).fingerprint,
+    });
+    feed(&mut s, &begin).unwrap();
+    // What is still being staged is acknowledged as before.
+    s.start(&ack(1)).unwrap();
+    answer(&mut s, "3");
+    for push in [snapshot, insert(1, 3, 0, "a"), end(4, 1)] {
+        feed(&mut s, &push).unwrap();
+    }
+    // The end that was not taken may be acknowledged, nothing after it.
+    for message in [3, 4] {
+        let refused = s.start(&ack(message));
+        assert!(matches!(refused, Err(Failure::State)), "{refused:?}");
+    }
+    s.start(&ack(2)).unwrap();
+    answer(&mut s, "4");
+    // Taking it moves the limit to the next end.
+    assert!(matches!(s.event(), Some(Event::Installable(done)) if done.message == 2));
+    assert!(matches!(s.start(&ack(5)), Err(Failure::State)));
+    s.start(&ack(4)).unwrap();
+    answer(&mut s, "5");
+}
+
+/// A plain acknowledgement does not pass a version that waits for its heads
+/// either: the host would be drawn past the one window the client can keep.
+#[test]
+fn a_plain_ack_does_not_pass_a_version_that_is_not_installed() {
+    let ack = |message| {
+        Call::StreamAck(StreamAck {
+            subscription: 1,
+            consumed_message: message,
+            applied_cursor: None,
+        })
+    };
+    let answer = |s: &mut Session, id: &str| {
+        let answered = Outgoing::Result(id, &Reply::StreamAck(Empty {})).to_json();
+        assert!(s.receive(&answered).unwrap().is_some());
+    };
+    let mut s = wide_snapshot();
+    let Some(Event::Installable(done)) = s.event() else {
+        panic!("the snapshot");
+    };
+    let text = "x".repeat(900 << 10);
+    for message in 3..5 {
+        feed(&mut s, &insert(1, message, message as u32 - 3, &text)).unwrap();
+    }
+    for message in [3, 4] {
+        let refused = s.start(&ack(message));
+        assert!(matches!(refused, Err(Failure::State)), "{refused:?}");
+    }
+    // The end itself is given back, and with it the host's credit up to one
+    // window past it, which the client can keep.
+    s.start(&ack(done.message)).unwrap();
+    answer(&mut s, "3");
+    feed(&mut s, &insert(1, 5, 2, &"y".repeat(100 << 10))).unwrap();
+    // Installing releases what was kept.
+    s.installed(&done).unwrap();
+    answer(&mut s, "4");
+    feed(&mut s, &end(6, 3)).unwrap();
+    assert_eq!(installables(&mut s), [6]);
+}
+
+/// A session that is closed offers nothing that was staged.
+#[test]
+fn a_closed_session_offers_nothing() {
+    let mut s = wide_snapshot();
+    // Messages 1 and 2 are a whole snapshot; 3 is missing.
+    assert!(feed(&mut s, &insert(1, 4, 0, "ab")).is_err() && s.closed());
+    assert!(s.event().is_none());
+}
+
+/// What follows a version without heads is kept as it came, up to the window:
+/// more is the host's fault, and a reset needs no install.
+#[test]
+fn what_follows_a_held_end_is_bounded_and_a_reset_passes_it() {
+    let mut s = wide_snapshot();
+    feed(&mut s, &insert(1, 3, 0, "ab")).unwrap();
+    feed(&mut s, &end(4, 1)).unwrap();
+    assert_eq!(installables(&mut s), [2]);
+    let reset = Push::StreamReset(StreamReset {
+        subscription: 1,
+        message: 5,
+        code: ErrorCode::CursorInvalidEvicted,
+        detail: SnapshotLimit { limit: None },
+    });
+    feed(&mut s, &reset).unwrap();
+    assert_eq!(installables(&mut s), [0]);
+    assert!(!s.closed());
+
+    // The window granted is 2 MiB.
+    let mut s = wide_snapshot();
+    let text = "x".repeat(900 << 10);
+    for message in 3..5 {
+        feed(&mut s, &insert(1, message, message as u32 - 3, &text)).unwrap();
+    }
+    assert!(feed(&mut s, &insert(1, 5, 2, &text)).is_err() && s.closed());
+
+    // The numbers are checked as the pushes arrive.
+    let mut s = wide_snapshot();
+    assert!(feed(&mut s, &insert(1, 4, 0, "ab")).is_err() && s.closed());
 }

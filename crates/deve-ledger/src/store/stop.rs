@@ -1,6 +1,6 @@
 //! A read may stop the store while a write is finishing.
 
-use super::{Result, StoreError};
+use super::{ErrorClass, Result, StoreError};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Default)]
@@ -21,7 +21,7 @@ impl Stop {
     }
 
     pub(super) fn read_result<T>(&self, result: Result<T>) -> Result<T> {
-        self.set_if(matches!(result, Err(StoreError::StoreCorrupt(_))));
+        self.set_if(matches!(&result, Err(error) if error.class() == ErrorClass::Corrupt));
         result
     }
 }

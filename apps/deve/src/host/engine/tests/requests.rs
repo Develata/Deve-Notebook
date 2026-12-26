@@ -278,38 +278,61 @@ fn corrupt_inline_page_stops_both_reads_without_a_write_outcome() {
             store
                 .test_edit_raw_row("request_chunks", &key.chunk_key(Section::Ops, 0), None)
                 .unwrap();
-            let mut worker = db.start(db.engine(store), Arc::new(|| Some(1)), Arc::new(()));
+            // A write holds the engine until both reads are queued: a call
+            // sent after the cause is not taken.
+            let (clock, running, release) = held_clock();
+            let (events, mut reached) = tokio::sync::mpsc::unbounded_channel();
+            let mut worker = db.start(db.engine(store), clock, Arc::new(Events(events)));
             let mut peer = db.connect(&worker, 1).await;
             let mut other = db.connect(&worker, 2).await;
-            let status = Call::RequestStatus(RequestStatus {
-                request_id: key.request_id,
-                digest: record.digest,
+            let mut holder = db.connect(&worker, 3).await;
+            let write = Call::EntrySubmit(db.entry(2, &db.grant(2, Frontier::root())));
+            let held = tokio::task::spawn_local(async move {
+                committed(&holder.write(&write).await);
+                holder
             });
-            let detail = Call::RequestDetail(RequestDetail {
-                request_id: key.request_id,
-                digest: record.digest,
-                fingerprint,
-                section: 1,
-                page: 0,
-            });
-            let (first, second) = if status_first {
-                (&status, &detail)
-            } else {
-                (&detail, &status)
+            running.await.unwrap();
+            while reached.try_recv().is_ok() {}
+            let read = |status: bool| {
+                if status {
+                    Call::RequestStatus(RequestStatus {
+                        request_id: key.request_id,
+                        digest: record.digest,
+                    })
+                } else {
+                    Call::RequestDetail(RequestDetail {
+                        request_id: key.request_id,
+                        digest: record.digest,
+                        fingerprint,
+                        section: 1,
+                        page: 0,
+                    })
+                }
             };
-            assert!(matches!(
-                peer.call(first).await,
-                Response::Error(Error::StoreCorrupt(FatalDetail { outcome: None }))
-            ));
+            let (first, second) = (read(status_first), read(!status_first));
+            let first = tokio::task::spawn_local(async move {
+                assert!(matches!(
+                    peer.call(&first).await,
+                    Response::Error(Error::StoreCorrupt(FatalDetail { outcome: None }))
+                ));
+                peer
+            });
+            assert_eq!(reached.recv().await, Some(Point::Queued));
+            let second = tokio::task::spawn_local(async move {
+                assert!(matches!(
+                    other.call(&second).await,
+                    Response::Error(Error::StoreStopped(StopCause {
+                        cause: ErrorCode::StoreCorrupt
+                    }))
+                ));
+                other
+            });
+            assert_eq!(reached.recv().await, Some(Point::Queued));
+            release.send(()).unwrap();
+            held.await.unwrap().disconnect().await;
+            first.await.unwrap().disconnect().await;
+            second.await.unwrap().disconnect().await;
             (&mut worker.stopped).await.unwrap();
-            assert!(matches!(
-                other.call(second).await,
-                Response::Error(Error::StoreStopped(StopCause {
-                    cause: ErrorCode::StoreCorrupt
-                }))
-            ));
-            peer.disconnect().await;
-            other.disconnect().await;
             worker.queue.wait_idle().await;
             assert!(matches!(
                 worker.shutdown(),

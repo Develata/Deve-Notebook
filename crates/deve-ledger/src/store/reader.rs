@@ -244,6 +244,10 @@ impl Reader {
     /// escape the closure, so a caller releases it before sending a page.
     /// Closing or dropping the store inside this closure on the same thread
     /// deadlocks.
+    ///
+    /// A store error must come back as the closure's error. Whether the store
+    /// stops is judged from what the closure returns, so an error that is kept
+    /// inside its value stops nothing.
     pub fn at_cut<T>(&self, read: impl for<'cut> FnOnce(ReadCut<'cut>) -> Result<T>) -> Result<T> {
         self.read(|rows| {
             read(ReadCut {

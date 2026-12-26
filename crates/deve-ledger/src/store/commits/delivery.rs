@@ -1,7 +1,8 @@
 //! Visible heads at a delivery prefix and the single-row transition (P6 N1).
 
 use super::{
-    Admission, CommitInfo, DeliveryPosition, LiveCutInvalid, raw_heads, validate, visit_delivery,
+    Admission, CommitInfo, DeliveryPosition, DeliveryState, LiveCutInvalid, raw_heads, validate,
+    visit_delivery,
 };
 use crate::State;
 use crate::store::disk::{self, ReadRows, Tab};
@@ -22,10 +23,104 @@ pub struct DeliveryHeads {
     affected: HashMap<[u8; 49], Vec<usize>>,
 }
 
+/// The visible heads of `groups` at `at`, a position the snapshot of `rows`
+/// serves, whose tip is `tip`.
+fn heads_at(
+    rows: &ReadRows,
+    at: DeliveryPosition,
+    tip: u64,
+    groups: &[(Target, BranchId)],
+) -> Result<DeliveryHeads> {
+    let mut affected = HashMap::<_, Vec<usize>>::new();
+    for (slot, &(target, branch)) in groups.iter().enumerate() {
+        if crate::views::has_view(target) {
+            affected
+                .entry(disk::heads_prefix(target, branch))
+                .or_default()
+                .push(slot);
+            if branch != BranchId::MAIN {
+                affected
+                    .entry(disk::heads_prefix(target, BranchId::MAIN))
+                    .or_default()
+                    .push(slot);
+            }
+        }
+    }
+    let raw = raw_heads(rows, affected.keys().copied(), at, tip)?;
+    let query = Query::new(rows, Index::R);
+    let mut heads = Vec::<Frontier>::with_capacity(groups.len());
+    for &(target, branch) in groups {
+        let key = disk::heads_prefix(target, branch);
+        let Some(own) = raw.get(&key) else {
+            heads.push(Frontier::root()); // Governance has no branch view.
+            continue;
+        };
+        if branch == BranchId::MAIN {
+            heads.push(own.clone());
+            continue;
+        }
+        let first = affected[&key][0];
+        if first < heads.len() {
+            heads.push(heads[first].clone());
+            continue;
+        }
+        let main = &raw[&disk::heads_prefix(target, BranchId::MAIN)];
+        let mut visible = own.iter().copied().collect::<Vec<_>>();
+        'main: for &id in main.iter() {
+            for &proposal in own.iter() {
+                if query.head_covers(proposal, id)? {
+                    continue 'main;
+                }
+            }
+            visible.push(id);
+        }
+        heads.push(visible.into_iter().collect());
+    }
+    Ok(DeliveryHeads {
+        position: at,
+        heads,
+        affected,
+    })
+}
+
+/// A bound on what a set of heads holds on the heap: the nodes of a B-tree of
+/// its names at their emptiest, spare room included. It describes the pinned
+/// toolchain's std, and a test holds it against the allocator.
+pub fn frontier_heap_bytes(set: &Frontier) -> usize {
+    if set.is_empty() {
+        return 0;
+    }
+    // The parent pointer, two `u16` and eleven names.
+    let leaf = (12 + 11 * size_of::<OpId>()).next_multiple_of(8);
+    let nodes = 1 + (set.len() - 1) / 5;
+    let inner = match nodes {
+        1 => 0,
+        _ => 1 + nodes.saturating_sub(3) / 6,
+    };
+    nodes * leaf + inner * 12 * size_of::<usize>()
+}
+
 impl DeliveryHeads {
     /// The applied delivery prefix.
     pub fn position(&self) -> DeliveryPosition {
         self.position
+    }
+
+    /// A bound on what this holds on the heap: the sets, their list and the
+    /// index of the groups they follow.
+    pub fn heap_bytes(&self) -> usize {
+        let sets: usize = self.heads.iter().map(frontier_heap_bytes).sum();
+        // The index loses no entry: a table keeps one bucket in eight empty,
+        // one in the smallest.
+        let index = match self.affected.capacity() {
+            0 => 0,
+            n => {
+                let buckets = if n < 8 { n + 1 } else { n / 7 * 8 };
+                (buckets * size_of::<([u8; 49], Vec<usize>)>()).next_multiple_of(16) + buckets + 16
+            }
+        };
+        let slots: usize = self.affected.values().map(Vec::capacity).sum();
+        sets + index + slots * size_of::<usize>() + self.heads.capacity() * size_of::<Frontier>()
     }
 
     /// One visible head set per requested (target, branch), in input order.
@@ -53,60 +148,24 @@ impl Reader {
         groups: &[(Target, BranchId)],
     ) -> Result<std::result::Result<DeliveryHeads, LiveCutInvalid>> {
         self.read(|rows| {
-            let tip = match validate(rows, at)? {
-                Ok(tip) => tip,
-                Err(reason) => return Ok(Err(reason)),
+            Ok(match validate(rows, at)? {
+                Ok(tip) => Ok(heads_at(rows, at, tip, groups)?),
+                Err(reason) => Err(reason),
+            })
+        })
+    }
+
+    /// Open visible heads at the latest position: the position and the heads
+    /// come from one committed snapshot.
+    pub fn delivery_tip_heads(&self, groups: &[(Target, BranchId)]) -> Result<DeliveryHeads> {
+        self.read(|rows| {
+            let state = DeliveryState::read(rows)?;
+            let at = DeliveryPosition {
+                generation: state.generation,
+                number: state.tip,
+                fingerprint: state.fingerprint(rows, state.tip)?,
             };
-            let mut affected = HashMap::<_, Vec<usize>>::new();
-            for (slot, &(target, branch)) in groups.iter().enumerate() {
-                if crate::views::has_view(target) {
-                    affected
-                        .entry(disk::heads_prefix(target, branch))
-                        .or_default()
-                        .push(slot);
-                    if branch != BranchId::MAIN {
-                        affected
-                            .entry(disk::heads_prefix(target, BranchId::MAIN))
-                            .or_default()
-                            .push(slot);
-                    }
-                }
-            }
-            let raw = raw_heads(rows, affected.keys().copied(), at, tip)?;
-            let query = Query::new(rows, Index::R);
-            let mut heads = Vec::<Frontier>::with_capacity(groups.len());
-            for &(target, branch) in groups {
-                let key = disk::heads_prefix(target, branch);
-                let Some(own) = raw.get(&key) else {
-                    heads.push(Frontier::root()); // Governance has no branch view.
-                    continue;
-                };
-                if branch == BranchId::MAIN {
-                    heads.push(own.clone());
-                    continue;
-                }
-                let first = affected[&key][0];
-                if first < heads.len() {
-                    heads.push(heads[first].clone());
-                    continue;
-                }
-                let main = &raw[&disk::heads_prefix(target, BranchId::MAIN)];
-                let mut visible = own.iter().copied().collect::<Vec<_>>();
-                'main: for &id in main.iter() {
-                    for &proposal in own.iter() {
-                        if query.head_covers(proposal, id)? {
-                            continue 'main;
-                        }
-                    }
-                    visible.push(id);
-                }
-                heads.push(visible.into_iter().collect());
-            }
-            Ok(Ok(DeliveryHeads {
-                position: at,
-                heads,
-                affected,
-            }))
+            heads_at(rows, at, state.tip, groups)
         })
     }
 

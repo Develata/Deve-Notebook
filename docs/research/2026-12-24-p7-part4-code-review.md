@@ -11,7 +11,7 @@ A test in the last column fails when its fix is taken back. That was tried for e
 | # | Finding | Answer | Test |
 |---|---|---|---|
 | B01 | A write had committed, its receipt was given and its entry gone. When the last line then could not be written, the exit was 1, which says that running it again is safe. | The receipt decides: 0, or 1 for a rejection | `a_result_that_was_given_decides_the_exit` |
-| B02 | The same after a last fsync that failed: exit 3 for an entry that is gone. | **With the owner,** since the text has a gap. Built as recommended: the receipt decides, and the failed fsync is the notice `unsynced`. It is one place, `Step::SyncGone` in `journal/mod.rs`. | `a_failed_fsync_after_the_end_is_a_notice` |
+| B02 | The same after a last fsync that failed: exit 3 for an entry that is gone. | The text had a gap, which D116 closed as it was built: the receipt decides, and the failed fsync is the notice `unsynced`. It is one place, `Step::SyncGone` in `journal/mod.rs`. | `a_failed_fsync_after_the_end_is_a_notice` |
 | B03 | The deadline began after the start and was not looked at before the entry got its name. A `--deadline-ms` over 30 s did not bound the wait for a lock. | It counts from the command's start, and the clock is read right before the link and before the send. An explicit one is the only bound of a wait for a lock. | `a_deadline_that_passes_at_the_files`, `a_rerun_waits_half_a_minute_in_all` (heavy) |
 | B04 | `doc edit --file` published an entry that this version's host always refuses, and that nothing could settle. | One constant of the library, `host::WHOLE_TEXT`, says whether the host takes a whole text, and the CLI's check reads it. Until P6 part 9 it is false, and `--file` ends with exit 2 before anything is published. | `a_wrong_input_contacts_nobody` |
 | B05 | One ID stood for "not looked up yet". A user who names it passed the guard. | An option says it. The ID in the request is only a filler until then. | `an_id_is_known_whatever_it_is_and_a_path_is_not` |
@@ -103,7 +103,7 @@ A test in the last column fails when its fix is taken back.
 |---|---|---|
 | 1, 2 | The directory of `--output`, or the temporary file in it, is exchanged while the command waits. | Who can write a directory can also replace the finished file, so no check of ours would keep the result. The stated assumption names another user who may write that directory too. |
 | 3 | `--output` has the name that the temporary file then draws. | It takes 64 random bits that agree. It is in the same assumption. |
-| 4 | A kill after the link leaves a file, and the signed row says none. | The product is right. The erratum is with the owner. |
+| 4 | A kill after the link leaves a file, and the signed row says none. | The product is right. The erratum is D116's. |
 | 10 | HTTP 400 with `Content-Length: 00`. | No host of ours writes it. The one place that refuses a subprotocol writes `Content-Length: 0` (`transport.rs`). |
 | 16, 17 | Replies of a broken host: a row whose parts name different authors, a header and a page with different numbers of heads. | A host that lies is not defended against. What is one comparison is done: the number of heads together with the fingerprint, in one function for every page. |
 | 19 | A tab or a newline in a usage error. | It comes from the user's own arguments |

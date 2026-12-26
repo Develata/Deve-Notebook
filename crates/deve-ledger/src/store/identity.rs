@@ -2,7 +2,7 @@
 
 use super::disk::{Key, ReadRows, Tab, Value};
 use super::probes::{decode_kept, dependencies};
-use super::{Result, Store, StoreError, bytes};
+use super::{ErrorClass, Result, Store, StoreError, bytes};
 use crate::{State, rules::OpKind};
 use deve_model::{ActorId, Frontier, Grant, Op, OpId, Payload, SignerKey};
 use redb::{ReadableDatabase, ReadableTable};
@@ -139,8 +139,8 @@ impl Store {
         self.active()?;
         let result = run();
         self.stopped.set_if(matches!(
-            result,
-            Err(IdentityError::Store(StoreError::StoreCorrupt(_)))
+            &result,
+            Err(IdentityError::Store(error)) if error.class() == ErrorClass::Corrupt
         ));
         result
     }

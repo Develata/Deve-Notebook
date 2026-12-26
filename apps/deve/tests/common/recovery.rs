@@ -35,7 +35,6 @@ use std::{
     },
     thread,
 };
-use tokio::time::timeout;
 
 /// A signature over the session proof, as the holder of a key makes it.
 pub type Signer<'a> = &'a dyn Fn(&[u8]) -> Signature;
@@ -374,10 +373,10 @@ pub async fn resumed(f: &Fixture, prepared: &Prepared, edits: usize) -> (String,
         let commit = if seen < edits {
             installable(&mut peer).await
         } else {
-            match timeout(QUIET, peer.next_event()).await {
-                Err(_) => break,
-                Ok(Ok(Event::Installable(commit))) => commit,
-                Ok(other) => panic!("expected a commit or nothing, got {other:?}"),
+            match peer.event_or(tokio::time::sleep(QUIET)).await {
+                Ok(None) => break,
+                Ok(Some(Event::Installable(commit))) => commit,
+                other => panic!("expected a commit or nothing, got {other:?}"),
             }
         };
         if changes_text(&commit.content) {
