@@ -307,6 +307,7 @@ impl Expected {
             Error::FolderCorrupt(_)
             | Error::FolderVersionUnsupported(_)
             | Error::NoFolder(_)
+            | Error::FolderAlreadyAttached(_)
             | Error::FolderInUse(_)
             | Error::FolderHalted(_)
             | Error::FolderRestored(_)

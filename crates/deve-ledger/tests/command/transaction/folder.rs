@@ -294,7 +294,7 @@ fn a_folder_cannot_be_removed_without_its_records() {
         changes.remove::<Folder>(ID);
         Ok(Write::Rows(()))
     });
-    assert!(orphan.is_err());
+    assert!(matches!(orphan, Err(StoreError::FolderRefused(_))));
     assert_eq!(local(&store), Some(header(1)));
     store.test_audit_primary().unwrap();
 }
@@ -493,7 +493,7 @@ fn orphaned_entry_cannot_touch_the_signer_or_the_resident_replicas() {
             value: (),
         })
     });
-    assert!(matches!(entry, Err(StoreError::FolderCorrupt(_))));
+    assert!(matches!(entry, Err(StoreError::FolderRefused(_))));
     assert_eq!(count.get(), 0);
     assert_eq!(tables(&store), before);
     store.test_check_hot().unwrap();
@@ -591,4 +591,117 @@ fn redb_table_type_failures_still_stop_the_writer() {
         store.state(&OpId([0; 32])),
         Err(StoreError::StoreStopped)
     ));
+}
+
+#[test]
+fn bad_local_arguments_do_not_diagnose_a_damaged_store() {
+    let (_db, mut store) = Database::create();
+    let mistake = |result: Result<Outcome<()>>| {
+        let error = result.unwrap_err();
+        assert!(error.is_folder_error());
+        assert!(error.to_string().starts_with("FolderRefused"), "{error}");
+    };
+    mistake(store.write_folder::<Plan<'_>, _>(CLOCK, |_, _, pending| {
+        pending.remove::<Record>((ID, node()));
+        Ok(Write::Rows(()))
+    }));
+    assert!(!store.reader().folder(|v| Ok(v.exists())).unwrap());
+    rows(&mut store, 1).unwrap();
+    mistake(store.write_folder::<Plan<'_>, _>(CLOCK, |_, _, pending| {
+        let mut rec = directory();
+        rec.at.name = ".hidden".into();
+        pending.set((ID, node()), &rec)?;
+        Ok(Write::Rows(()))
+    }));
+    mistake(store.write_folder::<Plan<'_>, _>(CLOCK, |_, _, pending| {
+        pending.set([2; 16], &header(2))?;
+        Ok(Write::Rows(()))
+    }));
+    assert_eq!(local(&store), Some(header(1)));
+    store.test_audit_primary().unwrap();
+    let w = World::build();
+    deliver(&mut store, &w, &["g1", "c0", "t0"]);
+}
+
+#[test]
+fn one_job_inserts_and_removes_across_the_entire_table_set() {
+    let w = World::build();
+    let (db, mut store) = Database::create();
+    deliver(&mut store, &w, &["g1", "c0"]);
+    every_table(&mut store);
+    let a = w.get("t0");
+    let b = text_op(&w, "c0", insert(0, "second"), &[a.id], &[], 7319);
+    let frames = [a, &b];
+    let count = Cell::new(0);
+    let tables = [
+        "folder",
+        "folder_files",
+        "folder_publish",
+        "folder_old",
+        "folder_candidates",
+        "folder_marks",
+        "folder_kept",
+        "folder_kept_bytes",
+    ];
+    for name in tables {
+        assert_eq!(store.table_rows(name).unwrap().len(), 1, "{name}");
+    }
+    let result = store
+        .write_folder(CLOCK, |_, _, changes| {
+            changes.set(ID, &header(2))?;
+            changes.remove::<Publish>((ID, node()));
+            changes.remove::<Record>((ID, node()));
+            changes.remove::<Old>((ID, [7; 16]));
+            changes.remove::<Candidate>(BranchId([5; 16]));
+            changes.remove::<Mark>((node(), 1));
+            changes.remove::<Kept>((node(), Fingerprint::of(b"x").hash));
+            Ok(Write::Entry {
+                plan: plan(&frames, &count),
+                frame_budget: u64::MAX,
+                value: (),
+            })
+        })
+        .unwrap();
+    let Outcome::Done((), Some(commit)) = result else {
+        panic!("{result:?}")
+    };
+    assert_eq!(count.get(), 2);
+    assert_eq!(
+        commit
+            .admissions
+            .iter()
+            .map(|item| item.id)
+            .collect::<Vec<_>>(),
+        [a.id, b.id]
+    );
+    let store = db.restart(store);
+    for op in frames {
+        assert_eq!(store.state(&op.id).unwrap(), Some(State::Admitted));
+    }
+    assert_eq!(local(&store), Some(header(2)));
+    for &name in &tables[1..] {
+        assert_eq!(store.table_rows(name).unwrap().len(), 0, "{name}");
+    }
+    store.test_audit_primary().unwrap();
+}
+#[test]
+fn an_empty_or_premature_entry_is_a_local_refusal() {
+    let (_db, mut store) = Database::create();
+    let w = World::build();
+    let count = Cell::new(0);
+    rows(&mut store, 1).unwrap();
+    let early = job(&mut store, plan(&[w.get("c0")], &count), 2, u64::MAX);
+    assert!(
+        matches!(early, Err(ref e) if e.is_folder_error()),
+        "{early:?}"
+    );
+    deliver(&mut store, &w, &["g1"]);
+    let empty = job(&mut store, plan(&[], &count), 2, u64::MAX);
+    assert!(
+        matches!(empty, Err(ref e) if e.is_folder_error()),
+        "{empty:?}"
+    );
+    assert_eq!(count.get(), 0);
+    assert_eq!(local(&store), Some(header(1)));
+    store.test_audit_primary().unwrap();
 }

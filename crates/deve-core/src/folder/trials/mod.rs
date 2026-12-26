@@ -156,9 +156,17 @@ fn try_files(files: &impl Files, dir: &Path) -> Result<Capabilities, Error> {
     let mapping = held(Hold::Mapping);
     let closed = files.open_elsewhere(one);
     let can_ask = matches!(
-        (descriptor, mapping, closed),
+        (&descriptor, &mapping, &closed),
         (Ok(true), Ok(true), Ok(false))
     );
+    #[cfg(test)]
+    if !can_ask
+        && !descriptor
+            .as_ref()
+            .is_err_and(|e| e.kind() == io::ErrorKind::Unsupported)
+    {
+        eprintln!("open trial: {descriptor:?}, mapping: {mapping:?}, closed: {closed:?}");
+    }
     for (path, directory) in [(one.as_path(), false), (two.as_path(), false), (dir, true)] {
         files
             .sync(path, directory)

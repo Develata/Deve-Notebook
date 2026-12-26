@@ -22,9 +22,10 @@ pub(super) fn finish<T>(
             DeviceSignError::SignRefused => Code::SignRefused,
             DeviceSignError::DeviceKeyUnavailable => Code::DeviceKeyUnavailable,
         })),
-        Outcome::Rejected(reason) => Err(Error::Code(
-            Code::from_recorded_name(&reason).unwrap_or(Code::FolderIo),
-        )),
+        Outcome::Rejected(reason) => Err(match Code::from_recorded_name(&reason) {
+            Some(code) => Error::Code(code),
+            None => Error::Rejected(reason),
+        }),
         Outcome::NoSpace => Err(Error::Code(Code::LowSpace)),
     })
 }
@@ -65,9 +66,10 @@ pub(super) fn replace(
     attach: bool,
 ) -> Result<()> {
     local(writer, move |cut, rows, changes, key, now| {
-        if rows.get::<Folder>(id)? != expected
-            || rows.attached()?.is_some_and(|(active, _)| active != id)
-        {
+        if rows.attached()?.is_some_and(|(active, _)| active != id) {
+            return Ok(Write::Skip(Err(Error::Code(Code::FolderAlreadyAttached))));
+        }
+        if rows.get::<Folder>(id)? != expected {
             return Ok(Write::Skip(Err(Error::Stale)));
         }
         if attach && let Err(code) = command::folder_author(&cut, key, Some(row.author), now)? {
@@ -104,7 +106,7 @@ pub(super) fn forget(
     unreadable: bool,
 ) -> Result<()> {
     if active.contains(&id) {
-        return Err(Error::Code(Code::FolderInUse));
+        return Err(Error::Code(Code::FolderAlreadyAttached));
     }
     writer.run(move |engine| {
         engine.store.forget_folder(id, |mut keys| {

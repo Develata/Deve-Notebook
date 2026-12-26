@@ -334,6 +334,7 @@ errors! {
     ResourceExhaustedSubscriptions(Empty) => (Some(-32000), false, None, Same, Same),
     FolderCorrupt(Empty) => (Some(-32000), false, None, Same, Same),
     FolderVersionUnsupported(Empty) => (Some(-32000), false, None, Same, Same),
+    FolderAlreadyAttached(Empty) => (Some(-32000), false, None, Same, Same),
     FolderInUse(Empty) => (Some(-32000), false, None, Same, Same),
     FolderHalted(Empty) => (Some(-32000), false, None, Same, Same),
     FolderRestored(Empty) => (Some(-32000), false, None, Same, Same),

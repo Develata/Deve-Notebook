@@ -23,6 +23,7 @@ pub enum Work {
     CreateHeld,
     Create,
     Batch(Frames),
+    Folder(Vec<crate::support::Signed>),
     Queued(Frames),
     Request(RequestKey, Frames),
     OtherRepository(RequestKey, Frames),
@@ -125,6 +126,7 @@ impl Scenario {
                         Err(deve_ledger::store::StoreError::StoreLocked)
                     ));
                 }
+                Work::Folder(ops) => crate::folder::run(store.as_mut().unwrap(), ops, &clock),
                 Work::Batch(frames) => {
                     store
                         .as_mut()
@@ -281,6 +283,12 @@ pub fn scenario(name: &str, input: &str) -> Scenario {
         "open" => {}
         "open-missing" => steps.push(step(Work::CheckMissing, None)),
         "create-held" => steps.push(step(Work::CreateHeld, None)),
+        "folder" => {
+            setup.push(write(&["g1", "c0"]));
+            let first = world.get("t0").clone();
+            let second = text_op(&world, "c0", insert(0, "next"), &[first.id], &[], 9802);
+            steps.push(step(Work::Folder(vec![first, second]), timed));
+        }
         "delivery" => {
             setup.push(write(&["c0", "m1", "t0", "tm"]));
             steps.push(write(&["g1"]));

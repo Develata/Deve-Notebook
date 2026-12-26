@@ -122,6 +122,26 @@ fn check_case(name: &str, sites: &[&str], inside_commit: bool, absent: &[&str]) 
     let p = Candidate::new(&scenario, vec![]);
     let pt = (!trace.progress.committed.is_empty())
         .then(|| Candidate::new(&scenario, trace.progress.committed.clone()));
+    if name == "folder" {
+        let after = pt.as_ref().unwrap();
+        for name in ["folder", "folder_kept", "folder_kept_bytes"] {
+            assert!(!p.tables.contains_key(name));
+            assert_eq!(after.tables[name].len(), 1);
+        }
+        assert_eq!(after.tables["ops"].len(), p.tables["ops"].len() + 2);
+        // A partial projection beside a complete op prefix must match neither cut.
+        let mut mixed = oracle::inspect(&baseline.0);
+        let choices = oracle::allowed(&p, Some(after), CrashCut::DuringCommit);
+        assert!(oracle::matching(&mixed, &choices).is_some());
+        mixed
+            .tables
+            .insert("folder".into(), after.tables["folder"].clone());
+        assert!(oracle::matching(&mixed, &choices).is_none());
+        mixed.tables = after.tables.clone();
+        assert!(oracle::matching(&mixed, &choices).is_some());
+        mixed.tables.remove("folder_kept_bytes");
+        assert!(oracle::matching(&mixed, &choices).is_none());
+    }
     if name == "rebuild" {
         assert_ne!(
             p.tables["reach_R_op"],
@@ -435,6 +455,11 @@ fn crash_open_zero_and_held_lock() {
         Err(StoreError::StoreLocked)
     ));
     store.close().unwrap();
+}
+
+#[test]
+fn crash_folder_ops_and_local_rows() {
+    check_case("folder", COMMIT, true, &[]);
 }
 
 #[test]

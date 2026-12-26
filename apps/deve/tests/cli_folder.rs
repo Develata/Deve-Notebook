@@ -182,7 +182,12 @@ fn status_names_the_author_and_forget_never_retires_an_active_id() {
     store.close().unwrap();
     let host = ready(&f, deve());
     failure(&f, &["folder", "status"], &[], "FolderCorrupt");
-    failure(&f, &["folder", "forget"], &[&id, "--yes"], "FolderInUse");
+    failure(
+        &f,
+        &["folder", "forget"],
+        &[&id, "--yes"],
+        "FolderAlreadyAttached",
+    );
     done(ask(&f, &["folder", "forget"], &[&"00".repeat(16), "--yes"]));
     stop(host);
     for _ in 0..2 {
@@ -192,7 +197,12 @@ fn status_names_the_author_and_forget_never_retires_an_active_id() {
         assert_eq!(status["author"], "37".repeat(32));
         assert_eq!(status["code"], "FolderAuthorMissing");
         assert!(done(ask(&f, &["folder", "status"], &[])).contains("FolderAuthorMissing"));
-        failure(&f, &["folder", "forget"], &[&id, "--yes"], "FolderInUse");
+        failure(
+            &f,
+            &["folder", "forget"],
+            &[&id, "--yes"],
+            "FolderAlreadyAttached",
+        );
         stop(host);
     }
 }
@@ -233,4 +243,71 @@ fn a_rebound_session_cannot_change_the_host_binding() {
         )
         .await;
     })
+}
+
+#[test]
+fn an_ordinary_edit_leaves_the_detached_projection_intact() {
+    use deve_ledger::store::folder::{Answer, FileId, Folder, Publish, Row, Strategy};
+    use deve_model::{ActorId, NodeId};
+    fn encoded<R: Row>(key: R::Key, row: &R) -> Vec<u8> {
+        row.encode(key).unwrap()
+    }
+
+    let f = Fixture::initialized();
+    let header = Folder {
+        attached: false,
+        path: b"/detached".to_vec(),
+        root: FileId {
+            inode: 18,
+            birth: None,
+        },
+        strategy: Strategy::Exchange,
+        can_ask: true,
+        identity: false,
+        author: ActorId([0x98; 32]),
+        halt: None,
+        answer: Answer::None,
+        run: [7; 16],
+        next: None,
+    };
+    broken(&f, &encoded(ID, &header));
+    let snapshot = |store: &deve_ledger::store::Store| {
+        [
+            "folder",
+            "folder_files",
+            "folder_publish",
+            "folder_old",
+            "folder_candidates",
+            "folder_marks",
+            "folder_kept",
+            "folder_kept_bytes",
+        ]
+        .map(|name| store.table_rows(name).unwrap())
+    };
+    let mut store = f.open();
+    let node = NodeId([0x16; 32]);
+    store
+        .test_edit_raw_row(
+            "folder_publish",
+            &[ID.as_slice(), &node.0].concat(),
+            Some(&encoded((ID, node), &Publish::Remove([1; 16]))),
+        )
+        .unwrap();
+    store.test_audit_primary().unwrap();
+    let before = snapshot(&store);
+    store.close().unwrap();
+
+    // Point only the middle host at an earlier product build. Both
+    // clients and the second host are always the current binary.
+    let old = std::env::var_os("DEVE_TEST_PHASE2_BINARY").map(std::path::PathBuf::from);
+    let host = ready(&f, old.as_deref().unwrap_or_else(|| deve()));
+    commits(&f, &["doc", "create"], &["--path", "/still here"]);
+    stop(host);
+    let host = ready(&f, deve());
+    assert!(done(ask(&f, &["tree", "resolve"], &["--path", "/still here"])).contains("id:"));
+    stop(host);
+    let store = f.open();
+    store.test_audit_primary().unwrap();
+    assert_eq!(snapshot(&store), before);
+    store.close().unwrap();
 }

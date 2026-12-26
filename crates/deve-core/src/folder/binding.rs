@@ -155,7 +155,7 @@ impl<'a, F: Files> Bound<'a, F> {
         wait: impl FnOnce(Duration),
     ) -> Result<Self> {
         if writer.reader().folder(|r| r.attached())?.is_some() {
-            return Err(Error::Code(Code::FolderInUse));
+            return Err(Error::Code(Code::FolderAlreadyAttached));
         }
         let owner = Owner::load(writer)?;
         let root = fs.stat(Path::new(""))?;

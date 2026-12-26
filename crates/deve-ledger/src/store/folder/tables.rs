@@ -29,7 +29,9 @@ pub struct View {
 }
 
 impl Reader {
-    /// Read the optional tables together. The cut ends before returning.
+    /// Read the optional tables together. Closing the store waits for
+    /// this callback. Copy the decision inputs here and leave all
+    /// filesystem calls and waiting until after this function returns.
     pub fn folder<T>(&self, f: impl FnOnce(&View) -> Result<T>) -> Result<T> {
         self.read_txn(|txn| f(&View::open(txn)?))
     }
@@ -220,7 +222,10 @@ struct Change {
 impl Changes {
     /// Insert or replace a complete row.
     pub fn set<R: Row>(&mut self, key: R::Key, row: &R) -> Result<()> {
-        let value = row.encode(key)?;
+        let value = row.encode(key).map_err(|e| match e {
+            StoreError::FolderCorrupt(detail) => StoreError::FolderRefused(detail),
+            other => other,
+        })?;
         let key = R::key(key);
         if R::TABLE == Kept::TABLE {
             let id = Length::parse(&key)?;
@@ -263,7 +268,7 @@ impl Changes {
                 .get(Folder::TABLE)
                 .is_some_and(|v| v.iter().any(|c| c.value.is_some()))
             {
-                return Err(StoreError::FolderCorrupt("folder changes before attach"));
+                return Err(StoreError::FolderRefused("folder changes before attach"));
             }
             for &name in TABLES {
                 txn.open_table(definition(name))?;
@@ -294,7 +299,7 @@ impl Changes {
                     if Folder::decode(Folder::parse(id.value())?, value.value())?.attached
                         && std::mem::replace(&mut active, true)
                     {
-                        return Err(StoreError::FolderCorrupt("several attached folders"));
+                        return Err(StoreError::FolderRefused("another folder is attached"));
                     }
                 }
             }
@@ -311,7 +316,7 @@ impl Changes {
                     if let Some((key, _)) = table.range(id.as_slice()..)?.next().transpose()?
                         && key.value().starts_with(&id)
                     {
-                        return Err(StoreError::FolderCorrupt("orphaned folder row"));
+                        return Err(StoreError::FolderRefused("orphaned folder row"));
                     }
                 }
             }

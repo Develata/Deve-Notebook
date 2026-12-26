@@ -61,6 +61,9 @@ pub enum Error {
     /// A detached prefix contains old names or unfinished work.
     #[error("NeedsConfirmation")]
     Confirm(deve_ledger::store::folder::Inventory),
+    /// A rejection not yet known to this builder. Preserve the original name.
+    #[error("ledger rejected a folder entry: {0}")]
+    Rejected(String),
     /// The store rejected the operation.
     #[error(transparent)]
     Store(#[from] deve_ledger::store::StoreError),
@@ -71,6 +74,9 @@ impl Error {
     pub fn code(&self) -> Code {
         match self {
             Self::Code(code) => *code,
+            Self::Rejected(_) | Self::Store(deve_ledger::store::StoreError::FolderRefused(_)) => {
+                Code::BuilderDefect
+            }
             Self::Io(_) | Self::Stale => Code::FolderIo,
             Self::Unsupported { .. } => Code::FolderUnsupported,
             Self::Confirm(_) => Code::NeedsConfirmation,

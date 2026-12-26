@@ -254,6 +254,7 @@ codes! {
         FolderUnsupported,
         FolderHalted,
         FolderInUse,
+        FolderAlreadyAttached,
         FolderRestored,
         FolderIo,
         LowSpace,

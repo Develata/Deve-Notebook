@@ -67,8 +67,17 @@ impl Store {
         let prepared = (|| {
             let local = View::open(&self.db.begin_read()?)?;
             let decision = prepare(cut, &local, &mut changes)?;
-            if matches!(decision, Write::Entry { .. }) && changes.empty() {
-                return Err(StoreError::FolderCorrupt("entry without folder records"));
+            if let Write::Entry { plan, .. } = &decision {
+                if changes.empty() {
+                    return Err(StoreError::FolderRefused("entry without folder records"));
+                }
+                let count = plan.frame_count();
+                if count == 0 || u32::try_from(count).is_err() {
+                    return Err(StoreError::FolderRefused("invalid folder entry count"));
+                }
+                if !crate::store::identity::initialized(&engine.rows[super::Tab::DagLog])? {
+                    return Err(StoreError::FolderRefused("folder entry without grant"));
+                }
             }
             if !matches!(decision, Write::Skip(_)) {
                 changes.apply(&txn, local.exists())?;
@@ -99,9 +108,6 @@ impl Store {
                 frame_budget,
                 value,
             } => {
-                if !crate::store::identity::initialized(&engine.rows[super::Tab::DagLog])? {
-                    return Err(StoreError::StoreCorrupt("folder entry without grant"));
-                }
                 let mut trial = Trial::preflight(&engine.rows, &plan)?;
                 if trial.frame_bytes > frame_budget {
                     drop(engine);

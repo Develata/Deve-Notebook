@@ -264,6 +264,12 @@ fn control(scenario: &Scenario, prefix: &[Content]) -> (Directory, Store, Model,
                 );
                 batch(&mut model, &mut store, &refs(&frames[*start..*end]), *time);
             }
+            (Work::Folder(ops), Input::Folder) => {
+                let frames = crate::folder::wires(ops);
+                model.batch(&refs(&frames), *time);
+                crate::folder::run(&mut store, ops, &|| *time);
+                store.test_audit_primary().unwrap();
+            }
             (Work::Request(key, frames), Input::Request(raw)) => {
                 assert_eq!(&key.bytes(), raw);
                 settle(&mut model, &mut store, *key, &refs(frames), *time);
@@ -324,7 +330,10 @@ impl Candidate {
 pub fn write_set(p: &Candidate, pt: &Candidate) -> Vec<String> {
     p.tables
         .keys()
-        .filter(|name| p.tables[*name] != pt.tables[*name])
+        .chain(pt.tables.keys())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter(|name| p.tables.get(*name) != pt.tables.get(*name))
         .cloned()
         .collect()
 }

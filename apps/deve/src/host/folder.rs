@@ -46,6 +46,7 @@ pub(super) fn run(
         Err(e) => Ok(Err(match e.code() {
             Code::FolderCorrupt => Error::FolderCorrupt(Empty {}),
             Code::FolderVersionUnsupported => Error::FolderVersionUnsupported(Empty {}),
+            Code::FolderAlreadyAttached => Error::FolderAlreadyAttached(Empty {}),
             Code::FolderInUse => Error::FolderInUse(Empty {}),
             Code::NoFolder => Error::NoFolder(Empty {}),
             _ => Error::FolderIo(Empty {}),

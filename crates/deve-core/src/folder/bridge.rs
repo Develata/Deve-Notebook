@@ -6,7 +6,7 @@ use deve_ledger::store::{CommitInfo, Reader, Result, StoreError};
 use deve_model::{BranchId, DocId, NodeId, Target};
 use std::collections::BTreeSet;
 use std::sync::{
-    Arc,
+    Arc, Weak,
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
@@ -32,7 +32,7 @@ pub struct Connection {
 
 pub(crate) struct Notify {
     send: mpsc::SyncSender<Touched>,
-    overflow: Arc<AtomicBool>,
+    overflow: Weak<AtomicBool>,
 }
 
 #[derive(Default, Debug)]
@@ -49,29 +49,43 @@ const IDS: usize = 512;
 impl Engine {
     /// Supply a non-blocking route into this engine's queue. A false
     /// result means the host has started draining.
-    pub fn connect_folder(&mut self, submit: impl Fn(Job) -> bool + Send + 'static) -> Connection {
+    /// Return None while the previous folder thread owns the connection.
+    pub fn connect_folder(
+        &mut self,
+        submit: impl Fn(Job) -> bool + Send + 'static,
+    ) -> Option<Connection> {
+        if self
+            .folder
+            .as_ref()
+            .is_some_and(|n| n.overflow.upgrade().is_some())
+        {
+            return None;
+        }
         let (send, notices) = mpsc::sync_channel(CHANNEL);
         let overflow = Arc::new(AtomicBool::new(false));
         self.folder = Some(Notify {
             send,
-            overflow: overflow.clone(),
+            overflow: Arc::downgrade(&overflow),
         });
-        Connection {
+        Some(Connection {
             reader: self.reader.clone(),
             submit: Box::new(submit),
             notices,
             overflow,
-        }
+        })
     }
 }
 
 impl Notify {
     pub(crate) fn send(&self, commit: &CommitInfo, events: &CommitEvent) {
-        if self.overflow.load(Ordering::Acquire) {
+        let Some(overflow) = self.overflow.upgrade() else {
+            return;
+        };
+        if overflow.load(Ordering::Acquire) {
             return;
         }
         if events.reset {
-            self.overflow.store(true, Ordering::Release);
+            overflow.store(true, Ordering::Release);
             return;
         }
         let mut touched = Touched::default();
@@ -86,7 +100,7 @@ impl Notify {
                 Target::Doc(doc) => {
                     touched.docs.insert(doc);
                     if touched.docs.len() > IDS {
-                        self.overflow.store(true, Ordering::Release);
+                        overflow.store(true, Ordering::Release);
                         return;
                     }
                 }
@@ -97,11 +111,11 @@ impl Notify {
                 ViewDelta::Tree(changes) if v.branch == BranchId::MAIN => Some(changes),
                 _ => None,
             }) else {
-                self.overflow.store(true, Ordering::Release);
+                overflow.store(true, Ordering::Release);
                 return;
             };
             if touched.docs.len() + delta.len() > IDS {
-                self.overflow.store(true, Ordering::Release);
+                overflow.store(true, Ordering::Release);
                 return;
             }
             touched.tree.extend(delta.iter().map(|c| c.id));
@@ -109,7 +123,7 @@ impl Notify {
         if (!touched.docs.is_empty() || !touched.tree.is_empty() || touched.grants)
             && self.send.try_send(touched).is_err()
         {
-            self.overflow.store(true, Ordering::Release);
+            overflow.store(true, Ordering::Release);
         }
     }
 }

@@ -200,6 +200,9 @@ pub enum StoreError {
     /// Another build has written local folder records in a newer format.
     #[error("FolderVersionUnsupported: {0} (use a newer program)")]
     FolderVersionUnsupported(u8),
+    /// A caller proposed invalid folder data. No write took place.
+    #[error("FolderRefused: {0}")]
+    FolderRefused(&'static str),
     /// An admission projection is absent or its count differs from the log.
     #[error("DerivedMissing")]
     DerivedMissing,
@@ -266,7 +269,7 @@ impl StoreError {
     pub fn is_folder_error(&self) -> bool {
         matches!(
             self,
-            Self::FolderCorrupt(_) | Self::FolderVersionUnsupported(_)
+            Self::FolderCorrupt(_) | Self::FolderVersionUnsupported(_) | Self::FolderRefused(_)
         )
     }
 

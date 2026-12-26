@@ -149,6 +149,9 @@ fn explained(error: &wire::Error<'_>) -> String {
             "the folder records cannot be read. Edits in the notebook are still available".into()
         }
         wire::Error::NoFolder(_) => "there is no such folder binding".into(),
+        wire::Error::FolderAlreadyAttached(_) => {
+            "a folder is attached to this store. Detach it first".into()
+        }
         wire::Error::FolderInUse(_) => "this folder is in use".into(),
         wire::Error::NeedsConfirmation(_) => {
             "review the folder records and confirm with --yes".into()

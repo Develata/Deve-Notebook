@@ -130,7 +130,7 @@ fn folder_grant_is_at_the_writer_cut() {
 #[test]
 fn touched_tree_documents_and_queue_overflow() {
     let (_dir, mut engine, w) = fixture();
-    let connection = engine.connect_folder(|_| false);
+    let connection = engine.connect_folder(|_| false).unwrap();
     let doc = NodeId(w.id("c0").0);
     admit(&mut engine, &w.get("c0").op, "D1");
     let touch = connection.touched();
@@ -176,7 +176,7 @@ fn stale_binding_and_forget_confirmation_drop_the_whole_job() {
         jobs::forget(&mut engine, &[id], id, true, false)
             .unwrap_err()
             .code(),
-        Code::FolderInUse
+        Code::FolderAlreadyAttached
     );
     let node = NodeId::from_u64(3);
     jobs::local(&mut engine, move |_, _, changes, _, _| {
@@ -209,7 +209,9 @@ fn stale_binding_and_forget_confirmation_drop_the_whole_job() {
 fn bridge_stops_on_drain_and_never_waits_for_the_folder() {
     let (_dir, mut engine, _) = fixture();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let mut connection = engine.connect_folder(move |job| tx.try_send(job).is_ok());
+    let mut connection = engine
+        .connect_folder(move |job| tx.try_send(job).is_ok())
+        .unwrap();
     std::thread::scope(|scope| {
         let request = scope.spawn(|| jobs::author(&mut connection, None));
         let job = rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
@@ -288,7 +290,9 @@ fn a_local_decode_failure_crosses_the_bridge_without_stopping_the_writer() {
     use deve_ledger::store::StoreError;
     let (_dir, mut engine, _) = fixture();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let mut connection = engine.connect_folder(move |job| tx.try_send(job).is_ok());
+    let mut connection = engine
+        .connect_folder(move |job| tx.try_send(job).is_ok())
+        .unwrap();
     std::thread::scope(|scope| {
         let response = scope.spawn(|| {
             let result = super::bridge::Writer::run(&mut connection, |_| {
@@ -303,4 +307,130 @@ fn a_local_decode_failure_crosses_the_bridge_without_stopping_the_writer() {
         response.join().unwrap();
     });
     assert_eq!(jobs::author(&mut engine, None).unwrap(), actor("E"));
+}
+
+#[test]
+fn attach_checks_the_grant_before_io_and_again_on_the_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut no_grant = engine(&dir);
+    let fs = files::faults::Faults::new();
+    assert!(matches!(
+        binding::Bound::attach(&fs, &mut no_grant, |_| {}),
+        Err(Error::Code(Code::FolderAuthorMissing))
+    ));
+    use super::files::Files;
+    assert!(fs.list(std::path::Path::new("")).unwrap().is_empty());
+
+    let (_dir, mut engine, _) = fixture();
+    let mut fs = files::faults::Faults::new();
+    fs.cannot_ask = true;
+    let bound = binding::Bound::attach(&fs, &mut engine, |_| {}).unwrap();
+    let other = files::faults::Faults::new();
+    assert_eq!(
+        binding::Bound::attach(&other, &mut engine, |_| {})
+            .err()
+            .unwrap()
+            .code()
+            .name(),
+        "FolderAlreadyAttached"
+    );
+    assert!(other.list(std::path::Path::new("")).unwrap().is_empty());
+    let mut row = bound.row.clone();
+    let id = bound.id;
+    assert_eq!(
+        jobs::replace(&mut engine, [0; 16], None, row.clone(), true)
+            .unwrap_err()
+            .code()
+            .name(),
+        "FolderAlreadyAttached"
+    );
+    assert_eq!(
+        jobs::forget(&mut engine, &[id], id, true, false)
+            .unwrap_err()
+            .code()
+            .name(),
+        "FolderAlreadyAttached"
+    );
+    jobs::detach(&mut engine).unwrap();
+    row.author = actor("P");
+    let previous = engine.reader().folder(|v| v.get::<Folder>(id)).unwrap();
+    assert!(matches!(
+        jobs::replace(&mut engine, id, previous, row, true),
+        Err(Error::Code(Code::FolderAuthorMissing))
+    ));
+    assert!(engine.reader().folder(View::attached).unwrap().is_none());
+}
+
+#[test]
+fn a_changed_grant_reaches_the_worker() {
+    let (_dir, mut engine, world) = fixture();
+    let connection = engine.connect_folder(|_| false).unwrap();
+    let mut revoke = world.get("g1").op.clone();
+    revoke.intent = IntentId::from_u64(9511);
+    revoke.parents = Frontier::from([world.id("g1")]);
+    revoke.payload = Payload::Revocation(Revocation {
+        grant: world.id("g1"),
+        reason: RevocationReason::Revoked,
+    });
+    admit(&mut engine, &revoke, "R");
+    let grants = connection.touched();
+    assert!(!grants.all && grants.grants && grants.tree.is_empty() && grants.docs.is_empty());
+}
+
+fn proposal(world: &World) -> deve_ledger::store::CommitInfo {
+    use deve_ledger::store::{Admission, CommitInfo};
+    use deve_model::{BranchId, Target};
+    CommitInfo {
+        generation: [1; 16],
+        number: 7,
+        fingerprint: [3; 32],
+        admissions: vec![Admission {
+            id: world.id("t0"),
+            target: Target::Doc(NodeId(world.id("c0").0)),
+            branch: BranchId([6; 16]),
+        }],
+    }
+}
+
+#[test]
+fn proposal_commits_are_not_main_notices() {
+    let (_dir, mut engine, world) = fixture();
+    let connection = engine.connect_folder(|_| false).unwrap();
+    let commit = proposal(&world);
+    let notify = engine.folder.as_ref().unwrap();
+    notify.send(&commit, &crate::CommitEvent::from_commit(&commit, vec![]));
+    let proposal = connection.touched();
+    assert!(
+        !proposal.all && !proposal.grants && proposal.tree.is_empty() && proposal.docs.is_empty()
+    );
+}
+
+#[test]
+fn reset_wakes_the_worker_even_without_a_main_admission() {
+    let (_dir, mut engine, world) = fixture();
+    let connection = engine.connect_folder(|_| false).unwrap();
+    let commit = proposal(&world);
+    let notify = engine.folder.as_ref().unwrap();
+    notify.send(&commit, &crate::CommitEvent::reset(&commit));
+    assert!(connection.touched().all);
+    assert!(!connection.touched().all);
+}
+
+#[test]
+fn a_new_ledger_rejection_retains_its_name() {
+    let (_dir, mut engine, _) = fixture();
+    let err = jobs::finish::<()>(&mut engine, Outcome::Rejected("LaterReason".into()))
+        .unwrap()
+        .unwrap_err();
+    assert!(err.to_string().contains("LaterReason"), "{err}");
+    assert_ne!(err.code(), Code::FolderIo);
+}
+
+#[test]
+fn only_the_live_worker_can_submit_jobs() {
+    let (_dir, mut engine, _) = fixture();
+    let first = engine.connect_folder(|_| false).unwrap();
+    assert!(engine.connect_folder(|_| false).is_none());
+    drop(first);
+    assert!(engine.connect_folder(|_| false).is_some());
 }
