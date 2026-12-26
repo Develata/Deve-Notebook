@@ -1,0 +1,319 @@
+//! Sheets while the pointer is down: nothing on screen moves but by scrolling.
+
+use std::{collections::HashMap, ops::Range};
+
+use super::{Pane, by, caret, paper};
+use crate::{Align, Flow, JumpState, Mode, Point, Scroll, tests::pane::after};
+
+/// Paragraphs of 1 to 30 words, all of them different. The estimates of their
+/// heights are wrong by a line or two.
+fn words(count: usize) -> String {
+    let mut text = String::new();
+    for i in 0..count {
+        for j in 0..=i * 7 % 30 {
+            text.push_str(&format!("w{i}x{j} "));
+        }
+        text.push_str("\n\n");
+    }
+    text
+}
+
+fn pane(count: usize, flow: Flow, width: f32, height: f32) -> Pane {
+    let mut pane = Pane::new(&words(count), Mode::Preview, width, height);
+    pane.settings.flow = flow;
+    pane
+}
+
+/// One sheet beside the other, one below the other, and sheets so wide that of
+/// two columns only the first is laid out.
+fn flows() -> [(Flow, f32, f32); 3] {
+    [
+        (paper(100.0, 100.0, 1, 1.0), 160.0, 150.0),
+        (paper(100.0, 100.0, 2, 1.0), 300.0, 150.0),
+        (paper(100.0, 100.0, 2, 3.0), 100.0, 900.0),
+    ]
+}
+
+fn advance(pane: &mut Pane, blocks: usize) -> usize {
+    let res = &mut pane.res.borrow_mut();
+    let progress = pane.view.advance(&pane.doc, res, blocks).unwrap();
+    progress.remaining
+}
+
+/// The source of every sheet, if all is measured.
+fn sheets(pane: &mut Pane) -> Vec<Range<usize>> {
+    pane.finish();
+    let report = pane.update(Scroll::Keep);
+    let pages = report.scroll.pages.unwrap();
+    assert!(pages.exact);
+    let show = pane.show();
+    (0..pages.count)
+        .map(|n| show.page(n).unwrap().range)
+        .collect()
+}
+
+/// What a view shows that never saw a pointer.
+fn plain(pane: &Pane) -> Vec<Range<usize>> {
+    let mut other = Pane::with(&pane.res, pane.doc.text(), pane.settings.mode, 0.0, 0.0);
+    other.settings = pane.settings.clone();
+    other.size = pane.size;
+    other.update(Scroll::Keep);
+    sheets(&mut other)
+}
+
+fn to(pane: &Pane, text: &str) -> Scroll {
+    Scroll::To {
+        at: after(pane.doc.text().find(text).unwrap()),
+        align: Align::Start,
+    }
+}
+
+#[test]
+fn what_is_found_ahead_waits_for_the_release() {
+    for (flow, width, height) in flows() {
+        let mut pane = pane(80, flow, width, height);
+        pane.update(to(&pane, "w40x0 "));
+        pane.update(Scroll::Keep);
+        let shown = pane.screen();
+        pane.is_down = true;
+        let held = pane.update(Scroll::Keep);
+        let mut rounds = 0;
+        loop {
+            let left = advance(&mut pane, 8);
+            let next = pane.update(Scroll::Keep);
+            // A host that goes on while something remains comes to an end.
+            assert_eq!(next.remaining, left);
+            if left == 0 {
+                break;
+            }
+            assert_eq!(pane.screen(), shown);
+            assert_eq!((next.scroll, next.stamp), (held.scroll, held.stamp.clone()));
+            rounds += 1;
+            assert!(rounds < 80, "each round finds some");
+        }
+        assert!(rounds > 2);
+        pane.is_down = false;
+        let next = pane.update(Scroll::Keep);
+        assert_eq!(next.remaining, 0);
+        assert!(next.scroll.pages.unwrap().exact);
+        assert_eq!(sheets(&mut pane), plain(&pane));
+    }
+}
+
+#[test]
+fn a_pending_jump_waits_for_the_release() {
+    for (flow, width, height) in flows() {
+        let mut pane = pane(80, flow, width, height);
+        let first = pane.update(Scroll::Page(20));
+        assert_eq!(first.scroll.jump.unwrap().state, JumpState::Pending);
+        let shown = pane.screen();
+        pane.is_down = true;
+        for blocks in [8, 8, usize::MAX] {
+            let next = pane.update(Scroll::Keep);
+            assert_eq!(pane.screen(), shown);
+            assert_eq!(next.scroll, first.scroll);
+            advance(&mut pane, blocks);
+        }
+        pane.is_down = false;
+        let next = pane.update(Scroll::Keep);
+        let jump = next.scroll.jump.unwrap();
+        assert_eq!((jump.page, jump.state), (20, JumpState::Arrived));
+        assert_eq!(pane.show().page(20).unwrap().rect.y, 0.0);
+    }
+}
+
+#[test]
+fn an_edit_under_a_pending_jump_moves_around_the_line_that_stays() {
+    let mut pane = pane(80, paper(100.0, 100.0, 1, 1.0), 160.0, 150.0);
+    pane.update(Scroll::Page(20));
+    let first = pane.screen()[0].clone();
+    pane.is_down = true;
+    pane.update(Scroll::Keep);
+    pane.edit(0..0, &"new ".repeat(200));
+    let next = pane.update(Scroll::Keep);
+    assert_eq!(next.scroll.jump.unwrap().state, JumpState::Pending);
+    assert_eq!(pane.screen()[0], first);
+    pane.is_down = false;
+    pane.update(Scroll::Keep);
+    assert_eq!(pane.show().page(20).unwrap().rect.y, 0.0);
+    assert_ne!(pane.screen()[0], first);
+}
+
+/// Scrolls with the pointer down. All lines that were on screen move together, by
+/// what was asked for or up to an end of the document. Whether it was no end.
+fn drag(pane: &mut Pane, y: f32) -> bool {
+    let place = |pane: &Pane| {
+        let lines = pane.screen().into_iter();
+        lines.map(|(text, r)| (text, (r.x, r.y))).collect()
+    };
+    let old: HashMap<String, (f32, f32)> = place(pane);
+    // One line of them is still known when it has left the screen.
+    let one = pane.screen().first().map(|(line, _)| {
+        let word = line.split(' ').next().unwrap().to_owned() + " ";
+        after(pane.doc.text().find(&word).unwrap())
+    });
+    let caret = |pane: &Pane| one.map(|at| pane.show().caret(at).unwrap().rect);
+    let was = caret(pane);
+    let report = pane.update(by(y));
+    let new: HashMap<String, (f32, f32)> = place(pane);
+    let is_start = report.scroll.offset.y() == 0.0;
+    let end = report.scroll.content.height() - pane.size.height();
+    let is_end = report.scroll.offset.y() >= end;
+    let both = old
+        .iter()
+        .filter_map(|(text, was)| Some((*was, *new.get(text)?)));
+    let one = was.zip(caret(pane));
+    let one = one.map(|(was, now)| ((was.x, was.y), (now.x, now.y)));
+    for (was, now) in both.chain(one) {
+        assert!((now.0 - was.0).abs() < 0.02, "{was:?} to {now:?}");
+        let by = was.1 - now.1;
+        if is_start || is_end {
+            assert!(by.abs() <= y.abs() + 0.02, "{by} for {y}");
+        } else {
+            assert!((by - y).abs() < 0.02, "{by} for {y}");
+        }
+    }
+    !(is_start || is_end)
+}
+
+#[test]
+fn a_drag_over_what_is_not_measured_moves_all_lines_together() {
+    for (flow, width, height) in &flows()[..2] {
+        for start in ["w20x0 ", "w40x0 ", "w61x3 "] {
+            let mut pane = pane(80, *flow, *width, *height);
+            pane.update(to(&pane, start));
+            pane.is_down = true;
+            for step in [-35.0, 35.0, -35.0] {
+                let mut steps = 0;
+                while drag(&mut pane, step) {
+                    steps += 1;
+                    assert!(steps < 1_000, "it comes to an end");
+                }
+                assert!(steps > 20);
+            }
+            pane.is_down = false;
+            pane.update(Scroll::Keep);
+            assert_eq!(sheets(&mut pane), plain(&pane));
+        }
+    }
+}
+
+#[test]
+fn an_edit_of_somebody_else_reflows_around_the_head_and_is_then_held() {
+    for (flow, width, height) in &flows()[..2] {
+        for place in ["w1x0 ", "w39x2 ", "w40x5 ", "w70x0 "] {
+            let mut pane = pane(80, *flow, *width, *height);
+            pane.update(Scroll::Keep);
+            pane.finish();
+            pane.update(to(&pane, "w40x0 "));
+            let head = pane.doc.text().find("w40x4 ").unwrap();
+            pane.selections = vec![caret(after(head))];
+            pane.is_down = true;
+            pane.update(Scroll::Keep);
+            // The line of the head: where a caret there stands.
+            let y = |pane: &Pane| pane.show().caret(pane.selections[0].head).unwrap().rect.y;
+            let before = y(&pane);
+            let at = pane.doc.text().find(place).unwrap();
+            pane.edit(at..at, &"new ".repeat(40));
+            pane.update(Scroll::Keep);
+            assert!((y(&pane) - before).abs() < 0.02, "{place}");
+            let shown = pane.screen();
+            advance(&mut pane, usize::MAX);
+            pane.update(Scroll::Keep);
+            assert_eq!(pane.screen(), shown, "{place}");
+            pane.is_down = false;
+            pane.update(Scroll::Keep);
+            assert!((y(&pane) - before).abs() < 0.02, "{place}");
+            assert_eq!(sheets(&mut pane), plain(&pane), "{place}");
+        }
+    }
+}
+
+#[test]
+fn a_page_that_is_asked_for_under_the_pointer_is_shown() {
+    let mut pane = pane(80, paper(100.0, 100.0, 1, 1.0), 160.0, 150.0);
+    pane.update(Scroll::Keep);
+    pane.is_down = true;
+    pane.update(Scroll::Keep);
+    let next = pane.update(Scroll::Page(12));
+    assert_eq!(next.scroll.jump.unwrap().page, 12);
+    assert_eq!(pane.show().page(12).unwrap().rect.y, 0.0);
+    let shown = pane.screen();
+    advance(&mut pane, 30);
+    pane.update(Scroll::Keep);
+    assert_eq!(pane.screen(), shown);
+    // Any other movement ends the jump, here too.
+    assert_eq!(pane.update(by(5.0)).scroll.jump, None);
+    assert_ne!(pane.update(Scroll::Keep).scroll.offset, Point::default());
+}
+
+#[test]
+fn new_macros_under_the_pointer_make_new_numbers_and_new_sheets() {
+    // The reference is known when the last formula is read, which is read ahead:
+    // each round reads one in the update and then seven.
+    let few = "$$\\begin{equation}x\\end{equation}$$\n\nword $\\ref{a}$ words\n\n";
+    let last = r"$$\begin{equation}x\n\end{equation}$$";
+    let text = few.repeat(42) + last;
+    let mut pane = Pane::new(&text, Mode::Preview, 300.0, 150.0);
+    pane.settings.flow = paper(100.0, 100.0, 2, 1.0);
+    pane.settings.macros = r"\newcommand{\n}{\notag}".into();
+    pane.view.ahead = 1;
+    pane.update(Scroll::Keep);
+    pane.finish();
+    pane.update(Scroll::Keep);
+    pane.is_down = true;
+    pane.update(Scroll::Keep);
+    pane.settings.macros = r"\newcommand{\n}{\label{a}}".into();
+    for rounds in 0.. {
+        pane.update(by(20.0));
+        pane.view.assert_sound();
+        let res = &mut pane.res.borrow_mut();
+        let left = pane.view.advance(&pane.doc, res, 7).unwrap();
+        pane.view.assert_sound();
+        if (left.remaining, left.unread) == (0, 0) {
+            assert!(rounds > 5);
+            break;
+        }
+        assert!(rounds < 80, "each round finds some");
+    }
+    pane.is_down = false;
+    pane.update(Scroll::Keep);
+    pane.view.assert_sound();
+    assert_eq!(sheets(&mut pane), plain(&pane));
+}
+
+#[test]
+fn numbers_read_before_the_press_wait_with_the_heights_that_go_with_them() {
+    let few = "word $\\ref{a}$ words and words\n\n$$\\begin{equation}x\\end{equation}$$\n\n";
+    let last = r"$$\begin{equation}x\label{a}\end{equation}$$";
+    let text = few.repeat(30) + last;
+    let mut pane = Pane::new(&text, Mode::Preview, 300.0, 150.0);
+    pane.settings.flow = paper(100.0, 100.0, 1, 1.0);
+    pane.view.ahead = 1;
+    pane.update(Scroll::Keep);
+    // All is read, and the table of the next update is there.
+    advance(&mut pane, 40);
+    pane.view.assert_sound();
+    pane.is_down = true;
+    let mut rounds = 0;
+    loop {
+        pane.update(by(60.0));
+        pane.view.assert_sound();
+        let left = advance(&mut pane, 3);
+        pane.view.assert_sound();
+        rounds += 1;
+        if left == 0 {
+            break;
+        }
+        assert!(rounds < 80, "each round finds some");
+    }
+    assert!(rounds > 5);
+    let shown = pane.screen();
+    pane.update(Scroll::Keep);
+    assert_eq!(pane.screen(), shown);
+    pane.is_down = false;
+    let next = pane.update(Scroll::Keep);
+    pane.view.assert_sound();
+    assert_eq!(next.unread, 0);
+    assert_eq!(sheets(&mut pane), plain(&pane));
+}

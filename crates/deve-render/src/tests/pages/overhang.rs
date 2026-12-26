@@ -102,38 +102,50 @@ fn the_visible_part_of_a_fraction_survives_scrolling_its_row_out_of_view() {
 
 const TALL: &str = r"$$\def\tall{\smash{\rule[-3em]{0.5em}{7em}}}x\tall$$";
 
+/// The limit of the rule. The formula is laid out up to one screen from the
+/// window, and its ink is painted as long as it is.
 #[test]
-fn measured_ink_reaches_beyond_the_prefetch_window_in_both_directions() {
-    const WINDOW: usize = 32;
-    let text = format!("q\n\n{TALL}\n\nr");
-    let large = open(&text, 320, Flow::Scroll);
+fn tall_ink_is_painted_up_to_one_screen_from_its_block() {
+    const WINDOW: usize = 40;
+    let text = format!("q\n\n{TALL}\n\nr\n\ns\n\nt");
+    let large = open(&text, 480, Flow::Scroll);
     let line = large.show().lines().find(|l| l.text == "\u{fffc}").unwrap();
-    let top = line.rect.y as usize;
-    let bottom = top + ROW;
-    assert_eq!(line.rect.height, ROW as f32);
-    assert!(top > 2 * WINDOW);
+    let (top, bottom) = (line.rect.y as usize, line.rect.y as usize + ROW);
     let full = screen(&large);
     let mut small = open(&text, WINDOW, Flow::Scroll);
     let mut previous = 0.0;
-    let mut missing = Vec::new();
-    for y in [0, top, bottom + WINDOW + 2, 0] {
+    for (y, is_near) in [
+        (top - 2 * WINDOW, false),
+        (top - 2 * WINDOW + 1, true),
+        (bottom + WINDOW - 1, true),
+        (bottom + WINDOW, false),
+        (top - 2 * WINDOW + 1, true),
+    ] {
         previous = small.update(by(y as f32 - previous)).scroll.offset.y();
         assert_eq!(previous, y as f32);
         let expected = &full[y * STRIDE..(y + WINDOW) * STRIDE];
-        let through_rule = expected
-            .chunks_exact(STRIDE)
-            .filter(|row| {
-                row[80 * 4..180 * 4]
-                    .chunks_exact(4)
-                    .any(|p| p[0] < 16 && p[3] == 255)
-            })
-            .count();
-        assert_eq!(through_rule, WINDOW, "control, y={y}");
-        if !matches_ink(expected, &screen(&small)) {
-            missing.push(y);
-        }
+        assert_eq!(matches_ink(expected, &screen(&small)), is_near, "{y}");
+        assert_eq!(tall_rules(&small).len(), usize::from(is_near), "{y}");
     }
-    assert!(missing.is_empty(), "missing overhang at {missing:?}");
+}
+
+/// An answer does not change between two updates, also if the block of the ink
+/// was prepared meanwhile.
+#[test]
+fn preparing_a_block_paints_nothing_before_the_next_update() {
+    let text = format!("q\n\n{TALL}\n\nr\n\ns\n\nt");
+    let mut pane = start(&text, 40, Flow::Scroll);
+    let first = screen(&pane);
+    let at = text.find("smash").unwrap();
+    let Err(crate::QueryError::NotLaidOut(need)) = pane.show().caret(super::after(at)) else {
+        panic!("it is further than a screen away");
+    };
+    pane.view
+        .prepare(&pane.doc, &mut pane.res.borrow_mut(), &need)
+        .unwrap();
+    assert!(pane.show().caret(super::after(at)).is_ok());
+    assert!(tall_rules(&pane).is_empty());
+    assert!(first == screen(&pane));
 }
 
 fn tall_rules(pane: &Pane) -> Vec<f32> {
@@ -148,134 +160,8 @@ fn tall_rules(pane: &Pane) -> Vec<f32> {
 }
 
 #[test]
-fn advance_and_a_press_cannot_repaint_the_previous_frame() {
-    let text = format!("q\n\n{TALL}\n\nr");
-    let mut pane = start(&text, 32, Flow::Scroll);
-    assert!(tall_rules(&pane).is_empty());
-    let first = screen(&pane);
-    pane.finish();
-    assert!(first == screen(&pane));
-    pane.is_down = true;
-    pane.update(Scroll::Keep);
-    assert!(first == screen(&pane));
-    let logical = pane.view.held();
-    assert!(logical > 0);
-    pane.is_down = false;
-    let report = pane.update(Scroll::Keep);
-    assert!(report.scroll.exact);
-    assert_eq!(tall_rules(&pane).len(), 1);
-    assert!(first != screen(&pane));
-
-    // Painting is not preparation of an off-screen caret.
-    let owner = pane.view.block_at(text.find("smash").unwrap());
-    assert!(pane.view.laid(owner).is_none());
-    assert_eq!(pane.view.held(), logical + 1);
-    let work = pane.view.work();
-    let idle = pane.update(Scroll::Keep);
-    assert_eq!(idle.stamp, report.stamp);
-    assert_eq!(pane.view.work(), work);
-    assert_eq!(tall_rules(&pane).len(), 1);
-    pane.view.follow(&pane.doc).unwrap();
-    assert_eq!(pane.view.held(), 0);
-    pane.update(Scroll::Keep);
-    assert_eq!(tall_rules(&pane).len(), 1);
-}
-
-#[test]
-fn correcting_an_intervening_estimate_cannot_move_ink_during_a_press() {
-    let text = "q\n\n$$\\rule{1em}{90em}$$\n\n$$x\\smash{\\rule{0.5em}{40em}}$$\n\nr";
-    let mut pane = start(text, 32, Flow::Scroll);
-    let at = text.find("smash").unwrap();
-    let Err(crate::QueryError::NotLaidOut(need)) = pane.show().caret(super::after(at)) else {
-        panic!("the distant formula should not be laid out yet");
-    };
-    pane.view
-        .prepare(&pane.doc, &mut pane.res.borrow_mut(), &need)
-        .unwrap();
-    assert!(tall_rules(&pane).is_empty());
-    let report = pane.update(Scroll::Keep);
-    assert!(!report.scroll.exact);
-    let initial = tall_rules(&pane);
-    assert_eq!(initial.len(), 1);
-    let full = screen(&pane);
-    pane.is_down = true;
-    pane.update(Scroll::Keep);
-    pane.finish();
-    assert!(screen(&pane) == full);
-    pane.update(Scroll::Keep);
-    assert_eq!(tall_rules(&pane), initial);
-    assert!(screen(&pane) == full);
-    for delta in [1.0 / 256.0, -1.0] {
-        assert_eq!(pane.update(by(delta)).scroll.offset.y(), 0.0);
-        assert_eq!(tall_rules(&pane), initial);
-    }
-    let amount = pane.update(by(1.0)).scroll.offset.y();
-    assert_eq!(amount, 1.0);
-    assert_eq!(tall_rules(&pane), vec![initial[0] - amount]);
-    pane.update(by(-1.0));
-    assert_eq!(tall_rules(&pane), initial);
-    for delta in [32.0, 70.0, initial[0] + 40.0 * 40.0 - 3.0] {
-        assert_eq!(pane.update(by(delta)).scroll.offset.y(), delta);
-        assert_eq!(tall_rules(&pane), vec![initial[0] - delta]);
-        assert_eq!(pane.update(by(-delta)).scroll.offset.y(), 0.0);
-        assert_eq!(tall_rules(&pane), initial);
-    }
-    pane.is_down = false;
-    pane.update(Scroll::Keep);
-    pane.finish();
-    assert!(pane.update(Scroll::Keep).scroll.exact);
-    assert!(tall_rules(&pane).is_empty());
-}
-
-#[test]
-fn dragging_past_host_colour_glyphs_does_not_hold_the_document() {
-    use crate::tests::font::{self, Made};
-    use crate::{Limits, Resources};
-
-    // A face with colour tables but no outline for our host character.
-    let mut fonts = font::fonts();
-    let colour = Made {
-        has_colours: true,
-        ..Made::new("Colour", [('漢', 1000)])
-    };
-    fonts.push(colour.font());
-    let text = "$$x\\smash{\\text{漢}}$$\n\n".repeat(48);
-    let mut pane = Pane::new(&text, Mode::Preview, 260.0, 96.0);
-    *pane.res.borrow_mut() = Resources::new(
-        fonts,
-        Limits {
-            formulas: 1 << 20,
-            glyphs: 1 << 20,
-        },
-    )
-    .unwrap();
-    pane.update(Scroll::Keep);
-    pane.finish();
-    assert!(pane.update(Scroll::Keep).scroll.exact);
-    let first = pane.view.block_at(text.find("smash").unwrap());
-    let laid = pane.view.laid(first).unwrap();
-    assert!(laid.overhangs.iter().any(|o| o.uncertain));
-    let walk = |pane: &mut Pane, step: f32| {
-        for _ in 0..64 {
-            pane.update(by(step));
-            // No known strokes project outside the laid-out margin.
-            let logical = (0..pane.view.slots().len())
-                .filter(|&i| pane.view.laid(i).is_some())
-                .count();
-            assert_eq!(pane.view.held(), logical);
-        }
-    };
-    pane.is_down = true;
-    pane.update(Scroll::Keep);
-    walk(&mut pane, 32.0);
-    assert!(pane.view.laid(first).is_none());
-    walk(&mut pane, -32.0);
-    assert!(pane.view.laid(first).is_some());
-}
-
-#[test]
 fn scrolling_during_a_press_exposes_known_ink_in_the_new_strip() {
-    let text = "q\n\n$$x\\smash{\\rule[1.7em]{0.5em}{0.5em}}$$\n\nr";
+    let text = "q\n\nq\n\n$$x\\smash{\\rule[1.7em]{0.5em}{0.5em}}$$\n\nr\n\ns";
     let positions = |pane: &Pane| {
         let mut list = DisplayList::default();
         pane.show().paint(&mut list);
@@ -283,12 +169,13 @@ fn scrolling_during_a_press_exposes_known_ink_in_the_new_strip() {
             .iter()
             .filter(|r| r.rect.width == 20.0 && r.rect.height == 20.0)
             .map(|r| r.rect.y)
+            .filter(|y| *y < pane.size.height())
             .collect::<Vec<_>>()
     };
     let large = open(text, 320, Flow::Scroll);
     let y = positions(&large)[0];
     let height = y.floor() as usize - 2;
-    assert!((10..40).contains(&height), "{height}");
+    assert!((100..130).contains(&height), "{height}");
     let mut small = open(text, height, Flow::Scroll);
     assert!(positions(&small).is_empty());
     small.is_down = true;
@@ -302,39 +189,10 @@ fn scrolling_during_a_press_exposes_known_ink_in_the_new_strip() {
 }
 
 #[test]
-fn releasing_a_held_position_invalidates_the_stamp_even_for_the_same_owner() {
-    let text = "q\n\n$$\\rule{1em}{5em}$$\n\n$$x\\smash{\\rule{0.5em}{40em}}$$\n\nr";
-    let mut pane = start(text, 32, Flow::Scroll);
-    let at = text.find("smash").unwrap();
-    let Err(crate::QueryError::NotLaidOut(need)) = pane.show().caret(super::after(at)) else {
-        panic!("expected a distant owner");
-    };
-    pane.view
-        .prepare(&pane.doc, &mut pane.res.borrow_mut(), &need)
-        .unwrap();
-    pane.update(Scroll::Keep);
-    pane.is_down = true;
-    pane.update(Scroll::Keep);
-    pane.finish();
-    let held = pane.update(Scroll::Keep);
-    let first = tall_rules(&pane);
-    pane.is_down = false;
-    let released = pane.update(Scroll::Keep);
-    let last = tall_rules(&pane);
-    assert_eq!((first.len(), last.len()), (1, 1));
-    assert_ne!(first, last);
-    assert_ne!(held.stamp, released.stamp);
-    assert!(matches!(
-        pane.view.layout(&pane.doc, &held.stamp),
-        Err(crate::Stale::Generation { .. })
-    ));
-}
-
-#[test]
 fn spilled_rules_survive_paths_but_not_a_change_of_source_with_equal_height() {
     let mixed = r"$$x\smash{\mathbb{1}\rule[-3em]{0.5em}{7em}}$$";
     let text = format!("q\n\n{mixed}\n\nr");
-    let mut pane = open(&text, 32, Flow::Scroll);
+    let mut pane = open(&text, 60, Flow::Scroll);
     let old = tall_rules(&pane);
     assert_eq!(old.len(), 1);
     let at = text.find(mixed).unwrap();
@@ -431,7 +289,7 @@ fn live_companion_ink_can_cross_the_window_while_its_panel_is_outside() {
     for offset in [
         panel.y - 32.0,
         panel.y + panel.height,
-        panel.y + panel.height + 40.0,
+        panel.y + panel.height + 20.0,
     ] {
         y = pane.update(by(offset - y)).scroll.offset.y();
         assert_eq!(y, offset);
@@ -444,19 +302,17 @@ fn live_companion_ink_can_cross_the_window_while_its_panel_is_outside() {
 }
 
 #[test]
-fn half_open_spans_exclude_empty_windows_and_touching_edges() {
-    let ink = crate::block::Spill::union(vec![0..8, 3..9, 12..12, 14..21]);
-    assert!(!ink.overlaps(11..13));
-    assert!(ink.overlaps(8..9));
-    for gap in [-1..0, 3..3, 9..14, 21..27] {
-        assert!(!ink.overlaps(gap.clone()), "{gap:?}");
-    }
+fn two_translucent_rules_are_submitted_once_in_document_order() {
+    let first = r"x\smash{\rule[-5em]{0.25em}{10em}}";
+    let second = r"x\smash{\rule[-6em]{0.45em}{12em}}";
+    let blocks = format!("$${first}$$\n\nq\n\n$${second}$$");
+    let lines = format!("${first}$\\\nq\\\n${second}$");
+    // In both the first line is above the window.
+    check_order_of_rules(&blocks, 64, 88);
+    check_order_of_rules(&lines, 40, 100);
 }
 
-#[test]
-fn two_translucent_rules_are_submitted_once_in_document_order() {
-    let text =
-        "$$x\\smash{\\rule[-5em]{0.25em}{10em}}$$\n\nq\n\n$$x\\smash{\\rule[-6em]{0.45em}{12em}}$$";
+fn check_order_of_rules(text: &str, height: usize, top: usize) {
     let painted = |height, dy| {
         let mut pane = open(text, height, Flow::Scroll);
         pane.settings.palette.text = [100, 20, 140, 117];
@@ -487,24 +343,12 @@ fn two_translucent_rules_are_submitted_once_in_document_order() {
     assert_eq!(expected.len(), 2);
     assert!(expected[0].0 < expected[1].0);
     assert!(expected.iter().all(|m| m.2[3] == 117));
-    let (actual, cropped) = painted(32, 88.0);
+    let (actual, cropped) = painted(height, top as f32);
     assert_eq!(actual, expected);
-    for y in 0..32 {
-        let central = |row| row * STRIDE + 80 * 4..row * STRIDE + 180 * 4;
-        assert_eq!(cropped[central(y)], full[central(88 + y)]);
+    for y in 0..height {
+        let row = |y: usize| y * STRIDE..(y + 1) * STRIDE;
+        assert_eq!(cropped[row(y)], full[row(top + y)]);
     }
-}
-
-#[test]
-fn a_distant_blank_between_two_ink_islands_does_not_rebuild_a_block() {
-    let gap = r"$$x\smash{\rule[16em]{0.5em}{4em}}$$";
-    let text = format!("q\n\n{gap}\n\nr");
-    let mut pane = start(&text, 32, Flow::Scroll);
-    pane.finish();
-    let work = pane.view.work();
-    assert!(pane.update(Scroll::Keep).scroll.exact);
-    assert_eq!(pane.view.work(), work);
-    assert!(tall_rules(&pane).is_empty());
 }
 
 /// The host can switch modes while the button stays down. A press begun
@@ -555,68 +399,4 @@ fn a_newly_visible_owner_is_painted_once_after_a_delayed_reference() {
     let ordinary = tall_rules(&pane);
     assert_eq!(ordinary.len(), 1);
     assert_eq!(held, ordinary);
-}
-
-#[test]
-fn a_distant_ink_owner_can_lose_its_measurement_while_pressed() {
-    let mut text = "q\n\n$$x\\ref{k}\\smash{\\rule{0.5em}{40em}}$$\n\n".to_owned();
-    text.push_str(&"$$x\\tag{T}$$\n\n".repeat(128));
-    text.push_str("$$z\\tag{K}\\label{k}$$");
-    let mut pane = press_from_source(&text, 32.0);
-    let at = text.find("smash").unwrap();
-    assert_eq!(pane.update(held_at(at)).unread, 65);
-    let above = pane.update(held_at(0));
-    assert_eq!(above.unread, 1);
-    assert_eq!(above.scroll.offset.y(), 0.0);
-    assert_eq!(tall_rules(&pane).len(), 1);
-    let owner = pane.view.block_at(at);
-    assert!(pane.view.laid(owner).is_none());
-
-    // The label changes this remote block's own basis. Taking a stale
-    // hit must not force a guessed block through the measured-only path.
-    let changed = pane.update(Scroll::Keep);
-    assert_eq!(changed.unread, 0);
-    assert_eq!(changed.scroll.offset.y(), 0.0);
-    assert_eq!(pane.view.heights().get(owner).guesses, 1);
-    assert!(tall_rules(&pane).is_empty());
-    pane.is_down = false;
-    pane.finish();
-    pane.update(Scroll::Keep);
-    assert_eq!(tall_rules(&pane).len(), 1);
-}
-
-#[test]
-fn a_jump_to_the_corrected_owner_matches_a_one_pixel_round_trip() {
-    let text = "q\n\n$$\\rule{1em}{90em}$$\n\n$$x\\smash{\\rule{0.5em}{40em}}$$\n\nr";
-    let mut pane = start(text, 32, Flow::Scroll);
-    let at = text.find("smash").unwrap();
-    let Err(crate::QueryError::NotLaidOut(need)) = pane.show().caret(super::after(at)) else {
-        panic!("the distant owner should need preparation");
-    };
-    pane.view
-        .prepare(&pane.doc, &mut pane.res.borrow_mut(), &need)
-        .unwrap();
-    pane.update(Scroll::Keep);
-    pane.is_down = true;
-    pane.update(Scroll::Keep);
-    pane.finish();
-    let held = pane.update(Scroll::Keep);
-    assert!(held.scroll.exact);
-    assert_eq!(held.scroll.offset.y(), 0.0);
-    assert_eq!(tall_rules(&pane).len(), 1);
-
-    // The old projection no longer intersects this new window. The
-    // current owner is just outside, then one pixel inside, then outside.
-    let owner = pane.view.block_at(at);
-    let y = crate::block::length(pane.view.heights().before(owner).height) - 32.0;
-    assert!(y > 2_000.0);
-    assert_eq!(pane.update(by(y)).scroll.offset.y(), y);
-    let direct = tall_rules(&pane);
-    assert_eq!(pane.update(by(1.0)).scroll.offset.y(), y + 1.0);
-    let inside = tall_rules(&pane);
-    assert_eq!(inside.len(), 1);
-    assert_eq!(pane.update(by(-1.0)).scroll.offset.y(), y);
-    let back = tall_rules(&pane);
-    assert_eq!(back, vec![inside[0] + 1.0]);
-    assert_eq!(direct, back);
 }

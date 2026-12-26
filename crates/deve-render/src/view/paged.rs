@@ -72,9 +72,11 @@ impl View {
     ) {
         let sheets = self.sheets.as_ref().expect("paged flow");
         let (old, previous) = (sheets.offset, sheets.jump);
+        // One that is pending goes on when the pointer is up.
+        let waiting = previous.filter(|_| scroll == Scroll::Keep && self.press.is_some());
         let jump = match scroll {
             Scroll::Page(n) => Some(n),
-            Scroll::Keep => previous.map(|j| j.page),
+            Scroll::Keep if waiting.is_none() => previous.map(|j| j.page),
             _ => None,
         };
         let anchor = match scroll {
@@ -110,7 +112,7 @@ impl View {
             s.breaks.refresh(&self.heights);
             s.exact = exact;
             s.numbered = numbered;
-            s.jump = None;
+            s.jump = waiting;
             let [mut x, mut y] = old;
             if let Some(page) = jump {
                 let n = page.min(s.breaks.count() - 1);
@@ -168,12 +170,10 @@ impl View {
             // Only the settled window needs its glyphs back. Earlier
             // iterations may have measured blocks now outside of it.
             let s = self.sheets.as_mut().expect("paged flow");
-            let mut blocks = Vec::new();
-            for block in s.near().flat_map(|n| s.breaks.needed(n)) {
-                if blocks.last() != Some(&block) {
-                    blocks.push(block);
-                }
+            if self.press.is_some() {
+                s.pin();
             }
+            let blocks = s.needed();
             #[cfg(test)]
             {
                 s.visits += blocks.len();

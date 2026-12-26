@@ -40,7 +40,8 @@ impl Laid {
         touched(&self.sheet.rows, |r| &r.text, stop)
     }
 
-    fn unit_of(&self, stop: Stop) -> usize {
+    /// The unit that a stop is in.
+    pub fn unit_of(&self, stop: Stop) -> usize {
         touched(&self.shown.units, |u| &u.shown, stop)
     }
 
@@ -103,6 +104,17 @@ impl Laid {
                 side: Affinity::After,
             },
         }
+    }
+
+    /// The names of the stops around a part of the text of a unit: of the last one
+    /// at or before its start, and of the first one at or after its end.
+    pub fn around(&self, unit: usize, part: &Range<u32>) -> [Pos; 2] {
+        let start = self.nearest(part.start, Affinity::Before);
+        let end = self.nearest(part.end, Affinity::After);
+        [
+            self.shown.name(unit, start, Affinity::After),
+            self.shown.name(unit, end, Affinity::Before),
+        ]
     }
 
     /// Its name in the source, from the start of the block.

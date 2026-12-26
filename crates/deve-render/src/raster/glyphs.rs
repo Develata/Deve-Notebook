@@ -5,7 +5,11 @@ use std::sync::Arc;
 
 use cosmic_text::{
     CacheKey, CacheKeyFlags, SwashCache, SwashContent, Weight, fontdb,
-    skrifa::{FontRef, GlyphId, MetadataProvider, outline::OutlinePen},
+    skrifa::{
+        FontRef, GlyphId, MetadataProvider,
+        instance::Size,
+        outline::{DrawSettings, OutlinePen},
+    },
 };
 use tiny_skia::{
     FillRule, FilterQuality, IntSize, Path, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform,
@@ -14,7 +18,7 @@ use tiny_skia::{
 use super::{Canvas, paint};
 use crate::{FaceId, Glyph, GlyphRun, Resources, cache::ByteLru, fonts::Fonts};
 
-use crate::fonts::OUTLINE_EM as EM;
+const EM: f32 = 1024.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
@@ -74,11 +78,11 @@ impl Glyphs {
 
     fn read(&mut self, fonts: &mut Fonts, key: Key, color: Option<fontdb::ID>) -> Option<Shape> {
         let face = fonts.book.get(key.face)?;
-        if let Some(color_id) = color {
-            let font = FontRef::from_index((*face.data).as_ref(), face.index).ok()?;
-            let id = GlyphId::new(u32::from(key.id));
+        let font = FontRef::from_index((*face.data).as_ref(), face.index).ok()?;
+        let id = GlyphId::new(u32::from(key.id));
+        if let Some(face) = color {
             let (cache, _, _) = CacheKey::new(
-                color_id,
+                face,
                 key.id,
                 f32::from(key.pixels),
                 (0.0, 0.0),
@@ -108,8 +112,10 @@ impl Glyphs {
                 });
             }
         }
+        let location = font.axes().location([("wght", f32::from(key.weight))]);
+        let draw = DrawSettings::unhinted(Size::new(EM), &location);
         let mut pen = Pen(PathBuilder::new());
-        face.outline(key.id, key.weight, &mut pen)?;
+        font.outline_glyphs().get(id)?.draw(draw, &mut pen).ok()?;
         Some(Shape::Outline(pen.0.finish()?))
     }
 }
@@ -117,9 +123,9 @@ impl Glyphs {
 impl Canvas<'_> {
     pub(super) fn glyphs(&mut self, run: &GlyphRun, glyphs: &[Glyph], res: &mut Resources) {
         let paint = paint(run.color);
-        let mask = self.mask.as_ref();
+        let mask = self.clip.mask();
         let face = run.face;
-        let color = res.fonts.book.color_face(face);
+        let color = res.fonts.color_face(face);
         let em = run.size * self.scale;
         // Limit the resolution of an intermediate bitmap even when zooming.
         let pixels = if color.is_some() {

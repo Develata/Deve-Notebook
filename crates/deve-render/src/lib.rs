@@ -48,7 +48,7 @@ pub use math::Segment;
 pub use pages::{Flow, Jump, JumpState, Margins, Page, Pages, Paper};
 pub use preview::PreviewState;
 pub use query::{
-    Caret, Hit, Layout, Line, Link, Need, Object, ObjectKind, Preview, QueryError, Step,
+    Caret, Hit, Layout, Line, Link, Need, Object, ObjectKind, Passage, Preview, QueryError, Step,
 };
 pub use resources::{Limits, Resources};
 pub use settings::{Color, Metrics, Mode, Palette, Settings, TableSource, Type};

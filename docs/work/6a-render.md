@@ -266,7 +266,7 @@ Both return `Option<Preview>` with the source range, the rectangle, and whether 
 **While the pointer is down, nothing on screen moves but by scrolling.** That is one rule for all of it. From the first `update` with `pointer_down` to the first one without:
 
 - **Held** as it was at the last `update` before: what is revealed, whether there is a companion and a float, their contents, the sizes of images and diagrams, the equation numbers, the page breaks, a jump that is pending, and with these every answer of `hit`. The pointer was pressed on that layout.
-- **Still done:** scrolling, also by itself at an edge. Blocks that come into view are laid out under the held rules and are then held too. A height that turns out other than estimated moves what is off the screen. A page keeps its breaks, even if it turns out too full or too short.
+- **Still done:** scrolling, also by itself at an edge. Blocks that come into view are laid out under the held rules and are then held too. A height that turns out other than estimated moves what is off the screen. A page keeps its breaks, even if the page before it turns out too short. None gets too full (R6, "While the pointer is down").
 - **On release** everything that waited applies in one update, around the line of the selection's head.
 - **An edit by somebody else** cannot wait, since a held layout of another text would give wrong offsets. The blocks that it changes are laid out again, still by the held rules, whose ranges follow by `map`. The line of the selection's head stays. If the way is too long to follow, the hold ends with the `Reset`.
 - **Settings and the viewport** are the host's own and apply at once.
@@ -362,6 +362,7 @@ impl Layout<'_> {
     pub fn caret(&self, at: Pos) -> Result<Caret, QueryError>;                 // a Place, see "Open: composition"
     pub fn step(&self, from: Pos, step: Step) -> Result<Pos, QueryError>;
     pub fn line(&self, at: Pos) -> Result<Line<'_>, QueryError>;               // range, rectangle, displayed text
+    pub fn passage(&self, at: Pos) -> Result<Passage<'_>, QueryError>;         // displayed text without its wraps, and the way back
     pub fn beside(&self, at: Pos, side: Affinity) -> Result<Option<Object>, QueryError>;
     pub fn page(&self, number: u32) -> Result<Page, QueryError>;               // Page { number, range, rect, exact }
     pub fn paint_page(&self, number: u32, out: &mut DisplayList) -> Result<(), QueryError>;
@@ -387,6 +388,12 @@ pub struct Caret {
     pub x: f32,                           // from the left edge of the text area, without zoom; for Up and Down
     pub exact: bool,                      // whether rect is
 }
+pub struct Passage<'a> {
+    pub text: &'a str,
+    pub at: usize,                        // where the place is in it, in bytes
+    /* private */
+}
+impl Passage<'_> { pub fn places(&self, range: Range<usize>) -> [Pos; 2]; }     // of a part of `text`
 pub struct Object { pub range: Range<usize>, pub kind: ObjectKind }
 pub enum ObjectKind { Formula, Image(ExternalId), Diagram(ExternalId), TaskBox { checked: bool }, Footnote }
 pub struct Hit<'a> { pub at: Pos, pub object: Option<Object>, pub link: Option<Link<'a>> }
@@ -405,7 +412,10 @@ pub struct Link<'a> { pub range: Range<usize>, pub class: TargetClass, pub targe
 - **A replacement is one piece.** `&fjlig;` shows `fj`, and there are stops before and after it but none between. The same goes for a formula, an image and every other object. `rects` for a part of a replacement is the rectangle of the whole.
 - **Hidden syntax makes one stop out of several offsets.** In `a**b**` between `a` and `b` it has two names: `{1, Before}`, the end of what precedes, and `{3, After}`, the start of what follows. `step` never goes from one name to the other; `hit` gives the one on the side of the character that was hit.
 - **`snap`** takes any position to a stop: `Before` to the nearest one at or before it, `After` to the nearest one at or after it, and to the only one left at the ends of the text. `caret`, `step` and `beside` do this themselves. The view never changes a selection.
-- `Step` is `Left`, `Right` (as seen on screen), `Previous`, `Next` (in the text), `Up { x }`, `Down { x }`, `LineStart`, `LineEnd`. Movement by words is the editor's, over the source text, with `snap` at its end.
+- `Step` is `Left`, `Right` (as seen on screen), `Previous`, `Next` (in the text), `Up { x }`, `Down { x }`, `LineStart`, `LineEnd`. Movement by words is the editor's, over the displayed text, with `passage`.
+- **`passage` gives the displayed text around a place up to where it ends hard:** a line, or a paragraph that flows, however many rows it has. A `<br>` in a cell and a hard break end one too. An empty line has an empty text. So the rule of what a word is stands in one place, the editor. The text is that of the layout, lent and not copied, and nothing of it is kept.
+  - **What counts as what.** U+FFFC stands for a formula, an image on screen, a diagram and the box of a task, one for each. The source can have that character too; `beside` says which it is. An entity, the number of a footnote, a tab, and the text in place of an image are the characters that they show. The last one stands between U+2068 and U+2069. What hangs before a line shown as source (`- `, `> `) is part of its text.
+  - **`places` is the way back:** the stops around a part of the text, the first as `After` and the second as `Before`. So hidden syntax beside the part is outside. An end inside of a replacement or a grapheme goes on to its end. At the ends of the text there is one side only, so an empty part there gives one place twice, and `step` from it leaves the text. Every range has an answer: it is cut to the text, and a reversed one is empty at its start.
 - **`Left` and `Right` cross what stands there on screen,** also where the direction changes. At the end of a row they cross the next character of the text, since both rows meet in one stop. Where a text ends on screen, they go on to the text below or above it, by its direction.
 - **`Up` in the first line goes to its start, `Down` in the last one to its end.** At the ends of the text every step stays where it is.
 - **A replacement that is longer than a row** is cut like a word, and has its stops in the first and the last of its rows. `Up` and `Down` pass over a row without a stop.
@@ -439,6 +449,14 @@ Paper, margins, columns, gap and zoom are settings. Columns, zoom and scrolling 
 ### Painting
 
 `DisplayList` is one batch of flat arrays: glyph runs, glyphs, rectangles, paths, external rectangles, and the order to paint them. The caller keeps the value and its memory from frame to frame. It has two layers, **backgrounds** and **content**: the host paints the first, then its own selections and marks from `rects`, then the second, then the caret. Colours are already resolved from the palette. An external rectangle carries its `ExternalId`.
+
+**Clips (D139).** In `Pages` the ink of one sheet never reaches another sheet or the gap between them. The list says so by itself: `Draw::Clip(i)` stands in the order of the content, before what belongs to a sheet. The background has none today, since nothing in it leaves the text area. Every painter, the host's own too, does this:
+
+- Each layer begins with the viewport as its clip.
+- `Draw::Clip(i)` paints nothing. From there on, everything of this layer goes only inside of `rectangles()[i].rect` and the viewport, up to the next `Clip`, which replaces it.
+- That holds for the host's pixels of a `Draw::External` too. A host that paints these apart from the order takes the last `Clip` before each.
+
+What the host adds between the layers needs no clip, since `rects` are inside of their sheet. A float stands over all sheets, after a `Clip` with the whole viewport. A list of `Scroll` or of `paint_page` has none.
 
 `raster::draw(&DisplayList, &mut Resources, Target)` paints a layer with tiny-skia into the host's `&mut [u8]`. A host with its own painter reads the arrays instead.
 
@@ -593,7 +611,7 @@ an image by https: never in wanted; Blocked, with a load action; on the gesture
 
 ### Limits that are known
 
-- **A frame costs what its blocks cost, each whole.** Finding the logical window takes O(visible blocks + log of all blocks). A block visible in part is laid out entirely. A paragraph of 100,000 characters is one block. A key in it reads and lays out all of it, source line by source line ("R3: layout"). Whether the layouts of its other lines should be kept is decided at 6a's measurement (D68). Beyond the blocks on screen, an `update` reads at most 64 formulas for equation numbers. Drawing may also need blocks whose formulas reach into the window from outside it. See R4 for the extra work.
+- **A frame costs what its blocks cost, each whole.** Finding the logical window takes O(visible blocks + log of all blocks). A block visible in part is laid out entirely. A paragraph of 100,000 characters is one block. A key in it reads and lays out all of it, source line by source line ("R3: layout"). Whether the layouts of its other lines should be kept is decided at 6a's measurement (D68). Beyond the blocks on screen, an `update` reads at most 64 formulas for equation numbers. Drawing also paints the formulas with a smash of the blocks up to one screen around (R4).
 - **A key copies the text once inside this crate** and parses all of it: O(length), no matter how small the edit. No text crosses the boundary for it.
 - **Showing newer source while a parse or a formula is late** (D66) is *not offered,* and no such delay is reported. `edit` returns when the blocks are there, and `update` when every formula on screen is read and laid out; until then the old text is on screen. `Document` does not know `View` or `Resources`, so a host can run `edit` on another thread, but it cannot show the new text meanwhile.
 - **An edited diagram outside of its companion** has the size of a placeholder until its new picture is there, so the text below moves twice. This is what the other pane of split mode shows. Only the companion keeps the last picture.
@@ -764,6 +782,8 @@ A formula is read as it stands. If RaTeX reports an error, a copy is repaired an
 
 The handlers for `\sideset` and ordered `\dv` and `\pdv` now move each argument once into a text macro. RaTeX 0.1.16 (`macro_expander/template.rs`) counts the literal output and each extra use of a parameter before cloning any tokens. Its cumulative limits for this path are 100,000 tokens and 8 MiB of token text per parse. They do not bound the whole heap. Running the same heavy test in the same Linux limits passed, including the four streams of 100,000 random formulas and 400 rounds over the damaged corpus. A repeat in a fresh cgroup with the same binary recorded 61,448,192 bytes at `memory.peak` and no swap or OOM events. The macOS and Linux counters measure different things. The normal formula corpus and command snapshots still match.
 
+**The default of an optional argument (2026-12-26)** was the same fault once more: the handler of `\deve@optional` copied it at every call. A formula of 33 KB with a default of 30,000 letters and 900 calls took seconds. Now the definition also makes `\name@short`, a macro without parameters that calls the body with the default, and the handler only names it. So RaTeX counts each copy before it is made, as for any macro. `a_default_spends_the_parsers_copy_budget_at_each_call` failed before, also for a body that has no use for the argument. The other handlers move their arguments, or copy the short list of open environments.
+
 **A place in an error is one in the source, or none.** `recover.rs` reads it in one function, and nothing else takes an offset out of an error of RaTeX. What a macro of this crate makes from a text of its own stands at 0, before everything that has a place; the body of a macro of RaTeX is shorter than the 4,096 blanks before the source. As a second guard, a place inside of a character is no place, so a wrong one costs a worse repair and never a panic.
 
 **No silent mistakes.** `\sqrt&` and `\frac{a}\\` are errors in TeX, but RaTeX takes the end of the cell as the argument; the tree is checked for it. The two ends of an environment are compared as they were written, since `cases*` is drawn as `cases` and RaTeX would take one for the other. A number of columns in `*{…}` that is none, or too large, is an error. So is a second `\tag` for one formula, and a size of a `\DeclarePairedDelimiter` that is not one command. `\cr` ends a row as `\\` does, and `%` in the address of a link is an ordinary character. The rows of an environment are numbered here and not by RaTeX, which also counts those with a `\tag`: LaTeX gives (1), (T), (2). Whatever ends up red carries the error mark. Six characters that RaTeX has metrics for are missing from its fonts and go to the host. A character that no font has is a visible box and an error.
@@ -901,8 +921,8 @@ has strokes inside the viewport. On paper without margins, its ink
 can also reach the gap between sheets. The picture comparisons do not
 close these cases, the application gate or the matrix row.
 
-**Follow-up, 2026-12-26.** R4 below tracks measured overhangs as of
-`33eff78d0`. The separate question about the gap between sheets remains.
+**Follow-up, 2026-12-26.** Both are closed in R4: "Ink outside a line", and
+the clip of each sheet (D139).
 
 For 089 keep the relation boxes and their labels at the positions chosen
 by TeX layout. Give the facing ends of directly adjacent extensible arrows
@@ -1198,10 +1218,10 @@ Its text, the settings and the width, and now also: the parts that are source, t
 `Left`, `Right`, `Next` and `Previous` go by the text, so from the end of a cell into the next one.
 
 - **A cell that the source does not have,** at the end of a short row, is drawn empty and has no stop. It would have the same place as the end of the cell before it, and what is typed there would go into that one. An empty cell between two `|` has a stop, in the middle of its blanks.
-- **The delimiter row and cells beyond the header** are not shown. A caret in them is in no cell, so the whole table is source.
+- **The delimiter row and cells beyond the header** are not shown. A caret in them, or after the last `|` of a row, is in no cell, so the whole table is source (D139).
 - **A cell that is source** shows everything between its `|`, blanks included, so that a blank can be typed at its end. Those before the text hang in the padding.
 
-**The columns.** Each has the width that it needs for every cell in one row, if they fit together. If not, the widest ones give way: there is one level, no column is wider than that, and those that need less keep what they need. No column goes below its longest word, unless even these do not fit together; then the same rule goes by the longest words, and what is too long is cut like any word. A formula or an image counts as a word, and becomes smaller with its column. So no table is wider than the text and nothing scrolls sideways, on a phone neither. O(cells + columns × log columns), and each cell is shaped once.
+**The columns.** Each has the width that it needs for every cell in one row, if they fit together. If not, the widest ones give way: there is one level, no column is wider than that, and those that need less keep what they need. No column goes below its longest word, unless even these do not fit together; then the same rule goes by the longest words, and what is too long is cut like any word. A formula or an image counts as a word, and becomes smaller with its column. So no table is wider than the text and nothing scrolls sideways, on a phone neither (D139). O(cells + columns × log columns), and each cell is shaped once.
 
 **The padding** is that of code at the left and at the right, and half of it above and below. All of it together takes at most half of the width. A blank at the end of the widest cell stands in it, so one sees it when it is typed.
 
@@ -1246,7 +1266,7 @@ Only `update` tries. `prepare` and `advance` take the room as it is. Another wid
 
 | The last try | Shown | State |
 |---|---|---|
-| Drew something, also if a part of it is red | It | `Current`, or `Waiting` if the source is another one by now |
+| Drew something, also if a part of it is red (D139) | It | `Current`, or `Waiting` if the source is another one by now |
 | Is a diagram without a result | The last good one, or a box of the size for these | `Waiting` |
 | Drew nothing | The last good one | `Dimmed` |
 | Drew nothing, and there is no good one | A mark, one line high | `Failed` |
@@ -1268,7 +1288,7 @@ Composition is not an input yet ("Open: composition"), so what it does to the fl
 - **A preview** is not drawn anew, also not when its interval is over, and `next_update` is `None`: the release is an update anyway. If somebody else changes its source or its block, it stays as a picture, `Waiting`. Another width or other settings apply at once, so the previews of the held selection are then made anew.
 - **An edit by somebody else** moves the selections by `Document::map`. Text that is put in at an end of one is outside. The table of the numbers goes by the place in the list of formulas, so it is carried over: the formulas of the blocks that stayed keep their numbers, and others have none.
 - **New macros** end the hold for the numbers, since every formula is another one then. In `Source` there are none to hold.
-- **What `prepare` and `advance` find** before the press is only taken if it goes with what is held. After it they work with what is held.
+- **What `prepare` and `advance` find** before the press is only taken if it goes with what is held. After it they work with what is held. In `Pages` heights wait for the release anyway, so those that were found with numbers read before the press are kept, and `advance` goes on with these numbers.
 - `exact` is false while a new table waits for the release.
 - If the way from the last text is too long, the update takes the new inputs. The next one with the pointer down holds what this one showed.
 
@@ -1308,38 +1328,21 @@ has no size yet gets a placeholder. Blocked and failed objects already have
 their text in the layout.
 
 **Ink outside a line (2026-12-26).** A `\smash` can remove height or depth
-without hiding the formula. Once a block is measured, keep the vertical
-intervals of any such formula that reaches past its line. Use the placed
-glyphs with the painter's outlines and weight, rules, strokes, path control
-points and error mark. Round the bounds outwards in units of 1/64. Merge
-touching intervals and keep gaps. A live companion contributes at its
-own position. This leaves line metrics, scrolling, hit testing, selections
-and cursor motion unchanged.
+without hiding the formula, so its ink can be on screen while its line is
+not. The rule is short: a formula with a smash is painted whenever its block
+is laid out for the frame, and the clip does the rest. In scroll flow that
+is every block up to one screen above and below the viewport. On a sheet it
+is every formula whose line or table band belongs to that sheet. All this
+goes in the order of the text, in one pass, so nothing is painted twice. A
+live companion is painted with its block in the same way. Line metrics,
+scrolling, hit testing, selections and cursor motion know nothing of it.
 
-In scroll flow a sparse tree over the height index records ink beyond
-block bounds. A node encloses the ink below it relative to the start of
-its range. The split puts a whole Fenwick bucket on the left, so a height
-change repairs the path in O(log B) for B blocks, apart from computing the
-intervals. A new block list carries the surviving measurements in linear
-time. Doubt about a measurement removes its ink. Selecting a frame visits
-the intersecting envelopes and checks each candidate leaf by binary search
-on its intervals. Overlapping envelopes with large gaps can force a visit
-to every indexed block. Sorting H hits costs O(H log H). Each selected
-owner may cost a whole layout and keeps it through paint.
-
-The drawing list includes these extra owners in document order, once
-each. During a press their positions follow the old first visible block
-through corrections to estimated heights. Recheck ownership even when
-that block stands still. A jump can bring the same owner's corrected ink
-into view after its held position leaves the screen. The end of a press
-invalidates a moved drawing even if the owner is unchanged.
-
-An unmeasured block has no known ink. For a colour bitmap with unknown
-extent, the extra allowance reaches only through the laid-out margin.
-In page flow each line or complete table band belongs to one sheet.
-Only that sheet submits its formulas. The viewport still clips the list
-as a whole. Ink can reach into the gap between sheets. Per-sheet clipping
-for the two painters remains an open decision.
+**The limit:** in scroll flow, ink that goes further than one screen past
+its block is not painted while the block is further away than that. A smash
+of ordinary size reaches a few lines, so only a window that is lower than
+that can show the limit. On sheets there is none. An index of the measured
+ink of all blocks stood here before. It had no such limit, but needed its
+own tree, its own invalidation and rules of its own under a press.
 
 **Colours.** `Settings::palette` supplies straight RGBA bytes. A change gives
 a new stamp and keeps the layout. A colour written in a formula stays as
@@ -1363,7 +1366,9 @@ The raster reads outlines in those files with skrifa. Position, colour,
 synthetic slant and emboldening enter at draw time. A colour glyph uses
 Swash at the requested pixel size rounded up, at most 512 pixels per em
 for the intermediate bitmap. The surface still uses the requested scale.
-A larger surface than the viewport needs one byte per pixel for the clip.
+A clip that is smaller than the surface needs one byte per pixel, in one
+buffer for all clips of a layer. A new clip costs its own pixels and those
+of the one before.
 External pixels remain the host's. A host using the raster can supply them
 after the selection and before the content, leaving the float on top.
 
@@ -1393,24 +1398,27 @@ and the dependency boundary script and its self-test passed. The 15 ignored
 tests, portable builds, workspace gates and independent review are pending.
 No shell or comparison by eye was run here.
 
-**Overhang checks, 2026-12-26.** The old drawing lost the visible part
-of a smashed fraction when the line left the viewport. Controls compare
-the cropped frame with the same drawing in a tall window, require actual
-ink, check glyphs and positions, and allow up to 32 byte levels per
-channel at rasterization. Other cases cover both directions past the
-layout margin, disjoint intervals, a live companion, translucent rules
-in document order and table bands on separate sheets. The index is also
-checked against a scan through measurements, invalidations and edits.
+**Ink outside a line, checks, 2026-12-26.** `tests/pages/smash.rs` compares,
+for 150 random texts of ordinary formulas with a smash, what a window shows
+with that part of a window which shows everything: in scroll flow and on
+sheets, in preview and live, while scrolling and with the pointer down. A
+second property drags over blocks that are not measured yet, and the ink
+moves with the text. Both passed with the index and pass with the rule.
+`tests/pages/overhang.rs` keeps the cases by hand and states the limit.
+Seven planted defects, such as ink of other sheets, a line painted twice or
+only what is on screen, are caught. One of them needed a new case, two
+translucent rules in lines of one block. An eighth stood in a rule that was
+not needed, which is gone.
 
-Three press controls failed before the last correction. A delayed
-reference could invalidate an owner's measurement, leave two copies of
-the same rule, or make a jump disagree with a one-pixel round trip.
-All three passed after the correction. A separate control limits retained
-owners with colour glyphs. On macOS the package passed 431 regular tests
-with 15 ignored. Formatting and both host and Linux-target clippy passed.
-Independent code review of the press correction found no further blocker
-in that scope. These checks leave device input, page clipping and the
-formal 6a resource measurements open.
+**Clips, checks, 2026-12-26 (D139).** `tests/pages/clip.rs` has a painter of
+its own, which knows only the text under "Painting" and makes a box of each
+glyph, path and image. With it every sheet on screen is, pixel by pixel,
+the sheet of `paint_page`, and nothing is painted in a gap: one text by
+hand and 60 random pages in one to three columns. The built-in painter
+does the same up to one row of tiny-skia's four rows of samples, since a
+sheet lies elsewhere on the surface. The tests failed before. Eight planted
+defects are caught, two of them only since a case has a sheet that leaves the
+viewport on a larger surface. A clip in the background was not needed.
 
 ## D130 checks
 
@@ -1493,11 +1501,34 @@ from there to the viewport. The queries, previews and display list use
 that map. Inverting it gives the local point for a hit. Vertical movement
 keeps x in the unzoomed text area. `paint_page` maps just that page to
 its own paper, without the screen arrangement. A jump follows its page
-through successive estimates while the scroll request is `Keep`.
+through successive estimates while the scroll request is `Keep` and no
+pointer is down.
 A jump arrives when the start is known. An image later on the page
 may still move its end, and then `Page::exact` is false. Otherwise an
 edit follows the same anchor as in scrolling text, including its column
 if the line moves to another sheet.
+
+**While the pointer is down** the sheets that are laid out keep what is on
+them, their column and their place on screen (added on 2026-12-26):
+
+- What `advance` finds waits aside until the release. The count of pages, the
+  scroll state and the stamp stay. `remaining` still goes to 0 in both reports,
+  so a loop over it ends. `exact` can be false until the release.
+- A block that comes into view is measured, since it is shown. So a way up over
+  estimates changes what stands before the held sheets. Each block that is laid
+  out is therefore pinned: its first line stays at its place on the sheet. What
+  is missing before it is left free. So the sheet before can be too short, and
+  with several columns up to `columns - 1` blank ones follow it. No sheet is
+  too full, since then a part of the text could not be seen or selected.
+- A pending jump keeps its state. The line that stays is that of the head, or
+  the first one. Another `Page` or `By` acts at once. At the release the jump
+  goes on, as nothing has ended it, and shows the top of its page.
+- Another text cannot wait. Then nothing is pinned, all flows again around the
+  line that stays, and is held from there.
+- At the release everything flows as if there had been no pointer.
+- **A limit.** With several columns a row can be wider than the screen and the
+  one screen beside it. If a way sideways then measures sheets between two rows
+  on screen, and these need another row, the lower row moves down.
 
 **Tests.** Compare breaks with a plain walk over random heights, including
 an over-height first or last line. Compare reflow after edits with a new
@@ -1533,6 +1564,16 @@ placements. These are counts for this input. Changes of anchor or a
 disjoint set of columns can still require further passes. A paged caret
 now skips the unused lookup in the scrolling index.
 
+**Review, 2026-12-26.** None of the rules for a pressed pointer was there.
+A height found by `advance`, a pending jump and a way up over estimates each
+moved the text under the pointer. The five tests of `tests/pages/held.rs`
+failed before the fix. A property in `pages/breaks.rs` changes random blocks
+before the pinned ones. The random edits against fresh views now also begin,
+move and end a drag. Thirteen defects were planted one at a time in the pins,
+the blank sheets, what waits aside, the jump and the release. Four of them
+passed at first, and led to the check that nothing overlaps, a label that is
+read last, and an edit after `advance` or under a pending jump. All fail now.
+
 An independent walk checks page ownership and source ranges with
 positive gaps, insertions and reversals. A grid is built only for a
 positive column count. Its first cell has a row even when empty. A
@@ -1559,6 +1600,8 @@ document and never change it.
 impl Document {
     fn set_checked(&self, marker: Range<usize>, checked: bool) -> Result<Plan, SyntaxError>;
     fn convert_delimiters(&self, scope: Option<Range<usize>>) -> Result<Plan, SyntaxError>;
+    fn convert_delimiters_with(&self, scope: Option<Range<usize>>, macros: &str)
+        -> Result<Plan, SyntaxError>;
     fn list_enter(&self, at: usize, action: ListAction) -> Result<Plan, SyntaxError>;
 }
 impl Plan {
@@ -1588,9 +1631,14 @@ enum SyntaxError { Range, NotTask, NotItem, NonIdempotent }
   A join can be unsafe even where a delimiter change alone succeeds.
   A second conversion of the mapped selection must give no edits. Otherwise
   the entire command returns `NonIdempotent`, with no applicable plan.
-- Structural Enter has two explicit targets. `Continue` puts a line break
-  and the next marker at the named gap unless already there. `Exit` clears
-  an empty item, with no work on an already empty line. The editor chooses
+  `macros` is `Settings::macros`, since a join depends on what the commands
+  of a formula mean. A host that leaves it out gets no join of a formula with
+  a command.
+- Structural Enter has two actions. `Continue` puts a line break and the
+  next marker at the named gap, each time anew. An Enter is a click and no
+  target state, and "two real clicks are two intents" (ADR 0022); that a
+  retried request lands once is the ledger's work (A1). `Exit` clears an
+  empty item, with no work on an already empty line. The editor chooses
   the action. In particular no rule here decides whether an empty item came
   from a toolbar, what a key does in a quote, or how a plain Enter works.
   The byte examples are ADR 0022 §2 and `RENDER-RICH-003`.
@@ -1598,9 +1646,10 @@ enum SyntaxError { Range, NotTask, NotItem, NonIdempotent }
 **List positions.** The command handles an item that opens on its own
 line, including an indented one. It uses the document's block path and
 task mark. Continue inserts the first separator of the base (LF if none),
-the written indent and marker, with an unchecked box for a task. It copies
-any written digits and leaves numbering policy to the host. At the same
-gap a break followed by that prefix already meets the target. Exit drops
+the written indent and marker, with an unchecked box for a task. An ordered
+item gets the number after the one that is written in the item of the caret,
+with its leading zeros. Nothing below is renumbered, since the preview counts
+by itself. A marker has at most nine digits, so 999999999 is repeated. Exit drops
 the prefix of an empty item, refusing one with a continuation. If that
 would fuse a preceding CR with a surviving LF, a single LF completes the
 CR to keep two breaks. Reissuing Exit at the resulting gap is a no-op,
@@ -1630,27 +1679,45 @@ no new inline parser.
    selected formula with the original delimiters can own the seams.
    Recognized dollar formulas keep their bytes. A `$$` pair split by an
    underline can be restored (D24). Code forms and fences stay as written.
-3. **Join rule.** The body between the delimiters may contain alphanumerics,
-   `+-*/=().,:<>`, spaces, tabs and physical line breaks. In that subset
-   the whitespace is math spacing ignored by TeX, and keeping `=` between
-   the two sides prevents them from becoming one token. Outside that
-   subset no join is established. This deliberately excludes even harmless
-   control words, as well as text arguments, comments, explicit breaks and
-   environments. If only some seams qualify, read just that result again.
-   Each set of seams must still belong to the same formula. An unsafe join
-   is reported even if R1 could already read the original delimiters and
-   the next step can change them.
+3. **Join rule.** A join is made only where the spaces and line breaks at
+   its seams mean nothing ("When a join is safe"). If only some seams
+   qualify, read just that result again. Each set of seams must still
+   belong to the same formula. An unsafe join is reported even if R1 could
+   already read the original delimiters and the next step can change them.
 4. **Replace and check.** Try the new delimiters together in context.
    Require a math span at the exact mapped range with identical TeX and
-   display flag. Withdraw a failed formula's entire group, including its
-   seams, then check any survivors together again. Conflicting extents
-   and an unstable batch refuse the command. Reuse the checked text for
-   the second pass over the mapped scope. A nonempty result from that
-   pass refuses the whole original command, including unrelated successes.
+   display flag. The new dollars of a formula that fails can take those of
+   the next ones, as in `\(x\)2\(y\)`. So withdraw only the first failure of
+   each block, with its seams, and try the others again until none fails.
+   A second run would begin with the same trial and withdraw the same ones.
+   After 64 rounds all that still fail are withdrawn together. Conflicting
+   extents, and a failure after that, refuse the command. Reuse the checked
+   text for the second pass over the mapped scope. A nonempty result from
+   that pass refuses the whole original command, including unrelated
+   successes.
+
+**When a join is safe.** TeX reads a line break as a space, and in math mode
+a space does nothing. There are three exceptions, and a rule keeps out each:
+
+| A space matters | The rule |
+|---|---|
+| In text: `\text{…}`, the cells of some environments | A seam lies outside of all braces and environments |
+| To a command that reads what follows by itself: `\verb`, a definition, a command defined with a delimiter | Every command and environment of the formula is in a list that we vouch for (`syntax/convert/spaces.rs`): signs, relations, operators, functions, `\frac`, `\sqrt`, accents, fonts, `\text`, delimiters and their sizes, and the usual matrices. They skip spaces before an argument, and nothing that they do depends on one |
+| As the end or a part of a token: a control space, a comment, an accent that joins the `=` before it | No token reaches into a seam. The formula has no comment and no character of U+0300 to U+036F. The end of a command is no matter, since `=` is no letter |
+
+- `\\` and `&` are allowed only inside of braces or an environment.
+- **The user's macros win.** A command or environment that `Settings::macros`
+  mentions counts as unlisted, also if it is only used there: whether it is
+  defined there cannot be told without running them. So with
+  `\newcommand{\R}{\mathbb{R}}` no formula that has `\mathbb` is joined.
+- **A limit.** A listed command can stand for others in TeX, as `\iff` does
+  for `\Longleftrightarrow`. If the macros give one of these a parameter that
+  ends at a space, the join does not see it.
 
 The ordinary case of changing delimiters with no seams or failures needs
 one new R1 parse for the batch. Each of the two passes takes at most two
-parses for joins and two for replacements, independent of formula count.
+parses for joins. For replacements it takes one more than there are failures
+in the worst block, and at most 66, independent of formula count.
 Scratch texts and parses can span the entire document even for a selection.
 Apart from parsing, work is linear in the bytes plus binary searches on
 the ordered blocks, seams and math spans and a sort of the skips. Scratch
@@ -1669,7 +1736,6 @@ The same-block check above fixes it. Also checked are code math with
 the right extent but different content, shared seams, skips beside a
 success, both rejection samples and 512 generated fragment sequences
 with a fixed seed, each with a selection and without one.
-
 The first 18 public tests passed with
 `cargo test --locked -p deve-render --lib --test syntax --test conversion`
 (336 library tests passed and 15 heavy ones were left out).
@@ -1679,6 +1745,25 @@ their named tests. They allowed an old revision, rewrote the entire task
 box, repeated a list prefix, joined inside a text argument, ignored
 changed TeX, or accepted a failed second pass. The restored sources
 matched the originals before the test run.
+
+**Enter, 2026-12-26.** Until the review `Continue` gave no edit where the
+same marker already followed, so Enter in the middle of a list did nothing.
+`every_enter_makes_an_item_also_above_one_with_the_same_marker` failed on
+that code. So the third of the six defects above is now the rule.
+Since the same day an ordered item counts on, where it copied the number
+before.
+
+**Conversion, 2026-12-26.** `spaces/tests.rs` lays out 400 random formulas with
+a seam before and after the join. They are made from the table of the rule
+itself, and the seam also stands behind a command that wants an argument,
+behind `^`, `_`, `\dots` and a prime. The layouts are equal. Every command
+of the table is drawn without a mark. For five of the 26 refused joins the
+layouts do differ. No text of up to seven of the pieces `\(x\)`, `\[b\]`,
+`2`, `$`, a backtick and an empty line is refused as a whole any more
+(335,923 texts, run once; the test keeps those of up to five). Before,
+`\(x\)2\(y\)` left both formulas, and ten of the texts of five pieces were
+refused.
+All 24 planted defects are caught, two of them only since a case was added.
 
 **Task box follow-up, same day.** Two failures were reproduced. A marker
 at EOF admitted a check, and a legal empty task with a trailing space
@@ -1763,6 +1848,29 @@ D127 (2026-12-25) answered the ten questions of this item, all but one as recomm
 | Fonts | Only the formula fonts ship with the desktop and mobile clients (0.55 MB, OFL), and text uses the system's. So two devices can break pages differently. The browser's fonts are decided with O2 |
 | Not offered now | Newer source while a parse or a formula is late; measurements of glyphs from a host |
 | "While the caret is inside" | For previews: the whole main selection is inside. For tables D84 stays |
+
+**The questions of R5 and the clip (2026-12-26).** Four are D139, the others were settled as they are built, in the review of the renderer. None is open.
+
+| Question | Settled | By |
+|---|---|---|
+| A table that is too wide | Its widest columns get narrower and their text wraps. Nothing scrolls sideways | D139 |
+| A caret after the last `\|` of a row, or in the delimiter row | The whole table is source | D139 |
+| A formula that is partly wrong while it is typed | The new preview, with the wrong part in red, and not the last correct picture | D139 |
+| Ink of one sheet on another | Never. The display list has the clip of each sheet | D139 |
+| The look of a table | A bold header, rows of text on one baseline, the padding of code at the sides and half of it above and below | Review |
+| The blanks in a cell that is source | All of them are shown. Those before the text hang in the padding | Review |
+| Where revealed markers stand | They hang in the indentation, so the text does not move | Review |
+| A blocked image | Its alternative text and, faint, its address | Review |
+| A failed image or diagram | Its source, marked as an error. An image's is cut after 256 characters | Review |
+| `![]()` and an empty Mermaid fence | Nothing, and code | Review |
+| A formula in an alternative text | No number, no label, no preview | Review |
+| Where a preview of a display formula stands | Below the last line of its source. In a cell of a table it floats | Review |
+| A preview of a table while an image in it has no size | `Current`. Its height waits | Review |
+| A blocked diagram | No preview, and the last picture is dropped | Review |
+| An answer for the newest try of a diagram when the source is newer still | It is shown | Review |
+| A new width, new settings, a pane that was hidden | Previews begin anew | Review |
+| The interval of previews | 100 ms until the trial of 6a | Review |
+| The pointer is down | No preview is drawn anew. Text put in at an end of the held selection is outside | Review |
 
 **Gaps in math.** No fork of RaTeX and no patch to it is needed for the corpus. What is left:
 

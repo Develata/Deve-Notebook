@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use super::{Formula, Plan, SkipReason, SyntaxError, formulas};
+use super::{Formula, Plan, SkipReason, SyntaxError, formulas, spaces};
 use crate::{
     Document,
     source::{lines::Lines, model::Kind},
@@ -30,6 +30,7 @@ impl Joined {
         doc: &Document,
         original: &[Formula<'_>],
         scope: &Range<usize>,
+        macros: Option<&str>,
         plan: &mut Plan,
     ) -> Result<Self, SyntaxError> {
         let mut trial = Self::remove(doc, seams(doc));
@@ -64,7 +65,11 @@ impl Joined {
                 return Err(SyntaxError::NonIdempotent);
             }
 
-            if simple(&old[2..old.len() - 2]) {
+            // From here on in the body of the formula.
+            let body = range.start + 2;
+            let seams = gaps.iter().map(|g| &g.source);
+            let seams = seams.map(|s| s.start - body..s.end - body);
+            if spaces::mean_nothing(&old[2..old.len() - 2], seams, macros) {
                 keep.extend(gaps.iter().map(|g| g.source.clone()));
                 trial.targets.push(range);
             } else {
@@ -123,14 +128,6 @@ impl Joined {
         let source = range.start + lost(left)..range.end + lost(right);
         (source, &self.gaps[left..right])
     }
-}
-
-// Only plain math tokens. In particular there is no text mode, control
-// sequence, comment or macro argument here. The equals itself survives,
-// so removing math whitespace cannot run the two sides together.
-fn simple(tex: &str) -> bool {
-    tex.chars()
-        .all(|c| c.is_alphanumeric() || " \t\r\n+-*/=().,:<>".contains(c))
 }
 
 fn seams(doc: &Document) -> Vec<Range<usize>> {

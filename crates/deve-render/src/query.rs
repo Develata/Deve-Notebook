@@ -46,7 +46,7 @@ pub struct Need {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Question {
-    /// Of `snap`, `caret`, `line` and `beside`.
+    /// Of `snap`, `caret`, `line`, `passage` and `beside`.
     Spot(Pos),
     Step(Pos, Step),
     Page(u32),
@@ -128,6 +128,42 @@ pub struct Line<'a> {
     /// What it shows. U+FFFC stands for a formula, an image, a diagram and the box
     /// of a task.
     pub text: &'a str,
+}
+
+/// Displayed text up to where it ends hard: a line, a paragraph that flows, or one
+/// of these in a cell of a table, however many rows it has. For all that goes by
+/// what a text shows and not by its source, such as words.
+#[derive(Clone, Copy)]
+pub struct Passage<'a> {
+    /// In the order of the text, with U+FFFC as in [`Line::text`].
+    pub text: &'a str,
+    /// Where the place that was asked for is in it, in bytes.
+    pub at: usize,
+    laid: &'a Laid,
+    unit: usize,
+    /// Where the block begins in the source.
+    block: usize,
+}
+
+impl Passage<'_> {
+    /// The places at both ends of a part of the text, given in bytes. An end inside
+    /// of a replacement, or of a grapheme, goes on to the end of that.
+    ///
+    /// The first one belongs to what follows it, and the second one to what
+    /// precedes it, but at the ends of the text, where there is only one side. So
+    /// hidden syntax beside the part is not between them. A range is cut to the
+    /// text, and one that ends before it begins is empty at its start.
+    #[must_use]
+    pub fn places(&self, range: Range<usize>) -> [Pos; 2] {
+        let start = range.start.min(self.text.len());
+        let end = range.end.clamp(start, self.text.len());
+        let from = self.laid.shown.units[self.unit].shown.start;
+        let part = from + start as u32..from + end as u32;
+        self.laid.around(self.unit, &part).map(|at| Pos {
+            offset: self.block + at.offset,
+            ..at
+        })
+    }
 }
 
 /// Something in place of text.
@@ -548,6 +584,25 @@ impl<'a> Layout<'a> {
         }))
     }
 
+    /// The displayed text around a place, and the way back from it.
+    ///
+    /// # Errors
+    ///
+    /// [`QueryError`].
+    pub fn passage(&self, at: Pos) -> Result<Passage<'a>, QueryError> {
+        let Spot { block, stop } = self.spot(at)?;
+        let laid = self.known(block)?;
+        let unit = laid.unit_of(stop);
+        let Range { start, end } = laid.shown.units[unit].shown;
+        Ok(Passage {
+            text: &laid.shown.text[start as usize..end as usize],
+            at: (stop.at - start) as usize,
+            laid,
+            unit,
+            block: self.view.slots()[block].at as usize,
+        })
+    }
+
     /// The object that ends or begins at a place, if there is one: before it, or
     /// after it.
     ///
@@ -790,7 +845,7 @@ impl<'a> Layout<'a> {
         if self.view.sheets.is_some() {
             out.paint_sheets(self.view, None);
         } else {
-            out.paint(self.view, self.visible().map(|(_, top, laid)| (top, laid)));
+            out.paint(self.view);
         }
     }
 

@@ -161,6 +161,22 @@ impl Sheets {
         visible.chain(nearby)
     }
 
+    /// The blocks of the sheets that are laid out, in the order of the text
+    /// for each row.
+    pub fn needed(&self) -> Vec<usize> {
+        let near = self.near();
+        let mut blocks: Vec<_> = near.flat_map(|n| self.breaks.needed(n)).collect();
+        blocks.dedup();
+        blocks
+    }
+
+    /// Keep what is laid out where it is.
+    pub fn pin(&mut self) {
+        for block in self.needed() {
+            self.breaks.pin(block, self.paper.columns);
+        }
+    }
+
     /// Consecutive sheets share a measurement pass. With horizontal
     /// pan there can be a separate run in each visible row.
     pub fn windows(&self) -> Vec<std::ops::Range<u32>> {

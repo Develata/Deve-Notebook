@@ -115,7 +115,7 @@ fn only_the_exact_range_of_a_task_mark_is_a_target() {
 }
 
 #[test]
-fn rich_003_continue_once_then_clear_the_empty_marker() {
+fn rich_003_continue_then_clear_the_empty_marker() {
     for (prefix, sep) in [
         ("", "\n"),
         ("# intro\n", "\n"),
@@ -134,8 +134,6 @@ fn rich_003_continue_once_then_clear_the_empty_marker() {
         );
         apply(&mut doc, &next);
         assert_eq!(doc.text(), format!("{prefix}- [ ] {sep}- [ ] "));
-        let repeated = doc.list_enter(gap, ListAction::Continue).unwrap();
-        assert!(repeated.edits(&doc).unwrap().is_empty());
         let end = doc.text().len();
         let leave = doc.list_enter(end, ListAction::Exit).unwrap();
         assert_eq!(
@@ -158,11 +156,20 @@ fn rich_003_continue_once_then_clear_the_empty_marker() {
 }
 
 #[test]
-fn structural_enter_keeps_the_other_bytes_and_does_not_renumber() {
+fn structural_enter_counts_on_and_keeps_the_other_bytes() {
     for (left, right, inserted) in [
         ("+ one", "🙂\rnext", "\r+ "),
         ("* [X] a", "bc", "\n* [ ] "),
-        ("007)  a", "b\r\n008)  c", "\r\n007)  "),
+        // The next number, whatever stands below.
+        ("1. a", "", "\n2. "),
+        ("1. a\n1. b", "\n1. c", "\n2. "),
+        ("007)  a", "b\r\n008)  c", "\r\n008)  "),
+        ("- a\n\n  9. [x] b", "\n  10. c", "\n  10. [ ] "),
+        ("099. a", "", "\n100. "),
+        ("0. a", "", "\n1. "),
+        ("999999998. a", "", "\n999999999. "),
+        // A longer number begins no item.
+        ("999999999. a", "", "\n999999999. "),
         ("- a\n  - b", "c", "\n  - "),
         ("h\r\n\r\n- a", "b\n\n", "\r\n- "),
     ] {
@@ -178,19 +185,41 @@ fn structural_enter_keeps_the_other_bytes_and_does_not_renumber() {
         );
         apply(&mut doc, &plan);
         assert_eq!(doc.text(), format!("{left}{inserted}{right}"));
-        assert!(
-            doc.list_enter(gap, ListAction::Continue)
-                .unwrap()
-                .edits(&doc)
-                .unwrap()
-                .is_empty()
-        );
     }
     let mut doc = document("- a\r- [ ] \n- next");
     let gap = doc.text().find('\n').unwrap();
     let plan = doc.list_enter(gap, ListAction::Exit).unwrap();
     apply(&mut doc, &plan);
     assert_eq!(doc.text(), "- a\r\n\n- next");
+}
+
+/// An Enter is a click and no target state (ADR 0022, "two real clicks are two
+/// intents"). What stands behind the caret does not matter.
+#[test]
+fn every_enter_makes_an_item_also_above_one_with_the_same_marker() {
+    for (item, inserted, rest) in [
+        ("- a", "\n- ", "\n- b"),
+        ("- a", "\n- ", "\n- "),
+        ("- [ ] a", "\n- [ ] ", "\n- [ ] b"),
+        ("- [x] a", "\r\n- [ ] ", "\r\n- [ ] b\r\n"),
+        ("* ", "\r* ", "\r* "),
+    ] {
+        let mut doc = document(&format!("{item}{rest}"));
+        let gap = item.len();
+        for clicks in 1..4 {
+            let plan = doc.list_enter(gap, ListAction::Continue).unwrap();
+            assert_eq!(
+                plan.edits(&doc).unwrap(),
+                [Edit {
+                    range: gap..gap,
+                    text: inserted
+                }]
+            );
+            apply(&mut doc, &plan);
+            let new = inserted.repeat(clicks);
+            assert_eq!(doc.text(), format!("{item}{new}{rest}"));
+        }
+    }
 }
 
 #[test]

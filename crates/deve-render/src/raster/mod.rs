@@ -1,15 +1,15 @@
 //! A CPU painter for a [`DisplayList`]. A host that has its own painter can
 //! take the same runs, paths and rectangles directly.
 
+mod clip;
 mod glyphs;
 
 use std::sync::Arc;
-use tiny_skia::{
-    FillRule, Mask, Paint, PathBuilder, PixmapMut, Rect, Stroke, StrokeDash, Transform,
-};
+use tiny_skia::{FillRule, Paint, PathBuilder, PixmapMut, Rect, Stroke, StrokeDash, Transform};
 
 use crate::{Color, DisplayList, Draw, Layer, Path, Resources, Segment};
 
+use clip::Clip;
 pub(crate) use glyphs::Glyphs;
 
 /// The surface of a viewport. Its top left pixel is at the origin of the list.
@@ -43,6 +43,7 @@ pub enum Error {
 /// Draws one layer, clipped to the viewport and the surface. A host draws its
 /// selection between the two passes and the caret after them. The host also
 /// owns the pixels of images and diagrams. This draws their placeholders only.
+/// A host that puts them there clips each to the last [`Draw::Clip`] before it.
 ///
 /// # Errors
 ///
@@ -75,24 +76,12 @@ pub fn draw(list: &DisplayList, res: &mut Resources, target: Target<'_>) -> Resu
         return Err(Error::Surface);
     }
     let surface = PixmapMut::from_bytes(pixels, width, height).ok_or(Error::Surface)?;
-    let Some(clip) = Rect::from_xywh(0.0, 0.0, w, h) else {
+    if w == 0.0 || h == 0.0 {
         return Ok(());
-    };
-    let mask = if w < width as f32 || h < height as f32 {
-        let mut mask = Mask::new(width, height).ok_or(Error::Surface)?;
-        mask.fill_path(
-            &PathBuilder::from_rect(clip),
-            FillRule::Winding,
-            true,
-            Transform::identity(),
-        );
-        Some(mask)
-    } else {
-        None
-    };
+    }
     let mut canvas = Canvas {
         surface,
-        mask,
+        clip: Clip::new([width, height], [w, h]),
         scale,
     };
     let transform = Transform::from_scale(scale, scale);
@@ -106,12 +95,9 @@ pub fn draw(list: &DisplayList, res: &mut Resources, target: Target<'_>) -> Resu
                 let r = &list.rectangles()[i];
                 let b = r.rect;
                 if let Some(rect) = Rect::from_xywh(b.x, b.y, b.width, b.height) {
-                    canvas.surface.fill_rect(
-                        rect,
-                        &paint(r.color),
-                        transform,
-                        canvas.mask.as_ref(),
-                    );
+                    canvas
+                        .surface
+                        .fill_rect(rect, &paint(r.color), transform, canvas.clip.mask());
                 }
             }
             Draw::Path(i) => {
@@ -126,6 +112,11 @@ pub fn draw(list: &DisplayList, res: &mut Resources, target: Target<'_>) -> Resu
                 }
             }
             Draw::External(_) => {}
+            Draw::Clip(i) => {
+                let r = list.rectangles()[i].rect;
+                let sides = [r.x, r.y, r.x + r.width, r.y + r.height];
+                canvas.clip.set(sides.map(|at| at * scale));
+            }
         }
     }
     Ok(())
@@ -139,7 +130,7 @@ fn paint([r, g, b, a]: Color) -> Paint<'static> {
 
 struct Canvas<'a> {
     surface: PixmapMut<'a>,
-    mask: Option<Mask>,
+    clip: Clip,
     scale: f32,
 }
 
@@ -159,7 +150,7 @@ impl Canvas<'_> {
             return;
         };
         let paint = paint(style.color);
-        let mask = self.mask.as_ref();
+        let mask = self.clip.mask();
         if let Some(width) = style.stroke {
             if width <= 0.0 {
                 return;
