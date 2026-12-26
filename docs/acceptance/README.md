@@ -384,7 +384,13 @@ hit. The binary ID must exist, its short name must be unique and its named
 tests must be present. Only `heavy = true` rows can bind ignored tests. They
 use `--release --run-ignored all`. A heavy group skips release discovery when
 every selected row has a valid hit. Any miss triggers discovery for that
-group. The nextest version is checked even on hits. With `--skip-heavy`
+group. When every selected binary, hits included, names a unique enabled
+workspace integration target, discovery and execution both pass the same
+sorted `--test` names. Units, collisions, missing or disabled targets, required
+features, wrong owners and uncertain names keep full discovery for the group.
+Both paths keep `--workspace` for feature unification. The listed ID,
+package, integration target name and kind must agree with the binding.
+The nextest version is checked even on hits. With `--skip-heavy`
 they report `SKIPPED (--skip-heavy)` without discovery or execution.
 
 Missing, renamed, ignored, compiled-out or ambiguous bindings block their

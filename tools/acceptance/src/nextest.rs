@@ -1,7 +1,9 @@
 use crate::{
     Result,
     check::{Build, Key},
-    environment, output,
+    environment,
+    matrix::BinaryId,
+    output,
 };
 use quick_xml::{
     Reader,
@@ -19,7 +21,7 @@ use std::{
 
 pub const VERSION: &str = "0.9.151";
 
-fn command(root: &Path, action: &str, build: &Build) -> Command {
+fn command(root: &Path, action: &str, build: &Build, targets: &BTreeSet<&str>) -> Command {
     let mut cmd = environment::command(root, "cargo");
     cmd.current_dir(root).args([
         "nextest",
@@ -38,6 +40,9 @@ fn command(root: &Path, action: &str, build: &Build) -> Command {
     if !features.is_empty() {
         cmd.arg(format!("--features={features}"));
     }
+    for target in targets {
+        cmd.args(["--test", target]);
+    }
     cmd
 }
 
@@ -51,6 +56,8 @@ pub struct List {
 struct Suite {
     binary_name: String,
     binary_id: String,
+    package_name: String,
+    kind: String,
     status: String,
     testcases: BTreeMap<String, Case>,
 }
@@ -72,9 +79,9 @@ pub fn check_version(root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn discover(root: &Path, build: &Build) -> Result<List> {
+pub fn discover(root: &Path, build: &Build, targets: &BTreeSet<&str>) -> Result<List> {
     let list: List = serde_json::from_str(&output(
-        command(root, "list", build).args(["--message-format", "json"]),
+        command(root, "list", build, targets).args(["--message-format", "json"]),
     )?)?;
     Ok(list)
 }
@@ -84,7 +91,14 @@ impl List {
         let Some(suite) = self.rust_suites.get(&key.binary) else {
             return Some(format!("missing binary for {key}"));
         };
+        let Some(id) = BinaryId::parse(&key.binary) else {
+            return Some(format!("invalid binary for {key}"));
+        };
         if suite.binary_id != key.binary
+            || suite.package_name != id.package
+            || id
+                .integration
+                .is_some_and(|name| suite.kind != "test" || suite.binary_name != name)
             || self
                 .rust_suites
                 .values()
@@ -201,7 +215,13 @@ fn config_text(report: &Path, name: &str, heavy: bool) -> Result<String> {
     ))
 }
 
-pub fn run(root: &Path, target: &Path, build: &Build, keys: &BTreeSet<Key>) -> Result<Run> {
+pub fn run(
+    root: &Path,
+    target: &Path,
+    build: &Build,
+    targets: &BTreeSet<&str>,
+    keys: &BTreeSet<Key>,
+) -> Result<Run> {
     let filter = keys
         .iter()
         .map(|k| {
@@ -229,7 +249,7 @@ pub fn run(root: &Path, target: &Path, build: &Build, keys: &BTreeSet<Key>) -> R
     let path = dir.join("report.xml");
     fs::write(&config, config_text(&path, &name, build.heavy)?)?;
     let start = fs::metadata(&config)?.modified()?;
-    let result = command(root, "run", build)
+    let result = command(root, "run", build, targets)
         .arg("--tool-config-file")
         .arg(format!("deve-acceptance:{}", config.display()))
         .args(["--no-fail-fast", "--retries", "0", "-E", &filter])
@@ -365,6 +385,37 @@ fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integration_identity_must_match_the_bound_key() {
+        let key = Key {
+            binary: "sample::gate".into(),
+            test: "bound".into(),
+        };
+        let original = serde_json::json!({
+            "binary-id": "sample::gate", "binary-name": "gate",
+            "package-name": "sample", "kind": "test", "status": "listed",
+            "testcases": { "bound": { "ignored": false } }
+        });
+        let issue = |suite| {
+            let list: List = serde_json::from_value(serde_json::json!({
+                "rust-suites": { "sample::gate": suite }
+            }))
+            .unwrap();
+            list.issue(&key, true)
+        };
+        assert!(issue(original.clone()).is_none());
+        for (field, value) in [
+            ("binary-id", "peer::gate"),
+            ("binary-name", "peer"),
+            ("package-name", "peer"),
+            ("kind", "lib"),
+        ] {
+            let mut bad = original.clone();
+            bad[field] = value.into();
+            assert!(issue(bad).is_some(), "{field}");
+        }
+    }
 
     #[test]
     fn heavy_runs_get_thirty_minutes_and_ordinary_runs_ten() {

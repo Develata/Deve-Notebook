@@ -346,7 +346,7 @@ pub fn inspect(
         root,
         input,
         rows: &rows,
-        target: &ws.target,
+        workspace: ws,
         ledger,
         source: &source,
         no_reuse: opts.no_reuse,
@@ -406,7 +406,7 @@ struct Execution<'a> {
     root: &'a Path,
     input: &'a str,
     rows: &'a [Row],
-    target: &'a Path,
+    workspace: &'a Workspace<'a>,
     ledger: Ledger,
     source: &'a Source,
     no_reuse: bool,
@@ -485,7 +485,9 @@ impl Execution<'_> {
                 {
                     command.verdict = "BLOCKED";
                     let external = job.row.external.as_ref().unwrap();
-                    if let Err(e) = command.publish(root, self.target, id, external, source, fp) {
+                    if let Err(e) =
+                        command.publish(root, &self.workspace.target, id, external, source, fp)
+                    {
                         report.add(
                             "environment",
                             id,
@@ -527,7 +529,14 @@ impl Execution<'_> {
                 let evidence = if let Some(command) = &mut job.command {
                     command.verdict = job.result.status;
                     let external = job.row.external.as_ref().unwrap();
-                    match command.publish(root, self.target, &job.row.id, external, source, fp) {
+                    match command.publish(
+                        root,
+                        &self.workspace.target,
+                        &job.row.id,
+                        external,
+                        source,
+                        fp,
+                    ) {
                         Ok((path, sha)) => Evidence::Command(path, sha),
                         Err(error) => {
                             let reason = format!("command evidence failed: {error}");
@@ -554,7 +563,7 @@ impl Execution<'_> {
         for run in completed.iter().filter_map(|(_, run)| run.as_ref()) {
             fs::write(run.path.with_file_name(".completed"), b"deve-acceptance")?;
         }
-        nextest::prune(self.target, self.started, &ledger.reports()?)
+        nextest::prune(&self.workspace.target, self.started, &ledger.reports()?)
     }
 
     fn lookup(&mut self, jobs: &mut [Job], report: &mut Report) -> Result<()> {
@@ -654,8 +663,20 @@ impl Execution<'_> {
     ) -> Result<Option<nextest::Run>> {
         nextest::check_version(self.root)?;
         self.lookup(jobs, report)?;
-        if !build.heavy || jobs.iter().any(|job| job.result.origin.is_none()) {
-            let list = nextest::discover(self.root, build)?;
+        if build.heavy && jobs.iter().all(|job| job.result.origin.is_some()) {
+            return Ok(None);
+        }
+        let targets = if build.heavy {
+            let binaries = jobs
+                .iter()
+                .flat_map(|job| &job.row.tests)
+                .map(|key| key.binary.as_str());
+            self.workspace.release_targets(binaries).unwrap_or_default()
+        } else {
+            BTreeSet::new()
+        };
+        {
+            let list = nextest::discover(self.root, build, &targets)?;
             jobs.retain_mut(|job| {
                 let issues = job
                     .row
@@ -683,7 +704,13 @@ impl Execution<'_> {
             for job in jobs.iter_mut() {
                 job.executed = job.row.tests.iter().any(|key| pending.contains(key));
             }
-            Some(nextest::run(self.root, self.target, build, &pending)?)
+            Some(nextest::run(
+                self.root,
+                &self.workspace.target,
+                build,
+                &targets,
+                &pending,
+            )?)
         };
         for Job { row, result, .. } in jobs {
             if let Some(run) = &run

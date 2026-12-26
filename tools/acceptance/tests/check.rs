@@ -1274,6 +1274,33 @@ fn regression_file_keeps_failure_and_independent_success() {
 }
 
 #[test]
+fn release_discovery_and_execution_do_not_build_an_unbound_integration() {
+    let f = Fixture::new("narrow");
+    f.write(
+        "flows.toml",
+        &MATRIX.replace("tests =", "heavy = true\ntests ="),
+    );
+    f.write(
+        "sample/tests/unbound.rs",
+        "compile_error!(\"unbound release target\");",
+    );
+    let run = f.run(&["check"], true, false);
+    for result in run["rows"].as_array().unwrap() {
+        assert_eq!(result["status"], "RAN PASS");
+    }
+    // Test names remain exact even when discovery builds just one binary.
+    f.write(
+        "flows.toml",
+        &MATRIX
+            .replace("tests =", "heavy = true\ntests =")
+            .replace("\"second\" }", "\"bound_suffix\" }"),
+    );
+    let mixed = f.run(&["check"], false, false);
+    assert_eq!(mixed["rows"][0]["status"], "REUSED PASS");
+    assert_eq!(mixed["rows"][1]["status"], "NOT TESTED");
+}
+
+#[test]
 fn heavy_ignored_test_requires_release_and_can_be_skipped() {
     let f = Fixture::new("heavy");
     f.write(

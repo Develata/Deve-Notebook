@@ -20,6 +20,9 @@ struct Target {
     name: String,
     kind: Vec<String>,
     src_path: PathBuf,
+    test: Option<bool>,
+    #[serde(default, rename = "required-features")]
+    required_features: Vec<String>,
 }
 #[derive(Deserialize)]
 struct Package {
@@ -577,6 +580,34 @@ impl<'a> Workspace<'a> {
             .collect()
     }
 
+    // Cargo's --test matches across the workspace and accepts globs. A
+    // missing or gated target can fail the entire Cargo invocation instead
+    // of letting discovery diagnose only the affected row.
+    pub fn release_targets<'b>(
+        &self,
+        binaries: impl Iterator<Item = &'b str>,
+    ) -> Option<BTreeSet<&str>> {
+        binaries
+            .map(|binary| {
+                let id = BinaryId::parse(binary)?;
+                let name = id.integration?;
+                let targets = self.named_targets(name);
+                let [(owner, target)] = targets.as_slice() else {
+                    return None;
+                };
+                (*owner == id.package
+                    && target.kind == ["test"]
+                    && target.test == Some(true)
+                    && target.required_features.is_empty()
+                    && !name.starts_with('-')
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')))
+                .then_some(target.name.as_str())
+            })
+            .collect()
+    }
+
     // Cargo discovers new targets even without a manifest edit. A namesake
     // outside this row's package closure changes discovery and heavy hits.
     fn fingerprint_targets(&self, row: &Row, fp: &mut Fingerprint) -> Result<()> {
@@ -675,6 +706,58 @@ impl<'a> Workspace<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_unambiguous_enabled_integration_groups_narrow() -> Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/workspace")
+            .canonicalize()?;
+        let mut ws = Workspace::load(&root, &[])?;
+        let gate = "sample::gate";
+        let plan = |ws: &Workspace<'_>, other: &str| {
+            ws.release_targets([gate, other].into_iter()).is_some()
+        };
+        assert_eq!(
+            ws.release_targets([gate, gate].into_iter()),
+            Some(BTreeSet::from(["gate"]))
+        );
+        for other in [
+            "sample",
+            "sample::bin/gate",
+            "other::gate",
+            "sample::missing",
+            "helper::helper",
+        ] {
+            assert!(!plan(&ws, other), "{other}");
+        }
+        for (name, enabled, required, kind) in [
+            ("off", Some(false), vec![], "test"),
+            ("unknown", None, vec![], "test"),
+            ("gated", Some(true), vec!["feature"], "test"),
+            ("lib", Some(true), vec![], "lib"),
+            ("g*", Some(true), vec![], "test"),
+            ("-option", Some(true), vec![], "test"),
+        ] {
+            ws.targets
+                .get_mut(Path::new("sample"))
+                .unwrap()
+                .push(Target {
+                    name: name.into(),
+                    kind: vec![kind.into()],
+                    src_path: PathBuf::new(),
+                    test: enabled,
+                    required_features: required.into_iter().map(str::to_owned).collect(),
+                });
+            assert!(!plan(&ws, &format!("sample::{name}")), "{name}");
+        }
+        ws.targets.get_mut(Path::new("other")).unwrap()[0].name = "gate".into();
+        assert!(!plan(&ws, gate));
+        // A first-match lookup also fails when the correct owner sorts first.
+        let other = ws.dirs.remove("other").unwrap();
+        ws.dirs.insert("z".into(), other);
+        assert!(!plan(&ws, gate));
+        Ok(())
+    }
 
     fn fingerprint_for(binary: &str, root: &Path) -> Result<Fingerprint> {
         let mut row = Row::default();
