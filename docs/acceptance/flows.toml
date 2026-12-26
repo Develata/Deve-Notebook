@@ -6041,7 +6041,7 @@ external = { artifact = "target/acceptance/{source_sha}/p6/clippy_bench_wire.jso
 
 [[flows]]
 id = "test_bench_wire"
-outcome = "The wire driver's tests pass: its smoke runs the load through the product host and ends with every watched document as the host has it."
+outcome = "The wire smoke ends with every watched document as the product host has it. A witness copy of each killed checkpoint variant must show full-repair callbacks. Each timed host answers hello."
 surface = "external"
 audience = "both"
 phase = "2"
@@ -7631,14 +7631,14 @@ tests = [{ binary = "deve::cli_recover", test = "cli_recover_derived" }]
 
 [[flows]]
 id = "ipc_host_ready_measurement"
-outcome = "Starting the finished host after a kill in both repair modes records the time until it is ready."
+outcome = "Record the time to a first answered hello after a kill with quick repair off and on at the last commit. A copy of each kind must witness a full check under D119."
 surface = "ipc"
 audience = "both"
 phase = "2"
 due = "P6"
 spec = "docs/work/2-p6.md#Parts"
-quote = "`ipc_host_ready_measurement` (both repair modes)"
-covers = ["H11", "D45"]
+quote = "`ipc_host_ready_measurement` (both last-commit settings, full check after either kill)"
+covers = ["H11", "D45", "D119"]
 kind = "observation"
 state = "planned"
 mode = "automated"

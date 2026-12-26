@@ -1,5 +1,5 @@
 //! Measurements on independent copies of a completed production Spike 2 cut.
-use super::{distribution, note_uptime, ns, required};
+use super::{distribution, note_uptime, ns, reopen::Reopen, required};
 use crate::alloc_count as heap;
 use crate::args::Args;
 use crate::spike2::corpus::{SetupMeta, parse_hex32, sha256_file};
@@ -8,7 +8,7 @@ use anyhow::{Context, Result, ensure};
 use deve_ledger::store::{
     AnswerDigest, MembershipSample, OpenProfile, Options, ReachAllocation, Store,
 };
-use deve_model::{BranchId, NodeId, Target};
+use deve_model::NodeId;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -128,40 +128,30 @@ pub(super) fn k6(args: &Args) -> Result<Value> {
         #[cfg(unix)]
         ensure!(std::os::unix::process::ExitStatusExt::signal(&status) == Some(9));
         for clean in [false, true] {
-            let header = super::redb_header::read(&path.join(DB))?;
-            ensure!(
-                header.recovery_required != clean,
-                "unexpected redb recovery flag"
-            );
-            if !clean {
-                ensure!(
-                    header.two_phase_commit == quick,
-                    "unexpected redb quick-repair flag"
-                );
-            }
+            let open = if clean {
+                Reopen::Clean
+            } else {
+                Reopen::Killed { quick }
+            };
+            let header = open.inspect(&path.join(DB))?;
             note_uptime(if clean {
                 "K6 clean open"
             } else {
                 "K6 killed handle open"
             });
             let (store, p) = Store::metrics_open(&path, cut.repo.id, Options::default(), &|| None)?;
-            let check = store.heads(Target::Tree, BranchId::MAIN)?;
-            ensure!(!check.is_empty(), "store unusable");
-            ensure!(
-                (p.repair_callbacks > 0) == (!quick && !clean),
-                "unexpected K6 repair mode"
-            );
+            let heads = open.witness(&store, p.repair_callbacks)?;
             results.push(json!({
                 "repair_mode":name, "clean":clean, "kill_status":status.to_string(),
                 "redb_recovery_required":header.recovery_required, "redb_two_phase_commit":header.two_phase_commit,
-                "profile":open_profile(&p), "tree_heads":check.len(),
+                "profile":open_profile(&p), "tree_heads":heads,
             }));
             store.close()?;
         }
     }
     Ok(
         json!({"label":"verified","store_sha256":cut.sha,"cache":CACHE,"samples":results,
-        "quick_repair_source":"K6 enables quick repair through metrics_checkpoint. Production store transactions never call set_quick_repair.",
+        "quick_repair_source":"repair_mode names the last commit option set by metrics_checkpoint. D119 checks both killed stores in full. Product transactions leave quick repair off.",
         "memory":super::resident(), "run_peak_heap_bytes":heap::run_peak_bytes()}),
     )
 }

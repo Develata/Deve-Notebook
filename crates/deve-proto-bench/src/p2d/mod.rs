@@ -7,6 +7,7 @@ mod fixture;
 mod records;
 pub(crate) mod redb_header;
 mod redb_pages;
+pub(crate) mod reopen;
 #[cfg(feature = "measurement-fixtures")]
 mod replicas;
 mod s3;

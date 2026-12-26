@@ -400,8 +400,12 @@ and the P1 incident's per-user-table digest, the SHA-256 of full reachable
 page allocations in root-first, left-to-right order from the durable slot.
 The K6 child acknowledges its checkpoint and is killed with its handle
 live. The parent times the dirty open and the clean reopen after close.
-K6 enables quick repair through the measurement helper `metrics_checkpoint`.
-The production store never calls `set_quick_repair`.
+The K6 label `repair_mode` names the last commit option. Only the
+measurement helper `metrics_checkpoint` turns on quick repair.
+D119 requires a full check after either kill because the checksum
+table is absent. The clean control checks for a published table and
+no full-repair callbacks. Failure to publish the table would cost the
+product a scan and would invalidate that control.
 
 M7 replays the worker's transaction boundaries and ordered frames on a setup
 copy and compares final state counts, receipt fingerprints and reach table
@@ -1080,11 +1084,14 @@ target/release/wire idle --corpus "$CORPUS" --work "$D_WORK" \
   keeps its slot until the engine sees it close, so new ones are refused until then.
 - **`ready`** (H11, D45): `--samples` (5) starts after each kind of cut commit. The
   product never sets redb's `quick_repair`, so `wire hold` makes both: one empty-effect
-  commit, then `SIGKILL` with the store open. The redb header says which repair the cut
-  store asks for, and once a kind the driver opens a copy and counts redb's full-repair
-  steps. The time runs from starting the host to its first answered `hello`; the host
-  makes its socket only once the store is open. The store is read through before each
-  start, so the OS's page cache holds it.
+  commit, then `SIGKILL` with the store open. In `repair_modes`, `full` and
+  `quick` identify the last commit setting (off and on). Each start checks
+  the recovery bit, the two-phase flag and the absence of `ledger.sums`.
+  Once per setting the driver opens a separate copy. D119 requires
+  full-repair callbacks for both copies. The remaining samples have a
+  null callback count. The driver reads the file through before starting
+  the clock. It does not measure how much stays in the OS page cache.
+  Time runs from launching the host to its first answered `hello`.
 - **`idle`** (Q7): the host's resident memory with 0 to `--connections` (the host's
   limit, 4 as shipped) idle connections, `--settle-ms` (2000) after each, and what it says to one more. With
   `--latency-out`, a second connection then sends the parts of a 16 MiB request and
