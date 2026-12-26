@@ -1090,3 +1090,31 @@ fn drafts_are_outside_the_store() {
         assert!(files(f, "rejected").is_empty());
     });
 }
+
+/// D137: an edit of more than 10,000 ops is refused whole. The CLI says what to do, and
+/// keeps the input as after every rejection.
+#[test]
+fn an_edit_of_too_many_changes_is_refused_and_kept() {
+    with_cli(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let mut peer = host.client().await.0;
+        let doc = make(&f, &mut peer, 300, NodeKind::Doc, NodeId::ROOT, "doc", &[]).await;
+        let old = splice(&f, &mut peer, 301, node(doc), doc, (0, 0), "old").await;
+        let file = splices(&f, "input", &[(0, 0, "x"); 10_001]);
+        let base = format!("heads:{}", id(old));
+        let args = ["--path", "/doc", "--base", &base, "--splices", &file];
+
+        let told = tell(&f, &["doc", "edit"], &args);
+        assert_eq!((told.exit, told.code()), (1, "TooManyChanges"), "{told:?}");
+        let draft = read(Path::new(told.own()["draft"].as_str().unwrap()));
+        assert_eq!(draft["code"], "TooManyChanges");
+        assert_eq!(draft["splices"].as_array().unwrap().len(), 10_001);
+        assert!(entries(&f).is_empty());
+
+        let (exit, _, err) = said(ask(&f, &["doc", "edit"], &args));
+        assert_eq!(exit, 1, "{err}");
+        assert!(err.contains("send the change in parts"), "{err}");
+        assert_eq!(text(&mut peer, node(doc)).await, "old");
+    });
+}

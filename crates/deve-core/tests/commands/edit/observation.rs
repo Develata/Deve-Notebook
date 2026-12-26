@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 #[path = "../../../../deve-ledger/tests/common/allocations.rs"]
-mod allocations;
+pub(super) mod allocations;
 
 fn trace(run: impl FnOnce()) -> Vec<(Point, usize)> {
     trace_checked(|_, _| {}, run)

@@ -576,6 +576,7 @@ fn command_form_code_names_and_detail_tags() {
         ),
         (Code::DependsOnHeld, "DependsOnHeld", None, 0),
         (Code::CapacityExceeded, "CapacityExceeded", None, 0),
+        (Code::TooManyChanges, "TooManyChanges", None, 0),
         (
             Code::BaseConflictRunBroken,
             "BaseConflict:RunBroken",

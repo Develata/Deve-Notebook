@@ -234,7 +234,13 @@ impl Failure {
 
     /// The result of a request is a rejection.
     pub fn rejected(code: Code) -> Self {
-        Self::new(code.name(), "the host rejected the request")
+        let text = match code {
+            Code::TooManyChanges => {
+                "the edit takes more than 10,000 operations: send the change in parts"
+            }
+            _ => "the host rejected the request",
+        };
+        Self::new(code.name(), text)
     }
 
     /// Whether a resend can still settle an entry that stays. Where it never can,

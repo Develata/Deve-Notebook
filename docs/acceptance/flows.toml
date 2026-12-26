@@ -7762,6 +7762,23 @@ mode = "automated"
 lane = "pr"
 
 [[flows]]
+id = "cli_edit_too_many_changes"
+outcome = "After an edit that plans more than 10,000 ops, the real CLI reports TooManyChanges, says to send the change in parts and keeps the splices as a draft, and an independent read shows the document unchanged."
+surface = "cli"
+audience = "both"
+phase = "2"
+due = "P7"
+spec = "docs/work/2-s2.md#2.2 Text edits"
+quote = "One `doc.edit` that plans more is refused whole"
+covers = ["doc.edit", "TooManyChanges"]
+state = "required"
+mode = "automated"
+lane = "pr"
+tests = [
+  { binary = "deve::cli_drafts", test = "an_edit_of_too_many_changes_is_refused_and_kept" },
+]
+
+[[flows]]
 id = "cli_stale_tree_delete"
 outcome = "After a path resolves and the directory is replaced at that path, releasing the original CLI delete leaves the new NodeId and its children intact after reopening."
 surface = "cli"

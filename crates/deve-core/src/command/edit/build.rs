@@ -3,9 +3,13 @@
 //! envelope. Neither intermediate bodies nor chunk IDs accumulate.
 use super::{Change, compare::Changes};
 use crate::command::{Context, Decision, Plan, Recipe, graph::Graph, refuse};
-use deve_ledger::store::{Prepared, Result, StoreError};
+use deve_ledger::store::{Prepared, Result, StoreError, codec::Detail};
 use deve_model::{DocId, Frontier, Op, OpId, Payload, Target, code::Code, request::CommandBase};
 use std::{cell::RefCell, rc::Rc};
+
+/// Ops that one `doc.edit` plans, at most (D137). Undo, redo and signed
+/// entries have no such limit.
+const MAX_OPS: usize = 10_000;
 
 pub(in crate::command) struct Build<'a> {
     edits: Rc<Vec<Change<'a>>>,
@@ -146,6 +150,12 @@ impl<'a> Build<'a> {
         let detail = changes.success();
         let mut cursor = Cursor::start(&plan);
         while cursor.remaining > 0 {
+            // Refused whole, before the first signature. Only the first two
+            // bodies can be too wide (G9), so stopping here hides no earlier
+            // refusal.
+            if cursor.index == MAX_OPS {
+                return Ok(refuse(Code::TooManyChanges, Detail::None));
+            }
             let op = cursor.next(&plan)?;
             let id = match graph.build_bounded(ctx.cut, &op, true, plan.limit)? {
                 Ok(id) => id,

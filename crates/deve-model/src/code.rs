@@ -176,6 +176,8 @@ codes! {
         NotADirectory => "NotADirectory",
         DependsOnHeld => "DependsOnHeld",
         CapacityExceeded => "CapacityExceeded",
+        // One `doc.edit` plans too many ops (D137).
+        TooManyChanges => "TooManyChanges",
     }
     unrecorded {
         AuthorNotBound,
