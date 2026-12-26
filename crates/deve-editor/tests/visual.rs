@@ -882,6 +882,94 @@ fn a_step_out_of_a_selection_goes_to_its_edge() {
     }
 }
 
+/// In a paragraph that runs from right to left, a row can have only Latin
+/// letters. What counts is how the row of the head runs on screen, as for a
+/// step from there.
+#[test]
+fn the_row_of_the_head_decides_which_edge_is_left() {
+    let text = format!("אב {}", "abcdef ".repeat(20));
+    let mut e = open(text.trim_end());
+    let end = e.view().end();
+    let mut p = Pane::new(&mut e, Mode::Source);
+    let s = p.update(&mut e);
+    let f = e.frame().unwrap();
+    let layout = p.view.layout(f.document, &s).unwrap();
+    assert!(layout.lines().count() > 1, "the text has several rows");
+    for (anchor, head, left) in [(Pos(1), end, Pos(1)), (end, Pos(1), end)] {
+        for (motion, to) in [
+            (Motion::Left, left),
+            (Motion::Right, if left == end { Pos(1) } else { end }),
+        ] {
+            e.select(0, Selection { anchor, head });
+            e.move_visual(0, &p.view, &s, motion, false).unwrap();
+            assert_eq!(e.selection(), Selection::caret(to), "{head:?} {motion:?}");
+        }
+    }
+}
+
+/// Hidden source gives one stop two names, here 2 and 8. A word step from
+/// either one goes to a word that is displayed, never just to the other name.
+#[test]
+fn a_word_step_does_not_stop_at_the_other_name_of_its_place() {
+    let mut e = open("[a](foo) b");
+    let mut p = Pane::new(&mut e, Mode::Preview);
+    let s = p.update(&mut e);
+    for at in [2, 8] {
+        for extend in [false, true] {
+            for (direction, near, far) in [(Direction::Forward, 10, 10), (Direction::Back, 0, 1)] {
+                e.select(0, Selection::caret(Pos(at)));
+                e.move_visual(0, &p.view, &s, Motion::Word(direction), extend)
+                    .unwrap();
+                let head = e.selection().head.0;
+                let what = format!("{direction:?} from {at}, {extend}: {head}");
+                assert!((near..=far).contains(&head), "{what}");
+                assert_eq!(e.selection().is_empty(), !extend, "{what}");
+            }
+        }
+    }
+}
+
+/// A word right behind the hidden source is the next one, and is not skipped.
+#[test]
+fn a_word_step_takes_the_word_that_touches_hidden_source() {
+    let mut e = open("c a[b](foo)d e");
+    let mut p = Pane::new(&mut e, Mode::Preview);
+    let s = p.update(&mut e);
+    for (at, direction, to) in [(5, Direction::Forward, 12), (4, Direction::Back, 2)] {
+        e.select(0, Selection::caret(Pos(at)));
+        e.move_visual(0, &p.view, &s, Motion::Word(direction), false)
+            .unwrap();
+        assert_eq!(e.selection().head, Pos(to), "{direction:?}");
+    }
+}
+
+/// One key looks at the hidden address a few times, not once for each of its
+/// 50,000 words. That would take minutes here.
+#[test]
+fn a_word_step_passes_a_long_address_at_once() {
+    let address = "a/".repeat(50_000);
+    for (behind, direction) in [("\n\nb", Direction::Forward), (" b", Direction::Back)] {
+        let mut e = open(&format!("[a]({address}z){behind}"));
+        let mut p = Pane::new(&mut e, Mode::Preview);
+        let end = e.view().end();
+        // From the end of the shown `a`, by the name on the other side.
+        let at = match direction {
+            Direction::Forward => Pos(2),
+            Direction::Back => Pos(end.0 - 2),
+        };
+        e.select(0, Selection::caret(at));
+        let s = p.update(&mut e);
+        e.move_visual(0, &p.view, &s, Motion::Word(direction), false)
+            .unwrap();
+        let head = e.selection().head;
+        let is_right = match direction {
+            Direction::Forward => head == end,
+            Direction::Back => head <= Pos(1),
+        };
+        assert!(is_right, "{direction:?} {head:?}");
+    }
+}
+
 const PIECES: [&str; 25] = [
     "a",
     "bc ",
@@ -925,6 +1013,15 @@ fn texts(count: u32) -> impl Iterator<Item = String> {
     })
 }
 
+/// The next displayed stop beside the caret. None if nothing is displayed.
+fn next_stop(e: &mut Editor, p: &Pane, s: &Stamp, on: bool) -> Option<Pos> {
+    let f = e.frame().unwrap();
+    let layout = p.view.layout(f.document, s).unwrap();
+    let step = if on { Step::Next } else { Step::Previous };
+    let stop = layout.step(f.selection.head, step).ok()?;
+    Some(e.view().pos_of(Byte(stop.offset)).unwrap())
+}
+
 /// In a preview a whole word can be hidden, such as the address of a link. A key
 /// that ended there would never come out of it. And a caret can stand in hidden
 /// source, beyond the last stop on its side: a key does not take it back.
@@ -957,8 +1054,17 @@ fn a_key_gets_on_in_its_direction_until_nothing_is_displayed_there() {
                     e.select(0, Selection::caret(Pos(at)));
                     let from = e.selection().head;
                     let s = p.update(&mut e);
+                    let next = next_stop(&mut e, &p, &s, on);
                     let _ = e.move_visual(0, &p.view, &s, motion, false);
                     let to = e.selection().head;
+                    if let Some(next) = next.filter(|_| to != from) {
+                        // Not just to another name of the same place.
+                        let is_far = if on { to >= next } else { to <= next };
+                        assert!(
+                            is_far,
+                            "{text:?} {mode:?} {motion:?} {from:?} {to:?} {next:?}"
+                        );
+                    }
                     let is_on = if on { to >= from } else { to <= from };
                     assert!(is_on, "{text:?} {mode:?} {motion:?} {from:?} {to:?}");
                 }
@@ -979,11 +1085,7 @@ fn a_key_gets_on_in_its_direction_until_nothing_is_displayed_there() {
                         moved += 1;
                         continue;
                     }
-                    let f = e.frame().unwrap();
-                    let layout = p.view.layout(f.document, &s).unwrap();
-                    let step = if on { Step::Next } else { Step::Previous };
-                    let stop = layout.step(f.selection.head, step).unwrap();
-                    let stop = e.view().pos_of(Byte(stop.offset)).unwrap();
+                    let stop = next_stop(&mut e, &p, &s, on).unwrap();
                     let more = match on {
                         true => e.view().ceil_grapheme(stop) > to,
                         false => e.view().floor_grapheme(stop) < to,

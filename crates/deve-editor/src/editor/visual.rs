@@ -282,36 +282,45 @@ impl Editor {
         self.place_selection(selection, before.1 != affinities.1);
     }
 
-    /// The edge of the next word that has a stop beyond the caret. A preview
-    /// hides whole words, such as the address of a link: their edges have the
-    /// stop where the caret already is. Without such a word it stays.
+    /// The edge of the next word that is displayed. If nothing is displayed on
+    /// that side, the caret stays.
+    ///
+    /// A preview hides whole words, such as the address of a link. The edge of
+    /// a hidden word has the caret's own stop, often by its other name, which
+    /// is behind the hidden source. So the second try starts there. Hidden
+    /// source at the end of a line has no name behind it, and the third try
+    /// starts at the next stop.
     fn displayed_word(
         &self,
         layout: &Layout<'_>,
         from: Place,
         direction: Direction,
     ) -> Result<Place, QueryError> {
-        let affinity = match direction {
-            Direction::Back => Before,
-            Direction::Forward => After,
+        let (affinity, step) = match direction {
+            Direction::Back => (Before, Step::Previous),
+            Direction::Forward => (After, Step::Next),
         };
-        let mut at = self.selection.head;
-        loop {
-            let edge = self.view.step(at, Unit::Word, direction);
-            if edge == at {
-                return Ok(from);
-            }
-            at = edge;
+        let reaches = |place: Place, goal: Place| match direction {
+            Direction::Back => place.offset <= goal.offset,
+            Direction::Forward => place.offset >= goal.offset,
+        };
+        let next = layout.step(from, step)?;
+        if reaches(from, next) {
+            return Ok(from);
+        }
+        let word = |at| {
+            let at = self.view.step(at, Unit::Word, direction);
             let offset = self.view.byte_of(at).expect("a word in this text").0;
-            let stop = layout.snap(Place { offset, affinity })?;
-            let is_beyond = match direction {
-                Direction::Back => stop.offset < from.offset,
-                Direction::Forward => stop.offset > from.offset,
-            };
-            if is_beyond {
+            layout.snap(Place { offset, affinity })
+        };
+        let mut stop = word(self.selection.head)?;
+        for start in [stop, next] {
+            if reaches(stop, next) {
                 return Ok(stop);
             }
+            stop = word(self.scalar(start)?)?;
         }
+        Ok(if reaches(stop, next) { stop } else { next })
     }
 
     /// Move the head in the current layout. When extending, its anchor stays.

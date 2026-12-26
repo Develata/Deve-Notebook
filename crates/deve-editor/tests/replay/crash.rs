@@ -483,6 +483,13 @@ fn a_text_that_was_given_up_keeps_its_mark_behind_a_newer_one() {
 /// would be the first one that is unknown, and take the mark from the text.
 #[test]
 fn a_deletion_that_others_did_takes_no_mark_from_the_text_behind_it() {
+    // The answer comes with all three in the file, or before the first write.
+    for (wait, entries) in [(BACKUP_AFTER + 8, 3), (0, 0)] {
+        answer_that_brings_a_deletion(wait, entries);
+    }
+}
+
+fn answer_that_brings_a_deletion(wait: u64, entries: usize) {
     let mut world = World::new(Setting {
         write: 8,
         there: 1000,
@@ -508,8 +515,8 @@ fn a_deletion_that_others_did_takes_no_mark_from_the_text_behind_it() {
         }
     };
     world.work();
-    pass(&mut world, BACKUP_AFTER + 8);
-    assert_eq!(world.disk.len(), 3);
+    pass(&mut world, wait);
+    assert_eq!(world.disk.len(), entries);
 
     // The host tells of both in one report.
     let (_, id, submission) = world.host.wire.pop_front().unwrap();
