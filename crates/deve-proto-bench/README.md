@@ -817,9 +817,11 @@ outside this interval.
 
 `run-p5-container.sh` runs `nv1` or `keystroke` where P2d's official run was: a fresh
 clone at the commit, a named ext4 volume, setup in a process of its own, then
-768,000,000 bytes, no swap and CPUs 0 and 1. It needs Docker Desktop and `jq`. The
-memory is `MEMORY` in the script, and `P5_MEMORY` replaces it for one run. Each run
-records the value it started with, and the checks after it compare both Docker's
+768,000,000 bytes, no swap and CPUs 0 and 1. It needs Docker Desktop and `jq`.
+Full runs also need Python 3 and hard links in the evidence directory for
+exclusive publication. The memory is `MEMORY` in the script, and `P5_MEMORY`
+replaces it for one run. Each run records the value it started with, and the
+checks after it compare both Docker's
 limit and the kernel's with that record.
 
 ```sh
@@ -842,6 +844,9 @@ crates/deve-proto-bench/run-p5-container.sh remove "$DIR"
   gap in the Low Power Mode samples, both power profiles off, the container's limits.
   Only then is the output copied to `target/acceptance/<commit>/p5/`, never over an
   existing one, with the host's and the cgroup's files in `<scenario>-container/`.
+- If export fails, recover the stopped container's results by ID before `remove`.
+  It only removes containers with verified launch and export records. Inspect any
+  leftover `.json.part`, `.json.cases.jsonl` or `<scenario>-container/` before retrying.
 - `rehearsal` is `--rehearse`: the real corpus, all its digest checks, and P2d's
   diagnostic load of 60 s and 3 minutes. It tries the path and is no evidence.
 - **What still differs from P2d's run:** the measured process works on a copy of the
@@ -1095,6 +1100,8 @@ target/release/wire idle --corpus "$CORPUS" --work "$D_WORK" \
 `run-wire-container.sh` puts the host in a container of its own (512,000,000 bytes, D104, no
 swap, CPUs 0 and 1) and the driver in a second one on the other CPUs, on one named ext4
 volume, with the host's PID namespace. It needs Docker Desktop and `jq`.
+Full wire runs, including native runs, also need Python 3 and hard links in
+the evidence directory for exclusive publication.
 `WIRE_MEMORY` and `WIRE_PEAK_LINE` (400,000,000, R2) replace the two figures for a run,
 and the artifact records them, both containers' cgroups among `container_config`. What it
 shares with `run-p5-container.sh` (the records of the host, the power samples, the

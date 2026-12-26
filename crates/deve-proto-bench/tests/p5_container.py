@@ -1,0 +1,369 @@
+"""Offline controls for container-common.sh and run-p5-container.sh.
+
+Only the fake docker in the temporary PATH can run. Signal controls target
+the test's own runner shell. No image, host probes or traces are needed.
+"""
+import errno
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+BENCH = Path(__file__).resolve().parents[1]
+BASH = os.environ.get("TEST_BASH", "/bin/bash")
+MEMORY = "768000000"
+DUMP = """== memory.max
+768000000
+== memory.swap.max
+0
+== memory.events
+oom 0
+oom_kill 0
+== memory.stat
+anon 17
+== cpuset.cpus.effective
+0-1
+"""
+# Model each phase with a different full ID. The only signals go to the
+# verified parent of this fixture, while the script owns that process.
+DOCKER = r'''#!/bin/bash
+set -eu
+[[ $1 != --context ]] || shift 2
+cmd=$1; shift
+echo "$cmd $*" >> calls
+interrupt() {
+    [[ $fault = "$1" ]] || return 0
+    [[ $PPID = "$test_pid" ]] || exit 45
+    kill -s "$2" "$test_pid"
+}
+case $cmd in
+    context|info|version|run|volume|image) echo '{}' ;;
+    ps) [[ $1 != -aq ]] || cat left ;;
+    create)
+        for arg; do
+            case $arg in
+                --memory=*) [[ $arg = "--memory=$P5_MEMORY" ]] ;;
+                --memory-swap=*) [[ $arg = "--memory-swap=$P5_MEMORY" ]] ;;
+            esac
+        done
+        while [[ $1 != --cidfile ]]; do shift; done
+        file=$2
+        label=${4#deve.p5=}
+        phase=${label##*-}
+        case $phase in
+            saturation) id=$writer ;;
+            load) id=$load ;;
+            *) exit 39 ;;
+        esac
+        [[ $fault != conflict ]] || exit 38
+        printf %s "$id" > "$file"
+        [[ $fault != foreign ]] || label=unrelated
+        echo "$label" > "$id.label"
+        interrupt "$phase-create" TERM
+        echo "$id"
+        [[ $fault != lost-reply ]] || exit 37
+        ;;
+    inspect)
+        if [[ $1 = --format ]]; then
+            echo "$3 $(cat "$3.label")"
+        else
+            echo '[{"Id":"fixture"}]'
+        fi ;;
+    start) ;;
+    wait)
+        if [[ $1 = "$writer" ]]; then interrupt saturation-wait INT
+        else interrupt load-wait TERM; fi
+        if [[ $1 = "$load" && $fault = scenario ]]; then echo 9
+        elif [[ $1 = "$writer" && $fault = saturation ]]; then echo 7
+        else echo 0; fi ;;
+    stop) [[ $fault != stop ]] ;;
+    logs) echo '{"commits":1}'; [[ $fault != logs ]] ;;
+    cp)
+        [[ $1 = "$load:/data/results/"* ]]
+        cp dump "$2/cgroup.txt"
+        cp result "$2/$scenario.json"
+        if [[ $fault = scenario || $fault = unfinished ]]; then
+            echo failed > "$2/$scenario.json.cases.jsonl"
+        fi
+        [[ $fault != multiple ]] || cat result >> "$2/$scenario.json"
+        interrupt export TERM
+        [[ $fault != copy ]] ;;
+    rm) [[ $fault != remove ]] ;;
+    *) exit 40 ;;
+esac
+'''
+
+
+class Container(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name).resolve()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        for tool in ["awk", "cat", "cp", "date", "dirname", "grep", "jq", "mkdir", "mktemp", "sed"]:
+            (self.bin / tool).symlink_to(shutil.which(tool))
+        self.exe("docker", DOCKER)
+        self.exe("sleep", "#!/bin/sh\nexec /bin/sleep 0.05\n")
+        for tool in ["pmset", "sysctl", "uname", "uptime"]:
+            self.exe(tool, "#!/bin/sh\necho 'lowpowermode 0'\n")
+        (self.bin / "python3").symlink_to(sys.executable)
+        self.dir = self.root / "run dir"
+        self.dir.mkdir()
+        (self.dir / "ready").touch()
+        data = dict(repo=str(self.root), commit="abc", name="p5-1-2")
+        (self.dir / "run.json").write_text(json.dumps(data))
+        self.evidence = self.root / "target/acceptance/abc/p5"
+        self.result = self.evidence / "nv1.json"
+        self.writer, self.load = "a" * 64, "b" * 64
+        self.env = dict(PATH=str(self.bin), P2D_AC_POWER="yes", P2D_NO_POWER_AUTOMATION="yes",
+                        writer=self.writer, load=self.load, P5_MEMORY=MEMORY, PYTHONDONTWRITEBYTECODE="1")
+        (self.root / "dump").write_text(DUMP)
+        (self.root / "left").touch()
+
+    def exe(self, tool, source):
+        path = self.bin / tool
+        path.write_text(source)
+        path.chmod(0o700)
+
+    def shell(self, script, **values):
+        return subprocess.run([BASH, "-ec", script], cwd=self.root, capture_output=True,
+                              text=True, env={**self.env, **values}, timeout=15)
+
+    def runner(self, fault="", mode="full", scenario="nv1", remove=False):
+        data = dict(source_sha="abc", scale=mode, scenario=scenario, exit_code=0,
+                    vmhwm=dict(source="VmHWM", bytes=1), source=dict(working_tree_diff_sha256=None))
+        (self.root / "result").write_text(json.dumps(data))
+        args = 'remove "$dir"' if remove else 'run "$dir" "$scenario" "$mode"'
+        script = 'export test_pid=$$; exec "$bash" "$runner" ' + args
+        run = self.shell(script, bash=BASH, runner=str(BENCH / "run-p5-container.sh"),
+                         dir=str(self.dir), scenario=scenario, mode=mode, fault=fault)
+        self.calls = (self.root / "calls").read_text()
+        return run
+
+    def common(self, action):
+        return self.shell('source "$lib"; fail() { exit 7; }; ' + action,
+                          lib=str(BENCH / "container-common.sh"))
+
+    def test_cgroup(self):
+        for before, after in [("0-1", "2-3"), ("0-1", ""), (MEMORY, "512000000"),
+                              ("max\n0", "max\nmax"), ("max\n0", "max\n1"),
+                              ("oom_kill 0", "oom_kill 1\noom_kill 0"),
+                              ("oom_kill 0", ""), ("memory.events", "other")]:
+            (self.root / "dump").write_text(DUMP.replace(before, after))
+            self.assertNotEqual(self.common("check_cgroup dump 768000000 p5 0-1").returncode, 0, after)
+        # Wire A and P5 bind the whole container. B-D place processes inside it.
+        wire = DUMP.replace(MEMORY, "512000000")
+        (self.root / "dump").write_text(wire)
+        self.assertEqual(self.common("check_cgroup dump 512000000 wire").returncode, 0)
+        (self.root / "dump").write_text(wire.replace("0-1", "0-7"))
+        self.assertEqual(self.common("check_cgroup dump 512000000 rows").returncode, 0)
+        (self.root / "dump").write_text(wire.replace("max\n0", "max\n1"))
+        self.assertNotEqual(self.common("check_cgroup dump 512000000 rows").returncode, 0)
+
+    def test_existing_evidence(self):
+        self.evidence.mkdir(parents=True)
+        for name in ["nv1.json", "nv1.json.part", "nv1.json.cases.jsonl", "nv1-container"]:
+            path = self.evidence / name
+            path.write_text("older")
+            self.assertNotEqual(self.runner().returncode, 0)
+            self.assertEqual(path.read_text(), "older")
+            path.unlink()
+            path.symlink_to("absent")
+            self.assertNotEqual(self.runner().returncode, 0)
+            self.assertTrue(path.is_symlink())
+            path.unlink()
+        self.assertNotIn("create ", self.calls)
+
+    def test_full(self):
+        run = self.runner()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(self.result.read_bytes(), (self.root / "result").read_bytes())
+        self.assertFalse(self.result.with_suffix(".json.part").exists())
+        beside = self.evidence / "nv1-container"
+        self.assertEqual((beside / "cgroup.txt").read_text(), DUMP)
+        self.assertTrue((beside / "saturation.json").is_file())
+        for flag in ["--cpuset-cpus=0,1", "--memory=" + MEMORY, "--memory-swap=" + MEMORY]:
+            self.assertEqual(self.calls.count(flag), 2)
+        self.assertIn("rm " + self.writer, self.calls)
+        self.assertIn("rm " + self.load, self.calls)
+
+    def test_no_python(self):
+        (self.bin / "python3").unlink()
+        self.assertNotEqual(self.runner().returncode, 0)
+        self.assertNotIn("create ", self.calls)
+        self.env["P5_MEMORY"] = "512000000"
+        (self.root / "dump").write_text(DUMP.replace(MEMORY, "512000000"))
+        for mode in ("smoke", "rehearsal"):
+            run = self.runner(mode=mode, scenario="keystroke")
+            self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertFalse(self.evidence.exists())
+
+    def test_copy_failure(self):
+        self.assertNotEqual(self.runner("copy").returncode, 0)
+        self.assertNotIn("rm " + self.load, self.calls)
+        self.assertFalse(self.result.exists())
+        (self.root / "left").write_text(self.load)
+        self.assertNotEqual(self.runner(remove=True).returncode, 0)
+        self.assertNotIn("rm " + self.load, self.calls)
+        self.assertNotIn("volume rm", self.calls)
+
+    def test_remove_only_after_export(self):
+        self.assertNotEqual(self.runner("remove").returncode, 0)
+        (self.root / "left").write_text(self.writer)
+        self.assertEqual(self.runner(remove=True).returncode, 0)
+        self.assertIn("volume rm p5-1-2-data", self.calls)
+        self.assertNotIn("rm -f", self.calls)
+
+    def test_failed_scenario(self):
+        self.assertNotEqual(self.runner("scenario").returncode, 0)
+        journal, = self.dir.glob("*/nv1.json.cases.jsonl")
+        self.assertEqual(journal.read_text(), "failed\n")
+        self.assertFalse(self.result.exists())
+
+    def test_native_claim_after_shell_preflight(self):
+        # Insert a native journal after the shell guard but before open("xb").
+        (self.bin / "python3").rename(self.bin / "real-python")
+        self.exe("python3", """#!/bin/sh
+if [ "$2" = - ]; then printf native > row.json.cases.jsonl; fi
+exec real-python "$@"
+""")
+        (self.root / "artifact").write_text("{}")
+        run = self.common("publish . row artifact dump")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertEqual((self.root / "row.json.cases.jsonl").read_text(), "native")
+        for name in ["row.json", "row.json.part", "row-container"]:
+            self.assertFalse((self.root / name).exists())
+
+    def test_interleaved_writers(self):
+        # A pipe holds publication while records are being copied, after the
+        # .part claim. No polling race with a fast copy of an ordinary file.
+        (self.root / "artifact").write_text('{"complete":true}')
+        os.mkfifo(self.root / "gate")
+        for late in ["file", "directory", "cases", "native", "part"]:
+            folder = self.root / late
+            command = 'source "$lib"; publish "$folder" row artifact gate'
+            env = dict(self.env, lib=str(BENCH / "container-common.sh"), folder=str(folder))
+            with subprocess.Popen([BASH, "-ec", command], cwd=self.root, env=env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                try:
+                    until = time.monotonic() + 10
+                    while True:
+                        try:
+                            fd = os.open(self.root / "gate", os.O_WRONLY | os.O_NONBLOCK)
+                            break
+                        except OSError as e:
+                            if e.errno != errno.ENXIO or proc.poll() is not None or time.monotonic() > until:
+                                raise
+                            time.sleep(.01)
+                    with os.fdopen(fd, "wb") as gate:
+                        final = folder / "row.json"
+                        part = folder / "row.json.part"
+                        cases = folder / "row.json.cases.jsonl"
+                        self.assertFalse(final.exists())
+                        self.assertEqual(part.read_bytes(), (self.root / "artifact").read_bytes())
+                        if late == "file":
+                            final.write_text("older")
+                        elif late == "directory":
+                            final.mkdir()
+                        elif late == "part":
+                            part.rename(folder / "original")
+                            part.write_text("foreign")
+                        else:
+                            cases.touch(exist_ok=False)
+                            if late == "native":
+                                # A cooperating native writer checks .part, then
+                                # the final name, and releases its empty claim.
+                                self.assertTrue(part.exists())
+                                cases.unlink()
+                            else:
+                                cases.write_text("unfinished")
+                        gate.write(b"record")
+                    _, errors = proc.communicate(timeout=10)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                self.assertEqual(proc.returncode == 0, late == "native", (late, errors))
+                if late == "file":
+                    self.assertEqual(final.read_text(), "older")
+                elif late == "directory":
+                    self.assertEqual(list(final.iterdir()), [])
+                elif late == "native":
+                    self.assertEqual(final.read_bytes(), (self.root / "artifact").read_bytes())
+                    self.assertFalse(part.exists())
+                else:
+                    self.assertFalse(final.exists())
+                    if late == "part":
+                        self.assertEqual(part.read_text(), "foreign")
+                    else:
+                        self.assertEqual(cases.read_text(), "unfinished")
+
+    def test_unfinished_journal_blocks_success(self):
+        self.assertNotEqual(self.runner("unfinished").returncode, 0)
+        self.assertFalse(self.result.exists())
+
+    def test_multiple_documents(self):
+        self.assertNotEqual(self.runner("multiple").returncode, 0)
+        self.assertFalse(self.result.exists())
+
+    def test_failed_logs(self):
+        self.assertNotEqual(self.runner("logs").returncode, 0)
+        self.assertNotIn("rm " + self.writer, self.calls)
+        self.assertNotIn("start " + self.load, self.calls)
+
+    def test_saturation_failure(self):
+        self.assertNotEqual(self.runner("saturation").returncode, 0)
+        self.assertNotIn("start " + self.load, self.calls)
+        self.assertTrue(list(self.dir.glob("*/saturation.json")))
+
+    def test_conflict(self):
+        self.assertNotEqual(self.runner("conflict").returncode, 0)
+        self.assertNotIn("stop ", self.calls)
+        self.assertNotRegex(self.calls, r"(?m)^rm ")
+
+    def test_foreign_receipt(self):
+        self.assertNotEqual(self.runner("foreign").returncode, 0)
+        self.assertNotIn("start ", self.calls)
+        self.assertNotIn("stop ", self.calls)
+        self.assertNotRegex(self.calls, r"(?m)^rm ")
+
+    def test_lost_reply(self):
+        self.assertNotEqual(self.runner("lost-reply").returncode, 0)
+        self.assertNotIn("start " + self.writer, self.calls)
+        self.assertIn("rm " + self.writer, self.calls)
+
+    def interrupted(self, fault, code, cid):
+        run = self.runner(fault)
+        self.assertEqual(run.returncode, code, run.stderr)
+        self.assertEqual(self.calls.count("stop -t 5 " + cid), 1)
+        self.assertEqual(self.calls.count("rm " + cid), 1)
+        self.assertFalse(self.result.exists())
+        if cid == self.writer:
+            self.assertNotIn("start " + self.load, self.calls)
+        else:
+            self.assertEqual(self.calls.count("cp " + cid), 1)
+
+    def test_saturation_signal(self):
+        self.interrupted("saturation-wait", 130, self.writer)
+
+    def test_cid_signal(self):
+        self.assertEqual(self.runner("load-create").returncode, 143)
+        self.assertNotIn("start " + self.load, self.calls)
+        self.assertIn("rm " + self.load, self.calls)
+        self.assertNotIn("cp " + self.load, self.calls)
+        self.assertFalse(self.result.exists())
+
+    def test_wait_signal(self):
+        self.interrupted("load-wait", 143, self.load)
+
+    def test_export_signal(self):
+        self.interrupted("export", 143, self.load)
+
+
+if __name__ == "__main__":
+    unittest.main()
