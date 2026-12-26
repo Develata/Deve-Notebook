@@ -10,6 +10,7 @@ use super::{
     path::{self, PathError},
 };
 use crate::{
+    device::agent,
     host, launch,
     session::{Branch, Node, Version},
 };
@@ -21,6 +22,12 @@ use std::{ffi::OsString, path::PathBuf, time::Duration};
 
 /// One command with its arguments.
 pub enum Command {
+    /// Create a named key on this device, without a store.
+    AgentCreate {
+        name: agent::Name,
+        state_dir: Option<PathBuf>,
+        device_dir: Option<PathBuf>,
+    },
     /// Serve a store.
     Host(Box<host::Config>),
     /// Check a stopped store on a private copy.
@@ -184,6 +191,17 @@ fn words(tree: &Clap, args: &[OsString]) -> String {
 
 fn command(matches: &ArgMatches, store: Option<OsString>) -> Result<Command, Failure> {
     Ok(match matches.subcommand().expect("required") {
+        ("agent", args) => {
+            let args = args.subcommand_matches("create").expect("required");
+            Command::AgentCreate {
+                name: args
+                    .get_one::<agent::Name>("name")
+                    .expect("required")
+                    .clone(),
+                state_dir: optional(args, "state-dir"),
+                device_dir: optional(args, "device-dir"),
+            }
+        }
         ("host", args) => {
             let mut config = host::Config::new(
                 required(args, "store"),
@@ -528,6 +546,25 @@ fn tree() -> Clap {
         .subcommand_required(true)
         .arg_required_else_help(true)
         .disable_help_subcommand(true)
+        .subcommand(
+            group("agent", "Agent keys on this device").subcommand(
+                Clap::new("create")
+                    .about("Create or reopen an agent key and print its public key")
+                    .arg(
+                        Arg::new("name")
+                            .value_name("NAME")
+                            .required(true)
+                            .value_parser(agent::Name::parse),
+                    )
+                    .arg(directory("state-dir").help("The state root, ~/.deve by default"))
+                    .arg(
+                        directory("device-dir")
+                            .conflicts_with("state-dir")
+                            .help("Use this device directory directly"),
+                    )
+                    .arg(flag("json")),
+            ),
+        )
         .subcommand(
             Clap::new("host")
                 .about("Serve a local store")

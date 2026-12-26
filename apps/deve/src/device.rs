@@ -1,5 +1,7 @@
 //! The device's private Ed25519 key and its domain-tagged signing interface.
 
+pub(crate) mod agent;
+
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
@@ -89,6 +91,13 @@ impl DeviceKey {
     pub fn open_or_create(directory: &Path) -> Result<Self, DeviceKeyError> {
         let parent = parent_directory(directory);
         let directory = Directory::open_or_create_private(directory).map_err(directory_error)?;
+        Self::publish(&directory, || File::open(parent)?.sync_all())
+    }
+
+    fn publish(
+        directory: &Directory,
+        persist_parent: impl FnOnce() -> io::Result<()>,
+    ) -> Result<Self, DeviceKeyError> {
         directory
             .publish(
                 c"device.key",
@@ -98,7 +107,7 @@ impl DeviceKey {
                     check_key_file(file)?;
                     // Even a contender that found a just-created directory must
                     // persist its parent entry before publishing a key inside it.
-                    File::open(parent)?.sync_all()?;
+                    persist_parent()?;
                     let mut seed = Zeroizing::new([0; 32]);
                     fill_device_seed(&mut seed)?;
                     let pem = encode(&SigningKey::from_bytes(&seed))?;

@@ -23,6 +23,7 @@ use self::{
 };
 use crate::{
     checkout::Target,
+    device::agent,
     drafts, journal, key_file,
     session::{self, Link, within},
     state,
@@ -92,9 +93,29 @@ pub fn run(mut env: Env) -> u8 {
     outcome.code()
 }
 
-fn execute(env: Env, invocation: Invocation, began: Instant) -> Outcome {
+fn execute(mut env: Env, invocation: Invocation, began: Instant) -> Outcome {
     let form = (invocation.json, invocation.words, began);
     match invocation.command {
+        Command::AgentCreate {
+            name,
+            state_dir,
+            device_dir,
+        } => {
+            let mut output = Output::new(form.0, form.1, env.terminal, &mut env.out, &mut env.err);
+            let end = (|| -> Answer {
+                let device = match device_dir {
+                    Some(path) => agent::device(&path)?,
+                    None => state::StateRoot::open(&state_root(state_dir, env.state_dir)?)?
+                        .directory("device")?,
+                };
+                let key = agent::create(&device, &name)?;
+                output.people(|paper| writeln!(paper, "{}", entry::hex(&key.0)))?;
+                Ok(Some(Box::new(
+                    output::Object::new().put("key", &key).value(),
+                )))
+            })();
+            output.end(end, |_| unreachable!("no host"))
+        }
         Command::Host(config) => own_texts(env, host::serve(*config)),
         Command::Check { store, repo } => own_texts(env, host::check(&store, repo)),
         Command::Recover { store, repo } => own_texts(env, host::recover(&store, repo)),
@@ -185,6 +206,17 @@ impl Found {
     }
 }
 
+fn state_root(
+    given: Option<PathBuf>,
+    default_root: fn() -> io::Result<PathBuf>,
+) -> Result<PathBuf, state::StateError> {
+    let root = match given {
+        Some(root) => root,
+        None => default_root().map_err(state::StateError::io(PathBuf::from("~/.deve")))?,
+    };
+    state::root(&root)
+}
+
 fn find(
     common: Common,
     default_root: fn() -> io::Result<PathBuf>,
@@ -193,11 +225,7 @@ fn find(
     began: Instant,
 ) -> Result<Found, Failure> {
     let until = common.deadline.map(|limit| began + limit.min(CENTURY));
-    let root = match common.state_dir {
-        Some(root) => root,
-        None => default_root().map_err(state::StateError::io(PathBuf::from("~/.deve")))?,
-    };
-    let root = state::root(&root)?;
+    let root = state_root(common.state_dir, default_root)?;
     let instance = state::instance(&common.store)?;
     for directory in journal::DIRECTORIES.into_iter().chain([drafts::DIRECTORY]) {
         state::outside(&root.join(directory), &instance)?;
