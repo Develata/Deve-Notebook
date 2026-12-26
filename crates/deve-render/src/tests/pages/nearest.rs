@@ -4,7 +4,7 @@ use proptest::prelude::*;
 
 use super::{Pane, after, paper, point};
 use crate::{
-    Align, Delta, Flow, Mode, Pos, Rect, Scroll,
+    Align, Delta, Flow, Length, Margins, Mode, Paper, Pos, Rect, Scroll, Size,
     tests::pane::{any_page, before, offset},
 };
 
@@ -22,6 +22,24 @@ fn a_hit_beside_the_last_sheet_looks_at_the_rows_above_too() {
         assert_eq!(pane.show().hit(point(20.0, 4.0)).at, before(3));
         // A point outside is where the edge of the screen is.
         assert_eq!(pane.show().hit(point(20.0, -4000.0)).at, before(3));
+    }
+}
+
+/// The line above is found first. The one below is nearer to the lower edge of the
+/// screen, and further from it than the screen is high.
+#[test]
+fn a_hit_between_two_rows_knows_the_line_on_either_side() {
+    let [size, screen] = [20.0, 40.0].map(|height| Size::new(100.0, height).unwrap());
+    let gap = Length::new(125.0).unwrap();
+    let paper = Paper::new(size, Margins::default(), 1, gap, 1.0).unwrap();
+    let mut pane = Pane::new("a\nb", Mode::Source, screen.width(), screen.height());
+    pane.settings.flow = Flow::Pages(paper);
+    pane.update(Scroll::Keep);
+    pane.update(Scroll::By(Delta::new(0.0, 58.0).unwrap()));
+    assert_eq!(pane.show().pages().count(), 0);
+    // From the upper edge 38 and 87, from the lower one 78 and 47.
+    for (y, at) in [(0.0, 0), (40.0, 2), (1e9, 2), (-1e9, 0)] {
+        assert_eq!(pane.show().hit(point(0.0, y)).at, after(at), "{y}");
     }
 }
 
@@ -68,6 +86,7 @@ proptest! {
         screen in (5..200u8, 2..80u8),
         to in (0.0..1.0f32, prop_oneof![Just(1.0), 0.0..1.0f32]),
         at in (0.0..1.0f32, 0.0..1.0f32),
+        off in (-900.0..900.0f32, -900.0..900.0f32),
         is_pressed: bool,
     ) {
         let text: Vec<_> = (0..count).map(|i| "x".repeat(i % 3)).collect();
@@ -109,6 +128,13 @@ proptest! {
         let on = lines.iter().filter(|(range, _)| (range.start..=range.end).contains(&hit.offset));
         let own = on.map(|(_, r)| far(r)).fold(f32::INFINITY, f32::min);
         prop_assert!((own - least).abs() < 0.05, "{own} and {least}");
+        // A point outside is where the edge of the screen is.
+        let edge = point(
+            off.0.clamp(0.0, pane.size.width()),
+            off.1.clamp(0.0, pane.size.height()),
+        );
+        let show = pane.show();
+        prop_assert_eq!(show.hit(point(off.0, off.1)).at, show.hit(edge).at);
     }
 
     /// Also from a place that shows nothing, such as the space between paragraphs.
@@ -170,25 +196,26 @@ fn a_movement_to_the_space_between_two_paragraphs_goes_where_the_caret_is() {
     }
 }
 
-/// A block on many sheets is not read whole for each of them.
+/// A block on many sheets is not read whole for each of them. The screen is between two
+/// rows of sheets and at their right end, so all the others are too far away.
 #[test]
 fn an_update_reads_each_line_near_the_screen_a_few_times() {
-    let count = |columns: usize| {
-        let mut pane = Pane::new(&"x".repeat(columns), Mode::Source, 60.0, 8.0);
+    for is_pressed in [false, true] {
+        let columns = 400;
+        let mut pane = Pane::new(&"x".repeat(3 * columns), Mode::Source, 60.0, 8.0);
         pane.settings.flow = paper(6.0, 16.0, columns as u32, 1.0);
         pane.update(Scroll::Keep);
         pane.finish();
-        pane.update(Scroll::Keep);
-        // Each sheet has one line, below the upper margin.
+        let size = pane.update(Scroll::Keep).scroll.content;
+        // Each sheet has one line.
         assert_eq!(pane.show().page(0).unwrap().range, 0..1);
-        assert!(pane.screen().is_empty());
-        pane.is_down = true;
+        pane.is_down = is_pressed;
+        pane.update(Scroll::By(Delta::new(size.width(), 37.0).unwrap()));
+        assert_eq!(pane.show().pages().count(), 0);
+        let looks = |pane: &Pane| pane.view.sheets.as_ref().unwrap().looks.get();
+        let before = looks(&pane);
         pane.update(Scroll::Keep);
-        let sheets = pane.view.sheets.as_ref().unwrap();
-        let before = sheets.looks.get();
-        pane.update(Scroll::Keep);
-        pane.view.sheets.as_ref().unwrap().looks.get() - before
-    };
-    let [few, many] = [count(50), count(400)];
-    assert!(many <= 2 * 400, "{few} and {many}");
+        let read = looks(&pane) - before;
+        assert!((columns..=8 * columns).contains(&read), "{read}");
+    }
 }

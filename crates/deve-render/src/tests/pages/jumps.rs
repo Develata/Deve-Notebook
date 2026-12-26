@@ -34,6 +34,22 @@ fn a_jump_that_arrived_does_not_run_again() {
     }
 }
 
+/// A report that differs has another stamp, also if nothing on screen moves.
+#[test]
+fn a_jump_that_begins_or_ends_is_news() {
+    let mut pane = Pane::new("abc", Mode::Source, 120.0, 36.0);
+    pane.settings.flow = paper(100.0, 16.0, 1, 1.0);
+    pane.update(Scroll::Keep);
+    pane.finish();
+    let old = pane.update(Scroll::Keep);
+    assert_eq!(pane.update(Scroll::Keep), old);
+    let with = pane.update(Scroll::Page(0));
+    let without = pane.update(by(0.0));
+    assert_eq!(with.scroll.offset, old.scroll.offset);
+    assert!(with.scroll.jump.is_some() && without.scroll.jump.is_none());
+    assert!(with.stamp != old.stamp && without.stamp != with.stamp);
+}
+
 #[test]
 fn a_pending_jump_goes_on_in_another_text_area() {
     let mut pane = Pane::new(&words(80), Mode::Preview, 160.0, 150.0);

@@ -156,6 +156,46 @@ fn tall_ink_ends_where_the_next_sheet_begins() {
     }
 }
 
+/// The box of a formula says nothing of a `\\smash` or an `\\rlap`.
+#[test]
+fn a_link_in_a_formula_ends_at_the_edge_of_the_paper() {
+    let sheet = |x: f32, y, width, height| Rect {
+        x: 20.0 + x,
+        y,
+        width,
+        height,
+    };
+    let cases = [
+        (
+            r"\smash{\href{https://x}{\rule[-6em]{0.5em}{13em}}}",
+            Some(sheet(0.0, 0.0, 5.0, 20.0)),
+        ),
+        (
+            r"\rlap{\href{https://x}{\rule{4em}{1em}}}x",
+            Some(sheet(0.0, 3.0, 20.0, 10.0)),
+        ),
+        (r"\rlap{\rule{6em}{1em}\href{https://x}{y}}x", None),
+    ];
+    for (tex, rect) in cases {
+        let mut pane = Pane::new(&format!("${tex}$"), Mode::Preview, 60.0, 200.0);
+        let gap = Length::new(10.0).unwrap();
+        let size = Size::new(20.0, 20.0).unwrap();
+        let paper = Paper::new(size, Margins::default(), 1, gap, 1.0).unwrap();
+        pane.settings.flow = Flow::Pages(paper);
+        pane.update(Scroll::Keep);
+        assert_eq!(
+            pane.show().page(0).unwrap().rect,
+            sheet(0.0, 0.0, 20.0, 20.0)
+        );
+        let links: Vec<_> = pane.show().links().map(|link| link.rect).collect();
+        assert_eq!(links, Vec::from_iter(rect), "{tex}");
+        // Without paper nothing is cut.
+        pane.settings.flow = Flow::Scroll;
+        pane.update(Scroll::Keep);
+        assert_eq!(pane.show().links().count(), 1);
+    }
+}
+
 /// A letter that is wider than the paper.
 #[test]
 fn a_panel_and_a_selection_end_at_the_edge_of_the_paper() {

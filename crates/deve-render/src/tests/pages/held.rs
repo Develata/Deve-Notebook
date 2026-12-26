@@ -223,6 +223,25 @@ fn a_zoom_about_a_point_in_a_replacement_that_is_cut_keeps_what_is_there() {
     }
 }
 
+/// It can have fewer rows then than there were above the place for a caret.
+#[test]
+fn a_replacement_that_gets_shorter_stays_from_its_first_row() {
+    let name: String = (0..50).map(|i| format!("n{i} ")).collect();
+    let text = format!("a\\\nb\\\nc\\\n![{name}](https://x)\n\n") + &words(60);
+    for flow in [Flow::Scroll, paper(400.0, 400.0, 1, 1.0)] {
+        let mut pane = Pane::new(&text, Mode::Preview, 60.0, 40.0);
+        pane.update(Scroll::Keep);
+        pane.update(by(100.0));
+        let first = pane.screen()[0].0.clone();
+        assert!(first.starts_with('n') && !first.contains("n0"), "{first}");
+        pane.size = Size::new(420.0, 40.0).unwrap();
+        pane.settings.flow = flow;
+        pane.update(Scroll::Keep);
+        let first = pane.screen()[0].0.clone();
+        assert!(first.contains("n0"), "{first}");
+    }
+}
+
 /// Also if another text comes at once, so that nothing is held yet.
 #[test]
 fn an_edit_at_the_press_does_not_go_on_with_a_jump() {

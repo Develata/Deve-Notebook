@@ -1035,11 +1035,9 @@ impl<'a> Layout<'a> {
     fn parts(&self, row: OnScreen<'_>, shown: &Range<u32>, out: &mut Vec<Rect>) {
         let mut parts = Vec::new();
         row.laid.spans(row.row, shown, &mut parts);
-        // One that is beside the sheet has nothing left.
-        let rects = parts.iter().filter_map(|&(left, right)| {
-            let rect = self.rect(row, left, right);
-            (rect.width > 0.0 || left == right).then_some(rect)
-        });
+        let rects = parts
+            .iter()
+            .map(|(left, right)| self.rect(row, *left, *right));
         out.extend(rects.filter(|r| self.across(*r)));
     }
 
@@ -1072,6 +1070,7 @@ impl<'a> Layout<'a> {
                     }),
                 }
             });
+            // One that is beside the sheet has nothing left.
             out.extend(links.filter(|link| link.rect.width > 0.0 && link.rect.height > 0.0));
         }
         let text = &laid.sheet.rows[row.row].text;

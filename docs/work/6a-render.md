@@ -785,7 +785,7 @@ The handlers for `\sideset` and ordered `\dv` and `\pdv` now move each argument 
 
 **The default of an optional argument (2026-12-26)** was the same fault once more: the handler of `\deve@optional` copied it at every call. A formula of 33 KB with a default of 30,000 letters and 900 calls took seconds. Now the replacement of the command holds the default behind `\deve@optional`, so RaTeX counts each copy before it is made, as for any macro, and the handler moves it. `a_default_spends_the_parsers_copy_budget_at_each_call` failed before, also for a body that has no use for the argument.
 
-- **A call is three of the 1,000 expansions** that RaTeX allows in one formula. A first form of this repair took four, so 251 calls were too many. 300 are tested.
+- **A call is three of the 1,000 expansions** that RaTeX allows in one formula. A first form of this repair took four, so 251 calls were too many. The definition is one too, so 333 calls work and the 334th gives an error. Both are tested.
 - **The body has a name with a blank in it,** which no formula can write. Before, it was `\foo@body`. RaTeX takes `@` into a name, so a formula that defined `\foo@body` itself changed `\foo`.
 
 **Work that RaTeX does not count (2026-12-26).** Two handlers did more than their arguments are long:
@@ -1678,6 +1678,44 @@ The first round had more survivors. They led to the fourth property, to two chec
 (no gap between known pages, and without a pointer the run is what is near the
 screen), to seven cases, and to the removal of rules that nothing needed: the
 offset that was carried along when a sheet came in above, and two notes of news.
+
+**Third review, 2026-12-27.** A static review of the renderer with the editor had
+nine findings and two notes. All of them hold, and each finding has a test that failed
+on `5ec2e64aa`. The one for 7 has another scene since then (below).
+
+| | What was wrong | Now |
+|---|---|---|
+| 1 | Where no sheet on screen has a line, a hit went to the line that is nearest in height, however far away at the side | The distance counts in both directions, for the hit and for what is laid out |
+| 2 | The line that stays was the one with the next place for a caret. In the text in place of a long image that can be many rows below, so each scroll with the pointer down brought in more sheets and went further | It is the row that is seen, named by how many rows it is above that place |
+| 3 | A press as the first update, or together with another text that cannot be followed, left a jump pending | The pointer alone ends it, whether something is held or not |
+| 4 | A pending jump was lost in the flow `Scroll`. The test demanded that, against the contract above | It waits. The test was wrong too |
+| 5 | A movement to the space between two paragraphs showed the space, and the caret stood outside of the screen | It goes to where the caret stands |
+| 6 | An `\end` out of a macro is not seen ahead, so each `\begin` read all that was left | A limit for what a formula reads ahead in total ("R2") |
+| 7 | Each sheet looked at all lines of its block to find the nearest one | It looks at its own rows |
+| 8 | `Report::wanted` came from a walk over the pictures of all open texts | They are kept by text |
+| 9 | On paper narrower than a letter the panel of code, selections, links and carets went over its edge | They end there, links of formulas too |
+
+The two notes: a formula could define `\deve@open` and make every `\intertext` copy
+it. The names of these notes have a blank now, and that handler copies nothing. And
+the test that a definition is read only as far as needed counted the reads of the
+comparison, not those of its caller. It now asks `is_defined` itself.
+
+Tests are in `held.rs`, `jumps.rs`, `nearest.rs` and `clip.rs` of `tests/pages/`, in
+`externals.rs` and in `math/macros.rs`. Two are properties: a hit against all lines
+of a view that shows every sheet, and the caret on screen after each movement to a
+place. Two older tests in `held.rs` had expected the line that is nearest in height.
+The work in 6, 7 and 8 is counted, not timed.
+
+Of 30 planted defects 22 were caught at once. Seven more have a case since then. For
+one, a filter of parts of a selection that are beside the sheet, no case could be
+found, and the filter is gone. The test of 7 was among the seven: after the repair of
+1 its scene no longer came to the search. Its new scene, between two rows of 400
+sheets, was checked against the old way to search, planted in the new code.
+
+20,000 cases of each property here and of the five in `tests/pages/run.rs` passed
+once in the development profile (seeds plus 1 and plus 23). An earlier run of them
+found a caret at -0.000002, so the test allows 0.01 at the left edge. The heavy
+versions have not run, and nothing of this has run on Linux.
 
 An independent walk checks page ownership and source ranges with
 positive gaps, insertions and reversals. A grid is built only for a
