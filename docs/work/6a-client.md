@@ -251,3 +251,153 @@ cargo check --locked -p deve-client --target aarch64-linux-android
 Both checks exited 0. Substituting a nonexistent target in either position
 made the command exit 101. These are cross-checks of Rust code. Neither
 check runs a phone shell, links an application or exercises its filesystem.
+
+### A connection and its files
+
+The code follows the contract above, from `b72ef1959` through
+`23517aafb`. This is the record of the implementation. The opening
+status and decisions above are the accepted baseline.
+
+In `crates/deve-protocol/src`, `client/heads.rs` checks the advertised
+count against the peer and local snapshot limits before reserving the
+IDs once. It verifies the pages and fingerprint. `client.rs` and
+`client/driver.rs` expose the stop decision over `disposition`, the
+acknowledgement's start and failure, and the negotiated binding.
+`apps/deve/src/session.rs` and `session/link.rs` use the shared checks
+(O5). The later upload change in `parts.rs` and the driver gives up
+the socket between calls of the same plan. One assembly keeps its
+number through the last part. The CLI still drives this loop to completion.
+
+Under `crates/deve-client/src` the files divide the work as follows.
+
+| Files | What they hold |
+|---|---|
+| `lib.rs`, `shell.rs`, `shell/events.rs` | Address and errors, the application handles, one mailbox and one queue per opening. Only taking an event advances the shell's base. Charge even an empty event, keep the first to pass 8 MiB and suspend that subscription. |
+| `identity.rs`, `submission.rs` | Complete versions, per-opening IDs and answered undo IDs. Compute the length from the empty base and the number of heads. Reserve up to 16 MiB across the connection in arrival order. Build the command once outside the mailbox lock. |
+| `policy.rs` | The decision after loss or an answer, damage across connector calls and established connections, and growing delays. |
+| `connection.rs`, `connection/socket.rs`, `connection/schedule.rs` | The driver, the wait on a call or a push, the clock and the turns of windows and outstanding requests. Each live window asks for the minimum credit. |
+| `connection/write.rs`, `connection/opening.rs` | The request through settlement, and the lookup and durable takeover of older texts before the first snapshot. |
+| `connection/stream.rs`, `connection/stream/install.rs` | Lost cursors, stops, resets, active snapshot time, staged versions, paging, installation and acknowledgement. |
+| `delivery.rs`, `proof.rs` | Translate complete changes. Check the receipt's op pages, inclusion at the queued version, split insertions, scalar names and caret. |
+| `backup.rs`, `backup/codec.rs`, `seal.rs` | Stored fields, version, per-file evidence and marks, and the checksum shared by both file kinds. |
+| `files.rs`, `files/replace.rs`, `files/rejected.rs` | Directory lock, inventory and claims, one sequence of publication steps, offline reading, rejection pages and explicit disposal. |
+| `disk.rs`, `disk/records.rs` | A backup worker per window, a durable sequence number for each submit to wait for, and one separate record worker. |
+
+The shell passes `Files::open`'s handle to `client`, runs `Driver::run`
+with its connector and calls `Client::open` per window. It gives
+`Document::start`'s result to the editor and sends **all** the editor's
+requests before taking another event. At close it hands over the current
+backup and waits for the disk. Call `Client::shutdown` and await the
+driver at exit. Without a host, `Files::saved` marks every text and
+reports unreadable files. The shell lists and disposes of rejected
+records separately.
+
+### Readings that affect recovery
+
+- An edit waiting for its **first** reservation has sent nothing.
+  Abandon or close can withdraw it. After admission even a closed
+  window pays until settlement. A permanently held request can keep
+  its space without keeping an idle socket. On a change of key an
+  open conflict must reach disk even for a departed window.
+- A first damage report counts even beside a connection. During
+  recovery a successful connector can have observed the dying host
+  again. A broken pipe by itself carries no damage report. A click
+  during a call for a missing author waits for that call unless
+  overdue. The ten seconds after a manual drop cannot be shortened.
+- A receipt can mix old and new ops. Check all of them at the version
+  to be offered. A split requires actual fragment lengths from
+  `history.list` even if part has since been erased. Allow at most
+  10,000 receipt ops and 2²⁰ history pages, with advancing tokens.
+  Missing evidence cannot justify guessed names. After a gap keep
+  queued changes, suppress their unusable answer and check again at
+  the snapshot. A terminal event can cross a give-up in the other
+  direction without admitting another edit.
+- The wire order allows one snapshot at a time. An oversize reset
+  (W5) gets one fresh snapshot. A second oversize failure closes that
+  window. Retry delays while Up consume the active snapshot allowance.
+  Settling and a lack of versions pause it.
+- Disabling backups still requires a safe takeover of **existing** texts.
+  This opening gets their actual marks. Before opening, mark the
+  durable copy as uncertain. Otherwise putting the text back without
+  a later backup can leave a false promise of absence on disk. An
+  inherited text can thus be offered again with a warning even after
+  disposal in that window. No new typing is backed up in this mode.
+  Rejected records remain compulsory. An unmarked recovery continues
+  to assume the ledger was never rolled back since first send.
+
+### Execution and controls
+
+The IPC tests below run in `deve::ipc_flows` through the real client.
+The source directory is `apps/deve/tests/ipc_flows/client`. `window.rs`
+drives the editor and the connector. Each test's last component is
+the row ID.
+
+| Row | Module | What the test observes |
+|---|---|---|
+| `client_host_restart` | `client` | Kills on both sides of commit, resumption and one effect in the host view and editor. |
+| `client_damaged_store` | `client` | Two reports, terminal code, no third attempt and the drafts. |
+| `client_connection_limit` | `client` | Twelve occupied places, 503, release and automatic recovery. |
+| `client_slow_answer` | `client` | A late answer on the same connection. |
+| `client_changed_key` | `client` | Uncertainty of open and recovered texts without replay under the other key. |
+| `editor_adapter_concurrent_typing` | `client::editing` | Competing changes, undo and redo. |
+| `editor_adapter_lost_answer` | `client::editing` | Cut command or lost reply, stable screen and one effect. |
+| `editor_adapter_refused_keeps_text` | `client::editing` | Revocation and trash, visible text and durable rejection. |
+| `editor_adapter_killed_client` | `client::crash` | A killed child with observed backup generations and a blocked host write, followed by recovery. |
+
+The two external rows and their negative controls are under
+[Dependencies and targets](#dependencies-and-targets). The six older
+`editor::` names in `ipc_edit_round_trip` and `ipc_resend` remain.
+`ipc_flows.rs` loads `adapter/mod.rs`, `formula.rs`, `queued.rs` and
+`task.rs` in place of the translating fixture. The checkbox case waits
+for the competing cursor and counts host bytes in `common/relay.rs`
+from the write onward. Both kills see zero bytes and the resend sees
+a reply.
+
+- `client/plain.rs` covers identical first steps, an early close with
+  a late answer, inherited text with backups disabled, and a real
+  two-part upload of 350,000 escaped characters cut between parts.
+- `apps/deve/tests/client_peer.rs` and `client_peer/peer.rs` drive
+  the connection on a paused clock. `streams.rs` exercises four
+  windows, paging, expiry, resets and active time. `upload.rs`
+  exercises turns, exact fit, one byte over and a full allowance
+  after close. `delivery.rs` stalls the shell and changes the
+  evidence for answers. `backup.rs` and `records.rs` hold or fail
+  writes, change receipts between pages and exercise abandonment
+  and a change of key. The root tests include repeated clicks on
+  overdue calls and internal ACKs, damage combinations and 503.
+- The client library tests include four simultaneous backups with
+  one writer held. `files/tests/model.rs` enumerated 3,059 outcomes
+  with two kills and independent losses of unflushed namespace
+  changes. `files/tests/process.rs` killed its own child at 32 cuts
+  on macOS and tested contention for the lock. The model assumes
+  atomic rename and successful sync barriers. Process death alone
+  cannot establish power-loss durability.
+- Protocol tests in `client.rs`, `streams_io.rs` and the heads module
+  cover binding, turns, credit, internal ACKs and malformed pages.
+  In the isolated `tests/client_decode.rs` a 2,097,152-byte push of
+  72,311 minimal deletes requested 7,520,344 live heap bytes and
+  peaked at 7,520,352 on this 64-bit Mac. One extra copy failed at
+  15,040,688. This measures only that decode shape (D68).
+
+During development, 271 deliberate changes produced test failures
+including two assertions followed by a panic during cleanup. Examples
+included growing the heads vector, sharing IDs, resending before status,
+losing an ancestor or sync, publishing a partial record, bypassing a
+backup, releasing the allowance on close, accepting wrong names, and
+ignoring a late event. Two initial changes escaped. A wrong history
+version and lost material for a closed window each failed after a
+more specific assertion. A worker change that failed to compile was
+replaced and excluded. The command controls above are separate.
+
+The first side-by-side IPC run timed out in Connecting. It passed alone.
+A traced run showed a write reaching the dying host before its Close.
+The test now waits for two actual reports with the shell idle. Twelve
+repetitions passed, then both sets passed together (27 passed, one
+child entry ignored). All six bindings passed after retiring the
+fixture. A separate backup-off trial lacked permits to reopen. With
+the permits supplied it reproduced the false mark alone before the fix.
+
+Linux was cross-linted only. Real Linux kills, Windows replacement
+and flushes, Android locking, iOS storage, a production connector and
+a phone or desktop UI remain unverified. No whole-process memory or
+timing result follows from these tests.
