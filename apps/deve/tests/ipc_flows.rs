@@ -1,5 +1,7 @@
 //! Whole flows over IPC: a change by one connection, read by another.
 #![cfg(all(unix, feature = "testkit"))]
+#[path = "ipc_flows/client/mod.rs"]
+mod client;
 #[allow(dead_code)]
 mod common;
 #[path = "ipc_flows/editor.rs"]
