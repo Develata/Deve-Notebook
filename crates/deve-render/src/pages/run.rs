@@ -286,7 +286,7 @@ impl Run {
         let part = parts[..next].last();
         match part {
             Some((own, piece)) if *own == block => (n, *piece),
-            Some((_, piece)) => breaks.behind(n, *piece),
+            Some(last) => breaks.behind(n, *last, block),
             None => (n, Piece::none(0)),
         }
     }

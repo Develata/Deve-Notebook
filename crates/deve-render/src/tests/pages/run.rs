@@ -55,6 +55,8 @@ fn texts() -> impl Strategy<Value = String> {
             3 => "- item\n".repeat(1 + n % 4) + "- last",
             4 => "| a | b |\n|---|---|".to_owned() + &"\n| c | d |".repeat(n % 5),
             5 => format!("$$\\rule{{1em}}{{{}em}}$$", 1 + n % 16),
+            // It shows nothing.
+            6 => format!("[d{i}]: u"),
             _ => (0..*n).map(|j| format!("w{i}x{j} ")).collect(),
         };
         let blocks: Vec<_> = blocks.iter().enumerate().map(one).collect();
@@ -628,8 +630,11 @@ fn sheets_behind_the_run_are_not_known_if_it_has_its_own() {
     let count = |pane: &Pane| pane.view.sheets.as_ref().unwrap().count();
     assert!(pane.show().page(count(&pane) - 1).is_ok());
     let mut has_own = false;
+    let mut before = -1.0;
     while run(&pane) < count(&pane) {
-        pane.update(by(100.0));
+        let offset = pane.update(by(100.0)).scroll.offset.y();
+        assert!(offset > before, "it goes on");
+        before = offset;
         is_continuous(&pane);
         let is_last = run(&pane) == count(&pane);
         let last = pane.show().page(count(&pane) - 1);
@@ -639,11 +644,13 @@ fn sheets_behind_the_run_are_not_known_if_it_has_its_own() {
     assert!(has_own);
 }
 
-/// A blank line can be behind a sheet that is full, or behind one that is not.
+/// A blank line can be behind a sheet that is full, or behind one that is not. Two
+/// can follow each other, since the definition of a link shows nothing.
 #[test]
 fn a_blank_line_is_where_the_breaks_have_it() {
+    let few = "word\n\n$$\\rule{1em}{12em}$$\n\n[a]: b\n\nword\n\n[c]: d\n\n[e]: f\n\nword\n\n";
     let mut case = Case {
-        text: "word\n\n$$\\rule{1em}{12em}$$\n\nword\n\nword\n\n".repeat(9),
+        text: few.repeat(9),
         mode: Mode::Preview,
         area: (100.0, 60.0),
         columns: 1,

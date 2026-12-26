@@ -331,10 +331,13 @@ impl Breaks {
         ((at / self.room).min(Units::from(u32::MAX)) as u32, piece)
     }
 
-    /// Where a block without a line is that comes after this piece of a sheet: behind
-    /// it, or on the next sheet if this one is full.
-    pub(super) fn behind(&self, page: u32, piece: Piece) -> (u32, Piece) {
-        let at = piece.place(piece.end);
+    /// Where a block without a line is, if `last` is the line before it on a sheet:
+    /// behind that and the spaces between, or on the next sheet if this one is full.
+    pub(super) fn behind(&self, page: u32, last: (usize, Piece), block: usize) -> (u32, Piece) {
+        let (own, piece) = last;
+        let end = self.index.before(own).height + self.blocks[own].advance;
+        let space = self.index.before(block).height - end;
+        let at = piece.place(piece.end) + space;
         // What is made smaller takes a whole sheet.
         match piece.scale < 1.0 || at >= self.room {
             true => (page.saturating_add(1), Piece::none(0)),

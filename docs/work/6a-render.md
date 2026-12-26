@@ -1624,9 +1624,9 @@ is one rule in one place now (`View::goal`). The jump has moved from the sheets
 to the view, so another text area does not lose it.
 
 The code has grown. The files concerned had 4,023 lines without their tests and
-have 4,704, or 3,133 and 3,620 without comments and blank lines. `run.rs` has 392
+have 4,707, or 3,133 and 3,623 without comments and blank lines. `run.rs` has 392
 of them, `sheets.rs` grew by 122, `view/paged.rs` by 144 and `view.rs` by 39.
-`breaks.rs` shrank by 8 and `view/press.rs` by 11. The breaks know nothing of
+`breaks.rs` shrank by 5 and `view/press.rs` by 11. The breaks know nothing of
 the pointer any more.
 
 `tests/pages/run.rs` has five properties of random texts, papers, movements,
@@ -1657,11 +1657,12 @@ The properties found three faults of this change. A movement by less than two
 screens could end in the gap behind the run and leave it. With only blank paper
 on screen the release kept the offset, although the content above it became
 another one. So the nearest line is the anchor there. And a blank line behind a
-full sheet was at the end of that sheet in the run, and on the next one in the
-breaks. A scroll to it went to another place with the pointer down.
+full sheet, or behind another block that shows nothing, was not where the breaks
+have it. A scroll to it went to another place with the pointer down.
 
 Beyond the 200 cases of a normal run, 20,000 of each of the five properties passed
-once in the development profile. The heavy versions, with 50,000 each, have not run.
+once in the development profile (seeds `0x6a_0070` to `0x6a_0074`, each plus 13).
+The heavy versions, with 50,000 each, have not run.
 
 Of 39 planted defects, tests catch 37. One more never ends: if the start of the
 text is not known as such, the run looks for a sheet above it for ever. What ends
