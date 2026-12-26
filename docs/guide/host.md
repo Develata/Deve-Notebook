@@ -47,23 +47,31 @@ The host has stopped when its socket is gone and the last line of its log begins
 A store that fails under a running host stops it with `StoreCorrupt`, `StoreIo` or `CounterOverflow`: every connection is closed with that code and the process exits 1. The log then holds `store_failed cause=<code>`, then `close_failed` if closing the store failed too, and no `closed` line. A write that got no answer may or may not be in the store: the client asks for it again under the same request ID.
 
 - After `StoreIo`, look at the disk, then start again.
-- After `StoreCorrupt`, copy the store directory first, since opening a store can rewrite its header, then start again once. If the same code returns, go on with [When a store stays closed](#when-a-store-stays-closed).
+- After `StoreCorrupt`, do not start again yet. A start can rewrite the store, and it empties the log. Go on with [When a store stays closed](#when-a-store-stays-closed).
 
 ## When a store stays closed
 
 A host that finds a changed page stops with `StoreCorrupt` and leaves in `ledger.sums` what the ledger should hold. As long as the page is wrong, each start, `deve check` and `deve recover` refuse with `StoreCorrupt` as well. That is on purpose: the damaged page may belong to your last edit, and a start without that file could go back to the state before it without a word.
 
-1. **Copy the store directory,** with `ledger.sums`, and keep the copy. Look at the disk too: it returned bytes that were not written there. If the fault was a passing one and the bytes are right again, the store simply starts, with nothing lost.
-2. **If `ledger.sums` is not there,** the host was killed before it could leave it, or could not write it. Then the next start or `deve recover` is like one after a crash: it can go back by an edit without a word, and one that you already made may have done so. Compare with what you last saw.
-3. **Run `deve recover`** ([below](#rebuilding-the-derived-tables)). If only derived rows are wrong and every page is whole, this mends the store. If it refuses with `StoreCorrupt` too, a page is damaged. Go on here.
-4. **Restore a backup** if you have one, [as below](#restoring-a-backup). You lose what came after it.
-5. **Without a backup,** or if it is too old, stop the host, move **only `ledger.sums`** out of the store directory and start once. The host checks the whole ledger and takes the last commit that is whole.
+A store can also refuse with `StoreCorrupt` when every page is whole and a row in it is wrong. Then `ledger.sums` is not the reason, and moving it away does not help.
+
+Take these steps in this order, and do not start the host before step 4. Most other `deve` commands start it too.
+
+1. **Stop the host** if it still runs, and wait until its process is gone.
+2. **Copy the store directory and the log,** and keep the copies. Look at the disk too: it may have returned bytes that were not written there.
+3. **Look whether `ledger.sums` is in the store directory,** then run [`deve check`](#checking-a-store-offline), which leaves the store as it is.
+   - **The file is there and the check passes:** every page is whole. If the fault was a passing one, nothing is lost. Go on with step 4.
+   - **The file is there and the check refuses with `StoreCorrupt`:** a page is damaged, or a row that cannot be rebuilt is wrong. Go on with step 5.
+   - **The file is not there:** the host was killed before it could leave it, or could not write it, or an earlier start has used it up. The check can then pass although your last edit is gone. The next start or `deve recover` is like one after a crash: it can go back by an edit without a word. If you have a backup, look at what it holds. Then go on with step 4, or with step 5 if the check refuses.
+4. **Start the host.** If it refuses with `StoreCorrupt` or `DerivedMissing`, run `deve recover` ([below](#rebuilding-the-derived-tables)), which mends rows that can be rebuilt, and start again. If that refuses too, go on with step 5.
+5. **Restore a backup** if you have one, [as below](#restoring-a-backup). You lose what came after it.
+6. **Without a backup,** or if it is too old, and if `ledger.sums` is there, move **only that file** out of the store directory and start once. The host checks the whole ledger and takes the last commit that is whole.
    - **This can cost the last confirmed edit,** and nothing will say so. Look at the documents you edited last.
-   - If the damage lies in older data, the start fails with `StoreCorrupt` again, and only a backup helps.
+   - **It can still refuse** with `StoreCorrupt`: if the damage lies in older data, if the last commit is one that the ledger does not go back from, as after a clean shutdown, or if a row is wrong in whole pages. Then only a backup helps.
 
-The damage may also lie in an unused part of a page. Then step 5 costs nothing, but you cannot tell from outside.
+The damage may also lie in a part of the file that is not in use. Then step 6 costs nothing, but you cannot tell from outside.
 
-**To look again, use `deve check`,** which leaves the store as it is. A start and `deve recover` take `ledger.sums` away and put it back when they refuse. Do not interrupt them on such a store: a process killed in between leaves it without the file.
+Do not interrupt a start or `deve recover` on such a store. A process killed in between can leave it without `ledger.sums`.
 
 ## When the files disagree
 

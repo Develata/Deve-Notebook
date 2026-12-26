@@ -23,6 +23,8 @@ const UNSEEN: Sum = [0; 16];
 
 // redb 5.0.0, header.rs. Unchecked little-endian sizes fixed at creation
 // (page, region header pages, region data pages), with our builder settings.
+/// Blocks per request when a whole file is read.
+const CHUNK: usize = 16;
 const GEOMETRY: [u8; 12] = [0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0];
 
 #[derive(Clone, Debug, thiserror::Error)]
@@ -67,7 +69,7 @@ impl Failure {
     }
 
     /// D138. Whether the checksums are still those of the image before the
-    /// failed call. Every call reads and compares before it changes one.
+    /// failed call. Every call compares before it changes or adds one.
     /// After a failed write, resize or sync nobody knows what the file holds.
     fn kept_the_sums(&self) -> bool {
         matches!(self, Self::Changed(_) | Self::Unread(_))
@@ -126,6 +128,7 @@ pub(super) struct Guard<B> {
     stop: Arc<Stop>,
     opened: Arc<AtomicBool>,
     /// This open consumed a table, so a commit is known before redb opens.
+    /// Whatever ends the open, the table can come back.
     from_table: bool,
     directory: Option<PathBuf>,
 }
@@ -153,9 +156,15 @@ impl<B: StorageBackend> Guard<B> {
         stop: Arc<Stop>,
     ) -> super::Result<(Self, bool, Proof)> {
         let (sums, full) = if let Some(dir) = directory {
-            let witness = Self::witness(&inner, dir, table::Damaged::Recheck)?;
+            let (sums, full, clean) = Self::witness(&inner, dir, table::Damaged::Recheck)?;
+            // D138. redb may start without meeting a reported fault again,
+            // or go back by a commit. So before the table goes, compare all
+            // that it knows, unless the header is that of a clean close.
+            if !full && !clean {
+                Self::compare(&inner, &sums).map_err(|e| e.store())?;
+            }
             table::remove(dir)?;
-            witness
+            (sums, full)
         } else {
             let len = inner.len().map_err(io::Error::from)?;
             if blocks(len).map_err(|e| e.store())? != 0 {
@@ -170,7 +179,15 @@ impl<B: StorageBackend> Guard<B> {
     }
 
     // Read the witness without consuming it. Only a normal open consumes it.
-    fn witness(inner: &B, dir: &Path, damaged: table::Damaged) -> super::Result<(Vec<Sum>, bool)> {
+    // Also say whether redb needs its full check, and whether it closed the
+    // file cleanly. Then the flags (redb 5.0.0, header.rs:59-68) other than
+    // the primary slot (1) say only that the commit is a two-phase one (4):
+    // no recovery required (2), and no primary marked as unflushed (8).
+    fn witness(
+        inner: &B,
+        dir: &Path,
+        damaged: table::Damaged,
+    ) -> super::Result<(Vec<Sum>, bool, bool)> {
         let len = inner.len().map_err(io::Error::from)?;
         let n = blocks(len).map_err(|e| e.store())?;
         if n == 0 {
@@ -190,7 +207,19 @@ impl<B: StorageBackend> Guard<B> {
             // redb must observe the very same header whose sizes we checked.
             sums[0] = header;
         }
-        Ok((sums, full))
+        Ok((sums, full, head[9] & !1 == 4))
+    }
+
+    /// Compare each block that `sums` knows, and remember nothing new.
+    fn compare(inner: &B, sums: &[Sum]) -> Result<(), Failure> {
+        let mut buf = vec![0; CHUNK * BLOCK];
+        let mut offset = 0;
+        for chunk in sums.chunks(CHUNK) {
+            let bytes = &mut buf[..chunk.len() * BLOCK];
+            Self::read_blocks(inner, &mut chunk.to_vec(), offset, bytes)?;
+            offset += bytes.len() as u64;
+        }
+        Ok(())
     }
 
     fn guarded(inner: B, sums: Vec<Sum>, stop: Arc<Stop>, directory: Option<&Path>) -> Self {
@@ -251,13 +280,16 @@ impl<B: StorageBackend> Guard<B> {
         bytes: &mut [u8],
     ) -> Result<(), Failure> {
         inner.read(from, bytes).map_err(Failure::unread)?;
-        for (known, block) in sums.iter_mut().zip(bytes.chunks_exact(BLOCK)) {
-            let got = checksum(block)?;
-            if *known != UNSEEN && *known != got {
-                return Err(Changed("changed ledger block"));
-            }
-            *known = got;
+        let got: Vec<Sum> = bytes
+            .chunks_exact(BLOCK)
+            .map(checksum)
+            .collect::<Result<_, _>>()?;
+        // A failed read must not leave a first sight of the other blocks.
+        let mut pairs = sums.iter().zip(&got);
+        if pairs.any(|(known, got)| *known != UNSEEN && known != got) {
+            return Err(Changed("changed ledger block"));
         }
+        sums.copy_from_slice(&got);
         Ok(())
     }
 
@@ -291,8 +323,7 @@ impl Guard<redb::backends::FileBackend> {
             return Err(io::Error::other("expected an empty, unlinked scratch file").into());
         }
         scratch.rewind()?;
-        let (mut sums, _) = Self::witness(source, directory, table::Damaged::Refuse)?;
-        const CHUNK: usize = 16;
+        let (mut sums, ..) = Self::witness(source, directory, table::Damaged::Refuse)?;
         let mut buf = vec![0; CHUNK * BLOCK];
         let mut offset = 0;
         for chunk in sums.chunks_mut(CHUNK) {
@@ -377,9 +408,11 @@ impl<B: StorageBackend> StorageBackend for Guard<B> {
             .directory
             .as_deref()
             .filter(|_| !std::thread::panicking());
-        let opened = self.opened.load(Ordering::Acquire);
+        // An open that consumed a table and failed without a fault of the
+        // disk, for example on redb's lock, puts it back as well.
+        let known = self.from_table || self.opened.load(Ordering::Acquire);
         if let Some(dir) = directory
-            && opened
+            && known
             && self.stop.disk.get().is_none()
         {
             result = self.call(|sums| {
@@ -391,11 +424,12 @@ impl<B: StorageBackend> StorageBackend for Guard<B> {
         }
         // D138. Leave what the file should hold, so that the next open meets
         // the same fault instead of a silent return to an older commit. redb
-        // locks the file before its first access. So after a fault of the
-        // disk it is still ours here. Without a table (the sync or the write
-        // of it failed) the next open is one after a crash, as D119 (3) says.
+        // locks the file before its first access, and until then the
+        // publication lock keeps other writers out. Without a table (the sync
+        // or the write of it failed) the next open is one after a crash, as
+        // D119 (3) says.
         if let Some(dir) = directory
-            && (opened || self.from_table)
+            && known
             && self.stop.disk.get().is_some_and(Failure::kept_the_sums)
             && let Ok(sums) = self.sums.lock()
             && self.inner.sync_data().is_ok()

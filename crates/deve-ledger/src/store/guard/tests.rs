@@ -8,9 +8,13 @@ use std::fs;
 fn open_memory(dir: &Path) -> (Guard<InMemoryBackend>, bool, Proof) {
     let file = InMemoryBackend::new();
     file.set_len(2 * BLOCK as u64).unwrap();
+    file.write(9, &[CLEAN]).unwrap();
     file.write(12, &GEOMETRY).unwrap();
     Guard::new(file, Some(dir), Arc::default()).unwrap()
 }
+
+/// The flags in the header after a clean close: only a two-phase commit.
+const CLEAN: u8 = 4;
 
 /// The next open of the same file, with the table that the last one left.
 fn again<B: StorageBackend>(disk: Guard<B>, dir: &Path) -> crate::store::Result<Guard<B>> {
@@ -305,6 +309,62 @@ fn concurrent_partial_writes_and_the_first_disk_error_are_serialized() {
     let disk = again(disk, &dir.0).unwrap();
     disk.read(base, &mut out).unwrap();
     assert_eq!(out, [15, 16, 17, 18, 19, 20, 21, 22]);
+}
+
+/// D138. The table is taken on trust only beside the header of a clean
+/// close. redb's flags: 1 the primary slot, 2 recovery, 4 a two-phase commit,
+/// 8 a primary that is not flushed.
+#[test]
+fn a_table_beside_an_unclean_header_is_compared_before_it_is_removed() {
+    for flags in 0..16_u8 {
+        for damaged in [false, true] {
+            let dir = Directory::new();
+            let table = dir.0.join("ledger.sums");
+            let (disk, _, proof) = open_memory(&dir.0);
+            disk.write(9, &[flags]).unwrap();
+            disk.write(BLOCK as u64, &[1; BLOCK]).unwrap();
+            proof.opened();
+            disk.close().unwrap();
+            let left = fs::read(&table).unwrap();
+            if damaged {
+                disk.inner.write(BLOCK as u64 + 7, &[9]).unwrap();
+            }
+            let result = Guard::new(disk.inner, Some(&dir.0), Arc::default());
+            let trusted = flags & !1 == CLEAN;
+            assert_eq!(result.is_err(), damaged && !trusted, "{flags:#b}");
+            assert_eq!(table.exists(), result.is_err(), "{flags:#b}");
+            match result {
+                Err(e) => assert!(matches!(
+                    e,
+                    StoreError::StoreCorrupt("changed ledger block")
+                )),
+                // redb gave up before any access, as when its lock is taken.
+                Ok((disk, ..)) => disk.close().unwrap(),
+            }
+            assert_eq!(fs::read(&table).unwrap(), left, "{flags:#b}");
+        }
+    }
+}
+
+/// A read that fails at a known block remembers nothing of the others.
+#[test]
+fn a_mismatch_adds_no_first_sight_of_another_block() {
+    let base = BLOCK as u64;
+    for partial_write in [false, true] {
+        let file = InMemoryBackend::new();
+        file.set_len(4 * base).unwrap();
+        let disk = Guard::guarded(file, vec![UNSEEN; 4], Arc::default(), None);
+        disk.read(2 * base, &mut [0; BLOCK]).unwrap();
+        let before = disk.sums.lock().unwrap().clone();
+        disk.inner.write(2 * base, &[1]).unwrap();
+        let error = if partial_write {
+            disk.write(base + 1, &[5; 2 * BLOCK])
+        } else {
+            disk.read(base, &mut [0; 3 * BLOCK])
+        };
+        assert!(error.is_err());
+        assert_eq!(*disk.sums.lock().unwrap(), before);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

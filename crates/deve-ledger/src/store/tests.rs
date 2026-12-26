@@ -404,6 +404,7 @@ fn late_disk_failure_does_not_advance_delivery() {
         );
         // An empty step or invalid cut would also be an outer read success.
         assert_eq!(decoded, [added], "the step must read its tree admission");
+        let kept = matches!(fault, Failure::Changed(_) | Failure::Unread(_));
         match (fault, result) {
             (
                 Failure::Corrupt(msg) | Failure::Changed(msg),
@@ -423,5 +424,9 @@ fn late_disk_failure_does_not_advance_delivery() {
             Err(StoreError::StoreStopped)
         ));
         assert_eq!((heads.position(), heads.heads()), (at, before.as_slice()));
+        // D138. The table is left only after a fault that changed no checksum.
+        drop(reader);
+        assert!(store.close().is_err());
+        assert_eq!(dir.0.join("ledger.sums").exists(), kept);
     }
 }
