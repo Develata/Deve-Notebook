@@ -1030,35 +1030,48 @@ fn two_signatures_at_once() {
 }
 
 /// No lock is held while the user types, so by then another command can have left an entry of
-/// the same action. It is settled, and nothing is signed a second time.
+/// the same action. It is settled, and nothing is signed a second time. That holds for each
+/// wait: the one for the key, and the one for a yes that is asked for again after it.
 #[test]
-fn an_entry_made_while_the_key_is_asked_for_is_found() {
+fn an_entry_made_while_the_user_is_asked_is_found() {
     with_cli_within(LONG, async {
-        let (f, _) = founded().await;
-        let _host = f.start();
-        let (key, target) = device(0x5f);
-        let args = plain(&target, "new:person:P");
-        killed_signing(&f, &["grant"], &args, "Sync").unwrap();
-        let [entry] = &files(&f, "journal")[..] else {
-            panic!("one entry")
-        };
-        let (path, away) = (
-            root(&f).join("journal").join(entry),
-            f.base.path().join(entry),
-        );
-        fs::rename(&path, &away).unwrap();
-        let mut answers = script([(YES, "yes".to_owned()), (asks::OLD, PASS.to_owned())]);
-        let ((exit, out, err), shown) = converse(owner(&f, &["grant"], &args), move |shown| {
-            let answer = answers(shown)?;
-            if answer.starts_with(PASS) {
-                fs::rename(&away, &path).unwrap();
-            }
-            Some(answer)
-        });
-        assert_eq!(exit, 1, "{shown}{out}{err}");
-        assert!(err.contains("RecoveredPending"), "{err}");
-        assert_eq!(rights(&f, key).await.len(), 1);
-        assert!(entries(&f).is_empty());
+        for (again, n) in [(false, 0x5f), (true, 0x60)] {
+            let (f, _) = founded().await;
+            let f = Arc::new(f);
+            let _host = f.start();
+            let (key, target) = device(n);
+            let args = plain(&target, "new:person:P");
+            killed_signing(&f, &["grant"], &args, "Sync").unwrap();
+            let [entry] = &files(&f, "journal")[..] else {
+                panic!("one entry")
+            };
+            let (path, away) = (
+                root(&f).join("journal").join(entry),
+                f.base.path().join(entry),
+            );
+            fs::rename(&path, &away).unwrap();
+            let mut answers = script([
+                (YES, "yes".to_owned()),
+                (asks::OLD, PASS.to_owned()),
+                (YES, "yes".to_owned()),
+            ]);
+            let (there, to, mut given) = (f.clone(), target.clone(), 0);
+            let ((exit, out, err), shown) = converse(owner(&f, &["grant"], &args), move |shown| {
+                let answer = answers(shown)?;
+                given += 1;
+                match (given, again) {
+                    // Now the grant would take the author away, so it is asked about again.
+                    (2, true) => drop(grants_somebody(&there, &to)),
+                    (2, false) | (3, true) => fs::rename(&away, &path).unwrap(),
+                    _ => {}
+                }
+                Some(answer)
+            });
+            assert_eq!(exit, 1, "{shown}{out}{err}");
+            assert!(err.contains("RecoveredPending"), "{err}");
+            assert_eq!(rights(&f, key).await.len(), 1 + usize::from(again));
+            assert!(entries(&f).is_empty());
+        }
     });
 }
 
