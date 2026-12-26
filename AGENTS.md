@@ -1,6 +1,6 @@
 # Deve-Notebook — agent guide
 
-Deve-Notebook is being rebuilt from scratch: a self-hosted collaborative Markdown notebook where humans and AI agents edit the same documents concurrently, with full history and peer-to-peer sync. Phases 0, 1a and 1b are done. Op v1 is frozen as rules version 1 (ADR 0025, D42). Phase 2, the ledger, engine and host process, is under way: its plan, `docs/work/2.md`, is accepted (D43).
+Deve-Notebook is being rebuilt from scratch: a self-hosted collaborative Markdown notebook where humans and AI agents edit the same documents concurrently, with full history and peer-to-peer sync. Phases 0, 1a and 1b are done. Op v1 is frozen as rules version 1 (ADR 0025, D42). Phase 2, the ledger, engine and host process, is in its last part: its plan, `docs/work/2.md`, is accepted (D43). The code of the next phases has started on branches of its own, and none of it enters `main` before Phase 2 is accepted (D149).
 
 ## Read first
 
@@ -42,6 +42,8 @@ Heavy suites run in release only, once per input. Older specs that list them in 
 **Build caches go when their work is over (D99).** That is the end of the run for a fresh `CARGO_TARGET_DIR` and for mutation runs, and the merge for a part, its reviews and controls and the integration checkout included. Delete only Cargo's own folders (`debug`, `release`, `doc`, `<target triple>`, and the same inside `product`), by exact path and when nothing uses them. `acceptance/`, `nextest/`, reports and logs are evidence and stay.
 
 Changes to `deve-crdt`, `deve-ledger`, sync or history also need property or differential tests and a cross-model review before they land.
+
+**What a review can stop (D149).** A finding holds the work up if data can be lost or damaged, if it opens a hole in the security, or if a frozen format or interface would change. Every other finding goes on a list that the writer of the part works through, without a review of its own.
 
 ## Owner approval required
 
