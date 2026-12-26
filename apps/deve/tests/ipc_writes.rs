@@ -1,6 +1,8 @@
 //! Single writes, refusal order and independent reads through the Unix host.
 #![cfg(unix)]
 
+#[path = "ipc_writes/agents.rs"]
+mod agents;
 #[allow(dead_code)]
 mod common;
 use common::{

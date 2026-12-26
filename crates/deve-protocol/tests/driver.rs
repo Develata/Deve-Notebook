@@ -444,7 +444,7 @@ fn bounded_channel() {
             };
             let cause = || Completion::Halt(Some(ErrorCode::StoreIo));
             let failed = answer(call, Error::StoreIo(FatalDetail { outcome: None }));
-            let bound = Completion::Bound(t);
+            let bound = Completion::Bound(t, None);
             let close = Completion::Close(Some(ErrorCode::StoreIo));
             let messages = if drain_first {
                 [Completion::Halt(None), cause(), failed, bound, close]

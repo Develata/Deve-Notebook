@@ -455,13 +455,28 @@ impl Directory {
     /// Every name in the directory but `.` and `..`, in no order.
     pub(crate) fn names(&self) -> io::Result<Vec<CString>> {
         let mut names = Vec::new();
+        self.find_map::<()>(|name| {
+            names.push(name.to_owned());
+            None
+        })?;
+        Ok(names)
+    }
+
+    /// Stop at the first match. Hold only the current directory entry.
+    pub(crate) fn find_map<T>(
+        &self,
+        mut visit: impl FnMut(&CStr) -> Option<T>,
+    ) -> io::Result<Option<T>> {
         let mut stream = DirStream::open(self)?;
         while let Some(name) = stream.next()? {
-            if name != c"." && name != c".." {
-                names.push(name.to_owned());
+            if name != c"."
+                && name != c".."
+                && let Some(found) = visit(name)
+            {
+                return Ok(Some(found));
             }
         }
-        Ok(names)
+        Ok(None)
     }
 
     pub(crate) fn unlink(&self, name: &CStr) -> io::Result<()> {

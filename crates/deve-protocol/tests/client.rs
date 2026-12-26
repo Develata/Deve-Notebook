@@ -59,12 +59,13 @@ fn the_host_and_its_author_are_known_since_hello() {
     assert_eq!(s.host_key(), Some(context().host_key));
     assert_eq!(s.author(), Some(ActorId([5; 32])));
 }
-/// The host names its own key's author only, so a session of another key has none.
+/// The binding replaces the key and author together. The host pin stays.
 #[test]
-fn a_session_of_another_key_has_no_author() {
+fn bind_replaces_the_key_and_the_author_together() {
     for (key, author) in [
         (context().host_key, Some(ActorId([5; 32]))),
         (SignerKey([9; 32]), None),
+        (SignerKey([9; 32]), Some(ActorId([6; 32]))),
     ] {
         let mut s = ready();
         s.bind(key, |_| Some(Signature([1; 64]))).unwrap();
@@ -73,6 +74,18 @@ fn a_session_of_another_key_has_no_author() {
         assert_eq!(s.host_key(), Some(context().host_key));
         assert_eq!(s.author(), author);
     }
+    let mut s = ready();
+    s.bind(SignerKey([8; 32]), |_| Some(Signature([1; 64])))
+        .unwrap();
+    let wrong = Reply::SessionBind(SessionBindResult {
+        key: SignerKey([9; 32]),
+        author: Some(ActorId([6; 32])),
+    });
+    assert!(matches!(
+        s.receive(&Outgoing::Result("2", &wrong).to_json()),
+        Err(Failure::Protocol)
+    ));
+    assert!(s.closed());
 }
 #[test]
 fn correlation() {
@@ -449,7 +462,8 @@ fn local_size() {
                 panic!()
             };
             assert_eq!(t.id(), "2");
-            tx.send(Completion::Bound(t)).unwrap();
+            tx.send(Completion::Bound(t, Some(ActorId([7; 32]))))
+                .unwrap();
         };
         let peer = async {
             let Call::Hello(mut big) = hello() else {
@@ -613,7 +627,8 @@ fn unix_bind_and_uploads() {
                 panic!()
             };
             assert_eq!(k, key);
-            tx.send(Completion::Bound(t)).unwrap();
+            tx.send(Completion::Bound(t, Some(ActorId([6; 32]))))
+                .unwrap();
             let Some(Job::Finish(t, p)) = jobs.recv().await else {
                 panic!()
             };
@@ -669,10 +684,12 @@ fn unix_bind_and_uploads() {
                 })
                 .await
                 .unwrap();
-            assert!(matches!(
-                response,
-                Response::Result(Reply::SessionBind(SessionBindResult { author: None, .. }))
-            ));
+            let Response::Result(Reply::SessionBind(bound)) = response else {
+                panic!()
+            };
+            assert_eq!(bound.author, Some(ActorId([6; 32])));
+            assert_eq!(c.author(), bound.author);
+            assert_eq!(c.host_key(), Some(context().host_key));
             let wrong = UploadPlan::write(context().host_key, [2; 16], &req).unwrap();
             assert!(matches!(
                 c.upload(&wrong).await.unwrap(),

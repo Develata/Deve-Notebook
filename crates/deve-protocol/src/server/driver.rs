@@ -19,8 +19,8 @@ use tokio::{
 pub enum Completion {
     /// Session created at hello.
     Opened(Ticket, Option<ActorId>),
-    /// Session switch completed.
-    Bound(Ticket),
+    /// Session switch completed, with the engine's author for a new key.
+    Bound(Ticket, Option<ActorId>),
     /// One outstanding until Host::reply_free, including a suspended call's error.
     Answer(Answer),
     /// A `stream.resume` judged. It counts as the one outstanding answer.
@@ -180,7 +180,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin, H: Host>(
                 Poll::Ready(None) => return Poll::Ready(Err(transport::Error::Closed.into())),
                 Poll::Ready(Some(message)) => match message {
                     Completion::Opened(t, author) => session.opened(t, author)?,
-                    Completion::Bound(t) => session.bound(t)?,
+                    Completion::Bound(t, author) => session.bound(t, author)?,
                     Completion::Answer(a) => {
                         session.reply(a).map_err(|_| SessionError::Unexpected)?
                     }

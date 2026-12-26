@@ -79,6 +79,10 @@ impl DeviceKey {
     /// Open an existing key without creating a directory, lock or key.
     pub fn open(path: &Path) -> Result<Self, DeviceKeyError> {
         let directory = Directory::open_private(path).map_err(directory_error)?;
+        Self::open_in(&directory)
+    }
+
+    fn open_in(directory: &Directory) -> Result<Self, DeviceKeyError> {
         let mut file = directory
             .open_input(c"device.key")
             .map_err(|error| key_file_error(error.into()))?;
