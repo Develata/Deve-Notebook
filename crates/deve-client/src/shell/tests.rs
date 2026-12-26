@@ -226,6 +226,26 @@ fn a_failed_start_and_a_resync_are_both_observable() {
 }
 
 #[test]
+fn the_shell_can_give_up_an_edit_while_the_end_is_still_queued() {
+    let tmp = Scratch::new();
+    let (client, driver) = setup(&tmp);
+    let mut doc = begin(&client, true);
+    doc.port.end("SnapshotTooLarge".into());
+    // No event has reached the shell since the last ReadWrite.
+    for n in 1..=2 {
+        doc.send(edit(n)).unwrap();
+        doc.send(Request::Abandon { edit: EditId(n) }).unwrap();
+    }
+    assert!(driver.hub.orders.lock().unwrap().ready.is_empty());
+    assert!(matches!(
+        complete(doc.next()),
+        Some(HostEvent::Closed { .. })
+    ));
+    complete(doc.close(vec![])).unwrap();
+    complete(driver.records.stop()).unwrap();
+}
+
+#[test]
 fn a_local_limit_pauses_only_this_edit_until_abandon() {
     let tmp = Scratch::new();
     let (client, driver) = setup(&tmp);

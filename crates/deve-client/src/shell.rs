@@ -167,6 +167,7 @@ impl Client {
             peer: None,
             access: None,
             committed: None,
+            awaiting_snapshot: false,
             retired: false,
             ended: false,
         })
@@ -297,6 +298,15 @@ impl Port {
         self.inner.lock().unwrap().current
     }
 
+    /// The shell can submit, then give up, before it sees a queued
+    /// Closed. Remember its order even when no new command may leave.
+    fn track(&self, edit: Option<EditId>) -> bool {
+        let mut m = self.inner.lock().unwrap();
+        m.current = edit;
+        m.waiting = edit.map(|_| "ClientRequestsFull".into());
+        m.ended.is_none()
+    }
+
     pub fn resync(&self) -> Option<Option<EditId>> {
         self.inner.lock().unwrap().resync.take()
     }
@@ -333,6 +343,7 @@ pub struct Document {
     peer: Option<Peer>,
     access: Option<Access>,
     committed: Option<EditId>,
+    awaiting_snapshot: bool,
     retired: bool,
     ended: bool,
 }
@@ -382,7 +393,14 @@ impl Document {
         }
         while let Some(msg) = m.queue.pop() {
             self.hub.wake.notify_one();
-            let Some(msg) = msg.for_edit(m.current) else {
+            // Resync can race an answer already in the queue. The editor
+            // ignores changes in the gap, so taking one cannot retire the
+            // edit that the replacement snapshot still has to answer.
+            if matches!(msg.event, HostEvent::Snapshot { .. }) {
+                self.awaiting_snapshot = false;
+            }
+            let ignored = self.awaiting_snapshot && matches!(msg.event, HostEvent::Changed { .. });
+            let Some(msg) = msg.for_edit(m.current.filter(|_| !ignored)) else {
                 continue;
             };
             let answered = msg.answered();
@@ -486,10 +504,9 @@ impl Document {
                     fence: disk.status().requested,
                     work,
                 };
-                self.port.update(|m| {
-                    m.current = Some(edit);
-                    m.waiting = Some("ClientRequestsFull".into());
-                });
+                if !self.port.track(Some(edit)) {
+                    return Ok(());
+                }
                 let admitted = self.hub.orders.lock().unwrap().admit(item);
                 match admitted {
                     Err(code) => self.port.update(|m| m.waiting = Some(code.name().into())),
@@ -502,15 +519,14 @@ impl Document {
                     return Err(ClientError::Order);
                 }
                 self.hub.orders.lock().unwrap().withdraw(self.port.id);
-                self.port.update(|m| {
-                    m.current = None;
-                    m.waiting = None;
-                });
+                self.port.track(None);
             }
-            Request::Resync { edit } => self.port.update(|m| {
+            Request::Resync { edit } => {
+                self.awaiting_snapshot = true;
+                let mut m = self.port.inner.lock().unwrap();
                 m.current = edit;
                 m.resync = Some(edit);
-            }),
+            }
         }
         self.hub.wake.notify_one();
         Ok(())

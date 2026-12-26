@@ -174,6 +174,76 @@ fn a_stalled_queue_resumes_at_the_crossing_commit() {
 }
 
 #[test]
+fn a_resync_ignores_a_commit_already_queued_behind_the_gap() {
+    run(async {
+        let mut test = Test::new();
+        let (mut d, mut p) = test.started().await;
+        let op = OpId([3; 32]);
+        submit(&mut d, 1, "x");
+        let (t, q) = p.command().await;
+        accept(&p, t, q, vec![op]);
+        inclusion(&mut p, &[op], &[], &[InclusionState::Unknown]).await;
+        insert(&mut p, 2, "y").await;
+        inclusion(&mut p, &[op], &[OpId([2; 32])], &[InclusionState::Unknown]).await;
+        applied(&mut p, 2).await;
+        insert(&mut p, 3, "x").await;
+        inclusion(&mut p, &[op], &[op], &[InclusionState::Included]).await;
+        applied(&mut p, 3).await;
+
+        // The first event does not fit the editor. The second is already
+        // in the mailbox. The editor will ignore every intervening delta.
+        assert!(matches!(
+            d.next().await,
+            Some(HostEvent::Changed { answer: None, .. })
+        ));
+        d.send(Request::Resync {
+            edit: Some(EditId(1)),
+        })
+        .unwrap();
+        // The editor consumes the event without its answer if delivered.
+        let _ = d.try_next();
+        let open = p.pull().await;
+        p.opened(open, version(&[op]));
+        inclusion(&mut p, &[op], &[op], &[InclusionState::Included]).await;
+        let Some(HostEvent::Snapshot {
+            answer: Some(a),
+            revision,
+            ..
+        }) = d.next().await
+        else {
+            panic!("lost the edit in the gap")
+        };
+        assert_eq!(a.edit, EditId(1));
+        applied(&mut p, 3).await;
+        d.send(Request::Submit {
+            edit: EditId(2),
+            base: revision,
+            step: deve_editor::StepId(2),
+            action: deve_editor::Action::Splices(vec![deve_editor::Splice {
+                at: deve_editor::Pos(0),
+                len: 0,
+                text: String::new(),
+            }]),
+        })
+        .unwrap();
+        let (t, q) = p.command().await;
+        accept(&p, t, q, vec![]);
+        assert!(matches!(
+            d.next().await,
+            Some(HostEvent::Changed {
+                answer: Some(Answer {
+                    edit: EditId(2),
+                    ..
+                }),
+                ..
+            })
+        ));
+        d.close(vec![]).await.unwrap();
+        test.finish().await;
+    });
+}
+
+#[test]
 fn every_op_page_precedes_the_inclusion_query() {
     run(async {
         let mut test = Test::new();
