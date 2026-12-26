@@ -5,10 +5,12 @@ is `6fb6846154647018ee768a3ef2e4fd0eaadc70b5` unless a section gives
 a different revision. All sizes below use
 bytes unless a unit is given. A MiB is 1,048,576 bytes. The D104
 container has 512,000,000 bytes. Times default to ms. Measurements are on
-arm64, with AC power and Low Power Mode off. The owner confirmed the
+arm64, with AC power and Low Power Mode off. The Linux loads here
+ran in Docker Desktop on macOS. The owner confirmed the
 power conditions. Timed runs were serialized. Production defaults
 still require the owner's decision. The separate D119 and G5 changes
-are outside this binary.
+are outside this binary. The final build needs new runs of A, B and C
+together, including D119. Its defaults cannot be judged from these runs.
 
 ## E1 and E2, P5 load
 
@@ -304,8 +306,28 @@ documents. Budgets were 96 MiB for judging and 80 MiB for views
 (D110). After 120 seconds of warmup the measured interval was 1,800
 seconds. There were 196 power samples at most 11 seconds apart.
 
-**R2 passed.** Host high water went from 214,384,640 to 389,779,456,
-leaving 10,220,544 below the 400,000,000 line. Cgroup peak usage
+**R2 missed by 7,920,640 bytes through the end check.** The host
+started at 214,384,640. The old driver stopped sampling at 389,779,456
+after the unlock, so its stored `passed` omits the independent reads
+of eight hot and five imported documents. Its first reading in
+`stress`, before any stress client started, puts the same host at
+407,920,640. Only the simultaneous extra edits and reads are outside
+R2 (D104 and [the plan](2-p6-9.md#11-observation-status-on-2026-12-26-utc)).
+A lower budget or fewer connections must be tried before settling
+the defaults unless the owner changes that scope.
+
+The old records keep their digests. All four full Linux drivers
+took the last judged reading too early. The diagnostic runs have
+different inputs to the executable and cannot replace A.
+
+| Driver | Old judged high water | RSS before stress | High water before stress | Above 400,000,000 |
+|---|---:|---:|---:|---:|
+| `6fb684615` (A) | 389,779,456 | 400,543,744 | 407,920,640 | 7,920,640 |
+| `3089e9e87` | 389,459,968 | 400,625,664 | 408,178,688 | 8,178,688 |
+| `a23e9bf2e` | 391,176,192 | 401,055,744 | 408,440,832 | 8,440,832 |
+| `b584b2d92` | 390,082,560 | 401,391,616 | 408,731,648 | 8,731,648 |
+
+In A, cgroup peak usage
 reached 512,000,000, with 38,814 `max` events and zero OOMs or OOM
 kills. RSS and cgroup usage measure different costs. There were
 19,097 host readings. The logN = 17 unlock had 65 paired readings.
@@ -392,14 +414,14 @@ line. Even from send, 2,442 inside exceeded it. Outside, the longest
 scheduled answer took 303.441 ms. These counts describe overlap.
 They do not identify the component responsible or change A's result.
 
-Both records passed their checks. The split recombines by count and
+Both records passed the original checks. The split recombines by count and
 sum for the answer from both clocks, the wait before send and the
 viewer. The viewer group also equals the original within-run import
 statistic. An independent check used the order statistics, threshold
 counts and sums and rejected 36 mutations and boundary controls.
 The aggregate report cannot reconstruct individual timings.
-The host's high-water RSS was 389,459,968 bytes in its 512,000,000
-byte cgroup. Across 68 paired samples the maximum sum including
+The high water was 389,459,968 bytes at the old cutoff and
+408,178,688 after the end check, in a 512,000,000-byte cgroup. Across 68 paired samples the maximum sum including
 the separate unlock was 526,233,600 bytes. All 12 clients were
 present at both probes. There were no OOM kills.
 
@@ -414,7 +436,8 @@ A separate full Linux diagnostic used counters in host and driver
 `a23e9bf2e5b3821ae15065ca49b10d590fb1cd91` on 2026-12-26 UTC. It
 kept A's input, workload, admission checks and durability. The traces
 cost time and memory. These observations describe that run only.
-The host reached 391,176,192 resident bytes. The container reached
+Host high water rose from 391,176,192 at the old cutoff to
+408,440,832 before stress. The container reached
 its 512,000,000-byte limit, with no swap or OOM kills. There was no
 observed desktop input. All five imports finished. Of 29,941
 commands, 29,940 committed and one returned `GapBroken`.
@@ -477,10 +500,11 @@ A further full Linux diagnostic used
 workload, round robin, frame checks and durability stayed as in A.
 The diagnostic added host clocks, a queue scan and a second trace.
 Desktop services were active at times. No user input was observed.
-The host high water was 390,082,560 B. The container reached its
+Host high water rose from 390,082,560 B at the old cutoff to
+408,731,648 B before stress. The container reached its
 512,000,000 B limit with swap off and no OOM kills. All five imports
 completed. Of 29,941 commands, 29,940 committed and one returned
-`GapBroken`. Keep A's original numbers for R2 and R3.
+`GapBroken`. Judge R2 through A's end check and R3 by A's latency samples.
 
 The two traces joined on the writer's dispatch order. There were
 286,077 jobs, including 39,524 writes (29,941 commands, 12 stress
@@ -602,8 +626,9 @@ measurements describe that session and do not isolate OS scheduling.
 unlock. The largest paired sum was 470,106,112 bytes. The individual
 peaks there were 332,873,728 for the host and 137,232,384 for the
 owner. The connection probes both counted twelve. Sampled host RSS
-went from 214,499,328 before load to a peak of 338,509,824 in the
-window. The Linux high-water rule R2 applies only to the Linux host.
+rose from 214,499,328 before load to a peak of 338,509,824 in the
+old window. The subsequent reading after verification was 382,124,032.
+This is sampled RSS. R2 applies only to the Linux host.
 
 **Load.** 29,940 of 29,941 commands committed. One got `GapBroken`.
 The timed window contained 28,159 committed answers. The driver
@@ -785,8 +810,11 @@ binary.
 **B reached the host and failed.** The driver sent all 62 parts of
 the first request in 70.996 ms. The connection ended 193.668 s later.
 No second or third request began. The container reported one OOM
-kill 200.125 s after launch. A subsequent process listing contained
-the driver and shell only. The driver exited 1. The final cgroup
+kill 200.125 s after launch. The host died. The later process
+listing showed only the shell and the driver, which still held
+40,372 KiB of RSS and later exited 1. These observations point to
+the host as the OOM victim. The event gives no victim PID. The
+shared cgroup here differs from D104's host-only container. The final cgroup
 peak was 512,004,096 bytes, 4,096 above the configured limit. The
 placement snapshot taken before the workload still showed zero
 kills. The record of the completed container supplies the final

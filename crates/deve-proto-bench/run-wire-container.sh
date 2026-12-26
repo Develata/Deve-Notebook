@@ -192,8 +192,9 @@ run() {
         || fail "$id: not all of the run could be copied out; copy /data/$id from the volume before remove"
 
     check_cgroup "$out/cgroup.txt" "$MEMORY" "$id"
-    jq -e --arg commit "$commit" --arg mode "$mode" --arg limit "$MEMORY" '
+    jq -e --arg commit "$commit" --arg mode "$mode" --arg limit "$MEMORY" --arg peak "$PEAK_LINE" '
         .source_sha == $commit and .scale == $mode and .exit_code == 0
+        and .container_config.peak_line == ($peak | tonumber)
         and .container_config.host_cgroup.memory_max == $limit
         and .container_config.host_cgroup.cpuset == "0-1"
     ' "$out/$row.json" >/dev/null || fail "$id: $row.json is not this run's"
