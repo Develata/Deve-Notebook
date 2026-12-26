@@ -247,7 +247,7 @@ impl<'a, 'db> Engine<'a, 'db> {
         #[cfg(feature = "testkit")]
         let observations = self.settings.observations;
         #[cfg(feature = "testkit")]
-        let _judgment = if observations.enabled {
+        let _judgment = if observations.enabled() {
             observations.begin_judgment(
                 id,
                 op.grant,
@@ -440,7 +440,7 @@ impl<'a, 'db> Engine<'a, 'db> {
             }
             queue.insert(OpId(waiter));
             #[cfg(feature = "testkit")]
-            if self.settings.observations.enabled {
+            if self.settings.observations.enabled() {
                 self.woken.insert(OpId(waiter));
             }
         }

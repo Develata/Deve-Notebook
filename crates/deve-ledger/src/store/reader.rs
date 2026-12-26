@@ -46,6 +46,7 @@ impl DatabaseOwner {
         repo: RepoId,
         stopped: &Arc<Stop>,
         versions: &Versions,
+        #[cfg(feature = "testkit")] observer: super::testkit::view::Observer,
         #[cfg(feature = "testkit")] sites: (Point, Point),
     ) -> Reader {
         Reader {
@@ -56,6 +57,8 @@ impl DatabaseOwner {
             repo,
             #[cfg(feature = "testkit")]
             sites,
+            #[cfg(feature = "testkit")]
+            observer,
         }
     }
 
@@ -113,6 +116,8 @@ pub struct Reader {
     pub(super) repo: RepoId,
     #[cfg(feature = "testkit")]
     sites: (Point, Point),
+    #[cfg(feature = "testkit")]
+    pub(super) observer: super::testkit::view::Observer,
 }
 
 struct InFlight<'a> {
@@ -253,6 +258,8 @@ impl Reader {
             read(ReadCut {
                 rows,
                 selection: None,
+                #[cfg(feature = "testkit")]
+                observer: &self.observer,
                 versions: &self.versions,
             })
         })
@@ -266,6 +273,8 @@ impl Reader {
 pub struct ReadCut<'a> {
     // Only a scoped view selection binds a frontier. Keep ReadCut Sync.
     selection: Option<Mutex<super::ReadFrontier<'a>>>,
+    #[cfg(feature = "testkit")]
+    observer: &'a super::testkit::view::Observer,
     rows: &'a ReadRows,
     versions: &'a Versions,
 }
@@ -344,6 +353,8 @@ impl ReadCut<'_> {
             rows: self.rows,
             versions: self.versions,
             selection: Some(Mutex::new(self.frontier_l(members))),
+            #[cfg(feature = "testkit")]
+            observer: self.observer,
         }
     }
 
@@ -433,7 +444,15 @@ impl ReadCut<'_> {
         branch: BranchId,
     ) -> Result<Option<(TextView, ViewReplayWork)>> {
         self.with_query(frontier, |query| {
-            super::view_replica::load_text(self.rows, self.versions, doc, query, branch)
+            super::view_replica::load_text(
+                #[cfg(feature = "testkit")]
+                self.observer.read_load(),
+                self.rows,
+                self.versions,
+                doc,
+                query,
+                branch,
+            )
         })
     }
 
@@ -444,7 +463,14 @@ impl ReadCut<'_> {
         branch: BranchId,
     ) -> Result<Option<(TreeView, ViewReplayWork)>> {
         self.with_query(frontier, |query| {
-            super::view_replica::load_tree(self.rows, self.versions, query, branch)
+            super::view_replica::load_tree(
+                #[cfg(feature = "testkit")]
+                self.observer.read_load(),
+                self.rows,
+                self.versions,
+                query,
+                branch,
+            )
         })
     }
 
@@ -508,6 +534,8 @@ impl Store {
             self.repo,
             &self.stopped,
             &self.versions,
+            #[cfg(feature = "testkit")]
+            self.observations.view_observer(),
             #[cfg(feature = "testkit")]
             (Point::ReaderAdmission, Point::ReaderSnapshot),
         )

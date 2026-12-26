@@ -1,6 +1,7 @@
 //! Fault injection and counters for the persistent settlement tests.
 
 pub(super) mod profile;
+pub(super) mod view;
 
 use super::{Result, Store, StoreError};
 use deve_crdt::testkit::ReplayCounters;
@@ -8,7 +9,10 @@ use deve_model::{DocId, OpId, Target};
 use redb::ReadableDatabase;
 use std::{
     cell::{Cell, RefCell},
-    sync::Mutex,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use super::QueryWork;
@@ -151,6 +155,8 @@ pub struct KernelQuestion {
 /// A3 observations made on this handle since the last reset.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Counters {
+    /// Historical view work, separate from the judging replica.
+    pub view_replay: view::ViewReplay,
     /// Judgments of previously admitted operations.
     pub stage_reruns: u64,
     /// Visits of past walks outside the shadow oracle.
@@ -215,36 +221,46 @@ struct LoadWork {
     questions: Vec<KernelQuestion>,
 }
 
+#[derive(Default)]
+struct Shared {
+    enabled: AtomicBool,
+    counters: Mutex<Counters>,
+}
+
 pub(super) struct Observations {
     pub(super) shadow: bool,
-    pub(super) enabled: bool,
     pub(super) walking_judgment: bool,
-    counters: Mutex<Counters>,
+    shared: Arc<Shared>,
 }
 
 impl Default for Observations {
     fn default() -> Self {
         Self {
             shadow: true,
-            enabled: false,
             walking_judgment: false,
-            counters: Mutex::default(),
+            shared: Arc::default(),
         }
     }
 }
 
 impl Observations {
     pub(super) fn new(enabled: bool) -> Self {
-        Self {
-            enabled,
-            ..Self::default()
-        }
+        let observations = Self::default();
+        observations
+            .shared
+            .enabled
+            .store(enabled, Ordering::Relaxed);
+        observations
+    }
+
+    pub(super) fn enabled(&self) -> bool {
+        self.shared.enabled.load(Ordering::Relaxed)
     }
 
     pub(super) fn update(&self, update: impl FnOnce(&mut Counters)) {
         crate::store::crash::count_hook(|c| c.observations_update += 1);
-        if self.enabled && !SUSPENDED.get() {
-            update(&mut self.counters.lock().expect("A3 counters"));
+        if self.enabled() && !SUSPENDED.get() {
+            update(&mut self.shared.counters.lock().expect("A3 counters"));
         }
     }
 
@@ -269,7 +285,7 @@ impl Observations {
         admitted: bool,
     ) -> Option<JudgmentScope<'_>> {
         crate::store::crash::count_hook(|c| c.observations_begin_judgment += 1);
-        if !self.enabled || SUSPENDED.get() {
+        if !self.enabled() || SUSPENDED.get() {
             return None;
         }
         self.update(|c| c.stage_reruns += u64::from(admitted));
@@ -282,7 +298,7 @@ impl Observations {
 
     pub(super) fn load<T>(&self, f: impl FnOnce() -> T) -> T {
         crate::store::crash::count_hook(|c| c.observations_load += 1);
-        if !self.enabled || SUSPENDED.get() {
+        if !self.enabled() || SUSPENDED.get() {
             return f();
         }
         LOAD.with(|load| {
@@ -397,6 +413,7 @@ pub(super) fn kernel_replay() {
 
 pub(crate) fn stored_row_predicate() {
     crate::store::crash::count_hook(|c| c.stored_row_predicate += 1);
+    view::predicate();
     load_work(|work| work.predicates += 1);
 }
 
@@ -446,23 +463,27 @@ fn dispatch_work(update: impl FnOnce(&mut DispatchWork)) {
 
 pub(super) fn judgment_kernel(before: ReplayCounters, after: ReplayCounters) {
     crate::store::crash::count_hook(|c| c.judgment_kernel += 1);
-    // Difference each source before summing, so a saturated aggregate does
-    // not hide walks in a different source.
-    use deve_crdt::testkit::PastWalkSteps;
-    let a = before.past_walk_steps;
-    let b = after.past_walk_steps;
-    let steps = PastWalkSteps {
-        cover: b.cover - a.cover,
-        revert: b.revert - a.revert,
-        v4: b.v4 - a.v4,
-        oracle: b.oracle - a.oracle,
-    };
+    let steps = walk_delta(before, after);
     dispatch_work(|work| {
         work.walks += steps.total();
         work.oracle_steps += steps.oracle;
         work.stored_cover_steps += after.stored_cover_steps - before.stored_cover_steps;
         work.questions += after.past_questions - before.past_questions;
     });
+}
+
+fn walk_delta(before: ReplayCounters, after: ReplayCounters) -> deve_crdt::testkit::PastWalkSteps {
+    // Difference each source before summing, so a saturated aggregate does
+    // not hide walks in a different source.
+    use deve_crdt::testkit::PastWalkSteps;
+    let a = before.past_walk_steps;
+    let b = after.past_walk_steps;
+    PastWalkSteps {
+        cover: b.cover - a.cover,
+        revert: b.revert - a.revert,
+        v4: b.v4 - a.v4,
+        oracle: b.oracle - a.oracle,
+    }
 }
 
 pub(super) fn judgment_error(error: &deve_crdt::LogCorrupt) {
@@ -800,13 +821,25 @@ impl Store {
     }
 
     /// Enables or disables collecting the A3 counters on this handle.
+    /// Quiesce its readers before toggling or draining. A view samples the
+    /// switch at batch entry and contributes all its work at batch exit.
     pub fn set_a3_counting(&mut self, enabled: bool) {
-        self.observations.enabled = enabled;
+        self.observations
+            .shared
+            .enabled
+            .store(enabled, Ordering::Relaxed);
     }
 
     /// Returns and resets this handle's counters.
     pub fn take_a3_counters(&self) -> Counters {
-        std::mem::take(&mut *self.observations.counters.lock().expect("A3 counters"))
+        std::mem::take(
+            &mut *self
+                .observations
+                .shared
+                .counters
+                .lock()
+                .expect("A3 counters"),
+        )
     }
 
     /// Interrupts the next rebuild just before committing.

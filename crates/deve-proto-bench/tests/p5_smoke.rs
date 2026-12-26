@@ -354,6 +354,26 @@ fn p5_a3_smoke_and_pins() {
         let name = c["case"].as_str().unwrap();
         assert_eq!(v["append_times"][name]["count"], n);
         assert_eq!(v["counters"][name]["violations"], c["violations"]);
+        let views = &c["view_replay"];
+        assert_eq!(v["counters"][name]["view_replay"], *views);
+        let warm = c["mode"] == "warm";
+        let loads = if warm { 0 } else { n };
+        let commands = if c["mode"] == "stale" { n * 2 } else { loads };
+        let updates = if warm { n } else { 0 };
+        for (kind, completed, fed) in [
+            ("command_load", commands, c["command_fed"].as_u64().unwrap()),
+            ("read_load", loads, c["view_fed"].as_u64().unwrap()),
+            ("view_update", updates, updates),
+        ] {
+            assert_eq!(
+                views[kind],
+                serde_json::json!({
+                    "completed":completed, "fed":fed, "predicates":0,
+                    "judgments":0, "past_walk_steps":0, "stored_cover_steps":0,
+                }),
+                "{name} {kind}"
+            );
+        }
         let violations = c["violations"].as_object().unwrap();
         assert_eq!(violations.len(), 8);
         assert!(violations.values().all(|v| v == 0));

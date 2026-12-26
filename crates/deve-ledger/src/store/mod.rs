@@ -86,6 +86,8 @@ pub use testkit::profile::{LoadProfile, UndoReplay};
 #[cfg(feature = "testkit")]
 pub(crate) use testkit::stored_row_predicate;
 #[cfg(feature = "testkit")]
+pub use testkit::view::{ViewBatchCounts, ViewReplay};
+#[cfg(feature = "testkit")]
 pub use testkit::{
     Counters, JudgmentWork, KernelQuestion, LockFault, QueryKind, QueryObservation,
     SettlementFault, ViewUpdateFault, ViewUpdatePoint, with_view_update_fault,

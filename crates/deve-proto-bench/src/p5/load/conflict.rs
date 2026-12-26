@@ -131,8 +131,16 @@ fn refused_burst_and_queued_successor() -> Result<()> {
                 let mut version = sh.hot[0].lock().unwrap().current.clone();
                 version.frontier = nowhere.clone();
                 schedule.extend([
-                    key(Base::Published(nowhere), 0, "A"),
-                    key(Base::Block(version), 0, "B"),
+                    (
+                        Class::AgentBlock,
+                        Base::Published(nowhere),
+                        Action::Op(ins(0, "A")),
+                    ),
+                    (
+                        Class::AgentBlock,
+                        Base::Block(version),
+                        Action::Op(ins(0, "B")),
+                    ),
                 ])
             }
             Queued::Elsewhere => schedule.extend([
@@ -219,6 +227,12 @@ fn refused_burst_and_queued_successor() -> Result<()> {
             let mut summary = json!({});
             nv1::summarize(&rec.rows, 0, &mut vec![], &mut summary, true)?;
             assert_eq!(summary["diff"]["stop_reasons"]["one-sided"], 0);
+            for group in ["agent_block_splices", "agent_block_whole"] {
+                let refused = &summary["refusals"][group]["UnknownBase"];
+                assert_eq!(refused["count"], 1, "{refused}");
+                assert_eq!(refused["command"]["count"], 1, "{refused}");
+                assert!(refused["phases"].get("Diff").is_none(), "{refused}");
+            }
             viewers.check(&mut fixture.e)?;
             continue;
         }

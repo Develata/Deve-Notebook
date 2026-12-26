@@ -151,6 +151,8 @@ pub struct CommandCut<'cut> {
     versions: &'cut Versions,
     reads: Cell<CommandReads>,
     totals: &'cut ReadCounters,
+    #[cfg(feature = "testkit")]
+    observations: &'cut super::testkit::Observations,
 }
 
 impl<'cut> CommandCut<'cut> {
@@ -158,12 +160,15 @@ impl<'cut> CommandCut<'cut> {
         rows: &'cut WriteRows<'cut>,
         versions: &'cut Versions,
         totals: &'cut ReadCounters,
+        #[cfg(feature = "testkit")] observations: &'cut super::testkit::Observations,
     ) -> Self {
         Self {
             rows,
             versions,
             reads: Cell::default(),
             totals,
+            #[cfg(feature = "testkit")]
+            observations,
         }
     }
 
@@ -199,6 +204,8 @@ impl<'cut> CommandCut<'cut> {
     ) -> Result<Option<TextView>> {
         self.count(|r| r.materializations += 1);
         Ok(view_replica::load_text(
+            #[cfg(feature = "testkit")]
+            self.observations.command_load(),
             self.rows,
             self.versions,
             doc,
@@ -215,6 +222,8 @@ impl<'cut> CommandCut<'cut> {
     pub fn tree_view(&self, frontier: &Frontier, branch: BranchId) -> Result<Option<TreeView>> {
         self.count(|r| r.materializations += 1);
         Ok(view_replica::load_tree(
+            #[cfg(feature = "testkit")]
+            self.observations.command_load(),
             self.rows,
             self.versions,
             &mut FrontierQuery::new(self.rows, Index::L, frontier),

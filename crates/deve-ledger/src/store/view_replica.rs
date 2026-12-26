@@ -348,6 +348,8 @@ impl Reader {
     ) -> Result<Option<(TextView, ViewReplayWork)>> {
         self.read(|rows| {
             load_text(
+                #[cfg(feature = "testkit")]
+                self.observer.read_load(),
                 rows,
                 &self.versions,
                 doc,
@@ -366,6 +368,8 @@ impl Reader {
     ) -> Result<Option<(TreeView, ViewReplayWork)>> {
         self.read(|rows| {
             load_tree(
+                #[cfg(feature = "testkit")]
+                self.observer.read_load(),
                 rows,
                 &self.versions,
                 &mut FrontierQuery::new(rows, Index::L, frontier),
@@ -385,19 +389,34 @@ impl Reader {
         commit: &CommitInfo,
         sink: &mut (impl ChangeSink + ?Sized),
     ) -> Result<bool> {
-        self.update(
+        #[cfg(feature = "testkit")]
+        let batch = self.observer.update();
+        #[cfg(feature = "testkit")]
+        let before = view.replica.replay_counters();
+        let result = self.update(
+            #[cfg(feature = "testkit")]
+            &batch,
             commit,
             Target::Doc(view.doc),
             view.branch,
             |rows, entry, op| {
                 let mut past = IndexedReplayPast::new(rows, op);
                 let event = text_event(entry.id, op)?;
+                #[cfg(feature = "testkit")]
+                batch.feed();
                 let applied = view
                     .replica
                     .apply_admitted_reporting(&event, &mut past, sink);
                 past.finish(applied, "text view update")
             },
-        )
+        );
+        #[cfg(feature = "testkit")]
+        batch.finish(
+            before,
+            view.replica.replay_counters(),
+            matches!(result, Ok(true)),
+        );
+        result
     }
 
     /// Apply the first admissions visible in a current tree view. The
@@ -415,21 +434,43 @@ impl Reader {
         view: &mut TreeView,
         commit: &CommitInfo,
     ) -> Result<Option<TreeBefore>> {
+        #[cfg(feature = "testkit")]
+        let batch = self.observer.update();
+        #[cfg(feature = "testkit")]
+        let before = view.replica.replay_counters();
         let mut update = TreeUpdate::new(&mut view.replica);
-        let valid = self.update(commit, Target::Tree, view.branch, |rows, entry, op| {
-            let mut past = IndexedReplayPast::new(rows, op);
-            let event = tree_event(entry.id, op)?;
-            let applied = update.apply_admitted(&event, &mut past);
-            let inside = past.inside();
-            past.finish(applied, "tree view update")?;
-            view.charge.add(&event, inside);
-            Ok(())
-        })?;
-        Ok(valid.then(|| update.finish()))
+        let result = self
+            .update(
+                #[cfg(feature = "testkit")]
+                &batch,
+                commit,
+                Target::Tree,
+                view.branch,
+                |rows, entry, op| {
+                    let mut past = IndexedReplayPast::new(rows, op);
+                    let event = tree_event(entry.id, op)?;
+                    #[cfg(feature = "testkit")]
+                    batch.feed();
+                    let applied = update.apply_admitted(&event, &mut past);
+                    let inside = past.inside();
+                    past.finish(applied, "tree view update")?;
+                    view.charge.add(&event, inside);
+                    Ok(())
+                },
+            )
+            .map(|valid| valid.then(|| update.finish()));
+        #[cfg(feature = "testkit")]
+        batch.finish(
+            before,
+            view.replica.replay_counters(),
+            matches!(result, Ok(Some(_))),
+        );
+        result
     }
 
     fn update(
         &self,
+        #[cfg(feature = "testkit")] batch: &super::testkit::view::Batch,
         commit: &CommitInfo,
         target: Target,
         branch: BranchId,
@@ -457,9 +498,14 @@ impl Reader {
                     return Err(StoreError::StoreCorrupt("view update header"));
                 }
                 let wire = rows.frame(&entry.id, &record)?;
+                #[cfg(feature = "testkit")]
+                let mark = batch.mark();
                 let decoded = self
                     .versions
-                    .stored_admitted(kept_body(wire.value())?, key_is_valid)?;
+                    .stored_admitted(kept_body(wire.value())?, key_is_valid);
+                #[cfg(feature = "testkit")]
+                batch.decoded(mark);
+                let decoded = decoded?;
                 if decoded.id != entry.id
                     || decoded.op.target != target
                     || decoded.op.branch != entry.branch
@@ -474,6 +520,7 @@ impl Reader {
 }
 
 pub(super) fn load_text<T: ReadableTable<Key, Value>>(
+    #[cfg(feature = "testkit")] batch: super::testkit::view::Batch,
     rows: &Rows<T>,
     versions: &Versions,
     doc: DocId,
@@ -483,6 +530,8 @@ pub(super) fn load_text<T: ReadableTable<Key, Value>>(
     #[cfg(feature = "testkit")]
     let _load = super::Point::ViewLoadBegin.enter();
     let mut replica = EgWalkerText::new();
+    #[cfg(feature = "testkit")]
+    let mark = batch.mark();
     let work = load(
         rows,
         versions,
@@ -491,10 +540,21 @@ pub(super) fn load_text<T: ReadableTable<Key, Value>>(
         branch,
         |id, op, past| {
             let event = text_event(id, op)?;
+            #[cfg(feature = "testkit")]
+            batch.feed();
             Ok(replica.apply_admitted(&event, past))
         },
-    )?;
-    Ok(work.map(|work| {
+    );
+    #[cfg(feature = "testkit")]
+    {
+        batch.decoded(mark);
+        batch.finish(
+            Default::default(),
+            replica.replay_counters(),
+            matches!(work, Ok(Some(_))),
+        );
+    }
+    Ok(work?.map(|work| {
         (
             TextView {
                 doc,
@@ -507,6 +567,7 @@ pub(super) fn load_text<T: ReadableTable<Key, Value>>(
 }
 
 pub(super) fn load_tree<T: ReadableTable<Key, Value>>(
+    #[cfg(feature = "testkit")] batch: super::testkit::view::Batch,
     rows: &Rows<T>,
     versions: &Versions,
     query: &mut FrontierQuery<'_, T>,
@@ -516,6 +577,8 @@ pub(super) fn load_tree<T: ReadableTable<Key, Value>>(
     let _load = super::Point::ViewLoadBegin.enter();
     let mut replay = TreeLoad::default();
     let mut charge = TreeCharge::EMPTY;
+    #[cfg(feature = "testkit")]
+    let mark = batch.mark();
     let work = load(
         rows,
         versions,
@@ -524,17 +587,32 @@ pub(super) fn load_tree<T: ReadableTable<Key, Value>>(
         branch,
         |id, op, past| {
             let event = tree_event(id, op)?;
+            #[cfg(feature = "testkit")]
+            batch.feed();
             let applied = replay.apply_admitted(&event, past);
             charge.add(&event, past.inside());
             Ok(applied)
         },
-    )?;
-    let Some(work) = work else {
-        return Ok(None);
+    );
+    #[cfg(feature = "testkit")]
+    batch.decoded(mark);
+    let work = match work {
+        Ok(Some(work)) => work,
+        other => {
+            #[cfg(feature = "testkit")]
+            batch.finish(Default::default(), replay.replay_counters(), false);
+            return other.map(|_| None);
+        }
     };
-    let replica = replay
-        .finish()
-        .map_err(|_| StoreError::StoreCorrupt("view replay"))?;
+    #[cfg(feature = "testkit")]
+    let replica = {
+        let (result, counters) = replay.finish_counted();
+        batch.finish(Default::default(), counters, result.is_ok());
+        result
+    };
+    #[cfg(not(feature = "testkit"))]
+    let replica = replay.finish();
+    let replica = replica.map_err(|_| StoreError::StoreCorrupt("view replay"))?;
     Ok(Some((
         TreeView {
             branch,

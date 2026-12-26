@@ -618,7 +618,19 @@ fn command_cut_materializations_and_previews_count_separately() {
         ),
         (2, 3, 4, 3, 4)
     );
-    assert_eq!(store.take_a3_counters(), Default::default());
+    // Only the two historical loads belong here. All three previews judge
+    // candidates, including the one refused before the successful edits.
+    let mut counted = store.take_a3_counters();
+    let loads = std::mem::take(&mut counted.view_replay.command_load);
+    assert_eq!(
+        loads,
+        deve_ledger::store::ViewBatchCounts {
+            completed: 2,
+            fed: 3,
+            ..Default::default()
+        }
+    );
+    assert_eq!(counted, Default::default());
     assert_eq!(tables(&store), before);
 }
 
