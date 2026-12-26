@@ -490,8 +490,7 @@ fn is_as_new(case: &Case) {
     let scroll = pane.update(Scroll::Keep).scroll;
     pane.view.assert_sound();
     let end = scroll.content.height() - pane.size.height();
-    // But not if a jump goes on.
-    if let (Ok(old), None) = (old, scroll.jump)
+    if let Ok(old) = old
         && scroll.offset.y() > 0.0
         && scroll.offset.y() < end - 0.05
     {

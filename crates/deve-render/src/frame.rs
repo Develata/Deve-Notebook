@@ -193,7 +193,7 @@ pub enum Anchor {
 pub struct ScrollState {
     /// The count or its estimate, in paged text.
     pub pages: Option<crate::Pages>,
-    /// A jump, until the next movement.
+    /// A jump, until the next movement. While the pointer is down none is pending.
     pub jump: Option<crate::Jump>,
     /// The size of all that can be scrolled to.
     pub content: Size,

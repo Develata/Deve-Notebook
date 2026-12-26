@@ -64,7 +64,7 @@ impl View {
     }
 
     /// The page that an update goes to. One that was asked for before and is not
-    /// exact yet waits while the pointer is down. Nothing else says so.
+    /// exact yet is still gone to, but not once the pointer is down.
     fn goal(&self, scroll: Scroll) -> Option<u32> {
         match scroll {
             Scroll::Page(page) => Some(page),
@@ -176,6 +176,10 @@ impl View {
         let sheets = self.sheets.as_mut().expect("paged flow");
         sheets.hold();
         self.top = units(sheets.offset().y());
+        // It would move the text later that was pressed on.
+        if self.press.is_some() {
+            self.jump.take_if(|jump| jump.state == JumpState::Pending);
+        }
         self.is_news |= old != sheets.offset || jump != self.jump;
     }
 

@@ -142,6 +142,8 @@ pub struct View {
     heights: Heights,
     pub(crate) sheets: Option<Sheets>,
     /// The last page that was asked for, until the next movement.
+    ///
+    /// **Invariant:** while something is held it is not pending.
     jump: Option<Jump>,
     /// What the height of a block was found with. If that is an estimate, no
     /// numbers and no images.
@@ -622,6 +624,8 @@ impl View {
             }
         }
         assert_eq!((known, &doubts), (self.aside.known, &self.aside.doubts));
+        let is_pending = |jump: Jump| jump.state == crate::JumpState::Pending;
+        assert!(self.press.is_none() || !self.jump.is_some_and(is_pending));
         if self.press.is_none()
             && let Some(sheets) = &self.sheets
         {

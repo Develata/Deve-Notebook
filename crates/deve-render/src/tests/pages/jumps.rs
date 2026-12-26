@@ -36,21 +36,16 @@ fn a_jump_that_arrived_does_not_run_again() {
 
 #[test]
 fn a_pending_jump_goes_on_in_another_text_area() {
-    for is_pressed in [false, true] {
-        let mut pane = Pane::new(&words(80), Mode::Preview, 160.0, 150.0);
-        pane.settings.flow = paper(100.0, 100.0, 1, 1.0);
-        let waits = Some((20, JumpState::Pending));
-        assert_eq!(jump(&mut pane, Scroll::Page(20)), waits);
-        pane.is_down = is_pressed;
-        assert_eq!(jump(&mut pane, Scroll::Keep), waits);
-        pane.settings.flow = paper(101.0, 100.0, 1, 1.0);
-        assert_eq!(jump(&mut pane, Scroll::Keep), waits);
-        pane.is_down = false;
-        pane.finish();
-        let there = Some((20, JumpState::Arrived));
-        assert_eq!(jump(&mut pane, Scroll::Keep), there);
-        assert_eq!(pane.show().page(20).unwrap().rect.y, 0.0);
-    }
+    let mut pane = Pane::new(&words(80), Mode::Preview, 160.0, 150.0);
+    pane.settings.flow = paper(100.0, 100.0, 1, 1.0);
+    let waits = Some((20, JumpState::Pending));
+    assert_eq!(jump(&mut pane, Scroll::Page(20)), waits);
+    pane.settings.flow = paper(101.0, 100.0, 1, 1.0);
+    assert_eq!(jump(&mut pane, Scroll::Keep), waits);
+    pane.finish();
+    let there = Some((20, JumpState::Arrived));
+    assert_eq!(jump(&mut pane, Scroll::Keep), there);
+    assert_eq!(pane.show().page(20).unwrap().rect.y, 0.0);
 }
 
 #[test]

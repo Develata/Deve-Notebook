@@ -104,7 +104,7 @@ fn what_is_found_ahead_waits_for_the_release() {
 }
 
 #[test]
-fn a_pending_jump_waits_for_the_release() {
+fn a_press_ends_a_pending_jump() {
     for (flow, width, height) in flows() {
         let mut pane = pane(80, flow, width, height);
         let first = pane.update(Scroll::Page(20));
@@ -112,36 +112,34 @@ fn a_pending_jump_waits_for_the_release() {
         let shown = pane.screen();
         pane.is_down = true;
         for blocks in [8, 8, usize::MAX] {
-            let next = pane.update(Scroll::Keep);
+            assert_eq!(pane.update(Scroll::Keep).scroll.jump, None);
             assert_eq!(pane.screen(), shown);
-            assert_eq!(next.scroll, first.scroll);
             advance(&mut pane, blocks);
         }
         pane.is_down = false;
-        let next = pane.update(Scroll::Keep);
-        let jump = next.scroll.jump.unwrap();
-        assert_eq!((jump.page, jump.state), (20, JumpState::Arrived));
-        assert_eq!(pane.show().page(20).unwrap().rect.y, 0.0);
-        // Another text is there than was thought.
-        assert_ne!(pane.screen(), shown);
+        assert_eq!(pane.update(Scroll::Keep).scroll.jump, None);
+        // It can be in another column.
+        assert_eq!(pane.y(&shown[0].0), shown[0].1.y);
+        // The page is another one than was thought.
+        let page = pane.show().page(20).unwrap();
+        assert!(page.exact && page.rect.y != 0.0);
     }
 }
 
+/// Also if another text comes at once, so that nothing is held yet.
 #[test]
-fn an_edit_under_a_pending_jump_moves_around_the_line_that_stays() {
+fn an_edit_at_the_press_does_not_go_on_with_a_jump() {
     let mut pane = pane(80, paper(100.0, 100.0, 1, 1.0), 160.0, 150.0);
     pane.update(Scroll::Page(20));
     let first = pane.screen()[0].clone();
     pane.is_down = true;
-    pane.update(Scroll::Keep);
     pane.edit(0..0, &"new ".repeat(200));
-    let next = pane.update(Scroll::Keep);
-    assert_eq!(next.scroll.jump.unwrap().state, JumpState::Pending);
-    assert_eq!(pane.screen()[0], first);
+    assert_eq!(pane.update(Scroll::Keep).scroll.jump, None);
+    assert!(pane.screen().contains(&first));
+    pane.finish();
     pane.is_down = false;
     pane.update(Scroll::Keep);
-    assert_eq!(pane.show().page(20).unwrap().rect.y, 0.0);
-    assert_ne!(pane.screen()[0], first);
+    assert!(pane.screen().contains(&first));
 }
 
 /// Scrolls with the pointer down. All lines that were on screen move together, by
@@ -241,15 +239,21 @@ fn a_page_that_is_asked_for_under_the_pointer_is_shown() {
     pane.is_down = true;
     pane.update(Scroll::Keep);
     let next = pane.update(Scroll::Page(12));
-    assert_eq!(next.scroll.jump.unwrap().page, 12);
+    // It goes where the page is by what is known, and that is all.
+    assert_eq!(next.scroll.jump, None);
     assert_eq!(pane.show().page(12).unwrap().rect.y, 0.0);
     let shown = pane.screen();
-    advance(&mut pane, 30);
+    advance(&mut pane, usize::MAX);
     pane.update(Scroll::Keep);
     assert_eq!(pane.screen(), shown);
-    // Any other movement ends the jump, here too.
-    assert_eq!(pane.update(by(5.0)).scroll.jump, None);
-    assert_ne!(pane.update(Scroll::Keep).scroll.offset, Point::default());
+    pane.is_down = false;
+    assert_eq!(pane.update(Scroll::Keep).scroll.jump, None);
+    assert!(pane.screen().contains(&shown[0]));
+    // If all is known, it says so.
+    pane.is_down = true;
+    pane.update(Scroll::Keep);
+    let there = pane.update(Scroll::Page(3)).scroll.jump.unwrap();
+    assert_eq!((there.page, there.state), (3, JumpState::Arrived));
 }
 
 #[test]

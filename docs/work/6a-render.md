@@ -224,7 +224,7 @@ pub struct ScrollState {
 - **One line stays where it is:** the line of the main selection's head while it is on screen, otherwise the first visible one. Heights far away are estimates, and an absolute position would jump when one is corrected; the spike did so. Reveals, previews, late sizes, changes by others and corrected heights all move the other lines around this one. It moves only by `Scroll`, when its text is deleted (then to the place the deletion left), or at the ends of the document.
 - **It follows the edits** by `Document::map` with `After`. If the way is too long, `Report::anchor` says `Reset`: the view then shows the line that has the old offset, cut to the length of the text. A host that knows better sends `To`.
 - **A hidden pane** needs no layout. `follow` moves its anchor along and drops its layout, in O(replacements since the last call); the next `update` makes a new one. A host that calls it now and then never sees a `Reset`; one that does not may see it after 8,192 changes.
-- **A jump to a page** goes where the page is by what is known. `jump` is `Pending` until its place is exact, and the view keeps the top of that page in place while `advance` finds the breaks above. Then it is `Arrived`, or `NoSuchPage` if the document turns out to be shorter; the last page is shown in that case. The view goes there once: from then on one line stays as always, also if another text changes what is on that page. `jump` goes on to say how it ended until the next movement. That also ends one that is pending; another text area or other settings do not. A page is not an error of the call, because a host cannot know the count before it is exact.
+- **A jump to a page** goes where the page is by what is known. `jump` is `Pending` until its place is exact, and the view keeps the top of that page in place while `advance` finds the breaks above. Then it is `Arrived`, or `NoSuchPage` if the document turns out to be shorter; the last page is shown in that case. The view goes there once: from then on one line stays as always, also if another text changes what is on that page. `jump` goes on to say how it ended until the next movement. That also ends one that is pending, and so does a press (D146); another text area or other settings do not. A page is not an error of the call, because a host cannot know the count before it is exact.
 
 ### What is revealed
 
@@ -265,10 +265,10 @@ Both return `Option<Preview>` with the source range, the rectangle, and whether 
 
 **While the pointer is down, nothing on screen moves but by scrolling.** That is one rule for all of it. From the first `update` with `pointer_down` to the first one without:
 
-- **Held** as it was at the last `update` before: what is revealed, whether there is a companion and a float, their contents, the sizes of images and diagrams, the equation numbers, the page breaks, a jump that is pending, and with these every answer of `hit`. The pointer was pressed on that layout.
+- **Held** as it was at the last `update` before: what is revealed, whether there is a companion and a float, their contents, the sizes of images and diagrams, the equation numbers, the page breaks, and with these every answer of `hit`. The pointer was pressed on that layout. So a press ends a jump that is pending: it would take that text away, now or after the release (D146). A page that is asked for meanwhile is shown where it is by what is known, and that jump is not pending either.
 - **Still done:** scrolling, also by itself at an edge. Blocks that come into view are laid out under the held rules and are then held too. A height that turns out other than estimated moves what is off the screen. A page keeps what is on it and its column. One that comes in above over text that was an estimate is filled from its lower end. So it is full, and only the first page of the text can be short and stand further to the right until the release (R6, "While the pointer is down").
 - **On release** everything that waited applies in one update, around the line of the selection's head.
-- **An edit by somebody else** cannot wait, since a held layout of another text would give wrong offsets. The blocks that it changes are laid out again, still by the held rules, whose ranges follow by `map`. The line of the selection's head stays. If the way is too long to follow, the hold ends with the `Reset`.
+- **An edit by somebody else** cannot wait in the view, since a held layout of another text would give wrong offsets. The blocks that it changes are laid out again, still by the held rules, whose ranges follow by `map`. The line of the selection's head stays. If the way is too long to follow, the hold ends with the `Reset`. Deve's own editor keeps such an edit back until the release, but for 10 seconds at most (D146). So the rule is for what comes after them, and for hosts that do not wait.
 - **Settings and the viewport** are the host's own and apply at once.
 
 ### Numbers, labels and references
@@ -1517,8 +1517,8 @@ from there to the viewport. The queries, previews and display list use
 that map. Inverting it gives the local point for a hit. Vertical movement
 keeps x in the unzoomed text area. `paint_page` maps just that page to
 its own paper, without the screen arrangement. A pending jump follows its page
-through successive estimates while the scroll request is `Keep` and no
-pointer is down.
+through successive estimates while the scroll request is `Keep`. A press
+ends it.
 A jump arrives when the start is known. An image later on the page
 may still move its end, and then `Page::exact` is false. Otherwise an
 edit follows the same anchor as in scrolling text, including its column
@@ -1559,9 +1559,9 @@ breaks, and blank sheets kept their columns).
   its first or last row. Such an update is an ordinary one, with the held selections,
   pictures and numbers. It takes what waited aside, and what it shows is held
   from there.
-- **A pending jump** waits while the pointer is down, and only `View::goal` says
-  so. At the release it goes on, as nothing has ended it, and shows the top of
-  its page. Any movement ends it, here too.
+- **No jump is pending.** The press has ended the one that was (D146). A page that
+  is asked for is shown where it is by what is known, and its top does not follow
+  what is found later. Its jump is reported only if that is exact.
 - **At the release** everything flows as if there had been no pointer, around the
   line that stays. If that gives other sheets, some height has waited, and that is
   news.
@@ -1618,14 +1618,13 @@ read last, and an edit after `advance` or under a pending jump. All fail now.
 down some could still move or get too full, the release changed answers
 under an old stamp, and every update went over all pins. The run above replaces
 them. Gone are the pins, the blank sheets, the separate windows of columns, the
-limit for wide rows and the flag that said whether numbers were held. One thing
-stays: a pending jump still waits, since it is in the list of what is held. That
-is one rule in one place now (`View::goal`). The jump has moved from the sheets
-to the view, so another text area does not lose it.
+limit for wide rows, the flag that said whether numbers were held, and the pending
+jump that waited for the release: by D146 a press ends it. The jump has moved from
+the sheets to the view, so another text area does not lose it.
 
 The code has grown. The files concerned had 4,023 lines without their tests and
-have 4,707, or 3,133 and 3,623 without comments and blank lines. `run.rs` has 392
-of them, `sheets.rs` grew by 122, `view/paged.rs` by 144 and `view.rs` by 39.
+have 4,715, or 3,133 and 3,628 without comments and blank lines. `run.rs` has 392
+of them, `sheets.rs` grew by 122, `view/paged.rs` by 148 and `view.rs` by 43.
 `breaks.rs` shrank by 5 and `view/press.rs` by 11. The breaks know nothing of
 the pointer any more.
 
@@ -1669,9 +1668,9 @@ text is not known as such, the run looks for a sheet above it for ever. What end
 this loop is that a climb without a line says that the text begins. The last one
 cannot be seen. `Sheets::change` lets the run go, but no path of any test comes
 there with a run: with an assertion in its place all tests pass. It stays as a
-guard. A pending jump that ran during a press was caught only by the test with an
-edit. That is right, since the breaks do not change otherwise, so its page stays
-where it is.
+guard. That was before a press ended a pending jump. Four defects in that rule
+are all caught. The property of the release has no exception for a jump any more,
+and it and the one of the stamps passed another 20,000 cases (seeds plus 17).
 
 The first round had more survivors. They led to the fourth property, to two checks
 (no gap between known pages, and without a pointer the run is what is near the
