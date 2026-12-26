@@ -205,16 +205,25 @@ struct Segment {
 impl Read<'_> {
     fn segments(&self) -> impl Iterator<Item = Segment> {
         let mut at = self.range.start;
-        self.text.split_word_bounds().map(move |segment| {
+        segments(&self.text).map(move |(range, word)| {
             let start = at;
-            at += segment.chars().count() as u32;
+            at += self.text[range].chars().count() as u32;
             Segment {
                 start,
                 end: at,
-                word: segment.chars().any(char::is_alphanumeric),
+                word,
             }
         })
     }
+}
+
+/// The segments of a text, in bytes. A word has a letter, a digit or an
+/// ideograph.
+pub(crate) fn segments(text: &str) -> impl Iterator<Item = (Range<usize>, bool)> {
+    text.split_word_bound_indices().map(|(at, segment)| {
+        let word = segment.chars().any(char::is_alphanumeric);
+        (at..at + segment.len(), word)
+    })
 }
 
 #[cfg(test)]

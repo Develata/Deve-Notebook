@@ -3,7 +3,7 @@
 
 use deve_editor::{
     Builder, Byte, CaretTo, Direction, Editor, HostEvent, Motion, Name, NameRun, Names, Pointer,
-    Pos, Revision, RunId, Selection, Start, Text, VisualError,
+    Pos, Revision, RunId, Selection, Start, Text, Unit, VisualError,
 };
 use deve_render::{
     Affinity, Length, Mode, Point, QueryError, Size, Stale, Stamp, Step, TextRevision,
@@ -853,6 +853,139 @@ fn a_word_step_does_not_stop_at_the_other_name_of_its_place() {
             }
         }
     }
+}
+
+/// The words are those that the reader sees. Hidden ones are none, a word with
+/// markup in it is one, and an entity is what it stands for.
+#[test]
+fn a_word_step_goes_by_what_is_displayed() {
+    let (back, on) = (Direction::Back, Direction::Forward);
+    let preview = [
+        // `a ! c`: the hidden `foo` is no word.
+        ("a [!](foo) c", 11, back, 0),
+        ("a [!](foo) c", 1, on, 12),
+        ("fo**o**bar x", 0, on, 10),
+        ("x fo**o**bar", 12, back, 2),
+        // `été x` and `x été`
+        ("&eacute;t&eacute; x", 0, on, 17),
+        ("x &eacute;t&eacute;", 19, back, 2),
+        // `a&b`, `fj`
+        ("a&amp;b", 1, on, 7),
+        ("a&amp;b", 6, back, 0),
+        ("&fjlig; x", 0, on, 7),
+        // An object is a word.
+        ("a $x$ b", 1, on, 5),
+        ("a $x$ b", 6, back, 2),
+        // The character that stands for one is none.
+        ("a \u{fffc} b", 1, on, 5),
+        // And a task box is none, as `[ ]` in the source is none.
+        ("- [ ] ab\n- [ ] cd", 8, on, 17),
+        ("- [ ] ab\n- [ ] cd", 15, back, 6),
+        // An image that cannot be drawn shows its words, and is one piece.
+        ("![two words](mailto:a@b.org) x", 0, on, 28),
+        ("x ![two words](mailto:a@b.org)", 30, back, 2),
+        // A break inside of a paragraph or a cell ends a word.
+        ("e<br>f g", 0, on, 1),
+        ("e<br>f g", 1, on, 6),
+        ("e<br>f g", 6, back, 5),
+        ("e<br>f g", 5, back, 0),
+        ("e\\\nf g", 1, on, 4),
+        ("e\\\nf g", 3, back, 0),
+        ("|a|\n|-|\n|e<br>f|", 10, on, 15),
+        ("|a|\n|-|\n|e<br>f|", 15, back, 14),
+        ("|a|\n|-|\n|e<br>f|", 14, back, 9),
+        // Words that touch what stands in place of an image go on over it.
+        ("x![two words](mailto:a@b.org)y z", 0, on, 29),
+        ("w x![two words](mailto:a@b.org)y", 32, back, 3),
+        // From inside of an entity at the edge of the document.
+        ("&eacute; x", 3, back, 0),
+        ("x &eacute;", 5, on, 10),
+        ("&amp; x", 2, back, 0),
+        ("x &amp;", 4, on, 7),
+    ];
+    let live = [
+        // Hidden, since the caret is in another paragraph.
+        ("x\n\nfo**o**bar y", 1, on, 13),
+        ("fo**o**bar\n\ny", 12, back, 0),
+        ("- [ ] ab\n- [ ] cd", 8, on, 17),
+        // The line of the caret is shown as source.
+        ("x\n\nfo**o**bar y", 14, back, 10),
+        ("x\n\nfo**o**bar y", 10, back, 7),
+        ("x\n\nfo**o**bar y", 7, on, 8),
+    ];
+    let of = |mode, rows: &[_]| rows.iter().map(|row| (mode, *row)).collect::<Vec<_>>();
+    let rows = [of(Mode::Preview, &preview[..]), of(Mode::Live, &live[..])].concat();
+    for (mode, (text, at, direction, to)) in rows {
+        let mut e = open(text);
+        let mut p = Pane::new(&mut e, mode);
+        for extend in [false, true] {
+            e.select(0, Selection::caret(Pos(at)));
+            let s = p.update(&mut e);
+            e.move_visual(0, &p.view, &s, Motion::Word(direction), extend)
+                .unwrap();
+            let Selection { anchor, head } = e.selection();
+            assert_eq!(head, Pos(to), "{text:?} {mode:?} {direction:?} from {at}");
+            assert_eq!(anchor, if extend { Pos(at) } else { head }, "{text:?}");
+        }
+    }
+}
+
+/// A step goes on over rows, blocks and cells without a word, and stays at the
+/// two ends of the document.
+#[test]
+fn a_word_step_crosses_what_has_no_word() {
+    let text = "fo**o**bar, [!](not/this) x\n\n---\n\n| a | &eacute;t&eacute; |\n|---|---|\n| ... | $y$ |\n\n!\n";
+    let at = |part: &str| text[..text.find(part).unwrap()].chars().count() as u32;
+    let end = at("!\n") + 1;
+    let ends = [
+        at(","),
+        at(" x") + 2,
+        at("| a") + 3,
+        at("t&eac") + 9,
+        at("$y") + 3,
+        end,
+        end,
+    ];
+    let starts = [at("$y"), at("&eac"), at("a | &"), at("x\n"), 0, 0];
+    let mut e = open(text);
+    let mut p = Pane::new(&mut e, Mode::Preview);
+    e.select(0, Selection::caret(Pos(0)));
+    for (direction, stops) in [
+        (Direction::Forward, &ends[..]),
+        (Direction::Back, &starts[..]),
+    ] {
+        for stop in stops {
+            let s = p.update(&mut e);
+            e.move_visual(0, &p.view, &s, Motion::Word(direction), false)
+                .unwrap();
+            assert_eq!(e.selection().head, Pos(*stop), "{direction:?}");
+        }
+    }
+}
+
+/// Where all the source is displayed, a word step is that of `Editor::go`.
+#[test]
+fn in_the_source_a_word_step_is_the_one_without_a_layout() {
+    let mut steps = 0;
+    for text in texts(400) {
+        let mut e = open(&text);
+        let mut p = Pane::new(&mut e, Mode::Source);
+        for at in 0..=e.view().end().0 {
+            for direction in [Direction::Back, Direction::Forward] {
+                e.select(0, Selection::caret(Pos(at)));
+                let from = e.selection();
+                e.go(0, Unit::Word, direction);
+                let plain = e.selection();
+                e.select(0, from);
+                let s = p.update(&mut e);
+                e.move_visual(0, &p.view, &s, Motion::Word(direction), false)
+                    .unwrap();
+                assert_eq!(e.selection(), plain, "{text:?} {from:?} {direction:?}");
+                steps += 1;
+            }
+        }
+    }
+    assert!(steps > 5_000, "{steps}");
 }
 
 /// A word right behind the hidden source is the next one, and is not skipped.

@@ -2,12 +2,13 @@
 //! A pane lends its last stamp for a question, never an unversioned offset.
 
 use super::{CaretTo, Editor, InputError};
-use crate::{Byte, Changes, Direction, Pos, Selection, Text, Unit};
+use crate::{Byte, Changes, Direction, Pos, Selection, Text, Unit, boundary::segments};
 use deve_render::{
     Affinity::{self, After, Before},
-    Document, DocumentError, Edit, Layout, ObjectKind, Plan, Point, Pos as Place, QueryError,
-    Selection as Places, Stale, Stamp, Step, TextRevision, View,
+    Document, DocumentError, Edit, Layout, ObjectKind, Passage, Plan, Point, Pos as Place,
+    QueryError, Selection as Places, Stale, Stamp, Step, TextRevision, View,
 };
+use std::ops::Range;
 
 /// What an editor lends a pane for an update. Multiple panes share a document.
 pub struct Frame<'a> {
@@ -51,7 +52,7 @@ pub enum Motion {
     Up,
     /// Next visual line.
     Down,
-    /// The source word boundary, snapped to the layout.
+    /// The start of the last displayed word, or the end of the next one.
     Word(Direction),
 }
 
@@ -282,47 +283,6 @@ impl Editor {
         self.place_selection(selection, before.1 != affinities.1);
     }
 
-    /// The edge of the next word that is displayed. If nothing is displayed on
-    /// that side, the caret stays.
-    ///
-    /// A preview hides whole words, such as the address of a link. The edge of
-    /// a hidden word has the caret's own stop, often by its other name, which
-    /// is behind the hidden source. So the second try starts there. Hidden
-    /// source at the end of a line has no name behind it, and the third try
-    /// starts at the next stop.
-    fn displayed_word(
-        &self,
-        layout: &Layout<'_>,
-        from: Place,
-        direction: Direction,
-    ) -> Result<Place, QueryError> {
-        let (affinity, step) = match direction {
-            Direction::Back => (Before, Step::Previous),
-            Direction::Forward => (After, Step::Next),
-        };
-        let reaches = |place: Place, goal: Place| match direction {
-            Direction::Back => place.offset <= goal.offset,
-            Direction::Forward => place.offset >= goal.offset,
-        };
-        let next = layout.step(from, step)?;
-        if reaches(from, next) {
-            return Ok(from);
-        }
-        let word = |at| {
-            let at = self.view.step(at, Unit::Word, direction);
-            let offset = self.view.byte_of(at).expect("a word in this text").0;
-            layout.snap(Place { offset, affinity })
-        };
-        let mut stop = word(self.selection.head)?;
-        for start in [stop, next] {
-            if reaches(stop, next) {
-                return Ok(stop);
-            }
-            stop = word(self.scalar(start)?)?;
-        }
-        Ok(if reaches(stop, next) { stop } else { next })
-    }
-
     /// Move the head in the current layout. When extending, its anchor stays.
     /// Without extending, a step out of a selection goes to its edge.
     pub fn move_visual(
@@ -337,7 +297,7 @@ impl Editor {
         let from = selection.head;
         let mut x = None;
         let place = match motion {
-            Motion::Word(direction) => self.displayed_word(&layout, from, direction)?,
+            Motion::Word(direction) => displayed_word(&layout, from, direction)?,
             // Out of a selection to its edge, as in `go`.
             Motion::Left | Motion::Right | Motion::Previous | Motion::Next
                 if !extend && !self.selection.is_empty() =>
@@ -505,4 +465,73 @@ impl Editor {
         }
         Ok(self.erase(now, Unit::Cluster, Direction::Back)?)
     }
+}
+
+/// The start of the last displayed word before a place, or the end of the next
+/// one after it. Without one it is the end of the text on that side.
+///
+/// The words are those of what the reader sees, by the rule of
+/// [`Text::next_word_end`]. A passage ends at each hard end of a displayed line,
+/// so a cell with a break in it has two. An object is a word too, but a task box
+/// is none, as `[ ]` is none.
+fn displayed_word(
+    layout: &Layout<'_>,
+    from: Place,
+    direction: Direction,
+) -> Result<Place, QueryError> {
+    let back = direction == Direction::Back;
+    let mut place = from;
+    let to = loop {
+        let passage = layout.passage(place)?;
+        let mut found = None;
+        for (range, word) in segments(passage.text) {
+            if back && range.start >= passage.at {
+                break;
+            }
+            if (back || range.end > passage.at) && (word || has_object(layout, &passage, &range)?) {
+                found = Some(range);
+                if !back {
+                    break;
+                }
+            }
+        }
+        if let Some(range) = found {
+            let [start, end] = passage.places(range);
+            break if back { start } else { end };
+        }
+        // On to the near edge of the next text. At the end of the document there
+        // is none.
+        let edge = if back { 0 } else { passage.text.len() };
+        let [edge, _] = passage.places(edge..edge);
+        let next = layout.step(edge, if back { Step::Previous } else { Step::Next })?;
+        if next.offset == edge.offset || (next.offset < edge.offset) != back {
+            break edge;
+        }
+        place = next;
+    };
+    // From inside of hidden source or an entity the edge can lie the other way.
+    let wrong = if back {
+        to.offset > from.offset
+    } else {
+        to.offset < from.offset
+    };
+    Ok(if wrong { from } else { to })
+}
+
+/// Whether a segment has an object that counts as a word. The text itself can
+/// have the character that stands for one, and that is no object.
+fn has_object(
+    layout: &Layout<'_>,
+    passage: &Passage<'_>,
+    segment: &Range<usize>,
+) -> Result<bool, QueryError> {
+    for (at, object) in passage.text[segment.clone()].match_indices('\u{fffc}') {
+        let at = segment.start + at;
+        let [_, end] = passage.places(at..at + object.len());
+        let beside = layout.beside(end, Before)?;
+        if beside.is_some_and(|o| !matches!(o.kind, ObjectKind::TaskBox { .. })) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

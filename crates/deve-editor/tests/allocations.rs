@@ -345,12 +345,11 @@ fn a_refused_paste_does_not_copy_the_clipboard() {
     assert!(used.1 < text.len(), "{used:?}");
 }
 
-/// A word step in a preview passes a hidden address of many short words. What
-/// one key allocates is at most a few times the line, however many words are
-/// hidden.
+/// A word step in a preview goes by what is displayed. What one key allocates
+/// does not grow with a hidden address and the number of its words.
 #[cfg(feature = "layout")]
 #[test]
-fn a_word_step_allocates_at_most_a_few_times_the_line() {
+fn what_a_word_step_allocates_does_not_grow_with_a_hidden_address() {
     use deve_editor::Motion;
     for words in [2_000, 50_000] {
         for (behind, direction) in [("\n\nb", Direction::Forward), (" b", Direction::Back)] {
@@ -377,8 +376,7 @@ fn a_word_step_allocates_at_most_a_few_times_the_line() {
                     to.contains(&editor.selection().head),
                     "{direction:?} {words}"
                 );
-                let bytes = used.1;
-                assert!(bytes < 4 * source.len(), "{direction:?} {words} {used:?}");
+                assert!(used.1 < 1024, "{direction:?} {words} {used:?}");
             }
         }
     }
