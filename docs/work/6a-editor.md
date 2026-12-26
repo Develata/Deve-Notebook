@@ -547,7 +547,7 @@ The user can give up at any time (`Abandon`). For the adapter that changes nothi
 1. **The host's key has lost the author.** An edit is sent, the connection is lost before the host has it, and then the key's only grant is revoked or one for another author is added. The host derives a session's author from the key's grants when the session opens (S2 §1.2), so each resend gets `AuthorNotBound` (row 5). `deve request abandon` may remove such a request (D128 (3); P7 writes it into S2 §1.8).
 2. **The request is not valid** (rows 1 and 3). That is a defect of the client.
 
-**The editor needs nothing for them.** The text is a draft as soon as the user gives the edit up, and the bytes are gone when the client closes: an editor's requests are kept only while it runs (D126 (5); P7 writes this exception to S2 §1.7 rule 2).
+**The editor needs no journal for these cases.** Giving up the edit leaves its text in a draft. The adapter keeps the canonical request in memory only while the client runs. [S2 §1.7 rule 2](2-s2.md#17-retry-rules-every-client) records this exception (D126 (5), D131).
 
 **Finding its own commit.** A write's answer and the pushes of its commit come "in no fixed order", and before the receipt the client cannot tell its own commit from another. The adapter need not hold anything back: it passes every commit on, and the editor holds it. After a receipt with `committed`:
 
@@ -861,7 +861,9 @@ Outside this item's files:
 2. **Where Deve's adapter lives.** It needs `deve-editor` and `deve-protocol`, and the desktop, Android and iOS clients share it (ADR 0024, decision 2). Neither crate may depend on the other, so it is either a new small crate or a module of the first shared client crate. A new crate needs a reason in a work item. `E5` can start in the tests of whichever is chosen.
 3. **The outside host fixture** of ADR 0026's gate links the renderer too. Its [library check](#an-outside-render-host-adr-0026) is built. Registration belongs to 6a as a whole.
 4. **The device-signed adapter** (["Device-signed mode is open"](#device-signed-mode-is-open)) needs an item of its own in Phase 5 or 6, and with it `Waiting`.
-5. **S2 §1.7 rule 2** gets the exception for an editor's requests, which are kept only while the editor runs (D126 (5)). P7 writes it. ADR 0024 decision 6 already has its new sentence.
+
+The request lifetime is settled. [P7 part 0a](2-p7.md#part-0a-editor-retry-erratum-d126-5-d131-2026-12-26)
+aligned S2 §1.7 rule 2 with ADR 0024 decision 6.
 
 ## What the owner decided
 
