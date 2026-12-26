@@ -6,8 +6,11 @@ use deve_editor::{
     Pos, Revision, RunId, Selection, Start, Text, Unit, VisualError,
 };
 use deve_render::{
-    Affinity, Length, Mode, Point, QueryError, Size, Stale, Stamp, Step, TextRevision,
+    Affinity, Layout, Length, Mode, Object, ObjectKind, Passage, Point, Pos as Place, QueryError,
+    Size, Stale, Stamp, Step, TextRevision,
 };
+use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
 
 mod pane;
 use pane::Pane;
@@ -876,6 +879,12 @@ fn a_word_step_goes_by_what_is_displayed() {
         // An object is a word.
         ("a $x$ b", 1, on, 5),
         ("a $x$ b", 6, back, 2),
+        // Two texts can meet in one place, with no line end between them.
+        ("a $$x$$ b", 1, on, 7),
+        ("a $$x$$ b", 7, on, 9),
+        ("a $$x$$ b", 9, back, 8),
+        ("a $$x$$ b", 8, back, 2),
+        ("a $$x$$ b", 2, back, 0),
         // The character that stands for one is none.
         ("a \u{fffc} b", 1, on, 5),
         // And a task box is none, as `[ ]` in the source is none.
@@ -884,6 +893,9 @@ fn a_word_step_goes_by_what_is_displayed() {
         // An image that cannot be drawn shows its words, and is one piece.
         ("![two words](mailto:a@b.org) x", 0, on, 28),
         ("x ![two words](mailto:a@b.org)", 30, back, 2),
+        // Also if it shows no letter.
+        ("a ![!](#) b", 1, on, 9),
+        ("a ![!](#) b", 10, back, 2),
         // A break inside of a paragraph or a cell ends a word.
         ("e<br>f g", 0, on, 1),
         ("e<br>f g", 1, on, 6),
@@ -898,9 +910,7 @@ fn a_word_step_goes_by_what_is_displayed() {
         ("x![two words](mailto:a@b.org)y z", 0, on, 29),
         ("w x![two words](mailto:a@b.org)y", 32, back, 3),
         // From inside of an entity at the edge of the document.
-        ("&eacute; x", 3, back, 0),
         ("x &eacute;", 5, on, 10),
-        ("&amp; x", 2, back, 0),
         ("x &amp;", 4, on, 7),
     ];
     let live = [
@@ -908,6 +918,7 @@ fn a_word_step_goes_by_what_is_displayed() {
         ("x\n\nfo**o**bar y", 1, on, 13),
         ("fo**o**bar\n\ny", 12, back, 0),
         ("- [ ] ab\n- [ ] cd", 8, on, 17),
+        ("z\n\n! $$x$$ b", 1, on, 10),
         // The line of the caret is shown as source.
         ("x\n\nfo**o**bar y", 14, back, 10),
         ("x\n\nfo**o**bar y", 10, back, 7),
@@ -927,6 +938,278 @@ fn a_word_step_goes_by_what_is_displayed() {
             assert_eq!(head, Pos(to), "{text:?} {mode:?} {direction:?} from {at}");
             assert_eq!(anchor, if extend { Pos(at) } else { head }, "{text:?}");
         }
+    }
+}
+
+/// The caret stands inside of an entity, and is drawn at the start of the text.
+/// A key that goes there moves nothing on screen. With the shift key it selects
+/// nothing then, and not a half of the entity.
+#[test]
+fn a_key_that_moves_nothing_on_screen_selects_nothing() {
+    let keys = [
+        Motion::Word(Direction::Back),
+        Motion::Previous,
+        Motion::Left,
+        Motion::LineStart,
+        Motion::Up,
+    ];
+    for (text, at) in [("&eacute; x", 3), ("&amp; x", 2)] {
+        let mut e = open(text);
+        let mut p = Pane::new(&mut e, Mode::Preview);
+        let s = p.update(&mut e);
+        for key in keys {
+            let caret = Selection::caret(Pos(at));
+            e.select(0, caret);
+            e.move_visual(0, &p.view, &s, key, true).unwrap();
+            assert_eq!(e.selection(), caret, "{text:?} {key:?}");
+            // Without it the caret comes out of the entity.
+            e.move_visual(0, &p.view, &s, key, false).unwrap();
+            assert_eq!(e.selection(), Selection::caret(Pos(0)), "{key:?}");
+        }
+        // The other way there is something to select.
+        e.select(0, Selection::caret(Pos(at)));
+        let on = Motion::Word(Direction::Forward);
+        e.move_visual(0, &p.view, &s, on, true).unwrap();
+        let Selection { anchor, head } = e.selection();
+        assert!(anchor == Pos(at) && head > anchor, "{text:?} {head:?}");
+        let frame = e.frame().unwrap();
+        let range = frame.selection.anchor.offset..frame.selection.head.offset;
+        let layout = p.view.layout(frame.document, &s).unwrap();
+        let mut rects = Vec::new();
+        layout.rects(range, &mut rects).unwrap();
+        assert!(rects.iter().any(|rect| rect.width > 0.0), "{text:?}");
+    }
+}
+
+/// With the shift key the head goes where the caret would go without it. Only if
+/// that is the same place on screen, it stays: from there nothing is seen to be
+/// selected. Lines without a text are different places, though they look alike.
+#[test]
+fn a_key_with_shift_goes_where_the_caret_would_be_seen_to_go() {
+    let keys = [
+        Motion::Word(Direction::Forward),
+        Motion::Word(Direction::Back),
+        Motion::Next,
+        Motion::Previous,
+        Motion::Left,
+        Motion::Right,
+        Motion::LineStart,
+        Motion::LineEnd,
+        Motion::Up,
+        Motion::Down,
+    ];
+    let own = [
+        "a\n\n\n\nb",
+        "&eacute;&amp;\n\n&amp;",
+        "**a**\n***\n\n\n**b**",
+    ];
+    let own = own.map(String::from).into_iter();
+    let (mut moved, mut stayed) = (0, 0);
+    for text in own.chain(texts(150)) {
+        for mode in [Mode::Live, Mode::Source, Mode::Preview] {
+            let mut e = open(&text);
+            let mut p = Pane::new(&mut e, mode);
+            for at in (0..=e.view().end().0).map(Pos) {
+                e.select(0, Selection::caret(at));
+                // It never stands inside of a grapheme.
+                let at = e.selection().head;
+                let s = p.update(&mut e);
+                let seen = |e: &mut Editor, p: &mut Pane| {
+                    let head = e.frame().unwrap().selection.head;
+                    ask(e, p, &s, |layout| {
+                        let passage = layout.passage(head)?;
+                        Ok((ends(&passage), passage.at))
+                    })
+                };
+                // A preview can show nothing at all.
+                let Some(here) = seen(&mut e, &mut p) else {
+                    continue;
+                };
+                for key in keys {
+                    e.select(0, Selection::caret(at));
+                    press(&mut e, &mut p, &s, key, false);
+                    let to = e.selection().head;
+                    let there = seen(&mut e, &mut p).unwrap();
+                    let head = if there == here { at } else { to };
+                    e.select(0, Selection::caret(at));
+                    press(&mut e, &mut p, &s, key, true);
+                    let is = e.selection();
+                    let what = format!("{text:?} {mode:?} {key:?}: {here:?} {there:?}");
+                    assert_eq!(is, Selection { anchor: at, head }, "{what}");
+                    moved += usize::from(head != at);
+                    stayed += usize::from(head != to);
+                }
+            }
+        }
+    }
+    assert!(moved > 10_000 && stayed > 100, "{moved} {stayed}");
+}
+
+/// The anchor is where the first press began, also at the second one.
+#[test]
+fn a_word_step_with_the_shift_key_keeps_the_first_anchor() {
+    let mut e = open("aa bb cc");
+    let mut p = Pane::new(&mut e, Mode::Preview);
+    let s = p.update(&mut e);
+    for (from, direction, heads) in [
+        (0, Direction::Forward, [2, 5, 8]),
+        (8, Direction::Back, [6, 3, 0]),
+    ] {
+        let anchor = Pos(from);
+        e.select(0, Selection::caret(anchor));
+        for head in heads.map(Pos) {
+            e.move_visual(0, &p.view, &s, Motion::Word(direction), true)
+                .unwrap();
+            assert_eq!(e.selection(), Selection { anchor, head });
+        }
+    }
+}
+
+/// Answers a question, and lays out what it misses.
+fn ask<T>(
+    e: &mut Editor,
+    p: &mut Pane,
+    s: &Stamp,
+    question: impl Fn(&Layout<'_>) -> Result<T, QueryError>,
+) -> Option<T> {
+    let document = e.frame().unwrap().document;
+    loop {
+        let need = match question(&p.view.layout(document, s).unwrap()) {
+            Ok(answer) => return Some(answer),
+            Err(QueryError::NotLaidOut(need)) => need,
+            Err(QueryError::NoSuchPlace) => return None,
+            Err(error) => panic!("{error:?}"),
+        };
+        p.view.prepare(document, &mut p.resources, &need).unwrap();
+    }
+}
+
+/// A word on screen: which text it is in, where there, and its two places.
+type Word = (usize, Range<usize>, [Place; 2]);
+
+/// Everything that is displayed, found from every place of the source: the
+/// first and the last place of each text, in their order, and the words.
+fn displayed(e: &mut Editor, p: &mut Pane, s: &Stamp) -> (Vec<[Place; 2]>, Vec<Word>) {
+    let source = e.view().to_string();
+    let offsets = (0..=source.len()).filter(|at| source.is_char_boundary(*at));
+    let (mut texts, mut objects) = (Vec::new(), Vec::new());
+    for offset in offsets {
+        for affinity in [Affinity::Before, Affinity::After] {
+            let at = Place { offset, affinity };
+            let object = ask(e, p, s, |layout| layout.beside(at, affinity)).flatten();
+            objects.extend(object.filter(|o| !matches!(o.kind, ObjectKind::TaskBox { .. })));
+            let found = ask(e, p, s, |layout| {
+                let passage = layout.passage(at)?;
+                let segments = passage.text.split_word_bound_indices();
+                let segments = segments.map(|(at, segment)| {
+                    let range = at..at + segment.len();
+                    let has_letter = segment.chars().any(char::is_alphanumeric);
+                    // The sign before the text in place of an image joins what is
+                    // before it, which has nothing of the image.
+                    let own = segment.trim_end_matches('\u{2068}').len();
+                    let own = passage.places(at..at + own);
+                    (range.clone(), has_letter, own, passage.places(range))
+                });
+                Ok((ends(&passage), segments.collect::<Vec<_>>()))
+            });
+            texts.extend(found.filter(|found| !texts.contains(found)));
+        }
+    }
+    texts.sort_by_key(|(ends, _)| ends.map(|end| end.offset));
+    let mut words = Vec::new();
+    for (text, (_, segments)) in texts.iter().enumerate() {
+        for (range, has_letter, own, places) in segments {
+            // All of an object is in it, whatever that looks like.
+            let [start, end] = own.map(|at| at.offset);
+            let has = |object: &Object| start <= object.range.start && object.range.end <= end;
+            if *has_letter || objects.iter().any(has) {
+                words.push((text, range.clone(), *places));
+            }
+        }
+    }
+    (texts.into_iter().map(|(ends, _)| ends).collect(), words)
+}
+
+/// The first and the last place of a text.
+fn ends(passage: &Passage<'_>) -> [Place; 2] {
+    let len = passage.text.len();
+    [passage.places(0..0)[0], passage.places(len..len)[1]]
+}
+
+/// From every place of random texts, a step leads to the first word that ends
+/// beyond the caret, or to the last one that begins before it, of all that is
+/// displayed.
+#[test]
+fn a_word_step_leads_to_the_nearest_of_all_displayed_words() {
+    let (mut found, mut edges) = (0, 0);
+    for text in texts(300) {
+        for mode in [Mode::Live, Mode::Preview] {
+            let mut e = open(&text);
+            let mut p = Pane::new(&mut e, mode);
+            for at in 0..=e.view().end().0 {
+                e.select(0, Selection::caret(Pos(at)));
+                let s = p.update(&mut e);
+                let from = e.frame().unwrap().selection.head;
+                let here = ask(&mut e, &mut p, &s, |layout| {
+                    let passage = layout.passage(from)?;
+                    Ok((ends(&passage), passage.at))
+                });
+                // A preview can show nothing at all.
+                let Some((here, inside)) = here else { continue };
+                let (texts, words) = displayed(&mut e, &mut p, &s);
+                let here = (texts.iter().position(|t| *t == here).unwrap(), inside);
+                for direction in [Direction::Forward, Direction::Back] {
+                    let back = direction == Direction::Back;
+                    let word = if back {
+                        let before = |word: &&Word| (word.0, word.1.start) < here;
+                        words.iter().rfind(before).map(|word| word.2[0])
+                    } else {
+                        let beyond = |word: &&Word| (word.0, word.1.end) > here;
+                        words.iter().find(beyond).map(|word| word.2[1])
+                    };
+                    let edge = if back {
+                        texts[0][0]
+                    } else {
+                        texts[texts.len() - 1][1]
+                    };
+                    let to = word.unwrap_or(edge).offset;
+                    // From hidden source it can lie the other way.
+                    let wrong = if back {
+                        to > from.offset
+                    } else {
+                        to < from.offset
+                    };
+                    let to = if wrong { from.offset } else { to };
+                    let to = e.view().pos_of(Byte(to)).unwrap();
+                    let to = if to > Pos(at) {
+                        e.view().ceil_grapheme(to)
+                    } else {
+                        e.view().floor_grapheme(to)
+                    };
+                    e.select(0, Selection::caret(Pos(at)));
+                    press(&mut e, &mut p, &s, Motion::Word(direction), false);
+                    let is = e.selection().head;
+                    assert_eq!(is, to, "{text:?} {mode:?} {direction:?} from {at}");
+                    *(if word.is_some() {
+                        &mut found
+                    } else {
+                        &mut edges
+                    }) += 1;
+                }
+            }
+        }
+    }
+    assert!(found > 5_000 && edges > 1_000, "{found} {edges}");
+}
+
+/// A key, with all that it needs laid out.
+fn press(e: &mut Editor, p: &mut Pane, s: &Stamp, key: Motion, extend: bool) {
+    while let Err(error) = e.move_visual(0, &p.view, s, key, extend) {
+        let VisualError::Query(QueryError::NotLaidOut(need)) = error else {
+            panic!("{error:?}");
+        };
+        let document = e.frame().unwrap().document;
+        p.view.prepare(document, &mut p.resources, &need).unwrap();
     }
 }
 
@@ -1002,7 +1285,9 @@ fn a_word_step_takes_the_word_that_touches_hidden_source() {
     }
 }
 
-const PIECES: [&str; 25] = [
+const PIECES: [&str; 27] = [
+    "!",
+    "![!](#)",
     "a",
     "bc ",
     "字",

@@ -24,6 +24,12 @@ mod editor;
 mod host;
 mod lines;
 mod names;
+// The unit tests of the layout share the pane of the integration tests.
+#[cfg(all(test, feature = "layout"))]
+extern crate self as deve_editor;
+#[cfg(all(test, feature = "layout"))]
+#[path = "../tests/pane/mod.rs"]
+mod pane;
 mod position;
 mod rebase;
 mod text;

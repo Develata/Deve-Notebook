@@ -140,6 +140,10 @@ impl World {
 
     fn write(&mut self, same_step: bool) {
         let letter = char::from_u32(0x4e00 + self.typed.len() as u32).unwrap();
+        self.write_letter(letter, same_step);
+    }
+
+    fn write_letter(&mut self, letter: char, same_step: bool) {
         self.typed.insert(letter, self.now);
         self.session.replace(&letter.to_string(), same_step);
     }
@@ -484,26 +488,29 @@ fn a_text_that_was_given_up_keeps_its_mark_behind_a_newer_one() {
 #[test]
 fn a_deletion_that_others_did_takes_no_mark_from_the_text_behind_it() {
     // The answer comes with all three in the file, or before the first write.
+    // The text arrives after the crash, or it never does.
     for (wait, entries) in [(BACKUP_AFTER + 8, 3), (0, 0)] {
-        answer_that_brings_a_deletion(wait, entries);
+        for arrives in [true, false] {
+            answer_that_brings_a_deletion(wait, entries, arrives);
+        }
     }
 }
 
-fn answer_that_brings_a_deletion(wait: u64, entries: usize) {
+fn answer_that_brings_a_deletion(wait: u64, entries: usize, arrives: bool) {
     let mut world = World::new(Setting {
         write: 8,
         there: 1000,
         back: None,
         refuses: None,
-        arrives: true,
+        arrives,
     });
     world.host.memory = Memory::new("甲", None);
     world.session = Session::open(&world.host.memory.file, 0);
-    world.session.replace("一", false);
+    world.write_letter('一', false);
     world.session.call(Editor::end_step);
     let delete = |editor: &mut Editor, now| editor.delete(now, Pos(1), Pos(2));
     world.session.call(delete).unwrap();
-    world.session.replace("二", false);
+    world.write_letter('二', false);
     world.session.call(Editor::end_step);
     let pass = |world: &mut World, time| {
         for _ in 0..time {
@@ -555,6 +562,14 @@ fn answer_that_brings_a_deletion(wait: u64, entries: usize) {
     pass(&mut world, 3 * 8);
     assert_eq!(world.host.wire.len(), 1, "only the text went out");
     let (kept, host) = world.kill();
-    assert_eq!(host.memory.text(), "一二");
-    assert!(matches!(&kept[..], [text] if text.perhaps));
+    assert_eq!(host.memory.text(), if arrives { "一二" } else { "一" });
+    let text = Kept {
+        edit: None,
+        perhaps: true,
+        words: vec![Swap {
+            gone: String::new(),
+            come: "二".into(),
+        }],
+    };
+    assert_eq!(kept, [text]);
 }

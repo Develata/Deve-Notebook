@@ -100,6 +100,7 @@ pub(super) struct State {
     sides: Option<(Affinity, Affinity)>,
     x: Option<f32>,
     drag: Option<Drag>,
+    search: Option<Search>,
 }
 
 impl std::fmt::Debug for State {
@@ -131,6 +132,7 @@ impl State {
             sides: None,
             x: None,
             drag: None,
+            search: None,
         })
     }
 
@@ -297,7 +299,25 @@ impl Editor {
         let from = selection.head;
         let mut x = None;
         let place = match motion {
-            Motion::Word(direction) => displayed_word(&layout, from, direction)?,
+            Motion::Word(direction) => {
+                let last = state.search.as_ref().filter(|last| {
+                    (&last.stamp, last.from, last.direction) == (stamp, from, direction)
+                });
+                let mut edge = last.and_then(|last| last.edge);
+                match displayed_word(&layout, from, direction, &mut edge) {
+                    Ok(place) => place,
+                    Err(error) => {
+                        let state = self.visual.as_mut().expect("it has a layout");
+                        state.search = Some(Search {
+                            stamp: stamp.clone(),
+                            from,
+                            direction,
+                            edge,
+                        });
+                        return Err(error.into());
+                    }
+                }
+            }
             // Out of a selection to its edge, as in `go`.
             Motion::Left | Motion::Right | Motion::Previous | Motion::Next
                 if !extend && !self.selection.is_empty() =>
@@ -352,18 +372,21 @@ impl Editor {
         } else {
             self.view.floor_grapheme(at)
         };
+        let mut to = (head, place.affinity);
+        if extend && head != self.selection.head {
+            let offset = self.view.byte_of(head).expect("a place in this text").0;
+            // The selection changes only by what is seen to change.
+            if looks_the_same(&layout, Place { offset, ..place }, from)? {
+                to = (self.selection.head, from.affinity);
+            }
+        }
+        let (head, side) = to;
         let (anchor, a) = if extend {
             (self.selection.anchor, selection.anchor.affinity)
         } else {
-            (head, place.affinity)
+            (head, side)
         };
-        self.select_visual(
-            now,
-            Selection { anchor, head },
-            (a, place.affinity),
-            x,
-            None,
-        );
+        self.select_visual(now, Selection { anchor, head }, (a, side), x, None);
         Ok(())
     }
 
@@ -467,8 +490,20 @@ impl Editor {
     }
 }
 
+/// The last word step that missed a block. The host lays it out and asks again,
+/// and what has been searched is not searched once more. Under one stamp a text
+/// never changes, so this can stay after the answer.
+struct Search {
+    stamp: Stamp,
+    from: Place,
+    direction: Direction,
+    /// The end of the last text that has no word on this side.
+    edge: Option<Place>,
+}
+
 /// The start of the last displayed word before a place, or the end of the next
-/// one after it. Without one it is the end of the text on that side.
+/// one after it. Without one it is the end of the text on that side. The search
+/// begins behind `edge` if there is one, and moves it along.
 ///
 /// The words are those of what the reader sees, by the rule of
 /// [`Text::next_word_end`]. A passage ends at each hard end of a displayed line,
@@ -478,17 +513,32 @@ fn displayed_word(
     layout: &Layout<'_>,
     from: Place,
     direction: Direction,
+    edge: &mut Option<Place>,
 ) -> Result<Place, QueryError> {
     let back = direction == Direction::Back;
-    let mut place = from;
     let to = loop {
-        let passage = layout.passage(place)?;
+        let (passage, at) = if let Some(edge) = *edge {
+            let next = layout.step(edge, if back { Step::Previous } else { Step::Next })?;
+            // At the end of the document there is no other text.
+            if next.offset == edge.offset || (next.offset < edge.offset) != back {
+                break edge;
+            }
+            let passage = layout.passage(next)?;
+            // All of it is new, wherever the step came into it: a formula on its
+            // own can meet the text beside it in one place, and is crossed whole.
+            (passage, if back { passage.text.len() } else { 0 })
+        } else {
+            let passage = layout.passage(from)?;
+            (passage, passage.at)
+        };
+        #[cfg(test)]
+        tests::VISITS.with(|visits| visits.set(visits.get() + 1));
         let mut found = None;
         for (range, word) in segments(passage.text) {
-            if back && range.start >= passage.at {
+            if back && range.start >= at {
                 break;
             }
-            if (back || range.end > passage.at) && (word || has_object(layout, &passage, &range)?) {
+            if (back || range.end > at) && (word || has_object(layout, &passage, &range)?) {
                 found = Some(range);
                 if !back {
                     break;
@@ -499,15 +549,8 @@ fn displayed_word(
             let [start, end] = passage.places(range);
             break if back { start } else { end };
         }
-        // On to the near edge of the next text. At the end of the document there
-        // is none.
-        let edge = if back { 0 } else { passage.text.len() };
-        let [edge, _] = passage.places(edge..edge);
-        let next = layout.step(edge, if back { Step::Previous } else { Step::Next })?;
-        if next.offset == edge.offset || (next.offset < edge.offset) != back {
-            break edge;
-        }
-        place = next;
+        let end = if back { 0 } else { passage.text.len() };
+        *edge = Some(passage.places(end..end)[0]);
     };
     // From inside of hidden source or an entity the edge can lie the other way.
     let wrong = if back {
@@ -518,20 +561,137 @@ fn displayed_word(
     Ok(if wrong { from } else { to })
 }
 
-/// Whether a segment has an object that counts as a word. The text itself can
-/// have the character that stands for one, and that is no object.
+/// Whether a segment has an object that counts as a word. Its last character is
+/// U+FFFC, or U+2069 behind the text in place of an image. The source can have
+/// both itself, and then there is no object.
 fn has_object(
     layout: &Layout<'_>,
     passage: &Passage<'_>,
     segment: &Range<usize>,
 ) -> Result<bool, QueryError> {
-    for (at, object) in passage.text[segment.clone()].match_indices('\u{fffc}') {
+    let last = ['\u{fffc}', '\u{2069}'];
+    for (at, last) in passage.text[segment.clone()].match_indices(last) {
         let at = segment.start + at;
-        let [_, end] = passage.places(at..at + object.len());
+        let [_, end] = passage.places(at..at + last.len());
         let beside = layout.beside(end, Before)?;
         if beside.is_some_and(|o| !matches!(o.kind, ObjectKind::TaskBox { .. })) {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// Whether a caret is drawn at the same stop for both places. No two texts end in
+/// one place, since a step from there leads further on in the source. What they
+/// show says nothing: a blank line shows as little as the next one.
+fn looks_the_same(layout: &Layout<'_>, one: Place, other: Place) -> Result<bool, QueryError> {
+    let stop = |place| {
+        let passage = layout.passage(place)?;
+        let end = passage.text.len();
+        Ok((passage.places(end..end)[1], passage.at))
+    };
+    Ok(stop(one)? == stop(other)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Name, NameRun, Names, Revision, RunId, Start, pane::Pane};
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many texts the word steps of this thread have looked through.
+        pub static VISITS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn open(source: &str) -> Editor {
+        let text = Text::try_from(source).unwrap();
+        let name = Name {
+            run: RunId([1; 32]),
+            offset: 0,
+        };
+        let names = Names::new([NameRun::new(name, text.len()).unwrap()]).unwrap();
+        Editor::open(Start::new(Revision(0), text, names), 0).unwrap()
+    }
+
+    /// Presses a key once. If it misses a block, that is laid out for the next
+    /// time.
+    fn is_done(
+        editor: &mut Editor,
+        pane: &mut Pane,
+        stamp: &Stamp,
+        direction: Direction,
+        extend: bool,
+    ) -> bool {
+        let key = Motion::Word(direction);
+        let need = match editor.move_visual(0, &pane.view, stamp, key, extend) {
+            Ok(()) => return true,
+            Err(VisualError::Query(QueryError::NotLaidOut(need))) => need,
+            Err(error) => panic!("{error:?}"),
+        };
+        let document = editor.frame().unwrap().document;
+        let resources = &mut pane.resources;
+        pane.view.prepare(document, resources, &need).unwrap();
+        false
+    }
+
+    /// Hundreds of paragraphs without a word lie beyond the screen. Each of them
+    /// stops the key once, until the host has laid it out. All presses together
+    /// look at each paragraph once.
+    #[test]
+    fn a_word_step_that_waits_for_a_layout_goes_on_where_it_was() {
+        let count = 300;
+        let mut editor = open(&format!("a\n\n{}b", "!\n\n".repeat(count)));
+        let end = editor.view().end();
+        for (from, direction, to, extend) in [
+            (Pos(1), Direction::Forward, end, false),
+            (Pos(1), Direction::Forward, end, true),
+            (Pos(end.0 - 1), Direction::Back, Pos(0), false),
+            (Pos(end.0 - 1), Direction::Back, Pos(0), true),
+        ] {
+            let mut pane = Pane::new(&mut editor, deve_render::Mode::Preview);
+            editor.select(0, Selection::caret(from));
+            let stamp = pane.update(&mut editor);
+            VISITS.set(0);
+            let mut waits = 0;
+            while !is_done(&mut editor, &mut pane, &stamp, direction, extend) {
+                waits += 1;
+            }
+            assert_eq!(editor.selection().head, to, "{direction:?}");
+            assert!(waits > count - 50, "{direction:?}: {waits}");
+            assert_eq!(VISITS.get(), count + 2, "{direction:?}");
+        }
+    }
+
+    /// Only the same key at the same place of the same layout goes on. Each other
+    /// one begins at the head.
+    #[test]
+    fn another_word_step_does_not_go_on_where_the_last_one_was() {
+        let source = format!("a b\n\n{}c", "!\n\n".repeat(300));
+        for (direction, head, insert, to) in [
+            (Direction::Back, Pos(3), "", Pos(2)),
+            (Direction::Forward, Pos(0), "", Pos(1)),
+            (Direction::Forward, Pos(3), " d", Pos(5)),
+        ] {
+            let mut editor = open(&source);
+            let mut pane = Pane::new(&mut editor, deve_render::Mode::Preview);
+            editor.select(0, Selection::caret(Pos(3)));
+            let mut stamp = pane.update(&mut editor);
+            let on = Direction::Forward;
+            for _ in 0..50 {
+                assert!(!is_done(&mut editor, &mut pane, &stamp, on, false));
+            }
+            if !insert.is_empty() {
+                editor.insert(0, insert).unwrap();
+            }
+            editor.select(0, Selection::caret(head));
+            if !insert.is_empty() {
+                stamp = pane.update(&mut editor);
+            }
+            VISITS.set(0);
+            while !is_done(&mut editor, &mut pane, &stamp, direction, false) {}
+            assert_eq!(editor.selection(), Selection::caret(to), "{direction:?}");
+            assert_eq!(VISITS.get(), 1, "{direction:?} from {head:?}");
+        }
+    }
 }
