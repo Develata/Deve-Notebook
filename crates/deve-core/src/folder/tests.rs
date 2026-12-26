@@ -30,7 +30,10 @@ pub(super) fn engine(dir: &TempDir) -> Engine {
             nonce: [0; 16],
         },
         repo("R1"),
-        Default::default(),
+        deve_ledger::store::Options {
+            a3_counting: true,
+            ..Default::default()
+        },
         &|| None,
     )
     .unwrap();

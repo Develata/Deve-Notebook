@@ -307,6 +307,69 @@ impl<'a> Context<'a, '_, '_> {
         if changes.edits.is_empty() {
             return Ok(Prepared::AlreadyAchieved);
         }
-        Build::prepare(&self, doc, base, grant, parents, changes)
+        // The D137 cap is a command rule, not a cap on an op v1 entry.
+        const MAX_OPS: usize = 10_000;
+        Build::prepare(
+            self.cut,
+            self.signing_for(base, grant),
+            doc,
+            parents,
+            changes,
+            self.call.limits.body,
+            MAX_OPS,
+        )
+    }
+}
+
+/// The folder already chose a particular version, verified the replay
+/// and checked the conflict policy off the engine thread. Use exactly
+/// the same splice positions, dependency reduction and body splitting.
+pub(crate) struct Save<'a, 's> {
+    pub doc: DocId,
+    pub parents: deve_model::Frontier,
+    pub script: &'s diff::lines::Script,
+    pub draft: &'a str,
+    pub delta: &'s [DiffRun],
+    pub max_ops: usize,
+    pub body: usize,
+}
+
+impl<'a> Save<'a, '_> {
+    pub(crate) fn prepare(
+        self,
+        cut: &deve_ledger::store::CommandCut<'_>,
+        by: super::Signing<'a>,
+    ) -> Result<std::result::Result<(super::Plan<'a>, deve_model::Frontier), Code>> {
+        if self.script.len() > self.max_ops {
+            return Ok(Err(Code::TooManyChanges));
+        }
+        let edits = folder_changes(self.script, self.draft);
+        if edits.is_empty() {
+            return Ok(Err(Code::BuilderDefect));
+        }
+        let changes = if self.delta.is_empty() {
+            Changes::clean(edits)
+        } else {
+            Changes::since(edits, self.delta, true)?
+        };
+        match Build::prepare(
+            cut,
+            by,
+            self.doc,
+            self.parents,
+            changes,
+            self.body,
+            self.max_ops,
+        )? {
+            Prepared::Plan { plan, .. } => {
+                let super::Recipe::Edit(edit) = &plan.recipe else {
+                    unreachable!()
+                };
+                let version = edit.planned_heads();
+                Ok(Ok((plan, version)))
+            }
+            Prepared::Refused { code, .. } => Ok(Err(code)),
+            _ => Ok(Err(Code::BuilderDefect)),
+        }
     }
 }

@@ -15,6 +15,8 @@ pub use bridge::{Connection, Job};
 mod binding;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod files;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod intake;
 mod names;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod publish;

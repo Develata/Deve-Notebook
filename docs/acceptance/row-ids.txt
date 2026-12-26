@@ -259,11 +259,16 @@ engine_undo_intent required
 engine_view_cache_equivalence required
 engine_view_update_storage_error required
 engine_whole_before_v1 required
+folder_ambiguous planned
 folder_attach_refused planned
 folder_author planned
 folder_bytes planned
+folder_candidates planned
+folder_cut_short planned
+folder_exact_old_text planned
 folder_kill_after_confirm planned
 folder_kill_every_step planned
+folder_line_endings planned
 folder_old_files planned
 folder_one_host planned
 folder_open_file planned
@@ -271,7 +276,10 @@ folder_records_isolated required
 folder_restored_store planned
 folder_save_before_swap planned
 folder_second_name planned
+folder_stale_buffer planned
 folder_status_forget required
+folder_too_many_changes planned
+folder_two_programs planned
 folder_two_renames planned
 init_terminal_refusal_kept required
 ipc_abort_frontier required

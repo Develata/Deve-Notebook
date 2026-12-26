@@ -51,6 +51,7 @@ impl Text {
         (r.op == id.op && id.offset - r.offset < r.len).then(|| pos + (id.offset - r.offset))
     }
 
+    #[cfg(test)]
     pub(super) fn ids(&self) -> impl Iterator<Item = CharId> + '_ {
         self.runs.iter().flat_map(|(_, r)| {
             (r.offset..r.offset + r.len).map(|offset| CharId { op: r.op, offset })
@@ -59,6 +60,7 @@ impl Text {
 
     /// Visible only on this side, in maximal runs. This also works for
     /// incomparable versions, e.g. after editing a stale buffer.
+    #[cfg(test)]
     fn only(&self, other: &Self, came: bool, out: &mut Vec<Piece>) {
         let mut start = 0;
         let mut value = String::new();
@@ -98,6 +100,7 @@ impl Text {
         emit(start, &mut value, &mut runs);
     }
 
+    #[cfg(test)]
     pub(in crate::folder) fn news(&self, previous: &Self) -> Vec<Piece> {
         let mut out = vec![];
         self.only(previous, true, &mut out);

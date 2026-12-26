@@ -1,5 +1,5 @@
 # Source of flow-to-verification bindings. See README.md for the schema.
-due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8", "M1", "M2"]
+due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8", "M1", "M2", "M3"]
 closed = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5"]
 obligations = [
   { spec = "docs/work/2-p6-wire.md", kind = "headings", prefix = "Method", surface = "ipc" },
@@ -7442,8 +7442,8 @@ id = "folder_attach_refused"
 outcome = "A refused attach leaves the folder alone and an interrupted first attach can be repeated."
 surface = "cli"
 due = "M1"
-spec = "docs/work/3-rows.md#What this spec adds"
-quote = "Killed at every step of `attach`, a folder can be attached again."
+spec = "docs/work/3-publish.md#The folder"
+quote = "Otherwise `FolderBoundElsewhere`, and nothing has been written."
 covers = ["folder.attach","FolderBoundElsewhere","FolderUnsupported"]
 state = "planned"
 mode = "automated"
@@ -7454,24 +7454,24 @@ id = "folder_one_host"
 outcome = "A copied store cannot take over a running host's folder or reuse a superseded run number after a stop."
 surface = "cli"
 due = "M1"
-spec = "docs/work/3-rows.md#What this spec adds"
-quote = "A second host with a copy of the store gets `FolderInUse`"
+spec = "docs/work/3-publish.md#One host in the folder"
+quote = "The host holds an exclusive lock on `.deve/lock` from before it looks at anything until it ends."
 covers = ["folder.attach","folder.detach","FolderInUse","FolderRestored"]
 state = "planned"
 mode = "automated"
-lane = "pr"
+lane = "linux+macos"
 
 [[flows]]
 id = "folder_author"
 outcome = "A command and a saved file have different authors whose undo operations are independent."
 surface = "cli"
 due = "M1"
-spec = "docs/work/3-rows.md#What this spec adds"
-quote = "saves have the external editor, and undo by one does not touch the other"
+spec = "docs/work/3-host.md#Who signs"
+quote = "undo by author can tell the files from the app."
 covers = ["folder.attach","FolderAuthorMissing","ClockUnavailable"]
 state = "planned"
 mode = "automated"
-lane = "pr"
+lane = "linux+macos"
 
 [[flows]]
 id = "folder_status_forget"
@@ -7494,44 +7494,44 @@ id = "folder_kill_after_confirm"
 outcome = "An acknowledged edit and a pending external save both survive a kill and restart."
 surface = "cli"
 due = "M2"
-spec = "docs/work/3-rows.md#The roadmap's gates"
-quote = "The host is killed right after an edit was confirmed, with a save outside not yet read: after a restart both texts are in the document or its candidate, and the file has the document's text."
+spec = "docs/work/3-publish.md#After a crash or a failed call"
+quote = "What `MAIN` has is still pending, and is published with a new `S`."
 covers = ["A1","doc.edit","folder.scan"]
 state = "planned"
 mode = "automated"
-lane = "pr"
+lane = "linux+macos"
 
 [[flows]]
 id = "folder_save_before_swap"
 outcome = "A save just before replacement, even a prefix, is entered once on its own version. An empty save goes to a candidate."
 surface = "cli"
 due = "M2"
-spec = "docs/work/3-rows.md#The roadmap's gates"
-quote = "A save `E` just before the swap of `N`"
+spec = "docs/work/3-publish.md#A publish"
+quote = "If an editor saved just before, its text is now the old file, and step 8 takes it in."
 covers = ["A1","folder.scan","folder.candidates"]
 state = "planned"
 mode = "automated"
-lane = "pr"
+lane = "linux+macos"
 
 [[flows]]
 id = "folder_kill_every_step"
 outcome = "After each kill and each failed publish step the file converges on the document without an extra edit."
 surface = "cli"
 due = "M2"
-spec = "docs/work/3-rows.md#The roadmap's gates"
-quote = "the host adds no op, and the file, the record and the document agree in the end"
+spec = "docs/work/3-publish.md#A publish"
+quote = "The publish ends [as after a failed call](#after-a-crash-or-a-failed-call)."
 covers = ["A1","folder.scan","folder.status"]
 state = "planned"
 mode = "automated"
-lane = "pr"
+lane = "linux+macos"
 
 [[flows]]
 id = "folder_two_renames"
 outcome = "A publish on HFS+ survives failure of either rename and preserves a new file in the gap."
 surface = "cli"
 due = "M2"
-spec = "docs/work/3-rows.md#The roadmap's gates"
-quote = "a file made in the gap is not replaced but entered"
+spec = "docs/work/3-publish.md#A publish"
+quote = "an editor made it in between. Nothing is overwritten."
 covers = ["A1","folder.scan"]
 state = "planned"
 mode = "automated"
@@ -7542,57 +7542,153 @@ id = "folder_bytes"
 outcome = "A publish and a full scan preserve Unicode, line endings, tabs, NUL, BOM and the exact Frontier."
 surface = "cli"
 due = "M2"
-spec = "docs/work/3-rows.md#ADR 0022"
-quote = "after a publish, a forced scan and a restart the file's bytes are the document's"
+spec = "docs/work/3-intake.md#Which diff"
+quote = "There is no normalization in either direction."
 covers = ["folder.scan","doc.text","doc.edit"]
 state = "planned"
 mode = "automated"
-lane = "pr"
+lane = "linux+macos"
 
 [[flows]]
 id = "folder_open_file"
 outcome = "A late save through a descriptor or mapping is entered on the version displaced by the publish."
 surface = "cli"
 due = "M2"
-spec = "docs/work/3-rows.md#What this spec adds"
-quote = "A program holds the file open during a publish and writes afterwards"
+spec = "docs/work/3-publish.md#How an old file goes"
+quote = "Nobody has it open."
 covers = ["folder.scan","doc.text"]
 state = "planned"
 mode = "automated"
-lane = "pr"
+lane = "linux+macos"
 
 [[flows]]
 id = "folder_old_files"
 outcome = "Unknown private names survive. Grace, the 21-file limit, the old-file budget and the store reserve delay publishing without blocking edits."
 surface = "cli"
 due = "M2"
-spec = "docs/work/3-rows.md#What this spec adds"
-quote = "an old file goes after its time, and at most 21 of a document exist"
+spec = "docs/work/3-publish.md#The disk it costs"
+quote = "at most 21 old files of it exist"
 covers = ["OldFilesFull","LowSpace","folder.status"]
 state = "planned"
 mode = "automated"
-lane = "pr"
+lane = "linux+macos"
 
 [[flows]]
 id = "folder_restored_store"
 outcome = "A different run number halts before writing. Resume and restore retain the chosen side and preserve outside saves and unknown files across further kills."
 surface = "cli"
 due = "M2"
-spec = "docs/work/3-rows.md#What this spec adds"
-quote = "with another number of the run, or none, the folder is halted and nothing in it changes"
+spec = "docs/work/3-publish.md#After a restore or a copy"
+quote = "If the number of the run shows it, the folder is halted."
 covers = ["FolderRestored","folder.restore","folder.resume","NeedsConfirmation"]
 state = "planned"
 mode = "automated"
-lane = "pr"
+lane = "linux+macos"
 
 [[flows]]
 id = "folder_second_name"
 outcome = "A second link prevents replacement and retirement. Changes through either link are taken in."
 surface = "cli"
 due = "M2"
-spec = "docs/work/3-rows.md#What this spec adds"
-quote = "A link that is made during a publish keeps the old file until it is gone"
+spec = "docs/work/3-publish.md#How an old file goes"
+quote = "Otherwise somebody can still open it by the other, and it stays."
 covers = ["HardLinked","folder.status","folder.scan"]
 state = "planned"
 mode = "automated"
-lane = "pr"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_cut_short"
+outcome = "A quiet truncated save at a block boundary or zero stays in a candidate after a minute, and MAIN is republished."
+surface = "cli"
+due = "M3"
+spec = "docs/work/3-intake.md#When a text is taken"
+quote = "Such a text waits for 60 quiet seconds"
+covers = ["A1","CutShort","folder.candidates"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_stale_buffer"
+outcome = "A stale save retains independent edits with a mark, and competing changes go to a candidate."
+surface = "cli"
+due = "M3"
+spec = "docs/work/3-intake.md#Which version it is an edit of"
+quote = "Taking the save as an edit of `N` would count what the writer never saw as a deletion."
+covers = ["A1","Kept","Conflict","folder.marks"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_exact_old_text"
+outcome = "An exact older text takes the later edit back with a mark. Its history remains readable."
+surface = "cli"
+due = "M3"
+spec = "docs/work/3-intake.md#A save that is exactly an older text"
+quote = "The first reading holds, with the mark `TakenBack`."
+covers = ["A1","TakenBack","folder.marks"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_line_endings"
+outcome = "An accepted line-ending change retains unrelated character identities, with minimal searched changes through the per-gap bound."
+surface = "ipc"
+due = "M3"
+spec = "docs/work/3-intake.md#Which diff"
+quote = "The host inserts and deletes the smallest set of CR and LF characters"
+covers = ["folder.scan","doc.text"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_ambiguous"
+outcome = "Equal items give one insertion unless a concurrent edit makes the alignment matter, in which case MAIN stays unchanged."
+surface = "cli"
+due = "M3"
+spec = "docs/work/3-intake.md#What counts as ambiguous"
+quote = "An ambiguity counts only where a concurrent change makes it matter"
+covers = ["folder.scan","AmbiguousSlide"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_two_programs"
+outcome = "The later of two saves stands. SavedOver names the former text, still present in history."
+surface = "cli"
+due = "M3"
+spec = "docs/work/3-intake.md#The rule"
+quote = "If only saves from outside lie between a version and `N`, it counts as `N`: the last save stands."
+covers = ["folder.marks","SavedOver"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_candidates"
+outcome = "A restarted host lists candidate details and differences, with one branch for each distinct uncertain text."
+surface = "cli"
+due = "M3"
+spec = "docs/work/3-intake.md#Asked: a candidate"
+quote = "One save that is asked is one branch and one row."
+covers = ["folder.candidates","folder.scan"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_too_many_changes"
+outcome = "Operation, search, capacity and space refusals leave no partial entry and preserve the unentered bytes."
+surface = "cli"
+due = "M3"
+spec = "docs/work/3-intake.md#A text that cannot be entered"
+quote = "the file stays as saved and no part of the edit enters the ledger."
+covers = ["TooManyChanges","BaseNotRepresentable","CapacityExceeded","LowSpace","folder.kept"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"

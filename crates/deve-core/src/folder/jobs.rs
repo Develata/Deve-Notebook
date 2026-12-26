@@ -122,3 +122,51 @@ pub(super) fn forget(
         })
     })?
 }
+
+/// A folder entry has no receipt. The signer and grant are taken at
+/// this cut, never cached while the worker is reading a file.
+pub(super) struct Entry<'a> {
+    pub signer: &'a dyn command::DeviceSigner,
+    pub repo: deve_model::RepoId,
+    pub now: Option<u64>,
+}
+
+impl<'a> Entry<'a> {
+    pub fn signing(
+        &self,
+        cut: &CommandCut<'_>,
+        folder: &Folder,
+        intent: deve_model::IntentId,
+        branch: deve_model::BranchId,
+    ) -> store::Result<Result<command::Signing<'a>>> {
+        let key = self.signer.public_key();
+        let (author, grant) = match command::folder_author(cut, key, Some(folder.author), self.now)?
+        {
+            Ok(binding) => binding,
+            Err(code) => return Ok(Err(Error::Code(code))),
+        };
+        let mut exists = false;
+        cut.intents(author, intent, |_, _| {
+            exists = true;
+            Ok(true)
+        })?;
+        if exists {
+            return Ok(Err(Error::Stale));
+        }
+        Ok(Ok(command::Signing {
+            repo: self.repo,
+            signer: self.signer,
+            key,
+            author,
+            grant,
+            branch,
+            intent,
+        }))
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn frame_budget(free: u64, count: usize) -> Option<u64> {
+    free.checked_sub(super::publish::LIMIT)?
+        .checked_sub((count as u64).checked_mul(1024)?)
+}
