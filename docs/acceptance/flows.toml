@@ -6057,7 +6057,7 @@ audience = "both"
 phase = "2"
 due = "P6"
 spec = "docs/work/2-p6-9.md#7. The wire driver (spec; D102 allows the crate edge)"
-quote = "cargo test --locked -p deve-proto-bench --features wire"
+quote = "`cargo test --locked -p deve-proto-bench --features wire`."
 covers = ["deve-proto-bench"]
 state = "required"
 mode = "automated"
@@ -6095,7 +6095,7 @@ kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p6/ipc_host_tail_latency.json", fields = ["source_sha", "toolchain", "inputs_sha256", "seed", "workload", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "latency", "container_config"] }
+external = { artifact = "target/acceptance/{source_sha}/p6/ipc_host_tail_latency.json", fields = ["source_sha", "toolchain", "inputs_sha256", "seed", "workload", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "latency", "container_config", "memory", "stress", "peak_line_verdict"] }
 
 [[flows]]
 id = "ipc_locks_unsupported"
@@ -6308,7 +6308,7 @@ tests = [{ binary = "deve::ipc_multipart_settle", test = "ipc_multipart_damaged_
 
 [[flows]]
 id = "ipc_writer_latency"
-outcome = "The host records small-command latency behind a 16 MiB request settled in a single write transaction."
+outcome = "The host records small-command latency behind a 16 MiB request of 10,000 ops that commits under one receipt, and refuses the first plan above that limit with TooManyChanges: no op in the receipt, unchanged heads and the same receipt from request.status."
 surface = "ipc"
 audience = "both"
 phase = "2"
@@ -6320,7 +6320,7 @@ state = "planned"
 mode = "automated"
 lane = "linux+macos"
 kind = "observation"
-external = { artifact = "target/acceptance/{source_sha}/p6/{os}/ipc_writer_latency.json", fields = ["source_sha", "toolchain", "os", "binary_identity", "inputs_sha256", "seed", "workload", "command", "hardware", "profile", "samples", "exit_code", "latency"] }
+external = { artifact = "target/acceptance/{source_sha}/p6/{os}/ipc_writer_latency.json", fields = ["source_sha", "toolchain", "os", "binary_identity", "inputs_sha256", "seed", "workload", "command", "hardware", "profile", "samples", "exit_code", "latency", "limit_control"] }
 
 [[flows]]
 id = "ipc_restore_reused_number"
@@ -7626,7 +7626,7 @@ control = { spec = "docs/work/2-damaged-store.md#Checking a stopped store withou
 
 [[flows]]
 id = "cli_recover_derived"
-outcome = "Running deve recover on a store with a missing derived table repairs it and the host starts again, both for a store from before P5, whose start fails with DerivedMissing, and for one with a removed reachability table, while a missing receipt page is not repaired and the command says what its success does not prove."
+outcome = "Running deve recover repairs a store from before P5 whose start fails with DerivedMissing, one with a removed reachability table, and one with a malformed delivery generation. The host starts again and serves the original receipt. A missing receipt page stays missing and the command says what its success does not prove."
 surface = "cli"
 audience = "both"
 phase = "2"
@@ -7637,7 +7637,10 @@ covers = ["H7", "recover", "DerivedMissing"]
 state = "required"
 mode = "automated"
 lane = "linux+macos"
-tests = [{ binary = "deve::cli_recover", test = "cli_recover_derived" }]
+tests = [
+  { binary = "deve::cli_recover", test = "cli_recover_derived" },
+  { binary = "deve::cli_recover", test = "cli_recover_malformed_generation_preserves_receipt" },
+]
 
 [[flows]]
 id = "ipc_host_ready_measurement"
@@ -7770,6 +7773,25 @@ covers = ["A1", "doc.edit"]
 state = "planned"
 mode = "automated"
 lane = "pr"
+
+[[flows]]
+id = "cli_edit_too_many_changes"
+outcome = "After an edit that plans more than 10,000 ops, the real CLI reports TooManyChanges, says to send the change in parts and keeps the splices as a draft, and an independent read shows the document unchanged. A later run that is told of the refusal says the same."
+surface = "cli"
+audience = "both"
+phase = "2"
+due = "P7"
+spec = "docs/work/2-s2.md#2.2 Text edits"
+quote = "One `doc.edit` that plans more is refused whole"
+covers = ["doc.edit", "TooManyChanges"]
+state = "required"
+mode = "automated"
+lane = "pr"
+tests = [
+  { binary = "deve::cli_drafts", test = "an_edit_of_too_many_changes_is_refused_and_kept" },
+  { binary = "deve::cli_drafts", test = "a_recovered_refusal_of_too_many_changes_says_what_to_do" },
+  { binary = "deve::cli_drafts", test = "a_resend_says_what_to_do_about_a_later_refusal_too" },
+]
 
 [[flows]]
 id = "cli_stale_tree_delete"

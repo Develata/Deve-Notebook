@@ -24,6 +24,7 @@ mod board;
 mod client;
 mod idle;
 mod joint;
+mod ledger_copy;
 mod load;
 mod process;
 mod ready;

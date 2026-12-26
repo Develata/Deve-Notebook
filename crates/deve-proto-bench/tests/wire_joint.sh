@@ -14,6 +14,8 @@ jq -n '("a" * 64) as $sha | {
     os:"macos fixture", toolchain:"fixture", hardware:"fixture", profile:"fixture",
     seed:182, binary_identity:$sha, command:["load"], workload:{people:2,agents:2},
     memory:{host_resident_peak:9,host_high_water:null,readings:3,of_which_during_unlock:2},
+    stress:{host_resident_before:8,host_high_water_before:null},
+    container_config:{peak_line:null},peak_line_verdict:"not judged",
     inputs_sha256:{host_binary:$sha, driver_binary:$sha, store_db:$sha, setup_record:$sha,
                    import_frames:$sha, owner_binary:$sha, owner_fixture:$sha}
 }' > load.json
@@ -44,12 +46,24 @@ for change in '.joint_peak=16' '.host_peak=99' '.unlock_peak=22' '.samples=[]' \
     echo "refused $change"
 done
 
-jq '.os="linux fixture" | .memory.host_high_water=12' load.json > linux-load.json
+jq '.os="linux fixture" | .memory.host_high_water=12 | .memory.host_high_water_before_load=11 | .stress.host_high_water_before=12 |
+    .container_config.peak_line=12 | .peak_line_verdict="passed"' load.json > linux-load.json
 jq --arg sha "$(shasum -a 256 linux-load.json | cut -d' ' -f1)" '
     .os="linux fixture" | .inputs_sha256.load=$sha |
     (.samples[] |= (.host_hwm=12 | .unlock_hwm=10))
 ' joint.json > linux.json
 check_joint linux-load.json linux.json "$owner" linux
+# Missing the line is an observation. Stress itself stays outside the line.
+# The counters are approximate: a high water below an observed RSS, or below
+# an earlier reading, is recorded and refuses nothing.
+for change in '.memory.host_high_water=13 | .stress.host_high_water_before=13 | .peak_line_verdict="missed"' \
+    '.stress.host_high_water_after=99' '.memory.host_resident_peak=13' \
+    '.stress.host_high_water_before=11'; do
+    jq "$change" linux-load.json > observed.json
+    jq --arg digest "$(shasum -a 256 observed.json | cut -d' ' -f1)" \
+        '.inputs_sha256.load=$digest' linux.json > observed-joint.json
+    check_joint observed.json observed-joint.json "$owner" linux
+done
 for change in 'del(.samples[1].host_hwm)' '.samples[0].unlock_hwm=null' '.samples[0].host_hwm=0'; do
     jq "$change" linux.json > altered.json
     if (check_joint linux-load.json altered.json "$owner" linux) 2>/dev/null; then
@@ -77,3 +91,70 @@ for change in '.memory.host_resident_peak=8' '.memory.readings=1' '.memory.readi
 done
 reject_load macos load.json joint.json '.memory.host_high_water=12'
 reject_load linux linux-load.json linux.json '.memory.host_high_water=11'
+
+# The unlock fits, but the end check pushed the kernel high water over
+# the line before stress started. Rebinding the digest must not hide that.
+reject_load linux linux-load.json linux.json '.stress.host_high_water_before=13'
+reject_load linux linux-load.json linux.json '.memory.host_high_water=13 | .stress.host_high_water_before=13'
+reject_load linux linux-load.json linux.json '.peak_line_verdict="missed"'
+reject_load linux linux-load.json linux.json 'del(.stress.host_high_water_before)'
+reject_load linux linux-load.json linux.json '.stress.host_high_water_before=null'
+reject_load linux linux-load.json linux.json '.stress.host_high_water_before=0'
+reject_load linux linux-load.json linux.json '.memory.host_high_water=0'
+# The first reading is in the maximum too.
+reject_load linux linux-load.json linux.json '.memory.host_high_water_before_load=13'
+reject_load linux linux-load.json linux.json 'del(.memory.host_high_water_before_load)'
+reject_load linux linux-load.json linux.json '.container_config.peak_line="12"'
+reject_load linux linux-load.json linux.json '.container_config.peak_line=null | .peak_line_verdict="not judged"'
+reject_load macos load.json joint.json '.stress.host_high_water_before=12'
+for change in '.stress.host_resident_before=10' 'del(.stress.host_resident_before)' '.memory.readings=2'; do
+    reject_load linux linux-load.json linux.json "$change"
+    reject_load macos load.json joint.json "$change"
+done
+
+# B and C take run A's store. Evidence takes its digest from the records that a
+# full A of the same commit published, never from the directory it is given.
+record=repo/target/acceptance/c1/p6/ipc_host_tail_latency.json
+named=${record%.json}-container/store.sha256
+mkdir -p a/work/store "${named%/*}"
+echo store > a/work/store/ledger.redb
+sha=$(shasum -a 256 a/work/store/ledger.redb | cut -d' ' -f1)
+echo "$sha" > a/store.sha256
+published() {
+    jq -n --arg commit "$1" --arg scale "$2" --argjson code "$3" \
+        '{source_sha:$commit, scale:$scale, exit_code:$code}' > "$record"
+}
+refuse_from() {
+    if (left_by_a a "$2" repo "$3") >/dev/null 2>&1; then
+        fail "unexpectedly took the store: $1"
+    fi
+    echo "refused $1"
+}
+[[ $(left_by_a a smoke repo c1) = "$sha" ]] || fail "a smoke does not take its own store"
+refuse_from "nothing published" full c1
+echo "$sha" > "$named"
+for no in 'c1 smoke 0' 'c1 full 1' 'c2 full 0'; do
+    # shellcheck disable=SC2086 # three arguments
+    published $no
+    refuse_from "a published record of $no" full c1
+done
+published c1 full 0
+[[ $(left_by_a a full repo c1) = "$sha" ]] || fail "a published run A is not taken"
+# A smoke's directory given to a full run: its own file agrees with its store,
+# and the published run A names another.
+echo other > "$named"
+refuse_from "a smoke's store" full c1
+echo "$sha" > "$named"
+echo changed > a/work/store/ledger.redb
+refuse_from "a changed store" full c1
+refuse_from "a changed store in a smoke" smoke c1
+
+for state in '"exited",ExitCode:137' '"running",ExitCode:0'; do
+    jq -n "[{State:{Status:$state}}]" > state.json
+    ! ended_cleanly state.json || fail "a host that is $state ended cleanly"
+done
+: > state.json
+! ended_cleanly state.json || fail "no record of the host ended cleanly"
+jq -n '[{State:{Status:"exited",ExitCode:0}}]' > state.json
+ended_cleanly state.json || fail "an exit with 0 is not taken"
+echo "the host's end is confirmed"
