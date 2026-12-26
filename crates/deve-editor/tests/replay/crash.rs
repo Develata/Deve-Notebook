@@ -4,7 +4,7 @@
 
 use crate::session::{BACKUP_AFTER, Session, Submission};
 use crate::two_hosts::Memory;
-use deve_editor::{Code, Draft, EditId, Editor, Half, HostEvent, Kept, Request, Swap, Then};
+use deve_editor::{Code, Draft, EditId, Editor, Half, HostEvent, Kept, Pos, Request, Swap, Then};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// A number that no other request ever has.
@@ -475,4 +475,70 @@ fn a_text_that_was_given_up_keeps_its_mark_behind_a_newer_one() {
     assert_eq!(host.memory.text(), "一");
     assert_eq!(kept.len(), 2);
     world.check(&kept, &host);
+}
+
+/// Three edits are in the file: one in flight, a deletion, and a text. With the
+/// answer comes that somebody else has done the deletion, so the text leaves
+/// next. The host never hears of the deletion: if the file still had it, it
+/// would be the first one that is unknown, and take the mark from the text.
+#[test]
+fn a_deletion_that_others_did_takes_no_mark_from_the_text_behind_it() {
+    let mut world = World::new(Setting {
+        write: 8,
+        there: 1000,
+        back: None,
+        refuses: None,
+        arrives: true,
+    });
+    world.host.memory = Memory::new("甲", None);
+    world.session = Session::open(&world.host.memory.file, 0);
+    world.session.replace("一", false);
+    world.session.call(Editor::end_step);
+    let delete = |editor: &mut Editor, now| editor.delete(now, Pos(1), Pos(2));
+    world.session.call(delete).unwrap();
+    world.session.replace("二", false);
+    world.session.call(Editor::end_step);
+    let pass = |world: &mut World, time| {
+        for _ in 0..time {
+            let (kept, host) = world.kill();
+            world.check(&kept, &host);
+            world.now += 1;
+            world.session.tick(world.now);
+            world.work();
+        }
+    };
+    world.work();
+    pass(&mut world, BACKUP_AFTER + 8);
+    assert_eq!(world.disk.len(), 3);
+
+    // The host tells of both in one report.
+    let (_, id, submission) = world.host.wire.pop_front().unwrap();
+    let mine = world.host.memory.write(&submission);
+    world.host.records.insert(id, true);
+    let theirs = world.host.memory.file("一");
+    let (
+        HostEvent::Changed {
+            from,
+            changes: first,
+            answer,
+            ..
+        },
+        HostEvent::Changed { to, changes, .. },
+    ) = (mine, theirs)
+    else {
+        panic!("this host takes both")
+    };
+    let changes = first.then(&changes).unwrap();
+    world.session.take(HostEvent::Changed {
+        from,
+        to,
+        changes,
+        answer,
+    });
+    world.work();
+    pass(&mut world, 3 * 8);
+    assert_eq!(world.host.wire.len(), 1, "only the text went out");
+    let (kept, host) = world.kill();
+    assert_eq!(host.memory.text(), "一二");
+    assert!(matches!(&kept[..], [text] if text.perhaps));
 }

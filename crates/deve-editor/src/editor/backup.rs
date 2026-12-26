@@ -76,7 +76,7 @@ impl Editor {
     }
 
     /// Asks for a backup if it is time.
-    pub(super) fn save(&mut self, skipped: bool) {
+    pub(super) fn save(&mut self) {
         let has_text = |edit: &Edit| edit.changes().is_some() && !edit.is_done();
         let has_view = self.edits().any(has_text);
         let backups = &mut self.backups;
@@ -87,15 +87,11 @@ impl Editor {
                 false => None,
             };
         }
-        let due = backups.due().is_some_and(|due| self.now >= due);
+        // Nobody calls a closed session again, so what waits is due.
+        let is_last = self.closed.is_some();
+        let due = backups.due().is_some_and(|due| self.now >= due || is_last);
         let urgent = std::mem::take(&mut backups.urgent);
-        // The first unknown number on disk can still be in flight after a
-        // crash. A skipped deletion would look unknown forever and hide
-        // the next one. A Submit waits for this backup (host duty 6).
-        let gap = skipped && backups.has_view && has_view;
-        // Once closed there is no next tick to clear the last pending text.
-        let last = self.closed.is_some() && backups.has_view;
-        if backups.on && (urgent || due || gap || last) {
+        if backups.on && (urgent || due) {
             (backups.since, backups.has_view) = (None, has_view);
             let kept = self.backup();
             self.requests.push(Request::Backup(kept));
