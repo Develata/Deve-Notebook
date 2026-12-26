@@ -58,52 +58,42 @@ pub struct IdentityCut {
 pub struct AuthorRead {
     /// At least one unrevoked grant exists, including when several authors exist.
     pub has_grant: bool,
-    /// The default author: the only actor that the unrevoked grants name as
-    /// anything but an external editor, if none of them names it as one too.
+    /// The default author: the one actor that the unrevoked grants name as
+    /// anything but an external editor, when there is exactly one.
     pub author: Option<ActorId>,
 }
 
-/// Accumulates one key's admitted grants at one version, in any order.
-///
-/// Let `E` be the actors that the unrevoked grants name as external editors,
-/// and `N` those that they name as anything else. The default author is `x`
-/// if `N = {x}` and `x` is not in `E`; otherwise there is none (D121). Grants
-/// only add to both sets, so two actors in `N`, or one in both sets, settle
-/// that there is none.
+/// Accumulates one key's admitted grants at one version, in any order. This is
+/// the one place that leaves out an author entry of kind external editor
+/// (D121). Each entry is judged by itself: an actor counts if any unrevoked
+/// grant names it as something else.
 #[derive(Clone, Debug, Default)]
 pub struct AuthorGrants {
     has_grant: bool,
-    /// The one actor of `N` so far.
     author: Option<ActorId>,
-    /// `E` so far: the author may come after its entry as an editor.
-    editors: HashSet<ActorId>,
-    /// No later grant can give an author.
-    settled: bool,
+    ambiguous: bool,
 }
 
 impl AuthorGrants {
     /// Supply the resolved revocation status and the grant's author entries.
-    /// Stop once no later grant can give an author.
+    /// Stop once two distinct live actors make the answer final.
     pub fn add(
         &mut self,
         revoked: bool,
         authors: impl IntoIterator<Item = (ActorId, ActorKind)>,
     ) -> ControlFlow<()> {
-        if self.settled {
+        if self.ambiguous {
             return ControlFlow::Break(());
         }
         if !revoked {
             self.has_grant = true;
             for (actor, kind) in authors {
-                let several = if kind == ActorKind::ExternalEditor {
-                    self.editors.insert(actor);
-                    false
-                } else {
-                    *self.author.get_or_insert(actor) != actor
-                };
-                if several || self.author.is_some_and(|a| self.editors.contains(&a)) {
+                if kind == ActorKind::ExternalEditor {
+                    continue;
+                }
+                if *self.author.get_or_insert(actor) != actor {
                     self.author = None;
-                    self.settled = true;
+                    self.ambiguous = true;
                     return ControlFlow::Break(());
                 }
             }

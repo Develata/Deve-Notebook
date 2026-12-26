@@ -281,7 +281,6 @@ impl Case {
         let person = |name| named(name, ActorKind::Person);
         let editor = |name| named(name, ActorKind::ExternalEditor);
         // Authors sorted by actor ("E" < "P").
-        // The last case is rare: until it is revoked, no session has an author.
         let authors = match rng.below(32) {
             0..=2 => vec![person("E"), person("P")],
             3..=5 => vec![person("E")],
@@ -871,11 +870,11 @@ fn scenario(seed_value: u64, seen: &mut Seen, facets: &mut BTreeMap<&'static str
             _ => None,
         };
         let [editors, others] = case.world.named_authors(key("K"));
-        let beside = match (editors.is_empty(), others.len(), fresh) {
-            _ if held.key != key("K") => None,
-            (false, 0, _) => Some("no author beside external editors alone"),
-            (false, 1, Some(_)) => Some("an author beside an external editor"),
-            (false, 1, None) => Some("no author that is an external editor too"),
+        let beside = match others.len() {
+            _ if held.key != key("K") || editors.is_empty() => None,
+            0 => Some("no author beside external editors alone"),
+            1 if editors.is_disjoint(&others) => Some("an author beside an external editor"),
+            1 => Some("an author that is an external editor too"),
             _ => None,
         };
         for f in facet.into_iter().chain(lifetime).chain(beside) {
@@ -905,7 +904,7 @@ fn create_against_oracle() {
         "AuthorNotBound for the author a new session would have",
         "no author beside external editors alone",
         "an author beside an external editor",
-        "no author that is an external editor too",
+        "an author that is an external editor too",
     ] {
         assert!(facets.contains_key(f), "{f} never reached");
     }

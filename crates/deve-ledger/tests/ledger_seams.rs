@@ -317,30 +317,29 @@ mod author {
 
     type Entries = Vec<(ActorId, ActorKind)>;
 
-    /// Feeds the grants in this order, and compares every step with the two
-    /// sets the rule is stated on.
+    /// Feeds the grants in this order, and compares every step with the set of
+    /// the actors that a live grant names as anything but an external editor.
     fn check_order<'a>(rows: impl IntoIterator<Item = &'a (bool, Entries)>) -> AuthorRead {
         let mut grants = AuthorGrants::default();
         let mut live = false;
-        let (mut editors, mut others) = (BTreeSet::new(), BTreeSet::new());
+        let mut distinct = BTreeSet::new();
         for (revoked, entries) in rows {
             if !revoked {
                 live = true;
-                for (actor, kind) in entries {
-                    match kind {
-                        ActorKind::ExternalEditor => editors.insert(*actor),
-                        _ => others.insert(*actor),
-                    };
-                }
+                distinct.extend(
+                    entries
+                        .iter()
+                        .filter(|(_, kind)| *kind != ActorKind::ExternalEditor)
+                        .map(|(actor, _)| *actor),
+                );
             }
-            let settled = others.len() > 1 || !others.is_disjoint(&editors);
             let stopped = grants.add(*revoked, entries.iter().copied()).is_break();
-            assert_eq!(stopped, settled);
+            assert_eq!(stopped, distinct.len() > 1);
             assert_eq!(
                 grants.read(),
                 AuthorRead {
                     has_grant: live,
-                    author: others.first().copied().filter(|_| !settled),
+                    author: (distinct.len() == 1).then(|| *distinct.first().unwrap()),
                 }
             );
         }
@@ -374,7 +373,7 @@ mod author {
     /// Every sequence of at most four grants that name one or two of two
     /// actors, each as a person or as an external editor, revoked or not.
     #[test]
-    fn every_short_history_matches_the_sets() {
+    fn every_short_history_matches_the_set() {
         let kinds = [ActorKind::Person, ActorKind::ExternalEditor];
         let one = |id| kinds.map(|kind| (ActorId([id; 32]), kind));
         let mut entries: Vec<Entries> = one(1).iter().chain(&one(2)).map(|&e| vec![e]).collect();
@@ -497,31 +496,35 @@ mod author {
         read(&store, "K", false, None);
     }
 
-    /// One ID that is a person's in one live grant and an external editor's in
-    /// another is nobody's default author, whichever grant comes first.
+    /// Each entry is judged by itself: an ID that is a person's in one live
+    /// grant is not lost to an external editor's entry of the same ID in
+    /// another, whichever comes first.
     #[test]
-    fn an_actor_that_is_also_an_external_editor_is_no_default_author() {
+    fn an_actor_is_bound_by_its_entry_as_a_person_beside_one_as_an_editor() {
         let w = World::build();
         let person = typed(&w, 1200, "A", ActorKind::Person);
         let editor = typed(&w, 1201, "A", ActorKind::ExternalEditor);
         let other = typed(&w, 1202, "B", ActorKind::Person);
+        let read = |author: Option<&str>| AuthorRead {
+            has_grant: true,
+            author: author.map(support::actor),
+        };
         for order in [[&person, &editor], [&editor, &person]] {
             let dir = Directory::new();
             let mut store = create(&dir);
-            let read = |s: &Store| s.identity_author(key("K")).unwrap().author;
             deliver(&mut store, w.get("g1"));
             for op in order {
                 deliver(&mut store, op);
             }
-            assert_eq!(read(&store), None);
-            // A second person does not take its place.
+            assert_eq!(store.identity_author(key("K")).unwrap(), read(Some("A")));
+            // The editor's entry does not take its ID out of the two persons.
             deliver(&mut store, &other);
-            assert_eq!(read(&store), None);
+            assert_eq!(store.identity_author(key("K")).unwrap(), read(None));
             deliver(&mut store, &revoke(&w, 1203, &other));
-            assert_eq!(read(&store), None);
-            // Without the editor's grant it is a person like any other.
-            deliver(&mut store, &revoke(&w, 1204, &editor));
-            assert_eq!(read(&store), Some(support::actor("A")));
+            assert_eq!(store.identity_author(key("K")).unwrap(), read(Some("A")));
+            // The editor's entry alone binds nobody.
+            deliver(&mut store, &revoke(&w, 1204, &person));
+            assert_eq!(store.identity_author(key("K")).unwrap(), read(None));
         }
     }
 

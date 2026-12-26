@@ -494,11 +494,10 @@ class Store:
 
     def bound_author(self):
         """S2 §1.2 with D121 (4): of the authors of the host key's admitted, unrevoked grants, the only one
-        that is named as anything but an external editor, unless it is named as an external editor too."""
+        that is named as anything but an external editor. Each entry is judged by itself."""
         entries = [(a, k) for g in self.host_grants() for a, k, _ in self.lg.op[g]["grant_fields"]["authors"]]
-        editors = {a for a, k in entries if k == KIND["external editor"]}
         others = {a for a, k in entries if k != KIND["external editor"]}
-        return others.pop() if len(others) == 1 and not others & editors else None
+        return others.pop() if len(others) == 1 else None
 
     def signing_grant(self, author, branch, cap):
         """S2 §2.6's candidates (no lease or clock in these stores: every lease is 0). Exactly one here."""

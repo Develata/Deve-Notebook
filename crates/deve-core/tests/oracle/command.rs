@@ -252,11 +252,10 @@ impl World {
     }
 
     /// S2 §1.2's bound author with D121 (4): the only actor that is named as
-    /// something other than an external editor, and never as one.
+    /// something other than an external editor, also if it is named as one too.
     pub fn bound_author(&self, host: SignerKey) -> Option<ActorId> {
-        let [editors, others] = self.named_authors(host);
-        let one = (others.len() == 1).then(|| *others.first().unwrap());
-        one.filter(|a| !editors.contains(a))
+        let [_, others] = self.named_authors(host);
+        (others.len() == 1).then(|| *others.first().unwrap())
     }
 
     /// The author a session opened now has for its lifetime (S2 §1.2): the

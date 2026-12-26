@@ -20,7 +20,7 @@
 
 ## The stores
 
-Each command vector names the store it is judged in. Every store's admitted ops are closed under their dependencies, which the script checks. The bound author is S2 §1.2's with D121 (4): of the authors of the host key's admitted, unrevoked grants, the only one that is not an external editor, unless a grant names it as one too.
+Each command vector names the store it is judged in. Every store's admitted ops are closed under their dependencies, which the script checks. The bound author is S2 §1.2's with D121 (4): of the authors of the host key's admitted, unrevoked grants, the only one that a grant names as anything but an external editor.
 
 | Store | Admitted ops | Host key | Its grants | Bound author |
 |---|---|---|---|---|

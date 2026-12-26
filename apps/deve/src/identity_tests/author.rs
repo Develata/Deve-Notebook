@@ -1,7 +1,7 @@
 //! N9's differential test: the ledger's own `Store::identity_author` against
 //! the IPC feeder (`AuthorRows`) over the rows `identity.grants` would send.
 //! Both use one accumulator, so the ledger's answer is also compared with the
-//! rule as it is stated, on the two sets of actors ([`Named`]).
+//! rule as it is stated, on the set of actors ([`Named`]).
 //! The rows come from the store's own cut, are shuffled and re-split, and a
 //! revocation may come before the grant it names or name no grant at all.
 use super::*;
@@ -96,11 +96,11 @@ impl Named {
         named
     }
 
-    /// The only other actor, unless it is an external editor too.
+    /// The only other actor, whether or not it is an external editor too.
     fn read(&self) -> AuthorRead {
         let mut others = self.others.iter().copied();
         let author = match (others.next(), others.next()) {
-            (Some(one), None) if !self.editors.contains(&one) => Some(one),
+            (Some(one), None) => Some(one),
             _ => None,
         };
         AuthorRead {
@@ -194,7 +194,7 @@ fn author_rows_agree_with_the_ledger_on_random_histories() {
             if !named.editors.is_empty() {
                 match named.others.len() {
                     0 => editors_alone += 1,
-                    1 if expected.author.is_some() => beside_an_editor += 1,
+                    1 if named.editors.is_disjoint(&named.others) => beside_an_editor += 1,
                     1 => both_kinds += 1,
                     _ => {}
                 }

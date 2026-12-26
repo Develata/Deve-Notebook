@@ -136,7 +136,8 @@ fn build(f: &Fixture, store: &mut impl IdentityStore) -> Ledger {
     let mut send = |e: &Entry| commit(store, e);
     // One actor over two grants; two actors in one; a key that loses its only
     // grant; a key with one live and one twice-revoked grant; a wide grant; an
-    // actor beside an external editor; one that is an external editor too.
+    // actor beside an external editor; one of two that is an external editor
+    // too; the same alone; and one that only its entry as an editor is left of.
     for (n, key, actors, editors) in [
         (20, key_of(11), vec![actor(1)], vec![]),
         (21, key_of(11), vec![actor(1)], vec![]),
@@ -150,6 +151,8 @@ fn build(f: &Fixture, store: &mut impl IdentityStore) -> Ledger {
         (29, key_of(18), vec![actor(1)], vec![]),
         (33, key_of(19), vec![actor(1)], vec![]),
         (34, key_of(19), vec![actor(1)], vec![actor(1)]),
+        (35, key_of(20), vec![actor(1)], vec![]),
+        (36, key_of(20), vec![actor(1)], vec![actor(1)]),
     ] {
         let op = with_editors(grant_to(f, n, &[head], key, &actors), &editors);
         head = add(&mut send, &op);
@@ -160,7 +163,8 @@ fn build(f: &Fixture, store: &mut impl IdentityStore) -> Ledger {
     // Two revocations of one grant, neither past the other.
     let first = add(&mut send, &revoke(f, 31, &[lost], grants[6]));
     let _second = add(&mut send, &revoke(f, 32, &[lost], grants[6]));
-    let keys = [11, 12, 13, 14, 15, 16, 17, 18, 19]
+    let _person = add(&mut send, &revoke(f, 37, &[lost], grants[13]));
+    let keys = [11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
         .into_iter()
         .map(key_of)
         .chain([f.key()])
@@ -217,7 +221,7 @@ fn the_seam_reads_the_ledgers_own_cuts_and_authors_however_the_rows_are_cut() {
             // The shapes are all there.
             let read = |has_grant, author: Option<ActorId>| AuthorRead { has_grant, author };
             assert_eq!(
-                direct.0[..9],
+                direct.0[..10],
                 [
                     read(true, Some(actor(1))),
                     read(true, None),
@@ -227,6 +231,7 @@ fn the_seam_reads_the_ledgers_own_cuts_and_authors_however_the_rows_are_cut() {
                     read(true, None),
                     read(true, Some(actor(2))),
                     read(true, None),
+                    read(true, Some(actor(1))),
                     read(true, None),
                 ]
             );
