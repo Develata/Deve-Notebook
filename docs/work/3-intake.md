@@ -26,7 +26,7 @@ Nearly every editor truncates the file and writes it again, so a scan can find i
 
 ## Which version it is an edit of
 
-A program may have loaded an older version than `N` and then save over it. In the [macOS trial](../../experiments/projection-trials/RESULTS.md#vs-code-with-an-old-buffer-on-macos), VS Code 1.149.0's `TextDocument.save()` overwrote a newer file of the same size even after an exchange. With the original mtime, [Vim 9.1.1752](../../experiments/projection-trials/RESULTS.md#vim-with-an-old-buffer-on-macos) wrote an old buffer over an exchanged file of a different size without prompting. A script can do the same (gate A1). The old buffer lacks what came since. Taking the save as an edit of `N` would count what the writer never saw as a deletion.
+A program may have loaded an older version than `N` and then save over it. In the [macOS trial](../../experiments/projection-trials/RESULTS.md#vs-code-with-an-old-buffer-on-macos), VS Code 1.149.0's `TextDocument.save()` overwrote a newer file of the same size even after an exchange. With the original mtime, [Vim 9.1.1752](../../experiments/projection-trials/RESULTS.md#vim-with-an-old-buffer-on-macos) wrote an old buffer over an exchanged file of a different size without prompting. It asks if the mtime differs, as it does [after each publish](3-publish.md#a-publish). A script can do the same (gate A1). The old buffer lacks what came since. Taking the save as an edit of `N` would count what the writer never saw as a deletion.
 
 ### What can be known about a writer
 
@@ -92,7 +92,7 @@ Point 3 has two readings, and the bytes are the same:
 - Somebody deletes exactly the paragraph that an agent has just written, undoes, or checks out an older version.
 - A program saves an old buffer unchanged, or saves its text, and saves the same text once more after the host has published.
 
-**The first reading holds, with the mark `TakenBack`.** It is what people do every day with an agent in the same document. The second needs a program that neither loads the changed file again nor asks before it overwrites it. A script is one. VS Code [overwrites without asking](../../experiments/projection-trials/RESULTS.md#vs-code-with-an-old-buffer-on-macos) if the new file has the same length; whether it loads the file again first was not tried for a buffer without changes. The text that was taken back stays in the history, and the mark shows it.
+**The first reading holds, with the mark `TakenBack`.** It is what people do every day with an agent in the same document. The second needs a program that neither loads the changed file again nor asks before it overwrites it. A script is one. VS Code [overwrites without asking](../../experiments/projection-trials/RESULTS.md#vs-code-with-an-old-buffer-on-macos) if the new file has the same length; whether it loads the file again first was not tried for a buffer without changes. Vim asks after a publish, and is one if the user says yes. The text that was taken back stays in the history, and the mark shows it.
 
 The alternatives, to keep the app's text or to ask, bring a paragraph back each time that somebody deletes it in the editor.
 

@@ -15,6 +15,7 @@ Run from 2026-12-24 to 2026-12-26 for Phase 3 ([roadmap](../../docs/roadmap.md))
 7. **A scan by size and mtime misses a change that keeps both.** On macOS a write through a mapping moves the mtime only at `msync`, `munmap` or the end of the process.
 8. **On Linux our own reading wakes the watcher**, as `notify` is configured by default.
 9. **VS Code 1.149.0 on macOS saved an old buffer over a newer file of the same size**, even after an exchange. It refused to overwrite a newer file of a different size ([trial](#vs-code-with-an-old-buffer-on-macos)).
+10. **Vim 9.1.1752 on macOS goes by the mtime alone.** It saved an old buffer over another file with the same mtime, whatever its size and inode, and asked at any other mtime ([trial](#vim-with-an-old-buffer-on-macos)).
 
 ## How it was run
 
@@ -230,6 +231,18 @@ Of the 35 writes, the ten with `backupcopy=yes` preserved the inode
 at the time of the save. The other 25 changed it. Where a backup
 was kept, it held the file as it was just before Vim saved. After
 every exchange the displaced file still held the original text.
+
+A second session ran both orders again on the same day and machine,
+with the same counts.
+
+**HFS+ keeps whole seconds.** On a disk image an mtime moved on by
+1 ms or 999 ms read back unchanged, and one moved on by 2 s did not.
+APFS kept each. So there a small step looks to Vim like no change.
+
+**On Linux, read and not run:** Vim and Neovim also accept a
+difference of up to one second if the nanoseconds are equal
+(`time_differs` in [Vim 9.1.1752](https://github.com/vim/vim/blob/v9.1.1752/src/fileio.c#L3213)
+and [Neovim 0.11.4](https://github.com/neovim/neovim/blob/v0.11.4/src/nvim/fileio.c#L2177)).
 
 This checks what can be overwritten by an editor. It does not run the
 Deve host or establish that the ledger recorded either edit. M7's

@@ -131,7 +131,7 @@ It starts when the text of `MAIN` is not what the record says is in the file, at
 | Step | With the exchange | With two renames |
 |---|---|---|
 | 1 Look | `P` is a regular file with one name and the record's bytes, or is missing as the record says. No old file of the document waits to be taken in | the same |
-| 2 Stage | Create `S` in `new/` under a random name that is not taken, and write the text of `MAIN` to it, with the mode of `P` and an mtime of now, or 1 ms after that of `P` if that is later. `fsync` `S` and `new/` | the same |
+| 2 Stage | Create `S` in `new/` under a random name that is not taken, and write the text of `MAIN` to it, with the mode of `P` and an mtime of now, or 2 seconds after that of `P` if that is later. `fsync` `S` and `new/` | the same |
 | 3 Open | One transaction: the open publish, with this version | the same |
 | 4 Move | Rename `S` into `old/`, without replacing. `fsync` both | the same |
 | 5 Swap | Exchange `S` and `P`. If `P` is missing, only 5c | a. Rename `P` to a second name in `old/`, without replacing. b. `fsync` `old/` and the directory of `P`. c. Rename `S` to `P`, without replacing |
@@ -140,7 +140,8 @@ It starts when the text of `MAIN` is not what the record says is in the file, at
 | 8 Old file | It [goes](#how-an-old-file-goes), or is taken in first | the same |
 
 - **`new/` has only what was never at a document's path.** So it is emptied at each start, whatever lies there, and a half-written `S` needs no rule. `S` leaves it before it can be seen, and durably. If it went from there to `P` at once, a loss of power could take that back, and `S` would lie in `new/` again with somebody's save in it. The model found that.
-- **`S` is newer than `P`,** because VS Code refuses to save an old buffer over a changed file only if that file is newer and has another length ([trial](../../experiments/projection-trials/RESULTS.md#vs-code-with-an-old-buffer-on-macos)). With the same length it overwrites, and the [rule for the version](3-intake.md#the-rule) has to cope with the text.
+- **`S` has a later mtime than `P`,** so that an editor with an old buffer can notice. Vim looks at nothing else: with another mtime it asks, and with the same it overwrites, whatever the length and the inode ([trial](../../experiments/projection-trials/RESULTS.md#vim-with-an-old-buffer-on-macos)). VS Code refuses only if the file is newer and has another length ([trial](../../experiments/projection-trials/RESULTS.md#vs-code-with-an-old-buffer-on-macos)). With the same length it overwrites, and the [rule for the version](3-intake.md#the-rule) has to cope with the text.
+- **Later by 2 seconds and not by less:** HFS+ keeps whole seconds, and an mtime moved on by 1 ms came back unchanged there (tried). On Linux, Vim and Neovim take up to one second for no difference if the fractions are equal ([read](../../experiments/projection-trials/RESULTS.md#vim-with-an-old-buffer-on-macos)).
 - **`P` has exactly the bytes of the version of step 3 at the moment of the swap.** An edit that was confirmed since then is pending, and is published next. So step 7 asks only whether this publish is still open, and not what `MAIN` is by now. Nothing can be promised for any later moment, since any program may write.
 - **Step 5 takes whatever is there.** If an editor saved just before, its text is now the old file, and step 8 takes it in. Step 1 only spares a swap that would be followed by an intake. If `P` turns out to be a directory or a link, it is swapped back.
 - **Step 5c finds a new `P`** (`EEXIST`): an editor made it in between. Nothing is overwritten. The publish ends [as after a failed call](#after-a-crash-or-a-failed-call).
