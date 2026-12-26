@@ -76,6 +76,8 @@ redb = "5.0.0"
 # UTF-8 bytes plus a small tree overhead per chunk), charged to the view budget.
 # Rope positions count Unicode scalars, matching F1.
 ropey = "1.6.1"
+# Phase 3, D125. Build one matcher for the root .deveignore, never a walker.
+ignore = { version = "0.4", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

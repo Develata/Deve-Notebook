@@ -13,6 +13,7 @@ deve-ledger = { workspace = true, features = ["store"] }
 deve-model.workspace = true
 thiserror.workspace = true
 ropey.workspace = true
+ignore.workspace = true
 
 [features]
 testkit = ["deve-ledger/testkit"]

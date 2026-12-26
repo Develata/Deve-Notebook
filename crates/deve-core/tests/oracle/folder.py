@@ -84,7 +84,71 @@ def bases():
                 vector(log, held, main, log.text(mine))
 
 
+def names():
+    m = model("2026-12-25-projection-names", "names_model")
+
+    def vector(model, s):
+        listing = model.listing(s)
+        done = s.copy()
+        done.marks.clear()
+        _, texts, _ = model.decide(done, listing, None)
+        keys = list(s.recs)
+        ids = {k: i + 1 for i, k in enumerate(keys)}
+        ids[None] = 0
+        digests = {None: None}
+
+        def text(t):
+            return digests.setdefault(t, len(digests))
+
+        def place(p):
+            return p and [ids[p[0]], p[1]]
+
+        recs, entries, wanted = [], [], []
+        locations = {None: None}
+        for d, _, files in listing:
+            for x, i, t in files:
+                if not m.is_document(x):
+                    continue
+                locations[i] = len(entries)
+                entries.append([locations[d], x, i, text(t)])
+        for k in keys:
+            r, n = s.recs[k], s.nodes[k]
+            recs.append([ids[k], place(r), r.file, text(r.text),
+                         r.staged and [r.staged, text(r.due)],
+                         r.to and [place(r.to), place(r.to[2])], r.gone,
+                         place(r.wanted), None if n.trash else place(n)])
+            q = done.recs.get(k)
+            # The model retains absent directory records, even when an
+            # unidentifiable "d" has become a new "dx" on the same inode.
+            if (not q or q.missed or q.gone or q.file not in locations or
+                    (q.text is None and s.dirs[None].get(q.name) != q.file)):
+                wanted.append(None)
+            else:
+                wanted.append([locations[q.file], k in done.marks])
+        send(model.identity, recs, entries, wanted)
+
+    rng = random.Random(331)
+    for identity in [True, False]:
+        for folder in [True, False]:
+            machine = m.Model(folder=folder, outside=6, app=4, kills=3, identity=identity)
+            start = machine.start()
+            for _, first in machine.others(start):
+                for _, second in machine.others(first):
+                    vector(machine, second)
+            for _ in range(100):
+                state = machine.start()
+                for _ in range(64):
+                    if not state.old and rng.random() < .4:
+                        vector(machine, state)
+                    if any(state.budget) and rng.random() < .28 and (moves := machine.others(state)):
+                        _, state = rng.choice(moves)
+                    else:
+                        label, state = machine.step(state)
+                        if label == m.IDLE and not any(state.budget):
+                            break
+
+
 if __name__ == "__main__":
     if hasattr(signal, "alarm"):
         signal.alarm(60)
-    {"lines": lines, "bases": bases}[sys.argv[1]]()
+    {"lines": lines, "bases": bases, "names": names}[sys.argv[1]]()
