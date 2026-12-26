@@ -93,34 +93,28 @@ pub(super) fn detach(writer: &mut impl Writer) -> Result<Token> {
     Ok(id)
 }
 
-pub(super) fn forget(writer: &mut impl Writer, id: Token, confirmed: bool) -> Result<()> {
-    use store::folder::{Old, Publish, Record};
-    local(writer, move |_, rows, changes, _, _| {
-        let Some(row) = rows.get::<Folder>(id)? else {
-            return Ok(Write::Skip(Err(Error::Code(Code::NoFolder))));
-        };
-        if row.attached {
-            return Ok(Write::Skip(Err(Error::Code(Code::FolderInUse))));
-        }
-        let mut pending = false;
-        rows.visit::<Publish>(&id, |key, _| {
-            pending = true;
-            changes.remove::<Publish>(key);
-            Ok(confirmed)
-        })?;
-        rows.visit::<Old>(&id, |key, _| {
-            pending = true;
-            changes.remove::<Old>(key);
-            Ok(confirmed)
-        })?;
-        if pending && !confirmed {
-            return Ok(Write::Skip(Err(Error::Code(Code::NeedsConfirmation))));
-        }
-        rows.visit::<Record>(&id, |key, _| {
-            changes.remove::<Record>(key);
-            Ok(true)
-        })?;
-        changes.remove::<Folder>(id);
-        Ok(Write::Rows(Ok(())))
-    })
+/// The worker already knows the active ID, even while waiting for a
+/// filesystem lock. Do not depend on any value being readable to forget
+/// a different ID. The single folder worker serializes attach and forget.
+pub(super) fn forget(
+    writer: &mut impl Writer,
+    active: Option<Token>,
+    id: Token,
+    confirmed: bool,
+) -> Result<()> {
+    if active == Some(id) {
+        return Err(Error::Code(Code::FolderInUse));
+    }
+    writer.run(move |engine| {
+        engine.store.forget_folder(id, |keys| {
+            if !keys.present {
+                return (false, Err(Error::Code(Code::NoFolder)));
+            }
+            if !confirmed && (keys.incomplete || !keys.old.is_empty() || !keys.publishes.is_empty())
+            {
+                return (false, Err(Error::Confirm(keys)));
+            }
+            (true, Ok(()))
+        })
+    })?
 }

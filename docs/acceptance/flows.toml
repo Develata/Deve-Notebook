@@ -1,5 +1,5 @@
 # Source of flow-to-verification bindings. See README.md for the schema.
-due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8"]
+due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8", "M1"]
 closed = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5"]
 obligations = [
   { spec = "docs/work/2-p6-wire.md", kind = "headings", prefix = "Method", surface = "ipc" },
@@ -7422,3 +7422,17 @@ state = "required"
 lane = "pr"
 control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Accept a skipped upload acknowledgment and `upload_progress` fails." }
 tests = [{ binary = "deve-protocol::client", test = "upload_progress" }]
+
+[[flows]]
+id = "folder_records_isolated"
+outcome = "A logical folder error is reported by check while edits, recovery and cold reads of the same ledger still work."
+surface = "cli"
+due = "M1"
+spec = "docs/work/3-host.md#When something fails"
+quote = "No fault of the folder touches the ledger."
+covers = ["FolderCorrupt","FolderVersionUnsupported","check","recover"]
+state = "required"
+lane = "pr"
+tests = [
+    { binary = "deve::cli_folder", test = "check_reports_the_folder_but_the_ledger_keeps_serving" },
+]

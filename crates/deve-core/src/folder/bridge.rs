@@ -145,14 +145,17 @@ impl Writer for Connection {
     ) -> Result<T> {
         let (tx, rx) = mpsc::channel();
         let job = Job(Box::new(move |engine| {
-            let value = work(engine)?;
+            let value = match work(engine) {
+                Err(error) if !error.is_folder_error() => return Err(error),
+                result => result,
+            };
             let _ = tx.send(value);
             Ok(())
         }));
         if !(self.submit)(job) {
             return Err(StoreError::StoreStopped);
         }
-        rx.recv().map_err(|_| StoreError::StoreStopped)
+        rx.recv().map_err(|_| StoreError::StoreStopped)?
     }
 }
 

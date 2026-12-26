@@ -45,7 +45,7 @@ fn example<R: Row + std::fmt::Debug + Eq>(key: R::Key, row: R) {
 }
 
 #[test]
-fn seven_worked_examples() {
+fn eight_worked_examples() {
     let id = [0xa1; 16];
     let doc = NodeId([0xd4; 32]);
     let file = |inode| FileId { inode, birth: None };
@@ -65,7 +65,7 @@ fn seven_worked_examples() {
             save: false,
         }],
     };
-    assert_eq!(TABLES.len(), 7);
+    assert_eq!(TABLES.len(), 8);
     example(
         id,
         Folder {
@@ -147,6 +147,7 @@ fn seven_worked_examples() {
             range: 0..0,
         },
     );
+    example((doc, Fingerprint::of(&[255]).hash), Length(1));
     example((doc, Fingerprint::of(&[255]).hash), Kept(vec![255]));
 }
 
@@ -262,37 +263,34 @@ mod recovery {
     }
 
     #[test]
-    fn neither_check_nor_recovery_accepts_damage_in_any_table() {
+    fn check_reports_damage_and_newer_versions_separately() {
         for &name in TABLES {
-            let (dir, mut store) = create();
-            let pin = store.repo();
-            let (k, mut v) = vector(name);
-            if name == Kept::TABLE {
-                *v.last_mut().unwrap() ^= 1
-            } else {
-                v.pop();
+            for newer in [false, true] {
+                let (dir, mut store) = create();
+                let pin = store.repo();
+                let (key, mut raw) = vector(name);
+                if newer {
+                    raw[0] = 2
+                } else {
+                    raw.pop();
+                }
+                store.test_edit_raw_row(name, &key, Some(&raw)).unwrap();
+                store.close().unwrap();
+                let error = Store::check(&dir.0, pin, scratch).unwrap_err();
+                assert!(
+                    if newer {
+                        matches!(error, StoreError::FolderVersionUnsupported(2))
+                    } else {
+                        matches!(error, StoreError::FolderCorrupt(_))
+                    },
+                    "{name}: {error}"
+                );
             }
-            store.test_edit_raw_row(name, &k, Some(&v)).unwrap();
-            store.close().unwrap();
-            assert!(
-                matches!(
-                    Store::check(&dir.0, pin, scratch),
-                    Err(StoreError::StoreCorrupt(_))
-                ),
-                "check {name}"
-            );
-            assert!(
-                matches!(
-                    Store::recover_derived(&dir.0, pin, Options::default()),
-                    Err(StoreError::StoreCorrupt(_))
-                ),
-                "recover {name}"
-            );
         }
     }
 
     #[test]
-    fn a_partial_set_is_not_an_older_store() {
+    fn a_partial_set_is_neither_an_older_store_nor_an_op_failure() {
         let (dir, store) = create();
         let pin = store.repo();
         let txn = crate::store::immediate(&store.db).unwrap();
@@ -301,10 +299,33 @@ mod recovery {
         txn.commit().unwrap();
         store.close().unwrap();
         assert!(matches!(
-            Store::open(&dir.0, pin, Options::default(), &|| None),
-            Err(StoreError::StoreCorrupt(_))
+            Store::check(&dir.0, pin, scratch),
+            Err(StoreError::FolderCorrupt(_))
         ));
-        assert!(Store::check(&dir.0, pin, scratch).is_err());
-        assert!(Store::recover_derived(&dir.0, pin, Options::default()).is_err());
+        Store::recover_derived(&dir.0, pin, Options::default()).unwrap();
+        let store = Store::open(&dir.0, pin, Options::default(), &|| None).unwrap();
+        assert!(matches!(
+            store.reader().folder(View::attached),
+            Err(StoreError::FolderCorrupt(_))
+        ));
+    }
+
+    #[test]
+    fn check_requires_identical_kept_keys_lengths_and_hashes() {
+        for damage in 0..4 {
+            let (_dir, mut store) = create();
+            let (key, _) = vector(Length::TABLE);
+            match damage {
+                0 => store.test_edit_raw_row(Length::TABLE, &key, Some(&[1, 0, 0, 0, 2])),
+                1 => store.test_edit_raw_row(Kept::TABLE, &key, None),
+                2 => store.test_edit_raw_row(Length::TABLE, &key, None),
+                _ => store.test_edit_raw_row(Kept::TABLE, &key, Some(&[1, 0, 0, 0, 1, 0])),
+            }
+            .unwrap();
+            assert!(matches!(
+                store.test_audit_primary(),
+                Err(StoreError::FolderCorrupt(_))
+            ));
+        }
     }
 }

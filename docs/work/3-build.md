@@ -59,3 +59,15 @@ The tests `apfs_exchange_identity_and_open_probe` and `image::hfs_plus_two_renam
 ### Review against the pre-folder tree
 
 Two counterexamples failed before the fixes. With two records for hard links a and b, renaming a to c let a take b's undisturbed home. Reserve all matching homes before considering a link elsewhere. For a deleted 24-byte piece, two insertions of 12 bytes with a concurrent gain between them incorrectly counted as a return. Inspect the merged run order, including MAIN-only gains. Without that gain the same two insertions do restore the piece. Tests cover both.
+
+## M1. The folder and its records
+
+### Ledger, writer and the failure boundary
+
+The eight local tables have their bytes and examples in [3-publish](3-publish.md#stored-bytes-schema-1-folder-rows-version-1). A table-only job never issues a receipt, a commit number or a delivery row. A signed job and its local changes use a single immediate transaction. Validate and stage local rows before judgment mutates any resident replica. A refusal or a stale cut discards both. Reuse the same signing, admission, wakeups and post-commit work as the command path. The queue carries at most 16 hints with up to 512 IDs each. Losing a hint demands a scan.
+
+The initial implementation failed three checks. Reading a truncated record stopped the store, a header could be deleted with children left, and counting kept files read payloads. Local row errors now stop only the projection. An unknown version has its own code. The full audit checks canonical encodings, ownership, a single active binding, paired keys, lengths and hashes. Normal opening and rebuilding do not interpret folder values. A database failure, including a bad page or a redb type error, remains a store failure. Forget uses the detached ID prefix under the writer. It consults keys, including unreadable rows, leaves global evidence alone and requires confirmation for outstanding work. A missing scoped table can be re-created after the last binding is retired. The host cannot infer missing global data.
+
+- The command tests compare the reference ledger and local state through failed signings, wakeups, rebuilds and restarts. A generated sequence checks that any accepted change on a valid cut still passes audit. A fault on either side of the durable commit never separates an op from its record.
+- All eight tables were truncated, given a later version and removed in turn on intact pages. In each case a new edit committed, reads worked, and rebuilding, reopening and recovering retained the exact primary ops. The product test uses two real hosts, a CLI write and offline check and recovery.
+- Controls failed for a bad frontier, trailing bytes, omitting the audit or a table, losing local rows, admitting a frame one byte over budget, treating a new version as damage, bypassing the paired length or final owner checks, keeping the maximal ID prefix, routing a local error into Stop and reporting a folder error as store damage.

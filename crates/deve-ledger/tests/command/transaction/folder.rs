@@ -235,3 +235,337 @@ fn reference_ledger_and_local_state_move_together() {
         assert_eq!(local(&store), Some(expected.clone()));
     }
 }
+
+fn node() -> deve_model::NodeId {
+    deve_model::NodeId::from_u64(20)
+}
+fn directory() -> Record {
+    Record {
+        at: Place {
+            parent: deve_model::NodeId::ROOT,
+            name: "d".into(),
+        },
+        chosen_for: None,
+        file: header(1).root,
+        gone: false,
+        missing: None,
+        present: None,
+        trashed: None,
+        answer: Answer::None,
+        doc: None,
+    }
+}
+#[test]
+fn reading_a_bad_record_does_not_stop_edits() {
+    let (db, mut store) = Database::create();
+    let w = World::build();
+    deliver(&mut store, &w, &["g1", "c0"]);
+    rows(&mut store, 1).unwrap();
+    let key = [ID.as_slice(), &node().0].concat();
+    store
+        .test_edit_raw_row("folder_files", &key, Some(&[1]))
+        .unwrap();
+    assert!(
+        store
+            .reader()
+            .folder(|v| v.get::<Record>((ID, node())))
+            .is_err()
+    );
+    assert_eq!(store.state(&w.id("c0")).unwrap(), Some(State::Admitted));
+    deliver(&mut store, &w, &["t0"]);
+    let ops = store.table_rows("ops").unwrap();
+    store.close().unwrap();
+    Store::recover_derived(&db.0, repo("R1"), Options::default()).unwrap();
+    let store = Store::open(&db.0, repo("R1"), Options::default(), CLOCK).unwrap();
+    assert_eq!(store.table_rows("ops").unwrap(), ops);
+}
+
+#[test]
+fn a_folder_cannot_be_removed_without_its_records() {
+    let (_db, mut store) = Database::create();
+    rows(&mut store, 1).unwrap();
+    store
+        .write_folder::<Plan<'_>, _>(CLOCK, |_, _, changes| {
+            changes.set((ID, node()), &directory())?;
+            Ok(Write::Rows(()))
+        })
+        .unwrap();
+    let orphan = store.write_folder::<Plan<'_>, _>(CLOCK, |_, _, changes| {
+        changes.remove::<Folder>(ID);
+        Ok(Write::Rows(()))
+    });
+    assert!(orphan.is_err());
+    assert_eq!(local(&store), Some(header(1)));
+    store.test_audit_primary().unwrap();
+}
+
+#[test]
+fn counting_kept_only_reads_lengths() {
+    let (_db, mut store) = Database::create();
+    let kept = Kept(vec![10; 32768]);
+    let key = (node(), Fingerprint::of(&kept.0).hash);
+    store
+        .write_folder::<Plan<'_>, _>(CLOCK, |_, _, changes| {
+            changes.set(ID, &header(1))?;
+            changes.set(key, &kept)?;
+            Ok(Write::Rows(()))
+        })
+        .unwrap();
+    let values = store.table_rows("folder_kept").unwrap();
+    assert_eq!(values[0].1.len(), 5);
+    let raw = store.table_rows("folder_kept_bytes").unwrap();
+    assert_eq!(raw[0].0, values[0].0);
+    assert_eq!(&raw[0].1[5..], kept.0);
+    // Even a bad payload must be invisible to the quota read, but
+    // never to a full audit.
+    store
+        .test_edit_raw_row("folder_kept_bytes", &raw[0].0, Some(&[1]))
+        .unwrap();
+    assert_eq!(
+        store.reader().folder(View::kept).unwrap(),
+        [(key.0, key.1, 32768)]
+    );
+    assert!(store.test_audit_primary().is_err());
+    assert_eq!(local(&store), Some(header(1)));
+}
+
+fn every_table(store: &mut Store) {
+    let doc = node();
+    let text = Fingerprint::of(b"x");
+    let version = Version {
+        heads: Frontier::root(),
+        text,
+    };
+    let history = History {
+        witness: None,
+        visits: vec![Visit {
+            version: version.clone(),
+            save: true,
+        }],
+    };
+    store
+        .write_folder::<Plan<'_>, _>(CLOCK, |_, _, rows| {
+            rows.set(ID, &header(1))?;
+            rows.set((ID, doc), &directory())?;
+            rows.set((ID, doc), &Publish::RemoveDir)?;
+            rows.set(
+                (ID, [7; 16]),
+                &Old {
+                    doc,
+                    history,
+                    expected: text,
+                    also: None,
+                    since: None,
+                },
+            )?;
+            rows.set(
+                BranchId([5; 16]),
+                &Candidate {
+                    doc,
+                    base: Frontier::root(),
+                    version,
+                    reason: Reason::Conflict,
+                    time: None,
+                },
+            )?;
+            rows.set(
+                (doc, 1),
+                &Mark {
+                    kind: Kind::TakenBack,
+                    intent: None,
+                    heads: Frontier::root(),
+                    range: 0..0,
+                },
+            )?;
+            rows.set((doc, text.hash), &Kept(b"x".to_vec()))?;
+            Ok(Write::Rows(()))
+        })
+        .unwrap();
+}
+
+#[test]
+fn all_local_table_failures_leave_primary_edits_and_recovery_available() {
+    let w = World::build();
+    for name in [
+        "folder",
+        "folder_files",
+        "folder_publish",
+        "folder_old",
+        "folder_candidates",
+        "folder_marks",
+        "folder_kept",
+        "folder_kept_bytes",
+    ] {
+        for damage in ["short", "version", "missing"] {
+            let (db, mut store) = Database::create();
+            deliver(&mut store, &w, &["g1", "c0"]);
+            every_table(&mut store);
+            // The creation fixture supplies fixed entropy. Rebuilding
+            // requires a new delivery generation.
+            let mut store = db.restart(store);
+            store.test_audit_primary().unwrap();
+            let (key, mut value) = store.table_rows(name).unwrap().pop().unwrap();
+            if damage == "missing" {
+                store.test_drop_folder_table(name).unwrap();
+            } else {
+                if damage == "version" {
+                    value[0] = 2
+                } else {
+                    value.pop();
+                }
+                store.test_edit_raw_row(name, &key, Some(&value)).unwrap();
+            }
+            let error = store.test_audit_primary().unwrap_err();
+            assert!(
+                match damage {
+                    "version" => matches!(error, StoreError::FolderVersionUnsupported(2)),
+                    _ => matches!(error, StoreError::FolderCorrupt(_)),
+                },
+                "{name}/{damage}: {error}"
+            );
+            let attempt = store.write_folder::<Plan<'_>, _>(CLOCK, |_, view, _| {
+                view.attached()?;
+                Ok(Write::Skip(()))
+            });
+            if name == "folder" || damage == "missing" {
+                assert!(attempt.unwrap_err().is_folder_error())
+            }
+            assert_eq!(store.state(&w.id("c0")).unwrap(), Some(State::Admitted));
+            deliver(&mut store, &w, &["t0"]);
+            let before = store.table_rows("ops").unwrap();
+            store.rebuild_derived().unwrap();
+            assert_eq!(store.table_rows("ops").unwrap(), before);
+            let store = db.restart(store);
+            assert_eq!(store.state(&w.id("t0")).unwrap(), Some(State::Admitted));
+            store.close().unwrap();
+            Store::recover_derived(&db.0, repo("R1"), Options::default()).unwrap();
+            let store = Store::open(&db.0, repo("R1"), Options::default(), CLOCK).unwrap();
+            assert_eq!(store.state(&w.id("t0")).unwrap(), Some(State::Admitted));
+            assert_eq!(store.table_rows("ops").unwrap(), before, "{name}/{damage}");
+            assert!(store.test_audit_primary().unwrap_err().is_folder_error());
+        }
+    }
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(10))]
+    #[test]
+    fn only_consistent_jobs_commit(batches in proptest::collection::vec(proptest::collection::vec(0u8..12,1..7),1..13)){
+        let (_db,mut store)=Database::create();
+        rows(&mut store,1).unwrap();
+        let kept=Kept(vec![255]);
+        let key=(node(),Fingerprint::of(&kept.0).hash);
+        for batch in batches{
+            let result=store.write_folder::<Plan<'_>,_>(CLOCK,|_,_,writes|{
+                for op in batch{
+                    let id=if op<6{ID}else{[8;16]};
+                    match op%6{
+                        0=>writes.remove::<Folder>(id),
+                        1=>writes.set(id,&header(4))?,
+                        2=>writes.set((id,node()),&directory())?,
+                        3=>writes.remove::<Record>((id,node())),
+                        4=>writes.set(key,&kept)?,
+                        _=>writes.remove::<Kept>(key),
+                    }
+                }
+                Ok(Write::Rows(()))
+            });
+            if let Err(e)=result{proptest::prop_assert!(e.is_folder_error());}
+            store.test_audit_primary().unwrap();
+        }
+    }
+}
+
+#[test]
+fn orphaned_entry_cannot_touch_the_signer_or_the_resident_replicas() {
+    let w = World::build();
+    let (_db, mut store) = Database::create();
+    deliver(&mut store, &w, &["g1", "c0"]);
+    rows(&mut store, 1).unwrap();
+    let count = Cell::new(0);
+    let frames = [w.get("t0")];
+    let before = tables(&store);
+    let entry = store.write_folder(CLOCK, |_, _, changes| {
+        changes.set(([6; 16], node()), &directory())?;
+        Ok(Write::Entry {
+            plan: plan(&frames, &count),
+            frame_budget: u64::MAX,
+            value: (),
+        })
+    });
+    assert!(matches!(entry, Err(StoreError::FolderCorrupt(_))));
+    assert_eq!(count.get(), 0);
+    assert_eq!(tables(&store), before);
+    store.test_check_hot().unwrap();
+    deliver(&mut store, &w, &["t0"]);
+}
+
+#[test]
+fn raw_forget_retains_neighbours_and_global_evidence() {
+    let (db, mut store) = Database::create();
+    every_table(&mut store);
+    for other in [[8; 16], [10; 16], [255; 16]] {
+        let mut row = header(4);
+        row.attached = false;
+        store
+            .write_folder::<Plan<'_>, _>(CLOCK, |_, _, changes| {
+                changes.set(other, &row)?;
+                changes.set((other, node()), &directory())?;
+                Ok(Write::Rows(()))
+            })
+            .unwrap();
+        store
+            .test_edit_raw_row(
+                "folder_files",
+                &[other.as_slice(), &[8]].concat(),
+                Some(&[2]),
+            )
+            .unwrap();
+        store
+            .forget_folder(other, |keys| {
+                assert!(keys.present);
+                (true, ())
+            })
+            .unwrap();
+        assert_eq!(local(&store), Some(header(1)));
+        store.test_audit_primary().unwrap();
+    }
+    let kept = store.table_rows("folder_kept_bytes").unwrap();
+    store
+        .write_folder::<Plan<'_>, _>(CLOCK, |_, _, changes| {
+            let mut row = header(2);
+            row.attached = false;
+            changes.set(ID, &row)?;
+            Ok(Write::Rows(()))
+        })
+        .unwrap();
+    store.test_drop_folder_table("folder_files").unwrap();
+    store
+        .forget_folder(ID, |keys| {
+            assert!(keys.incomplete && keys.present);
+            assert_eq!(keys.publishes, [node().0]);
+            assert_eq!(keys.old, [[7u8; 16]]);
+            (true, ())
+        })
+        .unwrap();
+    let store = db.restart(store);
+    assert!(local(&store).is_none());
+    store.test_audit_primary().unwrap();
+    assert_eq!(store.table_rows("folder_kept_bytes").unwrap(), kept);
+    for global in ["folder_candidates", "folder_marks"] {
+        assert_eq!(store.table_rows(global).unwrap().len(), 1)
+    }
+}
+
+#[test]
+fn redb_table_type_failures_still_stop_the_writer() {
+    let (_db, mut store) = Database::create();
+    rows(&mut store, 1).unwrap();
+    store.test_retype_table("folder_files").unwrap();
+    let error = store.reader().folder(View::attached).unwrap_err();
+    assert_eq!(error.class(), ErrorClass::Corrupt);
+    assert!(matches!(
+        store.state(&OpId([0; 32])),
+        Err(StoreError::StoreStopped)
+    ));
+}

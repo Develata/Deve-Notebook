@@ -4,7 +4,7 @@
 
 use super::{
     Folder, Kept, Old, Publish, Record, Row, Token,
-    codec::{self, Stored, TABLES},
+    codec::{self, Length, Stored, TABLES},
 };
 use crate::store::{
     Reader, Result, StoreError,
@@ -14,7 +14,8 @@ use redb::{
     MultimapTableHandle, ReadTransaction, ReadableTable, TableDefinition, TableHandle,
     WriteTransaction,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+const CHILDREN: [&str; 3] = [Record::TABLE, Publish::TABLE, Old::TABLE];
 
 type Table = TableDefinition<'static, Key, Value>;
 
@@ -48,7 +49,7 @@ impl View {
             }
         }
         if !tables.is_empty() && tables.len() != TABLES.len() {
-            return Err(StoreError::StoreCorrupt("partial folder tables"));
+            return Err(StoreError::FolderCorrupt("partial folder tables"));
         }
         Ok(Self { tables })
     }
@@ -96,17 +97,10 @@ impl View {
     /// Return only identifiers and lengths, without materializing all kept bytes.
     pub fn kept(&self) -> Result<Vec<(deve_model::DocId, [u8; 32], u64)>> {
         let mut out = Vec::new();
-        if let Some(table) = self.tables.get(Kept::TABLE) {
-            for row in table.iter()? {
-                let (key, raw) = row?;
-                let (doc, hash) = Kept::parse(key.value())?;
-                let mut r = super::super::bytes::Reader::versioned(raw.value())?;
-                let len = r.u32()?;
-                r.take(len as usize)?;
-                r.finish()?;
-                out.push((doc, hash, len.into()));
-            }
-        }
+        self.visit::<Length>(&[], |(doc, hash), len| {
+            out.push((doc, hash, len.0.into()));
+            Ok(true)
+        })?;
         Ok(out)
     }
 
@@ -115,7 +109,7 @@ impl View {
         let mut found = None;
         self.visit::<Folder>(&[], |id, row| {
             if row.attached && found.replace((id, row)).is_some() {
-                return Err(StoreError::StoreCorrupt("several attached folders"));
+                return Err(StoreError::FolderCorrupt("several attached folders"));
             }
             Ok(true)
         })?;
@@ -134,20 +128,31 @@ impl View {
         Ok(out)
     }
 
-    // Look for damage to primary bytes before rebuilding any derived row.
+    // Explicit audit only. Opening and rebuilding never decode local rows.
     pub(in crate::store) fn check(&self) -> Result<()> {
+        use redb::ReadableTableMetadata;
         self.attached()?;
+        if self.exists() && self.tables[Length::TABLE].len()? != self.tables[Kept::TABLE].len()? {
+            return Err(StoreError::FolderCorrupt("unpaired kept bytes"));
+        }
         for (&name, table) in &self.tables {
             let mut previous = None;
             for result in table.iter()? {
                 let (key, value) = result?;
                 let key = key.value();
                 codec::validate(name, key, value.value())?;
-                if [Record::TABLE, Publish::TABLE, Old::TABLE].contains(&name) {
+                if name == Kept::TABLE {
+                    let id = Kept::parse(key)?;
+                    let len = Length::of_payload(value.value());
+                    if self.get::<Length>(id)? != Some(len) {
+                        return Err(StoreError::FolderCorrupt("kept length"));
+                    }
+                }
+                if CHILDREN.contains(&name) {
                     let prefix = crate::store::bytes::fixed::<16>(&key[..16])?;
                     if previous != Some(prefix) {
                         if self.tables[Folder::TABLE].get(prefix.as_slice())?.is_none() {
-                            return Err(StoreError::StoreCorrupt("orphaned folder row"));
+                            return Err(StoreError::FolderCorrupt("orphaned folder row"));
                         }
                         previous = Some(prefix);
                     }
@@ -158,8 +163,8 @@ impl View {
     }
 }
 
-/// Writes decided on one writer cut. These are applied inside that same
-/// transaction, only after a successful judgment of every proposed op.
+/// Writes decided on one writer cut. These are staged before judgment.
+/// Rejection of any proposed op discards them all.
 #[derive(Default)]
 pub struct Changes {
     pending: BTreeMap<&'static str, Vec<Change>>,
@@ -173,19 +178,36 @@ struct Change {
 impl Changes {
     /// Insert or replace a complete row.
     pub fn set<R: Row>(&mut self, key: R::Key, row: &R) -> Result<()> {
+        let value = row.encode(key)?;
+        let key = R::key(key);
+        if R::TABLE == Kept::TABLE {
+            let id = Length::parse(&key)?;
+            let index = Length::of_payload(&value).encode(id)?;
+            self.pending.entry(Length::TABLE).or_default().push(Change {
+                key: key.clone(),
+                value: Some(index),
+            });
+        }
         self.pending.entry(R::TABLE).or_default().push(Change {
-            key: R::key(key),
-            value: Some(row.encode(key)?),
+            key,
+            value: Some(value),
         });
         Ok(())
     }
 
     /// Remove the named row without touching its document's history.
     pub fn remove<R: Row>(&mut self, key: R::Key) {
-        self.pending.entry(R::TABLE).or_default().push(Change {
-            key: R::key(key),
-            value: None,
-        });
+        let key = R::key(key);
+        if R::TABLE == Kept::TABLE {
+            self.pending.entry(Length::TABLE).or_default().push(Change {
+                key: key.clone(),
+                value: None,
+            });
+        }
+        self.pending
+            .entry(R::TABLE)
+            .or_default()
+            .push(Change { key, value: None });
     }
 
     pub(in crate::store) fn empty(&self) -> bool {
@@ -199,15 +221,21 @@ impl Changes {
                 .get(Folder::TABLE)
                 .is_some_and(|v| v.iter().any(|c| c.value.is_some()))
             {
-                return Err(StoreError::StoreCorrupt("folder changes before attach"));
+                return Err(StoreError::FolderCorrupt("folder changes before attach"));
             }
             for &name in TABLES {
                 txn.open_table(definition(name))?;
             }
         }
+        let mut affected = BTreeSet::new();
         for (name, changes) in self.pending {
             let mut table = txn.open_table(definition(name))?;
             for Change { key, value } in changes {
+                if name == Folder::TABLE && value.is_none()
+                    || CHILDREN.contains(&name) && value.is_some()
+                {
+                    affected.insert(crate::store::bytes::fixed::<16>(&key[..16])?);
+                }
                 match value {
                     Some(v) => {
                         table.insert(key.as_slice(), v.as_slice())?;
@@ -224,7 +252,24 @@ impl Changes {
                     if Folder::decode(Folder::parse(id.value())?, value.value())?.attached
                         && std::mem::replace(&mut active, true)
                     {
-                        return Err(StoreError::StoreCorrupt("several attached folders"));
+                        return Err(StoreError::FolderCorrupt("several attached folders"));
+                    }
+                }
+            }
+        }
+        // Check the final state, independent of deletion/insertion order.
+        if !affected.is_empty() {
+            let folders = txn.open_table(definition(Folder::TABLE))?;
+            for id in affected {
+                if folders.get(id.as_slice())?.is_some() {
+                    continue;
+                }
+                for name in CHILDREN {
+                    let table = txn.open_table(definition(name))?;
+                    if let Some((key, _)) = table.range(id.as_slice()..)?.next().transpose()?
+                        && key.value().starts_with(&id)
+                    {
+                        return Err(StoreError::FolderCorrupt("orphaned folder row"));
                     }
                 }
             }

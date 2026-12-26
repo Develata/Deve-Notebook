@@ -3,9 +3,11 @@
 //! No path here is used to find an op or a node in the ledger.
 
 mod codec;
+mod forget;
 mod tables;
 #[cfg(feature = "testkit")]
 pub(in crate::store) use codec::TABLES;
+pub use forget::Inventory;
 #[cfg(feature = "testkit")]
 pub(in crate::store) use tables::raw_change;
 pub use tables::{Changes, View};

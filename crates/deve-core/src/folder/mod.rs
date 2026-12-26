@@ -54,6 +54,9 @@ pub enum Error {
         /// OS failure.
         source: std::io::Error,
     },
+    /// A detached prefix contains old names or unfinished work.
+    #[error("NeedsConfirmation")]
+    Confirm(deve_ledger::store::folder::Inventory),
     /// The store rejected the operation.
     #[error(transparent)]
     Store(#[from] deve_ledger::store::StoreError),
@@ -66,6 +69,11 @@ impl Error {
             Self::Code(code) => *code,
             Self::Io(_) | Self::Stale => Code::FolderIo,
             Self::Unsupported { .. } => Code::FolderUnsupported,
+            Self::Confirm(_) => Code::NeedsConfirmation,
+            Self::Store(deve_ledger::store::StoreError::FolderCorrupt(_)) => Code::FolderCorrupt,
+            Self::Store(deve_ledger::store::StoreError::FolderVersionUnsupported(_)) => {
+                Code::FolderVersionUnsupported
+            }
             Self::Store(e) => match e.class() {
                 deve_ledger::store::ErrorClass::Corrupt => Code::StoreCorrupt,
                 deve_ledger::store::ErrorClass::CounterOverflow => Code::CounterOverflow,

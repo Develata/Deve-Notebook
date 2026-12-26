@@ -28,6 +28,9 @@ fn line(failure: &StartFailure) -> String {
         line.push(' ');
         line.push_str(&more);
     }
+    if failure.code == deve_model::code::Code::FolderVersionUnsupported {
+        line.push_str(" (a newer program wrote the folder records)");
+    }
     line
 }
 

@@ -248,6 +248,8 @@ codes! {
         SchemaUnsupported,
         EndpointRefused,
         // Local folder outcomes never add a request or a receipt tag.
+        FolderCorrupt,
+        FolderVersionUnsupported,
         FolderBoundElsewhere,
         FolderUnsupported,
         FolderHalted,

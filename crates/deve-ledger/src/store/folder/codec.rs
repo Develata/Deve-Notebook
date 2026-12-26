@@ -9,9 +9,18 @@ use crate::store::{
 use crate::wire::Writer;
 use deve_model::{BranchId, IntentId, OpId};
 
+// The generic primitives also decode op tables. Reclassify *only*
+// their format errors, before they reach the ledger's stop policy.
+fn field<T>(result: Result<T>) -> Result<T> {
+    result.map_err(|e| match e {
+        StoreError::StoreCorrupt(message) => StoreError::FolderCorrupt(message),
+        other => other,
+    })
+}
+
 fn valid(ok: bool) -> Result<()> {
     ok.then_some(())
-        .ok_or(StoreError::StoreCorrupt("folder field"))
+        .ok_or(StoreError::FolderCorrupt("folder field"))
 }
 
 trait Field: Sized {
@@ -330,6 +339,23 @@ impl Field for Publish {
     }
 }
 
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct Length(pub u32);
+impl Length {
+    /// Only called on an encoded or validated Kept value.
+    pub(super) fn of_payload(value: &[u8]) -> Self {
+        Self((value.len() - 5) as u32)
+    }
+}
+impl Field for Length {
+    fn put(&self, w: &mut Writer) {
+        w.u32(self.0)
+    }
+    fn get(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self(r.u32()?))
+    }
+}
+
 impl Field for Kept {
     fn put(&self, w: &mut Writer) {
         self.0.put(w)
@@ -353,7 +379,7 @@ fn history(h: &History) -> bool {
     (1..=256).contains(&h.visits.len()) && (h.visits.len() == 256 || h.witness.is_none())
 }
 
-/// Sealed inside the store. Consumers can only select one of the seven
+/// Sealed inside the store. Consumers can only select one of the eight
 /// typed keys and values, never supply a table name or a decoder.
 pub trait Stored: Sized {
     type Key: Copy;
@@ -391,8 +417,8 @@ macro_rules! tables {
                 }
                 fn parse(key: &[u8]) -> Result<Self::Key> {
                     let mut r = Reader::new(key);
-                    let key = Self::Key::get(&mut r)?;
-                    r.finish()?;
+                    let key = field(Self::Key::get(&mut r))?;
+                    field(r.finish())?;
                     Ok(key)
                 }
                 fn encode(&self, key: Self::Key) -> Result<Vec<u8>> {
@@ -403,9 +429,12 @@ macro_rules! tables {
                     Ok(w.finish())
                 }
                 fn decode(key: Self::Key, bytes: &[u8]) -> Result<Self> {
-                    let mut r = Reader::versioned(bytes)?;
-                    let row = Self::get(&mut r)?;
-                    r.finish()?;
+                    if let Some(&version)=bytes.first() && version!=bytes::VERSION {
+                        return Err(StoreError::FolderVersionUnsupported(version));
+                    }
+                    let mut r = field(Reader::versioned(bytes))?;
+                    let row = field(Self::get(&mut r))?;
+                    field(r.finish())?;
                     let ($k, $v) = (key, &row);
                     valid($ok)?;
                     Ok(row)
@@ -438,7 +467,8 @@ tables! {
     Old, (Token, Token), "folder_old", |_k, v| !v.doc.is_reserved() && history(&v.history);
     Candidate, BranchId, "folder_candidates", |k, v| k != BranchId::MAIN && !v.doc.is_reserved();
     Mark, (DocId, u64), "folder_marks", |k, v| !k.0.is_reserved() && v.range.start <= v.range.end;
-    Kept, (DocId, [u8; 32]), "folder_kept", |k, v| !k.0.is_reserved() && v.0.len() <= MAX_COPY
+    Length, (DocId, [u8; 32]), "folder_kept", |k,v| !k.0.is_reserved() && v.0 as usize <= MAX_COPY;
+    Kept, (DocId, [u8; 32]), "folder_kept_bytes", |k, v| !k.0.is_reserved() && v.0.len() <= MAX_COPY
         && Fingerprint::of(&v.0).hash == k.1;
 }
 

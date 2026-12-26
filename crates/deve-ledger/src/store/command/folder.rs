@@ -18,21 +18,18 @@ impl Store {
     ) -> Result<Outcome<T>> {
         self.begin_settlement()?;
         let result = self.folder_transaction(clock, prepare);
-        self.finish_write(result.map(WriteOutcome::Answer))
+        self.finish_write(result.map(WriteOutcome::Answer))?
     }
 
     fn folder_transaction<P: FramePlan, T>(
         &mut self,
         clock: Clock<'_>,
         prepare: impl FnOnce(CommandCut<'_>, &View, &mut Changes) -> Result<Write<P, T>>,
-    ) -> Result<Outcome<T>> {
+    ) -> Result<Result<Outcome<T>>> {
         use redb::ReadableDatabase;
         #[cfg(feature = "testkit")]
         crate::store::crash::begin();
         let mut txn = immediate(&self.db)?;
-        // The writer is already exclusive. Both views see its pre-state.
-        let local = View::open(&self.db.begin_read()?)?;
-        let exists = local.exists();
         let savepoint = txn.ephemeral_savepoint()?;
         let settings = Settings {
             versions: &self.versions,
@@ -64,14 +61,34 @@ impl Store {
             &self.observations,
         );
         let mut changes = Changes::default();
-        let decision = prepare(cut, &local, &mut changes)?;
-        drop(local);
+        // The writer is exclusive. Both views see the same pre-state.
+        // Validate and stage local bytes *before* touching the in-memory
+        // replicas. Only this region can return a nonfatal folder error.
+        let prepared = (|| {
+            let local = View::open(&self.db.begin_read()?)?;
+            let decision = prepare(cut, &local, &mut changes)?;
+            if matches!(decision, Write::Entry { .. }) && changes.empty() {
+                return Err(StoreError::FolderCorrupt("entry without folder records"));
+            }
+            if !matches!(decision, Write::Skip(_)) {
+                changes.apply(&txn, local.exists())?;
+            }
+            Ok(decision)
+        })();
+        let decision = match prepared {
+            Err(error) if error.is_folder_error() => {
+                drop(engine);
+                abort(txn, savepoint)?;
+                return Ok(Err(error));
+            }
+            result => result?,
+        };
         let retained = self.retained_delivery_bytes;
         let (value, retained, replicas, commit) = match decision {
             Write::Skip(value) => {
                 drop(engine);
                 abort(txn, savepoint)?;
-                return Ok(Outcome::Done(value, None));
+                return Ok(Ok(Outcome::Done(value, None)));
             }
             Write::Rows(value) => {
                 drop(engine);
@@ -82,18 +99,14 @@ impl Store {
                 frame_budget,
                 value,
             } => {
-                if changes.empty()
-                    || !crate::store::identity::initialized(&engine.rows[super::Tab::DagLog])?
-                {
-                    return Err(StoreError::StoreCorrupt(
-                        "folder entry without records or grant",
-                    ));
+                if !crate::store::identity::initialized(&engine.rows[super::Tab::DagLog])? {
+                    return Err(StoreError::StoreCorrupt("folder entry without grant"));
                 }
                 let mut trial = Trial::preflight(&engine.rows, &plan)?;
                 if trial.frame_bytes > frame_budget {
                     drop(engine);
                     abort(txn, savepoint)?;
-                    return Ok(Outcome::NoSpace);
+                    return Ok(Ok(Outcome::NoSpace));
                 }
                 engine.trial = Some(TrialEffects::default());
                 engine.capture_commit_info();
@@ -114,13 +127,12 @@ impl Store {
                     drop(self.restore_trial(&mut txn, &savepoint, effects)?);
                     abort(txn, savepoint)?;
                     self.publish_command_replicas(replicas);
-                    return Ok(failure);
+                    return Ok(Ok(failure));
                 }
                 let (retained, replicas, commit) = engine.finish_settlement(clock, retained)?;
                 (value, retained, replicas, commit)
             }
         };
-        changes.apply(&txn, exists)?;
         drop(savepoint);
         #[cfg(feature = "testkit")]
         {
@@ -134,6 +146,6 @@ impl Store {
         self.retained_delivery_bytes = retained;
         self.active()?;
         self.publish_command_replicas(replicas);
-        Ok(Outcome::Done(value, commit))
+        Ok(Ok(Outcome::Done(value, commit)))
     }
 }

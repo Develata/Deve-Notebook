@@ -173,7 +173,9 @@ fn stale_binding_and_forget_confirmation_drop_the_whole_job() {
         Err(Error::Stale)
     ));
     assert_eq!(
-        jobs::forget(&mut engine, id, true).unwrap_err().code(),
+        jobs::forget(&mut engine, Some(id), id, true)
+            .unwrap_err()
+            .code(),
         Code::FolderInUse
     );
     let node = NodeId::from_u64(3);
@@ -188,7 +190,9 @@ fn stale_binding_and_forget_confirmation_drop_the_whole_job() {
         Err(Error::Stale)
     ));
     assert_eq!(
-        jobs::forget(&mut engine, id, false).unwrap_err().code(),
+        jobs::forget(&mut engine, None, id, false)
+            .unwrap_err()
+            .code(),
         Code::NeedsConfirmation
     );
     let read = |e: &Engine| {
@@ -197,7 +201,7 @@ fn stale_binding_and_forget_confirmation_drop_the_whole_job() {
             .unwrap()
     };
     assert!(read(&engine).is_some());
-    jobs::forget(&mut engine, id, true).unwrap();
+    jobs::forget(&mut engine, None, id, true).unwrap();
     assert!(read(&engine).is_none());
 }
 
@@ -217,4 +221,86 @@ fn bridge_stops_on_drain_and_never_waits_for_the_folder() {
         jobs::author(&mut connection, None),
         Err(Error::Store(_))
     ));
+}
+
+#[test]
+fn forget_works_after_an_interrupted_or_incompatible_local_row() {
+    let (_dir, mut engine, _) = fixture();
+    let id = [6; 16];
+    let row = Folder {
+        attached: false,
+        path: b"/local".to_vec(),
+        root: FileId {
+            inode: 6,
+            birth: None,
+        },
+        strategy: Strategy::TwoRenames,
+        can_ask: false,
+        identity: false,
+        author: actor("E"),
+        halt: None,
+        answer: Answer::None,
+        run: [7; 16],
+        next: None,
+    };
+    jobs::replace(&mut engine, id, None, row.clone(), true).unwrap();
+    jobs::replace(&mut engine, [8; 16], None, row.clone(), true).unwrap();
+    jobs::local(&mut engine, move |_, _, changes, _, _| {
+        changes.set((id, NodeId::from_u64(1)), &Publish::RemoveDir)?;
+        Ok(Write::Rows(Ok(())))
+    })
+    .unwrap();
+    engine
+        .store
+        .test_edit_raw_row("folder", &id, Some(&[2]))
+        .unwrap();
+    engine
+        .store
+        .test_edit_raw_row("folder_files", &[&id[..], &[3; 32]].concat(), Some(&[]))
+        .unwrap();
+    engine
+        .store
+        .test_edit_raw_row("folder_old", &[&id[..], &[5; 16]].concat(), Some(&[1]))
+        .unwrap();
+    assert_eq!(
+        jobs::forget(&mut engine, None, id, false)
+            .unwrap_err()
+            .code(),
+        Code::NeedsConfirmation
+    );
+    jobs::forget(&mut engine, None, id, true).unwrap();
+    assert_eq!(
+        engine
+            .reader()
+            .folder(|v| v.get::<Folder>([8; 16]))
+            .unwrap(),
+        Some(row)
+    );
+    assert_eq!(
+        engine.reader().folder(|v| v.get::<Folder>(id)).unwrap(),
+        None
+    );
+    engine.store.test_audit_primary().unwrap();
+}
+
+#[test]
+fn a_local_decode_failure_crosses_the_bridge_without_stopping_the_writer() {
+    use deve_ledger::store::StoreError;
+    let (_dir, mut engine, _) = fixture();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let mut connection = engine.connect_folder(move |job| tx.try_send(job).is_ok());
+    std::thread::scope(|scope| {
+        let response = scope.spawn(|| {
+            let result = super::bridge::Writer::run(&mut connection, |_| {
+                Err::<(), _>(StoreError::FolderCorrupt("fixture"))
+            });
+            assert!(matches!(result, Err(StoreError::FolderCorrupt("fixture"))));
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap()
+            .run(&mut engine)
+            .unwrap();
+        response.join().unwrap();
+    });
+    assert_eq!(jobs::author(&mut engine, None).unwrap(), actor("E"));
 }
