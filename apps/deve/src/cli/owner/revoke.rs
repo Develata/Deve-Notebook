@@ -1,0 +1,483 @@
+//! `revoke device`: every grant of a device at one cut, in one request or in batches (S2
+//! §6.2).
+
+use super::{
+    govern::{Govern, open},
+    left::{Device, Left, Unchecked, left},
+};
+use crate::{
+    cli::{
+        error::Failure,
+        output::{Answer, End, Json, Object, Outcome, line},
+        write::{Own, random},
+    },
+    entries::{
+        self, DeviceRevocation, EntryError, REQUEST_LIMIT,
+        batch::{self, ActionRecord, BatchRecord, Invocation, Preparation, Progress},
+    },
+    identity_ipc::HostError,
+    identity_store::{CutError, SeamError},
+    journal::{
+        EntryId, Head,
+        cut::{Batch, Cut as Record, CutRun},
+        step::Role,
+    },
+    root_payload::RootPayload,
+    root_signer::RootSigner,
+    session::{Refusal, ends, spelled},
+};
+use deve_ledger::store::{ReceiptState, codec::RequestKey, identity::Cut};
+use deve_model::{Frontier, IntentId, OpId, RevocationReason, SignerKey, json::Encode};
+use std::io::Write;
+
+/// How often the final check starts again after a lost connection.
+const RESTARTS: u32 = 3;
+
+/// The part of a revocation that is one request.
+struct Part {
+    grants: Vec<OpId>,
+    state: &'static str,
+}
+
+const COMMITTED: &str = "committed";
+/// It was recorded, and its request is not over: the next run goes on with it.
+const PENDING: &str = "pending";
+const UNSENT: &str = "unsent";
+
+/// What became of a device's grants.
+struct Revoked {
+    /// The governance heads at which they were read.
+    cut: Frontier,
+    /// Those that were live there, in ID order.
+    grants: Vec<OpId>,
+    parts: Vec<Part>,
+    /// The host rejected a part, and this command said so.
+    rejected: Option<Failure>,
+}
+
+impl Revoked {
+    fn table(&self) -> Object {
+        let part = |part: &Part| {
+            let object = Object::new().put("grants", &part.grants);
+            object.put("state", part.state).value()
+        };
+        Object::new()
+            .put("cut", &self.cut)
+            .put("batches", &self.parts.iter().map(part).collect::<Vec<_>>())
+    }
+
+    /// The part that a request is about to revoke.
+    fn is_now(&mut self, state: &'static str) {
+        if let Some(last) = self.parts.last_mut() {
+            last.state = state;
+        }
+    }
+
+    fn lines(&self) -> Vec<String> {
+        let revoked = self.parts.iter().filter(|part| part.state == COMMITTED);
+        let count: usize = revoked.map(|part| part.grants.len()).sum();
+        vec![match self.grants.len() {
+            0 => "the device had no grant to revoke".to_owned(),
+            all => format!("{count} of {all} grants of the device are revoked"),
+        }]
+    }
+}
+
+impl Left {
+    fn lines(&self) -> Vec<String> {
+        let grants = self.outside.iter().map(|grant| {
+            format!(
+                "warning: the device still has the grant {0}, which this revocation did not cover: `deve revoke grant {0}` revokes it",
+                spelled(grant)
+            )
+        });
+        let entries = self.journal.iter().map(|id| {
+            format!(
+                "warning: a grant to the device is not settled, and can still give it rights: `deve request resend {id}`, then revoke the device again"
+            )
+        });
+        grants.chain(entries).collect()
+    }
+}
+
+impl Govern<'_, '_> {
+    /// Every grant in one request, or nothing.
+    pub async fn revoke_device(
+        &mut self,
+        payload: RootPayload,
+        device: SignerKey,
+        reason: RevocationReason,
+    ) -> Answer {
+        let action = DeviceRevocation {
+            cut: self.cut().await?,
+            intent: IntentId(random()?),
+            device,
+            reason,
+        };
+        let limit = self.limit().await?;
+        let store = self.store()?;
+        let key = RequestKey {
+            creating_key: store.key(),
+            request_id: random()?,
+        };
+        let plan = entries::atomic(&store, &RootSigner::new(&payload), key, &action, limit);
+        // Neither is needed while the host settles it.
+        drop((store, payload));
+        let plan = plan.map_err(|error| self.unsigned(error))?;
+        let mut revoked = Revoked {
+            cut: plan.heads,
+            grants: plan.grants,
+            parts: Vec::new(),
+            rejected: None,
+        };
+        if let Some(entry) = plan.entry {
+            revoked.parts.push(Part {
+                grants: revoked.grants.clone(),
+                state: PENDING,
+            });
+            self.output.table(revoked.table().value());
+            let request = entry.encode();
+            drop(entry);
+            let settled = self.own.commit(self.link, self.output, key, request, None);
+            match settled.await? {
+                None => revoked.is_now(COMMITTED),
+                rejected => {
+                    revoked.parts.clear();
+                    revoked.rejected = rejected;
+                }
+            }
+        }
+        self.finished(device, revoked)
+    }
+
+    /// The same in as many requests as it takes, at the cut of the first run. `run` is an
+    /// action that an earlier one left, whose lock is held since before the journal was
+    /// looked at.
+    pub async fn revoke_in_batches(
+        &mut self,
+        payload: RootPayload,
+        device: SignerKey,
+        reason: RevocationReason,
+        mut run: Option<CutRun>,
+    ) -> Answer {
+        let signer = RootSigner::new(&payload);
+        let limit = self.limit().await?;
+        let revoked = loop {
+            let run = match run.take() {
+                Some(run) => {
+                    self.output.people(|out| {
+                        writeln!(out, "an earlier run began this revocation: it goes on where that one took its cut")
+                    })?;
+                    run
+                }
+                None => match self.begin(device, reason).await? {
+                    Ok(run) => run,
+                    Err(nothing) => break nothing,
+                },
+            };
+            if let Some(revoked) = self.go_on(run, &signer, limit).await? {
+                break revoked;
+            }
+        };
+        drop(payload);
+        self.finished(device, revoked)
+    }
+
+    /// The most bytes of one signed entry.
+    async fn limit(&mut self) -> Result<u64, End> {
+        let limits = self.link.client().await?.limits();
+        let bytes = limits.expect("known since hello").request_bytes;
+        Ok(u64::from(bytes).min(REQUEST_LIMIT))
+    }
+
+    /// Take a new cut, and record it. `Err`: there is nothing to revoke, so there is no
+    /// action.
+    async fn begin(
+        &mut self,
+        device: SignerKey,
+        reason: RevocationReason,
+    ) -> Result<Result<CutRun, Revoked>, End> {
+        let action = DeviceRevocation {
+            cut: self.cut().await?,
+            intent: IntentId(random()?),
+            device,
+            reason,
+        };
+        let intent = action.intent;
+        let (store, instance) = (self.store()?, self.found.place.real());
+        let creating_key = store.key();
+        let begun = batch::begin(&store, instance, creating_key, action);
+        let ActionRecord { heads, grants, .. } = begun.map_err(|error| self.unsigned(error))?;
+        if grants.is_empty() {
+            return Ok(Err(Revoked {
+                cut: heads,
+                grants,
+                parts: Vec::new(),
+                rejected: None,
+            }));
+        }
+        self.found.in_time()?;
+        Ok(Ok(self.own.journal.begin_cut(Record {
+            repo: self.found.place.repo,
+            instance: self.found.place.instance.0.clone(),
+            device,
+            creating_key,
+            heads,
+            intent,
+            reason,
+        })?))
+    }
+
+    /// Bring a recorded action to its end. `None`: it was over already, by a rejection that
+    /// an earlier run gave, and nothing is said of it.
+    async fn go_on(
+        &mut self,
+        mut run: CutRun,
+        signer: &RootSigner<'_>,
+        limit: u64,
+    ) -> Result<Option<Revoked>, End> {
+        let cut = run.cut().clone();
+        let instance = self.found.place.real().to_owned();
+        let key = |request_id| RequestKey {
+            creating_key: cut.creating_key,
+            request_id,
+        };
+        let invocation = Invocation {
+            instance: &instance,
+            creating_key: cut.creating_key,
+            device: cut.device,
+            reason: cut.reason,
+        };
+        let store = self.store()?;
+        if store.key() != cut.creating_key {
+            let why = "this revocation was begun under another device key, which is not here";
+            return Err(Failure::stuck("JournalKeyUnavailable", why, &run.path()).into());
+        }
+        let action = DeviceRevocation {
+            cut: Cut::Frontier(cut.heads.clone()),
+            intent: cut.intent,
+            device: cut.device,
+            reason: cut.reason,
+        };
+        let begun = batch::begin(&store, &instance, cut.creating_key, action);
+        drop(store);
+        let mut record = begun.map_err(|error| self.unread(error, &run))?;
+        record.batches = run.batches().iter().map(recorded).collect();
+        let mut revoked = Revoked {
+            cut: cut.heads.clone(),
+            grants: record.grants.clone(),
+            parts: Vec::new(),
+            rejected: None,
+        };
+        loop {
+            let store = self.store()?;
+            let progress =
+                batch::prepare_with_limit(&store, signer, &invocation, &mut record, limit);
+            drop(store);
+            let progress = progress.map_err(|error| self.unread(error, &run))?;
+            revoked.parts = parts(&record, &progress, run.batches().len());
+            self.output.table(revoked.table().value());
+            // What was sent already has its own entry. Its result comes first, whatever it
+            // is, also one that this very run could not get when it looked at the journal.
+            // A later batch waits for the one that is next, so its entry has to wait too.
+            let sent = progress.done.iter().chain(progress.pending.first());
+            let sent = sent.map(|&n| EntryId(key(record.batches[n].request_id)));
+            if let Some(id) = self.own.first_of(sent)? {
+                if let Some(rejected) = self.own.again(self.link, self.output, id).await? {
+                    return self.over(run, revoked, rejected).map(Some);
+                }
+                continue;
+            }
+            match progress.next {
+                Preparation::Ready(prepared) => {
+                    let entry = prepared.entry();
+                    if let Some(next) = record.batches.get(run.batches().len()) {
+                        self.found.in_time()?;
+                        run.record(kept(next))?;
+                        revoked.parts[prepared.index].state = PENDING;
+                        self.output.table(revoked.table().value());
+                    }
+                    let (key, request) = (entry.key(), entry.encode());
+                    // They are in the request, and in the journal's entry from here on.
+                    record.batches[prepared.index].frames = None;
+                    drop(prepared);
+                    let settled = self.own.commit(self.link, self.output, key, request, None);
+                    if let Some(rejected) = settled.await? {
+                        return self.over(run, revoked, rejected).map(Some);
+                    }
+                }
+                Preparation::Waiting(_) => {
+                    let why = "a batch waits for operations that this store does not have, and its request was given up, so nobody can send it again";
+                    return Err(Failure::stuck("RequestWaiting", why, &run.path()).into());
+                }
+                Preparation::Rejected(receipt) => {
+                    let ReceiptState::Rejected { code, .. } = receipt.state else {
+                        unreachable!("a commit is no rejection")
+                    };
+                    if self.own.gave(EntryId(receipt.key)) {
+                        return self.over(run, revoked, Failure::refused(&code)).map(Some);
+                    }
+                    run.end()?;
+                    return Ok(None);
+                }
+                Preparation::Complete(_) => {
+                    run.end()?;
+                    return Ok(Some(revoked));
+                }
+            }
+        }
+    }
+
+    /// A rejected batch ends its action, once its result was given (D101).
+    fn over(
+        &mut self,
+        run: CutRun,
+        mut revoked: Revoked,
+        rejected: Failure,
+    ) -> Result<Revoked, End> {
+        // The rest will not be sent, so only what is done is still true.
+        revoked.parts.retain(|part| part.state == COMMITTED);
+        self.output.table(revoked.table().value());
+        run.end()?;
+        revoked.rejected = Some(rejected);
+        Ok(revoked)
+    }
+
+    /// Why a recorded action cannot go on.
+    fn unread(&mut self, error: EntryError, run: &CutRun) -> End {
+        let stuck = match &error {
+            EntryError::JournalCorrupt => Some((
+                "JournalCorrupt",
+                "the store's answer about a batch does not fit its record",
+            )),
+            EntryError::Read(CutError::UnknownBase(_)) => Some((
+                "UnknownBase",
+                "the store does not have every operation of the version at which this revocation began",
+            )),
+            _ => None,
+        };
+        match stuck {
+            Some((code, why)) => Failure::stuck(code, why, &run.path()).into(),
+            None => self.unsigned(error),
+        }
+    }
+
+    /// The final check, and the end of the command.
+    fn finished(&mut self, device: SignerKey, revoked: Revoked) -> Answer {
+        let covered = &revoked.grants;
+        let device = Device {
+            key: device,
+            covered,
+        };
+        let left = self.left(&device);
+        let (table, mut lines) = (revoked.table(), revoked.lines());
+        let table = match &left {
+            Ok(left) => {
+                lines.extend(left.lines());
+                let table = table.put("outside", &left.outside);
+                table.put("journal", &left.journal).value()
+            }
+            Err(_) => table.value(),
+        };
+        // It failed only if nobody says it: the revocation itself is settled.
+        if left.is_ok() || revoked.rejected.is_some() {
+            let outcome = match revoked.rejected {
+                Some(_) => Outcome::Refused,
+                None => Outcome::Done,
+            };
+            self.output.concluded(outcome);
+        }
+        self.output.table(Json(table.to_json()));
+        self.output.people(|out| {
+            let mut lines = lines.iter();
+            lines.try_for_each(|said| writeln!(out, "{}", line(said)))
+        })?;
+        match (revoked.rejected, left) {
+            (None, Ok(_)) => Ok(Some(Box::new(table))),
+            (None, Err(why)) => Err(why.unchecked().into()),
+            (Some(rejected), Ok(_)) => Err(rejected.into()),
+            (Some(rejected), Err(why)) => Err(rejected.also(&why.unchecked().text).into()),
+        }
+    }
+
+    /// Look for what the device has left. After a lost connection all of it is done again:
+    /// the journal can be another by then.
+    fn left(&mut self, device: &Device<'_>) -> Result<Left, Failure> {
+        let place = &self.found.place;
+        let here = |head: &Head| self.found.has(Some(head));
+        let Own {
+            journal, action, ..
+        } = &mut self.own;
+        let grants = |head: &Head| action.role(head) == Some(Role::Revocation);
+        let mut lost = String::new();
+        for _ in 0..=RESTARTS {
+            let looked = open(self.found)
+                .map_err(|error| Unchecked::Store(error.into()))
+                .and_then(|store| left(journal, grants, here, &store, store.key(), device));
+            match looked {
+                Ok(left) => return Ok(left),
+                Err(Unchecked::State(error)) => return Err(error.into()),
+                Err(Unchecked::Store(error)) if is_lost(&error) => lost = error.to_string(),
+                Err(Unchecked::Store(error)) => {
+                    return Err(Failure::unsigned(error, place.real(), place.repo, true));
+                }
+            }
+        }
+        Err(Failure::unanswered(&lost))
+    }
+}
+
+/// Whether a new connection may give the answer.
+fn is_lost(error: &EntryError) -> bool {
+    let (EntryError::Store(SeamError::Host(error))
+    | EntryError::Read(CutError::Seam(SeamError::Host(error)))) = error
+    else {
+        return false;
+    };
+    let ends = |refusal: &Refusal| ends(Ok(refusal)).is_some();
+    match error {
+        HostError::Connection(_) => true,
+        HostError::Refused(refusal) => ends(refusal),
+        _ => false,
+    }
+}
+
+/// What the journal keeps of a batch.
+fn kept(batch: &BatchRecord) -> Batch {
+    Batch {
+        request_id: batch.request_id,
+        digest: batch.digest,
+        grants: batch.grants.clone(),
+        start: batch.start,
+        end: batch.end,
+    }
+}
+
+/// The same read back. Its frames are signed again if they are needed.
+fn recorded(batch: &Batch) -> BatchRecord {
+    BatchRecord {
+        request_id: batch.request_id,
+        digest: batch.digest,
+        grants: batch.grants.clone(),
+        frames: None,
+        start: batch.start,
+        end: batch.end,
+    }
+}
+
+/// How far the action is. The first `sent` batches are in the journal.
+fn parts(record: &ActionRecord, progress: &Progress, sent: usize) -> Vec<Part> {
+    let planned = record.batches.iter().enumerate().map(|(n, batch)| Part {
+        grants: batch.grants.clone(),
+        state: match n {
+            _ if progress.done.contains(&n) => COMMITTED,
+            _ if n < sent => PENDING,
+            _ => UNSENT,
+        },
+    });
+    let unsent = progress.unsent.iter().map(|grants| Part {
+        grants: grants.clone(),
+        state: UNSENT,
+    });
+    planned.chain(unsent).collect()
+}

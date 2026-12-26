@@ -168,11 +168,16 @@ pub fn waited<T: Send + 'static>(
     }
 }
 
-/// Ask for a typed `yes`, in one line. `None` without a terminal.
-pub fn confirmed(question: &str) -> io::Result<Option<bool>> {
+/// Show these lines, and ask for a typed `yes`. `None` without a terminal.
+pub fn confirmed(lines: &[String]) -> io::Result<Option<bool>> {
     let Some(mut terminal) = Terminal::open()? else {
         return Ok(None);
     };
-    let question = format!("{}\nType yes to go on: ", output::line(question));
+    let mut question = String::new();
+    for line in lines {
+        question.push_str(&output::line(line));
+        question.push('\n');
+    }
+    question.push_str("Type yes to go on: ");
     Ok(Some(*terminal.ask(&question, None)? == b"yes\n"))
 }

@@ -11,7 +11,9 @@ use crate::{
     },
     init::{Locations, Presented, trusted_descriptor},
     paper_card::PaperCard,
-    root_file, state,
+    root_file,
+    root_payload::RootPayload,
+    state,
 };
 use deve_ledger::Descriptor;
 use std::{cell::Cell, fs::File, io::Write, path::PathBuf, time::Instant};
@@ -27,6 +29,24 @@ fn found(place: Place) -> Result<(Found, Option<Instant>), Failure> {
     )?;
     let until = found.until.map(|until| until.into_std());
     Ok((found, until))
+}
+
+/// The root of a repository that is known, from its file.
+pub fn unlocked(
+    found: &Found,
+    key: &RootFile,
+    until: Option<Instant>,
+) -> Result<RootPayload, Failure> {
+    let (_, descriptor) = descriptor(found)?;
+    let why = Cell::new(None);
+    let mut ask = |new| {
+        key.ask(new, until)
+            .map_err(|error| why.set(Some(error)))
+            .ok()
+    };
+    let (repo, options) = (found.place.repo, key.options(until));
+    let opened = root_file::open_known(&key.path, repo, descriptor, &mut ask, options);
+    opened.map_err(|error| why.take().unwrap_or_else(|| error.into()))
 }
 
 /// The descriptor in the configuration of the store, if it is there.
@@ -98,23 +118,13 @@ pub fn card(output: &mut Output<'_>, place: Place, key: RootFile, to: Option<Fil
         check_terminal(card::WHAT)?;
     }
     let (found, until) = found(place)?;
-    let (_, descriptor) = descriptor(&found)?;
-    let repo = found.place.repo;
-    let why = Cell::new(None);
-    let mut ask = |new| {
-        key.ask(new, until)
-            .map_err(|error| why.set(Some(error)))
-            .ok()
-    };
-    let options = key.options(until);
-    let opened = root_file::open_known(&key.path, repo, descriptor, &mut ask, options);
-    let root = opened.map_err(|error| why.take().unwrap_or_else(|| error.into()))?;
-    let card = PaperCard::encode(&root);
+    let card = PaperCard::encode(&unlocked(&found, &key, until)?);
     let presented = match to {
         Some(mut to) => card::give(&card, &mut to)?,
         None => card::show(&card, until)?,
     };
-    checked(output, repo, matches!(presented, Presented::Verified(_)))
+    let verified = matches!(presented, Presented::Verified(_));
+    checked(output, found.place.repo, verified)
 }
 
 /// Compare the card on paper with the configuration of the store.

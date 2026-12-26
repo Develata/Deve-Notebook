@@ -248,6 +248,13 @@ impl HostStore {
     }
 }
 
+impl HostStore {
+    /// The device key that the session is bound to. What is sent here was created under it.
+    pub fn key(&self) -> SignerKey {
+        self.key
+    }
+}
+
 impl IdentityStore for HostStore {
     fn repo(&self) -> RepoId {
         self.repo
@@ -602,8 +609,29 @@ async fn admitted(client: &mut Peer, grant: OpId) -> Result<bool, SeamError> {
     }
 }
 
+/// Whether a grant to this key is revoked at the tip.
+pub(crate) async fn revoked(
+    client: &mut Peer,
+    grantee: SignerKey,
+    grant: OpId,
+) -> Result<bool, CutError> {
+    let cut = cut(client, &Cut::Tip, Grants::Key(grantee)).await?;
+    match cut.grants.iter().find(|found| found.id == grant) {
+        Some(found) => Ok(!found.revocations.is_empty()),
+        None => Err(HostError::Protocol("the listing does not have the grant").into()),
+    }
+}
+
 /// N9's read over the wire: the same accumulator as the ledger's own.
 async fn author(client: &mut Peer, key: SignerKey) -> Result<AuthorRead, SeamError> {
+    Ok(author_rows(client, key).await?.read())
+}
+
+/// What decides the default author of a key at the tip.
+pub(crate) async fn author_rows(
+    client: &mut Peer,
+    key: SignerKey,
+) -> Result<AuthorRows, SeamError> {
     let listed = match listing(client, &Cut::Tip, Some(key), true).await {
         Ok(listed) => listed,
         Err(CutError::Seam(error)) => return Err(error),
@@ -618,5 +646,5 @@ async fn author(client: &mut Peer, key: SignerKey) -> Result<AuthorRead, SeamErr
     for grant in listed.revocations.into_values() {
         rows.push(AuthorRow::Revocation { grant });
     }
-    Ok(rows.read())
+    Ok(rows)
 }

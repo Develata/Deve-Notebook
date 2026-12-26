@@ -1,7 +1,11 @@
 //! The commands that need the root key.
 
-use super::{at_host, digits32, directory, flag, group, optional, pin, placed, required};
-use crate::cli::error::Failure;
+use super::{
+    at_host, digits32, directory, flag,
+    govern::{self, Sign},
+    group, optional, pin, placed, required,
+};
+use crate::{cli::error::Failure, session::Version};
 use clap::{Arg, ArgGroup, ArgMatches, Command as Clap, value_parser};
 use deve_ledger::MAX_LABEL_LEN;
 use deve_model::RepoId;
@@ -57,6 +61,17 @@ pub enum Owner {
     },
     /// Check a card on paper.
     Drill,
+    /// Sign who may write.
+    Govern {
+        /// The root file.
+        key: Key,
+        /// What is signed.
+        sign: Sign,
+        /// `--at`, else the newest.
+        at: Version,
+        /// The answer to the re-run guard's question (S2 §1.8).
+        new_action: bool,
+    },
 }
 
 /// What a root is restored from.
@@ -118,7 +133,7 @@ pub fn owner(group: &str, name: &str, args: &ArgMatches) -> Result<Option<Owner>
         },
         ("root", "card") => Owner::Card { key: key(), card },
         ("root", "drill") => Owner::Drill,
-        _ => return Ok(None),
+        _ => return govern::govern(group, name, args, key),
     }))
 }
 
@@ -135,7 +150,7 @@ fn file(name: &'static str) -> Arg {
 }
 
 /// `--root` and what opens it.
-fn with_key(command: Clap) -> Clap {
+pub(super) fn with_key(command: Clap) -> Clap {
     command
         .arg(
             file("root")
@@ -160,7 +175,7 @@ fn card() -> Arg {
 }
 
 /// A label of an author or of a device, within the bound of its field.
-fn label(name: &'static str) -> Arg {
+pub(super) fn label(name: &'static str) -> Arg {
     let read = |text: &str| match text.len() <= MAX_LABEL_LEN {
         true => Ok(text.to_owned()),
         false => Err(format!("a label has at most {MAX_LABEL_LEN} bytes")),

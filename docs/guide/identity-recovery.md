@@ -12,18 +12,26 @@ Verify the repository's `RepoId` through an independent channel first. Keep the 
 | Restore from a paper card | `deve root restore --store DIR --repo REPO --root NEW --card` |
 | Show the card again | `deve root card --store DIR --root FILE` |
 | The drill | `deve root drill --store DIR` |
+| Give a device rights | `deve grant --store DIR --root FILE --device KEY --author PERSON:person:NAME --author new:external_editor --caps text,tree,undo_own,undo_any,anchor --label DEVICE` |
+| Revoke every right of a device | `deve revoke device KEY --store DIR --root FILE` |
+| Revoke one grant | `deve revoke grant GRANT --store DIR --root FILE` |
+| Which grants there are | `deve identity grants --store DIR`, with `--grantee KEY` for one device |
 
 - `REPO` is the `RepoId` that you know from an independent source. `FILE` and `NEW` must lie outside the store and outside the state root (`~/.deve`, or `--state-dir`).
 - Passphrases and the card are asked for on the terminal. A script gives a passphrase with `--passphrase-fd N` (`--from-passphrase-fd N` for a backup's), and takes the card of `init` with `--card-fd N`.
 - An `init` that was stopped is run again with the same arguments. It never makes a second first grant.
+- `KEY` is a device's whole public key. `deve init --adopt` prints it on that device. `PERSON` is the `ActorId` that the person has already, or `new` for somebody who has none.
+- `grant` shows whom it is for and what it lets them do, and signs after a `yes`. A script with `--json` is not asked.
+- A `grant` or a `revoke` that was stopped is run again with the same arguments. It then gives the result of the first one, and stops. Run it once more only if you want another.
+- `revoke device` is one request or none. If a device has too many grants for one, it says `RevocationTooLarge`, and `--batch` revokes them in parts. Until it ends, the device keeps the rest of its rights. A stopped one goes on when it is run again.
 
 ## Lost machine
 
 1. Retrieve a closed or consistent ledger backup from an independent source. Restore it to the target store directory. If the original configuration survives and contains `init.request`, keep the store directory's real path as recorded there.
 2. Restore the root file in a trusted directory on the new machine. For a file backup, use §A's file restore operation with a source file in another directory. Supply its original passphrase, the independently verified `RepoId` and the passphrase for the new file. For a paper card, supply the version, all 24 words, the nonce and the printed `RepoId`. Also supply the independently verified `RepoId` and a new passphrase. Keep the source file. If the destination holds another identity, choose a new destination.
 3. Run `init` in adopt mode with the trusted `RepoId`. It publishes the trusted pin and descriptor, then reaches the repository's host over the restored ledger, starting one if none runs. It returns the local device's public key, whether it has a live grant, and the author it can bind. If the old configuration still holds `init.request`, it also returns the first grant's person ID and operation ID and whether that grant is admitted, or says that the record could not be read. Verify a known operation and its original request receipt.
-4. If the device key was also lost, verify the new device's public-key fingerprint through an independent channel. Find your original person `ActorId` in the restored ledger's admitted grants. If there are several candidates, the owner verifies the ID. Use the root key to grant the new device access under the same person ID, and under a new external editor for the edits that are made in its files. Revoke every live grant of the lost device at the chosen cut. Check the warning at a new cut and handle any live grants issued outside the original cut.
-5. Submit a write with the new device and verify the receipt in its namespace. In explicit batch mode, grants remain live until revoked. Resume with the original action record.
+4. If the device key was also lost, verify the new device's public-key fingerprint through an independent channel. Find your original person `ActorId` in the restored ledger's admitted grants. If there are several candidates, the owner verifies the ID. Use the root key to grant the new device access under the same person ID, and under a new external editor for the edits that are made in its files. Revoke every live grant of the lost device with `deve revoke device`. It ends with a look at what that device has left: revoke each grant that it names with `deve revoke grant`, and settle each request that it names before you revoke the device again.
+5. Submit a write with the new device and verify the receipt in its namespace. If you revoked in parts with `--batch`, check that the command ended: until then some grants are live.
 
 If you have only the paper card or the root file, you can confirm that the identity was recovered and the history is still missing. Keep what you have and look for a ledger backup.
 

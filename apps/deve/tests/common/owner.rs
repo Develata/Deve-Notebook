@@ -5,7 +5,9 @@ use super::{
     Fixture, WAIT,
     cli::{at_terminal, in_places, root, said, terminal},
     host::grant::{grant_op, signed},
-    writes::{Told, heard},
+    killed::killed_with,
+    reads::Peer,
+    writes::{Told, end_host, files, heard},
 };
 use deve_app::{
     identity_store::Entry, paper_card::PaperCard, root_file, root_payload::RootPayload, state,
@@ -13,13 +15,15 @@ use deve_app::{
 use deve_ledger::store::{ReceiptState, Settlement, codec::RequestKey};
 use deve_model::{
     Op, OpId, RepoId, SignerKey,
-    request::record_checksum,
-    wire::{self, At, Call, EntrySubmit, Frames, IdentityGrants, Reply},
+    json::Encode,
+    request::{RequestV1, record_checksum},
+    wire::{self, At, Call, EntrySubmit, Frames, GrantPayload, IdentityGrants, Reply},
 };
 use deve_protocol::client::{Client, Response};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     fs,
     io::{self, Read, Write},
     os::{fd::AsRawFd, unix::process::CommandExt},
@@ -27,7 +31,12 @@ use std::{
     process::Command,
     sync::mpsc,
     thread,
+    time::Duration,
 };
+
+/// A hang guard for a whole test whose commands derive the root file's key, once for each
+/// step at which they are killed: production scrypt, and many of them at once.
+pub const LONG: Duration = Duration::from_secs(300);
 
 pub const PASS: &str = "public-cli-owner-test";
 
@@ -127,6 +136,125 @@ pub fn initialize(f: &Fixture, args: &[&str]) -> Told {
     let told = tells(command);
     drop(card);
     told
+}
+
+/// A repository that `init` made, whose host is gone, and the result of that `init`.
+pub async fn founded() -> (Fixture, Value) {
+    let f = Fixture::empty();
+    seal_root(&f);
+    let told = initialize(&f, &[]);
+    assert_eq!(told.exit, 0, "{told:?}");
+    end_host(&f).await;
+    (f, told.last["result"].clone())
+}
+
+/// `grant` or `revoke`, as a script runs it.
+pub fn signs(f: &Fixture, words: &[&str], args: &[&str]) -> Told {
+    let mut command = owner(f, words, args);
+    with_passphrase(&mut command);
+    tells(command)
+}
+
+/// The same in a process that ends at one of its steps. Gives the step, or its exit code.
+/// Its standard output is in the file `out`.
+pub fn killed_signing(
+    f: &Fixture,
+    words: &[&str],
+    args: &[&str],
+    stop: impl ToString,
+) -> Result<String, u8> {
+    let mut line = owner(f, words, args);
+    line.args(["--json", "--passphrase-fd", "100"]);
+    let (mark, out) = (f.base.path().join("mark"), f.base.path().join("out"));
+    let _ = fs::remove_file(&mark);
+    killed_with(&line, stop, &mark, &out, |child| {
+        inherits(child, 100, holding(PASS));
+    })
+}
+
+/// The entries in the journal, beside what a killed publisher left there.
+pub fn waiting(f: &Fixture) -> Vec<String> {
+    let names = files(f, "journal").into_iter();
+    names
+        .filter_map(|name| name.strip_suffix(".req").map(str::to_owned))
+        .collect()
+}
+
+/// A device key of its own, and what a line says for it.
+pub fn device(number: u8) -> (SignerKey, String) {
+    let key = deve_ledger::public_key(&[number; 32]);
+    (key, id(key))
+}
+
+/// A value as programs get it, without its quotes.
+pub fn id(value: impl Encode) -> String {
+    value.to_json().trim_matches('"').to_owned()
+}
+
+/// What the ledger says of a device, by a raw client: its grants, and what revokes each.
+pub async fn rights(f: &Fixture, device: SignerKey) -> BTreeMap<OpId, Vec<OpId>> {
+    let mut peer = peer(f).await;
+    let mut rights = BTreeMap::<_, Vec<_>>::new();
+    let mut page = None;
+    let mut seen = HashSet::new();
+    loop {
+        let call = Call::IdentityGrants(IdentityGrants {
+            at: At::Tip,
+            grantee: Some(device),
+            page: page.clone(),
+        });
+        let Response::Result(Reply::IdentityGrants(answer)) = peer.call(&call).await.unwrap()
+        else {
+            panic!("expected grants")
+        };
+        for row in &answer.rows {
+            match &row.payload {
+                GrantPayload::Grant(_) => {
+                    rights.entry(row.op_id).or_default();
+                }
+                GrantPayload::Revocation(of) => {
+                    rights.entry(of.grant).or_default().push(row.op_id);
+                }
+            }
+        }
+        let Some(next) = answer.next.clone() else {
+            return rights;
+        };
+        assert!(seen.insert(next.to_json()), "the same page twice");
+        page = Some(next);
+    }
+}
+
+/// The grants of a device that nothing revokes.
+pub async fn live(f: &Fixture, device: SignerKey) -> Vec<OpId> {
+    let rights = rights(f, device).await.into_iter();
+    rights
+        .filter_map(|(grant, revoked)| revoked.is_empty().then_some(grant))
+        .collect()
+}
+
+/// A raw client of whichever host serves `f`.
+pub async fn peer(f: &Fixture) -> Peer {
+    let io = tokio::net::UnixStream::connect(f.socket()).await.unwrap();
+    let limits = deve_protocol::limits::HostLimits::default();
+    let mut peer = Peer::connect(io, &limits, f.repo, f.instance())
+        .await
+        .unwrap();
+    peer.call(&super::host::hello()).await.unwrap();
+    peer
+}
+
+/// Every operation of a ledger that no host holds.
+pub fn ledger(f: &Fixture) -> BTreeMap<OpId, Op> {
+    let store = f.open();
+    let read = store.test_read().unwrap();
+    let ops = read.ops().unwrap().into_iter();
+    let ops = ops
+        .map(|(id, _)| (id, read.op(&id).unwrap().unwrap()))
+        .collect();
+    drop(read);
+    store.close().unwrap();
+    ops
 }
 
 /// `init --recover-rejected`.
@@ -271,13 +399,30 @@ impl Paper {
 /// is known to do: the real one is told of a frame that is none.
 pub fn reject(f: &Fixture, record: &str) {
     let entry = frozen_entry(&fs::read(configuration(f).join(record)).unwrap());
-    let mut store = f.open();
     let key = RequestKey {
         creating_key: entry.creating_key,
         request_id: entry.request_id,
     };
-    let clock = &|| Some(1);
-    let settled = store.settle_signed_entry(key, entry.repo, entry.digest, &[b"bad frame"], clock);
+    reject_request(f, key, entry.digest);
+}
+
+/// Commit an entry of the root key without the CLI. No host runs.
+pub fn commit(f: &Fixture, request_id: [u8; 16], frames: &[&[u8]]) {
+    let key = RequestKey {
+        creating_key: f.key(),
+        request_id,
+    };
+    let digest = RequestV1::signed_entry(f.repo, frames).unwrap().digest();
+    let mut store = f.open();
+    let settled = store.settle_entry(key, f.repo, digest, frames, &|| Some(1));
+    assert!(matches!(settled.unwrap(), Settlement::Receipt(_)));
+    store.close().unwrap();
+}
+
+/// The same of any signed entry that no host was sent.
+pub fn reject_request(f: &Fixture, key: RequestKey, digest: [u8; 32]) {
+    let (mut store, clock) = (f.open(), &|| Some(1));
+    let settled = store.settle_signed_entry(key, f.repo, digest, &[b"bad frame"], clock);
     assert!(matches!(
         settled.unwrap(),
         Settlement::Receipt(receipt) if matches!(receipt.state, ReceiptState::Rejected { .. })

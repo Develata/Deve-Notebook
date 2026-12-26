@@ -9,8 +9,6 @@ use super::{
     format::{Fields, Hashed, Name, ReadError, most},
 };
 use crate::state::StateError;
-#[cfg(test)]
-use crate::test_support::checkpoint;
 use deve_model::{Frontier, IntentId, OpId, RepoId, RevocationReason, SignerKey};
 use sha2::{Digest, Sha256};
 use std::{
@@ -18,6 +16,13 @@ use std::{
     io::{self, BufReader, BufWriter, Read, Write},
     path::PathBuf,
 };
+
+fn checkpoint(_stage: &str) {
+    #[cfg(test)]
+    crate::test_support::checkpoint(_stage);
+    #[cfg(feature = "testkit")]
+    crate::steps::reached(_stage);
+}
 
 /// Why a run cannot begin or continue an action.
 #[derive(Debug, thiserror::Error)]
@@ -204,7 +209,9 @@ impl Journal<'_> {
             },
             _ => self.entries.failed(&name)(error).into(),
         })?;
+        checkpoint("cut-linked");
         self.entries.sync()?;
+        checkpoint("cut-synced");
         let run = CutRun {
             folder: self.entries.again()?,
             cut,
@@ -299,6 +306,11 @@ impl CutRun {
         &self.batches
     }
 
+    /// The cut file. Whoever removes it ends the action by hand.
+    pub fn path(&self) -> PathBuf {
+        self.folder.at(&Name::Cut(self.action))
+    }
+
     fn name(&self, k: u32) -> Name {
         Name::Batch(self.action, self.checksum, k)
     }
@@ -325,7 +337,9 @@ impl CutRun {
             publication.link(&name.file())
         };
         write().map_err(folder.failed(&name))?;
+        checkpoint("batch-linked");
         folder.sync()?;
+        checkpoint("batch-synced");
         self.batches.push(batch);
         Ok(())
     }
@@ -335,10 +349,8 @@ impl CutRun {
     pub fn end(self) -> Result<(), CutError> {
         let (folder, name) = (&self.folder, Name::Cut(self.action));
         files::unlink(&folder.directory, &name.file()).map_err(folder.failed(&name))?;
-        #[cfg(test)]
         checkpoint("cut-removed");
         folder.sync()?;
-        #[cfg(test)]
         checkpoint("cut-gone");
         // By now another run may have begun a new action, whose records these are not.
         self.remove_batches(|cut| cut == self.checksum)
@@ -359,7 +371,6 @@ impl CutRun {
         let folder = &self.folder;
         for name in self.records(which)? {
             files::unlink(&folder.directory, &name.file()).map_err(folder.failed(&name))?;
-            #[cfg(test)]
             checkpoint("batch-removed");
         }
         Ok(())

@@ -15,7 +15,7 @@ use crate::{
         self, EntryId, Head, Journal, Listed, Patience, Want,
         step::{self, Answer as Judged, Open, Role, Unsendable},
     },
-    session::{Heard, Link, Stopped, Worked},
+    session::{Beside, Heard, Link, Stopped, Worked},
     state::{StateError, StateRoot},
 };
 use deve_model::wire::ReceiptState;
@@ -281,7 +281,12 @@ impl Work<'_, '_> {
                 }
                 step::End::Settled(_) => {
                     let heard = worked.heard.as_ref().expect("it has a receipt");
-                    if !give(self.output, &work, heard, None, true, true) {
+                    let entry = work.entry().expect("it was asked about");
+                    let beside = Beside {
+                        draft: None,
+                        revoked: self.link.revoked(entry, heard).await,
+                    };
+                    if !give(self.output, &work, heard, &beside, true, true) {
                         return Err(self.output.not_given());
                     }
                     refused = refused.or_else(|| rejected(heard));

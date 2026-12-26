@@ -4,8 +4,11 @@
 use super::{super::output::Object, Failure};
 use crate::{
     drill::DrillError,
+    entries::EntryError,
     identity_ipc::HostError,
+    identity_store::{CutError, SeamError},
     init::{InitError, Locations},
+    journal,
     paper_card::{CardError, RestoreError},
     root_file::{FileRestoreError, IdentityConflict, InitRootError, RootFileError},
     root_payload::PayloadError,
@@ -150,6 +153,119 @@ impl Failure {
         }
     }
 
+    /// Why nothing was signed. `at_tip`: the newest version was read. What did not fit one
+    /// operation is kept by the caller.
+    pub fn unsigned(error: EntryError, store: &Path, repo: RepoId, at_tip: bool) -> Self {
+        let text = error.to_string();
+        match error {
+            EntryError::BaseNotRepresentable(draft) => {
+                RootSignError::BaseNotRepresentable(Box::new(draft.detail)).into()
+            }
+            EntryError::NotAGrantAtCut => Self::new(
+                "NotAGrantAtCut",
+                "this ID is of no grant that the version has: `deve identity grants` lists them",
+            ),
+            EntryError::RevocationTooLarge {
+                bytes,
+                limit,
+                grants,
+            } => {
+                let hint = (grants > 1).then_some("--batch");
+                let detail = Object::new()
+                    .put("bytes", &bytes)
+                    .put("limit", &limit)
+                    .put("grants", &(grants as u64))
+                    .put("hint", &hint);
+                Self {
+                    detail: Some(detail.value().to_json()),
+                    ..Self::new(
+                        "RevocationTooLarge",
+                        match hint {
+                            Some(_) => format!(
+                                "{grants} grants take a request of {bytes} bytes, and the host takes {limit}: nothing was sent. With --batch they are revoked in parts"
+                            ),
+                            None => format!(
+                                "the revocation of one grant takes a request of {bytes} bytes, and the host takes {limit}: it was not sent"
+                            ),
+                        },
+                    )
+                }
+            }
+            EntryError::RepositoryMismatch => Self::new(
+                "RepositoryMismatch",
+                "the root file is another repository's",
+            ),
+            EntryError::NoGovernanceHead if at_tip => Self::not_initialized(),
+            EntryError::NoGovernanceHead => Self::new(
+                Code::NotInitialized.name(),
+                "the version of --at has no grant yet",
+            ),
+            EntryError::Sign(error) => error.into(),
+            EntryError::Read(CutError::UnknownBase(_)) => Self::new(
+                Code::UnknownBase.name(),
+                "the store does not have every operation of this version",
+            ),
+            EntryError::Read(CutError::Seam(error)) | EntryError::Store(error) => {
+                Self::seam(error, store, repo)
+            }
+            EntryError::Request(_) => Self::too_large(crate::cli::write::request_limit()),
+            EntryError::JournalCorrupt => Self::new("JournalCorrupt", text),
+            EntryError::Random => Self::random(text),
+        }
+    }
+
+    /// Why a read that belongs to a signature has no answer.
+    pub fn seam(error: SeamError, store: &Path, repo: RepoId) -> Self {
+        match error {
+            SeamError::Store(error) => error.into(),
+            SeamError::Host(HostError::ForeignKey) => Self::new(
+                "JournalKeyUnavailable",
+                "the request was made under another device key, which is not here",
+            ),
+            SeamError::Host(error) => Self::host(error, store, Some(repo)),
+        }
+    }
+
+    /// No connection lasted for a question that is no request's.
+    pub fn unanswered(why: &str) -> Self {
+        Self::new(
+            "RequestUnanswered",
+            format!("the host gave no answer after three reconnections: {why}"),
+        )
+    }
+
+    /// The final check of a revocation could not be finished, for this reason.
+    pub fn unchecked(self) -> Self {
+        let why = "whether the device has other rights left is not known, so run the command again";
+        self.also(why)
+    }
+
+    /// The same failure, which says one more thing.
+    pub fn also(mut self, more: &str) -> Self {
+        let said = match self.start.as_mut().and_then(|start| start.hint.as_mut()) {
+            Some(hint) => hint,
+            None => &mut self.text,
+        };
+        said.push_str(". ");
+        said.push_str(more);
+        self
+    }
+
+    /// The host rejected a request under this code.
+    pub fn refused(code: &str) -> Self {
+        Self::new(code, "the host rejected the request")
+    }
+
+    /// Something about the record of a revocation in parts, which only its owner can end.
+    pub fn stuck(code: &str, why: &str, cut: &Path) -> Self {
+        Self::new(
+            code,
+            format!(
+                "{why}: remove {cut:?} to end this action, and the next run with --batch begins a new one with what is still granted"
+            ),
+        )
+    }
+
     /// Any answer about the first request but its commit.
     fn settlement(settlement: Settlement) -> Self {
         let refused = |error: wire::Error<'_>| Self::call(CallError::Refused(error.into()));
@@ -173,6 +289,28 @@ impl Failure {
                 "the endpoint's host serves another repository",
             ),
             Settlement::EmptySignedEntry => unreachable!("a first request has one frame"),
+        }
+    }
+}
+
+impl From<journal::cut::CutError> for Failure {
+    fn from(error: journal::cut::CutError) -> Self {
+        use journal::cut::CutError as Cut;
+        match error {
+            Cut::InFlight { path } => Self::in_flight(&format!("{path:?}")),
+            Cut::Corrupt { path } => {
+                // The record of a batch begins with the name of its cut file.
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let action = name.split(['-', '.']).next().unwrap_or_default();
+                Self::stuck(
+                    "JournalCorrupt",
+                    &format!(
+                        "{path:?} is damaged or missing, or the recorded revocation has another --reason"
+                    ),
+                    &path.with_file_name(format!("{action}.cut")),
+                )
+            }
+            Cut::State(error) => error.into(),
         }
     }
 }

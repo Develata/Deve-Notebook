@@ -6,9 +6,10 @@ use super::{CallError, Client, Place, Refusal, Start, Version, pages, start};
 use crate::{
     device::{DeviceKey, DeviceKeyError, Domain, KeyStore},
     drafts::{Cutter, Draft, Rejected},
+    identity_ipc,
     journal::{
-        Entry, Form, Rejection, Reply, Status, Want, Work,
-        step::{End, Open, Unsendable},
+        Entry, Form, GRANT, Rejection, Reply, Status, TargetKind, Want, Work,
+        step::{End, Open, Role, Unsendable},
     },
     launch::StartError,
     state::{self, LookupError, StateError},
@@ -49,6 +50,16 @@ pub enum Heard {
     Conflict,
     /// A refusal that is not recorded.
     Refused(Refusal),
+}
+
+/// What goes with a receipt that is given.
+#[derive(Debug, Default)]
+pub struct Beside {
+    /// Where the input of a rejected edit is. It is durable by now.
+    pub draft: Option<Draft>,
+    /// Of a `grant` that an earlier command made, and that committed: whether it is revoked
+    /// now, or why nobody can say.
+    pub revoked: Option<Result<bool, String>>,
 }
 
 /// Why a command has no host any more, or no answer. An entry that was worked on is as a
@@ -293,13 +304,13 @@ impl Link {
     }
 
     /// Do the whole work on an entry. `give` gets its result, once that is due, and says
-    /// whether it was given and flushed. The draft of a rejected edit comes with it, and is
-    /// durable by then. `file` is where the command itself had a whole text from.
+    /// whether it was given and flushed. `file` is where the command itself had a whole text
+    /// from.
     pub async fn work(
         &mut self,
         work: &mut Work<'_>,
         file: Option<&Path>,
-        mut give: impl FnMut(&Work<'_>, &Heard, Option<&Draft>) -> bool,
+        mut give: impl FnMut(&Work<'_>, &Heard, &Beside) -> bool,
     ) -> Result<Worked, Stopped> {
         let (mut heard, mut missed) = (None, None);
         loop {
@@ -313,8 +324,14 @@ impl Link {
                 } => self.page(entry, rejection, number).await,
                 Want::Give(_) => {
                     let heard = heard.as_ref().expect("it is a result of the host");
-                    let draft = self.draft(work, heard, file).await?;
-                    Ok(Answered::Given(give(work, heard, draft.as_ref())))
+                    let beside = Beside {
+                        draft: self.draft(work, heard, file).await?,
+                        revoked: match (work.role(), work.entry()) {
+                            (Role::Same, Some(entry)) => self.revoked(entry, heard).await,
+                            _ => None,
+                        },
+                    };
+                    Ok(Answered::Given(give(work, heard, &beside)))
                 }
                 Want::End(End::Open(Open::Unanswered)) if self.damaged.is_some() => {
                     let known = self.damaged.take().expect("just seen");
@@ -345,6 +362,35 @@ impl Link {
             };
             work.reply(reply)?;
         }
+    }
+
+    /// Whether the grant that this entry made is revoked now: its receipt is true for its own
+    /// moment only (S2 §1.8). `None` if the entry made none. The receipt is given whatever
+    /// becomes of this.
+    pub async fn revoked(&mut self, entry: &Entry, heard: &Heard) -> Option<Result<bool, String>> {
+        let Heard::Receipt(receipt, _) = heard else {
+            return None;
+        };
+        let committed = matches!(receipt.state, wire::ReceiptState::Committed);
+        let target = entry.head.target.as_ref()?;
+        if entry.head.method != GRANT || !committed || target.kind != TargetKind::Grantee {
+            return None;
+        }
+        let grantee = SignerKey(target.id.as_slice().try_into().ok()?);
+        let grant = receipt.ops.first()?.op;
+        let until = self.until;
+        let read = async {
+            let client = self.client().await.map_err(|why| why.to_string())?;
+            let read = identity_ipc::revoked(client, grantee, grant).await;
+            read.map_err(|why| why.to_string())
+        };
+        let read = within(until, read).await;
+        let read = read.unwrap_or_else(|why| Err(why.to_string()));
+        if read.is_err() {
+            // It may be lost, so nobody uses it again.
+            self.connected = None;
+        }
+        Some(read)
     }
 
     /// Keep the input of an edit that was rejected.
@@ -560,7 +606,7 @@ enum Answered {
 
 /// Whether the host ends with what it said here, and then whether over damage. There is no
 /// other place that decides it.
-fn ends(said: Result<&Refusal, &Failure>) -> Option<bool> {
+pub(crate) fn ends(said: Result<&Refusal, &Failure>) -> Option<bool> {
     use ErrorCode::{CounterOverflow, StoreCorrupt, StoreIo, StoreStopped};
     match said {
         Err(Failure::Transport(Transport::PeerClosed { reason, .. })) => {

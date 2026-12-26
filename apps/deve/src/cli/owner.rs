@@ -2,12 +2,16 @@
 //! their user, and through what: the terminal, or a descriptor that the caller opened.
 
 mod card;
+mod govern;
 mod init;
+mod left;
+mod revoke;
 mod root;
 
 use super::{
     Env, Places,
     args::{Common, Key, Owner},
+    at_host,
     error::Failure,
     output::{Answer, Outcome, Output},
     prompt::{Terminal, line_of, waited},
@@ -33,6 +37,28 @@ pub fn run(
     common: Common,
     owner: Owner,
 ) -> Outcome {
+    let owner = match owner {
+        Owner::Govern {
+            key,
+            sign,
+            at,
+            new_action,
+        } => {
+            // As in `execute`: the number is claimed before anything is opened.
+            let key = match RootFile::claim(key) {
+                Ok(key) => key,
+                Err(failure) => {
+                    return Output::new(json, words, env.terminal, &mut env.out, &mut env.err)
+                        .failed(&failure);
+                }
+            };
+            let form = (json, words, began);
+            return at_host(env, form, common, async |found, link, output| {
+                govern::govern(found, link, output, key, (sign, at, new_action)).await
+            });
+        }
+        owner => owner,
+    };
     let mut output = Output::new(json, words, env.terminal, &mut env.out, &mut env.err);
     let place = Place {
         common,
@@ -90,6 +116,7 @@ fn execute(output: &mut Output<'_>, place: Place, owner: Owner) -> Answer {
             root::card(output, place, key, claim(CARD, card)?)
         }
         Owner::Drill => root::drill(output, place),
+        Owner::Govern { .. } => unreachable!("it goes over the store's host"),
     }
 }
 

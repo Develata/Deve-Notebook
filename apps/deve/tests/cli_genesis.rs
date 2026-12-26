@@ -11,7 +11,7 @@ use common::{
     killed::killed_with,
     mode,
     owner::{
-        PASS, configuration, frozen, frozen_entry, holding, inherits, initialize, owner,
+        LONG, PASS, configuration, frozen, frozen_entry, holding, inherits, initialize, owner,
         recover_rejected, reject, seal_root, tells, with_passphrase,
     },
     writes::{Told, end_host, heard, inside, inside_to, with_cli_within},
@@ -26,11 +26,7 @@ use std::{
         unix::{fs::PermissionsExt, process::CommandExt},
     },
     process::{Command, Stdio},
-    time::Duration,
 };
-
-/// A hang guard for tests that run `init` many times.
-const LONG: Duration = Duration::from_secs(300);
 
 #[test]
 fn cli_child() {
@@ -280,6 +276,15 @@ fn a_recovery_that_may_not_be_changes_nothing() {
                 None => fs::remove_file(dir.join(name)).unwrap(),
             }
             mode(&dir.join(good.keys().next().unwrap()), 0o600);
+        }
+        // A later record as the first, with none after it that could show it.
+        fs::remove_file(dir.join("init.recovery.1")).unwrap();
+        fs::write(dir.join("init.request"), &second).unwrap();
+        refused(&f, "InitRecordCorrupt", "a later record alone");
+        assert_eq!(initialize(&f, &[]).code(), "InitRecordCorrupt");
+        for (name, bytes) in &good {
+            fs::write(dir.join(name), bytes).unwrap();
+            mode(&dir.join(name), 0o600);
         }
         assert_eq!(records(&f), good);
 

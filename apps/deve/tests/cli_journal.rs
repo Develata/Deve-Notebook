@@ -919,8 +919,11 @@ fn an_entry_of_another_key_is_only_sent_under_that_key() {
         assert_eq!(told.earlier()["request"]["creating_key"], entry[..64]);
         let calls = seen.calls().split_off(before);
         let methods: Vec<_> = calls.iter().map(|call| &call["method"]).collect();
+        // Then whether it is revoked now, which any session may ask.
         let way = ["hello", "session.bind", "request.status", "entry.submit"];
-        assert_eq!(methods, way);
+        assert_eq!(methods[..4], way);
+        assert_eq!(methods[4..], ["hello", "identity.grants"]);
+        assert_eq!(told.settled[0]["revoked"], false);
         assert_eq!(calls[1]["params"]["key"], entry[..64]);
         tell(&with_old, &["request", "abandon"], &[&granted]);
 

@@ -369,7 +369,8 @@ fn the_users_own_file_is_the_draft_while_it_holds_the_text() {
             let action = action(f, "doc.edit", None, Some("/doc"));
             let mut work = journal.publish(&action, key, None, bytes).unwrap();
             let mut given = None;
-            let worked = link.work(&mut work, file, |_, _, draft| {
+            let worked = link.work(&mut work, file, |_, _, beside| {
+                let draft = beside.draft.as_ref();
                 given = draft.map(|draft| (draft.path.clone(), draft.holds));
                 true
             });

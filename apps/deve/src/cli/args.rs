@@ -2,9 +2,13 @@
 //! nobody.
 
 #[cfg(feature = "owner")]
+mod govern;
+#[cfg(feature = "owner")]
 mod owner;
 mod write;
 
+#[cfg(feature = "owner")]
+pub use govern::{CAPS, Granted, Sign};
 #[cfg(feature = "owner")]
 pub use owner::{Backup, Key, Owner};
 pub use write::{Act, Change, Input, New, Request, Write};
@@ -541,7 +545,7 @@ fn tree() -> Clap {
     let store = || directory("store").required(true);
     let deve = Clap::new("deve");
     #[cfg(feature = "owner")]
-    let deve = deve.subcommands(owner::tree());
+    let deve = deve.subcommands(owner::tree()).subcommands(govern::tree());
     deve.about("A self-hosted collaborative Markdown notebook")
         .subcommand_required(true)
         .arg_required_else_help(true)

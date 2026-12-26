@@ -10,12 +10,12 @@ use common::{
     cli::{at_terminal, everything, root, said},
     killed::killed_with,
     owner::{
-        PASS, Paper, asks, configuration, converse, forged_record, frozen, frozen_entry,
+        LONG, PASS, Paper, asks, configuration, converse, forged_record, frozen, frozen_entry,
         grant_rows, holding, inherits, initialize, owner, payload, root_path, script, scripted,
         seal_root, tells, with_card, with_passphrase,
     },
     until,
-    writes::{Lossy, Told, end_host, files, told, with_cli, with_cli_within},
+    writes::{Lossy, Told, end_host, files, told, with_cli_within},
 };
 use deve_app::{
     device::{DeviceKey, KeyStore},
@@ -38,15 +38,30 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// A hang guard for the tests that repeat a whole `init` many times.
-const LONG: Duration = Duration::from_secs(300);
-
 /// The screen is cleared with this.
 const CLEAR: &str = "\u{1b}[H\u{1b}[2J\u{1b}[3J";
 
 #[test]
 fn cli_child() {
     common::killed::child();
+}
+
+/// The script behind "usable" (`2.md`, "Goal and exit"), with the program of this build.
+#[test]
+fn cli_usable_notebook() {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/usable.sh");
+    let mut line = Command::new("bash");
+    let ended = line
+        .arg(script)
+        .env("DEVE", env!("CARGO_BIN_EXE_deve"))
+        .output();
+    let ended = ended.unwrap();
+    let said = String::from_utf8_lossy(&ended.stderr);
+    assert!(ended.status.success(), "{said}");
+    assert!(
+        said.ends_with("usable: created, edited, reopened and read\n"),
+        "{said}"
+    );
 }
 
 fn id(value: impl Encode) -> String {
@@ -83,7 +98,7 @@ fn committed(told: &Told, recovered: bool) -> &Value {
 /// `cli_init`: a person makes a root, copies the card, checks it, and writes.
 #[test]
 fn a_person_creates_a_repository_at_a_terminal() {
-    with_cli(async {
+    with_cli_within(LONG, async {
         let mut f = Fixture::empty();
         f.device = f.base.path().join("new-device");
         let mut card = 0;
@@ -214,7 +229,7 @@ impl Ids for Vec<OpId> {
 
 #[test]
 fn a_script_creates_a_repository_without_a_terminal() {
-    with_cli(async {
+    with_cli_within(LONG, async {
         let f = Fixture::empty();
         seal_root(&f);
         let labels = ["--person-label", "Ada", "--device-label", "desk"];
@@ -260,7 +275,7 @@ fn a_script_creates_a_repository_without_a_terminal() {
 /// `cli_local_refusals`: with nobody to ask, nothing is made.
 #[test]
 fn nobody_to_ask_changes_nothing() {
-    with_cli(async {
+    with_cli_within(LONG, async {
         let f = Fixture::empty();
         let before = everything(f.base.path());
         let repo = f.pin();
@@ -315,7 +330,7 @@ fn nobody_to_ask_changes_nothing() {
 /// `cli_card_refused`.
 #[test]
 fn a_refused_card_sends_nothing_and_is_shown_again() {
-    with_cli(async {
+    with_cli_within(LONG, async {
         let f = Fixture::empty();
         seal_root(&f);
         let with = |answers: Vec<(&'static str, String)>| {
@@ -352,7 +367,7 @@ fn a_refused_card_sends_nothing_and_is_shown_again() {
 /// that was killed once it had sent it. Or somebody else initializes the store.
 #[test]
 fn a_request_that_settles_while_the_card_is_shown() {
-    with_cli(async {
+    with_cli_within(LONG, async {
         for own in [true, false] {
             let f = Fixture::empty();
             seal_root(&f);
@@ -408,7 +423,7 @@ fn a_request_that_settles_while_the_card_is_shown() {
 /// frozen request of this one never counts.
 #[test]
 fn a_frozen_request_of_a_store_that_another_configuration_began() {
-    with_cli(async {
+    with_cli_within(LONG, async {
         let f = round();
         frozen(&f);
         let (record, aside) = (
@@ -450,7 +465,7 @@ fn another_first_grant(frame: &[u8]) -> Vec<u8> {
 /// `cli_init_adopt`, up to the grant that lets the new device write.
 #[test]
 fn a_restored_machine_adopts_its_repository() {
-    with_cli(async {
+    with_cli_within(LONG, async {
         let mut f = Fixture::empty();
         seal_root(&f);
         let first = initialize(&f, &[]);
@@ -678,7 +693,7 @@ fn two_inits_at_once_make_one_grant() {
 /// A lock that another process holds is waited for within the time that the user gives.
 #[test]
 fn the_time_of_init_is_bounded() {
-    with_cli(async {
+    with_cli_within(LONG, async {
         let f = round();
         frozen(&f);
         let lock = fs::File::open(configuration(&f).join(".init.lock")).unwrap();
@@ -728,7 +743,7 @@ fn the_time_of_init_is_bounded() {
 /// run again.
 #[test]
 fn an_init_whose_reply_is_lost_is_run_again() {
-    with_cli(async {
+    with_cli_within(LONG, async {
         for before in [true, false] {
             let mut f = Fixture::empty();
             f.create(Default::default());
@@ -759,7 +774,7 @@ fn an_init_whose_reply_is_lost_is_run_again() {
 /// Standard output is closed: the receipt cannot be given, and the next run gives it.
 #[test]
 fn an_init_whose_result_nobody_gets_fails() {
-    with_cli(async {
+    with_cli_within(LONG, async {
         for calls in 0..=4 {
             let f = round();
             let passphrase = holding(PASS).into_raw_fd().to_string();
@@ -782,7 +797,7 @@ fn an_init_whose_result_nobody_gets_fails() {
 /// `cli_key_file_codes`: what is wrong with a root file, a card or a place, and its code.
 #[test]
 fn each_failure_of_a_key_file_has_its_code() {
-    with_cli(async {
+    with_cli_within(LONG, async {
         let f = round();
         committed(&initialize(&f, &[]), false);
         end_host(&f).await;
@@ -920,6 +935,11 @@ fn each_failure_of_a_key_file_has_its_code() {
             inherits(&mut command, 100, holding(new));
             tells(command)
         };
+        for inside in [f.store.join("root.age"), root(&f).join("root.age")] {
+            let told = restore(&root_path(&f), &inside, &f.pin(), PASS, "another");
+            assert_eq!((told.exit, told.code()), (1, "KeyPathRefused"));
+            assert!(!inside.exists());
+        }
         let backups = dir.join("backups");
         common::private(&backups);
         let backup = backups.join("root (1).age");
@@ -1036,7 +1056,7 @@ fn each_failure_of_a_key_file_has_its_code() {
 /// `--card-fd` and the terminal show the same card, and `root card` changes nothing.
 #[test]
 fn the_card_is_shown_again() {
-    with_cli(async {
+    with_cli_within(LONG, async {
         let f = round();
         committed(&initialize(&f, &[]), false);
         end_host(&f).await;

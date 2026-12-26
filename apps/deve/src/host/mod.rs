@@ -26,6 +26,8 @@ use deve_ledger::{
 use deve_model::{RepoId, wire::StartFailure};
 use deve_protocol::limits::HostLimits;
 pub use missing::MissingLimits;
+#[cfg(feature = "owner")]
+pub(crate) use read::grant_of;
 pub use read::{PageUnits, ReadLimits};
 #[cfg(feature = "owner")]
 pub(crate) use receipt::receipt as receipt_of;

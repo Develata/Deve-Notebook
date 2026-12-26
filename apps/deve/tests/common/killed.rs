@@ -1,7 +1,7 @@
 //! The library's CLI in a process of its own, which stops for good at one of the steps
 //! that it takes on its files, and is killed there. The product has no such steps.
 
-use super::{WAIT, deve, until};
+use super::{DEADLINE, deve, until};
 use deve_app::{cli, steps};
 use std::{
     cell::Cell,
@@ -70,7 +70,7 @@ pub fn killed_with(
         .spawn()
         .unwrap();
     let mut ended = None;
-    until(Instant::now() + WAIT, || {
+    until(Instant::now() + DEADLINE, || {
         ended = child.try_wait().unwrap();
         ended.is_some() || fs::read_to_string(mark).is_ok_and(|step| !step.is_empty())
     });

@@ -10,13 +10,16 @@ use super::{
     write,
 };
 use crate::{
-    drafts::{Draft, Holds},
+    drafts::Holds,
     journal::{Entry, EntryId, Form, Head, Listed, Target, TargetKind},
-    session::spelled,
+    session::{Beside, spelled},
 };
 #[cfg(feature = "owner")]
 use deve_ledger::store::codec::RequestKey;
-use deve_ledger::store::codec::{Detail, decode_detail};
+use deve_ledger::{
+    decode_body, parse_frame,
+    store::codec::{Detail, decode_detail},
+};
 use deve_model::{
     IntentId,
     json::Encode,
@@ -54,8 +57,13 @@ fn base<'c>(command: &'c Command<'_>) -> Option<&'c CommandBase> {
 }
 
 fn intent_of(entry: &Entry) -> Option<IntentId> {
-    let Form::Command(command) = entry.form() else {
-        return None;
+    let command = match entry.form() {
+        Form::Command(command) => command,
+        // Every operation of a signed entry that this program makes has the same.
+        Form::Entry(frames) => {
+            let body = parse_frame(frames.first()?).ok()?.body;
+            return Some(decode_body(body).ok()?.op.intent);
+        }
     };
     match command.command() {
         Command::BranchAliasPut { intent, .. } | Command::BranchAliasRemove { intent, .. } => {
@@ -280,8 +288,8 @@ pub struct Settled<'a> {
     pub next_base: Option<&'a wire::NextBase>,
     /// Where its rejected record is.
     pub record: Option<&'a Path>,
-    /// The draft of a rejected edit.
-    pub draft: Option<&'a Draft>,
+    /// What was found for it.
+    pub beside: &'a Beside,
     /// Whether an earlier command made it.
     pub recovered: bool,
     /// Whether the entry stays, for its own command.
@@ -382,9 +390,10 @@ impl Settled<'_> {
     /// The line for programs.
     pub fn object(&self) -> Object {
         let record = self.record.map(file);
-        let draft = self.draft.map(|draft| file(&draft.path));
+        let kept = self.beside.draft.as_ref();
+        let draft = kept.map(|draft| file(&draft.path));
         let holds = |what| {
-            let is = self.draft.is_some_and(|draft| draft.holds == what);
+            let is = kept.is_some_and(|draft| draft.holds == what);
             is.then_some(true)
         };
         Object::new()
@@ -402,6 +411,14 @@ impl Settled<'_> {
             .put("arguments", &self.arguments())
             .put("record", &record.as_deref())
             .put("recovered", &self.recovered)
+            .put(
+                "revoked",
+                &self
+                    .beside
+                    .revoked
+                    .as_ref()
+                    .and_then(|read| read.as_ref().ok()),
+            )
     }
 
     /// The lines for people.
@@ -427,7 +444,7 @@ impl Settled<'_> {
             self.record
                 .map(|path| format!("record {}", line(&file(path)))),
         );
-        if let Some(draft) = self.draft {
+        if let Some(draft) = &self.beside.draft {
             lines.push(format!("draft {}", line(&file(&draft.path))));
             let more = match draft.holds {
                 Holds::Input => None,
@@ -441,6 +458,11 @@ impl Settled<'_> {
             lines.extend(more.map(str::to_owned));
         }
         lines.extend(self.arguments_lines().into_iter().flatten());
+        lines.extend(self.beside.revoked.as_ref().map(|read| match read {
+            Ok(true) => "the grant is revoked now".to_owned(),
+            Ok(false) => "the grant is not revoked".to_owned(),
+            Err(why) => format!("whether the grant is revoked now is not known: {why}"),
+        }));
         match self.next_base {
             Some(wire::NextBase::Version(at)) => lines.push(format!("next base {}", version(at))),
             Some(wire::NextBase::Unavailable(_)) => {
