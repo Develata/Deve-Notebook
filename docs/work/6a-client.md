@@ -217,3 +217,37 @@ The tests are new files in `apps/deve/tests` against the real host, with the rel
 - `6a-editor.md`, whose accepted text D143 changes in four places (`de524ae14`): a silent host (O2); no `request.status` under an old key; every entry with a request marked after a change of store or key; and `SnapshotTooLarge`, which closes the document at the second time and not when the time for a snapshot is over. The second review changes four more: since when the ledger must not have been restored, in the text and in the row `editor_adapter_killed_client`; the rejected record of an open `RequestConflict` when the key changes; and the pauses between resets, in "After a reset".
 - S2 §1.8, one sentence (`de524ae14`): the rejected record of an editor's request is kept by its client (O3).
 - This file: each part's record.
+
+## Implementation record
+
+### Dependencies and targets
+
+On macOS at `92750b5af`, the normal tree for all targets had 95 lines
+and 58 distinct package versions including the root. The seven direct
+dependencies are the ones in [Dependencies](#dependencies). The lock file
+adds the member and its use by the app tests. No version changed.
+
+For `client_dependency_boundary`, use the same tree with one package
+name at the start of each line. Keep the tree in the evidence.
+
+```bash
+set -o pipefail
+cargo tree --locked -p deve-client -e normal --target all --prefix none |
+awk '{ print } NR == 1 && $1 == "deve-client" { root = 1 } $1 ~ /^(deve-core|deve-ledger|deve-crdt|deve-render|redb)$/ { blocked = 1 } END { exit !root || blocked }'
+```
+
+The pipeline exited 0. On that output the filter returned 1 for each
+forbidden name added separately and for a missing root. Upstream failure
+also fails the pipeline.
+
+For `client_portable_builds`, check the two targets independently of
+features that the desktop selects.
+
+```bash
+cargo check --locked -p deve-client --target aarch64-apple-ios &&
+cargo check --locked -p deve-client --target aarch64-linux-android
+```
+
+Both checks exited 0. Substituting a nonexistent target in either position
+made the command exit 101. These are cross-checks of Rust code. Neither
+check runs a phone shell, links an application or exercises its filesystem.
