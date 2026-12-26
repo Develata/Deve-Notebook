@@ -1107,6 +1107,11 @@ fn an_edit_of_too_many_changes_is_refused_and_kept() {
 
         let told = tell(&f, &["doc", "edit"], &args);
         assert_eq!((told.exit, told.code()), (1, "TooManyChanges"), "{told:?}");
+        // A program has the code. The message is the last line's text, as general.
+        assert_eq!(
+            told.last["error"]["message"],
+            "the host rejected the request"
+        );
         let draft = read(Path::new(told.own()["draft"].as_str().unwrap()));
         assert_eq!(draft["code"], "TooManyChanges");
         assert_eq!(draft["splices"].as_array().unwrap().len(), 10_001);
