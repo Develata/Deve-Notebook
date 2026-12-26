@@ -234,12 +234,12 @@ impl Failure {
 
     /// The result of a request is a rejection.
     pub fn rejected(code: Code) -> Self {
-        let text = Self::advice(code).unwrap_or("the host rejected the request");
-        Self::new(code.name(), text)
+        Self::new(code.name(), "the host rejected the request")
     }
 
-    /// What the user can do about a rejection, where its code alone does not say. It goes
-    /// wherever the receipt is shown to people, also by a later run.
+    /// What the user can do about a rejection, where its code alone does not say. It is
+    /// said with the receipt, or with its status, on standard output, and nowhere else, so
+    /// a later run says it too and no run says it twice.
     pub fn advice(code: Code) -> Option<&'static str> {
         match code {
             Code::TooManyChanges => {

@@ -156,26 +156,18 @@ fn a_base_too_wide_wins_over_the_limit() {
 #[test]
 fn the_refusal_is_bounded() {
     let (_db, mut e, b) = setup("ab");
-    over(&mut e, 1, &edit(b, false, &inserts(10_001)));
-    // 1,000 bytes of text a body, so 10,000 kept bodies would be 10 MB. The
-    // same request refused at its first body takes what comes before them.
+    // 1,000 bytes of text a body, so that 10,000 kept bodies would be 10 MB.
+    // It is measured first: nothing that an earlier refusal reserved hides it.
     let text = "x".repeat(10_001_000);
     let r = edit(b, false, &[(0, 0, &text)]);
-    let [first, all] = [
-        (4, 245, Code::BaseNotRepresentable),
-        (5, 1_245, Code::TooManyChanges),
-    ]
-    .map(|(n, bound, code)| {
-        e.test_set_chunk_bound(bound);
-        let before = allocations::start_peak();
-        let (_, made) = with_hook_counts(|| failure(&mut e, n, &r, code));
-        let after = allocations::snapshot();
-        assert_eq!(made.signatures, 0);
-        (after.peak - before, after.live.saturating_sub(before))
-    });
-    println!("peak and kept heap at the first body and at the limit: {first:?} {all:?}");
-    assert!(all.0 <= first.0 + (1 << 20), "{first:?} {all:?}");
-    assert!(all.1 <= first.1 + (64 << 10), "{first:?} {all:?}");
+    e.test_set_chunk_bound(1_245);
+    let before = allocations::start_peak();
+    let (_, made) = with_hook_counts(|| over(&mut e, 1, &r));
+    let after = allocations::snapshot();
+    assert_eq!((made.op_encodings, made.signatures), (MAX, 0));
+    let (peak, kept) = (after.peak - before, after.live.saturating_sub(before));
+    println!("peak and kept heap of the refusal of 10 MB: {peak} {kept}");
+    assert!(peak <= 1 << 20 && kept <= 64 << 10, "{peak} {kept}");
     e.test_set_chunk_bound(deve_ledger::MAX_BODY_LEN);
     let peaks = [(2, 20_000), (3, 200_000)].map(|(n, count)| {
         let r = edit(b, false, &inserts(count));

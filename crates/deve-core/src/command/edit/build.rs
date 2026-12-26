@@ -11,10 +11,11 @@ use std::{cell::RefCell, rc::Rc};
 /// entries have no such limit.
 const MAX_OPS: usize = 10_000;
 
-/// Whether an insert ends at or past `u32::MAX`, the first count of characters
-/// that no replica holds: the store would hold it, and positions inside it
-/// would leave `u32`.
-fn past_the_replica(pos: u32, text: &str) -> bool {
+/// Whether a splice's `pos` plus the characters that it inserts is at or past
+/// `u32::MAX`. Below that every position of its chain fits `u32`, at a gap one
+/// past `pos` too. It guards positions only: what a replica holds is B5's to
+/// judge.
+fn past_the_position_guard(pos: u32, text: &str) -> bool {
     u64::from(pos) + text.chars().count() as u64 >= u64::from(u32::MAX)
 }
 
@@ -132,7 +133,7 @@ impl<'a> Build<'a> {
         if changes
             .edits
             .iter()
-            .any(|e| past_the_replica(e.pos, e.text))
+            .any(|e| past_the_position_guard(e.pos, e.text))
         {
             return Ok(refuse(Code::CapacityExceeded, Detail::None));
         }
@@ -211,14 +212,14 @@ impl<'a> Build<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::past_the_replica;
+    use super::past_the_position_guard as past;
 
     /// No test can build a base of four billion characters.
     #[test]
-    fn an_insert_past_the_replica_is_seen_before_a_position_is_formed() {
-        assert!(!past_the_replica(u32::MAX - 2, "a"));
-        assert!(past_the_replica(u32::MAX - 1, "a"));
-        assert!(past_the_replica(u32::MAX - 2, "🙂b"));
-        assert!(!past_the_replica(0, ""));
+    fn the_position_guard_is_on_pos_plus_the_characters_inserted() {
+        assert!(!past(u32::MAX - 2, "a"));
+        assert!(past(u32::MAX - 1, "a"));
+        assert!(past(u32::MAX - 2, "🙂b"));
+        assert!(!past(0, ""));
     }
 }

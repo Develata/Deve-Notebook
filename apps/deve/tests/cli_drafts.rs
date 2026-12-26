@@ -1112,9 +1112,11 @@ fn an_edit_of_too_many_changes_is_refused_and_kept() {
         assert_eq!(draft["splices"].as_array().unwrap().len(), 10_001);
         assert!(entries(&f).is_empty());
 
-        let (exit, _, err) = said(ask(&f, &["doc", "edit"], &args));
+        // Once, with the receipt. The last line stays general.
+        let (exit, out, err) = said(ask(&f, &["doc", "edit"], &args));
         assert_eq!(exit, 1, "{err}");
-        assert!(err.contains("send the change in parts"), "{err}");
+        assert_eq!(out.matches(SPLIT).count(), 1, "{out}");
+        assert!(!err.contains("in parts"), "{err}");
         assert_eq!(text(&mut peer, node(doc)).await, "old");
         let (_, help, _) = said(ask(&f, &["doc", "edit"], &["--help"]));
         assert!(help.contains("at most 10,000 operations"), "{help}");
@@ -1142,10 +1144,16 @@ fn a_recovered_refusal_of_too_many_changes_says_what_to_do() {
         let step = killed(&ask(&f, &["doc", "edit"], &args), "Send", &mark, out);
         assert_eq!(step.as_deref(), Ok("Send"));
         assert_eq!(entries(&f).len(), 1);
+        let (exit, out, err) = said(ask(&f, &["request", "list"], &["--status"]));
+        assert_eq!(exit, 0, "{err}");
+        assert!(out.contains("rejected TooManyChanges"), "{out}");
+        assert_eq!(out.matches(SPLIT).count(), 1, "{out}");
+        assert_eq!(entries(&f).len(), 1);
         let (exit, out, err) = said(ask(&f, &["doc", "edit"], &args));
         assert_eq!(exit, 1, "{err}");
         assert!(err.contains("RecoveredPending"), "{err}");
-        assert!(out.contains(SPLIT), "{out}");
+        assert_eq!(out.matches(SPLIT).count(), 1, "{out}");
+        assert!(!err.contains("in parts"), "{err}");
         assert!(entries(&f).is_empty());
     });
 }
@@ -1180,5 +1188,6 @@ fn a_resend_says_what_to_do_about_a_later_refusal_too() {
         assert!(err.contains("OutOfRange"), "{err}");
         assert!(out.contains("rejected as TooManyChanges"), "{out}");
         assert_eq!(out.matches(SPLIT).count(), 1, "{out}");
+        assert!(!err.contains("in parts"), "{err}");
     });
 }
