@@ -63,6 +63,8 @@ A host that finds a changed page stops with `StoreCorrupt` and leaves in `ledger
 
 The damage may also lie in an unused part of a page. Then step 5 costs nothing, but you cannot tell from outside.
 
+**To look again, use `deve check`,** which leaves the store as it is. A start and `deve recover` take `ledger.sums` away and put it back when they refuse. Do not interrupt them on such a store: a process killed in between leaves it without the file.
+
 ## When the files disagree
 
 The ledger is `ledger.redb`. After a clean shutdown, or after a host that found a changed page, you will usually see `ledger.sums` beside it. It holds the checksums the host uses to detect changed pages. Opening consumes the file. If it is missing, unreadable or damaged, the next start checks the ledger in full and can take longer. A file called `.ledger.sums.tmp` left by an interrupted shutdown is ignored.
