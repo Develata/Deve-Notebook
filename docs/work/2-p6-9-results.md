@@ -1,9 +1,10 @@
 # P6 part 9 measurement record
 
 The [plan](2-p6-9.md) fixes the workload and decision rules. The candidate
-is `6fb6846154647018ee768a3ef2e4fd0eaadc70b5`. All sizes below use
+is `6fb6846154647018ee768a3ef2e4fd0eaadc70b5` unless a section gives
+a different revision. All sizes below use
 bytes unless a unit is given. A MiB is 1,048,576 bytes. The D104
-container has 512,000,000 bytes. Times are in ms. Measurements are on
+container has 512,000,000 bytes. Times default to ms. Measurements are on
 arm64, with AC power and Low Power Mode off. The owner confirmed the
 power conditions. Timed runs were serialized. Production defaults
 still require the owner's decision. The separate D119 and G5 changes
@@ -120,7 +121,45 @@ peaked at 695,877,632 bytes, separately from the pressure cases. Across
 independently against inputs and case totals. Each checker rejected 12
 single-field changes. The SHA-256 of `p5/diff-grid.json` is
 `0302069ea932a3cfb19a1132512b37d78dd425a29e03c2d39d16812dba782077`.
-The signed v1 pair still needs its own rerun.
+
+### Signed rerun at D136
+
+The owner signed D = 10,000 and W = 10,000,000. On 2026-12-26 UTC a
+clean macOS release at `77e951466fa368d78a7cb8e5b768a7ed2b2d1119`
+ran `p5 v1-rerun` with seed 182, the pinned traces and no override.
+It recorded 33 power samples at most 11 seconds apart. The six
+commands passed. The three release test suites, with ignored tests
+included, covered exactly the 25 named P5-6 cases and the two
+constants cases. Both Python checks and the full diff passed.
+
+Of 487,385 edits on the seven traces checked to their final text, 44
+fell back. Including the separate timing stream gives 52 in 490,567.
+Together with the ten individual cases the run has 490,577 samples.
+
+| Pressure case | Operations | Charged working peak, bytes | Process RSS peak, bytes | Search, ms | Writer hold, ms |
+|---|---:|---:|---:|---:|---:|
+| `joint` | 17 | 168,196,608 | 474,824,704 | 26.971 | 330.572 |
+| `largest` | 18 | 174,412,840 | 502,398,976 | 26.485 | 362.261 |
+
+Both pressure cases spent W on probes and zero on snakes. The first
+4,471 rounds took 9,997,156 probes in total. The next 2,844 took the
+search to the stop at (d, k) = (4,471, 1,217). Both spent 40,000,000
+bytes on the rounds and 196,608 on their metadata. The largest RSS
+left 9,601,024 bytes under 512,000,000. The longest hold took
+362,260,833 ns of the one second. These are checks on completed
+commands. They introduce no runtime timeout.
+
+An independent check rejected 12 mutations of the diff and 15 of
+the rerun record. A further check recomputed the pressure shapes,
+stop, work, memory and timing relationships and rejected 34 mutations.
+The evidence applies to this constants revision. Later combinations
+of changes need their own checks.
+
+| File | SHA-256 |
+|---|---|
+| Release `p5` | `a0d0c0d7ad456a9c9568478bd514db0378dca1a342fbf22ef906ef737403a9a5` |
+| `p5/diff.json` | `d377b6f31782eec7cd3fd2bcca983ea1791c246e98732b3886d40268911f56be` |
+| `p5/v1-rerun.json` | `f6f5f7652af498aaf09836a4ef44a80e9e625f8b3536d860d92853041d2ccb2a` |
 
 ## E, peak cases on macOS
 

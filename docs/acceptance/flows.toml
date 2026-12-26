@@ -4668,7 +4668,7 @@ due = "P5-7"
 spec = "docs/work/2-p5.md#P5-7: acceptance evidence"
 quote = "every P5-6 diff test, the oracle differential and this scenario are re-run at `V1`"
 covers = ["doc.edit", "DiffLimits"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "external"
 external = { artifact = "target/acceptance/{source_sha}/p5/v1-rerun.json", fields = ["source_sha", "toolchain", "os", "commands", "limits", "test_results", "oracle_results", "scenario_evidence", "verdict"] }
