@@ -95,7 +95,7 @@
 
 ### Phase 5 — 服务器、同步与部署
 
-- `deve serve`：客户端 API（WS/HTTP）、HTTP MCP（按 MCP 授权规范）、同步端点；peer 协议（heads + Bloom、按缺失哈希分页续传）；服务器作为归档 peer；Docker Compose；数据卷之外的一致备份。
+- `deve serve`：客户端 API（WS/HTTP）、HTTP MCP（按 MCP 授权规范）、同步端点；peer 协议（heads + Bloom、按缺失哈希分页续传；草案 `docs/work/5-sync.md`，方向由 D142 定，整份未签字）；服务器作为归档 peer；Docker Compose；数据卷之外的一致备份。
 - 导出仓库的全部操作，按顺序，不装 Deve 也能读（`docs/work/2-p8.md`，G4）。【定 D117】
 - 若决定 3 采纳：浏览器第一次触达部署是带认证的**只读 Web 视图**（服务器渲染 Markdown，公式用 RaTeX SVG）。【议】
 - 验收门：

@@ -9,9 +9,12 @@ late take **13 probe rounds, 28 probes and 16,131 candidates**.
 With five writers and delay five the counts are **10, 86 and 13,091**.
 
 The [model](../../experiments/sync-model/README.md) compares both exchanges.
-Proofs are **candidates** pending independent review. Signed text, gates,
-interfaces and storage stay unchanged. Product work waits for owner
-sign-off. Acceptance follows Phases 2, 3 and 4.
+Proofs are **candidates**. The other model family checked §2 to §4 by
+hand and stressed the bounds of §3 on 60,000 small graphs, with no open
+blocker (2026-12-26). Nothing is checked formally. D142 settles the
+direction. Signed text, gates, interfaces and storage stay unchanged.
+Product work waits for owner sign-off of the whole draft. Acceptance
+follows Phases 2, 3 and 4.
 
 ## Cuts and assumptions
 
@@ -398,22 +401,26 @@ completion after all pages and the checked end moves the source position.
 A commit larger than W would deadlock if credit waited for completion.
 Losing that completion can repeat work safely.
 
-## Owner decisions before product work
+## Owner decisions
 
-1. Approve the all-target cut and original-frame read boundary with
-   the ledger and host. Prefer existing membership probes and bounded
-   scratch first. Require evidence of scan cost before adding any
-   derived index. A branch subscription alone cannot supply this cut.
-2. Confirm grouped head equality, the record-based Bloom scope and
-   ordered exact repair. Authorize sharing exception IDs only within
-   the authenticated repository or use the overflow rule. Keep the
-   gap question only in the B5 fixture. Keep A5 unchanged.
-3. Agree on framing, authority renewal, parking, fair scheduling,
-   cancellation, resource budgets and the D114(3) loading bound before
-   serving other peers. Start with byte credit and disposable session
-   state. Retain D50's admitted-revocation rule for local signing
-   pending a separate decision on a root-signed revocation missing
-   dependencies. Multi-repository serving and display time remain open.
+**Settled by D142 (2026-12-26).** Compare on reconnect and keep no cursor
+for a peer. Compare heads by group. Keep the Bloom summary as a hint, over
+recorded originals, with exact repair in order. Name at most 256 recorded,
+unadmitted IDs, only to an authenticated peer of the same repository. Use
+existing membership probes and bounded scratch: a derived index needs
+measured scan costs first. The gap question stays only in the B5 fixture,
+and A5 is unchanged.
+
+**Open, before product work:**
+
+1. The read boundary with the ledger and host: the cut over all targets
+   and the original frames. A branch subscription alone cannot supply it.
+2. Framing, authority renewal, parking, fair scheduling, cancellation,
+   resource budgets and the D114(3) loading bound, before serving other
+   peers. Start with byte credit and disposable session state. Retain
+   D50's admitted-revocation rule for local signing pending a separate
+   decision on a root-signed revocation missing dependencies.
+   Multi-repository serving and display time remain open.
 
 ## Future acceptance
 
