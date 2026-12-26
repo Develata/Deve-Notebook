@@ -4,7 +4,7 @@
 use super::{Hold, Stay, View};
 use crate::{
     Align, Document, Jump, JumpState, Mode, Pages, Point, Resources, Scroll, ScrollState, Size,
-    block::{Guess, Units, length, units},
+    block::{Guess, Line, Units, length, units},
     heights::Stretch,
     pages::{Climb, Cuts, Fill, Map, Part, Sheet, Sheets, Start},
 };
@@ -63,16 +63,24 @@ impl View {
         }
     }
 
-    /// The page that an update goes to. One that was asked for before and is not
-    /// exact yet is still gone to, but not once the pointer is down.
+    /// The page that an update goes to, also one that was asked for before and is not
+    /// exact yet.
     fn goal(&self, scroll: Scroll) -> Option<u32> {
         match scroll {
             Scroll::Page(page) => Some(page),
-            Scroll::Keep if self.press.is_none() => {
+            Scroll::Keep => {
                 let pending = |jump: &Jump| jump.state == JumpState::Pending;
                 self.jump.filter(pending).map(|jump| jump.page)
             }
             _ => None,
+        }
+    }
+
+    /// A press ends a jump that has not arrived, also if there is nothing to hold: it
+    /// would move the text later that was pressed on.
+    pub(super) fn end_jump(&mut self, is_down: bool) {
+        if is_down {
+            self.jump.take_if(|jump| jump.state == JumpState::Pending);
         }
     }
 
@@ -102,14 +110,11 @@ impl View {
         stay: Stay,
         without_anchor: bool,
     ) {
-        let jump = self.jump;
         let goal = self.goal(scroll);
-        if scroll != Scroll::Keep {
-            self.jump = None;
-        }
         let anchor = match scroll {
             Scroll::To { at, align } => Stay {
                 at,
+                above: 0,
                 hold: Hold::Align(align),
                 left: None,
             },
@@ -117,7 +122,7 @@ impl View {
         };
         let has_anchor = !without_anchor || matches!(scroll, Scroll::To { .. });
         let target = if !self.slots.is_empty() && goal.is_none() && has_anchor {
-            let (block, y, height) = self.line_of(doc, res, anchor.at);
+            let (block, y, height) = self.line_of(doc, res, anchor.at, anchor.above);
             let spot = self.spot(anchor.at).ok();
             let x = spot.and_then(|spot| Some(self.laid(spot.block)?.x_of(spot.stop)));
             Some(Target {
@@ -176,11 +181,7 @@ impl View {
         let sheets = self.sheets.as_mut().expect("paged flow");
         sheets.hold();
         self.top = units(sheets.offset().y());
-        // It would move the text later that was pressed on.
-        if self.press.is_some() {
-            self.jump.take_if(|jump| jump.state == JumpState::Pending);
-        }
-        self.is_news |= old != sheets.offset || jump != self.jump;
+        self.is_news |= old != sheets.offset;
     }
 
     /// Where the viewport has to be for the top of a page, and what that says of the
@@ -237,23 +238,54 @@ impl View {
         }
     }
 
-    /// Whether what is laid out reaches one screen further than the nearest line,
-    /// so that this one answers a hit, or is the whole text.
+    /// Whether what is laid out has the nearest line for every point on the screen, by
+    /// the rule of [`Self::hit`]: that of a sheet on screen if one has a line, and else
+    /// that of all.
+    ///
+    /// The rows that are not laid out are further away than `reach` screens. So a line
+    /// is enough that no point on the screen is further from than that. O(log lines)
+    /// for each part of a block, and O(lines near the screen).
     fn has_near_line(&self) -> bool {
         let s = self.sheets.as_ref().expect("paged flow");
-        let extra = (s.reach - 1.0) as f32 * s.viewport.height();
+        if !s.has_more() {
+            return true;
+        }
+        let mut seen = s.visible().flat_map(|n| s.parts(n, false));
+        if seen.any(|part| self.lines_on(part).next().is_some()) {
+            return true;
+        }
+        let (width, height) = (s.viewport.width(), s.viewport.height());
+        let reach = s.reach * f64::from(height);
+        // How far an edge of the screen can be beyond a line.
+        let beyond = |start: f32, end: f32, screen: f32| {
+            let most = start.max(screen - end).max(0.0);
+            f64::from(most)
+        };
         let mut near = s.near().flat_map(|n| s.parts(n, false));
-        near.any(|part| self.has_line(part, extra)) || !s.has_more()
+        near.any(|part| {
+            let map = part.map;
+            let x = beyond(map.x, map.left(s.paper.width()), width);
+            self.lines_on(part).any(|line| {
+                let (top, bottom) = (map.at(line.top), map.at(line.top + line.height));
+                x.hypot(beyond(top, bottom, height)) <= reach
+            })
+        })
     }
 
-    /// Whether a line of this part of a block is laid out, and at most this far
-    /// above or below the screen.
-    fn has_line(&self, Part { block, map }: Part, extra: f32) -> bool {
-        let lines = self.laid(block).map_or(&[][..], |laid| &laid.lines);
-        lines.iter().any(|line| {
+    /// The lines of a part of a block, if it is laid out.
+    fn lines_on(&self, Part { block, map }: Part) -> impl Iterator<Item = &Line> {
+        let laid = self.laid(block).into_iter();
+        let lines = laid.flat_map(move |laid| {
+            let rows = laid.rows_in(map.start..map.end);
+            rows.map(|row| &laid.lines[row])
+        });
+        lines.filter(move |line| {
+            #[cfg(test)]
+            {
+                let looks = &self.sheets.as_ref().expect("paged flow").looks;
+                looks.set(looks.get() + 1);
+            }
             (map.start..map.end).contains(&line.top)
-                && map.at(line.top) < self.viewport.height() + extra
-                && map.at(line.top + line.height) > -extra
         })
     }
 

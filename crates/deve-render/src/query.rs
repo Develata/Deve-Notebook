@@ -421,7 +421,7 @@ impl View {
         if let Some(s) = &self.sheets {
             // A page margin belongs to the closest text area. Within it
             // use the same vertical search and cell choice as in Scroll.
-            let distance = |Part { block, map }: Part| {
+            let distance = |Part { block, map }: Part, point: Point| {
                 let laid = self.laid(block).filter(|laid| !laid.lines.is_empty())?;
                 let (x, y) = map.local(point);
                 let row = laid.row_at(x, y.clamp(map.start, map.end - 1));
@@ -443,15 +443,23 @@ impl View {
                     },
                 ))
             };
-            let nearest = |parts: &mut dyn Iterator<Item = Part>| {
+            let nearest = |parts: &mut dyn Iterator<Item = Part>, point: Point| {
                 parts
-                    .filter_map(distance)
+                    .filter_map(|part| distance(part, point))
                     .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
                     .map(|p| p.2)
             };
-            // The sheets on screen can be without a line, and there can be none.
-            return nearest(&mut s.visible().flat_map(|n| s.parts(n, false)))
-                .or_else(|| nearest(&mut s.near().flat_map(|n| s.parts(n, false))));
+            // The sheets on screen can be without a line, and there can be none. What is
+            // laid out has the nearest line for each point on the screen.
+            let edge = |at: f32, size: f32| at.clamp(0.0, size.max(0.0));
+            let (width, height) = (s.viewport.width(), s.viewport.height());
+            let inside = Point::new(edge(point.x(), width), edge(point.y(), height));
+            return nearest(&mut s.visible().flat_map(|n| s.parts(n, false)), point).or_else(
+                || {
+                    let mut near = s.near().flat_map(|n| s.parts(n, false));
+                    nearest(&mut near, inside.unwrap_or(point))
+                },
+            );
         }
         let y = units(point.y()).clamp(0, self.screen()) + self.top();
         let x = point.x() - self.left();

@@ -126,6 +126,103 @@ fn a_press_ends_a_pending_jump() {
     }
 }
 
+/// Also if the view has shown nothing yet, or cannot follow the text, so that there
+/// is nothing to hold.
+#[test]
+fn a_press_ends_a_jump_before_anything_is_held() {
+    for is_reset in [false, true] {
+        let mut pane = pane(80, paper(100.0, 100.0, 1, 1.0), 160.0, 150.0);
+        if is_reset {
+            let first = pane.update(Scroll::Page(20));
+            assert_eq!(first.scroll.jump.unwrap().state, JumpState::Pending);
+            for _ in 0..8_193 {
+                let end = pane.doc.text().len();
+                pane.edit(end..end, "y");
+            }
+        }
+        pane.is_down = true;
+        let scroll = [Scroll::Page(20), Scroll::Keep][usize::from(is_reset)];
+        let first = pane.update(scroll);
+        assert_eq!(first.scroll.jump, None);
+        assert_eq!(first.anchor == Anchor::Reset, is_reset);
+        let shown = pane.screen();
+        pane.finish();
+        pane.is_down = false;
+        assert_eq!(pane.update(Scroll::Keep).scroll.jump, None);
+        assert!(pane.screen().contains(&shown[0]));
+    }
+}
+
+/// A blocked image with a text of many rows, which is one piece: the caret stands
+/// only before and behind it.
+fn long_name(count: usize) -> String {
+    let name: String = (0..count).map(|i| format!("n{i} ")).collect();
+    format!("a\n\n![{name}](https://x)\n\nz")
+}
+
+#[test]
+fn a_replacement_that_is_cut_scrolls_only_as_far_as_it_is_asked_to() {
+    for steps in [&[25.0, 38.0, 38.0, 10.0][..], &[300.0, 7.0, -40.0, -40.0]] {
+        let mut pane = Pane::new(&long_name(200), Mode::Preview, 70.0, 20.0);
+        pane.settings.flow = paper(50.0, 20.0, 1, 1.0);
+        pane.update(Scroll::Keep);
+        pane.is_down = true;
+        let mut at = 0.0;
+        assert_eq!(pane.update(Scroll::Keep).scroll.offset.y(), at);
+        for step in steps {
+            at += step;
+            assert_eq!(pane.update(by(*step)).scroll.offset.y(), at);
+            for _ in 0..3 {
+                assert_eq!(pane.update(Scroll::Keep).scroll.offset.y(), at);
+            }
+        }
+        // No more came in than what is near the screen.
+        let held = pane.view.sheets.as_ref().unwrap().numbers().len();
+        assert!(held < 20, "{held}");
+    }
+}
+
+/// The row that is seen stays, and not the one with the nearest place for a caret.
+#[test]
+fn a_replacement_that_is_cut_stays_while_sheets_change_above_it() {
+    let text = words(60) + &long_name(400) + &words(9);
+    let mut pane = Pane::new(&text, Mode::Preview, 160.0, 90.0);
+    pane.settings.flow = paper(100.0, 70.0, 1, 1.0);
+    pane.update(to(&pane, "![n0"));
+    assert!(!pane.update(by(130.0)).scroll.pages.unwrap().exact);
+    let first = pane.screen()[0].clone();
+    assert!(
+        first.0.starts_with('n') && !first.0.contains('\u{2069}'),
+        "{first:?}"
+    );
+    pane.finish();
+    pane.update(Scroll::Keep);
+    assert_eq!(pane.y(&first.0), first.1.y);
+}
+
+#[test]
+fn a_zoom_about_a_point_in_a_replacement_that_is_cut_keeps_what_is_there() {
+    for is_pressed in [false, true] {
+        let mut pane = Pane::new(&long_name(400), Mode::Preview, 160.0, 90.0);
+        pane.settings.flow = paper(100.0, 70.0, 1, 1.0);
+        pane.update(Scroll::Keep);
+        pane.finish();
+        pane.update(by(170.0));
+        pane.is_down = is_pressed;
+        pane.update(Scroll::Keep);
+        let (text, rect) = pane.screen()[1].clone();
+        assert!(
+            text.starts_with('n') && !text.contains('\u{2069}'),
+            "{text}"
+        );
+        let point = Point::new(rect.x + 1.0, rect.y + rect.height / 2.0).unwrap();
+        pane.settings.flow = paper(100.0, 70.0, 1, 2.0);
+        pane.update(Scroll::Around(point));
+        let y = pane.y(&text) + rect.height;
+        assert!((y - point.y()).abs() < 0.1, "{y} and {}", point.y());
+    }
+}
+
 /// Also if another text comes at once, so that nothing is held yet.
 #[test]
 fn an_edit_at_the_press_does_not_go_on_with_a_jump() {
@@ -381,6 +478,8 @@ fn a_release_that_breaks_other_sheets_is_news() {
 #[test]
 fn other_columns_are_held_too() {
     let mut pane = short_link();
+    // To the sheet, which is in the second column.
+    pane.update(Scroll::By(Delta::new(130.0, 0.0).unwrap()));
     pane.settings.flow = paper(100.0, 20.0, 3, 1.0);
     pane.size = Size::new(380.0, 10.0).unwrap();
     let first = pane.update(Scroll::Keep);
@@ -457,11 +556,12 @@ fn a_sheet_that_comes_in_above_stands_before_the_ones_that_were_there() {
     assert_eq!(shown.len(), 1);
     assert_eq!((shown[0].number, shown[0].range.start), (0, 0));
     assert_eq!(pane.screen()[0].0, "x");
-    // At the left there is no sheet, and a hit finds the nearest line.
+    // At the left there is no sheet, and a hit finds the nearest line: "B" is 45 below,
+    // and "x" 130 to the right.
     pane.update(right(-130.0));
     assert_eq!((pages(&pane), pane.screen()), (vec![], vec![]));
     let hit = pane.show().hit(Point::new(10.0, 5.0).unwrap());
-    assert_eq!(pane.show().line(hit.at).unwrap().text, "x");
+    assert_eq!(pane.show().line(hit.at).unwrap().text, "B");
 }
 
 #[test]

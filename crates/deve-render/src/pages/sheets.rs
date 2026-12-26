@@ -34,6 +34,9 @@ pub(crate) struct Sheets {
     pub visits: usize,
     #[cfg(test)]
     pub passes: usize,
+    /// How many lines were looked at to find one near the screen.
+    #[cfg(test)]
+    pub looks: std::cell::Cell<usize>,
 }
 
 impl Sheets {
@@ -46,6 +49,8 @@ impl Sheets {
             visits: 0,
             #[cfg(test)]
             passes: 0,
+            #[cfg(test)]
+            looks: std::cell::Cell::default(),
             breaks: Breaks::new(paper.height()),
             run: None,
             offset: [0.0, 0.0],

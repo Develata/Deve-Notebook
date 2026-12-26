@@ -40,6 +40,18 @@ impl Laid {
         touched(&self.sheet.rows, |r| &r.text, stop)
     }
 
+    /// The row that is so many above the one that a stop is in, but not above the
+    /// replacement that ends at the stop.
+    pub fn row_above(&self, stop: Stop, above: usize) -> usize {
+        let row = self.row_of(stop);
+        if above == 0 {
+            return row;
+        }
+        let start = self.before(stop.at);
+        let first = start.map_or(0, |start| self.row_of(start));
+        row.saturating_sub(above).max(first.min(row))
+    }
+
     /// The unit that a stop is in.
     pub fn unit_of(&self, stop: Stop) -> usize {
         touched(&self.shown.units, |u| &u.shown, stop)
