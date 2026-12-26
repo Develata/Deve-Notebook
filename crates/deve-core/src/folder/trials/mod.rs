@@ -82,7 +82,7 @@ pub(super) fn probe(files: &impl Files, admin: &Path, nonce: u128) -> Result<Cap
     // Only remove files below a directory we just made. No names from
     // before this attempt, even if an old attempt used the same nonce.
     let dir = admin.join("new").join(format!("trial-{nonce:032x}"));
-    files.mkdir(&dir)?;
+    files.mkdir(&dir, 0o700)?;
     let result = files
         .sync(&dir, true)
         .and_then(|_| files.sync(&admin.join("new"), true))
@@ -96,7 +96,9 @@ pub(super) fn probe(files: &impl Files, admin: &Path, nonce: u128) -> Result<Cap
             cleanup = Err(e);
         }
     }
+    cleanup = cleanup.and(files.sync(&dir, true));
     cleanup = cleanup.and(files.remove(&dir, true));
+    cleanup = cleanup.and(files.sync(&admin.join("new"), true));
     let caps = result?;
     cleanup?;
     Ok(caps)

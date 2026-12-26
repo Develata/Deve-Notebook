@@ -8,6 +8,8 @@ pub(crate) use bridge::Notify;
 pub use bridge::{Connection, Job};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod binding;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod files;
 mod names;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

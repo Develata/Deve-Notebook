@@ -82,12 +82,25 @@ pub(super) fn hold(disk: &Disk, path: &Path, how: Hold) -> io::Result<Guard> {
 
 #[cfg(target_os = "linux")]
 pub(super) fn open(disk: &Disk, path: &Path) -> io::Result<bool> {
+    with_lease(disk, path, |_| {})
+}
+
+// Linux UAPI (asm-generic/fcntl.h). libc exposes the lease calls but
+// does not export this flag on x86_64 or aarch64.
+#[cfg(target_os = "linux")]
+const F_SETSIG: libc::c_int = 10;
+
+#[cfg(target_os = "linux")]
+fn with_lease(disk: &Disk, path: &Path, during: impl FnOnce(libc::c_int)) -> io::Result<bool> {
     let (file, _) = disk.regular(path, READ)?;
     let fd = file.as_raw_fd();
-    // SAFETY: an open fd, F_SETLEASE takes an int. No lease survives
-    // this check, even on error (the descriptor closes).
+    // A competing opener can break even this short lease. Default SIGIO
+    // terminates the process. Change only this descriptor's notification.
+    // SAFETY: fd is live and both fcntl commands take integer arguments.
     unsafe {
+        check(libc::fcntl(fd, F_SETSIG, libc::SIGURG))?;
         if libc::fcntl(fd, libc::F_SETLEASE, libc::F_WRLCK) == 0 {
+            during(fd);
             check(libc::fcntl(fd, libc::F_SETLEASE, libc::F_UNLCK))?;
             return Ok(false);
         }
@@ -100,9 +113,79 @@ pub(super) fn open(disk: &Disk, path: &Path) -> io::Result<bool> {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn competing_open_during_lease_survives() {
+    use super::Files;
+    const CHILD: &str = "DEVE_FOLDER_LEASE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let child = std::process::Command::new("timeout")
+            .args(["-k", "2s", "20s"])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "folder::files::unix::held::competing_open_during_lease_survives",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+            "lease child {child:?}"
+        );
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let disk = Disk::open(tmp.path()).unwrap();
+    let name = Path::new("lease.md");
+    disk.create(name, b"x", 0o600, None).unwrap();
+    let mut entered = false;
+    let busy = with_lease(&disk, name, |fd| {
+        entered = true;
+        // A separate open description with O_NONBLOCK initiates the
+        // break immediately, while the writer still holds the lease.
+        let e = disk.read(name, 1).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+        // SAFETY: fd is the live leased descriptor, F_GETSIG takes no arg.
+        assert_eq!(unsafe { libc::fcntl(fd, 11) }, libc::SIGURG);
+    })
+    .unwrap();
+    assert!(entered && !busy);
+    assert_eq!(disk.read(name, 1).unwrap().1, b"x");
+}
+
+// A successful process lookup only speaks for the current user's
+// processes. An ACL could give write access independently of the mode.
+#[cfg(target_os = "macos")]
+fn private_writer(disk: &Disk, path: &Path) -> io::Result<super::Stat> {
+    use std::ffi::c_void;
+    unsafe extern "C" {
+        fn acl_get_fd_np(fd: libc::c_int, kind: libc::c_int) -> *mut c_void;
+        fn acl_free(acl: *mut c_void) -> libc::c_int;
+    }
+    let (file, stat) = disk.regular(path, READ)?;
+    if !stat.ours || stat.mode & 0o022 != 0 {
+        return Err(blocked());
+    }
+    // SAFETY: the descriptor is live. An extended ACL returned by
+    // Darwin is owned by the caller and released once, before libproc.
+    let acl = unsafe { acl_get_fd_np(file.as_raw_fd(), 0x100) };
+    if !acl.is_null() {
+        // SAFETY: non-null pointer returned by acl_get_fd_np above.
+        unsafe { acl_free(acl) };
+        return Err(blocked());
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() != Some(libc::ENOENT) {
+        return Err(error);
+    }
+    Ok(stat)
+}
+
 #[cfg(target_os = "macos")]
 pub(super) fn open(disk: &Disk, path: &Path) -> io::Result<bool> {
-    use super::{Files, Kind};
+    use super::Files;
     use std::ffi::{CStr, CString};
 
     unsafe extern "C" {
@@ -119,10 +202,7 @@ pub(super) fn open(disk: &Disk, path: &Path) -> io::Result<bool> {
     // libproc only accepts an absolute path. Resolve the open parent,
     // not a link through a user-supplied prefix. The host itself must
     // have closed this file by now. A positive answer includes us.
-    let before = disk.stat(path)?;
-    if before.kind != Kind::File || !before.ours {
-        return Err(blocked());
-    }
+    let before = private_writer(disk, path)?;
     let (parent, name) = disk.parent(path)?;
     let mut dir = [0u8; libc::PATH_MAX as usize];
     // SAFETY: F_GETPATH writes a NUL-terminated path of at most PATH_MAX.

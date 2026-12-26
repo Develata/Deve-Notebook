@@ -2,7 +2,7 @@
 //! opened folder, including the names in .deve. Only run can be replaced.
 use std::ffi::OsString;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::{FileId, Time};
 
@@ -46,13 +46,18 @@ pub(super) enum Hold {
 pub(super) trait Files {
     /// Closing this releases the mapping, open descriptor or exclusive lock.
     type Guard;
+    fn token(&self) -> io::Result<[u8; 16]>;
+    fn location(&self) -> io::Result<PathBuf>;
+    fn nested(&self) -> io::Result<bool>;
+    fn store_space(&self, store: &Path) -> io::Result<(bool, u64)>;
+    fn ignore_sync(&self, admin: &Path) -> io::Result<()>;
     fn root_here(&self) -> io::Result<bool>;
     fn free(&self) -> io::Result<u64>;
     fn filesystem(&self) -> io::Result<String>;
     fn stat(&self, path: &Path) -> io::Result<Stat>;
     fn list(&self, dir: &Path) -> io::Result<Vec<OsString>>;
     fn read(&self, path: &Path, limit: usize) -> io::Result<(Stat, Vec<u8>)>;
-    fn mkdir(&self, dir: &Path) -> io::Result<()>;
+    fn mkdir(&self, dir: &Path, mode: u32) -> io::Result<()>;
     /// Always creates a fresh file. Splitting durability out lets a test
     /// lose the contents, the name, or both.
     fn create(&self, path: &Path, bytes: &[u8], mode: u32, mtime: Option<Time>)

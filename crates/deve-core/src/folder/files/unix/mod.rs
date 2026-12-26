@@ -60,12 +60,12 @@ fn open_at(dir: &File, name: &CStr, flags: i32) -> io::Result<File> {
 
 #[cfg(test)]
 impl Disk {
-    pub(super) fn discard(&self, path: &Path) -> io::Result<()> {
+    pub(super) fn discard(&self, path: &Path, len: u64) -> io::Result<()> {
         let (file, s) = self.regular(path, libc::O_WRONLY)?;
         if s.links != 1 {
             return Err(blocked());
         }
-        file.set_len(0)
+        file.set_len(len)
     }
 }
 
@@ -138,6 +138,70 @@ impl Disk {
 impl Files for Disk {
     type Guard = held::Guard;
 
+    fn token(&self) -> io::Result<[u8; 16]> {
+        let mut id = [0; 16];
+        (deve_ledger::store::Options::default().entropy)(&mut id)?;
+        Ok(id)
+    }
+    fn location(&self) -> io::Result<PathBuf> {
+        let path = self.location.canonicalize()?;
+        if !self.root_here()? {
+            return Err(blocked());
+        }
+        Ok(path)
+    }
+    fn nested(&self) -> io::Result<bool> {
+        let path = self.location()?;
+        for parent in path.ancestors().skip(1) {
+            match std::fs::symlink_metadata(parent.join(".deve/folder.json")) {
+                Ok(_) => return Ok(true),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(false)
+    }
+    fn store_space(&self, store: &Path) -> io::Result<(bool, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        let other = Self::open(store)?;
+        Ok((
+            self.root.metadata()?.dev() == other.root.metadata()?.dev(),
+            other.free()?,
+        ))
+    }
+    fn ignore_sync(&self, admin: &Path) -> io::Result<()> {
+        let dir = self.directory(admin)?;
+        let fd = dir.as_raw_fd();
+        // Dropbox's two macOS clients check different marks. Some
+        // filesystems support neither. Attach can proceed either way.
+        // SAFETY: the directory, C strings and byte are live for each call.
+        #[cfg(target_os = "macos")]
+        unsafe {
+            let mark = |name: &CStr| {
+                check(libc::fsetxattr(
+                    fd,
+                    name.as_ptr(),
+                    b"1".as_ptr().cast(),
+                    1,
+                    0,
+                    0,
+                ))
+            };
+            let a = mark(c"com.apple.fileprovider.ignore#P");
+            let b = mark(c"com.dropbox.ignored");
+            a.or(b)
+        }
+        #[cfg(target_os = "linux")]
+        unsafe {
+            check(libc::fsetxattr(
+                fd,
+                c"user.com.dropbox.ignored".as_ptr(),
+                b"1".as_ptr().cast(),
+                1,
+                0,
+            ))
+        }
+    }
     fn root_here(&self) -> io::Result<bool> {
         let now = Self::open(&self.location)?;
         // The original directory is pinned, so its inode cannot be reused.
@@ -199,10 +263,19 @@ impl Files for Disk {
         Ok((before, bytes))
     }
 
-    fn mkdir(&self, path: &Path) -> io::Result<()> {
+    fn mkdir(&self, path: &Path, mode: u32) -> io::Result<()> {
         let (dir, name) = self.parent(path)?;
         // SAFETY: the directory and component remain live.
-        check(unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o700) })
+        check(unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o700) })?;
+        let made = open_at(&dir, &name, READ | libc::O_DIRECTORY)?;
+        let stat = self.here(stat::of(&made)?)?;
+        if !stat.ours {
+            return Err(blocked());
+        }
+        if stat.mode != mode & 0o777 {
+            made.set_permissions(Permissions::from_mode(mode & 0o777))?;
+        }
+        Ok(())
     }
 
     fn create(
@@ -281,6 +354,19 @@ impl Files for Disk {
     }
 
     fn remove(&self, path: &Path, dir: bool) -> io::Result<()> {
+        let mut components = path.components();
+        let Some(Component::Normal(first)) = components.next() else {
+            return Err(invalid());
+        };
+        let temporary = first.as_bytes().strip_prefix(b".deve-").is_some_and(|hex| {
+            hex.len() == 32
+                && hex
+                    .iter()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        });
+        if first != ".deve" && !temporary || components.next().is_none() && !(temporary && dir) {
+            return Err(invalid());
+        }
         let (parent, name) = self.parent(path)?;
         let flags = if dir { libc::AT_REMOVEDIR } else { 0 };
         // SAFETY: parent and the single name are live through the call.

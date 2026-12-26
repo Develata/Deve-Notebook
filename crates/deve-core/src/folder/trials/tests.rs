@@ -3,8 +3,8 @@ use crate::folder::files::{faults::Faults, unix::Disk};
 
 fn prepare(files: &impl Files) -> &Path {
     let admin = Path::new(".deve");
-    files.mkdir(admin).unwrap();
-    files.mkdir(&admin.join("new")).unwrap();
+    files.mkdir(admin, 0o700).unwrap();
+    files.mkdir(&admin.join("new"), 0o700).unwrap();
     admin
 }
 
@@ -26,7 +26,7 @@ fn no_trial_takes_a_preexisting_name() {
     let files = Faults::new();
     let admin = prepare(&files);
     let private = admin.join(format!("new/trial-{:032x}", 1));
-    files.mkdir(&private).unwrap();
+    files.mkdir(&private, 0o700).unwrap();
     let original = private.join("one");
     files.create(&original, b"known", 0o600, None).unwrap();
     assert!(probe(&files, admin, 1).is_err());
@@ -132,8 +132,7 @@ mod image {
         }
     }
 
-    #[test]
-    fn hfs_plus_two_renames_identity_and_open_probe() {
+    fn image(format: &str, run: impl FnOnce(&Disk)) {
         let dir = tempfile::tempdir().unwrap();
         let image = dir.path().join("test.dmg");
         let mount = dir.path().join("mnt");
@@ -143,9 +142,9 @@ mod image {
                     "create",
                     "-quiet",
                     "-size",
-                    "48m",
+                    "64m",
                     "-fs",
-                    "HFS+",
+                    format,
                     "-volname",
                     "DEVETRIAL"
                 ])
@@ -165,15 +164,37 @@ mod image {
                 .unwrap()
                 .success()
         );
-        let fs = Disk::open(&mount).unwrap();
-        assert_eq!(fs.filesystem().unwrap(), "hfs");
-        assert_eq!(
-            run(&fs),
-            Capabilities {
-                exchange: false,
-                identity: true,
-                can_ask: true
-            }
-        );
+        let root = mount.join("notes");
+        std::fs::create_dir(&root).unwrap();
+        run(&Disk::open(&root).unwrap())
+    }
+    #[test]
+    fn hfs_plus_two_renames_identity_and_open_probe() {
+        image("HFS+", |fs| {
+            assert_eq!(fs.filesystem().unwrap(), "hfs");
+            assert_eq!(
+                run(fs),
+                Capabilities {
+                    exchange: false,
+                    identity: true,
+                    can_ask: true
+                }
+            );
+        })
+    }
+    #[test]
+    fn exfat_attach_refuses_without_leaving_a_binding() {
+        use crate::folder::{Code, binding::Bound, tests::fixture};
+        let (_store, mut writer, _) = fixture();
+        image("ExFAT", |fs| {
+            assert_eq!(fs.filesystem().unwrap(), "exfat");
+            let before = fs.list(Path::new("")).unwrap();
+            let Err(e) = Bound::attach(fs, &mut writer, |_| {}) else {
+                panic!("exFAT accepted")
+            };
+            assert_eq!(e.code(), Code::FolderUnsupported, "{e}");
+            assert_eq!(fs.list(Path::new("")).unwrap(), before);
+            assert!(writer.reader.folder(|r| r.attached()).unwrap().is_none());
+        })
     }
 }

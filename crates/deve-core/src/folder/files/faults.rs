@@ -10,7 +10,22 @@ use tempfile::TempDir;
 use super::unix::Disk;
 use super::*;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(in crate::folder) enum Bytes {
+    #[default]
+    Empty,
+    Half,
+    All,
+}
+#[derive(Clone, Copy, Default, Debug)]
+pub(in crate::folder) struct Power {
+    pub keep: usize,
+    pub bytes: Bytes,
+}
+
 pub(in crate::folder) struct Faults {
+    pub cannot_ask: bool,
+    pub fail_after: Cell<Option<usize>>,
     pub locks_both: bool,
     pub misses_mapping: bool,
     mapped: Cell<bool>,
@@ -24,17 +39,26 @@ pub(in crate::folder) struct Faults {
 }
 
 enum Undo {
-    Create(PathBuf, bool),
-    Move(PathBuf, PathBuf, Move, Option<Copy>),
-    Remove(PathBuf, Option<Copy>),
+    Create(PathBuf, bool, FileId),
+    Move {
+        from: PathBuf,
+        to: PathBuf,
+        how: Move,
+        saved: Option<Copy>,
+        source: FileId,
+        other: Option<FileId>,
+    },
+    Remove(PathBuf, FileId, Option<Copy>),
 }
 
 struct Copy(Stat, Vec<u8>);
 
 impl Copy {
-    fn put(self, disk: &Disk, path: &Path) {
-        disk.create(path, &self.1, self.0.mode, Some(self.0.mtime))
+    fn put(self, disk: &Disk, path: &Path) -> (FileId, FileId) {
+        let now = disk
+            .create(path, &self.1, self.0.mode, Some(self.0.mtime))
             .unwrap();
+        (self.0.id, now.id)
     }
 }
 
@@ -44,6 +68,8 @@ impl Faults {
         Self {
             disk: Disk::open(dir.path()).unwrap(),
             locks_both: false,
+            cannot_ask: false,
+            fail_after: Cell::new(None),
             misses_mapping: false,
             mapped: Cell::new(false),
             _root: dir,
@@ -67,6 +93,9 @@ impl Faults {
             return Err(io::Error::from_raw_os_error(libc::EIO));
         }
         let result = run();
+        if self.fail_after.get() == n && result.is_ok() {
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
         if self.stop.get() == n {
             panic!("stopped after {what}");
         }
@@ -86,33 +115,92 @@ impl Faults {
         Ok(Copy(s, b))
     }
 
-    pub fn power(&self) {
-        for (_, action) in self.pending.borrow_mut().drain(..).rev() {
+    /// Persist a prefix of unsynced name changes, then cut the
+    /// remaining contents independently of the names.
+    pub fn power(&self, schedule: Power) {
+        let mut restored = Vec::new();
+        let resolve = |id: FileId, ids: &[(FileId, FileId)]| {
+            ids.iter()
+                .rev()
+                .find(|(was, _)| *was == id)
+                .map_or(id, |(_, now)| *now)
+        };
+        let mut paths: BTreeSet<_> = self.calls.borrow().iter().map(|(_, p)| p.clone()).collect();
+        for (_, action) in self.pending.take().into_iter().skip(schedule.keep).rev() {
             match action {
-                Undo::Create(p, dir) => self.disk.remove(&p, dir).unwrap(),
-                Undo::Move(from, to, how, was) => {
+                Undo::Create(p, dir, id) => {
+                    if self
+                        .disk
+                        .stat(&p)
+                        .is_ok_and(|s| s.id == resolve(id, &restored))
+                    {
+                        // Rewinding a test creation can include a public name.
+                        // Production remove is deliberately unable to do this.
+                        let path = self._root.path().join(p);
+                        if dir {
+                            if let Err(e) = std::fs::remove_dir(path) {
+                                assert_eq!(e.kind(), io::ErrorKind::DirectoryNotEmpty)
+                            }
+                        } else {
+                            std::fs::remove_file(path).unwrap()
+                        }
+                    }
+                }
+                Undo::Move {
+                    from,
+                    to,
+                    how,
+                    saved,
+                    source,
+                    other,
+                } => {
+                    paths.insert(from.clone());
+                    let at = |p: &Path| self.disk.stat(p).ok().map(|s| s.id);
+                    // An independent writer can have replaced either name.
+                    if at(&to) != Some(resolve(source, &restored))
+                        || at(&from) != other.map(|id| resolve(id, &restored))
+                    {
+                        continue;
+                    }
                     let back = if how == Move::Run {
                         Move::Exclusive
                     } else {
                         how
                     };
                     self.disk.rename(&to, &from, back).unwrap();
-                    if let Some(saved) = was {
-                        saved.put(&self.disk, &to);
+                    if let Some(saved) = saved {
+                        restored.push(saved.put(&self.disk, &to))
                     }
                 }
-                Undo::Remove(p, Some(saved)) => saved.put(&self.disk, &p),
-                Undo::Remove(p, None) => self.disk.mkdir(&p).unwrap(),
+                Undo::Remove(p, id, saved) => {
+                    if self.disk.stat(&p).is_ok() {
+                        continue;
+                    }
+                    if let Some(saved) = saved {
+                        restored.push(saved.put(&self.disk, &p))
+                    } else {
+                        self.disk.mkdir(&p, 0o700).unwrap();
+                        restored.push((id, self.disk.stat(&p).unwrap().id));
+                    }
+                }
             }
         }
         let loose = self.loose.take();
-        if !loose.is_empty() {
-            let paths: BTreeSet<_> = self.calls.borrow().iter().map(|(_, p)| p.clone()).collect();
+        if !loose.is_empty() && schedule.bytes != Bytes::All {
             for path in paths {
                 if let Ok(attr) = self.disk.stat(&path)
-                    && loose.contains(&attr.id)
+                    && loose.iter().any(|&id| resolve(id, &restored) == attr.id)
                 {
-                    self.disk.discard(&path).unwrap();
+                    self.disk
+                        .discard(
+                            &path,
+                            if schedule.bytes == Bytes::Half {
+                                attr.size / 2
+                            } else {
+                                0
+                            },
+                        )
+                        .unwrap();
                 }
             }
         }
@@ -122,6 +210,21 @@ impl Faults {
 impl Files for Faults {
     type Guard = <Disk as Files>::Guard;
 
+    fn token(&self) -> io::Result<[u8; 16]> {
+        self.call("token", Path::new(""), || self.disk.token())
+    }
+    fn location(&self) -> io::Result<PathBuf> {
+        self.call("location", Path::new(""), || self.disk.location())
+    }
+    fn nested(&self) -> io::Result<bool> {
+        self.call("nested", Path::new(""), || self.disk.nested())
+    }
+    fn store_space(&self, store: &Path) -> io::Result<(bool, u64)> {
+        self.call("space", Path::new(""), || self.disk.store_space(store))
+    }
+    fn ignore_sync(&self, dir: &Path) -> io::Result<()> {
+        self.call("ignore", dir, || self.disk.ignore_sync(dir))
+    }
     fn root_here(&self) -> io::Result<bool> {
         self.call("root", Path::new(""), || self.disk.root_here())
     }
@@ -140,10 +243,13 @@ impl Files for Faults {
     fn read(&self, p: &Path, limit: usize) -> io::Result<(Stat, Vec<u8>)> {
         self.call("read", p, || self.disk.read(p, limit))
     }
-    fn mkdir(&self, p: &Path) -> io::Result<()> {
+    fn mkdir(&self, p: &Path, mode: u32) -> io::Result<()> {
         self.call("mkdir", p, || {
-            self.disk.mkdir(p)?;
-            self.undo(&[p], Undo::Create(p.to_owned(), true));
+            self.disk.mkdir(p, mode)?;
+            self.undo(
+                &[p],
+                Undo::Create(p.to_owned(), true, self.disk.stat(p)?.id),
+            );
             Ok(())
         })
     }
@@ -151,7 +257,10 @@ impl Files for Faults {
         self.call("create", p, || {
             let attr = self.disk.create(p, b, mode, time)?;
             self.loose.borrow_mut().push(attr.id);
-            self.undo(&[p], Undo::Create(p.to_owned(), false));
+            self.undo(
+                &[p],
+                Undo::Create(p.to_owned(), false, self.disk.stat(p)?.id),
+            );
             Ok(attr)
         })
     }
@@ -169,8 +278,24 @@ impl Files for Faults {
                 } else {
                     None
                 };
+                let source = self.disk.stat(a)?.id;
+                let other = if how == Move::Exchange {
+                    Some(self.disk.stat(b)?.id)
+                } else {
+                    None
+                };
                 self.disk.rename(a, b, how)?;
-                self.undo(&[a, b], Undo::Move(a.to_owned(), b.to_owned(), how, saved));
+                self.undo(
+                    &[a, b],
+                    Undo::Move {
+                        from: a.to_owned(),
+                        to: b.to_owned(),
+                        how,
+                        saved,
+                        source,
+                        other,
+                    },
+                );
                 Ok(())
             },
         )
@@ -193,8 +318,9 @@ impl Files for Faults {
     fn remove(&self, p: &Path, dir: bool) -> io::Result<()> {
         self.call("remove", p, || {
             let saved = if dir { None } else { Some(self.copy(p)?) };
+            let id = self.disk.stat(p)?.id;
             self.disk.remove(p, dir)?;
-            self.undo(&[p], Undo::Remove(p.to_owned(), saved));
+            self.undo(&[p], Undo::Remove(p.to_owned(), id, saved));
             Ok(())
         })
     }
@@ -206,13 +332,19 @@ impl Files for Faults {
             let handle = self.disk.hold(p, how)?;
             self.mapped.set(how == Hold::Mapping);
             if how == Hold::NewLock {
-                self.undo(&[p], Undo::Create(p.to_owned(), false));
+                self.undo(
+                    &[p],
+                    Undo::Create(p.to_owned(), false, self.disk.stat(p)?.id),
+                );
             }
             Ok(handle)
         })
     }
     fn open_elsewhere(&self, p: &Path) -> io::Result<bool> {
         self.call("open", p, || {
+            if self.cannot_ask {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
             if self.misses_mapping && self.mapped.take() {
                 Ok(false)
             } else {

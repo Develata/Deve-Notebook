@@ -1,0 +1,240 @@
+use super::*;
+use crate::folder::{
+    files::{faults::Faults, unix::Disk},
+    tests::{engine, fixture},
+};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+fn no_wait(time: Duration) {
+    assert_eq!(time, Duration::from_secs(1))
+}
+
+#[test]
+fn fresh_binding_detach_and_reattach() {
+    let (_store, mut writer, _) = fixture();
+    let fs = Faults::new();
+    let active = Bound::attach(&fs, &mut writer, no_wait).unwrap();
+    let id = active.id;
+    let run = active.row.run;
+    assert_eq!(read_run(&fs), Some(run));
+    assert_eq!(
+        fs.list(Path::new(ADMIN)).unwrap(),
+        [".gitignore", "folder.json", "lock", "new", "old", "run"]
+    );
+    assert!(matches!(
+        Bound::start(&fs, &mut writer, no_wait),
+        Err(Error::Code(Code::FolderInUse))
+    ));
+    jobs::detach(&mut writer).unwrap();
+    drop(active);
+    let mut active = Bound::attach(&fs, &mut writer, no_wait).unwrap();
+    active.verify(&mut writer).unwrap();
+    assert_eq!(active.id, id);
+    assert_ne!(active.row.run, run);
+    assert_eq!(read_run(&fs), Some(active.row.run));
+    assert!(active.row.next.is_none());
+}
+
+#[test]
+fn bound_elsewhere_or_unsupported_leaves_the_folder_alone() {
+    let (_store, mut writer, _) = fixture();
+    let mut fs = Faults::new();
+    fs.locks_both = true;
+    assert!(matches!(
+        Bound::attach(&fs, &mut writer, no_wait),
+        Err(Error::Unsupported { .. })
+    ));
+    assert!(fs.disk.list(Path::new("")).unwrap().is_empty());
+    fs.locks_both = false;
+    fs.mkdir(Path::new(ADMIN), 0o700).unwrap();
+    fs.mkdir(Path::new(RUN), 0o700).unwrap();
+    let owner = Owner::load(&mut writer).unwrap();
+    for marker in [
+        None,
+        Some(Owner {
+            repo: RepoId([7; 32]),
+            ..owner
+        }),
+        Some(Owner {
+            device: SignerKey([8; 32]),
+            ..owner
+        }),
+    ] {
+        let name = Path::new(".deve/folder.json");
+        if let Some(other) = marker {
+            fs.disk
+                .create(name, other.marker([1; 16]).as_bytes(), 0o600, None)
+                .unwrap();
+        }
+        let before = fs.disk.list(Path::new(ADMIN)).unwrap();
+        fs.calls.borrow_mut().clear();
+        assert!(matches!(
+            Bound::attach(&fs, &mut writer, no_wait),
+            Err(Error::Code(Code::FolderBoundElsewhere))
+        ));
+        assert_eq!(fs.disk.list(Path::new(ADMIN)).unwrap(), before);
+        assert!(
+            !fs.calls
+                .borrow()
+                .iter()
+                .any(|(c, _)| matches!(*c, "create" | "hold" | "rename" | "remove"))
+        );
+        if marker.is_some() {
+            fs.disk.remove(name, false).unwrap()
+        }
+    }
+    let fresh = Faults::new();
+    let active = Bound::attach(&fresh, &mut writer, no_wait).unwrap();
+    let dir = fresh.location().unwrap().join("child");
+    fresh.mkdir(Path::new("child"), 0o700).unwrap();
+    let (_other_dir, mut other, _) = fixture();
+    let nested = Disk::open(&dir).unwrap();
+    assert!(matches!(
+        Bound::attach(&nested, &mut other, no_wait),
+        Err(Error::Code(Code::FolderBoundElsewhere))
+    ));
+    assert!(nested.list(Path::new("")).unwrap().is_empty());
+    drop(active);
+}
+
+#[test]
+fn a_copy_needs_both_the_lock_and_the_run_number() {
+    let (dir, mut writer, _) = fixture();
+    let fs = Faults::new();
+    drop(Bound::attach(&fs, &mut writer, no_wait).unwrap());
+    writer.close().unwrap();
+    let backup = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        dir.path().join("ledger.redb"),
+        backup.path().join("ledger.redb"),
+    )
+    .unwrap();
+    let mut writer = engine(&dir);
+    let mut copy = engine(&backup);
+    let active = Bound::start(&fs, &mut writer, no_wait).unwrap();
+    assert!(matches!(
+        Bound::start(&fs, &mut copy, no_wait),
+        Err(Error::Code(Code::FolderInUse))
+    ));
+    drop(active);
+    let mut different = Bound::start(&fs, &mut copy, no_wait).unwrap();
+    assert_eq!(
+        different.verify(&mut copy).unwrap_err().code(),
+        Code::FolderRestored
+    );
+    assert_eq!(jobs::attached(&copy).unwrap().1.halt, Some(Halt::Restored));
+    drop(different);
+    let mut original = Bound::start(&fs, &mut writer, no_wait).unwrap();
+    original.verify(&mut writer).unwrap();
+    fs.remove(Path::new(RUN), false).unwrap();
+    assert_eq!(
+        original.verify(&mut writer).unwrap_err().code(),
+        Code::FolderRestored
+    );
+}
+
+fn no_probe() -> Faults {
+    let mut fs = Faults::new();
+    fs.cannot_ask = true;
+    fs
+}
+
+#[test]
+fn killed_at_every_call_of_attach() {
+    let (_dir, mut writer, _) = fixture();
+    let reference = no_probe();
+    drop(Bound::attach(&reference, &mut writer, no_wait).unwrap());
+    let count = reference.calls.borrow().len();
+    assert!((32..128).contains(&count));
+    jobs::detach(&mut writer).unwrap();
+    for power in [false, true] {
+        for i in 1..=count {
+            let fs = no_probe();
+            fs.stop.set(Some(i));
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                drop(Bound::attach(&fs, &mut writer, no_wait))
+            }));
+            assert!(result.is_err(), "attach call {i}");
+            fs.stop.set(None);
+            if power {
+                fs.power(Default::default())
+            }
+            let mut fresh = Bound::attach(&fs, &mut writer, no_wait)
+                .unwrap_or_else(|e| panic!("attach {i}, power {power}: {e}"));
+            fresh.verify(&mut writer).unwrap();
+            jobs::detach(&mut writer).unwrap();
+        }
+    }
+}
+
+#[test]
+fn reattachment_checks_the_run_before_starting_the_volume_trials() {
+    let (_dir, mut writer, _) = fixture();
+    let fs = no_probe();
+    drop(Bound::attach(&fs, &mut writer, no_wait).unwrap());
+    jobs::detach(&mut writer).unwrap();
+    fs.disk.remove(Path::new(RUN), false).unwrap();
+    fs.calls.borrow_mut().clear();
+    let mut bound = Bound::attach(&fs, &mut writer, no_wait).unwrap();
+    assert_eq!(
+        bound.verify(&mut writer).unwrap_err().code(),
+        Code::FolderRestored
+    );
+    assert!(!fs.calls.borrow().iter().any(|(c, _)| matches!(
+        *c,
+        "create" | "rename" | "exchange" | "run" | "ignore" | "mkdir"
+    )));
+    assert!(read_run(&fs).is_none());
+}
+
+#[test]
+fn interrupted_rotation_never_revalidates_an_older_store() {
+    let (_dir, mut writer, _) = fixture();
+    let (_backup, mut copy, _) = fixture();
+    let reference = no_probe();
+    drop(Bound::attach(&reference, &mut writer, no_wait).unwrap());
+    reference.calls.borrow_mut().clear();
+    drop(Bound::start(&reference, &mut writer, no_wait).unwrap());
+    let count = reference.calls.borrow().len();
+    assert!((12..64).contains(&count));
+    jobs::detach(&mut writer).unwrap();
+    for power in [false, true] {
+        for i in 1..=count {
+            let fs = no_probe();
+            drop(Bound::attach(&fs, &mut writer, no_wait).unwrap());
+            let (id, before) = jobs::attached(&writer).unwrap();
+            jobs::replace(&mut copy, id, None, before.clone(), true).unwrap();
+            fs.calls.borrow_mut().clear();
+            fs.stop.set(Some(i));
+            assert!(
+                catch_unwind(AssertUnwindSafe(|| drop(Bound::start(
+                    &fs,
+                    &mut writer,
+                    no_wait
+                ))))
+                .is_err()
+            );
+            fs.stop.set(None);
+            if power {
+                fs.power(Default::default())
+            }
+            let mut live = Bound::start(&fs, &mut writer, no_wait).unwrap();
+            live.verify(&mut writer).unwrap();
+            assert_ne!(read_run(&fs), Some(before.run));
+            assert!(live.row.next.is_none());
+            drop(live);
+            if power {
+                fs.power(Default::default())
+            }
+            let old = Bound::start(&fs, &mut copy, no_wait).unwrap();
+            assert_eq!(
+                old.row.halt,
+                Some(Halt::Restored),
+                "step {i}, power {power}"
+            );
+            drop(old);
+            jobs::detach(&mut copy).unwrap();
+            jobs::detach(&mut writer).unwrap();
+        }
+    }
+}
