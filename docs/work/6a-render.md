@@ -901,6 +901,41 @@ has strokes inside the viewport. On paper without margins, its ink
 can also reach the gap between sheets. The picture comparisons do not
 close these cases, the application gate or the matrix row.
 
+**Follow-up, 2026-12-26.** R4 below tracks measured overhangs as of
+`33eff78d0`. The separate question about the gap between sheets remains.
+
+For 089 keep the relation boxes and their labels at the positions chosen
+by TeX layout. Give the facing ends of directly adjacent extensible arrows
+a bearing of 1/18 em each inside the boxes. An explicit kern, even of
+zero, separates the two boxes for this rule. No space is inserted in
+the list. Adding 2 mu would push
+`\xrightarrow{}\xleftarrow{}\kern1635.4em` over the 1638.4 em limit,
+turning a clean formula into a failed one.
+
+The parser counts extensible arrows during correction. With at least two,
+walk the finished boxes before drawing. In RaTeX 0.1.16 the relevant
+siblings are limits boxes with an upper label and a full-width filled
+polygon. Array cells, operator labels and separate lists are handled
+independently. Recheck this shape when updating RaTeX. The walk takes
+linear work in the boxes and path commands and a stack of references
+bounded by the number of boxes.
+
+At each polygon vertex interpolate the horizontal displacement between
+the two end shifts over the middle 1/8 em, holding it constant elsewhere.
+The maximum drop is 2/18 em, so the transformed x coordinate increases
+strictly. The first and last 0.379 em move rigidly even at the minimum
+width of 0.888 em. Shared vertices stay joined. This is a local drawing
+choice, with no claim of a TeX spacing rule or a minimum number of clear
+pixels at every scale.
+
+Four of the first six controls failed on the touching tips, including
+the content-layer raster at 40 px/em. All six passed with the change.
+A seventh checks all 22 extensible relations with three copies of each.
+The 1,040-arrow line and the short case near the width limit both stay
+clean. The package passed 438 regular tests, with 15 ignored, and both
+clippy targets. Keep the first picture review above as a record of
+its own revision.
+
 ## R3: layout
 
 Written before its code (2026-12-25).

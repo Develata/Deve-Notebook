@@ -1,5 +1,6 @@
 //! Tests of the math engine.
 
+mod arrows;
 mod corpus;
 mod cost;
 mod engine;

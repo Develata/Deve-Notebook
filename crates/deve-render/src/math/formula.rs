@@ -234,8 +234,8 @@ impl Formula {
 }
 
 /// Lays out `nodes` and flattens them. `spread` is what was taken out of them,
-/// `tag` the content of a `\tag` outside of every environment, and `targets`
-/// those of the links by their number.
+/// `tag` the content of a `\tag` outside of every environment, and `corrected`
+/// the information kept when correcting the tree.
 /// `None` if the result is too large or not finite.
 ///
 /// It lays out once, and a second time if there are characters that no built-in
@@ -245,7 +245,7 @@ pub(crate) fn draw(
     nodes: &[ParseNode],
     spread: &Spread,
     tag: Option<&[ParseNode]>,
-    targets: &[String],
+    corrected: &super::tree::Corrected,
     display: bool,
     host: &dyn Fn(char) -> Option<HostGlyph>,
 ) -> Option<Formula> {
@@ -276,7 +276,7 @@ pub(crate) fn draw(
                 .map(|word| lay_out(std::slice::from_ref(&word.node), &aside))
                 .collect()
         });
-        let (parts, width) = spread::take_apart(
+        let (mut parts, width) = spread::take_apart(
             lay_out(nodes, &options),
             tag.map(|tag| lay_out(tag, &aside)),
             spread,
@@ -284,15 +284,15 @@ pub(crate) fn draw(
         );
         let mut pieces = Vec::with_capacity(parts.len());
         let mut links = Vec::new();
-        for part in &parts {
+        for part in &mut parts {
             let from = sheet.items.len();
-            for (body, [x, y]) in &part.boxes {
-                sheet.add(body, *x, *y)?;
+            for (body, [x, y]) in &mut part.boxes {
+                sheet.add(body, *x, *y, corrected.arrows > 1)?;
             }
             let places = std::mem::take(&mut sheet.places);
             let piece = u32::try_from(pieces.len()).ok()?;
             links.extend(places.into_iter().filter_map(|(number, place)| {
-                let target = targets.get(number)?;
+                let target = corrected.targets.get(number)?;
                 Some(Link {
                     class: TargetClass::of(target),
                     target: target.as_str().into(),
@@ -355,8 +355,11 @@ struct Sheet {
 
 impl Sheet {
     /// Adds `body` with its left edge at `x` and its baseline at `y`.
-    fn add(&mut self, body: &LayoutBox, x: f64, y: f64) -> Option<()> {
+    fn add(&mut self, body: &mut LayoutBox, x: f64, y: f64, arrows: bool) -> Option<()> {
         validate_layout(body).ok()?;
+        if arrows {
+            super::bearings::separate(body);
+        }
         let list = to_display_list(body);
         // The author's box sets the line height. Even the display list
         // can omit the extra ink of a smash from its height: RaTeX only

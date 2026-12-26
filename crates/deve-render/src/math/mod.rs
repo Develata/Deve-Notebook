@@ -6,6 +6,7 @@
 //! a store of the results (`cache`).
 //! No type of its parser or its layout leaves this module.
 
+mod bearings;
 mod formula;
 mod macros;
 mod names;
@@ -360,8 +361,8 @@ impl Engine {
             marked,
             ..
         } = &read;
-        let (tag, targets) = (tag.as_deref(), &corrected.targets);
-        let Some(mut formula) = formula::draw(nodes, spread, tag, targets, display, host) else {
+        let tag = tag.as_deref();
+        let Some(mut formula) = formula::draw(nodes, spread, tag, &corrected, display, host) else {
             return Formula::empty(State::Failed);
         };
         formula.smashed = corrected.smashed;

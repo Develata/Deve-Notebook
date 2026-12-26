@@ -700,6 +700,39 @@ fn varied_pages_have_the_same_pixels_after_reuse() {
 }
 
 #[test]
+fn inset_arrows_leave_two_clear_columns_at_40_px_per_em() {
+    fn clear(first: &str, space: &str, second: &str) -> usize {
+        let source = format!("$${first}{space}{second}$$");
+        let mut pane = Pane::new(&source, Mode::Preview, 256.0, 128.0);
+        pane.settings.metrics.text = crate::Type::new("Text", 40.0, 48.0, 400).unwrap();
+        pane.update(Scroll::Keep);
+        let out = list(&pane);
+        assert_eq!(out.paths().len(), 2, "{source}");
+        assert_eq!(out.glyphs().len(), 2, "{source}");
+        let ink = content(&pane, &out);
+        let occupied = |&x: &usize| (0..128).any(|y| pixel(&ink, 256, x, y)[3] != 0);
+        let mut columns = (0..256).filter(occupied);
+        let mut previous = columns.next().expect("ink");
+        let mut widest = 0;
+        for x in columns {
+            widest = widest.max(x - previous - 1);
+            previous = x;
+        }
+        widest
+    }
+
+    for (first, second) in [
+        (r"\xrightarrow{a}", r"\xleftarrow{b}"),
+        (r"\xhookrightarrow{x}", r"\xmapsto{y}"),
+    ] {
+        let gap = clear(first, "", second);
+        assert!(gap >= 2, "{first}{second} left {gap} columns");
+        assert!(clear(first, r"\mkern2mu", second) >= 2, "{first}{second}");
+        assert!(clear(first, r"\kern0pt", second) <= 1, "{first}{second}");
+    }
+}
+
+#[test]
 fn a_filled_path_and_a_dashed_rule_reach_the_surface() {
     let mut pane = Pane::new(r"$\mathbb{1}$", Mode::Preview, 240.0, 200.0);
     pane.settings.metrics.text = crate::Type::new("Text", 28.0, 40.0, 400).unwrap();

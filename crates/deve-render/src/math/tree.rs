@@ -18,6 +18,8 @@ use super::{
 
 #[derive(Default)]
 pub(crate) struct Corrected {
+    /// With fewer than two stretchy arrows no pair can need side bearings.
+    pub arrows: usize,
     /// A smash can put ink outside the line that owns it.
     pub smashed: bool,
     /// Whether something can only be marked as wrong.
@@ -155,6 +157,7 @@ fn correct_node(node: &mut ParseNode, in_pmb: bool, result: &mut Corrected) -> b
                 }
             }
         }
+        ParseNode::XArrow { .. } => result.arrows += 1,
         ParseNode::Color { color, .. } => wrong |= correct_color(color),
         ParseNode::Enclose {
             background_color,
