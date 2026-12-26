@@ -10,7 +10,7 @@ use std::io::{self, Write};
 const VERSION: u16 = 1;
 
 impl Backup {
-    pub fn write(&self, sink: impl Write) -> io::Result<()> {
+    pub fn write_with(&self, sink: impl Write, takes: &BTreeSet<FileId>) -> io::Result<()> {
         let mut out = Sealed::new(sink);
         out.put(&VERSION.to_be_bytes())?;
         out.put(&self.repo.0)?;
@@ -18,8 +18,8 @@ impl Backup {
         out.put(&self.address.branch.0)?;
         out.put(&self.address.doc.0)?;
         out.put(&self.key.0)?;
-        out.len(self.takes.len())?;
-        for id in &self.takes {
+        out.len(takes.len())?;
+        for id in takes {
             out.put(id)?;
         }
         out.len(self.entries.len())?;
@@ -167,7 +167,7 @@ mod tests {
             request: Some(([9; 16], Some([10; 32]))),
         });
         let mut bytes = vec![];
-        b.write(&mut bytes).unwrap();
+        b.write_with(&mut bytes, &b.takes).unwrap();
         assert_eq!(Backup::decode(&bytes).unwrap(), b);
         for i in 0..bytes.len() {
             bytes[i] ^= 1;

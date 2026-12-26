@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 
 pub(crate) type FileId = [u8; 16];
 
+#[cfg_attr(test, derive(Clone))]
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct Backup {
     pub repo: RepoId,
@@ -22,6 +23,7 @@ pub(crate) struct Backup {
     pub entries: Vec<Entry>,
 }
 
+#[cfg_attr(test, derive(Clone))]
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct Entry {
     pub text: Kept,
