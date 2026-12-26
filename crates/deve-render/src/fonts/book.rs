@@ -62,6 +62,11 @@ impl Book {
         }
     }
 
+    pub(crate) fn color_face(&self, id: FaceId) -> Option<super::fontdb::ID> {
+        let face = self.faces.get(usize::from(id.0))?;
+        face.has_colours.then_some(face.id)
+    }
+
     pub(super) fn host_face(&self, c: char) -> Option<FaceId> {
         let faces = self.families.iter().flat_map(|f| &f.faces);
         faces.copied().find(|face| self.number(*face, c).is_some())

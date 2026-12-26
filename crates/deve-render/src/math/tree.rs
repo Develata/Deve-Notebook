@@ -16,7 +16,10 @@ use super::{
     spread::BETWEEN_ROWS,
 };
 
+#[derive(Default)]
 pub(crate) struct Corrected {
+    /// A smash can put ink outside the line that owns it.
+    pub smashed: bool,
     /// Whether something can only be marked as wrong.
     pub wrong: bool,
     /// The targets of the links, by the number of their [`region`].
@@ -35,11 +38,12 @@ pub(crate) struct Corrected {
 ///   level would draw three times as much.
 /// - A text between two rows that is still here is where LaTeX has none.
 pub(crate) fn correct<'a>(nodes: impl IntoIterator<Item = &'a mut ParseNode>) -> Corrected {
-    let (mut wrong, mut targets) = (false, Vec::new());
+    let mut result = Corrected::default();
     for node in nodes {
-        wrong |= correct_node(node, false, &mut targets);
+        let wrong = correct_node(node, false, &mut result);
+        result.wrong |= wrong;
     }
-    Corrected { wrong, targets }
+    result
 }
 
 /// Gives the rows that have a number by themselves those after `taken`, or none
@@ -107,7 +111,8 @@ fn letter(c: char) -> ParseNode {
     }
 }
 
-fn correct_node(node: &mut ParseNode, in_pmb: bool, targets: &mut Vec<String>) -> bool {
+fn correct_node(node: &mut ParseNode, in_pmb: bool, result: &mut Corrected) -> bool {
+    result.smashed |= matches!(node, ParseNode::Smash { .. });
     let mut wrong = false;
     let is_pmb = matches!(node, ParseNode::Pmb { .. });
     if let ParseNode::MClass { mclass, body, .. } = node
@@ -119,7 +124,7 @@ fn correct_node(node: &mut ParseNode, in_pmb: bool, targets: &mut Vec<String>) -
     }
     // The inner nodes first: what a font adds is not to be corrected again.
     children(node, &mut |child, _| {
-        wrong |= correct_node(child, in_pmb || is_pmb, targets);
+        wrong |= correct_node(child, in_pmb || is_pmb, result);
     });
     match node {
         ParseNode::Op {
@@ -175,8 +180,8 @@ fn correct_node(node: &mut ParseNode, in_pmb: bool, targets: &mut Vec<String>) -
             }
         }
         ParseNode::Href { href, body, .. } => {
-            let style = format!("background-color:{}", region(targets.len()));
-            targets.push(std::mem::take(href));
+            let style = format!("background-color:{}", region(result.targets.len()));
+            result.targets.push(std::mem::take(href));
             let body = ParseNode::Color {
                 mode: Mode::Math,
                 color: LINK.to_owned(),

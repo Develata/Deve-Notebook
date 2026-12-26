@@ -16,8 +16,8 @@ use super::{Draw, ExternalRect, Glyph, GlyphRun, Pen, rect};
 impl Pen<'_> {
     pub(super) fn block(&mut self, laid: &Laid, left: f32, top: Units) {
         let local = |y| units((y - self.origin[1]) / self.scale) - top;
-        let rows = local(0.0)..local(self.out.viewport.height());
-        self.part(laid, left, top, rows);
+        let rows = local(0.0).max(0)..local(self.out.viewport.height()).min(laid.height);
+        self.part(laid, left, top, rows, 0..laid.height);
     }
 
     pub(super) fn part(
@@ -26,7 +26,50 @@ impl Pen<'_> {
         left: f32,
         top: Units,
         visible: std::ops::Range<Units>,
+        owned: std::ops::Range<Units>,
     ) {
+        if !visible.is_empty() {
+            self.frames(laid, left, top, visible.clone());
+        }
+
+        // Page ownership follows the logical line (a table band cannot
+        // split). Ink uses the actual viewport, even across a margin.
+        let (origin, scale, height) = (self.origin[1], self.scale, self.out.viewport.height());
+        let mut extra = laid
+            .owned_overhangs(owned)
+            .iter()
+            .filter_map(|o| {
+                let set = &laid.sets[o.index as usize];
+                let line = laid.lines[set.row as usize];
+                if !visible.is_empty()
+                    && line.top < visible.end
+                    && line.top + line.height > visible.start
+                {
+                    return None;
+                }
+                let baseline = top + line.baseline;
+                let local = |y| units((y - origin) / scale) - baseline;
+                if !o.uncertain && !o.spans.overlaps(local(0.0)..local(height)) {
+                    return None;
+                }
+                Some((set, length(baseline)))
+            })
+            .peekable();
+        for row in laid
+            .rows_in(visible.clone())
+            .filter(|_| !visible.is_empty())
+        {
+            while let Some((set, baseline)) = extra.next_if(|(set, _)| (set.row as usize) < row) {
+                self.object(laid, set, left, baseline);
+            }
+            self.row(laid, row, left, top);
+        }
+        for (set, baseline) in extra {
+            self.object(laid, set, left, baseline);
+        }
+    }
+
+    fn frames(&mut self, laid: &Laid, left: f32, top: Units, visible: std::ops::Range<Units>) {
         let palette = self.settings.palette;
         let em = self.settings.metrics.text.size;
         for frame in &laid.frames {
@@ -85,22 +128,23 @@ impl Pen<'_> {
         if let Some(grid) = &laid.grid {
             self.grid(grid, left, top, visible.clone());
         }
-        for row in laid.rows_in(visible) {
-            let line = laid.lines[row];
-            let baseline = length(top + line.baseline);
-            let font = laid.shown.base;
-            if row == 0 {
-                self.text(&laid.number.glyphs, left, baseline, Base::Text);
-            }
-            let data = &laid.sheet.rows[row];
-            let glyphs = &laid.sheet.glyphs[data.glyphs.start as usize..data.glyphs.end as usize];
-            self.text(glyphs, left, baseline, font);
-            // A set and the corresponding object in the sheet have the same index.
-            for set in &laid.sets[data.objects.start as usize..data.objects.end as usize] {
-                self.object(laid, set, left, baseline);
-            }
-            self.decorations(laid, row, left, baseline);
+    }
+
+    fn row(&mut self, laid: &Laid, row: usize, left: f32, top: Units) {
+        let line = laid.lines[row];
+        let baseline = length(top + line.baseline);
+        let font = laid.shown.base;
+        if row == 0 {
+            self.text(&laid.number.glyphs, left, baseline, Base::Text);
         }
+        let data = &laid.sheet.rows[row];
+        let glyphs = &laid.sheet.glyphs[data.glyphs.start as usize..data.glyphs.end as usize];
+        self.text(glyphs, left, baseline, font);
+        // A set and the corresponding object in the sheet have the same index.
+        for set in &laid.sets[data.objects.start as usize..data.objects.end as usize] {
+            self.object(laid, set, left, baseline);
+        }
+        self.decorations(laid, row, left, baseline);
     }
 
     fn grid(&mut self, grid: &Grid, left: f32, top: Units, visible: std::ops::Range<Units>) {

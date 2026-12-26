@@ -593,7 +593,7 @@ an image by https: never in wanted; Blocked, with a load action; on the gesture
 
 ### Limits that are known
 
-- **A frame costs what its blocks cost, each whole.** Layout is O(visible blocks + log of all blocks), and a block that is visible in part is laid out entirely. A paragraph of 100,000 characters is one block: a key in it reads and lays out all of it, source line by source line ("R3: layout"). Whether the layouts of its other lines should be kept is decided at 6a's measurement (D68). Equation numbers do not break this bound: beyond the blocks on screen, an `update` reads at most 64 formulas for them.
+- **A frame costs what its blocks cost, each whole.** Finding the logical window takes O(visible blocks + log of all blocks). A block visible in part is laid out entirely. A paragraph of 100,000 characters is one block. A key in it reads and lays out all of it, source line by source line ("R3: layout"). Whether the layouts of its other lines should be kept is decided at 6a's measurement (D68). Beyond the blocks on screen, an `update` reads at most 64 formulas for equation numbers. Drawing may also need blocks whose formulas reach into the window from outside it. See R4 for the extra work.
 - **A key copies the text once inside this crate** and parses all of it: O(length), no matter how small the edit. No text crosses the boundary for it.
 - **Showing newer source while a parse or a formula is late** (D66) is *not offered,* and no such delay is reported. `edit` returns when the blocks are there, and `update` when every formula on screen is read and laid out; until then the old text is on screen. `Document` does not know `View` or `Resources`, so a host can run `edit` on another thread, but it cannot show the new text meanwhile.
 - **An edited diagram outside of its companion** has the size of a placeholder until its new picture is there, so the text below moves twice. This is what the other pane of split mode shows. Only the companion keeps the last picture.
@@ -1256,6 +1256,40 @@ layers. The host draws an external by its id and rectangle. Only one that
 has no size yet gets a placeholder. Blocked and failed objects already have
 their text in the layout.
 
+**Ink outside a line (2026-12-26).** A `\smash` can remove height or depth
+without hiding the formula. Once a block is measured, keep the vertical
+intervals of any such formula that reaches past its line. Use the placed
+glyphs with the painter's outlines and weight, rules, strokes, path control
+points and error mark. Round the bounds outwards in units of 1/64. Merge
+touching intervals and keep gaps. A live companion contributes at its
+own position. This leaves line metrics, scrolling, hit testing, selections
+and cursor motion unchanged.
+
+In scroll flow a sparse tree over the height index records ink beyond
+block bounds. A node encloses the ink below it relative to the start of
+its range. The split puts a whole Fenwick bucket on the left, so a height
+change repairs the path in O(log B) for B blocks, apart from computing the
+intervals. A new block list carries the surviving measurements in linear
+time. Doubt about a measurement removes its ink. Selecting a frame visits
+the intersecting envelopes and checks each candidate leaf by binary search
+on its intervals. Overlapping envelopes with large gaps can force a visit
+to every indexed block. Sorting H hits costs O(H log H). Each selected
+owner may cost a whole layout and keeps it through paint.
+
+The drawing list includes these extra owners in document order, once
+each. During a press their positions follow the old first visible block
+through corrections to estimated heights. Recheck ownership even when
+that block stands still. A jump can bring the same owner's corrected ink
+into view after its held position leaves the screen. The end of a press
+invalidates a moved drawing even if the owner is unchanged.
+
+An unmeasured block has no known ink. For a colour bitmap with unknown
+extent, the extra allowance reaches only through the laid-out margin.
+In page flow each line or complete table band belongs to one sheet.
+Only that sheet submits its formulas. The viewport still clips the list
+as a whole. Ink can reach into the gap between sheets. Per-sheet clipping
+for the two painters remains an open decision.
+
 **Colours.** `Settings::palette` supplies straight RGBA bytes. A change gives
 a new stamp and keeps the layout. A colour written in a formula stays as
 written. A partial formula keeps the good ink and gets an error mark. A
@@ -1307,6 +1341,25 @@ a two-colour face (a colour layer and an ordinary outline), font replacement,
 and the dependency boundary script and its self-test passed. The 15 ignored
 tests, portable builds, workspace gates and independent review are pending.
 No shell or comparison by eye was run here.
+
+**Overhang checks, 2026-12-26.** The old drawing lost the visible part
+of a smashed fraction when the line left the viewport. Controls compare
+the cropped frame with the same drawing in a tall window, require actual
+ink, check glyphs and positions, and allow up to 32 byte levels per
+channel at rasterization. Other cases cover both directions past the
+layout margin, disjoint intervals, a live companion, translucent rules
+in document order and table bands on separate sheets. The index is also
+checked against a scan through measurements, invalidations and edits.
+
+Three press controls failed before the last correction. A delayed
+reference could invalidate an owner's measurement, leave two copies of
+the same rule, or make a jump disagree with a one-pixel round trip.
+All three passed after the correction. A separate control limits retained
+owners with colour glyphs. On macOS the package passed 431 regular tests
+with 15 ignored. Formatting and both host and Linux-target clippy passed.
+Independent code review of the press correction found no further blocker
+in that scope. These checks leave device input, page clipping and the
+formal 6a resource measurements open.
 
 ## D130 checks
 

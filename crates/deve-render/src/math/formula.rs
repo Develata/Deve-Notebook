@@ -151,6 +151,8 @@ pub(crate) struct Link {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Formula {
     pub state: State,
+    /// The expanded formula contains a \smash.
+    pub smashed: bool,
     /// Of the narrowest line that has room for it, with its numbers. Not
     /// negative.
     pub width: f32,
@@ -192,6 +194,7 @@ impl Formula {
     pub(crate) fn empty(state: State) -> Self {
         Self {
             state,
+            smashed: false,
             width: 0.0,
             ascent: 0.0,
             descent: 0.0,
@@ -314,6 +317,7 @@ pub(crate) fn draw(
             return None;
         }
         return Some(Formula {
+            smashed: false,
             state: match (sheet.items.is_empty(), sheet.boxes) {
                 (true, _) => State::Blank,
                 (false, true) => State::Marked,
@@ -354,8 +358,9 @@ impl Sheet {
     fn add(&mut self, body: &LayoutBox, x: f64, y: f64) -> Option<()> {
         validate_layout(body).ok()?;
         let list = to_display_list(body);
-        // The height of the list covers all its ink, and that of the box is the
-        // one that the author wanted: `\smash` makes it smaller.
+        // The author's box sets the line height. Even the display list
+        // can omit the extra ink of a smash from its height: RaTeX only
+        // expands a root of nearly zero total height.
         self.size = [
             self.size[0].max(body.height - y),
             self.size[1].max(body.depth + y),

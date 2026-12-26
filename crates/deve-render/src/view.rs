@@ -1,5 +1,6 @@
 //! How one pane shows one document.
 
+mod ink;
 mod paged;
 mod press;
 mod previews;
@@ -12,7 +13,7 @@ use std::{
 };
 
 use crate::{
-    block::{Area, Basis, Given, Guess, Laid, Room, Units, lay_out, length, units},
+    block::{Area, Basis, Given, Guess, Laid, Room, Spill, Units, lay_out, length, units},
     changes::{Affinity, Pos},
     document::{Block, BlockId, Document, DocumentId, TextRevision},
     externals::{ExternalId, Externals},
@@ -91,7 +92,7 @@ impl Hold {
 struct Aside {
     /// By [`View::prepare`], for the table of the view.
     laid: HashMap<usize, Arc<Laid>>,
-    heights: HashMap<usize, (Units, Basis)>,
+    heights: HashMap<usize, (Units, Basis, Spill)>,
     cuts: HashMap<usize, Cuts>,
     /// How many of these are estimates in the view.
     known: usize,
@@ -152,6 +153,10 @@ pub struct View {
     /// The block with a room for the companion.
     room: Option<(usize, Room)>,
     laid: HashMap<BlockId, Arc<Laid>>,
+    /// Outside the logical viewport. These do not answer layout queries.
+    ink: Vec<ink::Extra>,
+    /// Already laid out, with a colour bitmap whose size may depend on zoom.
+    uncertain: Vec<usize>,
     /// The blocks that the last frame needs.
     near: HashSet<BlockId>,
     /// Of the viewport in the content.
@@ -215,6 +220,8 @@ impl View {
             is_above: false,
             room: None,
             laid: HashMap::new(),
+            ink: Vec::new(),
+            uncertain: Vec::new(),
             near: HashSet::new(),
             top: 0,
             head: None,
@@ -237,8 +244,12 @@ impl View {
     ///
     /// It lays out what is on screen and about one screen on either side, and
     /// each block whole, and reads up to 64 more formulas for their numbers.
-    /// Beside that it takes O(log blocks), and O(blocks) if the text, the
-    /// settings, the width or an equation number changed.
+    /// It also visits the index of measured formula ink that extends
+    /// outside its block. In the worst case this can touch every such
+    /// block, even in a gap between strokes. Only an intersection with
+    /// a stored span can require a distant layout.
+    /// Apart from this work it takes O(log blocks), and O(blocks) if the
+    /// text, the settings, the width or an equation number changed.
     ///
     /// # Errors
     ///
@@ -293,6 +304,7 @@ impl View {
                 all: selected.chain(input.reveal.iter().cloned()).collect(),
             }
         });
+        let held_ink = self.restore_ink(!self.is_news && self.viewport == input.viewport);
         self.take_aside(&res.externals);
         res.fonts.trim();
         let (is_other, is_anew) = self.settle(doc, res, input);
@@ -335,6 +347,7 @@ impl View {
             self.is_news |= self.top != old;
         }
         self.choose_side();
+        self.collect_ink(doc, res, held_ink.filter(|_| !is_other));
         self.drop_far();
 
         self.revision = have;
@@ -380,6 +393,8 @@ impl View {
         self.revision = doc.revision();
         self.stamp = None;
         self.laid = HashMap::new();
+        self.ink = Vec::new();
+        self.uncertain = Vec::new();
         (self.companion, self.float) = (None, None);
         self.press = None;
         self.aside = Aside::default();
@@ -578,7 +593,7 @@ impl View {
                 assert!(self.agrees(&self.table, block, &laid.basis), "{block}");
                 assert!(self.is_as_held(&laid.basis), "{block}");
             }
-            if let Some((_, basis)) = self.aside.heights.get(&block) {
+            if let Some((_, basis, _)) = self.aside.heights.get(&block) {
                 assert!(self.agrees(self.newest(), block, basis), "{block}");
                 known += usize::from(is_guess);
             } else if !self.agrees(self.newest(), block, basis) {
@@ -603,7 +618,7 @@ impl View {
     /// The blocks that are laid out, for tests.
     #[cfg(test)]
     pub(crate) fn held(&self) -> usize {
-        self.laid.len()
+        self.laid.len() + self.ink_only_count()
     }
 
     /// A new view of the same place.
@@ -672,11 +687,13 @@ impl View {
     fn take_aside(&mut self, externals: &Externals) {
         let mut aside = std::mem::take(&mut self.aside);
         self.is_news |= !aside.laid.is_empty();
-        for (block, (height, basis)) in aside.heights {
+        for (block, (height, basis, ink)) in aside.heights {
             if !self.fits(block, &basis, externals) {
                 continue;
             }
-            self.is_news |= self.heights.set(block, height, basis.is_waiting());
+            self.is_news |= self
+                .heights
+                .measured(block, height, basis.is_waiting(), ink);
             if let Some(sheets) = &mut self.sheets {
                 sheets.breaks.change(block, aside.cuts.remove(&block));
             }
@@ -815,13 +832,15 @@ impl View {
                 }
             }
         }
-        if let Some(sheets) = &mut self.sheets {
-            let from = new
-                .iter()
+        let carried = || {
+            new.iter()
                 .enumerate()
-                .map(|pair| before(pair).filter(|_| !anew));
-            sheets.breaks.reorder(from, &own);
+                .map(|pair| before(pair).filter(|_| !anew))
+        };
+        if let Some(sheets) = &mut self.sheets {
+            sheets.breaks.reorder(carried(), &own);
         }
+        self.heights.rebuild(own, carried());
         let before = |i| before((i, &new[i])).filter(|_| !says_other);
         let blocks = new.iter().enumerate();
         let blocks = blocks.map(|(i, block)| (before(i), &*block.body));
@@ -835,7 +854,6 @@ impl View {
         let mut rooms = bases.iter().enumerate();
         self.room = rooms.find_map(|(block, basis)| Some((block, basis.room?)));
         self.bases = bases;
-        self.heights = Heights::new(own);
         let slots = new.iter().map(|b| Slot { id: b.id, at: b.at });
         self.slots = slots.collect();
         self.listed = Some(doc.revision());
@@ -1066,7 +1084,7 @@ impl View {
         let table = self.list.table();
         let mut aside = std::mem::take(&mut self.aside);
         let heights = &mut aside.heights;
-        heights.retain(|block, (_, basis)| self.agrees(&table, *block, basis));
+        heights.retain(|block, (_, basis, _)| self.agrees(&table, *block, basis));
         let is_guess = |block: &usize| self.heights.get(*block).guesses > 0;
         aside.known = heights.keys().filter(|block| is_guess(block)).count();
         debug_assert_eq!(aside.next, 0, "no estimate was looked for before");
@@ -1146,7 +1164,9 @@ impl View {
         // One that was prepared can be here without its height.
         if self.heights.get(block).guesses > 0 {
             let is_waiting = laid.basis.is_waiting();
-            self.is_news |= self.heights.set(block, laid.height, is_waiting);
+            self.is_news |=
+                self.heights
+                    .measured(block, laid.height, is_waiting, self.spill(&laid));
             if let Some(sheets) = &mut self.sheets {
                 sheets.breaks.change(block, Some(Cuts::of(&laid)));
             }
@@ -1220,6 +1240,7 @@ impl View {
     fn fill(&mut self, doc: &Document, res: &mut Resources, block: usize, y: Units) {
         let beyond = self.beyond();
         self.near.clear();
+        self.uncertain.clear();
         let (mut first, mut last) = (block, block);
         let mut has_line = false;
         let (mut next, mut bottom) = (Some(block), y);
@@ -1263,6 +1284,9 @@ impl View {
         }
         self.near.insert(self.slots[block].id);
         let laid = self.lay(doc, res, block);
+        if self.has_bitmap(&laid) {
+            self.uncertain.push(block);
+        }
         (laid.height, !laid.lines.is_empty())
     }
 
@@ -1281,7 +1305,7 @@ impl View {
         if self.sheets.is_some() {
             self.aside.cuts.insert(block, Cuts::of(laid));
         }
-        let own = (laid.height, laid.basis.clone());
+        let own = (laid.height, laid.basis.clone(), self.spill(laid));
         let is_new = self.aside.heights.insert(block, own).is_none();
         let is_guess = self.heights.get(block).guesses > 0;
         self.aside.known += usize::from(is_new && is_guess);

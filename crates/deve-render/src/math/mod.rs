@@ -364,6 +364,7 @@ impl Engine {
         let Some(mut formula) = formula::draw(nodes, spread, tag, targets, display, host) else {
             return Formula::empty(State::Failed);
         };
+        formula.smashed = corrected.smashed;
         let is_red = |item: &Item| item.ink == Ink::Error;
         if *marked || corrected.wrong || uses.place.again || formula.items.iter().any(is_red) {
             // Red source alone is better shown as source, but a key is none.

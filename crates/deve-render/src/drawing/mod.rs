@@ -218,10 +218,18 @@ impl DisplayList {
             rect(0.0, 0.0, viewport.width(), viewport.height()),
             settings.palette.paper,
         );
+        // Even when a press translates held ink across a corrected
+        // line position, only the logically visible blocks draw text.
+        for (top, laid) in view.extra_ink(true) {
+            pen.part(laid, view.left(), top, 0..0, 0..laid.height);
+        }
         for (top, laid) in blocks {
             pen.block(laid, view.left(), top);
         }
-        if let Some((picture, rect)) = view.companion() {
+        for (top, laid) in view.extra_ink(false) {
+            pen.part(laid, view.left(), top, 0..0, 0..laid.height);
+        }
+        if let Some((picture, rect)) = view.painted_companion() {
             pen.preview(picture, rect, view.left(), false);
         }
         if let Some((picture, rect)) = view.float() {
@@ -252,14 +260,17 @@ impl DisplayList {
                 let map = part.map;
                 let laid = view.laid(part.block).expect("the sheet is laid out");
                 let rows = map.in_view(units(viewport.height()));
-                if rows.is_empty() {
+                let empty = rows.is_empty();
+                let owns_panel = view.room().is_some_and(|(block, _)| block == part.block)
+                    && (map.start..map.end).contains(&laid.room);
+                if empty && laid.overhangs.is_empty() && !owns_panel {
                     continue;
                 }
                 pen.place(map.x, map.y, map.scale);
-                pen.part(laid, 0.0, -map.start, rows);
-                if view.room().is_some_and(|(block, _)| block == part.block)
-                    && (map.start..map.end).contains(&laid.room)
+                pen.part(laid, 0.0, -map.start, rows, map.start..map.end);
+                if owns_panel
                     && let Some((picture, mut panel)) = view.panel()
+                    && (!empty || picture.shot().is_some_and(|s| !s.laid.overhangs.is_empty()))
                 {
                     panel.y = length(laid.room - map.start);
                     pen.preview(picture, panel, 0.0, false);

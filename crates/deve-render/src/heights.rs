@@ -1,8 +1,10 @@
 //! The heights of all blocks: which block is where, and what is an estimate.
 
-use std::ops::{AddAssign, Sub};
+mod ink;
+use std::ops::{AddAssign, Range, Sub};
 
-use crate::block::{Guess, Units};
+use crate::block::{Guess, Spill, Units};
+use ink::Ink;
 
 /// The height of a stretch of blocks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -64,6 +66,7 @@ impl Sub for Stretch {
 pub(crate) struct Heights {
     own: Vec<Stretch>,
     tree: Vec<Stretch>,
+    ink: Ink,
 }
 
 impl Heights {
@@ -78,7 +81,33 @@ impl Heights {
                 tree[next] += sum;
             }
         }
-        Self { own, tree }
+        Self {
+            own,
+            tree,
+            ink: Ink::default(),
+        }
+    }
+
+    /// Rebuild along with the surviving blocks. Like the sums this
+    /// takes O(blocks), including a document in which every block spills.
+    pub fn rebuild(&mut self, own: Vec<Stretch>, from: impl Iterator<Item = Option<usize>>) {
+        let mut new = Self::new(own);
+        new.ink = std::mem::take(&mut self.ink).carried(self.len(), &new.tree, from);
+        *self = new;
+    }
+
+    /// Measured blocks outside the logical viewport whose ink reaches
+    /// it, in document order. The top passed to hit is viewport-relative.
+    pub fn overhangs(&self, window: Range<Units>, mut hit: impl FnMut(usize, Units)) {
+        if window.is_empty() {
+            return;
+        }
+        self.ink
+            .visit(&self.tree, 0..self.len(), 0, &window, &mut |block, y| {
+                if y >= window.end || y + self.own[block].height <= window.start {
+                    hit(block, y - window.start);
+                }
+            });
     }
 
     pub fn len(&self) -> usize {
@@ -107,17 +136,22 @@ impl Heights {
     /// Takes the height that a layout has found, and whether something in it
     /// waits for its size. Whether this is news. O(log blocks).
     pub fn set(&mut self, block: usize, height: Units, is_waiting: bool) -> bool {
+        self.measured(block, height, is_waiting, Spill::default())
+    }
+
+    /// The logical height and any protruding ink change together.
+    pub fn measured(&mut self, block: usize, height: Units, is_waiting: bool, ink: Spill) -> bool {
         let new = Stretch {
             height,
             guesses: 0,
             waits: u32::from(is_waiting),
         };
-        self.replace(block, new)
+        self.replace(block, new, ink)
     }
 
     /// Takes a height that was not found by a layout. O(log blocks).
     pub fn guessed(&mut self, block: usize, guess: Guess) {
-        self.replace(block, guess.into());
+        self.replace(block, guess.into(), Spill::default());
     }
 
     /// Makes the height of a block an estimate, if it has one. O(log blocks).
@@ -128,10 +162,10 @@ impl Heights {
             guesses: u32::from(height > 0),
             waits: 0,
         };
-        self.replace(block, new);
+        self.replace(block, new, Spill::default());
     }
 
-    fn replace(&mut self, block: usize, new: Stretch) -> bool {
+    fn replace(&mut self, block: usize, new: Stretch, ink: Spill) -> bool {
         let old = std::mem::replace(&mut self.own[block], new);
         let mut i = block + 1;
         while i < self.tree.len() && old != new {
@@ -141,7 +175,8 @@ impl Heights {
             node.waits = node.waits - old.waits + new.waits;
             i += i & i.wrapping_neg();
         }
-        old != new
+        let changed = self.ink.replace(&self.tree, 0..self.len(), block, ink);
+        changed || old != new
     }
 
     /// The block that holds `y`, and never one without height. `None` above the
@@ -224,6 +259,87 @@ mod tests {
             assert_eq!(heights.guess(count as u32), Some(*block));
         }
         assert_eq!(heights.guess(guesses.len() as u32), None);
+    }
+
+    /// The oracle has no tree, no envelope, and no merging of ranges.
+    /// It places every interval independently by summing all preceding boxes.
+    fn check_ink(tree: &Heights, plain: &[(Units, Vec<Range<Units>>)]) {
+        let height: Units = plain.iter().map(|x| x.0).sum();
+        assert_eq!(tree.total().height, height);
+        for y in -2..=height + 2 {
+            for size in [1, 6] {
+                let mut expected = Vec::new();
+                let mut top = 0;
+                for (i, (h, ink)) in plain.iter().enumerate() {
+                    if (top >= y + size || top + h <= y)
+                        && ink
+                            .iter()
+                            .any(|r| top + r.start < y + size && top + r.end > y)
+                    {
+                        expected.push((i, top - y));
+                    }
+                    top += h;
+                }
+                let mut got = Vec::new();
+                tree.overhangs(y..y + size, |i, pos| got.push((i, pos)));
+                assert_eq!(got, expected, "{y}+{size}, {plain:?}");
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 120,
+            rng_seed: RngSeed::Fixed(0x6a_0033),
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn spilled_ink_tracks_measurement_doubt_and_reordering(
+            rows in prop::collection::vec((0i64..8,prop::collection::vec((-30i64..30,1i64..8),0..5),0u8..4), 0..34),
+        ) {
+            let mut plain=vec![(0,Vec::new());rows.len()];
+            let mut tree=Heights::new(vec![Stretch::default();rows.len()]);
+            for (i,(height,items,_)) in rows.iter().enumerate().rev() {
+                let spans=items.iter().map(|&(a,b)|a..a+b).collect::<Vec<_>>();
+                let segments = if *height==0 {Vec::new()}else{spans};
+                tree.measured(i,*height,false,Spill::union(segments.clone()));
+                plain[i]=(*height,segments);
+            }
+            check_ink(&tree,&plain);
+            for (i,(_,_,choose)) in rows.iter().enumerate() {
+                match choose {
+                    0=>{tree.doubt(i);plain[i].1.clear();}
+                    1=>{tree.guessed(i,Guess::About(9));plain[i]=(9,Vec::new());}
+                    2 if plain[i].0>0=>{
+                        let spans=vec![32..36,-8..-6,34..39];
+                        tree.measured(i,plain[i].0,true,Spill::union(spans.clone()));
+                        plain[i].1=spans;
+                    }
+                    _=>{}
+                }
+            }
+            check_ink(&tree,&plain);
+            let mut from=Vec::new();
+            for (i,(_,_,choose)) in rows.iter().enumerate(){
+                if *choose==1 {from.push(None);}
+                if *choose!=0 {from.push(Some(i));}
+            }
+            let mut after=Vec::new();
+            let mut own=Vec::new();
+            for &old in &from {
+                if let Some(j)=old{
+                    after.push(plain[j].clone());
+                    own.push(tree.get(j));
+                }else{
+                    after.push((4,Vec::new()));
+                    own.push(stretch(4,true));
+                }
+            }
+            tree.rebuild(own,from.into_iter());
+            check_ink(&tree,&after);
+        }
     }
 
     proptest! {

@@ -14,6 +14,7 @@ use cosmic_text::{
     skrifa::{
         FontRef, GlyphId, MetadataProvider, Tag,
         instance::{LocationRef, Size},
+        outline::{DrawSettings, OutlinePen},
     },
 };
 
@@ -30,6 +31,22 @@ pub struct Font {
     pub data: FontData,
     /// Which face of a collection; 0 for a file with one.
     pub index: u32,
+}
+
+/// Layout and the rasterizer use the same unhinted instance and scale.
+pub(crate) const OUTLINE_EM: f32 = 1024.0;
+
+impl Font {
+    pub(crate) fn outline(&self, id: u16, weight: u16, pen: &mut impl OutlinePen) -> Option<()> {
+        let font = FontRef::from_index((*self.data).as_ref(), self.index).ok()?;
+        let location = font.axes().location([("wght", f32::from(weight))]);
+        let draw = DrawSettings::unhinted(Size::new(OUTLINE_EM), &location);
+        font.outline_glyphs()
+            .get(GlyphId::new(u32::from(id)))?
+            .draw(draw, pen)
+            .ok()
+            .map(|_| ())
+    }
 }
 
 /// Why the fonts were not taken.
@@ -431,11 +448,6 @@ impl Fonts {
     /// The first face of the list that has `c`.
     pub(crate) fn host_face(&self, c: char) -> Option<FaceId> {
         self.book.host_face(c)
-    }
-
-    pub(crate) fn color_face(&self, id: FaceId) -> Option<fontdb::ID> {
-        let face = self.book.faces.get(usize::from(id.0))?;
-        face.has_colours.then_some(face.id)
     }
 
     /// The levels of `text` and its words, without glyphs to draw. `text` must

@@ -4,6 +4,10 @@
 //! area. Heights are whole numbers of 1/64 of a logical unit and count from the
 //! top of the block, so that a sum of them is the same in every order.
 
+mod overhang;
+use overhang::Overhang;
+pub(crate) use overhang::Spill;
+
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use crate::{
@@ -106,6 +110,8 @@ pub(crate) struct Laid {
     /// One for each row.
     pub lines: Vec<Line>,
     pub sets: Vec<Set>,
+    /// Formulas with suppressed height or depth, in the order of the sets.
+    pub overhangs: Box<[Overhang]>,
     /// Where the pieces of the formulas are, to the right of their [`Set::x`] and
     /// below the baseline, in em.
     pub places: Vec<[f32; 2]>,
@@ -404,6 +410,7 @@ pub(crate) fn lay_out(
         top: 0,
         height: panel,
     }));
+    laid.find_overhangs(&setter.fonts.book);
     laid
 }
 

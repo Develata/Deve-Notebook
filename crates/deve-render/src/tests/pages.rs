@@ -1,5 +1,7 @@
 //! Breaks as a reader and an editor see them.
 
+mod overhang;
+
 use super::pane::{Pane, after, by, caret, point};
 use crate::{
     Align, Delta, DisplayList, ExternalState, Flow, Input, JumpState, Layer, Length, Margins, Mode,
