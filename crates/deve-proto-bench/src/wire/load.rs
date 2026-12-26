@@ -325,7 +325,7 @@ pub(super) struct Peak {
 }
 
 impl Peak {
-    fn new(needs_high_water: bool) -> Self {
+    pub(super) fn new(needs_high_water: bool) -> Self {
         Self {
             needs_high_water,
             ..Self::default()
@@ -362,6 +362,11 @@ impl Peak {
         self.samples
     }
 
+    #[cfg(test)]
+    pub(super) fn resident(&self) -> u64 {
+        self.resident
+    }
+
     /// The load's last sample, shared with stress so that neither side can
     /// miss a peak at the boundary. Gives it and the figure that the line
     /// judges: the highest `VmHWM` read up to here (D104). `/proc`'s counters
@@ -369,8 +374,9 @@ impl Peak {
     /// only a reading that is missing or zero.
     fn finish(&mut self, last: Option<Memory>) -> Result<(Memory, u64)> {
         let last = last.context("no host memory at the end of the load")?;
-        ensure!(last.resident > 0, "no final resident reading");
+        // Into the figures first, so that a run that fails keeps them.
         self.record(last);
+        ensure!(last.resident > 0, "no final resident reading");
         ensure!(!self.missed, "a host reading came without VmHWM (D104)");
         // A native smoke can supply a line on a system that offers only
         // sampled RSS.
@@ -1253,7 +1259,14 @@ mod tests {
             high_water: Some(10),
         });
         assert!(peak.finish(None).is_err());
-        assert!(peak.finish(Some(Memory::default())).is_err());
+        // A last reading that is refused still leaves its high water.
+        let mut refused = Peak::new(true);
+        let empty = Memory {
+            resident: 0,
+            high_water: Some(12),
+        };
+        assert!(refused.finish(Some(empty)).is_err());
+        assert_eq!(refused.high_water, Some(12));
         // The sample is there only once the reads have run.
         let read = std::cell::Cell::new(false);
         let last = Memory {

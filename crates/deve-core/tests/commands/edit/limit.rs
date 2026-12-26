@@ -1,7 +1,7 @@
 //! One `doc.edit` plans at most 10,000 ops (D137).
-use super::observation::allocations;
+use super::observation::{allocations, selected, trace};
 use super::*;
-use deve_core::with_hook_counts;
+use deve_core::{Point::*, with_hook_counts};
 
 const MAX: u64 = 10_000;
 
@@ -65,6 +65,8 @@ fn ten_thousand_ops_pass_and_one_more_is_refused() {
     assert_eq!(e.test_reader().live_tip(&[]).unwrap(), tip);
     reaches_the_signer(&mut e, 2, &edit(b, false, &replacements(false)));
     let mut e = db.reopen(e);
+    // Before any retry, which could make a lost receipt anew.
+    persisted(&e, &refused);
     assert_eq!(over(&mut e, 1, &r), refused);
     success(&mut e, 3, &edit(b, false, &[(0, 1, "c")]), 2);
     let mut e = db.reopen(e);
@@ -74,8 +76,17 @@ fn ten_thousand_ops_pass_and_one_more_is_refused() {
 #[test]
 #[ignore = "signs and applies 10,000 ops"]
 fn ten_thousand_ops_commit() {
-    let (_db, mut e, b) = setup(&"a".repeat(5001));
-    success(&mut e, 1, &edit(b, false, &replacements(false)), MAX);
+    let (db, mut e, b) = setup(&"a".repeat(5001));
+    let splices = replacements(false);
+    let r = edit(b, false, &splices);
+    let mut done = None;
+    let points = trace(|| done = Some(success(&mut e, 1, &r, MAX)));
+    assert_eq!(
+        selected(&points, &[CommitBegin, CommitEnd]),
+        [(CommitBegin, 1), (CommitEnd, 1)]
+    );
+    let mut e = db.reopen(e);
+    persisted(&e, &done.unwrap());
     assert_eq!(read(&mut e).text, format!("{}a", "b".repeat(5000)));
 }
 
