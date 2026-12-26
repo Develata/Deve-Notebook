@@ -948,6 +948,21 @@ def author(r, lose):
     need(h.call(*r.sent("other-key.bind")).get("author") == author, "bind changed the author of hello")
 
 
+def editors(r):
+    r.default_authors()
+    kinds, host.ACTOR_KINDS = host.ACTOR_KINDS, dict(host.ACTOR_KINDS)
+    # The rule before D121: every entry counts.
+    host.ACTOR_KINDS[3] = "person"
+    try:
+        r.default_authors()
+    except Bad as b:
+        need(str(b) == "store_S1 binds None", str(b))
+        return
+    finally:
+        host.ACTOR_KINDS = kinds
+    raise Bad("an external editor counted")
+
+
 def uploads(r):
     h = r.store("store_S")
     h.uploads = 2**32 - 2
@@ -1100,6 +1115,7 @@ PROBES = {
     "r2 a second snapshot after the first end": release_slot,
     "r2 a grant after hello": lambda r: author(r, False),
     "r2 a revocation after hello": lambda r: author(r, True),
+    "D121 an external editor is not counted": editors,
     "r2 the fragment continuations": continuation,
     "r2 a page cut by its refs": anchor_cut,
     "r2 the last upload number": uploads,

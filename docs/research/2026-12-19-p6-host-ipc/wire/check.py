@@ -1013,7 +1013,7 @@ class Run:
     def pages(self):
         for name, check in (("the grants of every kind", self.grant_kinds), ("receipt pages", self.detail_pages),
                             ("the pages of a version", self.split_pages), ("the alias pages", self.alias_pages),
-                            ("the host's own key", self.host_key)):
+                            ("the host's own key", self.host_key), ("the default authors", self.default_authors)):
             try:
                 check()
             except host.Unmodelled:
@@ -1187,6 +1187,14 @@ class Run:
         key = self.keys[s["host_key"]]
         need(self.sent("session.bind.host-key")[1] == {"key": key, "signature": base64.b64encode(bytes(64)).decode()}, "its call")
         need(self.result("session.bind.host-key") == {"key": key, "author": self.store("store_S").bound_author()}, "its answer")
+
+    def default_authors(self):
+        """The author in the model's hello on each store, against the one that P5's generator gives there."""
+        for name, s in self.data["stores"].items():
+            want = s["bound_author"] and s["bound_author"].encode().ljust(32, b"\0").hex()
+            hello = self.store(name).hello({"required_capabilities": []})
+            need(hello.get("author") == want, "%s binds %s" % (name, hello.get("author")))
+        need(self.data["stores"]["store_S1"]["bound_author"] == "P", "g1 names P beside an external editor (D121)")
 
     # -------------------------------------------------------------- the coverage
     def coverage(self):

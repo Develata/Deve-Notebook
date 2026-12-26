@@ -8,10 +8,13 @@ mod common;
 use common::{
     Fixture, Running, WAIT,
     cli::{
-        Untouched, ask, asked, at_terminal, bare, everything, failed_line, in_places, output,
+        Untouched, ask, asked, at_terminal, bare, done, everything, failed_line, in_places, output,
         refused_as, result, root, said,
     },
-    host::{command, grant::AUTHOR},
+    host::{
+        command,
+        grant::{AUTHOR, grant_op, signed},
+    },
     private,
     reads::{Peer, committed, make, node, splice},
     relay::{Fate, answered, behind, method},
@@ -23,7 +26,8 @@ use common::{
 use deve_app::cli::Env;
 use deve_ledger::store::Options;
 use deve_model::{
-    BranchId, IntentId, NodeId, NodeKind, OpId,
+    ActorId, ActorKind, BranchId, IntentId, NodeId, NodeKind, OpId, Payload, Revocation,
+    RevocationReason,
     json::Encode,
     request::{Command, CommandBase, EditInput, Splice},
     wire::*,
@@ -950,6 +954,50 @@ fn a_device_without_an_author_is_told_so() {
         let told = tell(&f, &["doc", "create"], &["--path", "/a"]);
         assert_eq!((told.exit, told.code()), (1, "AuthorNotBound"));
         assert!(entries(&f).is_empty());
+    });
+}
+
+/// Every command opens a session of its own (D121). Beside an external editor it writes as
+/// the device's person. Once the grants name the editor alone, it does not write.
+#[test]
+fn a_device_writes_as_its_person_beside_an_external_editor() {
+    with_cli(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let mut peer = host.client().await.0;
+        let mut grant = grant_op(f.repo, f.key(), 20, [f.genesis()].into());
+        let Payload::Grant(named) = &mut grant.payload else {
+            unreachable!()
+        };
+        named.authors[0].actor = ActorId([5; 32]);
+        named.authors[0].kind = ActorKind::ExternalEditor;
+        let grant = Call::EntrySubmit(f.entry(20, &signed(&grant)));
+        let grant = committed(peer.call(&grant).await.unwrap());
+
+        let doc = created(&commits(&f, &["doc", "create"], &["--path", "/a"]));
+        let file = splices(&f, "input", &[(0, 0, "one")]);
+        let args = ["--path", "/a", "--base", "tip", "--splices", &file];
+        commits(&f, &["doc", "edit"], &args);
+        assert_eq!(text(&mut peer, doc).await, "one");
+        let history = done(ask(&f, &["history"], &["--path", "/a"]));
+        let person = format!("\n  author {} intent ", id(AUTHOR));
+        assert_eq!(history.matches(&person).count(), 1, "{history}");
+        assert_eq!(history.matches("  author ").count(), 1, "{history}");
+
+        let mut end = grant_op(f.repo, f.key(), 21, [grant].into());
+        end.payload = Payload::Revocation(Revocation {
+            grant: f.genesis(),
+            reason: RevocationReason::Revoked,
+        });
+        let end = Call::EntrySubmit(f.entry(21, &signed(&end)));
+        committed(peer.call(&end).await.unwrap());
+        let create = ask(&f, &["doc", "create"], &["--path", "/b"]);
+        let told = refused_as(create, "doc create", "AuthorNotBound");
+        let why = "beside external editors, its grants name nobody, or several";
+        assert!(told.contains(why), "{told}");
+        assert!(entries(&f).is_empty());
+        let nodes = listing(&mut peer, NodeId::ROOT).await;
+        assert_eq!(names(&nodes), ["a"]);
     });
 }
 

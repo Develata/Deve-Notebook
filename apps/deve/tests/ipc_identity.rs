@@ -10,6 +10,7 @@ use common::{
         grant::{grant_op, signed},
         run,
     },
+    relay::{Fate, behind, method},
     spawned::Spawner,
     upload::short_messages,
 };
@@ -30,7 +31,11 @@ use deve_model::{
     ActorId, ActorKind, AuthorEntry, Frontier, Op, OpId, Payload, Revocation, RevocationReason,
     SignerKey,
 };
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 const NOW: Clock<'static> = &|| Some(1);
 
@@ -78,13 +83,18 @@ fn grant_to(f: &Fixture, n: u8, parents: &[OpId], key: SignerKey, actors: &[Acto
 }
 
 /// The same grant, with `actors` as external editors.
-fn with_editors(mut op: Op, actors: &[ActorId]) -> Op {
+fn with_editors(op: Op, actors: &[ActorId]) -> Op {
+    with_kind(op, ActorKind::ExternalEditor, actors)
+}
+
+/// The same grant, with `actors` of this kind.
+fn with_kind(mut op: Op, kind: ActorKind, actors: &[ActorId]) -> Op {
     let Payload::Grant(grant) = &mut op.payload else {
         unreachable!("a grant")
     };
     for author in &mut grant.authors {
         if actors.contains(&author.actor) {
-            author.kind = ActorKind::ExternalEditor;
+            author.kind = kind;
         }
     }
     op
@@ -246,10 +256,24 @@ fn the_seam_reads_the_ledgers_own_cuts_and_authors_however_the_rows_are_cut() {
     });
 }
 
+/// What happens once, between two pages of a listing.
+type Between = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
 #[test]
 fn adopt_returns_the_devices_author_from_pages_of_one_row() {
     run(async {
-        let f = Fixture::initialized();
+        let mut f = Fixture::initialized();
+        let between = Between::default();
+        let due = between.clone();
+        // Adopt reads through a relay, and the test writes to the host itself.
+        let (front, _) = behind(&mut f, move |text| {
+            // A page token: the first page is read, and has fixed the version.
+            if method(text) == "identity.grants" && text.contains(r#""page":"#) {
+                let act = due.lock().unwrap().take();
+                act.into_iter().for_each(|act| act());
+            }
+            Fate::Pass
+        });
         let _host = f.start_with(|config, _| config.reads.units.grants = 1);
         let mut ipc = seam(&f);
         // The repository's root file, as its owner's machine would hold it.
@@ -268,7 +292,7 @@ fn adopt_returns_the_devices_author_from_pages_of_one_row() {
             };
             let launch = Launch {
                 exe: deve(),
-                runtime_dir: Some(&f.run),
+                runtime_dir: Some(&front.run),
                 deadline: Duration::from_secs(30),
             };
             let mode = Mode::Adopt(f.repo);
@@ -297,7 +321,7 @@ fn adopt_returns_the_devices_author_from_pages_of_one_row() {
         );
 
         let mixed = grant_to(&f, 59, &[head], key, &[actor(1), actor(3)]);
-        let mixed = with_editors(mixed, &two);
+        let mixed = with_kind(with_editors(mixed, &two), ActorKind::Person, &[actor(1)]);
         commit(&mut ipc, &entry(&f, 59, &mixed));
         head = id_of(&mixed);
         assert_eq!(adopt(), read(true, Some(actor(1))));
@@ -318,8 +342,14 @@ fn adopt_returns_the_devices_author_from_pages_of_one_row() {
         );
         let second = grant(&mut ipc, 62, &[actor(2)]);
         assert_eq!(adopt(), read(true, None), "two actors");
-        // Its revocation is a row, and so a page, of its own.
-        commit(&mut ipc, &entry(&f, 63, &revoke(&f, 63, &[second], second)));
+        // Its revocation comes between two pages of the next adopt, which keeps
+        // the version of its first page. Only a fresh read has the revocation,
+        // a row, and so a page, of its own.
+        let mut other = seam(&f);
+        let late = entry(&f, 63, &revoke(&f, 63, &[second], second));
+        *between.lock().unwrap() = Some(Box::new(move || commit(&mut other, &late)));
+        assert_eq!(adopt(), read(true, None), "the version of the first page");
+        assert!(between.lock().unwrap().is_none(), "no second page");
         assert_eq!(adopt(), read(true, Some(actor(1))));
         ipc.close().unwrap();
     });

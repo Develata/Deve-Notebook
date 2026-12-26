@@ -143,6 +143,9 @@ struct Case {
     next_request: u64,
     /// The engine's body limit, as [`Self::limit_bodies`] set it.
     body_limit: usize,
+    /// How often [`Self::open`] compared the author beside an external
+    /// editor, by what the host's grants named then.
+    beside_editors: BTreeMap<&'static str, usize>,
 }
 
 impl Case {
@@ -208,6 +211,7 @@ impl Case {
             next_intent: 1,
             next_request: 1,
             body_limit: 1 << 20,
+            beside_editors: BTreeMap::new(),
         };
         for frame in &frames[1..] {
             case.admit(frame);
@@ -542,10 +546,21 @@ impl Case {
     }
 
     /// Opens a session; both sides must bind the same author.
-    fn open(&self, with: SignerKey) -> Held {
+    fn open(&mut self, with: SignerKey) -> Held {
         let author = self.world.session_author(key("K"), with);
         let session = self.engine.open_session(with).unwrap();
         assert_eq!((session.key(), session.author()), (with, author));
+        let [editors, others] = self.world.named_authors(key("K"));
+        let named = match others.len() {
+            _ if with != key("K") || editors.is_empty() => None,
+            0 => Some("no author beside external editors alone"),
+            1 if editors.is_disjoint(&others) => Some("an author beside an external editor"),
+            1 => Some("an author that is an external editor too"),
+            _ => None,
+        };
+        if let Some(named) = named {
+            *self.beside_editors.entry(named).or_default() += 1;
+        }
         Held {
             session,
             key: with,
@@ -869,18 +884,13 @@ fn scenario(seed_value: u64, seen: &mut Seen, facets: &mut BTreeMap<&'static str
             }
             _ => None,
         };
-        let [editors, others] = case.world.named_authors(key("K"));
-        let beside = match others.len() {
-            _ if held.key != key("K") || editors.is_empty() => None,
-            0 => Some("no author beside external editors alone"),
-            1 if editors.is_disjoint(&others) => Some("an author beside an external editor"),
-            1 => Some("an author that is an external editor too"),
-            _ => None,
-        };
-        for f in facet.into_iter().chain(lifetime).chain(beside) {
+        for f in facet.into_iter().chain(lifetime) {
             *facets.entry(f).or_default() += 1;
         }
         *seen.entry((kind, label)).or_default() += 1;
+    }
+    for (named, opened) in case.beside_editors {
+        *facets.entry(named).or_default() += opened;
     }
 }
 

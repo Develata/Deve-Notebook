@@ -683,8 +683,15 @@ fn ipc_session_author_fixed() {
             &Call::EntrySubmit(f.entry(20, &signed(&editor))),
         )
         .await;
-        let (_, h) = host.client().await;
+        // D121: a session opened beside the editor commits as Alice.
+        let (mut beside, h) = host.client().await;
         assert_eq!(h.author, Some(AUTHOR));
+        let mut other = create(&f).command.into_command();
+        let Command::DocCreate { name, base, .. } = &mut other else {
+            unreachable!()
+        };
+        (*name, base.intent) = ("beside", IntentId([6; 16]));
+        committed(&mut beside, &Call::Command(command(&f, 6, other))).await;
 
         let bob = ActorId([4; 32]);
         let mut add = grant_op(f.repo, f.key(), 3, [added.ops[0].op].into());
