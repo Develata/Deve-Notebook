@@ -16,9 +16,9 @@ pub mod diff;
 mod diff;
 mod engine;
 mod events;
-// Only tests reach this module until the engine jobs are connected in M1.
+// Later parts connect the private algorithms to this bridge.
 #[allow(dead_code)]
-mod folder;
+pub mod folder;
 #[cfg(test)]
 mod folder_oracle;
 mod read;

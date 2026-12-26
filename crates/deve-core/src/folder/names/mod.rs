@@ -9,11 +9,7 @@ use deve_model::{NodeId, NodeKind};
 
 use super::{Digest, FileId, Time};
 
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub(super) struct Place {
-    pub parent: NodeId,
-    pub name: String,
-}
+pub(super) use deve_ledger::store::folder::Place;
 
 pub(super) struct Rename {
     pub to: Place,

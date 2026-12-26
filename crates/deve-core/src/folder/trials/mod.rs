@@ -4,6 +4,7 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
+use super::SameFile;
 use super::files::{Files, Hold, Move};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

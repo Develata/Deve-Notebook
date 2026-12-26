@@ -37,26 +37,7 @@ pub(super) enum Source {
     Save,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Reason {
-    NoSingleBase,
-    Conflict,
-    AmbiguousSlide,
-    StandsTwice,
-    OldVersionUnknown,
-    TooMuchWork,
-    CutShort,
-    Restored,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
-    Kept,
-    TakenBack,
-    SavedOver,
-    Overlap,
-    OtherFile,
-}
+pub(super) use deve_ledger::store::folder::{Kind, Reason};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Mark {

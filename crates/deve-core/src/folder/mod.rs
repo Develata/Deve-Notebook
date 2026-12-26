@@ -1,5 +1,11 @@
 //! Decisions for the Markdown folder.
 pub(super) mod base;
+mod bridge;
+mod jobs;
+#[cfg(test)]
+mod tests;
+pub(crate) use bridge::Notify;
+pub use bridge::{Connection, Job};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod files;
@@ -9,22 +15,61 @@ mod trials;
 
 type Digest = [u8; 32];
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
-struct Time {
-    seconds: i64,
-    nanos: u32,
+use deve_ledger::store::folder::{FileId, Time};
+trait SameFile {
+    fn matches(self, now: Self) -> bool;
 }
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct FileId {
-    inode: u64,
-    birth: Option<Time>,
-}
-
-impl FileId {
+impl SameFile for FileId {
     fn matches(self, now: Self) -> bool {
         self.inode == now.inode
             && matches!((self.birth, now.birth),
             (Some(old), Some(new)) if old == new || cfg!(target_os = "macos") && new < old)
     }
 }
+
+use deve_model::code::Code;
+
+/// A local failure is confined to the folder. Storage errors retain their
+/// original cause and follow the engine's normal stop policy.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// A decision was based on a changed record or a stale MAIN.
+    #[error("folder changed during the operation")]
+    Stale,
+    /// The named operation is unavailable here.
+    #[error("{0}")]
+    Code(Code),
+    /// The folder's filesystem did not complete an operation.
+    #[error("FolderIo: {0}")]
+    Io(#[from] std::io::Error),
+    /// A failed capability trial, including the filesystem's own name.
+    #[error("FolderUnsupported ({filesystem}, {operation}): {source}")]
+    Unsupported {
+        /// Filesystem description.
+        filesystem: String,
+        /// Operation tried.
+        operation: &'static str,
+        /// OS failure.
+        source: std::io::Error,
+    },
+    /// The store rejected the operation.
+    #[error(transparent)]
+    Store(#[from] deve_ledger::store::StoreError),
+}
+
+impl Error {
+    /// Stable spelling on the CLI and wire.
+    pub fn code(&self) -> Code {
+        match self {
+            Self::Code(code) => *code,
+            Self::Io(_) | Self::Stale => Code::FolderIo,
+            Self::Unsupported { .. } => Code::FolderUnsupported,
+            Self::Store(e) => match e.class() {
+                deve_ledger::store::ErrorClass::Corrupt => Code::StoreCorrupt,
+                deve_ledger::store::ErrorClass::CounterOverflow => Code::CounterOverflow,
+                _ => Code::StoreIo,
+            },
+        }
+    }
+}
+type Result<T> = std::result::Result<T, Error>;

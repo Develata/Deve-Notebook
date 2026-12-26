@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use deve_model::{NodeId, NodeKind};
 
 use super::{Digest, Entry, Pairs, Place, Record};
+use crate::folder::SameFile;
 
 pub(super) fn match_all(records: &[Record], entries: &[Entry], identity: bool) -> Pairs {
     let mut search = Search {

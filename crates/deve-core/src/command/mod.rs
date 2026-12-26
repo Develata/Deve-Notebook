@@ -3,6 +3,7 @@
 mod alias;
 mod anchor;
 mod auth;
+pub(crate) use auth::folder_author;
 mod base;
 mod control;
 mod document;

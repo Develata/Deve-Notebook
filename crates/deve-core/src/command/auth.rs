@@ -3,11 +3,13 @@
 
 use super::{Context, Decision, refuse};
 use deve_ledger::store::{
-    Prepared, Result, StoreError,
+    CommandCut, Prepared, Result, StoreError,
     codec::{Candidate, Detail, SigningReason},
     identity::GrantAtCut,
 };
-use deve_model::{BranchId, Frontier, Grant, OpId, ProposalScope, code::Code};
+use deve_model::{
+    ActorId, ActorKind, BranchId, Caps, Frontier, Grant, OpId, ProposalScope, SignerKey, code::Code,
+};
 use std::ops::ControlFlow::{self, Break, Continue};
 
 fn covers(grant: &Grant, branch: BranchId) -> bool {
@@ -48,46 +50,11 @@ impl Context<'_, '_, '_> {
                 && covers(&g.grant, branch)
                 && capability.is_none_or(|caps| g.grant.caps.contains(caps))
         });
-        let mut missing_clock = false;
-        let mut revoked = false;
-        let eligible: Frontier = near
-            .clone()
-            .filter_map(|g| {
-                if !g.revocations.is_empty() {
-                    revoked = true;
-                    return None;
-                }
-                let term = g.grant.lease_term;
-                if term != 0 {
-                    let Some(now) = self.call.now else {
-                        missing_clock = true;
-                        return None;
-                    };
-                    if now / 1000 >= term {
-                        return None;
-                    }
-                }
-                Some(g.id)
-            })
-            .collect();
-        if !eligible.is_empty() {
-            let maximal = if eligible.len() == 1 {
-                eligible
-            } else {
-                self.cut
-                    .maximal_l(&eligible)?
-                    .ok_or(StoreError::StoreCorrupt("missing grant"))?
-            };
-            let id = maximal
-                .iter()
-                .next()
-                .copied()
-                .ok_or(StoreError::StoreCorrupt("empty grant maxima"))?;
-            return Ok(Continue(id));
-        }
-        if missing_clock {
-            return Ok(Break(Prepared::Unrecorded(Code::ClockUnavailable)));
-        }
+        let revoked = match choose(self.cut, near.clone(), self.call.now)? {
+            Choice::Grant(id) => return Ok(Continue(id)),
+            Choice::Clock => return Ok(Break(Prepared::Unrecorded(Code::ClockUnavailable))),
+            Choice::Refused { revoked } => revoked,
+        };
         let mut candidates: Vec<_> = near
             .map(|g| Candidate {
                 grant: g.id,
@@ -116,4 +83,93 @@ impl Context<'_, '_, '_> {
             Detail::SigningRefused { reason, candidates },
         )))
     }
+}
+
+enum Choice {
+    Grant(OpId),
+    Clock,
+    Refused { revoked: bool },
+}
+
+// S2 §2.6. A different scope test must not mean a different clock,
+// revocation or maximality rule for the external editor.
+fn choose<'a>(
+    cut: &CommandCut<'_>,
+    near: impl Iterator<Item = &'a GrantAtCut>,
+    now: Option<u64>,
+) -> Result<Choice> {
+    let mut missing_clock = false;
+    let mut revoked = false;
+    let eligible: Frontier = near
+        .filter_map(|g| {
+            if !g.revocations.is_empty() {
+                revoked = true;
+                return None;
+            }
+            let term = g.grant.lease_term;
+            if term != 0 {
+                let Some(now) = now else {
+                    missing_clock = true;
+                    return None;
+                };
+                if now / 1000 >= term {
+                    return None;
+                }
+            }
+            Some(g.id)
+        })
+        .collect();
+    if !eligible.is_empty() {
+        let maximal = if eligible.len() == 1 {
+            eligible
+        } else {
+            cut.maximal_l(&eligible)?
+                .ok_or(StoreError::StoreCorrupt("missing grant"))?
+        };
+        let id = maximal
+            .iter()
+            .next()
+            .copied()
+            .ok_or(StoreError::StoreCorrupt("empty grant maxima"))?;
+        return Ok(Choice::Grant(id));
+    }
+    if missing_clock {
+        return Ok(Choice::Clock);
+    }
+
+    Ok(Choice::Refused { revoked })
+}
+
+pub(crate) fn folder_author(
+    cut: &CommandCut<'_>,
+    key: SignerKey,
+    author: Option<ActorId>,
+    now: Option<u64>,
+) -> Result<std::result::Result<(ActorId, OpId), Code>> {
+    let grants = cut.grants(key)?;
+    let editor = |g: &GrantAtCut| {
+        g.grant
+            .authors
+            .iter()
+            .find(|a| a.kind == ActorKind::ExternalEditor && author.is_none_or(|id| a.actor == id))
+            .map(|a| a.actor)
+    };
+    let candidates = grants.iter().filter(|g| {
+        g.grant.main
+            && g.grant.proposals == ProposalScope::Any
+            && g.grant.caps.contains(Caps::TEXT | Caps::TREE)
+            && editor(g).is_some()
+    });
+    Ok(match choose(cut, candidates, now)? {
+        Choice::Grant(id) => {
+            let actor = grants
+                .iter()
+                .find(|g| g.id == id)
+                .and_then(editor)
+                .ok_or(StoreError::StoreCorrupt("missing external editor"))?;
+            Ok((actor, id))
+        }
+        Choice::Clock => Err(Code::ClockUnavailable),
+        Choice::Refused { .. } => Err(Code::FolderAuthorMissing),
+    })
 }

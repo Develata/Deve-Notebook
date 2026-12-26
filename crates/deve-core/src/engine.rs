@@ -39,10 +39,11 @@ pub struct RepoStatus {
 pub struct Engine {
     pub(crate) reader: Reader,
     pub(crate) views: Views,
-    store: Store,
-    edit_limits: command::EditLimits,
-    signer: Box<dyn DeviceSigner + Send>,
-    clock: Box<dyn Fn() -> Option<u64> + Send + Sync>,
+    pub(crate) store: Store,
+    pub(crate) folder: Option<crate::folder::Notify>,
+    pub(crate) edit_limits: command::EditLimits,
+    pub(crate) signer: Box<dyn DeviceSigner + Send>,
+    pub(crate) clock: Box<dyn Fn() -> Option<u64> + Send + Sync>,
     directory: PathBuf,
     #[cfg(feature = "testkit")]
     skip_commit_info: bool,
@@ -69,6 +70,7 @@ impl Engine {
         let reader = store.reader();
         let views = Views::new(&reader, view_budget)?;
         Ok(Self {
+            folder: None,
             edit_limits: command::EditLimits::default(),
             reader,
             store,
@@ -87,7 +89,7 @@ impl Engine {
         })
     }
 
-    fn after_commit(&mut self, commit: Option<&CommitInfo>) -> Result<()> {
+    pub(crate) fn after_commit(&mut self, commit: Option<&CommitInfo>) -> Result<()> {
         let Some(commit) = commit else { return Ok(()) };
         #[cfg(feature = "testkit")]
         if std::mem::take(&mut self.skip_commit_info) {
@@ -110,6 +112,9 @@ impl Engine {
                 return Err(error);
             }
         };
+        if let Some(folder) = &self.folder {
+            folder.send(commit, &events);
+        }
         self.views.interest.publish(events, commit);
         Ok(())
     }

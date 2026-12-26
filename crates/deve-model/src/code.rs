@@ -247,6 +247,25 @@ codes! {
         DerivedMissing,
         SchemaUnsupported,
         EndpointRefused,
+        // Local folder outcomes never add a request or a receipt tag.
+        FolderBoundElsewhere,
+        FolderUnsupported,
+        FolderHalted,
+        FolderInUse,
+        FolderRestored,
+        FolderIo,
+        LowSpace,
+        FolderAuthorMissing,
+        OldFilesFull,
+        PathBlocked,
+        NotUtf8,
+        FileTooLarge,
+        KeptFull,
+        Ignored,
+        HardLinked,
+        WatcherFailed,
+        NoFolder,
+        NeedsConfirmation,
     }
 }
 
