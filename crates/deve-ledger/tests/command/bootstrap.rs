@@ -247,8 +247,16 @@ fn bootstrap_finds_a_late_genesis_even_after_invalid_frames() {
     let world = World::build();
     let genesis = frame(world.get("g1"));
     let template = &world.get("g1").op;
+    let mut zero = template.clone();
+    zero.rules = 0;
     let mut unknown = template.clone();
     unknown.rules = 2;
+    let doc = world.get("t0");
+    assert!(matches!(doc.op.target, deve_model::Target::Doc(_)));
+    // A framed body cut halfway through the document ID (§A.3).
+    let cut = 2 + doc.op.repo.0.len() + 1 + 16;
+    let mut oversized = doc.body.clone();
+    oversized.resize(deve_ledger::MAX_BODY_LEN + 1, 0);
     let mut wrong_target = template.clone();
     wrong_target.target = deve_model::Target::Tree;
     let mut not_root = template.clone();
@@ -261,6 +269,9 @@ fn bootstrap_finds_a_late_genesis_even_after_invalid_frames() {
         vec![],
         vec![0],
         deve_ledger::encode_frame(&[0, 1], &[0; 64]),
+        deve_ledger::encode_frame(&doc.body[..cut], &[0; 64]),
+        deve_ledger::encode_frame(&oversized, &[0; 64]),
+        frame(&signed(zero, "R")),
         frame(&signed(unknown, "R")),
         frame(&signed(wrong_target, "R")),
         frame(&signed(not_root, "D1")),
@@ -283,10 +294,12 @@ fn bootstrap_finds_a_late_genesis_even_after_invalid_frames() {
     store = db.restart(store);
     let before = tables(&store);
     for wire in &pool {
-        assert_eq!(
-            entry(&mut store, key, &[wire, &genesis]),
-            Settlement::InitLedgerNotEmpty
-        );
+        for frames in [[wire.as_slice(), &genesis], [&genesis, wire.as_slice()]] {
+            assert_eq!(
+                entry(&mut store, key, &frames),
+                Settlement::InitLedgerNotEmpty
+            );
+        }
     }
     assert_eq!(tables(&store), before);
 }
