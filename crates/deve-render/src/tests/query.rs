@@ -175,7 +175,7 @@ fn a_part_of_a_passage_has_two_places_around_it() {
 
 #[test]
 fn a_passage_has_objects_the_text_in_their_place_or_nothing() {
-    let text = "- [ ] a ![alt *b*](a.png) c\n\n```\nx\n\ny\n```\n\n$$z$$";
+    let text = "- [ ] a ![alt *b*](a.png)\u{2069} c\n\n```\nx\n\ny\n```\n\n$$z$$";
     let mut pane = pane(text, Preview, 300.0);
     let mut answer = |state| {
         pane.answer(&[state]);
@@ -186,16 +186,25 @@ fn a_passage_has_objects_the_text_in_their_place_or_nothing() {
     };
     let size = Size::new(10.0, 10.0).unwrap();
     let ready = answer(ExternalState::Ready { size });
-    assert_eq!(ready, "\u{fffc}a \u{fffc} c");
+    assert_eq!(ready, "\u{fffc}a \u{fffc}\u{2069} c");
     let blocked = answer(ExternalState::Blocked);
-    assert_eq!(blocked, "\u{fffc}a \u{2068}alt b a.png\u{2069} c");
+    assert_eq!(blocked, "\u{fffc}a \u{2068}alt b a.png\u{2069}\u{2069} c");
     let all = passages(&pane);
     let part = blocked.find("lt").unwrap();
     let image = [
         after(text.find('!').unwrap()),
-        before(text.find(" c").unwrap()),
+        before(text.find("\u{2069}").unwrap()),
     ];
     assert_eq!(all[0].places(part..part + 2), image);
+    // The image ends with the sign that closes its text. The other one is of the source.
+    let signs = blocked.match_indices('\u{2069}');
+    let found = signs.map(|(i, sign)| {
+        let [_, end] = all[0].places(i..i + sign.len());
+        let object = pane.show().beside(end, Affinity::Before).unwrap();
+        object.map(|object| &text[object.range])
+    });
+    let found: Vec<_> = found.collect();
+    assert_eq!(found, [Some("![alt *b*](a.png)"), None]);
     // An empty line is its only place.
     let home = after(text.find("\n\ny").unwrap() + 1);
     assert_eq!((all[2].text, all[2].at), ("", 0));
