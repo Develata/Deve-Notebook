@@ -303,16 +303,16 @@ pub fn entry(f: &Fixture, n: u8) -> EntrySubmit {
     f.entry(n, &grant(f.repo, f.key(), n, [f.genesis()].into()))
 }
 
-pub fn command(f: &Fixture, n: u8, cmd: Command<'static>) -> CommandCall<'static> {
+pub fn command<'a>(f: &Fixture, n: u8, cmd: Command<'a>) -> CommandCall<'a> {
     command_as(f, n, AUTHOR, cmd)
 }
 
-pub fn command_as(
+pub fn command_as<'a>(
     f: &Fixture,
     n: u8,
     author: deve_model::ActorId,
-    cmd: Command<'static>,
-) -> CommandCall<'static> {
+    cmd: Command<'a>,
+) -> CommandCall<'a> {
     let command = CommandV1::new(author, cmd).unwrap();
     let digest = RequestV1 {
         repo: f.repo,

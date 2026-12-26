@@ -2,6 +2,8 @@
 #![cfg(all(unix, feature = "testkit"))]
 #[allow(dead_code)]
 mod common;
+#[path = "ipc_flows/editor.rs"]
+mod editor;
 
 use common::{
     Fixture,
@@ -179,9 +181,13 @@ fn a_deleted_document_is_restored_by_id_into_another_directory() {
 
 /// A second author of this device, by a grant of its own after the genesis.
 /// Returns the author and the grant.
-async fn second_author(f: &Fixture, peer: &mut Peer) -> (ActorId, OpId) {
+async fn second_author(
+    f: &Fixture,
+    peer: &mut Peer,
+    grantee: deve_model::SignerKey,
+) -> (ActorId, OpId) {
     let actor = ActorId([4; 32]);
-    let mut op = grant_op(f.repo, f.key(), 50, [f.genesis()].into());
+    let mut op = grant_op(f.repo, grantee, 50, [f.genesis()].into());
     let Payload::Grant(grant) = &mut op.payload else {
         unreachable!()
     };
@@ -205,9 +211,10 @@ fn an_edit_its_undo_and_its_redo_keep_the_characters_and_their_author() {
         let doc = make(&f, &mut writer, 1, NodeKind::Doc, NodeId::ROOT, "a", &[]).await;
         let id = node(doc);
         // Another author types the text that the edit changes.
-        let (other, grant) = second_author(&f, &mut writer).await;
+        let key = DeviceKey::open(&f.device).unwrap();
+        let (other, grant) = second_author(&f, &mut writer, key.public_key()).await;
         let deps = (other, grant, [doc, grant].into());
-        let frame = signed_insert(&f, deps, doc, Frontier::root(), 0, "abc");
+        let frame = signed_insert(&f, &key, deps, doc, Frontier::root(), 0, "abc");
         let submit = Call::EntrySubmit(f.entry(51, &frame));
         let typed = committed(writer.call(&submit).await.unwrap());
         // "b" becomes "XY": a deletion and an insertion under one intent.
@@ -259,16 +266,16 @@ fn an_edit_its_undo_and_its_redo_keep_the_characters_and_their_author() {
     });
 }
 
-/// An insert at the end of `doc` that the device signed itself.
+/// An insert in `doc` signed by the device holding the grant.
 fn signed_insert(
     f: &Fixture,
+    key: &DeviceKey,
     (author, grant, auth_deps): (ActorId, OpId, Frontier),
     doc: OpId,
     parents: Frontier,
     pos: u32,
     text: &str,
 ) -> Vec<u8> {
-    let key = DeviceKey::open(&f.device).unwrap();
     let op = Op {
         rules: deve_ledger::RULES_V1,
         repo: f.repo,
@@ -318,7 +325,8 @@ fn a_signed_edit_goes_from_unknown_to_included() {
         let (_, _, heads) = document(&mut reader, At::Tip, doc).await;
         let then = At::Frontier(heads);
         let grant = (AUTHOR, f.genesis(), Frontier::root());
-        let frame = signed_insert(&f, grant, doc, [typed].into(), 3, "!");
+        let key = DeviceKey::open(&f.device).unwrap();
+        let frame = signed_insert(&f, &key, grant, doc, [typed].into(), 3, "!");
         let edit = deve_ledger::op_id(deve_ledger::parse_frame(&frame).unwrap().body);
         let unknown = inclusion(&mut reader, then.clone(), edit).await;
         assert_eq!(unknown.0, InclusionState::Unknown);
@@ -335,4 +343,10 @@ fn a_signed_edit_goes_from_unknown_to_included() {
         assert_eq!(document(&mut reader, At::Tip, doc).await.0, "abc!");
         assert_eq!(document(&mut reader, then, doc).await.0, "abc");
     });
+}
+
+#[test]
+#[ignore = "the host process of the editor recovery test"]
+fn killed_host_child() {
+    common::doomed::child();
 }

@@ -1,0 +1,25 @@
+[package]
+name = "deve-editor"
+description = "The platform-neutral model of editing one document: text, positions, and the changes that carry a user's unanswered edits over other people's."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+default = ["layout"]
+layout = ["dep:deve-render"]
+
+[dependencies]
+deve-render = { path = "../deve-render", optional = true }
+ropey.workspace = true
+thiserror.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

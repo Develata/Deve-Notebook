@@ -1,0 +1,49 @@
+\begin{equation}a\label{a}\end{equation}	1 a=1
+\begin{equation}\label{a}a\end{equation} ;; \begin{equation}b\label{b}\end{equation}	2 a=1 b=2
+\begin{equation*}a\label{a}\end{equation*} ;; \begin{equation}b\label{b}\end{equation}	1 a= b=1
+\begin{align}a\label{a}\\b\notag\label{b}\\c\label{c}\end{align}	2 a=1 c=2!
+\begin{align}a&=b\label{a}\\\label{b}c&=d\\e\label{c}&=f\end{align}	3 a=1 b=2 c=3
+\begin{align}a\\b\nonumber\\c\label{c}\end{align} ;; \begin{align}d\label{d}\end{align}	3 c=2 d=3
+\begin{align*}a\label{a}\\b\tag{T}\label{b}\\c\end{align*}	0 b=T!
+\begin{align}a\tag{T}\label{a}\\b\label{b}\end{align}	1 a=T b=1
+\begin{align}a\label{a}\tag{T}\\b\label{b}\end{align}	1 a=T b=1
+\begin{align}a\tag*{S}\label{a}\\b\label{b}\end{align}	1 a=S b=1
+\begin{align}a\label{a}\notag\\b\label{b}\end{align}	1 b=1!
+\begin{equation}a\tag{$*$}\label{a}\end{equation} ;; \begin{equation}b\label{b}\end{equation}	1 a=$*$ b=1
+\begin{equation}a\tag*{(A)}\label{a}\end{equation}	0 a=(A)
+\begin{equation}a\notag\label{a}\end{equation} ;; \begin{equation}b\label{b}\end{equation}	1 a=1 b=1
+\begin{equation}\begin{aligned}a&=b\\c&=d\label{a}\end{aligned}\end{equation}	1 a=1
+\begin{equation}\begin{split}a&=b\label{a}\\c&=d\end{split}\end{equation}	1 a=1
+\begin{equation}\begin{gathered}a\label{a}\\b\end{gathered}\tag{T}\end{equation}	0 a=T
+\begin{equation}\begin{pmatrix}a\\b\label{a}\end{pmatrix}\end{equation}	1 a=1
+\begin{equation}f=\begin{cases}a&b\label{a}\\c&d\end{cases}\end{equation}	1 a=1
+\begin{gather}a\label{a}\\\begin{aligned}b\\c\label{b}\end{aligned}\\d\label{c}\end{gather}	3 a=1 b=2 c=3
+\begin{gather*}a\label{a}\end{gather*} ;; \begin{gather}b\label{b}\end{gather}	1 a= b=1
+\begin{alignat}{2}a&=b&\quad c&=d\label{a}\\e&=f&g&=h\label{b}\end{alignat}	2 a=1 b=2
+\begin{flalign}a&=b\label{a}\\c&=d\label{b}\end{flalign}	2 a=1 b=2
+\begin{multline}a\label{a}\\b\\c\end{multline} ;; \begin{equation}b\label{b}\end{equation}	2 a=1 b=2
+\begin{multline}a\\b\\c\label{a}\end{multline}	1 a=1
+\begin{multline}a\\b\label{a}\\c\end{multline}	1 a=1
+\begin{multline}a\tag{T}\\b\label{a}\end{multline} ;; \begin{equation}b\label{b}\end{equation}	1 a=T b=1
+\begin{multline}a\label{a}\\b\notag\end{multline} ;; \begin{equation}b\label{b}\end{equation}	1 b=1
+\begin{multline*}a\label{a}\\b\end{multline*}	0
+\begin{multline*}a\label{a}\\b\tag{T}\end{multline*}	0 a=T!
+\begin{align}a\label{a}\\\intertext{by it}b\label{b}\end{align}	2 a=1 b=2
+\begin{align}a\label{a}\\\shortintertext{by it}b\label{b}\\c\end{align}	3 a=1 b=2
+\begin{align}a\\b\label{b}\\\end{align} ;; \begin{equation}c\label{c}\end{equation}	4 b=2 c=4
+\begin{align}a\\\label{b}\end{align} ;; \begin{equation}c\label{c}\end{equation}	3 b=2 c=3
+\begin{gather}a\\\label{b}\end{gather} ;; \begin{equation}c\label{c}\end{equation}	3 b=2 c=3
+x\tag{T}\label{a}	0 a=T
+x\label{a}\tag{T}	0 a=T
+x\tag*{S}\label{a} ;; \begin{equation}b\label{b}\end{equation}	1 a=S b=1
+\begin{aligned}a\label{a}\\b\end{aligned}\tag{T}	0 a=T
+x\label{a} ;; \begin{equation}b\label{b}\end{equation}	1 a= b=1
+\begin{aligned}a\label{a}\\b\end{aligned}	0 a=
+\begin{equation}\text{if $x$\label{a}}\end{equation}	1 a=1
+\begin{equation}\sqrt{x\label{a}}\end{equation}	1 a=1
+\begin{align}a\label{a}\label{b}\\c\label{c}\end{align}	2 b=1 c=2!
+\begin{equation}a\label{a}\end{equation} ;; \begin{equation}b\tag{\ref{a}$'$}\label{b}\end{equation}	1 a=1 b=\ref {a}$'$
+\begin{equation}a\tag{}\label{a}\end{equation} ;; \begin{equation}b\label{b}\end{equation}	1 a= b=1
+\begin{equation}a\tag{A 1}\label{a b}\end{equation}	0 a b=A 1
+\begin{equation}a\tag{T\label{a}}\end{equation} ;; \begin{equation}b\label{b}\end{equation}	1 a=T b=1
+x\tag{T\label{a}}	0 a=T
