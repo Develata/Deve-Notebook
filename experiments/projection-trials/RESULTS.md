@@ -185,7 +185,7 @@ Each run had 19 cases, starting with the unchanged control. The nine cases below
 - **Read back.** In all 38 cases the inode at the path was the same before and after the save attempt. All 18 exchanges left the original file in the slot. After closing and reopening each document, its text agreed with a direct read of the file. A fresh VS Code process with a new profile received the file names and locations without the expected results. It opened all 38 and read the same texts. All reopened buffers were clean.
 - **Checks on the evidence.** For each run the checker rejected all ten altered copies of observations, including a flipped save result, a missing save event and wrong text on the fresh read.
 
-The native watcher, `poll` and `poll-hash` each named all 19 paths in each run. That does not tell which intermediate writes each saw. The trial checked the save API and the resulting files. It did not check interactive prompts, trace system calls or run the Deve host. M7's [`folder_editors`](../../docs/work/3-rows.md#what-this-spec-adds) still has to check that every text enters the ledger once while the host publishes.
+The native watcher, `poll` and `poll-hash` each named all 19 paths in each run. That does not tell which intermediate writes each saw. The scripts of this trial are not in the repository, so it cannot be repeated from here. The trial checked the save API and the resulting files. It did not check interactive prompts, trace system calls or run the Deve host. M7's [`folder_editors`](../../docs/work/3-rows.md#what-this-spec-adds) still has to check that every text enters the ledger once while the host publishes.
 
 ## What the watcher reports
 

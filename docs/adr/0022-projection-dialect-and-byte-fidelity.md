@@ -2,7 +2,7 @@
 
 - Status: Accepted (owner, 2026-11-19, at r5; decision D24)
 - Amended: 2026-12-25 (D125, with Phase 3's spec): byte equality (§1); `F_B`, ambiguity, and two limits of an external edit (§2); observed versions and the 16 MiB (§3); their gates. Each place names D125.
-- Amended on 2026-12-25 after the third review. The owner approved [one limit across the line-ending searches in a save](../work/3.md#decided) (§2 and its Phase 3 gate).
+- Amended: 2026-12-25 (D132): one limit across the line-ending searches of a save (§2 and its Phase 3 gate).
 - Date: 2026-11-19
 - Revision: r5. Four GPT-6.2 adversarial reviews shaped it:
   - r1: 19 findings (`docs/research/2026-11-19-adr0022-codex-review.md`);
@@ -59,7 +59,7 @@ The ledger is the only authority, and Markdown files are its projection (`docs/a
   - Every unchanged character keeps its identity, including surviving CR and LF characters.
   - An alignment is ambiguous if a concurrent change touches the range over which a hunk can slide (for example, among duplicate lines). The change then becomes a candidate branch (architecture §6). Otherwise the leftmost alignment is taken (D125).
 - **`F_B`, for every external edit** (D125): the frontier of the version of which the host takes the saved text for an edit. It is the last version that the file held, or an earlier one if the text fits that better (`docs/work/3-intake.md`). The parent of a candidate branch is always the last one.
-- **The size of an external edit.** One save may need at most 100,000 ops (D125). For a save changing only line endings, the [searches over runs of CR and LF](../work/3-intake.md#which-diff) may also account for at most 100,000 insertions and deletions in total. A run needing no search counts as zero and a search that gives up counts as 10,000. Exceeding either limit enters no part of the save. Only this document's projection pauses, the file stays as saved and its bytes remain retrievable.
+- **The size of an external edit.** One save may need at most 100,000 ops (D125). For a save changing only line endings, the [searches over runs of CR and LF](../work/3-intake.md#which-diff) may also account for at most 100,000 insertions and deletions in total (D132). A run needing no search counts as zero and a search that gives up counts as 10,000. Exceeding either limit enters no part of the save. Only this document's projection pauses, the file stays as saved and its bytes remain retrievable.
 - **Generated line breaks.**
   - **Caret positions.** The position between the CR and the LF of a CRLF is not a caret position; a caret there snaps to before the CR.
   - **Line-break insertion.** This primitive (a plain Enter) adds exactly one logical line break at any position, including one between a CR and an LF.
