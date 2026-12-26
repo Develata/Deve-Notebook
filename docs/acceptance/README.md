@@ -87,10 +87,18 @@ requires checking the actual evidence, including every observation.
 
 ### Obligations
 
-The optional top-level `obligations` array checks coverage from the
-specification back to the rows. Omit it to turn this check off. Each entry
-is a table with `spec`, `kind`, an optional row `surface` and only the
-additional field required by its kind. Unknown fields are findings.
+The top-level `obligations` array checks coverage from the specification
+back to the rows. Each entry is a table with `spec`, `kind`, an optional
+row `surface` and only the additional field required by its kind. Unknown
+fields are findings.
+
+D89 requires seven sources in `docs/acceptance/flows.toml`, including when
+selected by an explicit path. These are the P6 wire methods, pushes,
+errors and endpoint start codes, the model's code literals, the Phase 2
+gate map and the P6 scope table. Lint names each missing source with
+`missing_obligation_source`. The document, anchor, extractor, column or
+prefix and allowed surface set must match. Their order is immaterial.
+Independent fixture matrices can declare their own sources or omit them.
 
 | Kind | Source and keys |
 | --- | --- |

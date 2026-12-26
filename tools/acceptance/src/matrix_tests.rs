@@ -2,6 +2,60 @@ use super::*;
 
 const VALID: &str = include_str!("../tests/fixtures/valid.toml");
 const TEST: &str = r#"{ binary = "deve-ledger::command", test = "transaction::example" }"#;
+const REAL_MATRIX: &str = include_str!("../../../docs/acceptance/flows.toml");
+
+fn production(input: &str) -> Report {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let alias = root.join("docs/acceptance/../acceptance/flows.toml");
+    lint(input, &root, &alias)
+}
+
+#[test]
+fn production_requires_each_obligation_source_even_with_a_path_alias() {
+    let missing = |input: &str| {
+        production(input)
+            .findings
+            .into_iter()
+            .filter(|f| f.code == "missing_obligation_source")
+            .map(|f| f.message)
+            .collect::<Vec<_>>()
+    };
+    let header = REAL_MATRIX.split_once("[[flows]]").unwrap().0;
+    let declarations = header
+        .split_once("obligations = [\n")
+        .unwrap()
+        .1
+        .split_once("\n]")
+        .unwrap()
+        .0;
+    let sources: Vec<_> = declarations.lines().collect();
+    assert_eq!(sources.len(), 7);
+    let all = format!("obligations = [\n{declarations}\n]");
+    for replacement in ["", "obligations = []", "obligations = 0"] {
+        assert_eq!(missing(&header.replace(&all, replacement)).len(), 7);
+    }
+    for line in &sources {
+        let found = missing(&header.replace(line, ""));
+        assert_eq!(found.len(), 1, "{line}: {found:?}");
+        let source = line.split('"').nth(1).unwrap();
+        assert!(found[0].contains(source), "{found:?}");
+    }
+    let duplicate = missing(&header.replace(sources[0], sources[1]));
+    assert_eq!(duplicate.len(), 1);
+    assert!(duplicate[0].contains("Method"));
+    for (before, after) in [
+        (r#"surface = "ipc""#, r#"surface = ["ipc", "library"]"#),
+        (r#", surface = ["ipc", "cli"]"#, ""),
+        (r#"column = "Code""#, r#"column = "Other""#),
+    ] {
+        assert_eq!(missing(&header.replacen(before, after, 1)).len(), 1);
+    }
+    let reversed = sources.into_iter().rev().collect::<Vec<_>>().join("\n");
+    let permuted = header
+        .replace(declarations, &reversed)
+        .replace(r#"["ipc", "cli"]"#, r#"["cli", "ipc"]"#);
+    assert!(missing(&permuted).is_empty());
+}
 
 fn check(input: &str) -> Report {
     use std::{fs, sync::OnceLock};

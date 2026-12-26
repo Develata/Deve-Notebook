@@ -10,6 +10,8 @@ use crate::source::{self, Sources, legacy_ids, valid_repository_path};
 #[path = "obligations.rs"]
 mod obligations;
 
+pub const PRODUCTION: &str = "docs/acceptance/flows.toml";
+
 const SURFACES: &[&str] = &[
     "library", "engine", "ipc", "cli", "mcp", "ws", "desktop", "browser", "android", "ios",
     "external",
@@ -271,9 +273,12 @@ pub fn lint(input: &str, repo: &Path, matrix: &Path) -> Report {
             executable,
         );
     }
-    if let Some(entries) = document.get("obligations") {
-        obligations::check(entries, &covered, &mut sources, &mut report);
-    }
+    obligations::check(
+        document.get("obligations"),
+        &covered,
+        &mut sources,
+        &mut report,
+    );
     report
 }
 

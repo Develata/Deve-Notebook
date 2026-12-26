@@ -14,6 +14,16 @@ pub struct Sources<'a> {
 }
 
 impl<'a> Sources<'a> {
+    pub fn production(&self) -> bool {
+        self.matrix.is_some()
+            && self.matrix
+                == self
+                    .root
+                    .join(crate::matrix::PRODUCTION)
+                    .canonicalize()
+                    .ok()
+    }
+
     pub fn new(root: &'a Path, matrix: &Path) -> Self {
         Self {
             root,
