@@ -1270,7 +1270,7 @@ Composition is not an input yet ("Open: composition"), so what it does to the fl
 - **A preview** is not drawn anew, also not when its interval is over, and `next_update` is `None`: the release is an update anyway. If somebody else changes its source or its block, it stays as a picture, `Waiting`. Another width or other settings apply at once, so the previews of the held selection are then made anew.
 - **An edit by somebody else** moves the selections by `Document::map`. Text that is put in at an end of one is outside. The table of the numbers goes by the place in the list of formulas, so it is carried over: the formulas of the blocks that stayed keep their numbers, and others have none.
 - **New macros** end the hold for the numbers, since every formula is another one then. In `Source` there are none to hold.
-- **What `prepare` and `advance` find** before the press is only taken if it goes with what is held. After it they work with what is held.
+- **What `prepare` and `advance` find** before the press is only taken if it goes with what is held. After it they work with what is held. In `Pages` heights wait for the release anyway, so those that were found with numbers read before the press are kept, and `advance` goes on with these numbers.
 - `exact` is false while a new table waits for the release.
 - If the way from the last text is too long, the update takes the new inputs. The next one with the pointer down holds what this one showed.
 

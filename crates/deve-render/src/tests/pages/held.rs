@@ -139,35 +139,45 @@ fn an_edit_under_a_pending_jump_moves_around_the_line_that_stays() {
     assert_ne!(pane.screen()[0], first);
 }
 
-/// Scrolls with the pointer down. The lines that stay on screen move together, by
-/// what was asked for or up to an end of the document. How many there are, or
-/// `None` at an end.
-fn drag(pane: &mut Pane, y: f32) -> Option<usize> {
+/// Scrolls with the pointer down. All lines that were on screen move together, by
+/// what was asked for or up to an end of the document. Whether it was no end.
+fn drag(pane: &mut Pane, y: f32) -> bool {
     let place = |pane: &Pane| {
         let lines = pane.screen().into_iter();
         lines.map(|(text, r)| (text, (r.x, r.y))).collect()
     };
     let old: HashMap<String, (f32, f32)> = place(pane);
+    // One line of them is still known when it has left the screen.
+    let word = old
+        .keys()
+        .next()
+        .map(|line| line.split_inclusive(' ').next());
+    let one = word.flatten().map(|word| {
+        let word = word.trim_end().to_owned() + " ";
+        after(pane.doc.text().find(&word).unwrap())
+    });
+    let caret = |pane: &Pane| one.map(|at| pane.show().caret(at).unwrap().rect);
+    let was = caret(pane);
     let report = pane.update(by(y));
     let new: HashMap<String, (f32, f32)> = place(pane);
     let is_start = report.scroll.offset.y() == 0.0;
     let end = report.scroll.content.height() - pane.size.height();
     let is_end = report.scroll.offset.y() >= end;
-    let mut both = 0;
-    for (text, at) in &new {
-        let Some(was) = old.get(text) else {
-            continue;
-        };
-        both += 1;
-        assert!((at.0 - was.0).abs() < 0.02, "{text}: {was:?} to {at:?}");
-        let by = was.1 - at.1;
+    let both = old
+        .iter()
+        .filter_map(|(text, was)| Some((*was, *new.get(text)?)));
+    let one = was.zip(caret(pane));
+    let one = one.map(|(was, now)| ((was.x, was.y), (now.x, now.y)));
+    for (was, now) in both.chain(one) {
+        assert!((now.0 - was.0).abs() < 0.02, "{was:?} to {now:?}");
+        let by = was.1 - now.1;
         if is_start || is_end {
-            assert!(by.abs() <= y.abs() + 0.02, "{text}: {by}");
+            assert!(by.abs() <= y.abs() + 0.02, "{by} for {y}");
         } else {
-            assert!((by - y).abs() < 0.02, "{text}: {by} for {y}");
+            assert!((by - y).abs() < 0.02, "{by} for {y}");
         }
     }
-    (!is_start && !is_end).then_some(both)
+    !(is_start || is_end)
 }
 
 #[test]
@@ -178,14 +188,12 @@ fn a_drag_over_what_is_not_measured_moves_all_lines_together() {
             pane.update(to(&pane, start));
             pane.is_down = true;
             for step in [-35.0, 35.0, -35.0] {
-                let (mut steps, mut seen) = (0, 0);
-                while let Some(both) = drag(&mut pane, step) {
+                let mut steps = 0;
+                while drag(&mut pane, step) {
                     steps += 1;
-                    // A sheet that is too short can fill the screen.
-                    seen += usize::from(both > 0);
                     assert!(steps < 1_000, "it comes to an end");
                 }
-                assert!(steps > 20 && seen * 10 > steps * 9, "{seen} of {steps}");
+                assert!(steps > 20);
             }
             pane.is_down = false;
             pane.update(Scroll::Keep);
@@ -275,5 +283,41 @@ fn new_macros_under_the_pointer_make_new_numbers_and_new_sheets() {
     pane.is_down = false;
     pane.update(Scroll::Keep);
     pane.view.assert_sound();
+    assert_eq!(sheets(&mut pane), plain(&pane));
+}
+
+#[test]
+fn numbers_read_before_the_press_wait_with_the_heights_that_go_with_them() {
+    let few = "word $\\ref{a}$ words and words\n\n$$\\begin{equation}x\\end{equation}$$\n\n";
+    let last = r"$$\begin{equation}x\label{a}\end{equation}$$";
+    let text = few.repeat(30) + last;
+    let mut pane = Pane::new(&text, Mode::Preview, 300.0, 150.0);
+    pane.settings.flow = paper(100.0, 100.0, 1, 1.0);
+    pane.view.ahead = 1;
+    pane.update(Scroll::Keep);
+    // All is read, and the table of the next update is there.
+    advance(&mut pane, 40);
+    pane.view.assert_sound();
+    pane.is_down = true;
+    let mut rounds = 0;
+    loop {
+        pane.update(by(60.0));
+        pane.view.assert_sound();
+        let left = advance(&mut pane, 3);
+        pane.view.assert_sound();
+        rounds += 1;
+        if left == 0 {
+            break;
+        }
+        assert!(rounds < 80, "each round finds some");
+    }
+    assert!(rounds > 5);
+    let shown = pane.screen();
+    pane.update(Scroll::Keep);
+    assert_eq!(pane.screen(), shown);
+    pane.is_down = false;
+    let next = pane.update(Scroll::Keep);
+    pane.view.assert_sound();
+    assert_eq!(next.unread, 0);
     assert_eq!(sheets(&mut pane), plain(&pane));
 }

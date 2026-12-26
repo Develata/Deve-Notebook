@@ -1196,10 +1196,14 @@ impl View {
                 sheets.breaks.change(block, Some(Cuts::of(&laid)));
             }
             self.bases[block] = laid.basis.clone();
-            // It can have been found ahead, and wait for the release.
+            // It can have been found ahead, and wait for the release. Then it
+            // is found again if the numbers of the release are other ones.
             if self.aside.heights.remove(&block).is_some() {
                 self.aside.cuts.remove(&block);
                 self.aside.known -= 1;
+            }
+            if !self.agrees(self.newest(), block, &laid.basis) {
+                self.aside.doubts.insert(block);
             }
         }
         laid
