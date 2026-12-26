@@ -29,8 +29,9 @@ pub(super) enum Left {
 }
 
 impl Left {
-    /// The last checksum covers the sums and then this mark, so a table of
-    /// one kind is never read as one of the other.
+    /// The last checksum covers the sums and then this mark. A table is read
+    /// as one of the other kind only after a collision, or if the disk gives
+    /// back the last sector of an earlier table (H4 of the work item).
     fn seal(self, mut sums: Sha256) -> Sum {
         if self == Self::Suspect {
             sums.update(b"suspect");
