@@ -325,6 +325,8 @@ impl Store {
             &self.stopped,
             &self.versions,
             #[cfg(feature = "testkit")]
+            self.observations.view_observer(),
+            #[cfg(feature = "testkit")]
             (Point::MetricsReadAdmission, Point::MetricsReadSnapshot),
         ))
     }

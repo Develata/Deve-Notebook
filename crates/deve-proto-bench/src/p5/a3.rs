@@ -5,8 +5,32 @@ use super::{
 use crate::p2d::a3::a3;
 use anyhow::{Context, Result, ensure};
 use deve_core::{At, Scope};
+use deve_ledger::store::{ViewBatchCounts, ViewReplay};
 use deve_model::request::EditInput;
 use serde_json::{Value, json};
+
+fn check_view(source: &str, work: ViewBatchCounts, batches: u64, fed: u64) -> Result<()> {
+    ensure!(
+        (work.completed, work.fed) == (batches, fed),
+        "A3 {source} coverage: {work:?}, expected {batches} batches and {fed} events"
+    );
+    ensure!(
+        (work.predicates, work.judgments, work.past_walk_steps) == (0, 0, 0),
+        "A3 {source} history validity: {work:?}"
+    );
+    Ok(())
+}
+
+fn view_counts(counts: ViewBatchCounts) -> Value {
+    json!({
+        "completed": counts.completed,
+        "fed": counts.fed,
+        "predicates": counts.predicates,
+        "judgments": counts.judgments,
+        "past_walk_steps": counts.past_walk_steps,
+        "stored_cover_steps": counts.stored_cover_steps
+    })
+}
 
 // Log rows over the measured appends: the judging replica's scan and feed, the
 // command's, the read's. Derived before any run, as follows, and never adjusted
@@ -94,6 +118,9 @@ pub(super) fn run(case: Case) -> Result<Value> {
     s.store.set_a3_counting(false);
     let mut head = s.history(n)?;
     s.flush()?;
+    // The fixture is ready. Include the first cache fill in the validity
+    // gate even though the append totals start after warm-up.
+    s.store.take_a3_counters();
     s.store.set_a3_counting(true);
     let mut h = s.open(case, None)?;
     let scope = Scope::Document(h.doc);
@@ -101,8 +128,25 @@ pub(super) fn run(case: Case) -> Result<Value> {
     let mut reads = Report::default();
     let mut totals = [0; 6];
     let mut checks = [0u64; 8];
+    let mut views = ViewReplay::default();
     let (mut hot, mut hits, mut stale) = (0, 0, 0);
     h.read(MAIN, &At::Tip)?;
+    {
+        let initial = h.e.test_take_a3_counters();
+        let v = h.e.take_view_work();
+        let seen = initial.view_replay;
+        ensure!(
+            crate::p2d::a3::violations(&initial) == [0; 8],
+            "A3 initial judging gate"
+        );
+        ensure!(
+            v.loads > 0 && v.fed >= n as u64,
+            "missing initial history: {v:?}"
+        );
+        check_view("read_load", seen.read_load, v.loads, v.fed)?;
+        check_view("command_load", seen.command_load, 0, 0)?;
+        check_view("view_update", seen.view_update, 0, 0)?;
+    }
     // Reuse one fixed B. Retaining 1,000 different fixed replicas would dwarf the workload.
     let saved = At::Frontier([head].into());
     for i in 0..warmup + count {
@@ -181,9 +225,25 @@ pub(super) fn run(case: Case) -> Result<Value> {
         }
         a3(&c, expected, c.hot_hits).context("A3 judging gate")?;
         ensure!(c.judgments.len() == 1, "expected one judgment");
+        // Check even the warm-up, including the first saved-snapshot read.
+        // Positive coverage comes from independent command/cache accounting.
+        let work = c.view_replay;
+        check_view(
+            "command_load",
+            work.command_load,
+            after.materializations - before.materializations,
+            fed,
+        )?;
+        check_view("read_load", work.read_load, v.loads, v.fed)?;
+        let updated = u64::from(mode == "warm");
+        ensure!(v.updates == updated, "unexpected view updates: {v:?}");
+        check_view("view_update", work.view_update, v.updates, updated)?;
         if i < warmup {
             continue;
         }
+        views.command_load += work.command_load;
+        views.read_load += work.read_load;
+        views.view_update += work.view_update;
         if mode == "warm" {
             ensure!(c.hot_hits >= 1 && v.hits >= 1, "missing warm cache hit");
         } else if cold {
@@ -243,6 +303,8 @@ pub(super) fn run(case: Case) -> Result<Value> {
             "stored_row_predicates":stored_row_predicates,"kernel_replay":kernel_replay,
             "kernel_past_walk_steps":kernel_past_walk_steps,"kernel_judgments":kernel_judgments,
             "judgment_kernel_walk_steps":judgment_kernel_walk_steps,"judgment_kernel_oracle_steps":judgment_kernel_oracle_steps},
+            "view_replay":{"command_load":view_counts(views.command_load),
+                "read_load":view_counts(views.read_load),"view_update":view_counts(views.view_update)},
             "mode":mode,"history":n,"warmup":warmup,"appends":count,"hot_hits":hot,"view_hits":hits,
         "stale_loads":stale,"judge_rows":totals[0],"trusted_replay":totals[1],"command_scanned":totals[2],"command_fed":totals[3],
         "view_scanned":totals[4],"view_fed":totals[5],"pin":pin,
