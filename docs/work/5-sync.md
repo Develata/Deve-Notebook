@@ -279,13 +279,13 @@ that inequality. Independent per-document sends or a merge by local
    have no policy cap. Direct pages carry originals. Exact pages offer
    all their IDs. The receiver requests just those missing from durable
    records. The sender checks an ordered subset. An empty answer is legal.
-2. Bind the repository, both participants, epochs and version sets,
-   direction, cut or commit position, limits, page, mode, ordered IDs
-   and fresh attempt. Verify sequence, lengths, order, completeness
-   and end. Retire failed attempts. A late reply cannot satisfy a new
-   request. A reply sent before a source restart can arrive before the
-   receiver learns of the restart. On uncertainty retire the connection
-   and use §1.
+2. Bind the authenticated pair and repository through §7's binding,
+   both version sets, direction, cut or commit position, limits, page,
+   mode, ordered IDs and fresh attempt. Verify sequence, lengths, order,
+   completeness and end. Retire failed attempts. A late reply cannot
+   satisfy a new request. A reply sent before a source restart can
+   arrive before the receiver learns of the restart. On uncertainty
+   retire the connection and use §1.
 3. Pass originals only through the ledger, preserving author and first
    verified signature (G10). Advance the contiguous recorded prefix
    only after every slot is durably present. A copy refusal or an
@@ -402,14 +402,14 @@ The host can supply framing to sync without a ledger dependency in protocol.
 Use [transport::config](../../crates/deve-protocol/src/transport.rs) unchanged.
 The upgrade has a fixed name and local URI today and needs parameters.
 
-Authority supplies a fresh connection binding (P6 Digest) to both participants,
-epochs, roles and repository, a current yes/no for each use and a change
-notification. Require both directions. Check before Hello and cut, on input,
-before **each** output including hints and replies, and at writer dispatch
-after queueing. Each last check and handoff must be atomic with respect to
-withdrawal. Denial, uncertainty or changed binding retires both lanes even
-at idle or mid-part. Drop unsent data. Bytes and the slice already handed
-off may finish. Never acknowledge under lost authority.
+This section consumes only a fresh binding (encoded as a P6 Digest),
+a yes or no for each use, and notice of change. Check the binding at
+Hello and capture, on input, on every output including hints, credit
+and replies, and at engine dispatch after any queue. The last check
+and handoff must be atomic with respect to withdrawal. A no, an
+unavailable answer or a change retires both lanes, even at idle or
+mid-part. Drop queued work and unsent bytes. A slice or bytes already
+handed off may finish. Send nothing further under the old binding.
 
 For this peer profile estimate B = 64 KiB per raw part and M = 128 KiB
 per encoded message. Keep W = 2 MiB per page and per data window,
