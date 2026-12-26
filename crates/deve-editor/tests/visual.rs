@@ -951,16 +951,18 @@ fn a_key_gets_on_in_its_direction_until_nothing_is_displayed_there() {
         for mode in [Mode::Live, Mode::Source, Mode::Preview] {
             for (motion, on) in keys {
                 let mut e = open(&text);
-                let (start, end) = match on {
-                    true => (Pos(0), e.view().end()),
-                    false => (e.view().end(), Pos(0)),
-                };
+                let end = e.view().end();
                 let mut p = Pane::new(&mut e, mode);
-                e.select(0, Selection::caret(end));
-                let s = p.update(&mut e);
-                let _ = e.move_visual(0, &p.view, &s, motion, false);
-                assert_eq!(e.selection().head, end, "{text:?} {mode:?} {motion:?}");
-                e.select(0, Selection::caret(start));
+                for at in 0..=end.0 {
+                    e.select(0, Selection::caret(Pos(at)));
+                    let from = e.selection().head;
+                    let s = p.update(&mut e);
+                    let _ = e.move_visual(0, &p.view, &s, motion, false);
+                    let to = e.selection().head;
+                    let is_on = if on { to >= from } else { to <= from };
+                    assert!(is_on, "{text:?} {mode:?} {motion:?} {from:?} {to:?}");
+                }
+                e.select(0, Selection::caret(if on { Pos(0) } else { end }));
                 loop {
                     let what = format!("{text:?} {mode:?} {motion:?} at {:?}", e.selection());
                     let s = p.update(&mut e);

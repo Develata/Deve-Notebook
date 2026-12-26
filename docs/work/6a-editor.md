@@ -758,7 +758,7 @@ After the review the integration branch passed the same checks with 12 joint tes
 
 Two rules of the backup became simpler. A skipped edit hurries the backup, without a look at what the last file had. A closed session counts what waits as due. The tests of `f15950ee8` and `9086edcda` pass unchanged. `a_deletion_that_others_did_takes_no_mark_from_the_text_behind_it` also kills the client at every moment around such a skip.
 
-**Negative controls.** 12 single changes, each caught by a test. The control for `Next` survived at first, and the test now also starts in hidden source at the far end of the text. A thirteenth, which wrote at every skip, was caught by nothing. It is the simpler rule above and is no control any more.
+**Negative controls.** 12 single changes, each caught by a test. The control for `Next` survived at first, and the test now also takes one step from every position of each text. A thirteenth, which wrote at every skip, was caught by nothing. It is the simpler rule above and is no control any more.
 
 The crate has 185 tests with layout and 165 without. Host clippy with warnings denied passed both ways. **Not run on this version:** the portable builds, the host tests and the workspace gates.
 
