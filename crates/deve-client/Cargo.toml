@@ -1,0 +1,21 @@
+[package]
+name = "deve-client"
+description = "One repository connection shared by live editors."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+deve-editor = { path = "../deve-editor", default-features = false }
+deve-model.workspace = true
+deve-protocol = { path = "../deve-protocol" }
+getrandom.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "time"] }
+
+[lints]
+workspace = true

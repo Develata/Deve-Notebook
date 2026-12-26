@@ -572,6 +572,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "deve-client"
+version = "0.0.0"
+dependencies = [
+ "deve-editor",
+ "deve-model",
+ "deve-protocol",
+ "getrandom 0.2.17",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "deve-core"
 version = "0.0.0"
 dependencies = [
