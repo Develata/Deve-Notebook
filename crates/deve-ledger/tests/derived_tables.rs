@@ -185,6 +185,60 @@ fn derived_online_and_two_causal_rebuild_orders() {
     assert_eq!(store.snapshot().unwrap(), answers);
 }
 
+// A readable generation is excluded (group_e_recovery_rejects_repeated_generation).
+// A row whose *value* no longer decodes has no say in the new delivery history.
+#[test]
+fn derived_replaces_unreadable_delivery_generations() {
+    let world = World::build();
+    let mut bad_version = [7; 17];
+    bad_version[0] = 2;
+    let options = Options {
+        // A malformed tag followed by this draw is still unreadable.
+        entropy: |bytes| {
+            bytes.fill(7);
+            Ok(())
+        },
+        ..Options::default()
+    };
+    for offline in [true, false] {
+        for value in [
+            Some(&[1, 2][..]),
+            Some(&bad_version),
+            Some(&[]),
+            Some(&[1; 16]),
+            Some(&[1; 18]),
+            None,
+        ] {
+            let dir = Directory::new();
+            let mut store = create(&dir, options);
+            seed(&mut store, &world, &["g1", "c0", "t0"]);
+            let primary = snapshot(&store, PRIMARY);
+            let answers = store.snapshot().unwrap();
+            let projections = snapshot(&store, TABLES);
+            store
+                .test_edit_raw_row("counters", b"generation", value)
+                .unwrap();
+            if offline {
+                store.close().unwrap();
+                Store::recover_derived(&dir.0, repo("R1"), options).unwrap();
+            } else {
+                store.rebuild_derived().unwrap();
+                assert_eq!(store.snapshot().unwrap(), answers);
+                store.close().unwrap();
+            }
+
+            let store = open(&dir, options);
+            let tip = store.reader().live_tip(&[]).unwrap();
+            assert_eq!(tip.position.generation, [7; 16]);
+            assert_eq!(tip.position.number, 0);
+            assert!(store.table_rows("delivery").unwrap().is_empty());
+            assert_eq!(snapshot(&store, PRIMARY), primary);
+            assert_eq!(snapshot(&store, TABLES), projections);
+            assert_eq!(store.snapshot().unwrap(), answers);
+        }
+    }
+}
+
 #[test]
 fn derived_recovers_pre_p5_store() {
     let dir = Directory::new();

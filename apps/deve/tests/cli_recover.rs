@@ -174,6 +174,21 @@ fn chunk_keys(f: &Fixture) -> BTreeSet<Vec<u8>> {
 }
 
 #[test]
+fn cli_recover_malformed_generation_preserves_receipt() {
+    let f = fixture();
+    let call = entry(&f);
+    let receipt = written(&f, &call);
+    edit_store(&f, |txn| {
+        let counters = TableDefinition::<&[u8], &[u8]>::new("counters");
+        let mut table = txn.open_table(counters).unwrap();
+        let old = table.insert(b"generation".as_slice(), &[1, 2][..]).unwrap();
+        assert_eq!(old.unwrap().value().len(), 17);
+    });
+    succeeded(recover(&f));
+    serves(&f, &call, &receipt);
+}
+
+#[test]
 fn cli_recover_derived() {
     // A store from before P5 lacks the three admission tables. The other one
     // lacks a table of the reachability index.
