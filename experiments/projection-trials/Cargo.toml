@@ -1,0 +1,15 @@
+[workspace]
+
+[package]
+name = "projection-trials"
+description = "Trials of file systems, editors and watchers for Phase 3. Not part of the product."
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+libc = "0.2"
+notify = "9.0.1"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
