@@ -67,7 +67,7 @@ pub struct Row {
     #[serde(default)]
     kind: Kind,
     state: String,
-    mode: String,
+    mode: Option<String>,
     lane: String,
     #[serde(default)]
     pub tests: Vec<Key>,
@@ -98,7 +98,7 @@ impl Row {
             .as_ref()?
             .command
             .as_deref()
-            .filter(|_| self.mode == "automated" && self.lane != "external")
+            .filter(|_| self.mode.as_deref() == Some("automated") && self.lane != "external")
     }
 
     pub fn required(&self) -> bool {
@@ -170,8 +170,10 @@ fn inactive(row: &Row, explicit: bool) -> Option<String> {
         Some(format!("lane {} requires separate evidence", row.lane))
     } else if !row.required() && !(explicit && row.state == "planned" && row.command().is_some()) {
         Some(format!("{} ({})", row.state, row.lane))
-    } else if row.mode != "automated" {
-        Some(format!("{} judgment required", row.mode))
+    } else if let Some(mode) = &row.mode
+        && mode != "automated"
+    {
+        Some(format!("{mode} judgment required"))
     } else {
         None
     }

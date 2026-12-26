@@ -360,7 +360,7 @@ fn lint_closed_and_external_inputs() {
             .filter(|s| !s.starts_with("tests ="))
             .collect::<Vec<_>>()
             .join("\n")
-            .replace("\"required\"", "\"planned\""),
+            .replace("\"required\"", "\"planned\"\nmode = \"automated\""),
     );
     assert_eq!(
         f.run(&["lint"], false, false)["findings"][0]["code"],
@@ -1004,7 +1004,7 @@ fn observation_cannot_bind_tests() {
     let f = Fixture::new("observe");
     f.write(
         "flows.toml",
-        &MATRIX.replacen("mode =", "kind = \"observation\"\nmode =", 1),
+        &MATRIX.replacen("tests =", "kind = \"observation\"\ntests =", 1),
     );
     let json = f.run(&["check"], false, true);
     assert_eq!(json["rows"][0]["kind"], "observation");
@@ -1231,7 +1231,7 @@ fn features_are_local_and_single_selection_has_same_identity() {
     assert_eq!(result["rows"][1]["status"], "RAN PASS");
     for bad in [
         MATRIX.replacen("#Sample", "#Missing", 1),
-        MATRIX.replacen("mode = \"automated\"", "mode = 42", 1),
+        MATRIX.replacen("tests =", "mode = 42\ntests =", 1),
     ] {
         f.write("flows.toml", &bad);
         let result = f.run(&["check"], false, false);
@@ -1574,7 +1574,7 @@ fn observation_is_overdue_after_closure() {
             )
             .replace(
                 "tests = [{ binary = \"sample::gate\", test = \"bound\" }]",
-                "",
+                "mode = \"automated\"",
             ),
     );
     let result = f.run(&["check"], false, false);

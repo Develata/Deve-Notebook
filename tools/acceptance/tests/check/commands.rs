@@ -156,6 +156,12 @@ fn command_contracts_and_planned_selection() {
     let f = commands("command-contracts");
     for (changed, code) in [
         (
+            COMMANDS
+                .replacen("mode = \"automated\"\n", "", 1)
+                .replace(", \"docs\"", ""),
+            "missing_field",
+        ),
+        (
             COMMANDS.replace("inputs = [\"input.txt\", \"docs\"]", ""),
             "missing_inputs",
         ),

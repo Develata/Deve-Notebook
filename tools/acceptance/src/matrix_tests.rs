@@ -257,16 +257,14 @@ fn missing_wrong_type_and_undeclared_values() {
         );
     }
     rejects(
-        &changed(r#"phase = "2""#, "phase = 2"),
+        &changed("state = \"required\"", "state = 2"),
         "invalid_type",
-        "phase must be",
+        "state must be",
     );
     for (key, old, bad) in [
         ("surface", "library", "socket"),
-        ("audience", "agent", "robot"),
-        ("phase", "2", "0"),
         ("state", "required", "passed"),
-        ("mode", "automated", "automatic"),
+        ("mode", "agent", "automatic"),
         ("lane", "pr", "all"),
         ("due", "P6", "P8"),
     ] {
@@ -278,6 +276,18 @@ fn missing_wrong_type_and_undeclared_values() {
             "invalid_choice",
             &format!("{key} value {bad:?}"),
         );
+    }
+}
+
+#[test]
+fn only_a_test_binding_can_infer_automated_mode() {
+    let with_mode = |value: &str| changed("tests =", &format!("mode = {value}\ntests ="));
+    assert!(check(&with_mode("\"automated\"")).findings.is_empty());
+    rejects(&with_mode("false"), "invalid_type", "mode must be");
+    rejects(&with_mode("\"automatic\""), "invalid_choice", "mode value");
+    rejects(&changed("mode = \"agent\"", ""), "missing_field", "mode");
+    for key in ["phase", "audience"] {
+        rejects(&format!("{VALID}\n{key} = \"old\""), "unknown_field", key);
     }
 }
 
@@ -295,10 +305,12 @@ fn mode_reason_only_for_owner_judgment() {
             "mode_reason must be a non-blank string",
         );
     }
-    for mode in ["automated", "agent"] {
-        let line = format!(r#"mode = "{mode}""#);
+    for (mode, line) in [
+        ("automated", "lane = \"pr\""),
+        ("agent", "mode = \"agent\""),
+    ] {
         rejects(
-            &changed(&line, &format!("{line}\nmode_reason = \"Unused.\"")),
+            &changed(line, &format!("{line}\nmode_reason = \"Unused.\"")),
             "unexpected_mode_reason",
             &format!("{mode} rows must omit mode_reason"),
         );
@@ -320,7 +332,7 @@ fn results_cannot_be_stored_in_the_matrix() {
 #[test]
 fn required_evidence_and_test_keys() {
     rejects(
-        &changed(&format!("tests = [{TEST}]"), "").replace(
+        &changed(&format!("tests = [{TEST}]"), "mode = \"automated\"").replace(
             "features = [\"deve-ledger/store\", \"deve-ledger/testkit\"]",
             "",
         ),
@@ -590,7 +602,7 @@ fn bindings_require_consistent_state_mode_lane_and_features() {
             "\nmode_reason = \"Owner needed.\""
         };
         rejects(
-            &changed("mode = \"automated\"", &format!("mode = \"{mode}\"{extra}")),
+            &changed("tests =", &format!("mode = \"{mode}\"{extra}\ntests =")),
             "tests_mode",
             "automated",
         );

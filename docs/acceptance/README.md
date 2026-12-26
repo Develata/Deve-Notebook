@@ -28,8 +28,8 @@ The top-level `due` array declares the accepted work-item IDs. Each must be
 defined in a Git-tracked `docs/work/<phase>.md` plan, even if no row uses it
 yet (`unknown_work_item`). Take the part before the first hyphen (`P5` for
 `P5-6`). An ATX heading title or the first cell of a table body row must equal
-that name or start with the name followed by a space. Each row's `phase`
-must be one of the phases defining its item (`phase_mismatch`).
+that name or start with the name followed by a space. The work item
+identifies its phase. Do not put `phase` or `audience` on a row (D89).
 
 List completed items in `closed`, a required subset of `due` that can be
 empty. Closing an item makes any remaining or reintroduced `planned` row
@@ -41,8 +41,6 @@ the following fields.
 | `id` | Stable, unique identifier matching `[a-z0-9_]+`. Keep it when a test is renamed. |
 | `outcome` | One sentence with an observable result. |
 | `surface` | `library`, `engine`, `ipc`, `cli`, `mcp`, `ws`, `desktop`, `browser`, `android`, `ios`, or `external`. |
-| `audience` | `agent`, `human`, or `both`. |
-| `phase` | Roadmap phase `1a`, `1b`, `2`, `3`, `4`, `5`, `5b`, `6a`, `6b`, `7`, `8`, or `9`. |
 | `due` | Work item from the top-level list. |
 | `spec` | Repository-relative path, optionally followed by `#` and the literal text of an ATX heading, including inline Markdown. Line numbers are forbidden. |
 | `quote` | Verbatim excerpt from the clause. Required when the clause is not itself a heading. |
@@ -50,7 +48,7 @@ the following fields.
 | `kind` | `gate` (default) or `observation`. An observation requires evidence before closure but has no threshold on the measured value. It cannot bind `tests`. |
 | `state` | `planned`, `required`, or `conditional`. |
 | `condition` | Triggering decision, required only for `conditional` rows and forbidden otherwise. |
-| `mode` | Required verification method from the ladder below. Changing it requires owner approval. |
+| `mode` | Omit on a row with `tests`, where it means `automated`. Otherwise write the method explicitly, including for a planned row or automated command. Changing the method requires owner approval. |
 | `mode_reason` | Required for `review` and `manual`, forbidden otherwise. Explain in one sentence why no higher level works. |
 | `lane` | `pr` for routine checks, `linux+macos` for evidence on both OSes, `macos` for a Mac-specific check, or `external` for a dedicated run. A platform lane can also carry an external evidence contract. |
 | `tests` | Exact nextest keys such as `{ binary = "deve", test = "module::function" }`. Use `package` for library unit tests (even when the library has a different name), `package::bin/name` for binary unit tests and `package::target` for integration tests. Top-level tests use the function name alone. The binary's short name must be unique in the workspace, so a package whose library and binary share a name must rename one before either is bound. Every listed key is required when the binding applies. |
@@ -62,7 +60,8 @@ the following fields.
 | `control` | Optional `{ spec = "...", quote = "..." }` pointing to a negative control listed in a governing work item. Both fields are mandatory. The row’s anchor rules apply. |
 | `legacy` | Optional legacy `requirement_id` or `case_id` values for clearly overlapping behavior. A reference only addresses the overlap described in the row. P8 records the dispositions of the legacy cases. |
 
-Lists must have distinct entries and, except for `closed`, be non-empty. A required
+Write a one-element array on one line. Lists must have distinct entries
+and, except for `closed`, be non-empty. A required
 row takes either `tests` or `external`. A planned row omits `tests` and may
 describe its future external evidence. A conditional row may describe either
 binding and states the decision that activates it. Only automated rows outside
@@ -93,6 +92,19 @@ acceptance command verifies only part of a clause, keep its own row and
 add a separate row anchored to the clause for the full assertion.
 Other external contracts still require separate evidence. Closing a work item
 requires checking the actual evidence, including every observation.
+
+### Converting an older matrix (D89)
+
+Keep the pre-conversion matrix for comparison. With Python 3.11 or newer,
+run `python3 -I scripts/compact-flows.py --write docs/acceptance/flows.toml`
+on the merged file. Without `--write` this prints a preview. A second run
+leaves the bytes unchanged. Unsupported edits to the old layout stop
+conversion before replacement. Run
+`python3 -I scripts/compare-flows.py OLD.toml docs/acceptance/flows.toml`
+and lint. The independent comparison checks the declarations, row order,
+field types and values, including quotes, controls, commands and test keys.
+The inventory stays manual. Exercise refusal and equality controls with
+`python3 -I tools/acceptance/tests/conversion.py`.
 
 ### Obligations
 

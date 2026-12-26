@@ -16,7 +16,6 @@ const SURFACES: &[&str] = &[
     "library", "engine", "ipc", "cli", "mcp", "ws", "desktop", "browser", "android", "ios",
     "external",
 ];
-const AUDIENCES: &[&str] = &["agent", "human", "both"];
 const PHASES: &[&str] = &[
     "1a", "1b", "2", "3", "4", "5", "5b", "6a", "6b", "7", "8", "9",
 ];
@@ -27,8 +26,6 @@ const FLOW_FIELDS: &[&str] = &[
     "id",
     "outcome",
     "surface",
-    "audience",
-    "phase",
     "due",
     "spec",
     "quote",
@@ -127,7 +124,7 @@ pub fn lint(input: &str, repo: &Path, matrix: &Path) -> Report {
     let mut sources = Sources::new(&root, matrix);
     let plans = work_items(&mut sources);
     for item in &due {
-        if !plans.contains_key(base(item)) {
+        if !plans.contains(base(item)) {
             report.add(
                 "unknown_work_item",
                 "due",
@@ -170,21 +167,7 @@ pub fn lint(input: &str, repo: &Path, matrix: &Path) -> Report {
         }
         flow.string("outcome", true);
         let surface = flow.choice("surface", SURFACES);
-        flow.choice("audience", AUDIENCES);
-        let phase = flow.choice("phase", PHASES);
         let item = flow.choice("due", &due);
-        if let (Some(phase), Some(item)) = (phase, item)
-            && let Some(phases) = plans.get(base(item))
-            && !phases.contains(&phase)
-        {
-            flow.add(
-                "phase_mismatch",
-                format!(
-                    "{item} is defined in phase {}, not {phase}",
-                    phases.join(" or ")
-                ),
-            );
-        }
         let executable = table.get("lane").and_then(Value::as_str) != Some("external")
             && table.get("mode").and_then(Value::as_str) == Some("automated")
             && table
@@ -333,8 +316,8 @@ fn base(item: &str) -> &str {
     item.split('-').next().unwrap()
 }
 
-fn work_items(sources: &mut Sources<'_>) -> BTreeMap<String, Vec<&'static str>> {
-    let mut items = BTreeMap::<String, Vec<_>>::new();
+fn work_items(sources: &mut Sources<'_>) -> BTreeSet<String> {
+    let mut items = BTreeSet::new();
     for &phase in PHASES {
         let Ok(plan) = sources.document(&format!("docs/work/{phase}.md")) else {
             continue;
@@ -342,12 +325,8 @@ fn work_items(sources: &mut Sources<'_>) -> BTreeMap<String, Vec<&'static str>> 
         let first_cells = source::tables(plan).flat_map(|table| table.column(0));
         for title in source::headings(plan).chain(first_cells) {
             let name = title.split(' ').next().unwrap();
-            if name.is_empty() {
-                continue;
-            }
-            let phases = items.entry(name.to_owned()).or_default();
-            if !phases.contains(&phase) {
-                phases.push(phase);
+            if !name.is_empty() {
+                items.insert(name.to_owned());
             }
         }
     }
@@ -376,7 +355,12 @@ fn check_evidence(flow: &mut Fields<'_, '_>, closed_item: Option<&str>, executab
     } else {
         Some("gate")
     };
-    let mode = flow.choice("mode", MODES);
+    let has_tests = flow.table.contains_key("tests");
+    let mode = if has_tests && !flow.table.contains_key("mode") {
+        Some("automated")
+    } else {
+        flow.choice("mode", MODES)
+    };
     match mode {
         Some("review" | "manual") => {
             flow.string("mode_reason", true);
@@ -390,7 +374,6 @@ fn check_evidence(flow: &mut Fields<'_, '_>, closed_item: Option<&str>, executab
         _ => {}
     }
     let state = flow.choice("state", STATES);
-    let has_tests = flow.table.contains_key("tests");
     let has_external = flow.table.contains_key("external");
     flow.string("condition", state == Some("conditional"));
     if state != Some("conditional") && flow.table.contains_key("condition") {
