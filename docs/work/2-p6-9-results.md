@@ -21,7 +21,7 @@ samples at most 11 seconds apart. P5 uses 184 MiB for each of its two
 caches and includes test instrumentation. The shipped-host rules R2
 and R3 use run A.
 
-| Statistic | macOS, keystroke | Linux, nv1 |
+| Statistic | macOS, E1 | Linux, E2 |
 |---|---:|---:|
 | Keystrokes timed | 24,270 | 24,270 |
 | Mean | 10.393 | 6.434 |
@@ -36,10 +36,92 @@ and R3 use run A.
 
 macOS reports `ru_maxrss`, Linux `VmHWM`. The P5 container reached its
 768,000,000-byte memory limit, including file cache, with swap disabled
-and zero OOM and OOM-kill events. The nv1 observation counts committed
-stale commands in the timed window. Of 5,724 stale commands, 5,723
-committed. The two workloads can have different staleness counts even
-with an identical schedule.
+and zero OOM and OOM-kill events. Mean through maximum cover
+keystrokes up to the viewer update. Memory peaks cover the run.
+An identical schedule can give different staleness counts.
+
+### E2, Linux commands on an older version
+
+NV1 times a command from its schedule to the return of `Engine::command`.
+The interval includes client delay, the writer queue and preparation.
+Queue runs from send to the start of writer work. The engine
+column covers just the call. An edit counted as stale
+when its base differed from the document heads at dispatch and the
+engine listed changes since that base.
+
+Of 28,160 offers scheduled in the 1,800 s window, 6,242 looked stale
+at send. There were 687 stale only by that estimate and 169 only at
+dispatch. Of the resulting 5,724 stale commands, 5,723 committed.
+None was an undo or redo. One whole long branch returned
+`BaseConflict:GapBroken` in 104.811 ms and is excluded from the
+commit table. The full run, including warmup, had 6,167 stale
+commands.
+
+| Stale commits | Count | p50, ms | p95, ms | p99, ms | Max, ms | Queue p95, ms | Engine p95, ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Keystroke | 2,846 | 6.194 | 11.806 | 24.174 | 191.156 | 9.182 | 8.053 |
+| Small agent edit | 2,146 | 7.174 | 13.702 | 21.993 | 134.377 | 7.461 | 11.756 |
+| Block, splices | 340 | 7.439 | 12.960 | 23.780 | 68.404 | 7.789 | 11.350 |
+| Block, whole | 363 | 16.011 | 107.771 | 143.038 | 149.491 | 7.866 | 104.628 |
+| Long branch, splices | 15 | 82.913 | 333.920 | 333.920 | 333.920 | 8.809 | 333.321 |
+| Long branch, whole | 13 | 83.318 | 239.561 | 239.561 | 239.561 | 6.364 | 239.427 |
+
+The first four times are schedule to return. The pooled mean was
+9.370 ms from 53,624,222,148 ns in total. The group summaries do
+not determine pooled percentiles. Nearest rank selects the maximum
+for both p95 and p99 in each long-branch group.
+
+Regular blocks requested snapshots at or before a time drawn up to
+10 s before the scheduled edit. Long branches used the warmup-end
+snapshot at minutes 1 through 29. The seed assigned whole input
+to 512 of 1,024 regular blocks and 14 of 29 long branches across the
+full run, before filtering by window and staleness. Each offer used
+one encoding. The groups provide no paired estimate of the cost of
+changing encoding or of the effect of snapshot age.
+
+**Engine phases.** Each cell gives the p95 in ms for that phase.
+A dash means the command did not reach that phase. The last row
+gives the single refusal, whose commit persisted the receipt.
+
+| Stale commands | Older version | Diff | Authorization | Signing | Trial | Commit | Rest |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Keystroke | 0.882 | — | 0.083 | 0.123 | 1.334 | 4.761 | 2.176 |
+| Small agent edit | 1.964 | — | 0.083 | 0.122 | 1.447 | 4.621 | 5.184 |
+| Block, splices | 1.270 | — | 0.083 | 0.162 | 1.732 | 6.854 | 3.209 |
+| Block, whole | 53.489 | 58.450 | 0.066 | 0.078 | 1.238 | 6.060 | 4.887 |
+| Long branch, splices | 6.344 | — | 0.045 | 0.073 | 6.725 | 7.748 | 315.286 |
+| Long branch, whole | 50.337 | 9.134 | 0.049 | 0.079 | 4.720 | 4.145 | 222.582 |
+| Refused long branch, whole | 4.251 | 0.326 | — | — | — | 0.751 | 99.353 |
+
+Older version covers `diff_since` and, when needed, `diff_since_named`.
+All 526 whole inserts were one-sided. Diff covers trim, slide and
+replay. None entered search. Trial excludes signing. Rest includes
+lookup, comparison, preparation inside the engine, preflight,
+receipt handling, publication and other unmarked work. Phase sums
+add to engine time. Percentiles do not add. By sums, older version
+and diff together took 74.73% of engine time for whole block commits.
+Rest took 87.57% across the 28 long-branch commits. These counters
+cannot attribute that remainder to one step.
+
+**P2d comparison.** The earlier ledger run measured through the viewer
+update across all ages and encodings. It has no stale-only command
+return times. The table compares committed samples in the window.
+
+| Viewer group | P2d count | P2d p95, ms | E2 count | E2 p95, ms |
+|---|---:|---:|---:|---:|
+| Small agent edit | 2,895 | 8.821 | 2,895 | 12.812 |
+| Block | 963 | 10.035 | 963 | 72.054 |
+| Long branch | 29 | 15.560 | 28 | 239.569 |
+
+P2d accepted all 29,941 offers. E2 adds authorization, signing and a
+separate view budget. Receipt waits, event delivery, instrumentation
+and peer scheduling also differ.
+
+An independent check of the recorded NV1 aggregate verified the
+group counts, phase sums, feasibility of ranks and sums, nested
+durations and embedded baseline groups. It rejected 117 in-memory
+mutations, a duplicate key and a changed file digest. The check
+cannot reconstruct individual timings.
 
 ### How often the slow keystrokes waited
 
@@ -142,8 +224,9 @@ Together with the ten individual cases the run has 490,577 samples.
 | `largest` | 18 | 174,412,840 | 502,398,976 | 26.485 | 362.261 |
 
 Both pressure cases spent W on probes and zero on snakes. The first
-4,471 rounds took 9,997,156 probes in total. The next 2,844 took the
-search to the stop at (d, k) = (4,471, 1,217). Both spent 40,000,000
+4,471 rounds took 9,997,156 probes in total. The next round charged
+2,844 probes, through diagonal 1,215. Probe (d, k) = (4,471, 1,217)
+was the first one left undone. Both spent 40,000,000
 bytes on the rounds and 196,608 on their metadata. The largest RSS
 left 9,601,024 bytes under 512,000,000. The longest hold took
 362,260,833 ns of the one second. These are checks on completed
@@ -271,6 +354,122 @@ resulting ledger for B and C is 2,281,705,472 bytes.
 | `p6/linux/ipc_joint_unlock_measurement.json` | `f7f16d6926390305a8e3a44c9c1f6526232e81e22ff7f9c5fe34c0e9683952fc` |
 | Ledger after A | `cd7b030379beeeaba35e0e6f508ac2aade20a7b59ff859970e1cbc382aab29ac` |
 
+### Import windows with the original host
+
+A second full Linux load used the `6fb684615` host and the
+`3089e9e87b703c9ca7c3a8b8f75dcee3804e4c3c` driver on 2026-12-26 UTC.
+It adds the split after the clock stops. The host, starting store,
+setup, import frames, schedule and owner executable matched A. The
+public example seals a fresh unlock fixture for each run. The
+fixture digest matched across the two records within this run.
+There was no observed desktop input. Two background processes
+reached 75% and 92% CPU respectively in individual samples. The
+observations do not quantify their effect.
+
+Of 29,941 requests, 29,940 committed and one long branch had
+`GapBroken`. All five imports finished. Their intervals were
+disjoint and totalled 178.792 s. A keystroke belongs to an import
+if its scheduled time lies in that interval, endpoints included.
+The measured population includes 24,270 committed keystrokes.
+
+| Interval and clock | Count | p95, ms | p99, ms | Above 16 ms |
+|---|---:|---:|---:|---:|
+| During, scheduled to answer | 2,465 | 65.178 | 94.254 | 2,445 |
+| Outside, scheduled to answer | 21,805 | 8.585 | 10.834 | 35 |
+| During, sent to answer | 2,465 | 41.047 | 45.679 | 2,442 |
+| Outside, sent to answer | 21,805 | 8.109 | 10.363 | 30 |
+| During, scheduled to viewer | 2,465 | 105.791 | 138.824 | 2,457 |
+| Outside, scheduled to viewer | 21,805 | 10.965 | 14.240 | 111 |
+
+**The import group alone forces the miss in this run.** The pooled
+answer p95 from schedule was 31.297 ms and p99 was 53.302 ms.
+Rank 23,057 allows at most 1,213 observations above 16 ms. The
+import group accounts for 2,445 of the 2,480 above that line.
+Reducing every outside observation to 16 ms or less would still
+leave an excess of 1,232. With all outside answers fixed at their
+observed values, at least 1,267 inside would have to cross the
+line. Even from send, 2,442 inside exceeded it. Outside, the longest
+scheduled answer took 303.441 ms. These counts describe overlap.
+They do not identify the component responsible or change A's result.
+
+Both records passed their checks. The split recombines by count and
+sum for the answer from both clocks, the wait before send and the
+viewer. The viewer group also equals the original within-run import
+statistic. An independent check used the order statistics, threshold
+counts and sums and rejected 36 mutations and boundary controls.
+The aggregate report cannot reconstruct individual timings.
+The host's high-water RSS was 389,459,968 bytes in its 512,000,000
+byte cgroup. Across 68 paired samples the maximum sum including
+the separate unlock was 526,233,600 bytes. All 12 clients were
+present at both probes. There were no OOM kills.
+
+| Diagnostic record | SHA-256 |
+|---|---|
+| Load | `8fae0e5718521a9962157c5103c3cd3d238141cdd28dd5fbcf33b67e03930d65` |
+| Joint unlock | `dab561755bcc11713528364c5e17008f0a09545b89335f0cabcd15f488c38e0c` |
+
+### Where keystrokes waited during imports
+
+A separate full Linux diagnostic used counters in host and driver
+`a23e9bf2e5b3821ae15065ca49b10d590fb1cd91` on 2026-12-26 UTC. It
+kept A's input, workload, admission checks and durability. The traces
+cost time and memory. These observations describe that run only.
+The host reached 391,176,192 resident bytes. The container reached
+its 512,000,000-byte limit, with no swap or OOM kills. There was no
+observed desktop input. All five imports finished. Of 29,941
+commands, 29,940 committed and one returned `GapBroken`.
+
+| Planned time | Keystrokes | Answer p95, ms | Answers over 16 ms |
+|---|---:|---:|---:|
+| Inside an import | 2,418 | 63.840 | 2,397 |
+| Outside | 21,852 | 8.530 | 33 |
+| All | 24,270 | 30.817 | 2,430 |
+
+For each keystroke, measure the wait from submission to the start of
+engine work. Intersect that wait with the service intervals of jobs
+served before the keystroke, from start through publication.
+The 2,418 in-window waits totalled
+69.430 s. They overlapped 65.434 s of entry service and 2.143 s of
+Pull service, including 0.747 s of import admission proofs. The
+sums count a shared interval once per keystroke that waited there.
+Entry service itself had median 17.338 ms and p95 19.031 ms.
+Of 9,571 entries, 7,514 took more than 16 ms.
+
+Of those 2,418 keystrokes, 2 overlapped no entry, 113 overlapped
+one and 2,303 overlapped two. Every one in the last group took
+longer than 16 ms and waited across a Pull on its own connection.
+For 2,302 of them, one entry had a later submission timestamp than
+the keystroke. For the other keystroke both did. This is compatible
+with one turn per connection, in order, and a busy reply slot.
+The trace does not say when a connection became eligible.
+
+Each of the eight hot streams built exactly one step for each
+of the 9,571 entries in the five imports. Of those 76,568 steps, 76,528 were unaffected and
+40 advanced just the tree. They made 8 × 611,735 = 4,893,880
+logical admission-header reads for proof. The tree steps also made
+2,560 reads for advancement and read 40 frames. Proof for the
+unaffected steps took 1.988 s in total. These are logical accesses,
+irrespective of cache hits. The integrity checks include unaffected
+groups.
+
+Holding the recorded intervals fixed, subtracting all overlapping
+Pull service from each answer leaves p95 at 30.015 ms and 2,428
+above 16 ms. Subtracting just import proof gives 30.500 ms and
+2,430. Subtracting entry service alone gives 9.012 ms and 286.
+These are paired differences, with no change of schedule. They
+motivate measuring entry work. They do not predict the effects of
+an optimization or justify dropping any integrity check.
+
+SHA-256 of the answer and unlock records, respectively, followed by
+the host job and driver sample traces.
+
+```text
+730dbc82de22ce93685e9e1af6c4f8c81b2cdaaebd5541967e7934a2c03b22e2
+78593e0b53be7993e4576f5cef8c16e6f4d4b3dd6ad47c25ffd823a9d589f91b
+da8e2e4622b81369a3127df90b35fa73daa25642fe2b560f692512fc19596a06
+180a2175481317dfe761a3eb0defc7e5465c7addda90a0b87627fb39daa6d6a5
+```
+
 ## H12, macOS
 
 Native arm64 ran the same seed and corpus with twelve connections,
@@ -318,6 +517,370 @@ on other activity.
 |---|---|
 | `p6/macos/ipc_joint_unlock_measurement.json` | `05fc303acd3fe77e32d89cf60d5e7d7ea1f22434a5d35d0fe00a00f7668d43f6` |
 | Accompanying `load.json` | `e744189402bcda9dae1d463823def14ffecd32f00fc1d2acff754f8012bced4e` |
+
+## B and C, writing and starting after a kill
+
+The store both runs took from A was 2,281,705,472 bytes. Its SHA-256
+was `cd7b030379beeeaba35e0e6f508ac2aade20a7b59ff859970e1cbc382aab29ac`.
+All runs used copies. Both original Linux rows remain **NOT TESTED**.
+The macOS rows below ran to completion.
+
+### Linux failed before launching the host
+
+In B and C the driver and its child share a container. The Linux
+kernel stopped the driver during setup with one OOM kill in each
+attempt. The container exited with 137. The limit was 512,000,000
+bytes and swap was off. Each input copy on the volume had A's
+complete digest. Each destination below was exactly that many
+initial bytes of A. No request, kill of a holder or startup
+observation was made.
+
+| Scenario | First copy, bytes | One repeat, bytes |
+|---|---:|---:|
+| B, writer | 1,838,874,624 | 1,484,242,944 |
+| C, ready | 1,668,775,936 | 1,510,514,688 |
+
+A separate size study on the same build and memory limit completed
+the copy twice and failed once. That made it worth attempting the
+missing runs once more. The repeat above was fixed before either
+retry and kept the original command, resources and store. Both
+failures recur before a timed command. These observations locate
+the interruption. They do not isolate which pages caused it or
+show what the product host would have done at this limit.
+
+### B, macOS
+
+Each request inserted four ASCII bytes at the same position one
+million times, on its own cold document. They sent 16,000,347 bytes
+in 62 parts each. All three committed. Both senders beside each
+request finished. There were 90 power samples at most 11 seconds
+apart. A desktop process reached 104% CPU in one background sample
+during this run. The magnitude of any effect on latency is unknown.
+
+| Request | Sending the parts, ms | Finish as seen by the sender, s |
+|---|---:|---:|
+| 1 | 82.656 | 91.927 |
+| 2 | 83.696 | 264.439 |
+| 3 | 81.740 | 431.073 |
+
+**Size and clock.** This is the million-insert shape selected in
+the plan. Each request was 776,869 bytes short of 16 MiB. D uploads
+all 16 MiB but aborts before settlement. Neither exercise by itself
+measures the exact-size transaction in S2 §4.3 (NV2).
+
+The finish interval includes confirming the parts, any retransmission,
+the queue, processing and the reply. This timer cannot give the hold
+of the writer alone. The store accumulated history between requests.
+One size in this order cannot show the effect of changing the op count.
+
+The small writer scheduled one command every 50 ms, one in flight
+at a time. All 15,935 succeeded. Of those, 15,749 were due or in
+flight during settlement. In this group, p99 was 424,100.700 ms
+from the schedule and 8.077 ms from send. The longest interval from
+send was 431,045.913 ms. Commands held up on the client still had
+to be sent before the run could end.
+
+**A lower bound on that backlog.** Both clocks measure to the same
+answer for each success. In the same 15,749 requests, at least 788
+had a duration from schedule of at least 395,949,662,833 ns (p95,
+rank 14,962). At least 15,592 had a duration from send of at most
+8,077,250 ns (p99, rank 15,592). Their intersection has at least
+631 requests. Each of these waited at least 395,941,585,583 ns
+before send. This bound needs no assumption about the pairing of
+the two ranked samples. The difference of the sums also puts the
+average pre-send delay at no less than 186.540 s in this group.
+
+The driver also tried a new connection each second. Of 886 attempts,
+757 hit the connection limit. The remaining 129 had p99 of 6.834 ms
+from schedule. A connection can answer `hello` while the engine is
+busy, but registration holds its slot until the engine can process
+the close and retire the client. The probe totals alone do not
+identify the cause of each refusal.
+
+SHA-256 of `p6/macos/ipc_writer_latency.json` is
+`8dbfe91329b47fa56da9756f730647e40caeecaea2a18bc82aa36e299d623d2e`.
+
+### C, macOS
+
+Each trial made one empty-effect commit, killed its holder with
+`SIGKILL` and read the entire file before starting the host. The
+timer ends at the first answered `hello`. Each of the ten headers
+required recovery and had the expected two-phase bit. In the first
+trial of each kind a separate copy checked which repair ran. The
+callback count was three for full repair and zero for quick repair.
+The other eight entries intentionally have no such witness.
+
+| Repair | Five starts in order, ms | Median, ms | Maximum, ms |
+|---|---|---:|---:|
+| Full | 1,109.453 / 1,106.377 / 1,098.000 / 1,105.118 / 1,110.951 | 1,106.377 | 1,110.951 |
+| Quick | 95.119 / 77.016 / 79.951 / 77.771 / 77.021 | 77.771 | 95.119 |
+
+The first independent reader required an integer for every witness
+and failed on the second sample. Rechecking the same artifact with
+the rule above passed. Two sets of 108 controls checked the
+correction. The product uses full repair. Doubling this platform's
+maximum, rounding up to ten seconds and applying the 30 s floor
+gives 30 s. Linux has no completed result on the original driver
+under the prescribed memory limit.
+
+SHA-256 of `p6/macos/ipc_host_ready_measurement.json` is
+`b5e3e6e502fce9daf46c7a9b04bcdf01538c7064db0a30d570d715bba6557023`.
+
+### Larger Linux container, diagnostic only
+
+The same Linux executables, input and workload completed at 4 GiB.
+The driver and the host shared the cgroup. The writer run reached
+4,294,967,296 bytes in that cgroup, including file cache. There
+were no OOM kills. Two desktop processes each exceeded 75% CPU in
+one background observation. Their effects on timing are unknown.
+Neither run supplies a D104 observation.
+
+- B committed each of the three million-op requests. Its three
+  finish intervals were 107.566, 205.958 and 264.868 seconds.
+  Of 11,753 small commands, 11,567 overlapped settlement. For those
+  the scheduled p99 was 259.300 s and the p99 from send was 4.026 ms.
+  The maximum from send was 264.820 s. Of 609 new connection probes,
+  547 hit the limit.
+- C, five starts of each kind, had median and maximum 6,063.362 and
+  10,369.027 ms for full repair, 120.958 and 262.885 ms for quick.
+  The first witnesses again recorded three callbacks and zero.
+
+| Diagnostic | SHA-256 |
+|---|---|
+| B | `d2245e81a8dc3e0291543f0905eb413e7e669ee10a016385e83485c550a1a3ce` |
+| C | `8f6dc675712219f60d0522e752b43ebcc4999954d43a095c5150499a324f68e4` |
+
+### Linux with a different copy loop, diagnostic only
+
+On 2026-12-26 UTC the host from A ran with driver
+`d2c0b43d7d4c86905000bf69e8b6a1cb20f944f1`. This driver syncs the
+destination's data after each 8 MiB of ledger writes, including the
+last partial batch. Three preliminary copies matched the stopped
+source byte for byte, including its length and permissions. The
+source volume was mounted read-only. The driver and its children
+shared 512,000,000 bytes with swap off. This changes how pages can
+be cached before timing. It cannot replace a record on the original
+binary.
+
+**B reached the host and failed.** The driver sent all 62 parts of
+the first request in 70.996 ms. The connection ended 193.668 s later.
+No second or third request began. The container reported one OOM
+kill 200.125 s after launch. A subsequent process listing contained
+the driver and shell only. The driver exited 1. The final cgroup
+peak was 512,004,096 bytes, 4,096 above the configured limit. The
+placement snapshot taken before the workload still showed zero
+kills. The record of the completed container supplies the final
+counts. These observations do not identify the allocation that
+triggered the failure.
+
+Of 43 small writes, 40 before upload and two during upload succeeded.
+One during settlement lost the connection. Of 316 connection probes,
+13 succeeded, 183 reached the connection limit and 120 could no
+longer connect. A separate byte-matched copy of the stopped database
+passed redb's integrity check after recovery. Scanning the request
+keys and chunk keys in every creating namespace for the run's seed
+and four writer IDs found the 42 acknowledged small writes, each
+with one committed operation and one chunk. It found no request row
+or chunks for the unanswered small write or the large write. This
+checks persistence for those IDs, without inferring a failure time
+inside a transaction. The source digest was unchanged.
+
+**C completed.** Full repair was the product mode. The first full
+and quick starts had independent witnesses of three and zero
+callbacks. All ten headers requested the expected repair. One
+background process reached 109% CPU in one desktop sample. There
+was no observed user input. The run gives no estimate of that
+process's effect.
+
+| Repair | Five starts in order, ms | Median, ms | Maximum, ms |
+|---|---|---:|---:|
+| Full | 18,331.238 / 18,004.914 / 18,089.802 / 18,558.016 / 19,913.140 | 18,331.238 | 19,913.140 |
+| Quick | 800.265 / 694.524 / 656.192 / 807.156 / 697.610 | 697.610 | 807.156 |
+
+The deadline rule applied to this diagnostic would give 40 s.
+The production value still needs a decision on the measurement
+method and confirmation on the final build. Checks of C rejected
+13 mutations. Nine changes to the failed B evidence were detected.
+
+| Diagnostic | SHA-256 |
+|---|---|
+| B, failed | `5d631204bff8fae7e3887a08fe83b739c0d8fe36f126962bff0961d8dfe48fd7` |
+| C | `099d205f036b6b3b97481e56612ada262b8545e007a887573220407920fc521d` |
+
+### Smaller requests on A's store, diagnostic only
+
+Each size began with A's final store. The three requests at that
+size shared a run, each on a different cold document. They had six
+base IDs and n four-byte inserts at one gap, giving
+155 + 6 × 32 + 16n bytes and n signed operations on success.
+All completed runs used the original release binaries, the same
+50 ms small writer and the one-second connection probes. On Linux
+the limit was 512,000,000 bytes with swap off.
+
+| Platform | n | Bytes | Parts | Three finish intervals, seconds | Small commands overlapping settlement | Their scheduled p99, ms |
+|---|---:|---:|---:|---|---:|---:|
+| macOS | 4,096 | 65,883 | 1 | 0.425 / 0.590 / 0.635 | 34 | 596.390 |
+| macOS | 10,000 | 160,347 | 1 | 0.930 / 1.505 / 1.190 | 74 | 1,464.970 |
+| macOS | 16,384 | 262,491 | 2 | 1.745 / 1.740 / 1.822 | 108 | 1,738.332 |
+| Linux | 4,096 | — | — | OOM during the copy after 1,557,200,896 bytes | — | — |
+| Linux | 10,000 | 160,347 | 1 | 1.740 / 2.636 / 4.598 | 181 | 4,509.116 |
+| Linux | 16,384 | 262,491 | 2 | 2.798 / 6.279 / 7.265 | 329 | 7,077.875 |
+
+All 15 measured writes committed. None of the 88 connection probes
+was refused. For 10,000 and 16,384, the first finish interval per
+op was 93 and 106 µs on macOS, 174 and 171 µs on Linux. Counting
+the later writes too, the ranges at these two sizes were 93–151
+and 171–460 µs per op respectively. The input count grows linearly
+in this family. The timings give no uniform cost per op, deadline
+or safe memory bound. In particular the one-second criterion of
+D136 concerns two specific diff measurements.
+
+The driver marks these sizes `other`. Counts, sizes, parts, input
+identities and the successful responses were checked separately.
+The five positive records rejected 89 mutations. The row for B
+still concerns the unreduced workload.
+
+| Diagnostic | SHA-256 |
+|---|---|
+| macOS 4,096 | `f3821a39933baef5437438a4388405a153aced3f8c9f51563442336afba9b019` |
+| macOS 10,000 | `59e1c93ab8d5a84e33c632c91b142c63389ca687acd42b47758c6cc608ebdce9` |
+| macOS 16,384 | `7be147c83977b16fff4af61bb464747f45090b3309c96969adf68e3b43cb7e9c` |
+| Linux 10,000 | `cb44666bf1ef088d10e3875cfbaef4289cefd460338c7067ddad8b45edd451ac` |
+| Linux 16,384 | `bdf6ca66960d7e7663a1ddc5e352a3c499999575d0d860ba5a3a9fd93ff160a0` |
+
+### How many operations a single edit builds
+
+This is a count on the signed v1 rules at `77e951466`. No limit on
+the count has been set. Let F count generated operation bodies of a
+completed `doc.edit` plan in order, including duplicates, before any
+deduplication or wake. It excludes the work of other requests.
+Equal whole text and an empty splice build nothing. An explicit
+replace with the original character can still build a delete and an
+insert. A larger replacement can build several inserts. The number of splices, the bytes of the request,
+the number of distinct IDs and F measure different things.
+
+**Capacity of the first body.** Let h count the actual parents and
+authorization dependencies of the first operation. Its envelope takes
+213 + 32h bytes. A replace's delete and first insert are siblings.
+An insert that fits at all has at least 11 bytes of capacity, since
+1,048,576 − 213 − 32h = 32(32,761 − h) + 11. An insert continuation
+has one parent and no remaining witness. A nonfinal continuation
+therefore uses at least 1,048,328 text bytes, allowing for the cut at
+a UTF-8 boundary. The next edit inherits at most two parents and
+needs no further witnesses.
+
+The number of IDs in the request base can be one even for a very
+wide first body. Insert a seed covering creation and the grant. Give
+each of h concurrent single-character insertions the same seed as
+parent, a distinct intent and, after the first, the preceding
+insertion as an authorization dependency. The last L head covers
+all h text heads. Replacing the entire text with 12 ASCII bytes in
+one explicit splice took 211 request bytes in each of these engine
+tests. Each began with an admitted signed entry.
+
+| h | Body lengths in order, bytes | Signatures | Settlement |
+|---:|---|---:|---|
+| 32,760 | 1,048,533 and 1,048,545 | 2 | Committed |
+| 32,761 | 1,048,565, 1,048,576 and 246 | 3 | Committed |
+| 32,762 | First delete needs 1,048,597 | 0 | BaseNotRepresentable |
+
+Adding 10,001 one-byte insertions at gap zero before the last splice
+gave the same G9 refusal, including its exact detail. The builder
+processes the replace first. The tests checked text, IDs, status
+after reopening and identical resend. They make no resource claim.
+
+**Whole input.** An exact search deletes J scalars and inserts I.
+Each deletion and each insert chunk consumes at least one of them,
+including after a slide. Hence F ≤ J + I = D ≤ 10,000. One-sided,
+precheck and budget fallbacks have at most one hunk. With u > 0
+inserted bytes they give F ≤ 2 + ceil((u − 1) / 1,048,328), including
+at most one deletion. That is at most 19 on the wire and 4,099 even
+for u up to the u32 byte limit. A pure deletion costs at most one.
+
+The work budget makes the stronger bound **4,470** possible. Write
+S for the number of matched scalars in the chosen path after trimming.
+The middle lengths are n = J + S and m = I + S. At most S + 1 hunks
+are separated by matches. Slides preserve lengths. At most 40,000
+bytes are inserted, so only the first hunk processed can need an
+extra chunk. Thus F ≤ min(D, n + 2, m + 1). If F ≥ 4,471, then
+n ≥ 4,469, m ≥ 4,470 and D ≥ 4,471.
+
+The search charges even for a probe returning no point. Rounds
+0 through 4,469 require 4,470 × 4,471 / 2 = 9,992,685 probes and
+round 4,470 at least 4,470 more. If D > 4,471, round 4,471 needs at
+least 4,470 probes. Otherwise its last diagonal is 2J − 4,471,
+starting at −4,471 or −4,469 in steps of two. That costs at least J
+probes. The S chosen matches also cost one unit each, so this last
+contribution is at least n. Either case gives W ≥ 10,001,624,
+contradicting the signed 10,000,000.
+
+For equality, separate 2,235 copies of `a` with 2,234 distinct
+scalars starting at U+4E00 and replace all the `a`s by `b`s, with
+one head and a current base. Matches occur only at diagonal zero.
+There is one per separator, with no slide. The final round visits
+2,235 diagonals through zero. The observed W was
+9,992,685 + 2,234 + 2,235 = 9,997,154. The engine built and signed
+4,470 operations.
+
+**Explicit splices.** The base must cover document creation, so the
+number b of base IDs is at least one. The encoded size is
+155 + 32b + Σ(12 + u), with u the text bytes of each splice. If
+that splice generates f bodies, 2(12 + u) − 13f is nonnegative
+and at least 9 for odd f. For f ≤ 2 this follows from u ≥ 1 at
+f = 2. Three operations need at least two inserts, hence u ≥ 12.
+For f ≥ 4 there are at least f − 3 nonfinal continuations. At
+16 MiB the doubled budget for all splices is at most 33,554,058.
+Taking F = 2,581,081 would leave only 5 and require an odd f.
+Larger F exceed the budget outright.
+
+The shape with 1,290,540 adjacent single-character replacements
+takes 16,777,207 bytes on one head and gives **2,581,080** bodies.
+This is an encoding and plan bound. The maximum was not committed
+end to end. A much smaller example did commit. On 5,001 `a`s,
+replace the first 5,000 individually with `b` for 10,000 operations
+in 65,187 bytes. Append a deletion of the last character and the
+result is 10,001 operations in 65,199 bytes. Both returned ten pages
+of IDs. Tests covered 9,999 through 10,002 with replacements, with
+6,000 additional no-ops and with pure inserts, each under two cache
+settings. All 24 cases committed. Resend signed nothing. A limit of 10,000
+would change the 10,001 and 10,002 cases. It would have to preserve
+conflict, authorization, dependency and G9 priority.
+
+## D, idle sockets and transfers
+
+The host settled for two seconds at each count from zero through
+twelve. Each connection completed `hello` and then sent nothing.
+Both hosts refused the thirteenth. A per-connection figure divides
+the two endpoint readings' difference by twelve, rounded towards
+zero. The protocol reserves space for later use too.
+
+| Platform | Initial RSS | RSS at 12 | Increment per connection |
+|---|---:|---:|---:|
+| Linux | 98,738,176 | 99,053,568 | 26,282 |
+| macOS | 156,319,744 | 156,729,344 | 34,133 |
+
+The driver dropped the twelve idle connections before this test.
+A separate connection sent `write.begin`, all parts of 16 MiB and
+`write.abort`. The overlap window begins at `send_parts` and ends
+at its return, before the abort. Merely touching an endpoint does
+not count. The background writer scheduled a one-character
+edit every 50 ms on another document with one in flight. Of 1,261
+commands on each platform, 1,201 had an interval from schedule to
+answer that overlapped a transfer. All succeeded and all senders
+finished. The following p99s use just those 1,201 commands.
+The transfer stops before settlement, which B exercises separately.
+
+| Platform | Transfers in the 60 s run | p99 from schedule, ms | p99 from send, ms |
+|---|---:|---:|---:|
+| Linux | 1,492 | 12.606 | 2.078 |
+| macOS | 1,130 | 9.488 | 7.256 |
+
+| Record in `p6/` | SHA-256 |
+|---|---|
+| `linux/ipc_buffer_idle_measurement.json` | `ebe9c9f46d6cc943228f69feae0293b9c794ac068035eb4dd3e10fd4d642d24e` |
+| `macos/ipc_buffer_idle_measurement.json` | `825ce717c5fd696dcad71e61c1d4f6843447d85bb0a05ba0e19da2f73bb2e59e` |
+| `linux/ipc_buffer_latency_measurement.json` | `b35436b2c8accf61eea17459560c6964305031f708006f859fc3ccc5ce61c972` |
+| `macos/ipc_buffer_latency_measurement.json` | `51aabca41e09295b76d0e0ff26b8148cadd59d851db912b832d73249ccae489c` |
 
 ## F, counts on macOS
 
@@ -388,3 +951,38 @@ recorded reference.
 | `p5/a3.json` | `4cfa92db7be7c2dcadfe1a48f5389298654e2e57b9660901a83308ff0346c4d4` |
 | `p5/charge.json` | `36a1c5cdfcd286f356db2f89ecd1cd3ddd64a4f8b656fde69a3b3c22f08a3e01` |
 | `p5/tables.json` | `a111a357fdfee495b4454979e7b0f22f862b83afb22f54533f6adc82b40db220` |
+
+## A full run of the D114 study
+
+On 2026-12-26 UTC the release of `6fb684615` on Linux arm64 ran the
+four cases in a 512,000,000-byte container. Each used 12,000 primary
+ops, then 12,000 undos of one intent, either in a line or as siblings with
+the same parent. The load replays the tree during open. For text it
+measures the requested text replay after open. Each checked the
+visible result and the exact frontier after reopen. A line had one
+head, a fork 12,000. Each tree case read and replayed 24,001 frames,
+each text case 24,000.
+
+| Case | Questions to the index | Load, ms | Peak over the case by the allocator, bytes |
+|---|---:|---:|---:|
+| Tree line | 12,000 | 36.258 | 61,076,873 |
+| Tree fork | 144,011,999 | 61,309.908 | 69,867,413 |
+| Text line | 0 | 746.198 | 47,644,605 |
+| Text fork | 11,999 | 15,854.314 | 56,358,627 |
+
+For these histories with n primary ops, the first tree undo asks
+about n moves. Each later undo in the line takes over the complete
+cover from its parent. In the fork, each later undo asks about the
+newest undo, which is a sibling, then about all n moves. That gives
+n + (n − 1)(n + 1) questions. In text the prefix already answers the
+questions about primary ops. The fork still asks about the newest
+undo each time after the first. All four counts agree. The question
+count leaves out work on the covered ops themselves, as the text
+times illustrate.
+
+The cgroup peak was 215,826,432 bytes under 512,000,000, swap off,
+with zero OOM events. Three altered records were rejected.
+SHA-256 of `p5/covers.json` is
+`39ee858ee242fd095bcad7e19028f1d32f7a8ec2cb0a592bd2d1e1b3f540df44`.
+This is a separate study. D114(3), the bound on load work, remains
+open.
