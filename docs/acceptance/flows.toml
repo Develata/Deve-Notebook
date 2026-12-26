@@ -6085,7 +6085,7 @@ kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p6/ipc_host_tail_latency.json", fields = ["source_sha", "toolchain", "inputs_sha256", "seed", "workload", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "latency", "container_config"] }
+external = { artifact = "target/acceptance/{source_sha}/p6/ipc_host_tail_latency.json", fields = ["source_sha", "toolchain", "inputs_sha256", "seed", "workload", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "latency", "container_config", "memory", "stress", "peak_line_verdict"] }
 
 [[flows]]
 id = "ipc_locks_unsupported"
