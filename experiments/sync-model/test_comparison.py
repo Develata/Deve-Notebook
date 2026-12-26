@@ -50,10 +50,11 @@ class Comparison(unittest.TestCase):
         self.assertTrue(search.common <= new.heights.keys())
         residual = source.heights.keys() - past(source, search.common)
         self.assertTrue(missing <= residual)
-        self.assertLessEqual(len(residual), 2 * len(missing))
+        self.assertLessEqual(len(residual), max(0, 2 * len(missing) - 1))
         probes = list(chain.from_iterable(search.probes))
         self.assertEqual(len(set(probes) - heads), len(probes))
-        self.assertLessEqual(len(search.probes), len(missing))
+        self.assertLessEqual(len(search.probes), len(missing - heads) + bool(missing))
+        self.assertLessEqual(len(probes), len(source.heights) - len(heads))
         self.assertLessEqual(len(probes), sum(len(source.kept[k].op.deps) for k in missing))
 
         old_slots, old_exact, _ = run(baseline)

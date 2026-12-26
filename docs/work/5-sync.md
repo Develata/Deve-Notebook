@@ -2,15 +2,16 @@
 
 **Unsigned proposal under D112.** Follow admissions while connected.
 On reconnect, compare heads once, find a common past and reconcile the
-remainder. On a single-branch parent chain missing only its supported
-tip this takes one head, at most one probe and one original. The
-cost of wide heads is separate.
+remainder. A single chain missing only its supported, unrecorded tip
+takes one head, at most one probe and one original. In the 20,000-edit
+model with 10,000 missing, two writers seeing each other two edits
+late take **13 probe rounds, 28 probes and 16,131 candidates**.
+With five writers and delay five the counts are **10, 86 and 13,091**.
 
-The [experiment](../../experiments/sync-model/README.md) compares this
-with the original sweep. All proofs below are **candidates** pending
-independent review. Signed text, gates, interfaces and storage stay
-unchanged. Product work waits for owner sign-off. Acceptance
-still follows Phases 2, 3 and 4.
+The [model](../../experiments/sync-model/README.md) compares both exchanges.
+Proofs are **candidates** pending independent review. Signed text, gates,
+interfaces and storage stay unchanged. Product work waits for owner
+sign-off. Acceptance follows Phases 2, 3 and 4.
 
 ## Cuts and assumptions
 
@@ -80,9 +81,10 @@ Recovery may lose a confirmed commit (D119), or a restore may reuse its
 number. Keep **no persistent peer cursor**. After upgrade rediscover with
 **every** peer even if the heads appear unchanged.
 
-`Reader::delivery_commit` gives the relevant local transition.
-A Phase 2 branch subscription omits scope and data needed here. Neither
-its cursor nor the discardable delivery cache supplies S.
+[`Reader::delivery_commit`](../../crates/deve-ledger/src/store/commits/delivery.rs)
+checks the position and reads the next row and admission headers.
+The caller binds the instance and still needs original frames. Neither
+a Phase 2 branch cursor nor the discardable delivery cache supplies S.
 
 ## 2. Compare DAGs
 
@@ -103,11 +105,21 @@ restricted to those endpoints **after** taking paths. Use all branches.
   (`A_tip`, including anchors). Governance-only heads miss anchors.
   S1 has no repository `heads` rows. Charge the repository scan (§5).
 
-Send a counted directory and counted, strictly ordered ID pages for each
-target, including opaque versions. Require complete streams and explicit
-ends, including zero. Match by ID against A. A target proceeds exactly
-when some source head is unadmitted here. A receiver with extra local
-edits may skip this direction. The reverse direction checks its own cut.
+Both covers depend only on the admitted set. Each subtracts a fixed
+union of named IDs. Admission order, aliases and signatures are immaterial.
+Group documents by first DocId byte, tree and repository in group zero.
+Compare 256 SHA-256 digests (8 KiB per vector). Hash a domain tag, group
+byte and sorted nonempty entries of S1 target, u64 count and sorted raw
+head IDs, including opaque versions. Bind both cuts and check completeness.
+Assume no collision on compared inputs. Equal groups then give both peers
+the same heads locally. Without this assumption use full lists. The model
+also sends lists directly for at most 256 source heads.
+
+On differing groups send the full source directory for those groups.
+Count targets and strictly ordered ID pages, with checked ends even at
+zero. Compare each ID against A. Only a target with an unadmitted source
+head proceeds. Extra receiver edits can cost a group without requiring
+data. The reverse direction checks its own cut.
 
 **Candidate proof.** From every x in a finite slice, moving to strictly
 larger elements of that slice terminates at a maximal one. Hence
@@ -117,76 +129,101 @@ larger elements of that slice terminates at a maximal one. Hence
 
 ## 3. Find K without a stored cursor
 
-Ask only “is this ID in A?” Start K with **every** admitted head,
-including those of skipped targets. Mark all heads seen. If A is
-empty the receiver can say so and stop the search. Otherwise start
-one walk at each unadmitted head with stride 1.
+Mark all source heads seen. Start K with every source head in A,
+including equal groups. An empty-A bit allows D = S without probes.
+Otherwise start with the negative heads as work. Probe only A.
+A negative proves **every successor** missing by closure. A positive
+adds just itself to K. Never infer admission above it.
 
-In one round expand each outstanding negative once, in ID order. Claim each
-fresh vertex as seen immediately, across all walks. Stop an arm before a
-seen vertex or a skipped target. The walk that claimed the vertex owns
-its continuation.
-
-- With zero dependencies stop. With two or more, probe every fresh
-  direct dependency. Start each negative answer at stride 1.
-- With one dependency follow up to the stride in edges, stopping at
-  the first root or fork. Probe just the fresh endpoint. On a negative,
-  double the stride for the next round. If the arm met an earlier
-  claim, it needs no probe.
-- Add every positive to K and stop there. Batch each round's distinct probes
-  in bounded pages, get one admission bit per ID and stop when no work
-  remains. Never infer an admission for the interior of a jump.
-
-Put `C = ↓K`, `D = S \ C`. Each peer can test C locally. Only
-`D ∩ T` enters data pages. Receiver heads alone can miss the shared
-base of two new siblings. Sampling positions of one total order can
-miss a whole parallel arm.
-
-**Candidate bounds.** Let N be |S|, H the number of advertised IDs,
-and b the ID page limit. Excluding the initial head exchange, there are
-at most d nonempty adaptive rounds. Each expands at least one distinct
-member of `S \ A`. The total P of probe IDs satisfies
+Use one FIFO queue across forks and targets. Expand a vertex by appending
+its fresh direct dependencies in stored order (parents then auth).
+Ignore skipped targets and mark each ID seen on enqueue. For X the
+expanded vertices and M those of X proved missing, enforce two
+**cumulative** limits, writing e(x) for the number of dependencies.
 
 ~~~text
-P ≤ min(N − H, Σ_{x ∈ S \ A} |parents(x) ∪ auth_deps(x)|).
+|X| ≤ 2|M| − 1
+probes so far + number of queued and reserved IDs ≤ Σ_{x ∈ M} e(x)
 ~~~
 
-An expansion spends at most one probe per direct edge. Even serializing
-probe pages takes at most `Σ ceil(Pᵢ/b) ≤ P/b + d` request/reply pairs.
-On a single parent chain with d missing and just one head, distances
-from the tip are 1, 3, 7, … (clipped at the root), so at most
-`ceil(log₂(d + 1))` probes and rounds. Repeated forks can
-take linear rounds. There is no history-size refusal.
+1. Expand all work in ID order, adding it to both X and M. This always
+   fits, even initially. Each negative pays for itself and at least as
+   many probes as it queues.
+2. While room and queue remain, take the front ID. Reserve it for
+   probing if it is a root or replacing it by fresh dependencies would
+   exceed the probe limit. Otherwise expand it into X alone.
+3. Probe the reserved IDs and remaining queue in one round of counted
+   pages. If none, stop. Add to M those vertices expanded in step 2
+   this round that reach a negative probe through such vertices. Follow
+   **all** such paths, including joins. The negative probes become the
+   next work. Stop when work is empty.
 
-**Why the residual is small.** Since `K ⊆ S ∩ A`, closure puts C in
-both sets. Thus `S \ A ⊆ D`. With A empty, D is S. Otherwise every
-member of D was seen. Starting from the heads, every edge out of a
-seen vertex in D reaches a claimed vertex or a covered target. This
-holds also for every interior vertex of a jump, which has one dependency.
+Put `C = ↓K`, `D = S \ C`. Each peer tests C locally. Only `D ∩ T`
+enters data pages. Receiver heads alone can miss a shared base after
+two sibling edits. Sampling one total order can miss a parallel arm.
 
-Start a run at each unadmitted head or negative probe immediately
-after a fork. It owns that start and the fresh vertices of its
-consecutive unary jumps, up to a root, fork, positive or overlap.
-These runs are disjoint and cover D. Positive heads and positive
-probes directly after forks are in C and need no run. If a jump's
-endpoint is unadmitted, every vertex back to its start is outside A
-by closure.
-Only the last jump can add members of A to D. For its stride
-`s = 2^j`, the run has already claimed `1 + Σ_{i=0}^{j−1} 2^i = s`
-vertices outside A (just the start for j = 0). It adds at most s fresh
-vertices, also if it stops early or meets another run. Charge these
-possible extras to that run's distinct missing vertices. Hence
-`d ≤ |D| ≤ 2d`. This bounds data candidates independently of Bloom.
-Here d counts absent admissions, which can include parked records
-and opaque versions. H is separate. N concurrent roots can require
-N head IDs.
+**Candidate bounds.** For d = 0 there is no search or residual. For
+d > 0 let H count all source heads, h the negative ones, N = |S|, P
+the probe IDs and r the nonempty adaptive rounds after comparing heads.
+
+~~~text
+d ≤ |D| ≤ min(N, 2d − 1)       r ≤ min(P, d − h + 1)
+P ≤ min(N − H, Σ_{x ∈ S \ A} e(x))
+~~~
+
+Closure gives `C ⊆ S ∩ A`, hence `S \ A ⊆ D`. If A is empty this
+settles the bounds. Otherwise every head ends in C or X. Every dependency
+of an expanded vertex ends there too, since skipped targets lie in C.
+Thus `D ⊆ X`. Both limits hold by construction and `M ⊆ S \ A`.
+Probes are distinct nonheads. Each further round needs a fresh negative
+probe. With b IDs per page even serial replies cost at most `P/b + r`
+pairs. H can equal N. Here d includes parked and opaque gaps.
+
+**Growth.** After step 1 write `a = 2|M| − 1 − |X|`. If step 2 expands
+s ≤ a more, step 3 proves q of them missing and f ≥ 1 probes are
+negative, next round has `a′ = a − s + 2q + f`. If `q ≥ 3a/4` in each
+continuing round then `a′ + 2 ≥ 1.5(a + 2)`. Since a starts at h − 1
+and never exceeds d − 1, `r ≤ 1 + log_{3/2}((d+1)/(h+1))`. All 13
+[typing cases](../../experiments/sync-model/test_search.py) satisfy
+the hypothesis. It need not hold on arbitrary DAGs.
+
+- On a unary chain with one head, probes at distances 1, 3, 7, … clip at
+  the root. A negative doubles |M| until clipping. At most
+  `ceil(log₂(d+1))` rounds and probes, attained with `|D| = 2d − 1`
+  for d a power of two and N ≥ 2d. Ordinary single-parent edits have
+  one dependency when the parent already covers all witnesses, since
+  [S2 §2.6](2-s2.md) minimizes `auth_deps`.
+- Take layers of width w ≥ 2 with **every** nonroot naming the entire
+  preceding layer. For integer j ≥ 1 and `d = w(2^j − 1)` missing from
+  the top and N ≥ 2d + w, r = j, P = (w+1)j and |D| = 2d − 1.
+  Indeed each round starts at |X| = |M| = m, a multiple of w starting
+  at w. Expand m − 1 more, leaving one sibling and a full older layer
+  to probe (queue at most 2w − 1 ≤ w²). Until m = d all are negative,
+  proving the whole expansion missing and giving next m = 2m + w.
+  At m = d all are positive and cover none of X.
+- Linear rounds remain possible. Each of d missing forks on a spine
+  names the next vertex and a distinct admitted side vertex. The spine ends
+  at an admitted vertex. Every admitted endpoint itself names two
+  private roots. Each pair exhausts the probe allowance, so r = d,
+  P = 2d and |D| = d. One missing merge over N − 1 admitted roots
+  probes all N − 1, even at d = 1.
+
+Copying stride d after d missing chain vertices (d a power of two)
+onto d disjoint admitted arms of length d leaves d(d−1) extras in D.
+Even a fresh |M| allowance per round alone permits quadratic waste.
+At spine step i with i known missing, probe the next vertex
+and jump two edges down each of `floor((i−1)/2)` disjoint admitted
+arms. At most i fresh IDs, yet each arm leaves one extra in D. Here
+unproved expansions stay charged. The source chooses the expansion
+factor (recommend 2). A larger integer c in `c|M| − 1` grows a chain
+by c per full negative round but permits up to cd − 1 candidates.
 
 ## 4. Bloom chooses how to send, never what to omit
 
 The receiver summarizes exactly `R \ C` with a fresh random salt for
 each exchange that needs data discovery. This includes recorded originals
 outside S. Since `R \ C ⊆ (R \ S) ∪ D`, there are at most
-`|R \ S| + 2d` IDs to summarize. The model uses
+`|R \ S| + |D|` IDs to summarize. The model uses
 16 salt bytes, seven positions and `ceil(10m/8)` bitmap bytes for m
 IDs. Empty means zero bitmap bytes and every lookup negative. Above
 the bitmap budget (model default 64 KiB), stop collecting and select
@@ -194,21 +231,23 @@ the bitmap budget (model default 64 KiB), stop collecting and select
 Bound its envelope separately. Salt reduces correlation across retries.
 The proof uses no false-positive rate.
 
-For every x in D in increasing L height, mark x direct if the summary
-answers negative. If the receiver also certifies `R = A`, propagate the
-mark to every successor in D, including through unsupported versions.
-Then filter by V. Reconcile **every** unmarked eligible ID exactly at
-its place in the order. An all-positive filter gives a full exact pass
-over the eligible residual. A stale negative can cost a duplicate.
-Neither answer puts an ID into K.
+Also send a counted, complete list `E = R \ A` up to a separate cap
+(model 256 IDs). On overflow send only an overflow flag for this list.
+Include E in the bitmap either way. Neither hint adds to K.
 
-- With a faithful filter a negative in D implies absence from R.
-  If R is closed, no successor can be in R either. This is the
-  successor rule of [Kleppmann and Howard §5.3](https://arxiv.org/pdf/2012.00472#page=9).
-  If a child is parked while its parent is missing, propagating the
-  parent's negative can resend that child. Disable propagation with
-  any non-admitted record. This is conservative even for unrelated
-  rejections.
+In increasing L height, mark negatives. With a complete E propagate
+marks to all successors in D, even through E and unsupported versions.
+Send negatives directly. Send a positive directly only if marked and
+outside E. With list overflow no positive goes direct. Then filter by V.
+Keep **every** other eligible ID in its ordered exact slot, including
+listed positives (empty request). All positives give an exact pass.
+A stale negative can cost a duplicate.
+
+- With a faithful filter a negative in D is outside R, hence outside
+  A. Every successor is outside A, so outside R unless listed in E.
+  This extends [Kleppmann and Howard §5.3](https://arxiv.org/pdf/2012.00472#page=9).
+  A parked child of a missing parent shows why the exception matters.
+  An unrelated rejection no longer disables propagation within the cap.
 - Sending negatives first and repairing positives at the end can send
   a child before its falsely positive parent. Checking heads alone
   after that also fails when the only head is opaque. With
@@ -291,9 +330,11 @@ upgrade. A peer's answer cannot stand for all peers.
   read the whole repository-target history.
 - The heap alone understates memory. Charge heads, K, walk claims,
   propagation marks, ID batches, summary and credit windows separately.
-  The search needs O(H + P + d) ID entries (with empty A bypassing
-  probes), plus the current decoded dependency list. A full set of
-  marks needs O(d) entries. The model's lazy closure oracle can also
+  The source search needs O(H + P + d) ID entries plus one decoded
+  dependency list if §3 step 3 visits the round's expansions in increasing
+  height, marking those with a negative or marked dependency. The model
+  instead holds that round's reverse edges. Transfer marks need O(d)
+  entries. The model's lazy closure oracle can also
   materialize O(N) source entries and O(|A|) receiver entries.
   For product, page or spill wide sets and sorted runs to budgeted
   disposable scratch. Share the frozen cut across readers where
@@ -325,9 +366,9 @@ admitted. If already recorded it would have been admitted by the
 fixpoint. Thus the first body exists and admits, possibly waking more.
 The nonnegative integer `|S \ A|` strictly decreases, giving at most
 its initial value in such intervals. Of `m = |D|` slots
-at most `m − d ≤ floor(m/2)` can precede the first missing one.
+at most `m − d ≤ floor((m−1)/2)` can precede the first missing one.
 Even with arbitrary hints a connection reaching the first
-`floor(m/2) + 1` slots suffices under the other hypotheses for d > 0.
+`ceil(m/2)` slots suffices under the other hypotheses for d > 0.
 Neither argument guarantees progress through arbitrarily short contacts.
 
 For a finite connected fixed graph after writes cease, assume a finite
@@ -363,8 +404,10 @@ Losing that completion can repeat work safely.
    the ledger and host. Prefer existing membership probes and bounded
    scratch first. Require evidence of scan cost before adding any
    derived index. A branch subscription alone cannot supply this cut.
-2. Confirm the record-based Bloom scope and ordered exact repair.
-   Keep the gap question only in the B5 fixture. Keep A5 unchanged.
+2. Confirm grouped head equality, the record-based Bloom scope and
+   ordered exact repair. Authorize sharing exception IDs only within
+   the authenticated repository or use the overflow rule. Keep the
+   gap question only in the B5 fixture. Keep A5 unchanged.
 3. Agree on framing, authority renewal, parking, fair scheduling,
    cancellation, resource budgets and the D114(3) loading bound before
    serving other peers. Start with byte credit and disposable session

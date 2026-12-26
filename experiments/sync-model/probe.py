@@ -43,7 +43,7 @@ def probe(n):
     after = cost(delta)
     assert old.heights == new.heights == source.heights
     return (n, *before, *after, len(delta.candidates),
-            sum(map(len, delta.search.heads.values())),
+            delta.search.sent_heads,
             sum(map(len, delta.search.probes)), len(delta.search.probes),
             len(delta.summary.bits))
 

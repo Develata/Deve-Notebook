@@ -187,6 +187,38 @@ class Hints(unittest.TestCase):
         self.assertEqual(run(x), ([1, 2, 3], [3], [1, 2]))
         self.assertEqual(parked.heads(), {3})
 
+    def test_recorded_rejection_does_not_break_propagation(self):
+        # A permanent rules regression in an unrelated DAG and a false
+        # positive on every tenth op of the missing chain.
+        dst = peer(Op(500, target="X", rules=2), Op(501, (500,), target="X"),
+                   versions=(1, 2))
+        self.assertEqual(dst.state[501], Outcome.REJECTED)
+        src = peer(*line(100))
+        hits = set(dst.kept) | set(range(10, 101, 10))
+        x = Delta(src, dst, PAGE, answers=hits, exception_cap=1)
+        self.assertEqual(x.summary.exceptions, {501})
+        self.assertIn(501, x.summary)
+        self.assertEqual(x.offered, ())
+        self.assertEqual(drain(x), list(range(1, 101)))
+        self.assertEqual(dst.state[501], Outcome.REJECTED)
+
+    def test_propagation_crosses_parked_records_and_stops_on_list_overflow(self):
+        ops = line(6)
+        src = peer(*ops)
+        for cap in (1, 2):
+            dst = peer(ops[1], ops[3])
+            x = Delta(src, dst, ONE, answers={2, 3, 4, 5, 6}, exception_cap=cap)
+            if cap == 2:
+                self.assertEqual(x.summary.exceptions, {2, 4})
+                self.assertEqual(x.offered, (2, 4))
+            else:
+                self.assertIsNone(x.summary.exceptions)
+                self.assertEqual(x.offered, (2, 3, 4, 5, 6))
+            self.assertEqual(drain(x), [1, 3, 5, 6])
+            self.assertEqual(src.heights, dst.heights)
+        with self.assertRaises(Stop):
+            summarize(dst, set(), exception_cap=-1)
+
 
 class Interruptions(unittest.TestCase):
     def test_an_empty_first_page_does_not_make_progress(self):

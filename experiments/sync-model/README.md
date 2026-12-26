@@ -21,9 +21,8 @@ python3 -I -B probe.py
   documents and tree remove own-branch parents. For the repository
   remove direct same-target dependencies of either kind. The model
   maintains this cover incrementally. S1 needs a repository scan.
-  Competing siblings can share the same author and dependencies.
-  Positive signature labels mean verified
-  copies of a particular body. Zero denotes an invalid copy.
+  Siblings can share an author and dependencies. Positive signature
+  labels mean verified copies of one body. Zero denotes an invalid copy.
 - [exchange.py](exchange.py) retains the baseline sweep. Only
   advertisement, gap answers, page offers, requests and replies pass
   between the sides. They are Python values. An attempt is identified
@@ -31,16 +30,18 @@ python3 -I -B probe.py
   stale replies in the model only. Memory holds the whole cut for
   enumeration. A request for a direct page stands for the sender's own
   choice to put IDs and bodies in one message.
-- [discovery.py](discovery.py) compares each cover with receiver
-  admissions and probes endpoints of disjoint walks. It computes
-  differences against K locally with a lazy walk of K's past. The
-  receiver builds a salted bitmap over records outside that past,
-  including pending records. The hash and budgets are model parameters.
+- [discovery.py](discovery.py) compares admitted covers. Above 256
+  source heads, only differing groups send ID lists. The model uses
+  SHA-256 of a document's symbolic name as its DocId and assumes
+  distinct inputs give distinct digests on these cuts. One FIFO
+  shares expansion and probe limits across targets. A lazy walk of
+  K's past gives local differences. The receiver summarizes records
+  outside that past with a fresh salt, including pending records.
 - [delta.py](delta.py) merges per-DAG sorted runs. It chooses direct
   or exact delivery per op before grouping consecutive equal choices.
-  A negative propagates across successors, even through omitted rules,
-  only when all receiver records are admitted. Both exchanges share
-  page bounds, request validation, delivery and retry.
+  A negative propagates even through omitted rules and parked copies
+  when the complete exception list fits. Listed positives remain exact.
+  Both exchanges share page bounds, request validation, delivery and retry.
 - [live.py](live.py) follows a single writer. Drive all source writes
   through `Delivery.commit` while following. Insertion order in the
   heights map gives first admissions, including wake-ups. A generation
@@ -80,8 +81,8 @@ ones already recorded. Neither includes discovery, body fields or retries.
 
 For the same cut each new slot is an old slot. An old global skip
 implies every per-target cover is admitted. With **identical per-ID
-answers** and no overflow, each new explicit ID was positive and hence
-on an old exact page. Compare overflow with exact mode on both sides.
+answers** and no bitmap overflow, each new explicit ID was positive and
+hence on an old exact page. Compare bitmap overflow in exact mode on both sides.
 Different salts or fallback versus lucky negatives need not preserve
 the explicit-ID inequality. Neither bound limits all metadata or pages.
 
@@ -91,9 +92,23 @@ the explicit-ID inequality. Neither bound limits all metadata or pages.
 enumerations below, including upgrades, from separate copies of each
 initial state. Compare actual offers, admissions, recorded states,
 L heads and retained copies. Check the residual against an independent
-walk, the factor-two bound, probe uniqueness and bounds. When hits
+walk, the bound `2d − 1` for d > 0, probe uniqueness and bounds. When hits
 include every record, require exactly the missing bodies. Also run
 300 seeded histories with overlapping paths and four targets.
+
+[Search cases](test_search.py) check 13 suffixes of 20,000 edits. Writers
+name all local heads. Counts below exclude heads, with 10,000 missing.
+
+| Writers / delay | Forks missing | Probe rounds | Probe IDs | Candidates |
+|---|---:|---:|---:|---:|
+| 1 / 1 | 0 | 14 | 14 | 16,383 |
+| 2 / 2 | 5,020 | 13 | 28 | 16,131 |
+| 2 / 10 | 6,634 | 11 | 84 | 10,734 |
+| 5 / 5 | 9,533 | 10 | 86 | 13,091 |
+
+Chains and layers attain `2d − 1`. A spine takes d rounds. A merge can
+probe all nonheads. Refilling the allowance instead would leave 72
+candidates for d = 16. Equal covers of 10,000 documents send no head IDs.
 
 [Reconnect traces](test_delta.py) cover opaque and parked heads,
 cross-document order, incomplete pages, the two deployment topologies,
@@ -101,7 +116,8 @@ rollback and repeated one-body connections. The empty-first-page
 trace stays stuck. In the A5 control, salt zero and receiver-only
 ID 1 give an actual false positive for 27503. Its child is negative.
 Check the exact request and both bodies in causal order. Other tests
-check fresh salts and the exact fallback at a small bitmap cap.
+check fresh salts, bitmap fallback, an unrelated rejection, parked
+intermediates and exception overflow.
 
 [Live traces](test_live.py) include append during the cut, filtered-empty
 commits, wake-ups, echoes, retention boundaries, generation changes,

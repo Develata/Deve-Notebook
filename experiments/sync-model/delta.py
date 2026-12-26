@@ -5,7 +5,7 @@ from heapq import merge
 from itertools import chain, groupby
 from types import MappingProxyType
 
-from discovery import discover, outside, summarize
+from discovery import BITMAP_BYTES, EXCEPTION_IDS, discover, outside, summarize
 from exchange import Cut, Exchange, Sender, Stop
 
 
@@ -47,24 +47,31 @@ class Transfer(Exchange):
 
 
 class Delta(Transfer):
-    def __init__(self, source, sink, limit, *, cap=65536, answers=None):
+    def __init__(self, source, sink, limit, *, cap=BITMAP_BYTES,
+                 exception_cap=EXCEPTION_IDS, answers=None):
         if source.repo != sink.repo:
             raise Stop("different repository pins")
         self.search = discover(source, sink, limit)
         self.summary = None
         direct, keys = set(), []
         if self.search.changed:
-            self.summary = summarize(sink, self.search.common, cap)
+            self.summary = summarize(sink, self.search.common, cap, exception_cap)
             # Tests can substitute every possible answer vector, even stale
-            # negatives. A cap overflow always requires the exact path.
+            # negatives. A bitmap overflow always requires the exact path.
             hits = self.summary if answers is None else answers
+            exceptions = self.summary.exceptions if self.summary is not None else None
+            marked = set()
             for k in ordered(source, self.search):
                 op = source.kept[k].op
-                if self.summary is not None and (
-                    k not in hits
-                    or (self.summary.closed and not direct.isdisjoint(op.deps))
-                ):
+                if self.summary is not None and k not in hits:
+                    marked.add(k)
                     direct.add(k)
+                elif exceptions is not None and not marked.isdisjoint(op.deps):
+                    # A parked copy blocks a resend, not the implication
+                    # that its successors are outside the admitted set.
+                    marked.add(k)
+                    if k not in exceptions:
+                        direct.add(k)
                 if op.rules in sink.versions:
                     keys.append(k)
         super().__init__(source, sink, limit, keys, direct)
