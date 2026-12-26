@@ -12,6 +12,9 @@ use deve_editor::{
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
+#[cfg(feature = "layout")]
+mod pane;
+
 thread_local! {
     /// Allocations of this thread, and their bytes.
     static COUNT: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
@@ -340,4 +343,46 @@ fn a_refused_paste_does_not_copy_the_clipboard() {
     let (used, result) = cost(|| editor.paste(0, &text));
     assert_eq!(result, Err(InputError::TooLarge));
     assert!(used.1 < text.len(), "{used:?}");
+}
+
+/// A word step in a preview passes a hidden address of many short words. The
+/// text around the caret is longer than a chunk of the rope, so each look at it
+/// is a copy. One key takes at most three, however many words are hidden.
+#[cfg(feature = "layout")]
+#[test]
+fn a_word_step_reads_a_hidden_address_a_few_times() {
+    use deve_editor::Motion;
+    for words in [2_000, 50_000] {
+        for (behind, direction) in [("\n\nb", Direction::Forward), (" b", Direction::Back)] {
+            let source = format!("[a]({}z){behind}", "a/".repeat(words));
+            let text = Text::try_from(source.as_str()).unwrap();
+            let end = text.end();
+            let run = NameRun::new(name(1, 0), text.len()).unwrap();
+            let names = Names::new([run]).unwrap();
+            let mut editor = Editor::open(Start::new(Revision(0), text, names), 0).unwrap();
+            // Beside the shown `a`, by the name on the other side of the step.
+            let (at, to) = match direction {
+                Direction::Forward => (Pos(2), end..=end),
+                Direction::Back => (Pos(end.0 - 2), Pos(0)..=Pos(1)),
+            };
+            let mut pane = pane::Pane::new(&mut editor, deve_render::Mode::Preview);
+            for extend in [false, true] {
+                editor.select(0, Selection::caret(at));
+                let stamp = pane.update(&mut editor);
+                let step = Motion::Word(direction);
+                let (used, moved) =
+                    cost(|| editor.move_visual(0, &pane.view, &stamp, step, extend));
+                moved.unwrap();
+                assert!(
+                    to.contains(&editor.selection().head),
+                    "{direction:?} {words}"
+                );
+                let looks = used.1 as f64 / source.len() as f64;
+                assert!(
+                    (0.9..3.5).contains(&looks),
+                    "{direction:?} {words} {used:?}"
+                );
+            }
+        }
+    }
 }

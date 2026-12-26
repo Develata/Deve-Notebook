@@ -6,9 +6,11 @@ use deve_editor::{
     Pos, Revision, RunId, Selection, Start, Text, VisualError,
 };
 use deve_render::{
-    Affinity, Input, Length, Limits, Metrics, Millis, Mode, Palette, Point, QueryError, Resources,
-    Scroll, Settings, Size, Stale, Stamp, Step, TableSource, TextRevision, Type, View,
+    Affinity, Length, Mode, Point, QueryError, Size, Stale, Stamp, Step, TextRevision,
 };
+
+mod pane;
+use pane::Pane;
 
 fn name(id: u8) -> Name {
     Name {
@@ -83,90 +85,6 @@ fn remote(editor: &mut Editor, at: u32, s: &str) {
         },
     );
     assert!(!step.is_identity());
-}
-
-fn settings(mode: Mode) -> Settings {
-    let length = |n| Length::new(n).unwrap();
-    let t = Type::new("Text", 12.0, 20.0, 400).unwrap();
-    let ink = [0, 0, 0, 255];
-    Settings {
-        flow: deve_render::Flow::Scroll,
-        palette: Palette {
-            paper: [255; 4],
-            text: ink,
-            faint: ink,
-            link: ink,
-            code: ink,
-            panel: ink,
-            rule: ink,
-            error: ink,
-            accent: ink,
-            alerts: [ink; 5],
-            placeholder: ink,
-            floating: ink,
-            dimmed: 120,
-        },
-        mode,
-        table: TableSource::Cell,
-        metrics: Metrics {
-            text: t.clone(),
-            code: t.clone(),
-            headings: std::array::from_fn(|_| t.clone()),
-            placeholder: Size::new(50.0, 30.0).unwrap(),
-            gap: length(12.0),
-            indent: length(20.0),
-            padding: length(4.0),
-            space: length(2.0),
-            margin: length(10.0),
-            column: length(400.0),
-        },
-        macros: "".into(),
-        alerts: std::array::from_fn(|_| "Title".into()),
-    }
-}
-
-struct Pane {
-    view: View,
-    resources: Resources,
-    settings: Settings,
-    now: u64,
-}
-
-impl Pane {
-    fn new(editor: &mut Editor, mode: Mode) -> Self {
-        Self {
-            view: View::new(editor.frame().unwrap().document),
-            resources: Resources::new(Vec::new(), Limits::default()).unwrap(),
-            settings: settings(mode),
-            now: 0,
-        }
-    }
-
-    fn update(&mut self, editor: &mut Editor) -> Stamp {
-        self.now += 1;
-        let version = editor.version();
-        let text = editor.view().to_string();
-        let frame = editor.frame().unwrap();
-        assert_eq!(frame.document.revision(), TextRevision(version));
-        assert_eq!(frame.document.text(), text);
-        self.view
-            .update(
-                frame.document,
-                &mut self.resources,
-                &Input {
-                    now: Millis(self.now),
-                    revision: TextRevision(version),
-                    settings: &self.settings,
-                    viewport: Size::new(420.0, 180.0).unwrap(),
-                    scroll: Scroll::Keep,
-                    selections: &[frame.selection],
-                    pointer_down: frame.pointer_down,
-                    reveal: &[],
-                },
-            )
-            .unwrap()
-            .stamp
-    }
 }
 
 #[test]
@@ -894,7 +812,9 @@ fn the_row_of_the_head_decides_which_edge_is_left() {
     let s = p.update(&mut e);
     let f = e.frame().unwrap();
     let layout = p.view.layout(f.document, &s).unwrap();
-    assert!(layout.lines().count() > 1, "the text has several rows");
+    let rows: Vec<_> = layout.lines().map(|line| line.text).collect();
+    assert!(rows.len() > 1 && rows[0].starts_with('א'), "{rows:?}");
+    assert!(rows.last().unwrap().is_ascii(), "{rows:?}");
     for (anchor, head, left) in [(Pos(1), end, Pos(1)), (end, Pos(1), end)] {
         for (motion, to) in [
             (Motion::Left, left),
@@ -909,21 +829,27 @@ fn the_row_of_the_head_decides_which_edge_is_left() {
 
 /// Hidden source gives one stop two names, here 2 and 8. A word step from
 /// either one goes to a word that is displayed, never just to the other name.
+/// It makes no difference how the caret came there.
 #[test]
 fn a_word_step_does_not_stop_at_the_other_name_of_its_place() {
     let mut e = open("[a](foo) b");
     let mut p = Pane::new(&mut e, Mode::Preview);
     let s = p.update(&mut e);
-    for at in [2, 8] {
-        for extend in [false, true] {
+    let by_key = [(0, Motion::Next, 2), (9, Motion::Previous, 8)];
+    for (start, key, at) in by_key {
+        for (extend, comes) in [(false, true), (false, false), (true, true), (true, false)] {
             for (direction, near, far) in [(Direction::Forward, 10, 10), (Direction::Back, 0, 1)] {
-                e.select(0, Selection::caret(Pos(at)));
+                e.select(0, Selection::caret(Pos(if comes { start } else { at })));
+                if comes {
+                    e.move_visual(0, &p.view, &s, key, false).unwrap();
+                    assert_eq!(e.selection(), Selection::caret(Pos(at)), "{key:?}");
+                }
                 e.move_visual(0, &p.view, &s, Motion::Word(direction), extend)
                     .unwrap();
-                let head = e.selection().head.0;
-                let what = format!("{direction:?} from {at}, {extend}: {head}");
-                assert!((near..=far).contains(&head), "{what}");
-                assert_eq!(e.selection().is_empty(), !extend, "{what}");
+                let Selection { anchor, head } = e.selection();
+                let what = format!("{direction:?} from {at}, {extend}, {comes}: {head:?}");
+                assert!((near..=far).contains(&head.0), "{what}");
+                assert_eq!(anchor, if extend { Pos(at) } else { head }, "{what}");
             }
         }
     }
@@ -940,33 +866,6 @@ fn a_word_step_takes_the_word_that_touches_hidden_source() {
         e.move_visual(0, &p.view, &s, Motion::Word(direction), false)
             .unwrap();
         assert_eq!(e.selection().head, Pos(to), "{direction:?}");
-    }
-}
-
-/// One key looks at the hidden address a few times, not once for each of its
-/// 50,000 words. That would take minutes here.
-#[test]
-fn a_word_step_passes_a_long_address_at_once() {
-    let address = "a/".repeat(50_000);
-    for (behind, direction) in [("\n\nb", Direction::Forward), (" b", Direction::Back)] {
-        let mut e = open(&format!("[a]({address}z){behind}"));
-        let mut p = Pane::new(&mut e, Mode::Preview);
-        let end = e.view().end();
-        // From the end of the shown `a`, by the name on the other side.
-        let at = match direction {
-            Direction::Forward => Pos(2),
-            Direction::Back => Pos(end.0 - 2),
-        };
-        e.select(0, Selection::caret(at));
-        let s = p.update(&mut e);
-        e.move_visual(0, &p.view, &s, Motion::Word(direction), false)
-            .unwrap();
-        let head = e.selection().head;
-        let is_right = match direction {
-            Direction::Forward => head == end,
-            Direction::Back => head <= Pos(1),
-        };
-        assert!(is_right, "{direction:?} {head:?}");
     }
 }
 
