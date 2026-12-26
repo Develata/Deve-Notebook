@@ -9,13 +9,15 @@
 
 *Revised on 2026-12-25 after three reviews.* The first: `diffs.py` found more changes than needed where a line break was replaced by a longer run of them, and `bases.py` is new. The second: a version counts as the last one if only saves lie between them, and that comes before the question which is nearest, in the text as it always did in the script; a deletion that comes back is measured on the characters; [three more small cases](#small-cases); and the limit of the comparison of breaks has a check. The third: a change of breaks alone is the smallest up to a distance of 10,000 in each gap, where before the work of the save cut in at about a third of that; and the marks are taken from the document after the save, not from the saved text alone.
 
+*Revised on 2026-12-27,* after the review of Phase 3's first code: [the work](#the-work) has two budgets in place of one, reading is not counted, a version that cannot be the nearest is not compared, and there are five more small cases. No share in the tables below changed.
+
 Both scripts are models in Python. Nothing here is product code, and no times are given (D68): work is counted in steps of the search.
 
 | File | What |
 |---|---|
 | `diffs.py` | Three ways to compare, on 21 cases whose true history is known. Run: `python3 -I diffs.py [case ...]`, a minute and a half |
 | [`diff_v1.py`](../2026-12-15-p5-diff/diff_v1.py) | Diff v1 as P5 defines it, in another folder. Both scripts use its search and its slide |
-| `bases.py` | The rule for the version to compare with: on five sequences with two possible writers, on every small history, and on random ones, with one part left out at a time. Run: `python3 -I bases.py [histories]`, seven minutes on four cores for the 1,500 below |
+| `bases.py` | The rule for the version to compare with: on five sequences with two possible writers, on every small history, and on random ones, with one part left out at a time. Run: `python3 -I bases.py [histories]`, seven minutes on four cores for the 1,500 below. `python3 -I bases.py work` prints the tables of [the work](#the-work) |
 
 ## Which diff
 
@@ -114,14 +116,53 @@ Each is a check in `bases.py`. `N` is the last version that the file held.
 | `ab`; a program has read `abXY`, and a loss of power took that out of the file and off the list | `abXY` | `abXYc` | asked | `XY` would stand twice. Where the text differs more, the question can be missed |
 | `ab`, then `aXY` by the app | `aXY` | `abXY` | `abXY`, with a mark | A limit: a program that still has `ab` typed `XY` after `b`. The right text would be `aXYXY` or a question |
 
+| `start`, `q`, `rest`, and then the same with a passage of 24 characters at its end, which the app deleted again | `q` is gone | the passage, with `q` in its middle | the passage, with a mark | Its halves stand side by side in the document, though not in the saved text |
+| The same | an `X` in place of `q` | the same | the halves around the `X`, without a mark | "In a row" is meant in the document |
+| `abcd`, then `Sabcd` by a save, then `SabPcd` by the app | the last version | `abcdW` | `SabPcdW`, with two marks `Kept` | `Kept` is also for what a save brought |
+| One line of 32 characters | the same | another line, with a search of 50 steps at most | the new line | Used-up work against `N` does not make it asked |
+| The same, and the app had put its first four characters there | the last version | the same | asked | Used-up work for the older versions does |
+
 **Every small history:** all histories of two edits, each by the app or by a save, with `MAIN` at the last version or one edit ahead of it, and then one edit by a program that had loaded any of the three versions. From `a` 10,500, from `aa` 51,324, and from `a` with an insertion of two characters, where one byte in a row already shows a piece, 27,168. In that last kind the control fails: if the marks go by the saved text alone, a piece is gone without one.
+
+### The work
+
+`python3 -I bases.py work` counts what [the two budgets](../../work/3-intake.md#the-work-of-one-save) of 10⁷ steps are asked for.
+
+| Written anew in one save, against `N` | English: steps | Chinese: steps |
+|---|---|---|
+| 1,000 characters | 583,617 | 1,233,766 |
+| 2,000 characters | 2,181,064 | 4,864,175 |
+| 3,000 characters | 4,995,471 | used up |
+| 4,000 characters | 8,516,622 | used up |
+| 5,000 characters | used up | used up |
+
+The list then has 256 versions, as typing in the app makes them: 20 to 60 characters for each publish, for some time in one place. The save changes the place where the app wrote last.
+
+| Text | The save | Against `N`: steps | Older versions compared | Steps for these |
+|---|---|---|---|---|
+| 20,000, English | 12 characters go, a sentence comes elsewhere | 49 | 0 | 0 |
+| | 300 characters are written anew | 60,080 | 6 | 222,005 |
+| | 1,500 characters are written anew | 1,286,287 | 9 | used up: asked |
+| 100,000, English | 12 characters go, a sentence comes elsewhere | 93 | 1 | 1,846 |
+| | 300 characters are written anew | 56,010 | 9 | 378,157 |
+| | 1,500 characters are written anew | 1,281,386 | 9 | used up: asked |
+| 20,000, Chinese | 12 characters go, a sentence comes elsewhere | 28 | 0 | 0 |
+| | 300 characters are written anew | 111,235 | 13 | 999,481 |
+| | 1,500 characters are written anew | 2,786,066 | 4 | used up: asked |
+| 100,000, Chinese | 12 characters go, a sentence comes elsewhere | 327 | 0 | 0 |
+| | 300 characters are written anew | 113,614 | 16 | 1,210,257 |
+| | 1,500 characters are written anew | 2,744,644 | 4 | used up: asked |
+
+- **Few versions are compared,** since most differ from the saved text in length by more than the nearest one differs in all. In every history above, the rule gives the same with and without this shortcut (an assertion).
+- **Would a larger bound help?** Lists of 40 versions of 6,000 characters, 12 of each. With 300 characters written anew the bound is never reached. With 800 it is in 7, and all 7 are asked without a bound too, for a conflict. With 1,500 this was not computed: without a bound it takes too long.
+- **One made text for each row,** so these are sizes and no averages.
 
 ### Where the script differs from the spec
 
 | [`3-intake.md`](../../work/3-intake.md#the-rule) | `bases.py` |
 |---|---|
 | Point 1: any text that the notebook has | The text of `MAIN` only. The rest is in the model of a publish, and so is that the list has only versions that the file held |
-| Used-up work makes it asked | Only if an older version than `N` came out |
+| Pieces are looked for only near the changes | In the whole text. That both give the same count is a check of its own, on 20,000 random pairs (`near`) |
 | Of the versions that left the list the record keeps the oldest, so nobody knows who brought what came after it | It has them all, and asks only if the app's is taken back |
 | Candidates | "Asked" is the end |
 
