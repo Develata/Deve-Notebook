@@ -1065,6 +1065,15 @@ it, `--settle-secs` (60) after the window.
 
 ### Runs B, C and D
 
+During setup the driver writes a new `ledger.redb` and syncs its
+data after each 8 MiB, including the final partial batch (D137 (6)).
+Allow space for a full copy on disk. This applies to the pristine
+input, a stopped run chosen with `--from` and C's private copies.
+For `--from` it checks the pristine file against the setup record
+and the new copy against the earlier run's ledger. Keep both inputs
+unchanged. The setup copies only the ledger data file. The product
+host's commit and sync policy stays the same.
+
 Each takes `--corpus DIR --work NEW_DIR --host DEVE --out FILE` and works on a copy of the
 pristine store. `--from WORK` takes the store an earlier run left in its work directory
 instead (B and C run on A's store). `source_sha` is the driver's build commit and the
