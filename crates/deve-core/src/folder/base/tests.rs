@@ -53,6 +53,46 @@ impl Example {
 }
 
 #[test]
+fn a_concurrent_insertion_breaks_a_returning_run() {
+    // Previous held text ...q...AAA..BBB, N ...q..., MAIN ...X...
+    // The save inserts A before q and B after q. The merge is A X B,
+    // so the 24-byte piece from the previous text did not return.
+    let mut seq: Vec<_> = "start".chars().map(|c| (c, 7)).collect();
+    seq.extend([('X', 4), ('q', 3)]);
+    seq.extend("rest".chars().map(|c| (c, 7)));
+    let a = "A".repeat(12);
+    let b = "B".repeat(12);
+    seq.extend(a.chars().chain(b.chars()).map(|c| (c, 2)));
+    let mut ex = Example {
+        seq: seq
+            .into_iter()
+            .enumerate()
+            .map(|(i, (c, m))| (i as u32, c, m))
+            .collect(),
+        count: 2,
+        older_reads: 0,
+    };
+    for present in [true, false] {
+        ex.seq[5].2 = if present { 4 } else { 0 };
+        let Decision::Edit { marks, .. } = ex.decide(
+            &[Source::Publish; 2],
+            &format!("start{a}q{b}rest"),
+            24,
+            false,
+            None,
+            Budget::default(),
+        ) else {
+            panic!()
+        };
+        assert_eq!(
+            marks.iter().any(|m| m.kind == Kind::TakenBack),
+            !present,
+            "{marks:?}"
+        );
+    }
+}
+
+#[test]
 fn what_the_merge_loses_has_a_mark_too() {
     // N = ax…xb, MAIN = ab. E keeps 24 x but deletes b. MAIN already
     // removed the 24 x, so none of this piece survives the merge.

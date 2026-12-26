@@ -15,6 +15,20 @@ fn id(i: u64) -> FileId {
 }
 
 #[test]
+fn a_renamed_link_does_not_take_an_unmoved_links_home() {
+    let a = doc(1, "a.md");
+    let mut b = doc(2, "b.md");
+    b.file = a.file;
+    b.hash = a.hash;
+    let listing = Listing {
+        entries: vec![file(1, "b.md"), file(1, "c.md")],
+        times: vec![],
+    };
+    let pairs = listing.pair(&listing, &[a, b], true).unwrap();
+    assert_eq!(pairs.at, [Some((1, false)), Some((0, false))]);
+}
+
+#[test]
 fn interrupted_publish_owns_the_staged_file_also_without_identity() {
     for identity in [true, false] {
         let mut owner = doc(1, "a");

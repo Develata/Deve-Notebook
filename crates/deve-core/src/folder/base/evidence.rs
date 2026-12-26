@@ -116,20 +116,43 @@ pub(super) fn twice(script: &Script, draft: &str, main: &Text, delta: &[DiffRun]
     false
 }
 
-/// Fresh runs are the inserted bytes in the resulting document. If the
-/// intervening old characters have all disappeared from MAIN, two insertions
-/// can become neighbours.
-pub(super) fn fresh(script: &Script, draft: &str, base: &Text, main: &Text) -> Vec<String> {
-    let mut ids = base.ids();
+/// An insertion goes immediately after its left origin in the base.
+/// Two splices can meet when MAIN erased the intervening characters.
+/// Conversely, a MAIN-only gain in that same gap separates them. Walk
+/// both orders together rather than looking up every individual ID.
+pub(super) fn fresh(script: &Script, draft: &str, delta: &[DiffRun]) -> Vec<String> {
     let mut pos = 0;
+    let mut visible = delta
+        .iter()
+        .filter_map(|run| {
+            let start = pos;
+            match *run {
+                DiffRun::Same { len } => {
+                    pos += len;
+                    Some((start, Some(pos)))
+                }
+                DiffRun::New { .. } => Some((start, None)),
+                DiffRun::Lost { len, .. } => {
+                    pos += len;
+                    None
+                }
+            }
+        })
+        .peekable();
     let mut out: Vec<String> = vec![];
+    let mut left = 0;
     let mut separated = true;
     for (h, _, text) in script.inserted(draft) {
-        for id in ids.by_ref().take((h.pos - pos) as usize) {
-            separated |= main.pos(id).is_some();
+        while let Some(&(start, end)) = visible.peek()
+            && start < h.pos
+        {
+            separated |= end.is_none_or(|p| left < h.pos && p > left);
+            if end.is_some_and(|p| p > h.pos) {
+                break;
+            }
+            visible.next();
         }
-        ids.by_ref().take(h.del as usize).for_each(drop);
-        pos = h.pos + h.del;
+        left = h.pos + h.del;
         if !text.is_empty() {
             if separated {
                 out.push(String::new());

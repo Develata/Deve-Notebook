@@ -79,6 +79,8 @@ impl Search<'_> {
         {
             inodes.entry(entry.file.inode).or_default().insert(i);
         }
+        // Reserve every still-matching home first. Otherwise, when
+        // a and b were hard links and a becomes c, a could claim b.
         for (r, record) in self
             .records
             .iter()
@@ -86,25 +88,40 @@ impl Search<'_> {
             .filter(|(_, rec)| rec.kind == kind)
         {
             let ours = [Some(record.file), record.staged.map(|s| s.0)];
-            let home = self.path(&record.at).filter(|&i| {
-                self.pairs.owner[i].is_none()
-                    && self.entries[i].kind == kind
-                    && ours
-                        .iter()
-                        .flatten()
-                        .any(|id| id.matches(self.entries[i].file))
-            });
-            // Hard links to an inode have the same birth time. Take just
-            // the first entry of each set, even for thousands of links.
-            let first = home.or_else(|| {
-                ours.into_iter()
+            if let Some(i) = self.path(&record.at)
+                && self.pairs.owner[i].is_none()
+                && self.entries[i].kind == kind
+                && ours
+                    .iter()
                     .flatten()
-                    .filter_map(|id| {
-                        let &i = inodes.get(&id.inode)?.first()?;
-                        id.matches(self.entries[i].file).then_some(i)
-                    })
-                    .min()
-            });
+                    .any(|id| id.matches(self.entries[i].file))
+            {
+                self.take(r, i, false);
+                inodes
+                    .get_mut(&self.entries[i].file.inode)
+                    .unwrap()
+                    .remove(&i);
+            }
+        }
+        for (r, record) in self
+            .records
+            .iter()
+            .enumerate()
+            .filter(|(_, rec)| rec.kind == kind)
+        {
+            if self.pairs.at[r].is_some() {
+                continue;
+            }
+            // Hard links have the same birth time. Inspect just the
+            // first entry of each set, even for thousands of links.
+            let first = [Some(record.file), record.staged.map(|s| s.0)]
+                .into_iter()
+                .flatten()
+                .filter_map(|id| {
+                    let &i = inodes.get(&id.inode)?.first()?;
+                    id.matches(self.entries[i].file).then_some(i)
+                })
+                .min();
             if let Some(i) = first {
                 self.take(r, i, false);
                 inodes

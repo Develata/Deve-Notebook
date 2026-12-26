@@ -276,7 +276,7 @@ impl Save<'_> {
         let mut marks = vec![];
         if !news.is_empty() {
             let removed = Deleted::new(base, script);
-            let fresh = evidence::fresh(script, e, base, self.main);
+            let fresh = evidence::fresh(script, e, &delta);
             let gained: Vec<_> = fresh
                 .iter()
                 .filter(|s| s.len() >= trace)
