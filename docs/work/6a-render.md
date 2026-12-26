@@ -782,7 +782,19 @@ A formula is read as it stands. If RaTeX reports an error, a copy is repaired an
 
 The handlers for `\sideset` and ordered `\dv` and `\pdv` now move each argument once into a text macro. RaTeX 0.1.16 (`macro_expander/template.rs`) counts the literal output and each extra use of a parameter before cloning any tokens. Its cumulative limits for this path are 100,000 tokens and 8 MiB of token text per parse. They do not bound the whole heap. Running the same heavy test in the same Linux limits passed, including the four streams of 100,000 random formulas and 400 rounds over the damaged corpus. A repeat in a fresh cgroup with the same binary recorded 61,448,192 bytes at `memory.peak` and no swap or OOM events. The macOS and Linux counters measure different things. The normal formula corpus and command snapshots still match.
 
-**The default of an optional argument (2026-12-26)** was the same fault once more: the handler of `\deve@optional` copied it at every call. A formula of 33 KB with a default of 30,000 letters and 900 calls took seconds. Now the definition also makes `\name@short`, a macro without parameters that calls the body with the default, and the handler only names it. So RaTeX counts each copy before it is made, as for any macro. `a_default_spends_the_parsers_copy_budget_at_each_call` failed before, also for a body that has no use for the argument. The other handlers move their arguments, or copy the short list of open environments.
+**The default of an optional argument (2026-12-26)** was the same fault once more: the handler of `\deve@optional` copied it at every call. A formula of 33 KB with a default of 30,000 letters and 900 calls took seconds. Now the replacement of the command holds the default behind `\deve@optional`, so RaTeX counts each copy before it is made, as for any macro, and the handler moves it. `a_default_spends_the_parsers_copy_budget_at_each_call` failed before, also for a body that has no use for the argument.
+
+- **A call is three of the 1,000 expansions** that RaTeX allows in one formula. A first form of this repair took four, so 251 calls were too many. 300 are tested.
+- **The body has a name with a blank in it,** which no formula can write. Before, it was `\foo@body`. RaTeX takes `@` into a name, so a formula that defined `\foo@body` itself changed `\foo`.
+
+**Work that RaTeX does not count (2026-12-26).** Two handlers did more than their arguments are long:
+
+- `\providecommand` wrote out the old definition to compare it with what an unknown command draws. 900 times a definition of 30,000 letters were 27 MB. It now compares token by token and stops at the first difference.
+- `*{n}{…}` in the columns of an array repeated up to 256 tokens of any length: 10 MB for a command of 40,000 letters. Now each 32 bytes of a token count as one.
+
+What the others do beside RaTeX's count grows with what they read. They move their arguments, and may write a sign as a few tokens. `\begin` and `\end` also copy the names of the open environments, and look ahead to the end of theirs: RaTeX reads at most 32 levels, and expands at most 1,000 macros.
+
+Twelve planted defects are caught, one of them only since a case was added: an empty column, repeated without a limit.
 
 **A place in an error is one in the source, or none.** `recover.rs` reads it in one function, and nothing else takes an offset out of an error of RaTeX. What a macro of this crate makes from a text of its own stands at 0, before everything that has a place; the body of a macro of RaTeX is shorter than the 4,096 blanks before the source. As a second guard, a place inside of a character is no place, so a wrong one costs a worse repair and never a panic.
 
