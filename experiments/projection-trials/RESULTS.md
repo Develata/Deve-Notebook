@@ -237,8 +237,8 @@ with the same counts.
 
 **HFS+ keeps whole seconds.** On a disk image an mtime moved on by
 1 ms or 999 ms read back unchanged, and one moved on by 2 s did not.
-APFS kept each. So there Vim cannot see a small step
-(inferred, Vim was not run on it).
+APFS kept each. So on HFS+ Vim cannot see a small step (inferred,
+Vim was not run on HFS+).
 
 **On Linux, read and not run:** Vim and Neovim also accept a
 difference of up to one second if the nanoseconds are equal
