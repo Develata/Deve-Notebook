@@ -193,7 +193,7 @@ pub enum Anchor {
 pub struct ScrollState {
     /// The count or its estimate, in paged text.
     pub pages: Option<crate::Pages>,
-    /// A jump, until the next movement.
+    /// A jump, until the next movement. While the pointer is down none is pending.
     pub jump: Option<crate::Jump>,
     /// The size of all that can be scrolled to.
     pub content: Size,
@@ -228,7 +228,9 @@ pub struct Report {
 }
 
 /// What [`View::advance`](crate::View::advance) has left. If that is nothing, the next update of the same
-/// text in the same settings and width is exact.
+/// text in the same settings and width is exact, but for images and diagrams without a
+/// size. While the pointer is down what was found waits for the release. Numbers that
+/// were read meanwhile can then leave more to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Progress {
     /// How many blocks have a height that is an estimate, as far as it is known.

@@ -357,6 +357,35 @@ fn what_comes_into_view_is_held_too() {
     assert!(high(&pane) >= 90.0);
 }
 
+/// Edits by others can bring in any number of images while the pointer is down. The
+/// look of one is forgotten with its entry, and that of one still there is not.
+#[test]
+fn the_looks_of_images_that_are_gone_go_too() {
+    let mut pane = Pane::new("![a](a.png)\n\nend\n\nx", Live, 300.0, 300.0);
+    let a = pane.update(Scroll::Keep).wanted[0];
+    pane.res.borrow_mut().set_external(a, ready(50.0)).unwrap();
+    pane.update(Scroll::Keep);
+    pane.is_down = true;
+    pane.update(Scroll::Keep);
+    let first = pane.y("end");
+    pane.res.borrow_mut().set_external(a, ready(90.0)).unwrap();
+    let start = pane.doc.text().len() - 1;
+    for n in 0..400 {
+        let images: String = (0..16).map(|k| format!("![]({n}-{k}.png)")).collect();
+        pane.edit(start..pane.doc.text().len(), &images);
+        pane.update(Scroll::Keep);
+        let entries = pane.res.borrow().externals(pane.doc.id()).count();
+        assert!(entries < 3_200, "the store does not grow");
+        assert!(pane.view.held_looks() <= entries);
+    }
+    assert!(pane.view.has_look(a));
+    pane.view.assert_sound();
+    assert_eq!(pane.y("end"), first);
+    pane.is_down = false;
+    pane.update(Scroll::Keep);
+    assert_eq!(pane.y("end"), first + 40.0);
+}
+
 /// `seen` with the images by their names, since two stores can count otherwise.
 fn named(pane: &Pane) -> String {
     let mut seen = seen(pane);
@@ -451,7 +480,7 @@ fn a_held_view_is_as_its_twin(seed: u64, cases: u32) {
                     let mut res = held.res.borrow_mut();
                     let all = res.externals(held.doc.id());
                     let all: Vec<_> = all
-                        .filter(|id| shown.contains(id) || held.view.is_held(*id))
+                        .filter(|id| shown.contains(id) || held.view.has_look(*id))
                         .collect();
                     if !all.is_empty() {
                         let _ = res.set_external(all[which.index(all.len())], *state);

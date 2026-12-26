@@ -224,7 +224,7 @@ pub struct ScrollState {
 - **One line stays where it is:** the line of the main selection's head while it is on screen, otherwise the first visible one. Heights far away are estimates, and an absolute position would jump when one is corrected; the spike did so. Reveals, previews, late sizes, changes by others and corrected heights all move the other lines around this one. It moves only by `Scroll`, when its text is deleted (then to the place the deletion left), or at the ends of the document.
 - **It follows the edits** by `Document::map` with `After`. If the way is too long, `Report::anchor` says `Reset`: the view then shows the line that has the old offset, cut to the length of the text. A host that knows better sends `To`.
 - **A hidden pane** needs no layout. `follow` moves its anchor along and drops its layout, in O(replacements since the last call); the next `update` makes a new one. A host that calls it now and then never sees a `Reset`; one that does not may see it after 8,192 changes.
-- **A jump to a page** goes where the page is by what is known. `jump` is `Pending` until its place is exact, and the view keeps the top of that page in place while `advance` finds the breaks above. Then it is `Arrived`, or `NoSuchPage` if the document turns out to be shorter; the last page is shown in that case. Any other movement ends the jump. A page is not an error of the call, because a host cannot know the count before it is exact.
+- **A jump to a page** goes where the page is by what is known. `jump` is `Pending` until its place is exact, and the view keeps the top of that page in place while `advance` finds the breaks above. Then it is `Arrived`, or `NoSuchPage` if the document turns out to be shorter; the last page is shown in that case. The view goes there once: from then on one line stays as always, also if another text changes what is on that page. `jump` goes on to say how it ended until the next movement. That also ends one that is pending, and so does a press (D146); another text area or other settings do not. A page is not an error of the call, because a host cannot know the count before it is exact.
 
 ### What is revealed
 
@@ -265,10 +265,10 @@ Both return `Option<Preview>` with the source range, the rectangle, and whether 
 
 **While the pointer is down, nothing on screen moves but by scrolling.** That is one rule for all of it. From the first `update` with `pointer_down` to the first one without:
 
-- **Held** as it was at the last `update` before: what is revealed, whether there is a companion and a float, their contents, the sizes of images and diagrams, the equation numbers, the page breaks, a jump that is pending, and with these every answer of `hit`. The pointer was pressed on that layout.
-- **Still done:** scrolling, also by itself at an edge. Blocks that come into view are laid out under the held rules and are then held too. A height that turns out other than estimated moves what is off the screen. A page keeps its breaks, even if the page before it turns out too short. None gets too full (R6, "While the pointer is down").
+- **Held** as it was at the last `update` before: what is revealed, whether there is a companion and a float, their contents, the sizes of images and diagrams, the equation numbers, the page breaks, and with these every answer of `hit`. The pointer was pressed on that layout. So a press ends a jump that is pending: it would take that text away, now or after the release (D146). A page that is asked for meanwhile is shown where it is by what is known, and that jump is not pending either.
+- **Still done:** scrolling, also by itself at an edge. Blocks that come into view are laid out under the held rules and are then held too. A height that turns out other than estimated moves what is off the screen. A page keeps what is on it and its column. One that comes in above over text that was an estimate is filled from its lower end. So it is full, and only the first page of the text can be short and stand further to the right until the release (R6, "While the pointer is down").
 - **On release** everything that waited applies in one update, around the line of the selection's head.
-- **An edit by somebody else** cannot wait, since a held layout of another text would give wrong offsets. The blocks that it changes are laid out again, still by the held rules, whose ranges follow by `map`. The line of the selection's head stays. If the way is too long to follow, the hold ends with the `Reset`.
+- **An edit by somebody else** cannot wait in the view, since a held layout of another text would give wrong offsets. The blocks that it changes are laid out again, still by the held rules, whose ranges follow by `map`. The line of the selection's head stays. If the way is too long to follow, the hold ends with the `Reset`. Deve's own editor keeps such an edit back until the release, but for 10 seconds at most (D146), and not if an edit of the user's own can leave before: then what waits is shown first. So the rule is for these two cases, and for hosts that do not wait.
 - **Settings and the viewport** are the host's own and apply at once.
 
 ### Numbers, labels and references
@@ -402,7 +402,7 @@ pub struct Link<'a> { pub range: Range<usize>, pub class: TargetClass, pub targe
 
 - **"Not laid out", "not broken yet" and "nothing there" are different answers** in every query. The first group can meet a place without a layout and says so; the second is about the viewport and has an answer for every input. No query lays out, and none guesses.
 - **A `Need` is the question itself,** with its stamp. `prepare` lays out until the question has an answer, also if it leads over several blocks that show nothing. So the same query under the same stamp then succeeds, and one round is enough. What is prepared stays at least until the next `update`. It costs the block of the place, for `step` and `snap` also the ones after it up to the next stop, and for `paint_page` those of one page. It never looks for page breaks: that can take the whole document, so it is `advance`'s, in portions, and the answer until then is `NotBroken`.
-- **`hit` takes every point.** One outside the text goes to the nearest line and there to the nearest stop.
+- **`hit` takes every point.** One outside the text goes to the nearest line and there to the nearest stop. If no sheet on screen has a line, as when a preview fills one, that line is on the nearest sheet that has.
 - **`caret` outside the screen** gives the rectangle where it would be. `exact` is false while a height between it and the screen is an estimate or, in `Pages`, a break. To bring it on screen, the host sends `Scroll::To`.
 - **`Caret::x` is about the text and not about the screen.** It counts from the left edge of the text area in which the place stands: that of its page in `Pages`, that of the flow in `Scroll`. All pages have the same one. So it is right also where `rect` is not exact, and no pan, zoom or change of the column changes it. The editor keeps the one from before the first key and gives it to each `Up { x }` and `Down { x }`.
 - **`rects`** gives the visible part of a range, so an empty result means that nothing of it is on screen.
@@ -415,7 +415,8 @@ pub struct Link<'a> { pub range: Range<usize>, pub class: TargetClass, pub targe
 - `Step` is `Left`, `Right` (as seen on screen), `Previous`, `Next` (in the text), `Up { x }`, `Down { x }`, `LineStart`, `LineEnd`. Movement by words is the editor's, over the displayed text, with `passage`.
 - **`passage` gives the displayed text around a place up to where it ends hard:** a line, or a paragraph that flows, however many rows it has. A `<br>` in a cell and a hard break end one too. An empty line has an empty text. So the rule of what a word is stands in one place, the editor. The text is that of the layout, lent and not copied, and nothing of it is kept.
   - **What counts as what.** U+FFFC stands for a formula, an image on screen, a diagram and the box of a task, one for each. The source can have that character too; `beside` says which it is. An entity, the number of a footnote, a tab, and the text in place of an image are the characters that they show. The last one stands between U+2068 and U+2069. What hangs before a line shown as source (`- `, `> `) is part of its text.
-  - **`places` is the way back:** the stops around a part of the text, the first as `After` and the second as `Before`. So hidden syntax beside the part is outside. An end inside of a replacement or a grapheme goes on to its end. At the ends of the text there is one side only, so an empty part there gives one place twice, and `step` from it leaves the text. Every range has an answer: it is cut to the text, and a reversed one is empty at its start.
+  - **`places` is the way back:** the stops around a part of the text, the first as `After` and the second as `Before`. So hidden syntax beside the part is outside. An end inside of a replacement or a grapheme goes on to its end. At the ends of the text there is one side only, so an empty part there gives one place twice. `Next` from the end leads into the text after it and `Previous` from the start into the one before it, further on in the source each time. Only at the ends of the document it stays. Every range has an answer: it is cut to the text, and a reversed one is empty at its start.
+  - **The object of a U+FFFC,** or of the text in place of an image, is `beside` the second place around that U+FFFC or around the closing U+2069, on the side `Before`. If there is none, the character is one of the source.
 - **`Left` and `Right` cross what stands there on screen,** also where the direction changes. At the end of a row they cross the next character of the text, since both rows meet in one stop. Where a text ends on screen, they go on to the text below or above it, by its direction.
 - **`Up` in the first line goes to its start, `Down` in the last one to its end.** At the ends of the text every step stays where it is.
 - **A replacement that is longer than a row** is cut like a word, and has its stops in the first and the last of its rows. `Up` and `Down` pass over a row without a stop.
@@ -782,7 +783,19 @@ A formula is read as it stands. If RaTeX reports an error, a copy is repaired an
 
 The handlers for `\sideset` and ordered `\dv` and `\pdv` now move each argument once into a text macro. RaTeX 0.1.16 (`macro_expander/template.rs`) counts the literal output and each extra use of a parameter before cloning any tokens. Its cumulative limits for this path are 100,000 tokens and 8 MiB of token text per parse. They do not bound the whole heap. Running the same heavy test in the same Linux limits passed, including the four streams of 100,000 random formulas and 400 rounds over the damaged corpus. A repeat in a fresh cgroup with the same binary recorded 61,448,192 bytes at `memory.peak` and no swap or OOM events. The macOS and Linux counters measure different things. The normal formula corpus and command snapshots still match.
 
-**The default of an optional argument (2026-12-26)** was the same fault once more: the handler of `\deve@optional` copied it at every call. A formula of 33 KB with a default of 30,000 letters and 900 calls took seconds. Now the definition also makes `\name@short`, a macro without parameters that calls the body with the default, and the handler only names it. So RaTeX counts each copy before it is made, as for any macro. `a_default_spends_the_parsers_copy_budget_at_each_call` failed before, also for a body that has no use for the argument. The other handlers move their arguments, or copy the short list of open environments.
+**The default of an optional argument (2026-12-26)** was the same fault once more: the handler of `\deve@optional` copied it at every call. A formula of 33 KB with a default of 30,000 letters and 900 calls took seconds. Now the replacement of the command holds the default behind `\deve@optional`, so RaTeX counts each copy before it is made, as for any macro, and the handler moves it. `a_default_spends_the_parsers_copy_budget_at_each_call` failed before, also for a body that has no use for the argument.
+
+- **A call is three of the 1,000 expansions** that RaTeX allows in one formula. A first form of this repair took four, so 251 calls were too many. 300 are tested.
+- **The body has a name with a blank in it,** which no formula can write. Before, it was `\foo@body`. RaTeX takes `@` into a name, so a formula that defined `\foo@body` itself changed `\foo`.
+
+**Work that RaTeX does not count (2026-12-26).** Two handlers did more than their arguments are long:
+
+- `\providecommand` wrote out the old definition to compare it with what an unknown command draws. 900 times a definition of 30,000 letters were 27 MB. It now compares token by token and stops at the first difference.
+- `*{n}{…}` in the columns of an array repeated up to 256 tokens of any length: 10 MB for a command of 40,000 letters. Now each 32 bytes of a token count as one.
+
+What the others do beside RaTeX's count grows with what they read. They move their arguments, and may write a sign as a few tokens. `\begin` and `\end` also copy the names of the open environments, and look ahead to the end of theirs: RaTeX reads at most 32 levels, and expands at most 1,000 macros.
+
+Twelve planted defects are caught, one of them only since a case was added: an empty column, repeated without a limit.
 
 **A place in an error is one in the source, or none.** `recover.rs` reads it in one function, and nothing else takes an offset out of an error of RaTeX. What a macro of this crate makes from a text of its own stands at 0, before everything that has a place; the body of a macro of RaTeX is shorter than the 4,096 blanks before the source. As a second guard, a place inside of a character is no place, so a wrong one costs a worse repair and never a panic.
 
@@ -1110,6 +1123,7 @@ They need fonts that every machine has. A small builder in the test code makes t
 - The rows and frames of each kind of block, with their places. For random documents the height that is known without a layout is the one with it.
 - Rows against a plain second implementation that tries every break, on random words, blanks, objects, directions and widths. The order against UAX 9 on single clusters.
 - **Queries,** `tests/query.rs`, on random texts and widths: every offset of a text has a caret. `Next` from the start meets every stop once, and `Previous` the same ones backwards. A `hit` on a caret gives its place. `Left` and `Right` undo each other, and without a change of direction they are `Previous` and `Next`. `Up` and `Down` go to the next row that has a stop.
+- **The words of the editor,** `tests/query.rs`: in the random documents every passage is the displayed lines between two hard ends, and the two places around each of its characters are stops of the caret. From its ends a step leads to another passage, and each U+FFFC to its object or to none. Fourteen planted defects are caught (2026-12-26).
 - **The view,** `tests/view.rs`: after any edits, movements and changes of size and settings, what is on screen equals what a new view shows at that place, and every height that is known is the right one. One stamp has one set of answers, and an update without news keeps it.
 - A view without height gives the same answers as one that shows all, after one `prepare` for each question. Under its stamp no answer changes meanwhile.
 - A line that stays keeps its place to 1/64 while all else changes. The sequences B1, B2, B5 and B6.
@@ -1284,13 +1298,13 @@ Composition is not an input yet ("Open: composition"), so what it does to the fl
 
 **The update does not take the new inputs,** and that is all: the selections that reveal, the main selection of the previews, the table of the numbers and the states of the images stay those of the last update. What depends on them stays by itself, and what comes into view is laid out with them. The line that stays is still that of the head that the input names, so a drag scrolls around the pointer.
 
-- **The states** of images can change meanwhile, by the host or for another view. So at the press the view notes the ones that its blocks show, O(blocks). One that comes into view and is not among them has its state of now, which is then noted too.
+- **The states** of images can change meanwhile, by the host or for another view. So at the press the view notes the ones that its blocks show, O(blocks). One that comes into view and is not among them has its state of now, which is then noted too. Edits by others can bring in ever more images meanwhile, so a noted state goes when the store of images has dropped its entry: there are never more of them than entries.
 - **A preview** is not drawn anew, also not when its interval is over, and `next_update` is `None`: the release is an update anyway. If somebody else changes its source or its block, it stays as a picture, `Waiting`. Another width or other settings apply at once, so the previews of the held selection are then made anew.
 - **An edit by somebody else** moves the selections by `Document::map`. Text that is put in at an end of one is outside. The table of the numbers goes by the place in the list of formulas, so it is carried over: the formulas of the blocks that stayed keep their numbers, and others have none.
-- **New macros** end the hold for the numbers, since every formula is another one then. In `Source` there are none to hold.
-- **What `prepare` and `advance` find** before the press is only taken if it goes with what is held. After it they work with what is held. In `Pages` heights wait for the release anyway, so those that were found with numbers read before the press are kept, and `advance` goes on with these numbers.
+- **New macros** end the hold for the numbers, since every formula is another one then. In `Source` there are none to hold. The update that shows such formulas first makes the table from what is read by then, and that one is held from there.
+- **What `prepare` and `advance` find** before the press is only taken if it goes with what is held. After it they work with what is held. In `Pages` heights wait for the release anyway, so those that were found with numbers read before the press are kept, and `advance` goes on with these numbers. Numbers that are read after it enter with the release. Then some blocks can have to be laid out again, although nothing remained before.
 - `exact` is false while a new table waits for the release.
-- If the way from the last text is too long, the update takes the new inputs. The next one with the pointer down holds what this one showed.
+- If the way from the last text is too long, for the line that stays or for a selection, the update takes the new inputs. The next one with the pointer down holds what this one showed.
 
 ### Tests of R5
 
@@ -1302,6 +1316,7 @@ Composition is not an input yet ("Open: composition"), so what it does to the fl
 - **A companion** equals the same block in `Preview`: its height, and what a `hit` finds at a hundred of its points.
 - **The time** against a plain second model over random clocks: at most one try in an interval, `next_update` is later than `now`, and a host that only follows `next_update` sees the last change after one call.
 - The sequences B3, B4, "A caret between the cells" and "Image B in the place of image A".
+- **Images that others bring in during a press:** 6,400 of them, 16 with each edit. The noted states stay as few as the entries of the store, and the one image that is there all the time keeps its size until the release. Three planted defects are caught (2026-12-26).
 - **Negative controls:** a script plants 129 defects one at a time (2026-12-25): in what is source, the tables, the store, what has a preview, its time and its place, the questions, and the pointer. All are caught. At first 22 were not. One stood in a rule that was not needed, which is gone. The others have a case now, and the random tests got wider: they type at the caret, make several changes before one update, and the twin gets edits and settings too.
 - `heavy_a_held_view_is_as_before` and `heavy_a_companion_is_the_block_by_itself` are for the acceptance, with 50,000 cases each. **Not run yet.**
 
@@ -1413,10 +1428,10 @@ not needed, which is gone.
 **Clips, checks, 2026-12-26 (D139).** `tests/pages/clip.rs` has a painter of
 its own, which knows only the text under "Painting" and makes a box of each
 glyph, path and image. With it every sheet on screen is, pixel by pixel,
-the sheet of `paint_page`, and nothing is painted in a gap: one text by
-hand and 60 random pages in one to three columns. The built-in painter
-does the same up to one row of tiny-skia's four rows of samples, since a
-sheet lies elsewhere on the surface. The tests failed before. Eight planted
+the sheet of `paint_page`, and nothing is painted in a gap: two texts by
+hand, one of them on sheets that touch, and 60 random pages in one to three
+columns. The built-in painter does the same up to one row of tiny-skia's four rows of samples, since a
+sheet lies elsewhere on the surface. The tests failed before. Nine planted
 defects are caught, two of them only since a case has a sheet that leaves the
 viewport on a larger surface. A clip in the background was not needed.
 
@@ -1475,11 +1490,12 @@ at that block. The next unchanged block with the same input ends it, even
 if every page number after it changed. A new width discards the layout.
 Columns, zoom, gap and pan change only where each sheet stands.
 The view keeps the layouts of visible sheets and about one screen on
-each side for keyboard movement. A gap that fills the viewport takes
-its hits from the nearest sheets. For each run of adjacent sheets in
-this window the view finds the first estimate by index and fills from
-there with the new measurements. The old index still locates other
-columns. Reflow reconciles the provisional cuts before the next lookup.
+each side for keyboard movement. If nothing on screen has a line, it doubles
+that distance until it goes one screen beyond the nearest line, which then
+answers a hit. These are whole rows, also the columns beside the screen, since
+the lower row of two depends on every sheet between them. The view finds the
+first estimate there by index and fills from it with the new measurements.
+Reflow reconciles the provisional cuts before the next lookup.
 Each retry consumes at least one estimate. Only the settled window
 asks for layouts of measured blocks that have left the screen.
 
@@ -1500,35 +1516,59 @@ bound the layouts it holds.
 from there to the viewport. The queries, previews and display list use
 that map. Inverting it gives the local point for a hit. Vertical movement
 keeps x in the unzoomed text area. `paint_page` maps just that page to
-its own paper, without the screen arrangement. A jump follows its page
-through successive estimates while the scroll request is `Keep` and no
-pointer is down.
+its own paper, without the screen arrangement. A pending jump follows its page
+through successive estimates while the scroll request is `Keep`. A press
+ends it.
 A jump arrives when the start is known. An image later on the page
 may still move its end, and then `Page::exact` is false. Otherwise an
 edit follows the same anchor as in scrolling text, including its column
-if the line moves to another sheet.
+if the line moves to another sheet. Between two sheets there can be no line on
+screen. Then the nearest one is the anchor.
 
-**While the pointer is down** the sheets that are laid out keep what is on
-them, their column and their place on screen (added on 2026-12-26):
+**While the pointer is down: a run of sheets.** What is on screen is a run:
+consecutive sheets in whole rows, each a list of its parts, with the place in
+the text where it begins and the one where the last ends. An update without the
+pointer takes it from the breaks. While the pointer is down the run stays, and
+the breaks do not change (2026-12-27; before, pins held single blocks in the
+breaks, and blank sheets kept their columns).
 
-- What `advance` finds waits aside until the release. The count of pages, the
-  scroll state and the stamp stay. `remaining` still goes to 0 in both reports,
-  so a loop over it ends. `exact` can be false until the release.
-- A block that comes into view is measured, since it is shown. So a way up over
-  estimates changes what stands before the held sheets. Each block that is laid
-  out is therefore pinned: its first line stays at its place on the sheet. What
-  is missing before it is left free. So the sheet before can be too short, and
-  with several columns up to `columns - 1` blank ones follow it. No sheet is
-  too full, since then a part of the text could not be seen or selected.
-- A pending jump keeps its state. The line that stays is that of the head, or
-  the first one. Another `Page` or `By` acts at once. At the release the jump
-  goes on, as nothing has ended it, and shows the top of its page.
-- Another text cannot wait. Then nothing is pinned, all flows again around the
-  line that stays, and is held from there.
-- At the release everything flows as if there had been no pointer.
-- **A limit.** With several columns a row can be wider than the screen and the
-  one screen beside it. If a way sideways then measures sheets between two rows
-  on screen, and these need another row, the lower row moves down.
+- **What is measured waits aside,** by `advance` and on the way. If the breaks
+  agree with the run, the count, the scroll state and the stamp stay. `remaining`
+  still goes to 0 in both reports, so a loop over it ends. `exact` can be false
+  until the release.
+- **Scrolling adds sheets at either end** as soon as one is within one screen.
+  It comes from the breaks if they agree with the run at that end and all on it
+  is measured. Otherwise a lower one is filled from where the run ends, by the
+  rule of every sheet, and an upper one from its lower edge: the longest stretch
+  of lines before the run that fits. So a sheet is never too full, and an upper
+  one is short only where the text begins. Sheets that were passed stay in the
+  run, so the way back shows the same.
+- **A sheet keeps its column.** The numbers of the sheets before the run are a
+  guess then: the first sheet of the text can come earlier or later than thought.
+  `content`, `offset` and the count change together, and nothing on screen moves.
+  With several columns the first sheet can stand further to the right. No sheet
+  is at the places left of it.
+- **Columns, zoom, gap and viewport** arrange the run anew and complete its rows.
+  Only here a sheet can change its column.
+- **Who answers.** What is on a sheet of the run, from the run. If the breaks
+  agree with both ends, all else comes from the breaks. Beyond an end where they
+  do not, `page(n)` is `NotBroken` and a `caret` stands on that side of the run.
+  If that is the upper end, all numbers are guesses, so no page is `exact`.
+- **Another text, text area or setting of the layout** cannot use the run, nor
+  can a jump to a place outside of it or a movement by two screens or more past
+  its first or last row. Such an update is an ordinary one, with the held selections,
+  pictures and numbers. It takes what waited aside, and what it shows is held
+  from there.
+- **No jump is pending.** The press has ended the one that was (D146). A page that
+  is asked for is shown where it is by what is known, and its top does not follow
+  what is found later. Its jump is reported only if that is exact.
+- **At the release** everything flows as if there had been no pointer, around the
+  line that stays. If that gives other sheets, some height has waited, and that is
+  news.
+- **The cost.** A held update looks at the sheets near the screen, and not at the
+  rest of the run or of the text. One more sheet takes its lines, and at most
+  the blocks that they are in are laid out. Since a window has whole rows, paper
+  with very many columns lays out the whole text.
 
 **Tests.** Compare breaks with a plain walk over random heights, including
 an over-height first or last line. Compare reflow after edits with a new
@@ -1573,6 +1613,69 @@ move and end a drag. Thirteen defects were planted one at a time in the pins,
 the blank sheets, what waits aside, the jump and the release. Four of them
 passed at first, and led to the check that nothing overlaps, a label that is
 read last, and an edit after `advance` or under a pending jump. All fail now.
+
+**Second review, 2026-12-27.** Pins could not hold the sheets. With the pointer
+down some could still move or get too full, the release changed answers
+under an old stamp, and every update went over all pins. The run above replaces
+them. Gone are the pins, the blank sheets, the separate windows of columns, the
+limit for wide rows, the flag that said whether numbers were held, and the pending
+jump that waited for the release: by D146 a press ends it. The jump has moved from
+the sheets to the view, so another text area does not lose it.
+
+The code has grown. The files concerned had 4,023 lines without their tests and
+have 4,715, or 3,133 and 3,628 without comments and blank lines. `run.rs` has 392
+of them, `sheets.rs` grew by 122, `view/paged.rs` by 148 and `view.rs` by 43.
+`breaks.rs` shrank by 5 and `view/press.rs` by 11. The breaks know nothing of
+the pointer any more.
+
+`tests/pages/run.rs` has five properties of random texts, papers, movements,
+sizes and edits, most of them against a view that never saw a pointer:
+
+- Between the sheets of a run no line is missing or there twice, none is divided,
+  and none leaves its sheet, by its lower edge too. Each sheet is full from one of
+  its ends, but for the first and the last of the text. Each `page` that is known
+  ends where the next one begins.
+- What was held is still held after every movement by less than two screens, with
+  its column, and the lines on screen move together, as far as was asked.
+- After the release the line that stays is where it was, and all sheets are those
+  of a new view, also each that was `exact` before.
+- If all was laid out before the press, sheets, lines and places are those of the
+  same movements without a pointer, up to the rounding of each update to 1/64. If
+  that lets another line at the edge stay, the comparison ends there.
+- Two answers that differ have two stamps.
+
+A longer movement has no line that is on screen before and after it. So the second
+property says nothing about it. In `pages/run.rs` two more compare a sheet that is
+filled from above with the breaks, and one that is filled from below with a plain
+search for the longest stretch. The work of a
+`Keep` without news is counted, not timed: after a drag over more than 900
+sheets it reads only those near the screen. The test of pins in `breaks.rs` is
+gone with them. The sequences of the review are cases in `tests/pages/held.rs`.
+
+The properties found three faults of this change. A movement by less than two
+screens could end in the gap behind the run and leave it. With only blank paper
+on screen the release kept the offset, although the content above it became
+another one. So the nearest line is the anchor there. And a blank line behind a
+full sheet, or behind another block that shows nothing, was not where the breaks
+have it. A scroll to it went to another place with the pointer down.
+
+Beyond the 200 cases of a normal run, 20,000 of each of the five properties passed
+once in the development profile (seeds `0x6a_0070` to `0x6a_0074`, each plus 13).
+The heavy versions, with 50,000 each, have not run.
+
+Of 40 planted defects, tests catch 38. One more never ends: if the start of the
+text is not known as such, the run looks for a sheet above it for ever. What ends
+this loop is that a climb without a line says that the text begins. The last one
+cannot be seen. `Sheets::change` lets the run go, but no path of any test comes
+there with a run: with an assertion in its place all tests pass. It stays as a
+guard. That was before a press ended a pending jump. Four defects in that rule
+are all caught. The property of the release has no exception for a jump any more,
+and it and the one of the stamps passed another 20,000 cases (seeds plus 17).
+
+The first round had more survivors. They led to the fourth property, to two checks
+(no gap between known pages, and without a pointer the run is what is near the
+screen), to seven cases, and to the removal of rules that nothing needed: the
+offset that was carried along when a sheet came in above, and two notes of news.
 
 An independent walk checks page ownership and source ranges with
 positive gaps, insertions and reversals. A grid is built only for a

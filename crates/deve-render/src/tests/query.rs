@@ -175,7 +175,7 @@ fn a_part_of_a_passage_has_two_places_around_it() {
 
 #[test]
 fn a_passage_has_objects_the_text_in_their_place_or_nothing() {
-    let text = "- [ ] a ![alt *b*](a.png) c\n\n```\nx\n\ny\n```\n\n$$z$$";
+    let text = "- [ ] a ![alt *b*](a.png)\u{2069} c\n\n```\nx\n\ny\n```\n\n$$z$$";
     let mut pane = pane(text, Preview, 300.0);
     let mut answer = |state| {
         pane.answer(&[state]);
@@ -186,20 +186,51 @@ fn a_passage_has_objects_the_text_in_their_place_or_nothing() {
     };
     let size = Size::new(10.0, 10.0).unwrap();
     let ready = answer(ExternalState::Ready { size });
-    assert_eq!(ready, "\u{fffc}a \u{fffc} c");
+    assert_eq!(ready, "\u{fffc}a \u{fffc}\u{2069} c");
     let blocked = answer(ExternalState::Blocked);
-    assert_eq!(blocked, "\u{fffc}a \u{2068}alt b a.png\u{2069} c");
+    assert_eq!(blocked, "\u{fffc}a \u{2068}alt b a.png\u{2069}\u{2069} c");
     let all = passages(&pane);
     let part = blocked.find("lt").unwrap();
     let image = [
         after(text.find('!').unwrap()),
-        before(text.find(" c").unwrap()),
+        before(text.find("\u{2069}").unwrap()),
     ];
     assert_eq!(all[0].places(part..part + 2), image);
+    // The image ends with the sign that closes its text. The other one is of the source.
+    let signs = blocked.match_indices('\u{2069}');
+    let found = signs.map(|(i, sign)| {
+        let [_, end] = all[0].places(i..i + sign.len());
+        let object = pane.show().beside(end, Affinity::Before).unwrap();
+        object.map(|object| &text[object.range])
+    });
+    let found: Vec<_> = found.collect();
+    assert_eq!(found, [Some("![alt *b*](a.png)"), None]);
     // An empty line is its only place.
     let home = after(text.find("\n\ny").unwrap() + 1);
     assert_eq!((all[2].text, all[2].at), ("", 0));
     assert_eq!(all[2].places(0..0), [home; 2]);
+}
+
+/// What a step by words asks for.
+#[test]
+fn a_passage_leads_to_words_and_objects() {
+    let word = pane("&eacute;t&eacute; x", Preview, 300.0);
+    let passage = word.show().passage(after(0)).unwrap();
+    assert_eq!(passage.text, "\u{e9}t\u{e9} x");
+    assert_eq!(passage.places(0..5), [after(0), before(17)]);
+
+    let text = "- [ ] \u{fffc} $x$\u{fffc}![i](i.png) $y$\u{301}";
+    let pane = pane(text, Preview, 300.0);
+    let layout = pane.show();
+    let passage = layout.passage(after(0)).unwrap();
+    let signs = passage.text.match_indices('\u{fffc}');
+    let found = signs.map(|(i, sign)| {
+        let [_, end] = passage.places(i..i + sign.len());
+        let object = layout.beside(end, Affinity::Before).unwrap();
+        object.map(|object| &text[object.range])
+    });
+    let [task, x, image, y] = ["[ ]", "$x$", "![i](i.png)", "$y$"].map(Some);
+    assert_eq!(found.collect::<Vec<_>>(), [task, None, x, None, image, y]);
 }
 
 #[test]
@@ -652,6 +683,36 @@ fn check(pane: &Pane, is_exact: bool) {
                 let is_after = again.at == 0 || !is_end && again.at < to;
                 assert_eq!(name.affinity == Affinity::After, is_after);
             }
+        }
+        // From either end one step leads to another passage, and further on in the
+        // source, but at the ends of the document.
+        for (end, by) in [(0, Step::Previous), (to, Step::Next)] {
+            let [edge, _] = passage.places(end..end);
+            let next = layout.step(edge, by).unwrap();
+            let (last, on) = match by {
+                Step::Previous => (stops.first(), next.offset < edge.offset),
+                _ => (stops.last(), next.offset > edge.offset),
+            };
+            if last == Some(&stop(edge)) {
+                assert_eq!(next.offset, edge.offset, "{by:?} in {text:?}");
+            } else {
+                assert!(on, "{by:?} from {edge:?} in {text:?}");
+                let there = view.spot(next).unwrap();
+                let is_other = there.block != spot.block
+                    || laid.unit_of(there.stop) != laid.unit_of(spot.stop);
+                assert!(is_other, "{by:?} from {edge:?} in {text:?}");
+            }
+        }
+        // The sign for an object leads to it. The text can have that sign itself, and
+        // so can the source of a diagram that cannot be drawn.
+        for (i, sign) in passage.text.match_indices('\u{fffc}') {
+            let [_, end] = passage.places(i..i + sign.len());
+            let found = layout.beside(end, Affinity::Before).unwrap();
+            let shown = (from + i) as u32..(from + i + sign.len()) as u32;
+            let own = laid.shown.objects.iter().find(|o| o.shown == shown);
+            let start = view.slots()[spot.block].at as usize;
+            let own = own.map(|o| start + o.source.start as usize);
+            assert_eq!(found.map(|o| o.range.start), own, "{i} in {text:?}");
         }
     }
 

@@ -443,14 +443,15 @@ impl View {
                     },
                 ))
             };
-            let visible = s.visible();
-            let empty = s.visible().next().is_none();
-            let neighbours = empty.then(|| s.near()).into_iter().flatten();
-            let parts = visible.chain(neighbours).flat_map(|n| s.parts(n, false));
-            return parts
-                .filter_map(distance)
-                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
-                .map(|p| p.2);
+            let nearest = |parts: &mut dyn Iterator<Item = Part>| {
+                parts
+                    .filter_map(distance)
+                    .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+                    .map(|p| p.2)
+            };
+            // The sheets on screen can be without a line, and there can be none.
+            return nearest(&mut s.visible().flat_map(|n| s.parts(n, false)))
+                .or_else(|| nearest(&mut s.near().flat_map(|n| s.parts(n, false))));
         }
         let y = units(point.y()).clamp(0, self.screen()) + self.top();
         let x = point.x() - self.left();
@@ -858,22 +859,19 @@ impl<'a> Layout<'a> {
     /// [`QueryError::NoSuchPlace`] past the end or in scrolling text.
     pub fn page(&self, number: u32) -> Result<Page, QueryError> {
         let s = self.view.sheets.as_ref().ok_or(QueryError::NoSuchPlace)?;
-        if number >= s.breaks.count() {
+        if number >= s.count() {
             return Err(if s.exact {
                 QueryError::NoSuchPlace
             } else {
                 QueryError::NotBroken
             });
         }
-        if s.breaks
-            .blocks(number)
-            .any(|i| self.view.heights().get(i).guesses != 0)
-        {
+        if !s.is_broken(number, self.view.heights()) {
             return Err(QueryError::NotBroken);
         }
         Ok(Page {
             number,
-            range: s.breaks.source(
+            range: s.source(
                 number,
                 |i| self.view.slots()[i].at as usize,
                 self.doc.text().len(),

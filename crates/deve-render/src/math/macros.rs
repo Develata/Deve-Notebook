@@ -338,6 +338,20 @@ fn plain(tokens: &[Token]) -> String {
     tokens.iter().rev().map(|t| t.text.as_str()).collect()
 }
 
+/// Whether `tokens`, in reading order, say `text`. It stops at the first one that
+/// does not go on with it: a formula can ask about a long definition at every
+/// step, and nothing counts that.
+fn says<'a>(mut tokens: impl Iterator<Item = &'a str>, text: &str) -> bool {
+    let mut rest = text;
+    tokens.all(|token| match rest.strip_prefix(token) {
+        Some(next) => {
+            rest = next;
+            true
+        }
+        None => false,
+    }) && rest.is_empty()
+}
+
 fn count(tokens: &[Token]) -> ParseResult<usize> {
     let text = plain(tokens);
     match text.trim().parse() {
@@ -388,7 +402,8 @@ fn is_defined(me: &MacroExpander<'_>, name: &str) -> bool {
     let now = me.get_macro(name);
     if !LATEX_LACKS.split(' ').any(|n| n == name) {
         // See `unknown`.
-        let is_unknown = matches!(now, Some(Tokens { tokens, .. }) if plain(tokens) == red(name));
+        let is_red = |tokens: &[Token]| says(tokens.iter().rev().map(|t| &*t.text), &red(name));
+        let is_unknown = matches!(now, Some(Tokens { tokens, .. }) if is_red(tokens));
         return me.is_defined(name) && !is_unknown;
     }
     // One of these is defined if its meaning is not the one it began with.
@@ -435,27 +450,25 @@ impl Command {
             return define(me, name, body, count);
         };
         // As LaTeX does it: the command looks for a `[`, then calls the body with
-        // what it found or with the default. The call with the default is a macro
-        // of its own, so that RaTeX counts each copy of it.
-        let mut short = Out::default();
-        short.0.push(Token::new(format!("{name}@body"), 0, 0));
-        define(me, format!("{name}@short"), short.group(default).done(), 0);
-        define(me, format!("{name}@body"), body, count);
-        let call = Out::default().text(r"\deve@optional").native(&name).done();
-        define(me, name, call, 0);
+        // what it found or with the default. That stands in the replacement of the
+        // command, so RaTeX counts each copy of it, and the handler moves it.
+        //
+        // No name in a formula has a blank, so none is that of the body.
+        let own = Token::new(format!("{name} body"), 0, 0);
+        define(me, own.text.clone(), body, count);
+        let mut call = Out::default().text(r"\deve@optional");
+        call.0.push(own);
+        define(me, name, call.group(default).done(), 0);
     }
 }
 
 fn optional_command(me: &mut MacroExpander<'_>) -> Expansion {
-    let name = me.pop_token().text;
+    let body = me.pop_token();
+    let default = argument(me)?;
+    let first = optional(me)?.unwrap_or(default);
     let mut out = Out::default();
-    if let Some(first) = optional(me)? {
-        out.0.push(Token::new(format!("{name}@body"), 0, 0));
-        out = out.group(first);
-    } else {
-        out.0.push(Token::new(format!("{name}@short"), 0, 0));
-    }
-    Ok(out.done())
+    out.0.push(body);
+    Ok(out.group(first).done())
 }
 
 fn declare_operator(me: &mut MacroExpander<'_>) -> Expansion {
@@ -954,7 +967,7 @@ fn next_group(rest: &mut Vec<Token>) -> Vec<Token> {
 /// RaTeX cannot read is dropped and marked.
 ///
 /// Ends: a step takes a token, and only a repetition adds some, at most
-/// [`MOST_COLUMNS`] in total.
+/// [`MOST_COLUMNS`] in total, where each 32 bytes of a long one count as one.
 fn columns_of(me: &mut MacroExpander<'_>, mut rest: Vec<Token>) -> Expansion {
     let mut added = 0;
     let mut out = Vec::new();
@@ -975,11 +988,8 @@ fn columns_of(me: &mut MacroExpander<'_>, mut rest: Vec<Token>) -> Expansion {
                 let times: usize = times.trim().parse().map_err(|_| {
                     ParseError::new(format!("Invalid number: '{times}'"), Some(&token))
                 })?;
-                added = columns
-                    .len()
-                    .max(1)
-                    .saturating_mul(times)
-                    .saturating_add(added);
+                let size: usize = columns.iter().map(|t| 1 + t.text.len() / 32).sum();
+                added = size.max(1).saturating_mul(times).saturating_add(added);
                 if added > MOST_COLUMNS {
                     return Err(ParseError::new("Too many columns", Some(&token)));
                 }
@@ -1224,6 +1234,90 @@ mod tests {
             let error = result.expect_err(&definition[..24]);
             assert!(error.message.contains("resource limit"));
         }
+    }
+
+    /// What is left of `tex` when nothing in it can be expanded any more.
+    fn expanded(tex: &str) -> ParseResult<String> {
+        let mut me = MacroExpander::new(tex, Mode::Math);
+        install(&mut me);
+        let mut out = String::new();
+        loop {
+            let token = me.expand_next_token()?;
+            if token.is_eof() {
+                return Ok(out);
+            }
+            out += &token.text;
+        }
+    }
+
+    #[test]
+    fn no_name_of_a_formula_is_one_that_a_default_needs() {
+        for other in ["short", "body", "default"] {
+            let own = format!(r"\newcommand{{\a@{other}}}{{\a[z]}}");
+            for tex in [
+                format!(r"\newcommand{{\a}}[1][x]{{#1}}{own}\a[y]\a\a@{other}"),
+                format!(r"{own}\newcommand{{\a}}[1][x]{{#1}}\a[y]\a\a@{other}"),
+            ] {
+                assert_eq!(expanded(&tex).unwrap(), "yxz", "{tex}");
+            }
+        }
+    }
+
+    /// RaTeX expands 1,000 macros in a formula. A call with a default is three.
+    #[test]
+    fn a_command_with_a_default_can_be_called_three_hundred_times() {
+        for call in [r"\a", r"\a[y]"] {
+            let tex = r"\newcommand{\a}[1][]{b}".to_owned() + &call.repeat(300);
+            assert_eq!(expanded(&tex).unwrap(), "b".repeat(300));
+        }
+    }
+
+    #[test]
+    fn a_definition_is_read_only_as_far_as_it_agrees() {
+        assert!(says([r"\a", "b", "c"].into_iter(), r"\abc"));
+        assert!(!says([r"\a", "b"].into_iter(), r"\abc"));
+        assert!(!says([r"\a", "b", "c", "d"].into_iter(), r"\abc"));
+        assert!(says([].into_iter(), "") && !says([].into_iter(), "a"));
+        for (token, looks) in [("a", 5), ("x", 1)] {
+            let mut count = 0;
+            let long = std::iter::repeat_n(token, 30_000).inspect(|_| count += 1);
+            assert!(!says(long, "aaaa"));
+            assert_eq!(count, looks);
+        }
+        // What an unknown command draws is not a definition, and all else is one.
+        let mut me = MacroExpander::new("", Mode::Math);
+        install(&mut me);
+        unknown(&mut me, r"\foo");
+        assert!(!is_defined(&me, r"\foo"));
+        let long = red(r"\foo") + "x";
+        for body in ["y", &long, &red(r"\fo")] {
+            define(&mut me, r"\foo".into(), Out::default().text(body).done(), 0);
+            assert!(is_defined(&me, r"\foo"));
+        }
+    }
+
+    #[test]
+    fn a_long_column_is_not_repeated_often() {
+        let columns = |tex: &str| {
+            let mut me = MacroExpander::new("", Mode::Math);
+            let tokens = Out::default().text(tex).done();
+            columns_of(&mut me, tokens).map(|columns| plain(&columns))
+        };
+        let long = format!(r"\{}", "x".repeat(40_000));
+        for (times, column) in [
+            (256, &*long),
+            (2, &long),
+            (257, "c"),
+            (257, ""),
+            (9, r"*{9}{*{9}{c}}"),
+        ] {
+            let error = columns(&format!("*{{{times}}}{{{column}}}")).unwrap_err();
+            assert_eq!(error.message, "Too many columns");
+        }
+        assert_eq!(columns(r"*{2}{\cols}").unwrap(), r"\cols\cols");
+        assert_eq!(columns("*{256}{c}").unwrap(), "c".repeat(256));
+        let usual = r"*{20}{>{\centering\arraybackslash}p{3cm}}|";
+        assert_eq!(columns(usual).unwrap(), "l".repeat(20) + "|");
     }
 
     /// Whatever is made here and not read from the formula has no place in it.
