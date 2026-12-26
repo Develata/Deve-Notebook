@@ -143,13 +143,19 @@ fn check_contract(scenario: &str, stem: &str, v: &mut Value) {
     // Exercise the launcher's path builder without overwriting acceptance
     // evidence with a test run. The smoke invocation below uses --out.
     let pattern = contract["artifact"].as_str().unwrap();
+    assert_eq!(pattern, format!("evidence/{{source_sha}}/p5/{stem}.json"));
+    let common = Command::new("git")
+        .current_dir(root)
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        .unwrap();
+    assert!(common.status.success());
+    let common = String::from_utf8(common.stdout).unwrap();
     assert_eq!(
-        pattern,
-        format!("target/acceptance/{{source_sha}}/p5/{stem}.json")
-    );
-    assert_eq!(
-        artifact_path(sha, stem),
-        root.join(pattern.replace("{source_sha}", sha))
+        artifact_path(sha, stem).unwrap(),
+        Path::new(common.trim())
+            .join("deve")
+            .join(pattern.replace("{source_sha}", sha))
     );
     assert_eq!(v["os"], v["machine"]["os"]);
     assert_eq!(v["hardware"], v["machine"]["hardware"]);
@@ -668,7 +674,7 @@ fn p5_v1_rerun_smoke() {
     check_fields(contract["fields"].as_array().unwrap(), &v).unwrap();
     assert_eq!(
         contract["artifact"],
-        "target/acceptance/{source_sha}/p5/v1-rerun.json"
+        "evidence/{source_sha}/p5/v1-rerun.json"
     );
     assert_eq!(
         (&v["verdict"], &v["scale"]),

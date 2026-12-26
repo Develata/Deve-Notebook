@@ -10,11 +10,12 @@ use crate::source::{self, Sources, legacy_ids, valid_repository_path};
 #[path = "obligations.rs"]
 mod obligations;
 
+pub const PRODUCTION: &str = "docs/acceptance/flows.toml";
+
 const SURFACES: &[&str] = &[
     "library", "engine", "ipc", "cli", "mcp", "ws", "desktop", "browser", "android", "ios",
     "external",
 ];
-const AUDIENCES: &[&str] = &["agent", "human", "both"];
 const PHASES: &[&str] = &[
     "1a", "1b", "2", "3", "4", "5", "5b", "6a", "6b", "7", "8", "9",
 ];
@@ -25,8 +26,6 @@ const FLOW_FIELDS: &[&str] = &[
     "id",
     "outcome",
     "surface",
-    "audience",
-    "phase",
     "due",
     "spec",
     "quote",
@@ -125,7 +124,7 @@ pub fn lint(input: &str, repo: &Path, matrix: &Path) -> Report {
     let mut sources = Sources::new(&root, matrix);
     let plans = work_items(&mut sources);
     for item in &due {
-        if !plans.contains_key(base(item)) {
+        if !plans.contains(base(item)) {
             report.add(
                 "unknown_work_item",
                 "due",
@@ -142,7 +141,7 @@ pub fn lint(input: &str, repo: &Path, matrix: &Path) -> Report {
         }
     };
     let mut artifacts = BTreeSet::new();
-    let mut ids = BTreeSet::new();
+    let mut ids = BTreeMap::new();
     for (index, row) in rows.iter().enumerate() {
         let indexed = format!("flows[{}]", index + 1);
         let Some(table) = row.as_table() else {
@@ -156,29 +155,19 @@ pub fn lint(input: &str, repo: &Path, matrix: &Path) -> Report {
         let mut flow = Fields::new(table, &location, &mut report);
         flow.reject_unknown(FLOW_FIELDS);
         if let Some(id) = flow.string("id", true) {
+            let state = table
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("<missing>");
             if !valid_id(id) {
                 flow.add("invalid_id", format!("id {id:?} must match [a-z0-9_]+"));
-            } else if !ids.insert(id) {
+            } else if ids.insert(id, state).is_some() {
                 flow.add("duplicate_id", format!("duplicate id {id:?}"));
             }
         }
         flow.string("outcome", true);
         let surface = flow.choice("surface", SURFACES);
-        flow.choice("audience", AUDIENCES);
-        let phase = flow.choice("phase", PHASES);
         let item = flow.choice("due", &due);
-        if let (Some(phase), Some(item)) = (phase, item)
-            && let Some(phases) = plans.get(base(item))
-            && !phases.contains(&phase)
-        {
-            flow.add(
-                "phase_mismatch",
-                format!(
-                    "{item} is defined in phase {}, not {phase}",
-                    phases.join(" or ")
-                ),
-            );
-        }
         let executable = table.get("lane").and_then(Value::as_str) != Some("external")
             && table.get("mode").and_then(Value::as_str) == Some("automated")
             && table
@@ -271,18 +260,64 @@ pub fn lint(input: &str, repo: &Path, matrix: &Path) -> Report {
             executable,
         );
     }
-    if let Some(entries) = document.get("obligations") {
-        obligations::check(entries, &covered, &mut sources, &mut report);
+    if sources.production() {
+        check_ids(ids, &mut sources, &mut report);
     }
+    obligations::check(
+        document.get("obligations"),
+        &covered,
+        &mut sources,
+        &mut report,
+    );
     report
+}
+
+fn check_ids(mut ids: BTreeMap<&str, &str>, sources: &mut Sources<'_>, report: &mut Report) {
+    let text = match sources.row_ids() {
+        Ok(text) => text,
+        Err(error) => {
+            report.add("row_inventory", "matrix", error);
+            return;
+        }
+    };
+    let mut last = "";
+    for line in text.lines() {
+        let (id, state) = line.split_once(' ').unwrap_or_default();
+        if !valid_id(id) || !STATES.contains(&state) || last >= id {
+            report.add("row_inventory", "matrix",
+                format!("row-ids.txt requires <id> <state> in strictly increasing ID order, found {line:?}"));
+            continue;
+        }
+        last = id;
+        match ids.remove(id) {
+            None => report.add(
+                "missing_row",
+                "row-ids.txt",
+                format!("missing matrix row {id:?} (row-ids.txt {state})"),
+            ),
+            Some(actual) if actual != state => report.add(
+                "row_state",
+                id,
+                format!("{id}: matrix {actual}, row-ids.txt {state}"),
+            ),
+            Some(_) => {}
+        }
+    }
+    for (id, state) in ids {
+        report.add(
+            "unlisted_row",
+            id,
+            format!("{id}: matrix {state}, missing from row-ids.txt"),
+        );
+    }
 }
 
 fn base(item: &str) -> &str {
     item.split('-').next().unwrap()
 }
 
-fn work_items(sources: &mut Sources<'_>) -> BTreeMap<String, Vec<&'static str>> {
-    let mut items = BTreeMap::<String, Vec<_>>::new();
+fn work_items(sources: &mut Sources<'_>) -> BTreeSet<String> {
+    let mut items = BTreeSet::new();
     for &phase in PHASES {
         let Ok(plan) = sources.document(&format!("docs/work/{phase}.md")) else {
             continue;
@@ -290,12 +325,8 @@ fn work_items(sources: &mut Sources<'_>) -> BTreeMap<String, Vec<&'static str>> 
         let first_cells = source::tables(plan).flat_map(|table| table.column(0));
         for title in source::headings(plan).chain(first_cells) {
             let name = title.split(' ').next().unwrap();
-            if name.is_empty() {
-                continue;
-            }
-            let phases = items.entry(name.to_owned()).or_default();
-            if !phases.contains(&phase) {
-                phases.push(phase);
+            if !name.is_empty() {
+                items.insert(name.to_owned());
             }
         }
     }
@@ -324,7 +355,12 @@ fn check_evidence(flow: &mut Fields<'_, '_>, closed_item: Option<&str>, executab
     } else {
         Some("gate")
     };
-    let mode = flow.choice("mode", MODES);
+    let has_tests = flow.table.contains_key("tests");
+    let mode = if has_tests && !flow.table.contains_key("mode") {
+        Some("automated")
+    } else {
+        flow.choice("mode", MODES)
+    };
     match mode {
         Some("review" | "manual") => {
             flow.string("mode_reason", true);
@@ -338,7 +374,6 @@ fn check_evidence(flow: &mut Fields<'_, '_>, closed_item: Option<&str>, executab
         _ => {}
     }
     let state = flow.choice("state", STATES);
-    let has_tests = flow.table.contains_key("tests");
     let has_external = flow.table.contains_key("external");
     flow.string("condition", state == Some("conditional"));
     if state != Some("conditional") && flow.table.contains_key("condition") {
@@ -491,13 +526,16 @@ fn check_external(
             }
             if let Some(path) = external.string("artifact", true) {
                 let literal = path.replace("{source_sha}", "sha").replace("{os}", "os");
-                if !path.starts_with("target/acceptance/")
+                let namespace = literal.split('/').nth(1).unwrap_or_default();
+                if !path.starts_with("evidence/")
+                    || namespace.eq_ignore_ascii_case("nextest")
+                    || namespace.eq_ignore_ascii_case("concurrent")
                     || literal.contains(['{', '}'])
                     || !valid_repository_path(&literal)
                 {
                     external.add(
                         "artifact_path",
-                        "expected a relative artifact path under target/acceptance/ using only {source_sha} and {os}",
+                        "expected a relative artifact path under evidence/ (nextest and concurrent are reserved) using only {source_sha} and {os}",
                     );
                 }
             }

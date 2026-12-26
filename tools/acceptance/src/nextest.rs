@@ -1,7 +1,9 @@
 use crate::{
     Result,
     check::{Build, Key},
-    environment, output,
+    environment,
+    matrix::BinaryId,
+    output,
 };
 use quick_xml::{
     Reader,
@@ -19,7 +21,7 @@ use std::{
 
 pub const VERSION: &str = "0.9.151";
 
-fn command(root: &Path, action: &str, build: &Build) -> Command {
+fn command(root: &Path, action: &str, build: &Build, targets: &BTreeSet<&str>) -> Command {
     let mut cmd = environment::command(root, "cargo");
     cmd.current_dir(root).args([
         "nextest",
@@ -38,6 +40,9 @@ fn command(root: &Path, action: &str, build: &Build) -> Command {
     if !features.is_empty() {
         cmd.arg(format!("--features={features}"));
     }
+    for target in targets {
+        cmd.args(["--test", target]);
+    }
     cmd
 }
 
@@ -51,6 +56,8 @@ pub struct List {
 struct Suite {
     binary_name: String,
     binary_id: String,
+    package_name: String,
+    kind: String,
     status: String,
     testcases: BTreeMap<String, Case>,
 }
@@ -72,9 +79,9 @@ pub fn check_version(root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn discover(root: &Path, build: &Build) -> Result<List> {
+pub fn discover(root: &Path, build: &Build, targets: &BTreeSet<&str>) -> Result<List> {
     let list: List = serde_json::from_str(&output(
-        command(root, "list", build).args(["--message-format", "json"]),
+        command(root, "list", build, targets).args(["--message-format", "json"]),
     )?)?;
     Ok(list)
 }
@@ -84,7 +91,14 @@ impl List {
         let Some(suite) = self.rust_suites.get(&key.binary) else {
             return Some(format!("missing binary for {key}"));
         };
+        let Some(id) = BinaryId::parse(&key.binary) else {
+            return Some(format!("invalid binary for {key}"));
+        };
         if suite.binary_id != key.binary
+            || suite.package_name != id.package
+            || id
+                .integration
+                .is_some_and(|name| suite.kind != "test" || suite.binary_name != name)
             || self
                 .rust_suites
                 .values()
@@ -117,8 +131,11 @@ pub struct Evidence {
 
 // Called once under the ledger lock, after publication. Only touch our
 // own files. An interrupted run may predate the owner-lock convention.
-pub fn prune(target: &Path, started: SystemTime, retained: &BTreeSet<PathBuf>) -> Result<()> {
-    let parent = target.join("nextest");
+pub fn prune(evidence: &Path, started: SystemTime, retained: &BTreeSet<PathBuf>) -> Result<()> {
+    let parent = evidence.join("nextest");
+    if parent.ancestors().any(Path::is_symlink) {
+        return Err("redirected nextest directory".into());
+    }
     if !parent.try_exists()? {
         return Ok(());
     }
@@ -142,23 +159,29 @@ pub fn prune(target: &Path, started: SystemTime, retained: &BTreeSet<PathBuf>) -
                     .any(|line| line == format!("report-name = \"{name}\""))
             })
         {
-            let owner = dir.join(".running");
-            if owner.try_exists()? {
-                let file = File::options().read(true).write(true).open(owner)?;
-                match file.try_lock() {
-                    Ok(()) => {}
-                    Err(TryLockError::WouldBlock) => continue,
-                    Err(TryLockError::Error(e)) => return Err(e.into()),
-                }
-            }
             expired.push(dir);
         }
     }
     completed.sort_unstable();
-    expired.extend(completed.into_iter().rev().skip(8).map(|(_, dir)| dir));
+    expired.extend(
+        completed
+            .into_iter()
+            .rev()
+            .skip(8)
+            .filter_map(|(when, dir)| (when < started).then_some(dir)),
+    );
     for dir in expired {
         if retained.contains(&dir.join("report.xml")) {
             continue;
+        }
+        let owner = dir.join(".running");
+        if owner.try_exists()? {
+            let file = File::options().read(true).write(true).open(owner)?;
+            match file.try_lock() {
+                Ok(()) => {}
+                Err(TryLockError::WouldBlock) => continue,
+                Err(TryLockError::Error(e)) => return Err(e.into()),
+            }
         }
         for name in ["report.xml", "nextest.toml", ".completed", ".running"] {
             let path = dir.join(name);
@@ -201,7 +224,13 @@ fn config_text(report: &Path, name: &str, heavy: bool) -> Result<String> {
     ))
 }
 
-pub fn run(root: &Path, target: &Path, build: &Build, keys: &BTreeSet<Key>) -> Result<Run> {
+pub fn run(
+    root: &Path,
+    evidence: &Path,
+    build: &Build,
+    targets: &BTreeSet<&str>,
+    keys: &BTreeSet<Key>,
+) -> Result<Run> {
     let filter = keys
         .iter()
         .map(|k| {
@@ -220,8 +249,8 @@ pub fn run(root: &Path, target: &Path, build: &Build, keys: &BTreeSet<Key>) -> R
             .duration_since(SystemTime::UNIX_EPOCH)?
             .as_nanos()
     );
-    let dir = target.join("nextest").join(&name);
-    fs::create_dir_all(dir.parent().unwrap())?;
+    let dir = evidence.join("nextest").join(&name);
+    crate::ledger::directory(dir.parent().unwrap())?;
     fs::create_dir(&dir)?;
     let owner = File::create_new(dir.join(".running"))?;
     owner.lock()?;
@@ -229,7 +258,7 @@ pub fn run(root: &Path, target: &Path, build: &Build, keys: &BTreeSet<Key>) -> R
     let path = dir.join("report.xml");
     fs::write(&config, config_text(&path, &name, build.heavy)?)?;
     let start = fs::metadata(&config)?.modified()?;
-    let result = command(root, "run", build)
+    let result = command(root, "run", build, targets)
         .arg("--tool-config-file")
         .arg(format!("deve-acceptance:{}", config.display()))
         .args(["--no-fail-fast", "--retries", "0", "-E", &filter])
@@ -367,6 +396,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn integration_identity_must_match_the_bound_key() {
+        let key = Key {
+            binary: "sample::gate".into(),
+            test: "bound".into(),
+        };
+        let original = serde_json::json!({
+            "binary-id": "sample::gate", "binary-name": "gate",
+            "package-name": "sample", "kind": "test", "status": "listed",
+            "testcases": { "bound": { "ignored": false } }
+        });
+        let issue = |suite| {
+            let list: List = serde_json::from_value(serde_json::json!({
+                "rust-suites": { "sample::gate": suite }
+            }))
+            .unwrap();
+            list.issue(&key, true)
+        };
+        assert!(issue(original.clone()).is_none());
+        for (field, value) in [
+            ("binary-id", "peer::gate"),
+            ("binary-name", "peer"),
+            ("package-name", "peer"),
+            ("kind", "lib"),
+        ] {
+            let mut bad = original.clone();
+            bad[field] = value.into();
+            assert!(issue(bad).is_some(), "{field}");
+        }
+    }
+
+    #[test]
     fn heavy_runs_get_thirty_minutes_and_ordinary_runs_ten() {
         let report = Path::new("/tmp/report.xml");
         let seconds = |heavy| {
@@ -383,6 +443,37 @@ mod tests {
         };
         assert_eq!(seconds(false), 600);
         assert_eq!(seconds(true), 1800);
+    }
+
+    #[test]
+    fn prune_respects_running_completed_and_contemporaneous_reports() -> Result<()> {
+        let ns = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)?
+            .as_nanos();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("target/retention-{}-{ns}", process::id()));
+        let dir = |n| root.join(format!("nextest/acceptance-0-{n}"));
+        let time = |n| SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(n);
+        for n in 1..=11 {
+            fs::create_dir_all(dir(n))?;
+            let mut marker = File::create_new(dir(n).join(".completed"))?;
+            std::io::Write::write_all(&mut marker, b"deve-acceptance")?;
+            marker.set_modified(time(n))?;
+        }
+        let owner = File::create_new(dir(2).join(".running"))?;
+        owner.lock()?;
+        let retained = BTreeSet::from([dir(1).join("report.xml")]);
+        prune(&root, time(3), &retained)?;
+        for n in 1..=11 {
+            assert!(dir(n).is_dir(), "pruned {n}");
+        }
+        drop(owner);
+        prune(&root, time(12), &retained)?;
+        for n in 1..=11 {
+            assert_eq!(dir(n).is_dir(), n == 1 || n > 3);
+        }
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]

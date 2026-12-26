@@ -16,6 +16,24 @@ wire_peak_line=400000000
 docker_cmd=(docker --context desktop-linux)
 platform=(--platform linux/arm64)
 
+# All linked checkouts publish beside the same ledger. Only the commit
+# comes from a run receipt. The runners supply the remaining components.
+evidence_dir() {
+    local repo=$1 commit=$2 dir part
+    shift 2
+    [[ $commit =~ ^[0-9a-f]+$ ]] || { echo "Invalid evidence commit" >&2; return 1; }
+    dir=$(
+        unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
+        git -C "$repo" rev-parse --path-format=absolute --git-common-dir
+    ) || return 1
+    [[ $dir = /* ]] || { echo "Missing Git common directory" >&2; return 1; }
+    for part in deve evidence "$commit" "$@"; do
+        dir=$dir/$part
+        [[ ! -L $dir ]] || { echo "Redirected evidence directory: $dir" >&2; return 1; }
+    done
+    printf '%s\n' "$dir"
+}
+
 require_bytes() {
     [[ $2 =~ ^[1-9][0-9]*$ ]] || {
         echo "$1 is not a number of bytes: $2" >&2
@@ -230,6 +248,8 @@ def check_owner():
 
 
 try:
+    if any(path.is_symlink() for path in (root, *root.parents)):
+        raise OSError(f"redirected evidence path {root}")
     root.mkdir(parents=True, exist_ok=True)
     with part.open("xb") as stage:
         try:
@@ -264,6 +284,7 @@ PY
 # Python. A dangling symlink also occupies a name.
 refuse_published() {
     local path
+    [[ ! -L $1 ]] || { echo "Redirected evidence directory: $1" >&2; exit 1; }
     for path in "$1/$2.json"{,.part,.cases.jsonl} "$1/$2-container"; do
         if [[ -e $path || -L $path ]]; then
             echo "$path already exists: move it away to measure again" >&2
@@ -317,11 +338,14 @@ ended_cleanly() {
 # diagnosis or of another commit can slip in. A smoke takes the file that A
 # left beside its store.
 left_by_a() {
-    local from=$1 mode=$2 run_a=$3/target/acceptance/$4/p6 sha named
+    local from=$1 mode=$2 run_a sha named
     sha=$(shasum -a 256 "$from/work/store/ledger.redb" | cut -d' ' -f1)
     named=$from/store.sha256
     if [[ $mode = full ]]; then
+        run_a=$(evidence_dir "$3" "$4" p6) || return 1
         named=$run_a/ipc_host_tail_latency-container/store.sha256
+        [[ ! -L $run_a/ipc_host_tail_latency.json && ! -L ${named%/*} && ! -L $named ]] \
+            || fail "redirected run A evidence in $run_a"
         jq -e --arg commit "$4" \
             '.source_sha == $commit and .scale == "full" and .exit_code == 0' \
             "$run_a/ipc_host_tail_latency.json" >/dev/null 2>&1 \
