@@ -520,14 +520,31 @@ mod tests {
 
     /// The time is not a failure of the files.
     #[test]
-    fn what_no_file_is_to_blame_for_has_one_code() {
+    fn the_time_has_one_code() {
         let over = || io::Error::from(crate::key_file::Refused::Time);
         assert_eq!(code(DeviceKeyError::from(over())), "DeadlineExceeded");
         assert_eq!(code(RootFileError::from(over())), "DeadlineExceeded");
         assert_eq!(code(journal::cut::CutError::Deadline), "DeadlineExceeded");
-        // So has a system without random bytes, which is no failure of the root file's place.
-        let none = || io::Error::other("none");
-        assert_eq!(code(RootFileError::Random(none())), "RandomUnavailable");
+    }
+
+    /// What no input can cause: a fault of the libraries, of the system or of the account's
+    /// own directory.
+    #[test]
+    fn what_no_input_can_cause_has_its_code_too() {
+        let io = || io::Error::other("none");
+        for (error, expected) in [
+            (RootFileError::Encrypt, "RootEncryptFailed"),
+            (
+                RootFileError::VerificationMismatch,
+                "RootVerificationMismatch",
+            ),
+            (RootFileError::Lock(io()), "UnlockLockFailed"),
+            (RootFileError::Random(io()), "RandomUnavailable"),
+        ] {
+            assert_eq!(code(error), expected);
+        }
+        assert_eq!(code(RootSignError::RoundTrip), "SignRefused");
+        assert_eq!(code(DeviceKeyError::Encode), "DeviceKeyEncodeFailed");
         assert_eq!(code(DeviceKeyError::Random), "RandomUnavailable");
     }
 

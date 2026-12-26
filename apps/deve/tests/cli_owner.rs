@@ -996,6 +996,73 @@ fn an_init_whose_result_nobody_gets_fails() {
     });
 }
 
+/// `root card` for this root file. It opens the file and changes nothing.
+fn opened(f: &Fixture, file: &Path, passphrase: &str, extra: &[&str]) -> Told {
+    let mut args = extra.to_vec();
+    args.extend(["--passphrase-fd", "100"]);
+    let mut command = common::cli::in_places(f, &root(f), &["root", "card"], &args);
+    command.arg("--store").arg(&f.store).arg("--root").arg(file);
+    inherits(&mut command, 100, holding(passphrase));
+    drop(with_card(&mut command));
+    tells(command)
+}
+
+/// A root file that opens and holds no root, and the places of the keys.
+#[test]
+fn what_a_root_file_holds_has_its_code() {
+    with_cli_within(LONG, async {
+        let f = round();
+        committed(&initialize(&f, &[]), false);
+        end_host(&f).await;
+        let good = payload().encode();
+        let changed = |at: usize| {
+            let mut bytes = good.to_vec();
+            bytes[at] ^= 1;
+            bytes
+        };
+        let file = f.base.path().join("held.age");
+        for (holds, code) in [
+            (good[1..].to_vec(), "RootPayloadMalformed:length"),
+            (changed(0), "RootPayloadMalformed:magic"),
+            (changed(24), "RootPayloadMalformed:version"),
+            (changed(good.len() - 1), "RootPayloadInconsistent"),
+        ] {
+            let _ = fs::remove_file(&file);
+            root_file::seal(&file, &holds, PASS.to_owned().into()).unwrap();
+            let told = opened(&f, &file, PASS, &[]);
+            assert_eq!((told.exit, told.code()), (1, code), "{told:?}");
+        }
+        // No root file of ours is that long, so another program made it.
+        let mut recipient = age::scrypt::Recipient::new(PASS.to_owned().into());
+        recipient.set_work_factor(10);
+        let long = age::encrypt(&recipient, &[7; root_file::MAX_PAYLOAD_BYTES + 1]).unwrap();
+        fs::write(&file, long).unwrap();
+        assert_eq!(opened(&f, &file, PASS, &[]).code(), "RootPayloadTooLarge");
+        // A file that its user may not read is no refused path: the system says no.
+        common::mode(&file, 0);
+        assert_eq!(opened(&f, &file, PASS, &[]).code(), "KeyFileIo");
+
+        let other = "0a".repeat(32);
+        let mut command = owner(&f, &["init"], &["--adopt", &other]);
+        with_passphrase(&mut command);
+        let told = tells(command);
+        assert_eq!((told.exit, told.code()), (1, "IdentityConflict"));
+
+        common::mode(&f.device, 0o755);
+        let told = initialize(&f, &[]);
+        let ended = (told.exit, told.code());
+        assert_eq!(ended, (1, "DeviceKeyInsecureDirectory"), "{told:?}");
+        common::mode(&f.device, 0o700);
+        let key = f.device.join("device.key");
+        let kept = fs::read(&key).unwrap();
+        fs::write(&key, "no key").unwrap();
+        assert_eq!(initialize(&f, &[]).code(), "DeviceKeyInvalid");
+        fs::write(&key, kept).unwrap();
+        committed(&initialize(&f, &[]), true);
+        end_host(&f).await;
+    });
+}
+
 /// `cli_key_file_codes`: what is wrong with a root file, a card or a place, and its code.
 #[test]
 fn each_failure_of_a_key_file_has_its_code() {
@@ -1047,16 +1114,8 @@ fn each_failure_of_a_key_file_has_its_code() {
         let around = dir.join("around");
         symlink(&around, &around).unwrap();
 
-        // `root card` opens the file and changes nothing.
-        let card = |file: &Path, passphrase: &str, extra: &[&str]| {
-            let mut args = extra.to_vec();
-            args.extend(["--passphrase-fd", "100"]);
-            let mut command = common::cli::in_places(&f, &root(&f), &["root", "card"], &args);
-            command.arg("--store").arg(&f.store).arg("--root").arg(file);
-            inherits(&mut command, 100, holding(passphrase));
-            drop(with_card(&mut command));
-            tells(command)
-        };
+        let card =
+            |file: &Path, passphrase: &str, extra: &[&str]| opened(&f, file, passphrase, extra);
         let cases = [
             (
                 place("wrong.age", &good),
@@ -1251,7 +1310,7 @@ fn each_failure_of_a_key_file_has_its_code() {
         fs::remove_file(&key).unwrap();
         fs::write(&key, "no key").unwrap();
         common::mode(&key, 0o600);
-        assert!(initialize(&f, &[]).code().starts_with("DeviceKey"));
+        assert_eq!(initialize(&f, &[]).code(), "DeviceKeyInvalid");
     });
 }
 
