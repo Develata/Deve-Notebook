@@ -834,6 +834,14 @@ pub fn run() -> Result<()> {
     journal.publish(&output)
 }
 
+// Exercise a competing smoke at a precise point in another run, without a load.
+#[cfg(test)]
+pub(super) fn publish_smoke(path: &Path) -> Result<()> {
+    let acceptance = path.parent().unwrap().join("acceptance");
+    let previous = check_smoke_path(path, &acceptance)?;
+    Journal::create(path, &json!({"run":"B"}), previous)?.publish(&json!({"result":"B"}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -27,6 +27,17 @@ pub fn journal_path(output: &Path) -> PathBuf {
     path.into()
 }
 
+// No result can be another run's staging file or journal. Check the
+// component even when absent. Long s, for example, can alias ASCII s.
+fn check_output_name(output: &Path) -> Result<()> {
+    let name = output.file_name().context("missing output name")?;
+    let folded = name.to_string_lossy().to_uppercase();
+    if folded.ends_with(".PART") || folded.ends_with(".CASES.JSONL") {
+        bail!("{} is reserved for P5 publication", output.display());
+    }
+    Ok(())
+}
+
 // A trial alone may reuse a single-link regular file it checked before the run.
 // Compare the identity and change time, without reading a possibly large file.
 fn check_name(path: &Path, previous: Option<&Metadata>) -> Result<()> {
@@ -55,6 +66,11 @@ impl Journal {
     /// `head` says which source, binary and command the lines belong to.
     /// The file of an earlier failed run is kept, and stops this one.
     pub fn create(output: &Path, head: &Value, previous: Option<Metadata>) -> Result<Self> {
+        check_output_name(output)?;
+        if previous.is_some() {
+            // A filesystem may resolve more aliases than string folding does.
+            check_output_name(&output.canonicalize()?)?;
+        }
         let path = journal_path(output);
         let file = File::create_new(&path).with_context(|| {
             let why = if path.exists() {
@@ -152,11 +168,20 @@ impl Journal {
 
     /// Writes the output whole, then drops the file: the output holds every case.
     pub fn publish(self, output: &Value) -> Result<()> {
+        let _file = self.stage(output)?;
+        self.install()
+    }
+
+    fn stage(&self, output: &Value) -> Result<File> {
         self.check()?;
         let mut file = File::create_new(&self.part)
             .with_context(|| format!("creating {}", self.part.display()))?;
         file.write_all(&serde_json::to_vec_pretty(output)?)?;
         file.sync_all()?;
+        Ok(file)
+    }
+
+    fn install(self) -> Result<()> {
         if let Some(old) = &self.previous {
             // Cooperating publishers cannot change this name under both claims.
             check_name(&self.output, Some(old))?;
@@ -310,5 +335,89 @@ fn a_dangling_name_is_still_taken() -> Result<()> {
     assert!(run.publish(&json!({})).is_err());
     assert!(journal_path(&output).exists() && output.is_symlink());
     assert!(!missing.exists());
+    Ok(())
+}
+
+#[test]
+fn a_smoke_cannot_replace_an_open_journal() -> Result<()> {
+    let dir = crate::test_dir::TestDir::create("open-cases")?;
+    let output = dir.path().join("r.json");
+    let a = Journal::create(&output, &json!({"run":"A"}), None)?;
+    let saved = fs::read(&a.path)?;
+    let b = super::run::publish_smoke(&a.path);
+    assert_eq!(fs::read(&a.path)?, saved);
+    assert!(b.is_err());
+    a.publish(&json!({"result":"A"}))
+}
+
+#[test]
+fn a_smoke_cannot_replace_a_failed_journal() -> Result<()> {
+    let dir = crate::test_dir::TestDir::create("failed-cases")?;
+    let output = dir.path().join("r.json");
+    let mut a = Journal::create(&output, &json!({"run":"A"}), None)?;
+    a.record("case", Err(anyhow::anyhow!("failed")))?;
+    assert!(a.publish(&json!({})).is_err());
+    let path = journal_path(&output);
+    let saved = fs::read(&path)?;
+    let b = super::run::publish_smoke(&path);
+    assert_eq!(fs::read(&path)?, saved);
+    assert!(b.is_err());
+    Ok(())
+}
+
+#[test]
+fn a_smoke_cannot_replace_a_synced_part() -> Result<()> {
+    let dir = crate::test_dir::TestDir::create("synced-part")?;
+    let output = dir.path().join("r.json");
+    let a = Journal::create(&output, &json!({"run":"A"}), None)?;
+    let result = json!({"result":"A"});
+    let _file = a.stage(&result)?;
+    let b = super::run::publish_smoke(&a.part);
+    a.install()?;
+    assert_eq!(serde_json::from_slice::<Value>(&fs::read(output)?)?, result);
+    assert!(b.is_err());
+    Ok(())
+}
+
+#[test]
+fn a_smoke_cannot_replace_a_journal_by_an_alias() -> Result<()> {
+    let dir = crate::test_dir::TestDir::create("alias")?;
+    let output = dir.path().join("r.json");
+    let a = Journal::create(&output, &json!({"run":"A"}), None)?;
+    let saved = fs::read(&a.path)?;
+    let alias = dir.path().join("r.json.ca\u{17f}es.jsonl");
+    if alias.exists() {
+        assert!(check_output_name(&alias.canonicalize()?).is_err());
+    }
+    let b = super::run::publish_smoke(&alias);
+    assert_eq!(fs::read(&a.path)?, saved);
+    assert!(b.is_err());
+    Ok(())
+}
+
+#[test]
+fn results_cannot_take_reserved_names_even_when_free() -> Result<()> {
+    let dir = crate::test_dir::TestDir::create("reserved")?;
+    for name in [
+        ".part",
+        ".cases.jsonl",
+        "a.part",
+        "a.Cases.JsOnL",
+        "a.PaRt",
+        "a.cases.jsonl",
+        "a.ca\u{17f}es.jsonl",
+    ] {
+        let out = dir.path().join(name);
+        assert!(Journal::create(&out, &json!({}), None).is_err(), "{name}");
+        assert!(super::run::publish_smoke(&out).is_err(), "{name}");
+        assert!(!out.exists() && !journal_path(&out).exists());
+    }
+    let out = dir.path().join("reservation");
+    File::create_new(&out)?;
+    super::run::publish_smoke(&out)?;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(out)?)?,
+        json!({"result":"B"})
+    );
     Ok(())
 }

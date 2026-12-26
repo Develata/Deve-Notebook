@@ -202,6 +202,36 @@ fn check_pressure(diff: &Value) -> Result<()> {
     Ok(())
 }
 
+// A sibling called <summary>.diff can arrive while the tests run. The
+// smoke child may replace regular trial files, so give it a fresh directory.
+fn smoke_diff(path: &Path) -> Result<PathBuf> {
+    let dir = path.parent().context("no directory")?.join(format!(
+        ".p5-v1-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir(&dir)?;
+    Ok(dir.join("diff.json"))
+}
+
+fn read_diff(evidence: &Path, smoke: bool) -> Result<(Vec<u8>, Value)> {
+    let bytes = std::fs::read(evidence)?;
+    let v: Value = serde_json::from_slice(&bytes)?;
+    if smoke {
+        std::fs::remove_file(evidence)?;
+        std::fs::remove_dir(evidence.parent().context("no directory")?)?;
+    }
+    Ok((bytes, v))
+}
+
 /// `(d, w)` is [`SIGNED`], or a smoke's own pair.
 pub(super) fn run(
     mut out: Value,
@@ -218,12 +248,10 @@ pub(super) fn run(
         .context("missing source")?
         .to_owned();
     // A full run leaves its own evidence, a smoke only this summary of it.
-    let evidence = if smoke {
-        PathBuf::from(format!("{}.diff", path.display()))
-    } else {
-        super::artifact_path(&sha, "diff")
-    };
-    ensure!(!evidence.exists(), "{} exists", evidence.display());
+    let full = (!smoke).then(|| super::artifact_path(&sha, "diff"));
+    if let Some(evidence) = &full {
+        ensure!(!evidence.exists(), "{} exists", evidence.display());
+    }
     let mut journal = Journal::create(path, &out, previous)?;
     let mut done = BTreeMap::new();
     for (binary, names) in TESTS {
@@ -253,6 +281,10 @@ pub(super) fn run(
         // launcher saw the checkout before them, this is after.
         check_checkout(&sha)?;
     }
+    let evidence = match full {
+        Some(evidence) => evidence,
+        None => smoke_diff(path)?,
+    };
     let mut diff = Command::new(exe);
     diff.args(["diff", "--seed", "182"]);
     diff.args(["--d-max", &d.to_string(), "--w-max", &w.to_string()]);
@@ -264,11 +296,7 @@ pub(super) fn run(
     }
     diff.arg("--out").arg(&evidence);
     let answer = step(diff, None).and_then(|(mut result, code)| {
-        let bytes = std::fs::read(&evidence)?;
-        let v: Value = serde_json::from_slice(&bytes)?;
-        if smoke {
-            std::fs::remove_file(&evidence)?;
-        }
+        let (bytes, v) = read_diff(&evidence, smoke)?;
         ensure!(
             v["source_sha"] == out["source_sha"] && v["binary_identity"] == out["binary_identity"],
             "the diff ran on another build"
@@ -413,4 +441,44 @@ fn a_test_that_did_not_run_is_no_pass() {
         let error = passed(stdout, &["a::b"]).unwrap_err().to_string();
         assert!(error.contains(message), "{error}");
     }
+}
+
+#[test]
+fn a_smoke_leaves_a_late_sibling_diff_alone() -> Result<()> {
+    let dir = crate::test_dir::TestDir::create("v1-diff")?;
+    let summary = dir.path().join("v1.json");
+    let evidence = smoke_diff(&summary)?;
+    let sibling = dir.path().join("v1.json.diff");
+    std::fs::write(&sibling, b"arrived during the rerun")?;
+    let private = evidence.parent().unwrap();
+    assert_ne!(private, dir.path());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(private.metadata()?.permissions().mode() & 0o077, 0);
+    }
+    super::run::publish_smoke(&evidence)?;
+    let (_, result) = read_diff(&evidence, true)?;
+    assert_eq!(result, json!({"result":"B"}));
+    assert_eq!(std::fs::read(sibling)?, b"arrived during the rerun");
+    assert!(!private.exists());
+    Ok(())
+}
+
+#[test]
+fn reading_the_diff_keeps_full_evidence_and_unrelated_files() -> Result<()> {
+    use std::fs;
+    let dir = crate::test_dir::TestDir::create("v1-keep")?;
+    let full = dir.path().join("diff.json");
+    fs::write(&full, b"{}")?;
+    read_diff(&full, false)?;
+    assert_eq!(fs::read(&full)?, b"{}");
+
+    let evidence = smoke_diff(&dir.path().join("v1.json"))?;
+    let other = evidence.with_extension("other");
+    fs::write(&other, b"keep")?;
+    super::run::publish_smoke(&evidence)?;
+    assert!(read_diff(&evidence, true).is_err());
+    assert_eq!(fs::read(other)?, b"keep");
+    Ok(())
 }
