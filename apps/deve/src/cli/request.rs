@@ -68,7 +68,7 @@ enum State {
 /// The name of a host's answer, if it is one about the request.
 fn status(heard: &Heard) -> Option<&'static str> {
     Some(match heard {
-        Heard::Unknown | Heard::Stranded => "unknown",
+        Heard::Unknown | Heard::Stranded | Heard::Unbound => "unknown",
         Heard::Waiting(_) => "waiting",
         Heard::Conflict => "conflict",
         Heard::Receipt(receipt, _) => match receipt.state {
@@ -329,7 +329,7 @@ impl Work<'_, '_> {
                 step::End::Gone => return Err(Failure::no_entry(id).into()),
                 step::End::Dequeued(_) | step::End::Removed => {
                     self.output.concluded(Outcome::Done);
-                    return self.removed(id, &work, worked.end);
+                    return self.removed(id, &work, &worked);
                 }
                 step::End::InFlight => Failure::in_flight(&id.to_string()).into(),
                 step::End::Open(Open::NotGiven) => self.output.not_given(),
@@ -346,15 +346,23 @@ impl Work<'_, '_> {
     }
 
     /// The entry is gone. A conflict is no receipt, so nothing said yet where it is kept.
-    fn removed(&mut self, id: EntryId, work: &journal::Work<'_>, end: step::End) -> Answer {
-        let conflict = end == step::End::Dequeued(Judged::Conflict);
+    fn removed(&mut self, id: EntryId, work: &journal::Work<'_>, worked: &Worked) -> Answer {
+        let conflict = worked.end == step::End::Dequeued(Judged::Conflict);
         let record = work.record().filter(|_| conflict);
+        // Every other command that is given up unknown goes nowhere any more (S2 §1.8).
+        let late = matches!(worked.heard, Some(Heard::Unbound));
         self.output.people(|out| {
             writeln!(out, "removed {id}")?;
-            match record {
-                Some(record) => writeln!(out, "  RequestConflict, record {}", line(&file(record))),
-                None => Ok(()),
+            if let Some(record) = record {
+                writeln!(out, "  RequestConflict, record {}", line(&file(record)))?;
             }
+            if late {
+                writeln!(
+                    out,
+                    "  if it was sent before, the host may still carry it out"
+                )?;
+            }
+            Ok(())
         })?;
         Ok(Some(Box::new(row(id, "removed").value())))
     }

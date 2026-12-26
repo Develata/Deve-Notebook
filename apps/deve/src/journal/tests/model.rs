@@ -17,7 +17,10 @@
 //! - a damaged file;
 //! - a move of the store to another path, and back;
 //! - another device key of the host, and the old one again. It stops the host. The request is
-//!   then a command, which only a session under the host's own key can send.
+//!   then a command, which only a session under the host's own key can send;
+//! - another author of the host's sessions than the request's, and the old one again. It stops
+//!   nothing, and a session keeps the author it was opened with. So a message that was sent
+//!   before is judged after it as any other.
 //!
 //! In every state:
 //!
@@ -30,8 +33,9 @@
 //!   is another judgment, whose record has a name of its own. Nothing here removes a
 //!   record, so it is there from then on;
 //! - `wrong`: what is told is what the host has;
-//! - `dropped`: a request that was given up because the host did not know it never takes
-//!   effect, also when its key comes back;
+//! - `dropped`: a request that was given up because the host did not know it, and had another
+//!   key, never takes effect, also when its key comes back. Where only the author was another
+//!   one, it still can (D145): that is excuse 2;
 //! - `escaped`: a device gets no rights from a grant whose entry was there when a
 //!   revocation of the device said that nothing was left.
 //!
@@ -121,11 +125,11 @@ impl Host {
         }
     }
 
-    /// Every judgment of a request that arrives. `foreign`: it is a command, and not of the
-    /// host's own key.
-    fn judgments(self, foreign: bool) -> &'static [Self] {
+    /// Every judgment of a request that arrives. `refused`: it is a command, and the session
+    /// that brings it has not its key or not its author.
+    fn judgments(self, refused: bool) -> &'static [Self] {
         match self {
-            Self::Nothing if foreign => &[Self::Nothing],
+            Self::Nothing if refused => &[Self::Nothing],
             // The last is a refusal that is not recorded.
             Self::Nothing => &[LIVE, Self::Rejected, Self::Claim, Self::Nothing],
             Self::Claim => &[LIVE, Self::Rejected, Self::Claim],
@@ -146,7 +150,8 @@ enum Told {
     Nothing,
     Result(Answer),
     Abandoned,
-    /// Given up without an effect, and for good: the host did not know it.
+    /// Given up without an effect, and for good: the host did not know it, and had another
+    /// key.
     Dropped,
 }
 
@@ -251,6 +256,18 @@ struct Budget {
     damages: u8,
     moves: u8,
     keys: u8,
+    authors: u8,
+}
+
+/// Whose the host's sessions are.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum Author {
+    /// The request's, and never anybody else's.
+    Own,
+    /// Not the request's. There can be a session from before.
+    Other,
+    /// The request's again. There can be a session from between.
+    OwnAgain,
 }
 
 const fn budget(restores: u8, losses: u8, damages: u8) -> Budget {
@@ -260,6 +277,7 @@ const fn budget(restores: u8, losses: u8, damages: u8) -> Budget {
         damages,
         moves: 0,
         keys: 0,
+        authors: 0,
     }
 }
 
@@ -282,6 +300,8 @@ struct World {
     away: bool,
     /// The host has another key than the one the request was made under.
     foreign: bool,
+    /// The author that a session gets which is opened now.
+    author: Author,
     budget: Budget,
     /// The messages of each process that are under way.
     net: [u8; 4],
@@ -305,6 +325,10 @@ enum Wrong {
     DropsTheUnknown,
     /// Or it is never given up, as before D116.
     KeepsTheStranded,
+    /// A request that was given up because of its author is said never to take effect.
+    PromisesTheUnbound,
+    /// Or it is never given up, as before D128.
+    KeepsTheUnbound,
 }
 
 /// The first state found from which a step breaks this promise.
@@ -397,6 +421,7 @@ fn explore(model: &Model, kinds: &[Kind], host: Host, budget: Budget) -> Explore
         hurt: false,
         away: false,
         foreign: false,
+        author: Author::Own,
         budget,
         net: [0; 4],
         processes: [gone; 4],
@@ -419,8 +444,10 @@ fn explore(model: &Model, kinds: &[Kind], host: Host, budget: Budget) -> Explore
     let rests: HashSet<_> = seen.iter().filter_map(World::at_rest).collect();
     for rest in rests {
         explored.rests += 1;
-        for &judgment in rest.host.judgments(rest.foreign) {
-            if (judgment != Host::Nothing || rest.foreign)
+        // Every session is a new one then.
+        let refused = rest.foreign || rest.author == Author::Other;
+        for &judgment in rest.host.judgments(refused) {
+            if (judgment != Host::Nothing || refused)
                 && let Err(end) = rest.settles(model, kinds, judgment)
             {
                 explored.broken.entry("stuck").or_insert(end);
@@ -449,6 +476,7 @@ impl World {
         self.surroundings(model, broken, &mut out);
         for i in 0..4 {
             if self.net[i] > 0 {
+                // Whatever the author is now: the message may be of a session from before.
                 for &judgment in self.host.judgments(self.foreign) {
                     self.arrives(model, i, judgment, broken, &mut out);
                 }
@@ -556,24 +584,40 @@ impl World {
             }
             out.push(next);
         }
+        if self.budget.authors > 0 {
+            let mut next = *self;
+            next.budget.authors -= 1;
+            next.author = match self.author {
+                Author::Own | Author::OwnAgain => Author::Other,
+                Author::Other => Author::OwnAgain,
+            };
+            out.push(next);
+        }
     }
 
-    /// What the host says of the request when it is asked.
-    fn answer(&self, model: &Model) -> Answer {
-        match self.host.answer() {
-            Answer::Unknown => {
-                let stranded = match model.wrong {
-                    Wrong::DropsTheUnknown => true,
-                    Wrong::KeepsTheStranded => false,
-                    _ => self.foreign,
-                };
-                if stranded {
-                    Answer::Stranded
-                } else {
-                    Answer::Unknown
-                }
-            }
-            answer => answer,
+    /// What the host says of the request when it is asked, in a session that is opened now
+    /// and then in one that may be there from before.
+    fn answers(&self, model: &Model) -> Vec<Answer> {
+        let answer = self.host.answer();
+        if answer != Answer::Unknown {
+            return vec![answer];
+        }
+        let stranded = match model.wrong {
+            Wrong::DropsTheUnknown => true,
+            Wrong::KeepsTheStranded => false,
+            _ => self.foreign,
+        };
+        if stranded {
+            return vec![Answer::Stranded];
+        }
+        let unbound = match model.wrong {
+            Wrong::KeepsTheUnbound => Answer::Unknown,
+            _ => Answer::Unbound,
+        };
+        match self.author {
+            Author::Own => vec![Answer::Unknown],
+            Author::Other => vec![unbound, Answer::Unknown],
+            Author::OwnAgain => vec![Answer::Unknown, unbound],
         }
     }
 
@@ -700,7 +744,9 @@ impl World {
                         to(&next, Event::Unsendable(Unsendable::Instance), locks);
                     }
                     Step::Ask => {
-                        to(&next, Event::Host(self.answer(model)), locks);
+                        for answer in self.answers(model) {
+                            to(&next, Event::Host(answer), locks);
+                        }
                         to(&next, Event::Lost, locks);
                     }
                     Step::Send => {
@@ -812,7 +858,9 @@ impl World {
         let unknown = match event {
             // Whatever the step makes of it: a request that the host does not know can still
             // arrive.
-            Event::Host(answer) => matches!(answer, Answer::Unknown | Answer::Stranded),
+            Event::Host(Answer::Unknown | Answer::Stranded) => true,
+            Event::Host(Answer::Unbound) => model.wrong == Wrong::PromisesTheUnbound,
+            Event::Host(_) => false,
             _ => unknown,
         };
         let state = model.next(state, event);
@@ -928,7 +976,10 @@ impl World {
         }
         let truth = match self.told {
             Told::Result(answer) => answer == self.host.answer(),
-            Told::Abandoned => self.host == Host::Claim,
+            Told::Abandoned => match self.host {
+                Host::Nothing => self.author == Author::Other,
+                host => host == Host::Claim,
+            },
             Told::Dropped => self.host == Host::Nothing && self.foreign,
             Told::Nothing => false,
         };
@@ -1060,6 +1111,50 @@ fn a_command_and_the_key_of_the_host() {
         let mut model = Model::new(|_| false);
         model.wrong = wrong;
         let broken = explore(&model, &kinds, new, keys).broken();
+        assert!(broken.contains(promise), "{wrong:?}: {broken:?}");
+    }
+}
+
+/// The host's sessions have another author for a while, or for good (D128). The host goes on,
+/// and with it whatever was sent to it before (D145).
+#[test]
+fn a_command_and_the_author_of_the_session() {
+    let new = Host::Nothing;
+    let authors = Budget {
+        authors: 2,
+        ..budget(1, 0, 0)
+    };
+    holds(&[MAKER, ABANDON, RERUN], new, authors);
+    holds(&[MAKER, RESEND, ABANDON], new, authors);
+    let power = Budget {
+        losses: 1,
+        restores: 0,
+        ..authors
+    };
+    holds(&[MAKER, ABANDON, RERUN], new, power);
+    holds(
+        &[MAKER, RESEND, RERUN, ABANDON],
+        new,
+        Budget {
+            restores: 0,
+            ..authors
+        },
+    );
+
+    // One change is enough for both, and nothing else has to happen.
+    let once = Budget {
+        authors: 1,
+        ..budget(0, 0, 0)
+    };
+    for (wrong, promise) in [
+        // The reason that D128 gave: the send that was lost arrives after it all the same.
+        (Wrong::PromisesTheUnbound, "dropped"),
+        // Nothing clears the entry.
+        (Wrong::KeepsTheUnbound, "stuck"),
+    ] {
+        let mut model = Model::new(|_| false);
+        model.wrong = wrong;
+        let broken = explore(&model, &[MAKER, ABANDON], new, once).broken();
         assert!(broken.contains(promise), "{wrong:?}: {broken:?}");
     }
 }

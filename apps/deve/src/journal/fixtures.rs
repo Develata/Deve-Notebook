@@ -27,6 +27,7 @@ use std::{
 pub(super) const REPO: RepoId = RepoId([1; 32]);
 pub(super) const STORE: &[u8] = b"/store";
 pub(super) const KEY: SignerKey = SignerKey([2; 32]);
+const AUTHOR: ActorId = ActorId([4; 32]);
 
 pub(super) fn base() -> CommandBase {
     CommandBase {
@@ -48,7 +49,7 @@ pub(super) fn command() -> Vec<u8> {
             text,
         }]),
     };
-    let request = RequestV1::command(REPO, ActorId([4; 32]), edit);
+    let request = RequestV1::command(REPO, AUTHOR, edit);
     request.unwrap().encode()
 }
 
@@ -111,6 +112,8 @@ pub(super) struct Host {
     pub keys: Vec<SignerKey>,
     /// Its own key, under which alone it takes a command.
     pub own: SignerKey,
+    /// The author of a session under its own key, whose commands alone it takes.
+    pub author: Option<ActorId>,
     /// How many of the next answers are lost, after the host did what was asked.
     pub loses: Cell<u32>,
     /// Whether somebody reads the results.
@@ -132,6 +135,7 @@ impl Host {
             instance: STORE.to_vec(),
             keys: vec![KEY],
             own: KEY,
+            author: Some(AUTHOR),
             loses: Cell::new(0),
             reads: true,
             fingerprint: 9,
@@ -151,7 +155,9 @@ impl Host {
     /// Set the status of a request without a send.
     pub(super) fn holds(&self, id: EntryId, answer: Answer) {
         match answer {
-            Answer::Unknown | Answer::Stranded => fs::remove_file(self.path(id)).unwrap(),
+            Answer::Unknown | Answer::Stranded | Answer::Unbound => {
+                fs::remove_file(self.path(id)).unwrap();
+            }
             _ => fs::write(self.path(id), format!("{answer:?}")).unwrap(),
         }
     }
@@ -220,13 +226,17 @@ impl Host {
     fn ask(&self, entry: &Entry) -> Status {
         match fs::read_to_string(self.path(EntryId(entry.head.key))) {
             Ok(status) => self.status(&status),
-            Err(_) if self.takes(entry) => Status::Unknown,
-            Err(_) => Status::Stranded,
+            Err(_) => self.unknown(entry),
         }
     }
 
-    fn takes(&self, entry: &Entry) -> bool {
-        matches!(entry.form(), Form::Entry(_)) || self.own == entry.head.key.creating_key
+    /// A request that it has no record of. It takes only one that is `Unknown`.
+    fn unknown(&self, entry: &Entry) -> Status {
+        match entry.form() {
+            Form::Command(_) if self.own != entry.head.key.creating_key => Status::Stranded,
+            Form::Command(command) if self.author != Some(command.author()) => Status::Unbound,
+            _ => Status::Unknown,
+        }
     }
 
     fn send(&self, entry: &Entry) -> Status {
@@ -240,7 +250,7 @@ impl Host {
         }
         let judgment = fs::read_to_string(self.directory.join("judgment"));
         let judgment = judgment.unwrap_or_else(|_| "Committed".to_owned());
-        if judgment == "Refused" || !self.takes(entry) {
+        if judgment == "Refused" || self.unknown(entry) != Status::Unknown {
             return Status::Refused;
         }
         if judgment == "Committed" {

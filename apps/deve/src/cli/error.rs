@@ -238,14 +238,16 @@ impl Failure {
         Self::new(code.name(), "the host rejected the request")
     }
 
-    /// Whether a resend can still settle an entry that stays. Where it never can,
-    /// [`open`](Self::open) says so and names `request abandon`.
+    /// Whether a resend can still settle an entry that stays. Where it cannot, for good or
+    /// as the host's key and grants are now, [`open`](Self::open) says so and names
+    /// `request abandon`.
     pub fn may_settle(open: Open, worked: &Worked) -> bool {
         match (open, &worked.heard) {
             (Open::Unsendable(Unsendable::Corrupt), _) | (_, Some(Heard::Conflict)) => false,
-            (_, Some(Heard::Refused(refusal))) => {
-                refusal.code != wire::ErrorCode::CommandNeedsHostSession
-            }
+            (_, Some(Heard::Refused(refusal))) => !matches!(
+                refusal.code,
+                wire::ErrorCode::CommandNeedsHostSession | wire::ErrorCode::AuthorNotBound
+            ),
             _ => true,
         }
     }
@@ -255,11 +257,16 @@ impl Failure {
         match (open, &worked.heard) {
             (Open::Host(_), Some(Heard::Refused(refusal))) => {
                 let mut text = refusal.text.clone();
-                if refusal.code == wire::ErrorCode::CommandNeedsHostSession {
-                    text.push_str(
-                        ": it was made under a key that is not the host's now, and `deve request abandon` clears it, together with its input",
-                    );
-                }
+                text.push_str(match refusal.code {
+                    wire::ErrorCode::CommandNeedsHostSession => {
+                        ": it was made under a key that is not the host's now, and `deve request abandon` clears it, together with its input"
+                    }
+                    // Unlike the other, it can still be with the host that is asked.
+                    wire::ErrorCode::AuthorNotBound => {
+                        ": its author is not this device's author now, and `deve request abandon` clears it, together with its input. If it was sent before, the host may still carry it out"
+                    }
+                    _ => "",
+                });
                 Self {
                     detail: Some(refusal.detail.clone()),
                     ..Self::new(refusal.code.name(), text)
