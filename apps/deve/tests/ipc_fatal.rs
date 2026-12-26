@@ -444,7 +444,9 @@ fn ipc_damaged_page_stops_host() {
             stopped_by(host),
             StoreError::StoreCorrupt("changed ledger block")
         ));
-        assert!(!f.store.join("ledger.sums").exists());
+        // D138. The host left what it had expected to read. Before that a
+        // full check at the next start could choose an older commit.
+        assert!(f.store.join("ledger.sums").is_file());
 
         // Undo only the injected bit. Restoring a backup here would hide
         // an unwanted commit of the call that waited behind the read.

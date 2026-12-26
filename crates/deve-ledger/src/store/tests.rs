@@ -301,6 +301,8 @@ fn late_disk_failure_does_not_advance_delivery() {
     for fault in [
         Failure::from(io::Error::other("snapshot I/O")),
         Failure::Corrupt("snapshot corruption"),
+        Failure::Changed("snapshot mismatch"),
+        Failure::Unread(Arc::new(io::Error::from_raw_os_error(5))),
         Failure::from(io::Error::from_raw_os_error(5)),
     ] {
         let dir = Directory::new();
@@ -402,11 +404,15 @@ fn late_disk_failure_does_not_advance_delivery() {
         );
         // An empty step or invalid cut would also be an outer read success.
         assert_eq!(decoded, [added], "the step must read its tree admission");
+        let kept = matches!(fault, Failure::Changed(_) | Failure::Unread(_));
         match (fault, result) {
-            (Failure::Corrupt(msg), Err(StoreError::StoreCorrupt(actual))) => {
+            (
+                Failure::Corrupt(msg) | Failure::Changed(msg),
+                Err(StoreError::StoreCorrupt(actual)),
+            ) => {
                 assert_eq!(actual, msg)
             }
-            (Failure::File(err), Err(StoreError::Io(actual))) => {
+            (Failure::Unread(err) | Failure::File(err), Err(StoreError::Io(actual))) => {
                 assert_eq!(actual.kind(), err.kind());
                 assert_eq!(actual.raw_os_error(), err.raw_os_error());
                 assert_eq!(actual.to_string(), err.to_string());
@@ -418,5 +424,9 @@ fn late_disk_failure_does_not_advance_delivery() {
             Err(StoreError::StoreStopped)
         ));
         assert_eq!((heads.position(), heads.heads()), (at, before.as_slice()));
+        // D138. The table is left only after a fault that changed no checksum.
+        drop(reader);
+        assert!(store.close().is_err());
+        assert_eq!(dir.0.join("ledger.sums").exists(), kept);
     }
 }
