@@ -1,4 +1,4 @@
-"""Receiver costs, in bytes. These are reservation estimates, not measurements."""
+"""Receiver reservation estimates in bytes and rotation of continuously ready jobs."""
 
 from collections import deque
 
@@ -39,6 +39,21 @@ def max_payload():
 
 def cost(followers, places):
     return ENGINE + followers * FOLLOWER + places * PAGE
+
+
+def rotation(initial, arrivals, count):
+    """Locals are named. A single None stands for all backlogged peers."""
+    ring = deque(initial)
+    peers = deque(range(FOLLOWERS))
+    for i in range(count):
+        slot = ring.popleft()
+        if slot is None:
+            yield peers[0]
+            peers.rotate(-1)
+        else:
+            yield slot
+        ring.extend(arrivals.get(i, ()))
+        ring.append(slot)
 
 
 class Places:

@@ -80,6 +80,23 @@ class Capacity(unittest.TestCase):
                     current = expected
 
 
+class EngineTurns(unittest.TestCase):
+    def test_continuous_writes_and_an_edit_becoming_runnable_mid_visit(self):
+        # None is the single sync place. A and B always have work.
+        for order in permutations(("A", "B", None)):
+            for arrival in range(len(order)):
+                visits = list(turns.rotation(order, {arrival: ["edit"]}, 32))
+                self.assertEqual([v for v in visits if isinstance(v, int)][:7],
+                                 [0, 1, 2, 3, 4, 5, 0])
+                self.assertNotIn("edit", visits[:arrival + 1])
+                waiting = visits[arrival:]
+                for _ in range(3):
+                    turn = waiting.index("edit")
+                    self.assertLessEqual(turn, 3)
+                    self.assertLessEqual(sum(isinstance(v, int) for v in waiting[:turn]), 1)
+                    waiting = waiting[turn + 1:]
+
+
 def link(source, hub):
     return Session(source, hub, Limit(1, 8), part=2, window=3, slice_frames=1)
 

@@ -565,27 +565,41 @@ Rotate ready lanes by message. Stop is voluntary. Abort reports Protocol,
 Limit, Copy, Busy, Timeout, Reset, Authority or Store. Send a terminal
 at most once if allowed. Never wait for an answer.
 
-Give all sync **one** place in [P6's engine rotation](2-p6.md). Rotate
-ready peers there, then their ready lanes. One visit does one read job
+Give all sync **one** place in [P6's engine rotation](2-p6.md).
+Rotate ready peers there, then ready lanes. A visit does one read job
 (capture, row or bounded page) or one writer slice. Queue only the next
-job. Sample arrivals and cancellation before requeueing at the tail.
-Release reads and hot state before network or credit waits. Charge capture
-including repository scan as a potentially long read. Yield scratch walks
-between pages. No competing writer.
+job. Release reads and hot state before network or credit waits. Charge
+capture including the repository scan as a potentially long read. Yield
+scratch walks between pages. No competing writer.
 
-- One [Engine::deliver_product_slice](../../crates/deve-core/src/engine.rs)
-  per write visit with [default limits](../../crates/deve-ledger/src/store/mod.rs).
-  Advance by consumed only. At most 256 frames and 4 MiB (here ≤ W).
-  Check 4 ms **between** frames. Finish the fixpoint, Immediate commit,
-  view update and publication before yielding. For 10⁵ delivered frames
-  without retries, 1..256 per transaction gives ceil(10⁵/256) = 391 through
-  10⁵ transactions. Page breaks, bytes and time can all shorten a slice.
-- **Candidate bound.** Once a local edit is runnable at the front of its
-  connection with reply space, at most one sync visit including any in
-  progress precedes it, hence at most one peer write transaction. With q local
-  jobs ahead on that connection and continuous readiness, at most q+1.
-  Each visit rejoins behind the ready edit or its predecessor. Other
-  local work, time before readiness and elapsed time are separate.
+- **Proposed rotation.** Observe arrivals and cancellations during the
+  visit before returning the sync place to the tail. All runnable locals
+  at that check go ahead of it, including a newly registered connection.
+  Preserve local order. This ordering must be tested in the
+  [host](../../apps/deve/src/host/engine.rs) when adding sync.
+- **Candidate count bound.** A local edit is runnable when the engine
+  has its job at the front of its connection with reply space. If it
+  stays runnable, at most one sync visit, including one in progress,
+  can precede it. Once served, the single sync place rejoins behind
+  that edit. Hence at most **one peer write transaction** can precede
+  it. With q earlier jobs on that connection and continuous readiness,
+  apply the argument to each front in turn to get at most q+1. Time
+  before readiness and work on other local connections are extra.
+- **No time bound.** Use one
+  [product slice](../../crates/deve-core/src/engine.rs) per write visit
+  at most. Advance by consumed only. Trial estimates use the
+  [default limits](../../crates/deve-ledger/src/store/mod.rs) of
+  256 frames and 4 MiB (here at most W), with a soft 4 ms check
+  [between frames](../../crates/deve-ledger/src/store/engine.rs).
+  Even the first frame runs its entire fixpoint. There is no interruption
+  of a frame, its wake-ups, the Immediate commit, view updates or
+  publication. All can keep the next edit waiting past that check.
+- **D137 (3) remains open.** R3 missed its gate. The actual server must
+  meet the owner's p95 target from planned keystroke to answer during
+  large imports, or the owner must revise it, before Phase 5 puts a
+  server into use. Measure A6 separately under continuous edits with
+  peers catching up, including cold start, long opens, median, tail
+  latency and peak memory. This model times nothing.
 - On stop, abort, timeout or loss cancel both lanes, discard partial parts,
   queued slices, replies, credit, watches and positions. A dispatched
   transaction may commit, including later good frames beside a bad copy.

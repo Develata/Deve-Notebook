@@ -191,6 +191,18 @@ list. Testing it before saturation caught it. Two protocol errors were
 also repeated with earlier assertions on the first illegal message
 and on place ownership at Recorded.
 
+### Waiting for the writer
+
+Separately, [turns.py](turns.py) rotates continuously ready connections.
+A single place serves all six busy peers in turn. Insert a local
+connection during any visit of the first round in each permutation of
+two local connections and the sync place. In all 18 cases check the
+peer order and at most one peer write ahead of each of three successive
+local jobs, including any visit in progress. Requeueing before arrivals,
+a place per peer, never rotating peers and an extra write per turn all
+failed [test_turns.py](test_turns.py). The actual P6 host has no such
+sync slot today. This experiment omits time and stalled replies.
+
 ### At the pending limit
 
 [pending.py](pending.py) asks the same symbolic judge as ordinary
