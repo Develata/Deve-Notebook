@@ -375,7 +375,7 @@ impl View {
                 Some(_) => None,
                 None => self.both().filter_map(Picture::next).min(),
             },
-            remaining: total.guesses as usize,
+            remaining: self.remaining(),
             unread,
             wanted: self.wanted(&res.externals),
         })
@@ -487,9 +487,8 @@ impl View {
                 self.set_aside(block, &laid);
             }
         }
-        let guesses = self.heights.total().guesses as usize - self.aside.known;
         Ok(Progress {
-            remaining: guesses + self.aside.doubts.len(),
+            remaining: self.remaining(),
             unread,
             wanted: self.wanted(&res.externals),
         })
@@ -949,6 +948,14 @@ impl View {
             }
         }
         (self.reveals, self.revealed) = (new, revealed);
+    }
+
+    /// How many blocks [`Self::advance`] still has to lay out. Those that it has
+    /// and that wait for the release do not count, so a host that goes on until
+    /// nothing remains comes to an end also while the pointer is down.
+    fn remaining(&self) -> usize {
+        let guesses = self.heights.total().guesses as usize;
+        guesses - self.aside.known + self.aside.doubts.len()
     }
 
     /// How many formulas have to be read before every number is known. `Source`

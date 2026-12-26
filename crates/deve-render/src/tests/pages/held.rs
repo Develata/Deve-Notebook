@@ -78,8 +78,14 @@ fn what_is_found_ahead_waits_for_the_release() {
         pane.is_down = true;
         let held = pane.update(Scroll::Keep);
         let mut rounds = 0;
-        while advance(&mut pane, 8) > 0 {
+        loop {
+            let left = advance(&mut pane, 8);
             let next = pane.update(Scroll::Keep);
+            // A host that goes on while something remains comes to an end.
+            assert_eq!(next.remaining, left);
+            if left == 0 {
+                break;
+            }
             assert_eq!(pane.screen(), shown);
             assert_eq!((next.scroll, next.stamp), (held.scroll, held.stamp.clone()));
             rounds += 1;

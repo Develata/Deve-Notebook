@@ -216,7 +216,8 @@ pub struct Report {
     /// When to update again, also if nothing happens until then: a preview waits
     /// for its next turn.
     pub next_update: Option<Millis>,
-    /// How many blocks have a height that is an estimate.
+    /// How many blocks have a height that is an estimate, and that
+    /// [`crate::View::advance`] has not laid out yet.
     pub remaining: usize,
     /// How many formulas are not read yet for their equation numbers. While there
     /// are any, some numbers and references are empty.

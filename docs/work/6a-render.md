@@ -1506,7 +1506,8 @@ if the line moves to another sheet.
 them, their column and their place on screen (added on 2026-12-26):
 
 - What `advance` finds waits aside until the release. The count of pages, the
-  scroll state and the stamp stay. `Progress::remaining` still goes to 0.
+  scroll state and the stamp stay. `remaining` still goes to 0 in both reports,
+  so a loop over it ends. `exact` can be false until the release.
 - A block that comes into view is measured, since it is shown. So a way up over
   estimates changes what stands before the held sheets. Each block that is laid
   out is therefore pinned: its first line stays at its place on the sheet. What
