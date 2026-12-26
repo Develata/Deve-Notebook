@@ -1419,6 +1419,87 @@ fn lint_rejects_patch_and_nonmember_paths() {
 }
 
 #[test]
+fn changed_inputs_revoke_the_starting_pass_even_outside_the_selected_row() {
+    let f = Fixture::new("in-run-change");
+    // The last row stays byte-identical. The new target belongs to a package
+    // outside its dependency closure and needs no manifest edit.
+    fs::create_dir_all(f.0.join("extra/tests")).unwrap();
+    fs::create_dir_all(f.0.join("extra/src")).unwrap();
+    f.write("extra/src/lib.rs", "");
+    f.write(
+        "extra/Cargo.toml",
+        &include_str!("fixtures/workspace/other/Cargo.toml").replace("other", "extra"),
+    );
+    f.write(
+        "Cargo.toml",
+        &include_str!("fixtures/workspace/Cargo.toml").replace("\"other\"", "\"other\", \"extra\""),
+    );
+    f.write(
+        "Cargo.lock",
+        &format!(
+            "{}\n[[package]]\nname=\"extra\"\nversion=\"0.0.0\"\n",
+            include_str!("fixtures/workspace/Cargo.lock")
+        ),
+    );
+    f.write(
+        "sample/tests/gate.rs",
+        r#"#[test] #[ignore] fn second() {
+        if let Ok(path) = std::fs::read_to_string("../armed") {
+            std::fs::rename("../incoming", format!("../{path}")).unwrap();
+            std::fs::rename("../armed","../fired").unwrap();
+        }
+    }"#,
+    );
+    let clause = "obligations = [{ spec = \"docs/spec.md#Sample\", kind = \"headings\", prefix = \"Method\" }]\n";
+    f.write("docs/spec.md", "# Sample\n## Method `X`\n");
+    let rows = MATRIX.replace("tests =", "heavy = true\ntests =");
+    let matrix = format!("{clause}{rows}");
+    let (header, flows) = matrix.split_once("[[flows]]").unwrap();
+    let (_, last) = flows.split_once("[[flows]]").unwrap();
+    let selected = ["check", "--row", "second"];
+    let check = || f.run(&selected, true, false)["rows"][0].clone();
+    f.write("flows.toml", &matrix);
+    let seed = check();
+    let record =
+        f.0.join(".git/deve/acceptance-ledger/second")
+            .join(format!("{}.json", seed["fingerprint"].as_str().unwrap()));
+    let collision = "extra/tests/gate.rs";
+    let new_target = "#[test] fn different() {}";
+    for (destination, incoming, input) in [
+        (
+            "flows.toml",
+            &format!("{header}[[flows]]{last}")[..],
+            "matrix",
+        ),
+        ("flows.toml", &rows, "matrix"),
+        (collision, new_target, "test targets named gate"),
+    ] {
+        assert!(record.is_file());
+        f.write("armed", destination);
+        f.write("incoming", incoming);
+        let result = f.run(&["check", "--row", "second", "--no-reuse"], false, false);
+        assert_eq!(fs::read_to_string(f.0.join(destination)).unwrap(), incoming);
+        assert_eq!(result["rows"][0]["status"], "BLOCKED");
+        assert_eq!(
+            result["rows"][0]["reason"],
+            format!("input changed during check: {input}")
+        );
+        assert_eq!(result["execution_checked"], false);
+        assert!(!record.exists());
+        fs::remove_file(f.0.join("fired")).unwrap();
+        fs::remove_file(f.0.join(destination)).unwrap();
+        f.write("flows.toml", &matrix);
+        assert_eq!(check()["status"], "RAN PASS");
+        assert_eq!(check()["status"], "REUSED PASS");
+    }
+    // Changes between checks must also invalidate a discovery-free heavy hit.
+    f.write(collision, new_target);
+    let result = f.run(&selected, false, false);
+    assert_eq!(result["rows"][0]["status"], "BLOCKED");
+    assert_eq!(result["findings"][0]["code"], "discovery");
+}
+
+#[test]
 fn writing_a_new_input_blocks_only_dependent_passes() {
     let f = Fixture::new("changed");
     fs::create_dir(f.0.join("other/tests")).unwrap();

@@ -17,6 +17,8 @@ use std::{
 
 #[derive(Deserialize)]
 struct Target {
+    name: String,
+    kind: Vec<String>,
     src_path: PathBuf,
 }
 #[derive(Deserialize)]
@@ -218,7 +220,7 @@ pub struct Workspace<'a> {
     pub target: PathBuf,
     dirs: BTreeMap<String, PathBuf>,
     edges: BTreeMap<PathBuf, Vec<PathBuf>>,
-    targets: BTreeMap<PathBuf, Vec<PathBuf>>,
+    targets: BTreeMap<PathBuf, Vec<Target>>,
     files: BTreeSet<String>,
     features: BTreeSet<String>,
     config: BTreeMap<String, CachedFile>,
@@ -295,10 +297,7 @@ impl<'a> Workspace<'a> {
                 .to_owned();
             features.extend(p.features.keys().map(|f| format!("{}/{f}", p.name)));
             dirs.insert(p.name, dir.clone());
-            targets.insert(
-                dir.clone(),
-                p.targets.into_iter().map(|t| t.src_path).collect(),
-            );
+            targets.insert(dir.clone(), p.targets);
             edges.insert(
                 dir,
                 p.dependencies
@@ -377,8 +376,9 @@ impl<'a> Workspace<'a> {
         // One rule for every way Cargo can compile a source that the file
         // list misses: ignored, nested in another repository, outside the
         // package, or a member path that differs only in case.
-        for source in &self.targets[dir] {
-            let name = source
+        for target in &self.targets[dir] {
+            let name = target
+                .src_path
                 .strip_prefix(self.root)
                 .map_err(|_| format!("{}: target source outside repository", dir.display()))?
                 .to_string_lossy()
@@ -565,6 +565,44 @@ impl<'a> Workspace<'a> {
         Ok(())
     }
 
+    fn named_targets(&self, name: &str) -> Vec<(&str, &Target)> {
+        self.dirs
+            .iter()
+            .flat_map(|(package, dir)| {
+                self.targets[dir]
+                    .iter()
+                    .filter(|t| t.name == name)
+                    .map(move |target| (package.as_str(), target))
+            })
+            .collect()
+    }
+
+    // Cargo discovers new targets even without a manifest edit. A namesake
+    // outside this row's package closure changes discovery and heavy hits.
+    fn fingerprint_targets(&self, row: &Row, fp: &mut Fingerprint) -> Result<()> {
+        let mut names = BTreeSet::new();
+        for id in row.tests.iter().filter_map(|k| BinaryId::parse(&k.binary)) {
+            if let Some(name) = id.integration {
+                names.insert(name);
+            } else if let Some(dir) = self.dirs.get(id.package) {
+                // A library's short name can differ from its package name.
+                names.extend(self.targets[dir].iter().map(|t| t.name.as_str()));
+            }
+        }
+        for name in names {
+            let owners = self
+                .named_targets(name)
+                .into_iter()
+                .map(|(pkg, target)| (pkg, &target.kind))
+                .collect::<Vec<_>>();
+            fp.add(
+                &format!("test targets named {name}"),
+                &serde_json::to_vec(&owners)?,
+            );
+        }
+        Ok(())
+    }
+
     pub fn fingerprint(&mut self, row: &Row, source: &Source) -> Result<Fingerprint> {
         let mut fp = Fingerprint(
             self.config
@@ -582,6 +620,7 @@ impl<'a> Workspace<'a> {
             }
         } else {
             fp.add("build", row.build().to_string().as_bytes());
+            self.fingerprint_targets(row, &mut fp)?;
         }
         fp.add("matrix row", row.text.as_bytes());
         fp.add("toolchain / OS / arch / nextest", &source.environment()?);

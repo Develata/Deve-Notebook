@@ -399,7 +399,11 @@ Each SHA-256 fingerprint covers the following inputs.
   path dependency or a local `[patch]` path blocks verification.
 - Every workspace member's manifest, the root manifest and lockfile,
   `rust-toolchain.toml`, the tool's manifest and lockfile and the row's
-  declared files. Command directories include tracked and non-ignored
+  declared files. The fingerprint for a Rust test includes the workspace
+  owners and kinds of targets sharing its short name. Unit tests conservatively
+  cover all short names in their package. An implicitly discovered target
+  can make a name ambiguous without changing any manifest.
+  Command directories include tracked and non-ignored
   untracked files recursively. Command file digests include Unix execute bits. Member manifests matter because Cargo can unify features.
 - The row's original TOML from its header to the next row or EOF, its own
   literal command or sorted test features and profile, OS, architecture, nextest version and
@@ -430,7 +434,10 @@ Each SHA-256 fingerprint covers the following inputs.
   appears, so use a fresh target directory for a guaranteed rebuild.
 
 Sorted names are length-framed and paired with fixed-size digests. After
-classifying tests and commands, the tool checks the inputs again per row. Changed
+classifying tests and commands, the tool compares the entire matrix with
+the bytes it linted. Any difference blocks passing results, including for a
+single selected row. Across separate invocations only the bound row's text
+enters its fingerprint. The tool checks the remaining inputs again per row. Changed
 inputs are named and prevent a pass for the affected rows. Failures keep
 their test diagnostics. An unrelated dirty-state change does not block reuse.
 Only the post-run comparison can exempt a newly created or modified

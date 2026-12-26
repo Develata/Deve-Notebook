@@ -344,6 +344,8 @@ pub fn inspect(
     let mut context = Execution {
         started,
         root,
+        input,
+        rows: &rows,
         target: &ws.target,
         ledger,
         source: &source,
@@ -402,6 +404,8 @@ impl Outcome {
 struct Execution<'a> {
     started: SystemTime,
     root: &'a Path,
+    input: &'a str,
+    rows: &'a [Row],
     target: &'a Path,
     ledger: Ledger,
     source: &'a Source,
@@ -416,17 +420,18 @@ impl Execution<'_> {
         report: &mut Report,
     ) -> Result<()> {
         let root = self.root;
-        let current = parse(&fs::read_to_string(path)?)?;
-        let mut after = Workspace::load(root, &current)?;
+        // Selection and lint depend on the entire matrix. Keep this check
+        // out of the stored key so unrelated edits between runs stay local.
+        if fs::read(path)? != self.input.as_bytes() {
+            return Err("input changed during check: matrix".into());
+        }
+        let mut after = Workspace::load(root, self.rows)?;
         let now = Source::read(root)?;
         for (jobs, _) in completed.iter_mut() {
             for job in jobs {
-                let changed = match current.iter().find(|row| row.id == job.row.id) {
-                    None => Some("matrix row removed".to_owned()),
-                    Some(row) => match after.fingerprint(row, &now) {
-                        Ok(fp) => job.before.changed(&fp, &after, row),
-                        Err(e) => Some(e.to_string()),
-                    },
+                let changed = match after.fingerprint(job.row, &now) {
+                    Ok(fp) => job.before.changed(&fp, &after, job.row),
+                    Err(e) => Some(e.to_string()),
                 };
                 if let Some(name) = changed {
                     let reason = format!("input changed during check: {name}");
