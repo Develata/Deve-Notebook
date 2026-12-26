@@ -1122,6 +1122,7 @@ They need fonts that every machine has. A small builder in the test code makes t
 - The rows and frames of each kind of block, with their places. For random documents the height that is known without a layout is the one with it.
 - Rows against a plain second implementation that tries every break, on random words, blanks, objects, directions and widths. The order against UAX 9 on single clusters.
 - **Queries,** `tests/query.rs`, on random texts and widths: every offset of a text has a caret. `Next` from the start meets every stop once, and `Previous` the same ones backwards. A `hit` on a caret gives its place. `Left` and `Right` undo each other, and without a change of direction they are `Previous` and `Next`. `Up` and `Down` go to the next row that has a stop.
+- **The words of the editor,** `tests/query.rs`: in the random documents every passage is the displayed lines between two hard ends, and the two places around each of its characters are stops of the caret. Eleven planted defects are caught (2026-12-26).
 - **The view,** `tests/view.rs`: after any edits, movements and changes of size and settings, what is on screen equals what a new view shows at that place, and every height that is known is the right one. One stamp has one set of answers, and an update without news keeps it.
 - A view without height gives the same answers as one that shows all, after one `prepare` for each question. Under its stamp no answer changes meanwhile.
 - A line that stays keeps its place to 1/64 while all else changes. The sequences B1, B2, B5 and B6.
@@ -1314,6 +1315,7 @@ Composition is not an input yet ("Open: composition"), so what it does to the fl
 - **A companion** equals the same block in `Preview`: its height, and what a `hit` finds at a hundred of its points.
 - **The time** against a plain second model over random clocks: at most one try in an interval, `next_update` is later than `now`, and a host that only follows `next_update` sees the last change after one call.
 - The sequences B3, B4, "A caret between the cells" and "Image B in the place of image A".
+- **Images that others bring in during a press:** 6,400 of them, 16 with each edit. The noted states stay as few as the entries of the store, and the one image that is there all the time keeps its size until the release. Three planted defects are caught (2026-12-26).
 - **Negative controls:** a script plants 129 defects one at a time (2026-12-25): in what is source, the tables, the store, what has a preview, its time and its place, the questions, and the pointer. All are caught. At first 22 were not. One stood in a rule that was not needed, which is gone. The others have a case now, and the random tests got wider: they type at the caret, make several changes before one update, and the twin gets edits and settings too.
 - `heavy_a_held_view_is_as_before` and `heavy_a_companion_is_the_block_by_itself` are for the acceptance, with 50,000 cases each. **Not run yet.**
 
@@ -1425,10 +1427,10 @@ not needed, which is gone.
 **Clips, checks, 2026-12-26 (D139).** `tests/pages/clip.rs` has a painter of
 its own, which knows only the text under "Painting" and makes a box of each
 glyph, path and image. With it every sheet on screen is, pixel by pixel,
-the sheet of `paint_page`, and nothing is painted in a gap: one text by
-hand and 60 random pages in one to three columns. The built-in painter
-does the same up to one row of tiny-skia's four rows of samples, since a
-sheet lies elsewhere on the surface. The tests failed before. Eight planted
+the sheet of `paint_page`, and nothing is painted in a gap: two texts by
+hand, one of them on sheets that touch, and 60 random pages in one to three
+columns. The built-in painter does the same up to one row of tiny-skia's four rows of samples, since a
+sheet lies elsewhere on the surface. The tests failed before. Nine planted
 defects are caught, two of them only since a case has a sheet that leaves the
 viewport on a larger surface. A clip in the background was not needed.
 

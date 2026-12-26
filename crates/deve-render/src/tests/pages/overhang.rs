@@ -100,7 +100,7 @@ fn the_visible_part_of_a_fraction_survives_scrolling_its_row_out_of_view() {
     assert!(mismatch.is_empty(), "wrong viewport crops: {mismatch:?}");
 }
 
-const TALL: &str = r"$$\def\tall{\smash{\rule[-3em]{0.5em}{7em}}}x\tall$$";
+pub(super) const TALL: &str = r"$$\def\tall{\smash{\rule[-3em]{0.5em}{7em}}}x\tall$$";
 
 /// The limit of the rule. The formula is laid out up to one screen from the
 /// window, and its ink is painted as long as it is.

@@ -1,7 +1,10 @@
 //! The ink of one sheet never reaches another, or the gap between them.
 
 use super::{Pane, after, by, caret, paper, pixels};
-use crate::{Color, Delta, DisplayList, Draw, Layer, Mode, Rect, Scroll, Segment, Size, raster};
+use crate::{
+    Color, Delta, DisplayList, Draw, Flow, Layer, Length, Margins, Mode, Paper, Rect, Scroll,
+    Segment, Size, raster,
+};
 use proptest::prelude::*;
 
 /// What a host's own painter makes of a list, knowing only its documentation. To
@@ -120,6 +123,36 @@ fn tall_ink_ends_at_the_edge_of_its_sheet() {
             pane.update(by(y));
             assert_apart(&pane);
         }
+    }
+}
+
+/// Sheets without a margin and without a gap: what leaves one is in the next.
+#[test]
+fn tall_ink_ends_where_the_next_sheet_begins() {
+    let none = Length::new(0.0).unwrap();
+    let margins = Margins {
+        top: none,
+        left: none,
+        right: none,
+        bottom: none,
+    };
+    let text = format!("q\n\n{}\n\nr\n\ns\n\nt", super::overhang::TALL);
+    for columns in [1, 2] {
+        let size = Size::new(100.0, 25.0).unwrap();
+        let mut pane = Pane::new(&text, Mode::Preview, 200.0, 150.0);
+        let paper = Paper::new(size, margins, columns, none, 1.0).unwrap();
+        pane.settings.flow = Flow::Pages(paper);
+        pane.update(Scroll::Keep);
+        pane.finish();
+        pane.update(Scroll::Keep);
+        let mut list = DisplayList::default();
+        pane.show().paint(&mut list);
+        let mut rules = list.rectangles().iter().map(|r| r.rect);
+        let rule = rules.find(|r| r.height > 60.0 && r.width < 12.0).unwrap();
+        let sheets: Vec<_> = pane.show().pages().map(|p| p.rect).collect();
+        let crossed = |s: &&Rect| rule.y < s.y + s.height && s.y < rule.y + rule.height;
+        assert!(sheets.iter().filter(crossed).count() > columns as usize);
+        assert_apart(&pane);
     }
 }
 
