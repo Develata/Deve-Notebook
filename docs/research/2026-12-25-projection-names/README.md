@@ -1,6 +1,6 @@
 # Which file is which document: a model of names
 
-**Result.** The rule of [`docs/work/3-names.md`](../../work/3-names.md#what-a-scan-finds) holds in all 10 exhaustive runs and in 80,000 random walks, half of them without identity. All 16 controls are caught, five of them the sequences of the second and third reviews of 2026-12-25.
+**Result.** The rule of [`docs/work/3-names.md`](../../work/3-names.md#what-a-scan-finds) holds in all 10 exhaustive runs and in 80,000 random walks, half of them without identity. All 16 controls and the one of the two names are caught, five of them the sequences of the second and third reviews of 2026-12-25.
 
 *Revised on 2026-12-27,* after the review of Phase 3's first code. The random walks had all been with identity. Without it, 37 of 24,000 failed, all by faults of the model and none of the rule in the spec: a file at the target of a publish counted as the document's own by its number alone, and two checks took a file for certainly one document's where another document had the same text. The spec now says the first in words.
 

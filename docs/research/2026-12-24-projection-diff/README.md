@@ -9,7 +9,7 @@
 
 *Revised on 2026-12-25 after three reviews.* The first: `diffs.py` found more changes than needed where a line break was replaced by a longer run of them, and `bases.py` is new. The second: a version counts as the last one if only saves lie between them, and that comes before the question which is nearest, in the text as it always did in the script; a deletion that comes back is measured on the characters; [three more small cases](#small-cases); and the limit of the comparison of breaks has a check. The third: a change of breaks alone is the smallest up to a distance of 10,000 in each gap, where before the work of the save cut in at about a third of that; and the marks are taken from the document after the save, not from the saved text alone.
 
-*Revised on 2026-12-27,* after the review of Phase 3's first code: [the work](#the-work) has two budgets in place of one, reading is not counted, a version that cannot be the nearest is not compared, and there are five more small cases. No share in the tables below changed.
+*Revised on 2026-12-27,* after the review of Phase 3's first code: [the work](#the-work) has two budgets in place of one, reading is not counted, a version that cannot be the nearest is not compared, and there are more small cases. No share in the tables below changed.
 
 Both scripts are models in Python. Nothing here is product code, and no times are given (D68): work is counted in steps of the search.
 
@@ -120,7 +120,8 @@ Each is a check in `bases.py`. `N` is the last version that the file held.
 | The same | an `X` in place of `q` | the same | the halves around the `X`, without a mark | "In a row" is meant in the document |
 | `abcd`, then `Sabcd` by a save, then `SabPcd` by the app | the last version | `abcdW` | `SabPcdW`, with two marks `Kept` | `Kept` is also for what a save brought |
 | One line of 32 characters | the same | another line, with a search of 50 steps at most | the new line | Used-up work against `N` does not make it asked |
-| The same, and the app had put its first four characters there | the last version | the same | asked | Used-up work for the older versions does |
+| The same with another line of the app's before it, which came later | the last version | the first line as it is, and the second anew | the saved text | The older version is not compared, since nothing of the app's goes |
+| One line of 32 characters, of which the app had added the first four | the last version | the same | asked | Used-up work for the older versions does |
 
 **Every small history:** all histories of two edits, each by the app or by a save, with `MAIN` at the last version or one edit ahead of it, and then one edit by a program that had loaded any of the three versions. From `a` 10,500, from `aa` 51,324, and from `a` with an insertion of two characters, where one byte in a row already shows a piece, 27,168. In that last kind the control fails: if the marks go by the saved text alone, a piece is gone without one.
 

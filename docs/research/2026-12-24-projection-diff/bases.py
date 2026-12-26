@@ -444,6 +444,9 @@ def small_cases():
     # The work. A passage is written anew, beyond what a search may take: an edit of N, since nothing came back or went
     old, new = "the quick brown fox jumps over it", "pack my box with five dozen jugs"
     assert case([(old, app)], old, new, w=50) == (new, 0)
+    # The same if the app has written elsewhere since: nothing of that goes, so no older version is compared
+    since = "Written by the app since. "
+    assert case([(since + old, app), (old, app)], since + old, since + new, w=50) == (since + new, 0)
     # The same where something of the app's goes, so that older versions count: asked
     assert case([(old, app), (old[4:], app)], old, new, w=50) == ("too much work", 0)
     # No version is compared if only saves came to the file: whichever is the nearest counts as N
