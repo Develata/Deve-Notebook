@@ -14,10 +14,12 @@ external evidence. Rows planned before D86 stay, and no existing row is
 deleted or merged (D89).
 
 Keep `docs/acceptance/row-ids.txt` under version control beside the
-production matrix (D133). Add each new ID by hand, one per line in
-strictly increasing order. Lint checks both directions, including when
+production matrix (D133, D146). Add each new row by hand as `<id> <state>`,
+one per line in strictly increasing ID order. Change a state deliberately
+in both files. Lint checks both directions, including when
 the production path is supplied explicitly. It names a vanished row
-(`missing_row`) or an unlisted ID (`unlisted_row`). The tool never
+(`missing_row`), an unlisted ID (`unlisted_row`) or mismatched states
+(`row_state`), including a downgrade from required to planned. The tool never
 updates the list. Independent fixtures need no inventory.
 
 ## Schema

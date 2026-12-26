@@ -23,12 +23,17 @@ fn production_id_inventory_is_tracked_sorted_and_exact_in_both_directions() {
     let matrix = root.join(PRODUCTION);
     fs::write(&matrix, VALID).unwrap();
     let file = "docs/acceptance/row-ids.txt";
-    let inventory = "conditional_shell\nfuture_script\nrequired_script\nverified_shape\n";
+    let inventory = "conditional_shell conditional\nfuture_script planned\nrequired_script required\nverified_shape required\n";
     let errors = |input: &str| {
         lint(input, &root, &matrix)
             .findings
             .into_iter()
-            .filter(|f| matches!(f.code, "row_inventory" | "missing_row" | "unlisted_row"))
+            .filter(|f| {
+                matches!(
+                    f.code,
+                    "row_inventory" | "missing_row" | "unlisted_row" | "row_state"
+                )
+            })
             .map(|f| (f.code, f.message))
             .collect::<Vec<_>>()
     };
@@ -37,6 +42,28 @@ fn production_id_inventory_is_tracked_sorted_and_exact_in_both_directions() {
     assert_eq!(errors(VALID)[0].0, "row_inventory"); // untracked
     crate::git(&root, &["add", "--", file]).unwrap();
     assert!(errors(VALID).is_empty());
+    for (id, old, new) in [
+        ("required_script", "required", "planned"),
+        ("future_script", "planned", "required"),
+        ("conditional_shell", "conditional", "planned"),
+    ] {
+        let (head, tail) = VALID.split_once(id).unwrap();
+        let edit = tail.replacen(
+            &format!("state = \"{old}\""),
+            &format!("state = \"{new}\""),
+            1,
+        );
+        let differences = errors(&format!("{head}{id}{edit}"));
+        assert_eq!(differences.len(), 1, "{differences:?}");
+        let (code, message) = &differences[0];
+        assert_eq!(*code, "row_state");
+        assert!(
+            message.contains(id)
+                && message.contains(&format!("matrix {new}"))
+                && message.contains(&format!("row-ids.txt {old}")),
+            "{message}"
+        );
+    }
     let changed = errors(&changed("verified_shape", "another_shape"));
     assert_eq!(changed.len(), 2);
     for (code, name) in [
@@ -60,7 +87,14 @@ fn production_id_inventory_is_tracked_sorted_and_exact_in_both_directions() {
     assert_eq!(lost.len(), 1);
     assert_eq!(lost[0].0, "missing_row");
     assert!(lost[0].1.contains("verified_shape"));
-    for bad in ["future_script", "not an id", ""] {
+    for bad in [
+        "verified_shape planned",
+        "z wrong",
+        "z required extra",
+        "z  planned",
+        "z",
+        "",
+    ] {
         write(&format!("{inventory}{bad}\n"));
         assert!(
             errors(VALID)
@@ -69,8 +103,8 @@ fn production_id_inventory_is_tracked_sorted_and_exact_in_both_directions() {
         );
     }
     write(&inventory.replace(
-        "conditional_shell\nfuture_script",
-        "future_script\nconditional_shell",
+        "conditional_shell conditional\nfuture_script planned",
+        "future_script planned\nconditional_shell conditional",
     ));
     assert_eq!(errors(VALID)[0].0, "row_inventory");
     fs::remove_file(root.join(file)).unwrap();

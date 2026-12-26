@@ -144,7 +144,7 @@ pub fn lint(input: &str, repo: &Path, matrix: &Path) -> Report {
         }
     };
     let mut artifacts = BTreeSet::new();
-    let mut ids = BTreeSet::new();
+    let mut ids = BTreeMap::new();
     for (index, row) in rows.iter().enumerate() {
         let indexed = format!("flows[{}]", index + 1);
         let Some(table) = row.as_table() else {
@@ -158,9 +158,13 @@ pub fn lint(input: &str, repo: &Path, matrix: &Path) -> Report {
         let mut flow = Fields::new(table, &location, &mut report);
         flow.reject_unknown(FLOW_FIELDS);
         if let Some(id) = flow.string("id", true) {
+            let state = table
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("<missing>");
             if !valid_id(id) {
                 flow.add("invalid_id", format!("id {id:?} must match [a-z0-9_]+"));
-            } else if !ids.insert(id) {
+            } else if ids.insert(id, state).is_some() {
                 flow.add("duplicate_id", format!("duplicate id {id:?}"));
             }
         }
@@ -274,7 +278,7 @@ pub fn lint(input: &str, repo: &Path, matrix: &Path) -> Report {
         );
     }
     if sources.production() {
-        check_ids(&ids, &mut sources, &mut report);
+        check_ids(ids, &mut sources, &mut report);
     }
     obligations::check(
         document.get("obligations"),
@@ -285,7 +289,7 @@ pub fn lint(input: &str, repo: &Path, matrix: &Path) -> Report {
     report
 }
 
-fn check_ids(ids: &BTreeSet<&str>, sources: &mut Sources<'_>, report: &mut Report) {
+fn check_ids(mut ids: BTreeMap<&str, &str>, sources: &mut Sources<'_>, report: &mut Report) {
     let text = match sources.row_ids() {
         Ok(text) => text,
         Err(error) => {
@@ -293,26 +297,34 @@ fn check_ids(ids: &BTreeSet<&str>, sources: &mut Sources<'_>, report: &mut Repor
             return;
         }
     };
-    let mut expected = BTreeSet::new();
-    for id in text.lines() {
-        if !valid_id(id) || expected.last().is_some_and(|last| *last >= id) {
+    let mut last = "";
+    for line in text.lines() {
+        let (id, state) = line.split_once(' ').unwrap_or_default();
+        if !valid_id(id) || !STATES.contains(&state) || last >= id {
             report.add("row_inventory", "matrix",
-                format!("row-ids.txt requires one ID per line in strictly increasing order, found {id:?}"));
+                format!("row-ids.txt requires <id> <state> in strictly increasing ID order, found {line:?}"));
+            continue;
         }
-        expected.insert(id);
+        last = id;
+        match ids.remove(id) {
+            None => report.add(
+                "missing_row",
+                "row-ids.txt",
+                format!("missing matrix row {id:?} (row-ids.txt {state})"),
+            ),
+            Some(actual) if actual != state => report.add(
+                "row_state",
+                id,
+                format!("{id}: matrix {actual}, row-ids.txt {state}"),
+            ),
+            Some(_) => {}
+        }
     }
-    for id in expected.difference(ids) {
-        report.add(
-            "missing_row",
-            "row-ids.txt",
-            format!("missing matrix row {id:?}"),
-        );
-    }
-    for id in ids.difference(&expected) {
+    for (id, state) in ids {
         report.add(
             "unlisted_row",
             id,
-            format!("matrix row {id:?} missing from row-ids.txt"),
+            format!("{id}: matrix {state}, missing from row-ids.txt"),
         );
     }
 }
