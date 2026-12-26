@@ -248,6 +248,23 @@ fn missing_bash_blocks_execution() {
 }
 
 #[test]
+fn command_rows_cannot_reuse_junit_records() {
+    let f = commands("command-kind");
+    f.write("flows.toml", &COMMANDS.replace("first.json", "report.xml"));
+    f.run(FIRST, true, false);
+    let path = f.records().pop().unwrap();
+    let record = fs::read_to_string(&path).unwrap();
+    fs::write(
+        path,
+        super::resign(&record.replace("command_sha256", "junit_sha256")),
+    )
+    .unwrap();
+    let row = &f.run(FIRST, false, false)["rows"][0];
+    assert_eq!(row["invalid_record"], true);
+    assert_eq!(row["status"], "RAN PASS");
+}
+
+#[test]
 fn corrupted_command_evidence_requires_a_fresh_run() {
     let f = commands("command-invalid");
     f.run(&["check"], true, false);

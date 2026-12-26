@@ -862,6 +862,57 @@ fn failure_is_local_and_does_not_publish_corruption_reruns() {
 }
 
 #[test]
+fn shared_junit_is_verified_against_each_record_before_reuse() {
+    let f = Fixture::new("shared-junit");
+    f.run(&["check"], true, false);
+    let first: Value = serde_json::from_slice(&fs::read(&f.records()[0]).unwrap()).unwrap();
+    let report = Path::new(first["report"].as_str().unwrap());
+    let saved = fs::read(report).unwrap();
+    for bytes in [&[][..], &[saved.as_slice(), b"\n"].concat()] {
+        fs::write(report, bytes).unwrap();
+        let rerun = f.run(&["check"], false, false);
+        assert_eq!(rerun["findings"].as_array().unwrap().len(), 2);
+        for row in rerun["rows"].as_array().unwrap() {
+            assert_eq!(row["status"], "RAN PASS");
+            assert_eq!(row["invalid_record"], true);
+        }
+    }
+    f.run(&["check", "--no-reuse"], true, false);
+    let hit = f.run(&["check"], true, false);
+    for row in hit["rows"].as_array().unwrap() {
+        assert_eq!(row["status"], "REUSED PASS");
+    }
+}
+
+// Preserve the exact field order of a valid ledger record, including its checksum.
+fn resign(record: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let (body, _) = record.rsplit_once(r#""checksum":""#).unwrap();
+    let empty = format!(r#"{body}"checksum":""}}"#);
+    format!(r#"{body}"checksum":"{:x}"}}"#, Sha256::digest(empty))
+}
+
+#[test]
+fn mismatched_evidence_cannot_borrow_a_shared_digest() {
+    let f = Fixture::new("wrong-evidence");
+    f.run(&["check"], true, false);
+    let path = f.records().pop().unwrap();
+    let original = fs::read_to_string(&path).unwrap();
+    let record = serde_json::from_str::<Value>(&original).unwrap();
+    assert_eq!(resign(&original), original);
+    for changed in [
+        original.replace("junit_sha256", "command_sha256"),
+        original.replace(record["junit_sha256"].as_str().unwrap(), &"a".repeat(64)),
+    ] {
+        fs::write(&path, resign(&changed)).unwrap();
+        let rerun = f.run(&["check"], false, false);
+        assert_eq!(rerun["rows"][0]["invalid_record"], true);
+        assert_eq!(rerun["rows"][0]["status"], "RAN PASS");
+        assert_eq!(rerun["rows"][1]["status"], "REUSED PASS");
+    }
+}
+
+#[test]
 fn input_changes_force_execution_and_keep_eight() {
     let f = Fixture::new("inputs");
     let check = || f.run(&["check", "--row", "first"], true, false)["rows"][0]["status"].clone();

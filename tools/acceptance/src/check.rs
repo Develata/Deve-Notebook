@@ -341,11 +341,11 @@ pub fn inspect(
         }
     }
     let mut completed = Vec::new();
-    let context = Execution {
+    let mut context = Execution {
         started,
         root,
         target: &ws.target,
-        ledger: &ledger,
+        ledger,
         source: &source,
         no_reuse: opts.no_reuse,
     };
@@ -403,7 +403,7 @@ struct Execution<'a> {
     started: SystemTime,
     root: &'a Path,
     target: &'a Path,
-    ledger: &'a Ledger,
+    ledger: Ledger,
     source: &'a Source,
     no_reuse: bool,
 }
@@ -451,7 +451,7 @@ impl Execution<'_> {
         let Self {
             root,
             source,
-            ledger,
+            ref ledger,
             ..
         } = *self;
         if let Err(error) = self.recheck_inputs(path, completed, report) {
@@ -505,7 +505,7 @@ impl Execution<'_> {
         let Self {
             root,
             source,
-            ledger,
+            ref ledger,
             ..
         } = *self;
         // Always revoke the fingerprint captured before execution, including
@@ -552,7 +552,7 @@ impl Execution<'_> {
         nextest::prune(self.target, self.started, &ledger.reports()?)
     }
 
-    fn lookup(&self, jobs: &mut [Job], report: &mut Report) -> Result<()> {
+    fn lookup(&mut self, jobs: &mut [Job], report: &mut Report) -> Result<()> {
         if !self.no_reuse {
             let _lock = self.ledger.lock()?;
             for Job { row, result, .. } in jobs.iter_mut() {
@@ -563,11 +563,10 @@ impl Execution<'_> {
                 {
                     continue;
                 }
-                match self.ledger.read(
-                    &row.id,
-                    result.fingerprint.as_deref().unwrap(),
-                    self.source,
-                )? {
+                match self
+                    .ledger
+                    .read(row, result.fingerprint.as_deref().unwrap(), self.source)?
+                {
                     Lookup::Hit(origin, dirty) => {
                         result.resolved = true;
                         result.status = "REUSED PASS";
@@ -591,7 +590,7 @@ impl Execution<'_> {
         Ok(())
     }
 
-    fn execute_commands(&self, jobs: &mut [Job], report: &mut Report) -> Result<()> {
+    fn execute_commands(&mut self, jobs: &mut [Job], report: &mut Report) -> Result<()> {
         self.lookup(jobs, report)?;
         for job in jobs {
             let result = &mut job.result;
@@ -643,7 +642,7 @@ impl Execution<'_> {
     }
 
     fn execute(
-        &self,
+        &mut self,
         build: &Build,
         jobs: &mut Vec<Job>,
         report: &mut Report,

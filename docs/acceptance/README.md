@@ -453,8 +453,11 @@ report each passing row can publish even if a different row failed. Each
 record is published by temporary file and rename. A shared ledger failure blocks
 the run. Records include
 the origin, environment, fingerprint, JUnit or command artifact path
-and SHA-256, Unix time in nanoseconds and a checksum. A command hit requires
-the original artifact digest. A run with another fingerprint at the same
+and SHA-256, Unix time in nanoseconds and a checksum. Reuse requires the
+evidence type bound by the row and the original digest. During one check
+the tool reads a shared JUnit report once, comparing its actual SHA-256
+with each record independently. Only commands can supersede an artifact.
+A command run with another fingerprint at the same
 artifact path supersedes that evidence and forces a miss. Retention keeps the
 newest eight records per row and the newest eight marked, completed report
 directories per target plus those referenced by retained records.
@@ -463,7 +466,7 @@ pruned once no running check holds its ownership lock.
 A different environment is a miss, and so is a record whose cited report or
 command artifact no longer exists, for example because its worktree was
 removed (D95): the row runs again. A malformed or inconsistent record,
-including one whose command artifact holds something else, is `INVALID`. The
+including a changed JUnit report or a mismatched evidence type, is `INVALID`. The
 row runs and the finding keeps the command red. Replace it with a successful
 `--no-reuse` run.
 

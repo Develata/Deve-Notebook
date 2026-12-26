@@ -1,16 +1,17 @@
-use crate::{Result, environment, git, nextest, output};
+use crate::{Result, check::Row, environment, git, nextest, output};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     env,
     fs::{self, File},
-    io::{ErrorKind, Write},
+    io::{self, ErrorKind, Write},
     path::{Path, PathBuf},
     time::SystemTime,
 };
 
 #[derive(Serialize, Deserialize, PartialEq, Eq, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct Source {
     pub commit: String,
     pub dirty: bool,
@@ -66,11 +67,11 @@ impl Record {
         Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(self)?)))
     }
 
-    fn matches(&mut self, id: &str, fp: &str, source: &Source) -> Result<bool> {
+    fn matches(&mut self, row: &Row, fp: &str, source: &Source) -> Result<bool> {
         let checksum = std::mem::take(&mut self.checksum);
         let s = &self.source;
         Ok(self.digest()? == checksum
-            && self.row == id
+            && self.row == row.id
             && self.fingerprint == fp
             && s.toolchain == source.toolchain
             && s.os == source.os
@@ -78,13 +79,15 @@ impl Record {
             && s.nextest == source.nextest
             && matches!(s.commit.len(), 40 | 64)
             && s.commit.bytes().all(|c| c.is_ascii_hexdigit())
-            && match (&self.junit_sha256, &self.command_sha256) {
-                (Some(sha), None) => {
+            && match (&self.junit_sha256, &self.command_sha256, row.command()) {
+                (Some(sha), None, None) => {
                     self.report.file_name().is_some_and(|f| f == "report.xml")
                         && sha.len() == 64
                         && sha.bytes().all(|c| c.is_ascii_hexdigit())
                 }
-                (None, Some(_)) => true,
+                (None, Some(sha), Some(_)) => {
+                    sha.len() == 64 && sha.bytes().all(|c| c.is_ascii_hexdigit())
+                }
                 _ => false,
             }
             && self.unix_ns > 0)
@@ -101,7 +104,35 @@ pub enum Lookup {
     Invalid,
     Hit(String, bool),
 }
-pub struct Ledger(PathBuf);
+pub struct Ledger {
+    dir: PathBuf,
+    // One ledger per check. Cache the observed digest (or read failure),
+    // never a verdict: each row has its own expected digest.
+    junit: BTreeMap<PathBuf, io::Result<String>>,
+}
+
+fn regular_file(path: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(path)?.is_file() {
+        Ok(())
+    } else {
+        Err(io::Error::other("expected a regular report"))
+    }
+}
+
+fn junit_digest(path: &Path) -> io::Result<String> {
+    regular_file(path)?;
+    let mut hash = Sha256::new();
+    io::copy(&mut File::open(path)?, &mut hash)?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+fn read_failure(error: &io::Error) -> Lookup {
+    // A lost report requires another run without a finding (D95).
+    match error.kind() {
+        ErrorKind::NotFound | ErrorKind::NotADirectory => Lookup::Missing,
+        _ => Lookup::Invalid,
+    }
+}
 
 pub struct Pending {
     temp: PathBuf,
@@ -133,7 +164,10 @@ impl Ledger {
         )?;
         let dir = Path::new(common.trim_end()).join("deve/acceptance-ledger");
         fs::create_dir_all(&dir)?;
-        Ok(Self(dir))
+        Ok(Self {
+            dir,
+            junit: BTreeMap::new(),
+        })
     }
 
     pub fn lock(&self) -> Result<File> {
@@ -142,42 +176,45 @@ impl Ledger {
             .write(true)
             .create(true)
             .truncate(false)
-            .open(self.0.join("lock"))?;
+            .open(self.dir.join("lock"))?;
         file.lock()?;
         Ok(file)
     }
 
     pub fn revoke(&self, id: &str, fp: &str) -> Result<()> {
-        match fs::remove_file(self.0.join(id).join(format!("{fp}.json"))) {
+        match fs::remove_file(self.dir.join(id).join(format!("{fp}.json"))) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e.into()),
         }
     }
 
-    pub fn read(&self, id: &str, fp: &str, source: &Source) -> Result<Lookup> {
-        let path = self.0.join(id).join(format!("{fp}.json"));
+    pub fn read(&mut self, row: &Row, fp: &str, source: &Source) -> Result<Lookup> {
+        let path = self.dir.join(&row.id).join(format!("{fp}.json"));
         let data = match fs::read(path) {
             Ok(data) => data,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Lookup::Missing),
             Err(e) => return Err(e.into()),
         };
         if let Ok(mut record) = serde_json::from_slice::<Record>(&data)
-            && record.matches(id, fp, source)?
+            && record.matches(row, fp, source)?
         {
-            // The worktree that held the report can be gone. Nothing vouches
-            // for the pass any more, so the row runs again (D95).
-            match fs::metadata(&record.report) {
-                Ok(found) if found.is_file() => {}
-                Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-                    return Ok(Lookup::Missing);
+            if let Some(expected) = record.junit_sha256 {
+                let observed = self
+                    .junit
+                    .entry(record.report)
+                    .or_insert_with_key(|path| junit_digest(path));
+                match observed {
+                    Ok(digest) if *digest == expected => {}
+                    Ok(_) => return Ok(Lookup::Invalid),
+                    Err(error) => return Ok(read_failure(error)),
                 }
-                _ => return Ok(Lookup::Invalid),
-            }
-            if let Some(expected) = record.command_sha256 {
-                let Ok(bytes) = fs::read(&record.report) else {
-                    return Ok(Lookup::Invalid);
-                };
+            } else if let Some(expected) = record.command_sha256 {
+                let bytes =
+                    match regular_file(&record.report).and_then(|()| fs::read(&record.report)) {
+                        Ok(bytes) => bytes,
+                        Err(e) => return Ok(read_failure(&e)),
+                    };
                 if format!("{:x}", Sha256::digest(&bytes)) != expected {
                     // A fixed artifact path can be superseded by a run with
                     // other inputs at the same source SHA. Never reuse it.
@@ -200,7 +237,7 @@ impl Ledger {
     // after many runs of other rows in the same target directory.
     pub fn reports(&self) -> Result<BTreeSet<PathBuf>> {
         let mut retained = BTreeSet::new();
-        for entry in fs::read_dir(&self.0)? {
+        for entry in fs::read_dir(&self.dir)? {
             let entry = entry?;
             if !entry.file_type()?.is_dir() {
                 continue;
@@ -225,7 +262,7 @@ impl Ledger {
         source: &Source,
         evidence: Evidence<'_>,
     ) -> Result<Pending> {
-        let dir = self.0.join(id);
+        let dir = self.dir.join(id);
         fs::create_dir_all(&dir)?;
         let unix_ns = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)?
