@@ -78,7 +78,8 @@ class Replica:
                 if self.kept[d].op.branch == body.branch:
                     tips.discard(d)
 
-    def put(self, frame: Copy) -> Outcome:
+    def _copy_result(self, frame):
+        """A copy refusal, a duplicate, or a new body to judge."""
         op = frame.op
         if op.rules not in self.versions or frame.signature <= 0:
             return Outcome.REFUSED
@@ -86,7 +87,25 @@ class Replica:
             if self.kept[op.id].op != op:
                 raise ValueError("two symbolic bodies share a name")
             return Outcome.DUPLICATE
+        return None
 
+    def _judge(self, body):
+        if any(self.state.get(d) == Outcome.REJECTED for d in body.deps):
+            return Outcome.REJECTED
+        if any(d not in self.heights for d in body.deps):
+            return Outcome.PARKED
+        if any(self.kept[d].op.rules > body.rules for d in body.deps):
+            return Outcome.REJECTED
+        return Outcome.ADMITTED
+
+    def preview(self, frame: Copy) -> Outcome:
+        """Non-publishing check at the writer, on the very same state."""
+        return self._copy_result(frame) or self._judge(frame.op)
+
+    def put(self, frame: Copy) -> Outcome:
+        if (result := self._copy_result(frame)) is not None:
+            return result
+        op = frame.op
         self.kept[op.id] = frame
         self.pending.add(op.id)
         for dep in op.deps:
@@ -97,14 +116,8 @@ class Replica:
             if self.state.get(key) in (Outcome.ADMITTED, Outcome.REJECTED):
                 continue
             body = self.kept[key].op
-            if any(self.state.get(d) == Outcome.REJECTED for d in body.deps):
-                state = Outcome.REJECTED
-            elif any(d not in self.heights for d in body.deps):
-                state = Outcome.PARKED
-            elif any(self.kept[d].op.rules > body.rules for d in body.deps):
-                state = Outcome.REJECTED
-            else:
-                state = Outcome.ADMITTED
+            state = self._judge(body)
+            if state == Outcome.ADMITTED:
                 self._admit(body)
             self.state[key] = state
             if state != Outcome.PARKED:

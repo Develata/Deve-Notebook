@@ -292,7 +292,7 @@ that inequality. Independent per-document sends or a merge by local
    unrecorded failure cannot fill a slot. Recheck heads for admission
    separately. Report unresolved versions, holds or other admission
    gaps. A completed record transfer promises neither admission nor an
-   archive receipt.
+   archive receipt. A pass with a deferral (§7) is incomplete.
 
 **Candidate proof.** C is already recorded. In each exact page the
 records already present and the checked requested originals cover the
@@ -304,7 +304,7 @@ applies to all eligible predecessors still needed.
 **Missing dependencies.** Drop the separate gap question from this
 protocol. For any missing ID that a source could answer positively,
 `x ∈ T \ R`, so `x ∉ C` and its DAG cannot be skipped. It is already
-served by this transfer. An unavailable ID stays open. Keep the explicit
+offered by this transfer. An unavailable or deferred ID stays open. Keep the explicit
 question in the signed [B5 §F rules-version fixture](1b-b5.md) and the
 baseline model (see the [fixture study](../research/2026-11-24-b5-fixture-model.md)).
 Test `n2/n3`, isolated `n5` and the negative peer on
@@ -480,12 +480,29 @@ No in-session retries. Zero counts close empty sequences explicitly.
      lengths, part order and ledger-computed IDs against selected slots
      before dispatch. Apply the staged page in slices below.
    * ← `Recorded(page)` citing Page only after every slot is durable, also
-     on empty Want. Release page storage. Wait for the next Ready.
+     on empty Want. If a slot could not be stored under
+     [the pending rule](#a-full-pool-must-still-accept-repairs), send
+     ← `Deferred(page,mask)` instead. Set bits only for withheld selected
+     slots and at least one. Require every other slot durable. This
+     reply advances the page scan only. Remember any deferral through
+     End even if a later page succeeds. Release page storage in either
+     case. Wait for the next Ready.
 5. **Finish.** → `End(pages,slots)` must match Plan and actual counts,
-   including zeros. Recheck source heads locally for the cut. Return
-   ← `Done(position,states,headGap?)` citing End. Only a matching Done
-   advances the source. Drop the plan and release comparison scratch
-   after its last lane. Retain the position until the next Done.
+   including zeros. With no deferral, recheck source heads locally for
+   the cut. Return ← `Done(position,states,headGap?)` citing End.
+   Only a matching Done advances the source. Drop the plan and release
+   comparison scratch after its last lane. Retain the position until
+   the next Done.
+   * On any deferral require ← `Incomplete(position)` citing End. Keep
+     the previous position, if any. Report a pending limit locally.
+     Start no new live plan. Finish the reverse cut or its outstanding
+     row so a short direction cannot repeatedly interrupt a longer one.
+     The endpoint issuing Incomplete also originates those reverse
+     plans and stops starting rows before sending it. Ordered delivery
+     identifies any outstanding plan. Both initial cuts must still run.
+     After both replies retire the link. Reconnect automatically with
+     capped backoff and compare from the ledgers. A permanent gap can
+     repeat, so retain backoff across such reconnects.
 6. **Follow.** Read §1's next validated row and go straight to Transfer,
    exact only. At tip, wait on the already registered watch, rechecking
    the latest value before sleeping. Coalesce wakes, never rows. Wake on
@@ -646,15 +663,71 @@ Reduce budgets on a miss. Their costs and RSS remain unmeasured here.
   rolling handshake interval across peers. Back off after Busy or 503.
   A fresh comparison can repeat full scans.
 
-### Pending originals
+### A full pool must still accept repairs
 
-- Propose a repository cap on all `pending_frames` including rejections,
-  1,024 records and 32 MiB of frame bytes (P6 page and delivery cache).
-  Count on open, update by committed table deltas. Before each slice
-  reserve its worst new count and bytes, shorten to fit or abort Limit
-  before dispatch. No expiry or deletion. A full pool can block even
-  the parent that would empty it until local progress or a manual raise.
-  Admitted history, index costs and fixpoint time remain outside this cap.
+Estimate an ordinary repository limit of 1,024 records and 32 MiB of
+original frame bytes in `pending_frames`. Count **all** rows, including
+held and terminal rejections. Recount on open, update from committed
+deltas on every path, and preserve pre-existing excess. The rules in S1
+§§2, 5–6 require the original, its first verified signature and its state
+to survive. Do not evict it, expire it or roll back a delivery.
+
+Reserve **one incoming frame at the writer outside the pending quota**.
+Use the staged page through the visit. The largest v1 original
+fits that page. Use the reserve only to judge and deliver one repair. No extra
+parked row can occupy it between visits.
+
+1. Take the longest prefix fitting the normal slice limits whose
+   worst possible additions fit both remaining quotas. Deliver it as
+   usual. Recompute from the committed state after each slice.
+2. If even the first frame does not fit, always let it through the
+   reserve **alone**. Under the sole writer, prepare that frame with
+   the ledger's own copy checks and B5 judgment, without publishing.
+   If it admits, dispatch it regardless of either quota. This includes
+   a parent that frees nothing yet and an ancestor absent from
+   `waiting`. A valid duplicate also passes. A bad copy or early
+   rejection takes the ordinary failure path. Never trust the peer's
+   claim about an ID, dependency or outcome.
+3. Only if a fresh frame would itself occupy a new pending row that
+   cannot fit, decline that input **before** S1 delivery. Keep a bit
+   in this page, advance past that slot and continue, including later
+   pages. No state of this frame has changed. Its source keeps it.
+   Any later attempt judges it afresh. A record already there is never
+   deferred. Wake-ups can move pending rows to admitted or change their
+   state in place. They cannot increase the pending count or frame bytes.
+
+The required ledger interface is a non-publishing preparation and
+conditional dispatch with no intervening writer. Share the existing
+judgment and use at most one delivery transaction per visit. Never
+retain trial effects in replicas, caches, holds, indexes or events.
+The current [slice](../../crates/deve-ledger/src/store/mod.rs) bounds
+work by frames, bytes and a soft clock. It supplies no such preparation.
+This is a proposal for a reviewed extension. No new table, peer cursor,
+change to B5 outcomes or change to the signed transaction rule.
+
+**Why the reserve is reusable.** A ready new admission goes directly
+to `dag_log`. Its fixpoint can only reduce pending occupancy. A duplicate
+adds nothing. The earlier rule could refuse a full pool's last missing
+parent forever. A separate permanent slot alone would fill on a parent
+missing its own parent. On a long enough chain received newest first,
+no finite reserve can store every unready body on its first arrival.
+The reserve guarantees a turn for each such body and immediate passage
+for every usable repair. Durable storage of an unresolved excess body
+needs a later offer.
+
+**Candidate progress argument.** Fix a finite dependency-closed set of
+valid originals within support and replica limits. Assume a settled
+fixpoint, no losses, adequate resources and repeated fair offers of every
+missing original. Consider any complete pass in any order. A minimal
+member outside A at the start has all dependencies admitted. It cannot
+already be recorded, since the fixpoint would admit it. It therefore
+admits on its turn or has admitted earlier. This holds simultaneously
+for all such minima even with unrelated permanent rejections filling
+the pool. Hence a nonempty difference shrinks per pass and clears in
+at most the initial number missing. In §5 order each predecessor is
+already admitted on arrival, so one pass suffices under those assumptions.
+Version holes, holds, unavailable history and interrupted passes are
+outside this argument. An incomplete attempt makes no cover claim.
 
 ## Owner decisions
 
@@ -672,10 +745,8 @@ and A5 is unchanged.
    original frames, record states, membership and ordered row visits,
    plus pending accounting? Keep redb inside the ledger. Approve factoring
    P6 helpers at the host boundary without changing its wire?
-2. Accept that a full pending pool can block repair? Prefer explicit Limit
-   with manual raise over changing S1 delivery. Keep D50 pending separate
-   review of a root revocation missing dependencies. Authority policy,
-   multi-repository serving and display time remain separate.
+2. Permit the ledger preparation in §7, with an outside repair turn
+   and explicit deferral only for excess pending growth?
 3. **Before serving others**, require D114(3)'s container starts with
    12,000 ops × 12,000 undos, linear and forked. Bound work per load in
    graph visits and decide how to refuse excess before taking the history.

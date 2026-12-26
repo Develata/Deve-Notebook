@@ -1,7 +1,7 @@
 """Interruptible duplex trace for the unsigned session draft.
 
 One step delivers one logical message (including credit), or commits one
-writer slice. No bytes, clocks or speculative writes. Discovery is the joint
+writer visit. No bytes, clocks or speculative writes. Discovery is the joint
 oracle already checked by test_comparison: emit its questions and answers
 from the two frozen cuts. Only page requests consult current durable records.
 """
@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from discovery import GROUPS, digests, target_key
 from exchange import Stop, context
 from live import Follow, Reset, Window
-from replica import Outcome
 
 
 @dataclass(frozen=True)
@@ -71,6 +70,8 @@ class Session:
         self.window = window
         self.slice_frames = slice_frames
         self.turn = 0
+        self.draining = False
+        self.finished = set()
         self.follow = ()
         self.lanes = tuple(self._credited(i) for i in range(2))
 
@@ -96,6 +97,8 @@ class Session:
         while True:
             x = link.active
             if x is None:
+                if self.draining:
+                    return
                 x = link.next_commit()
                 if x is None:
                     yield None
@@ -123,18 +126,25 @@ class Session:
                 # No partial assembly is visible to the writer. A completed
                 # slice, including wake-ups, feeds the opposite live log.
                 frames = x.checked_frames(answer)
-                for start in range(0, len(frames), self.slice_frames):
-                    batch = frames[start:start + self.slice_frames]
-                    if Outcome.REFUSED in sink.commit(*batch):
-                        raise Stop("copy refused")
-                    yield "transaction", tuple(f.op.id for f in batch)
-                x.record_page(request)
+                holes = set()
+                for action, value in sink.pending.receive(sink, frames, self.slice_frames):
+                    if action == "withheld":
+                        holes.add(value)
+                    yield action, value
+                x.advance(request, holes)
                 del answer, frames, request
                 pool.release(self.ticket)
-                yield "recorded", number
-            if not x.done:
+                if holes:
+                    yield "deferred", (number, tuple(k in holes for k in ids))
+                else:
+                    yield "recorded", number
+            if not x.scanned:
                 raise Stop("short transfer")
             yield "end", len(pages)
+            if x.incomplete:
+                self.draining = True
+                yield "incomplete", link.target
+                return
             link.finish(x)
             del x, pages
             yield "done", link.cursor
@@ -146,10 +156,13 @@ class Session:
                 yield None
                 continue
             kind, value = action
-            if kind == "transaction":
+            if kind in ("transaction", "withheld"):
                 yield Step(i, kind, value)
                 continue
-            reply = kind in ("diff", "have", "hint", "queued", "ready", "want", "recorded", "done")
+            reply = kind in (
+                "diff", "have", "hint", "queued", "ready", "want",
+                "recorded", "deferred", "incomplete", "done",
+            )
             credit = windows[reply]
             size = 1 + (value[1] if kind == "part" else 0)
             n = credit.send(bytes(size))
@@ -169,9 +182,17 @@ class Session:
             for _ in self.lanes:
                 i = self.turn
                 self.turn = 1 - i
-                event = next(self.lanes[i])
+                try:
+                    event = next(self.lanes[i])
+                except StopIteration:
+                    self.finished.add(i)
+                    continue
                 if event is not None:
                     return event
+            if len(self.finished) == len(self.lanes):
+                # Neither lane starts a new unit after Incomplete. Let
+                # the other's cut/current row finish before reconnecting.
+                raise Reset("deferred pending record")
             return None
         except Stop:
             self.close("abort")

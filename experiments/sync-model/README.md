@@ -51,7 +51,7 @@ python3 -I -B probe.py
   credit for supplied bytes independently of `Follow.finish`. There
   is no transport scheduler in that check.
 - [session.py](session.py) interleaves the two directions of §7, one
-  delivered message, credit or indivisible writer transaction at a time.
+  delivered message, credit or writer visit at a time.
   Each page requires a Ready, optionally after a Queued.
   Both local cuts are taken back to back after Hello. The existing
   discovery oracle supplies a transcript from those cuts. A page can
@@ -190,6 +190,46 @@ failed to release. A duplicate join initially escaped behind a full
 list. Testing it before saturation caught it. Two protocol errors were
 also repeated with earlier assertions on the first illegal message
 and on place ownership at Recorded.
+
+### At the pending limit
+
+[pending.py](pending.py) asks the same symbolic judge as ordinary
+delivery before a pressured writer dispatches one frame. It recounts
+committed rows, keeps the original signature and checks both remaining
+quotas. In [session.py](session.py) a withheld body costs a writer
+turn. Its page gets Deferred and its unit gets Incomplete instead of
+a completion. The other direction drains its current unit. Reset
+indicates an automatic fresh comparison to the caller. The model has
+no timer, no real capacity holds and no speculative storage. It
+does not implement the ledger interface needed for this in production.
+
+[test_pending.py](test_pending.py) fills 1,024 slots or 32 MiB and
+offers the last parent. Both refused it under the old rule. It also
+sends an unnamed ancestor, tries to spend the reserve on another
+parked row, keeps a permanent rejection on reopen, and exercises
+a duplicate and a bad copy. With a version gap a mixed page skips a
+slot, repairs a later one and preserves the reverse transfer. A live
+pass cannot advance over a hole. Check recovery with new comparisons,
+including after upgrade.
+
+Independently of wire order, cross the 729 four-op graphs below with
+all 24 permutations. Body weights are their reverse topological IDs
+from 4 to 1. Retry unrecorded bodies in that same order. Use quota
+pairs of records and symbolic bytes (0, 0), (1, 16), (4, 3).
+Check both caps and independent admissions and heads after each visit.
+The 52,488 cases finished as follows.
+
+| Complete passes needed | 1 | 2 | 3 | 4 |
+|---|---:|---:|---:|---:|
+| Cases | 23,728 | 23,672 | 4,872 | 216 |
+
+Broken variants sent only directly named parents, exceeded either
+quota, treated a preview as a delivery, stopped at a deferral, erased
+a hole, confirmed an incomplete page, skipped the reverse plan or
+advanced a live position. Each turned a check red. A count limit first
+masked charging one byte per frame. The cumulative byte case now
+fails on its own. These finite inputs support the candidate argument
+under reoffers. Beyond support or capacity there is no such conclusion.
 
 ## Original 29 checks on 2026-12-26
 
