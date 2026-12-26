@@ -1,6 +1,7 @@
 //! Choose the file version the writer could have read. Held versions are
 //! newest first. Unpublished MAIN never competes on distance.
 mod evidence;
+mod nearby;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -114,23 +115,15 @@ impl Save<'_> {
         if let Some(known) = self.known {
             return Ok(Decision::Known(known));
         }
-        if !lines::breaks::alone(&self.last.value, e) {
-            budget.read(self.last.value.chars().count());
-        }
         let last = lines(&self.last.value, e, &mut budget, true)?;
         if budget.spent {
             return Ok(Decision::Ask(Reason::TooMuchWork, last));
         }
-        // Counting a returning deletion scans both texts. Charge the passes
-        // even for short pieces, so many independent losses cannot turn a
-        // single save into an unbounded series of full-text scans.
-        let scan = self.last.value.chars().count() + e.chars().count();
         let mut news = vec![];
         let mut shows_piece = false;
         {
             let removed = Deleted::new(self.last, &last);
-            let before = Windows::new(&self.last.value, trace);
-            let after = Windows::new(e, trace);
+            let returns = nearby::Returns::new(&self.last.value, e, &last, trace);
             for at in 0..self.held.len() - 1 {
                 for piece in history.pieces(at)? {
                     budget.read(piece.value.chars().count());
@@ -142,11 +135,11 @@ impl Save<'_> {
                         shows_piece |= shown && present;
                         !shown
                     } else {
-                        budget.read(scan);
+                        let returned = returns.brings_back(&piece.value, &mut budget);
                         if budget.spent {
                             return Ok(Decision::Ask(Reason::TooMuchWork, last));
                         }
-                        after.brings_back(&before, &piece.value)
+                        returned
                     };
                     news.push(News { at, piece, lost });
                 }
@@ -160,11 +153,11 @@ impl Save<'_> {
                     let undone = if piece.came {
                         !piece.shows(self.last, &removed, trace).0
                     } else {
-                        budget.read(scan);
+                        let returned = returns.brings_back(&piece.value, &mut budget);
                         if budget.spent {
                             return Ok(Decision::Ask(Reason::TooMuchWork, last));
                         }
-                        after.brings_back(&before, &piece.value)
+                        returned
                     };
                     if undone {
                         return Ok(Decision::Ask(Reason::OldVersionUnknown, last));

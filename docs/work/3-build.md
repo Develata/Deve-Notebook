@@ -111,3 +111,13 @@ The scan supplies the paired path, takes in changed old files and does the next 
 A restart itself may be interrupted. At each call up to and including the closing job, a test reports an error both before and after the effect. Only the acknowledged or actually committed job may have removed the open row. It must still be possible to recover an unentered prefix from the old file. If a directory or link is displaced and a second one has reached the public path, reversal reports `PathBlocked` and leaves the publish open. Otherwise each retry would exchange two unrelated trees and hide a different one under `old/`. The next retry with a free path restores the first.
 
 Negative controls changed the delay, grace period, group and byte limits, removed the link, open, fresh hash and collision guards, moved the mtime back, advanced an unseen version, overwrote the earliest witness, ignored the previous record and omitted syncs during Move, Durable, recovery and retirement. The tests caught these, a repeated exchange on recovery and a wrong length from the streaming reader. The first streaming control selected zero tests without the store feature. It failed as intended with that feature. No control remains in the implementation.
+
+## M3 · Intake
+
+### Ordinary saves and the search budget
+
+The initial read of N does not use the comparison budget. A search for a lost passage shorter than 24 bytes now pays for the scalars searched near the changes. This supersedes the initial charging rule in part 2. The cost of comparing earlier versions and the shared limit are unchanged. The longer-passage check still compares full texts for an increased count or new 24-byte evidence.
+
+For each unchanged run, look inward from each edge for a cut no occurrence can straddle. Then the equal middle contributes the same non-overlapping matches on both sides, even if one side gained a match immediately before the run. Skip only that middle. On a periodic run there may be no safe cut. For example, inserting one `a` beside a long sequence of `a` characters changes the number of non-overlapping `aa` matches depending on the parity of the entire run. Search through it in that case. Convert the script to pairs of byte offsets once per save, only if needed.
+
+The failing examples were a one-space change at the work limit and a suffix on 50,240 characters with 120 changed words. Both now edit N. A differential test compares the local counts to whole-string matching on 1,024 generated Unicode examples. Controls catch charging the entire text, skipping a match that crosses a change and failing to charge a searched scalar.

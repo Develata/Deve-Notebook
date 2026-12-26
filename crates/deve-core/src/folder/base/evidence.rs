@@ -5,7 +5,7 @@ use std::cell::OnceCell;
 /// Only index a text when a long passage has to be looked up. Store byte
 /// offsets, not copies of all the windows. A window may cut a scalar.
 pub(super) struct Windows<'a> {
-    text: &'a str,
+    pub(super) text: &'a str,
     width: usize,
     offsets: OnceCell<Vec<u32>>,
 }

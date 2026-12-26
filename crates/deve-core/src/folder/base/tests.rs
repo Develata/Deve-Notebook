@@ -260,19 +260,12 @@ fn oldest_dropped_witness() {
 }
 
 #[test]
-fn budget_includes_the_reads_and_asks_also_on_last() {
+fn older_versions_are_still_charged() {
     let mut ex = fixture();
-    let mut budget = Budget::default();
-    // Only trailing whitespace changes. Both searches cost zero.
-    budget.read(9_999_998);
-    assert!(matches!(
-        ex.decide(&[Source::Publish; 2], "Xab ", 24, false, None, budget),
-        Decision::Ask(Reason::TooMuchWork, _)
-    ));
     let mut budget = Budget::default();
     let mut cost = Budget::default();
     lines("Xab", "abc", &mut cost, true).unwrap();
-    budget.read(10_000_000 - (cost.work as usize + 3 + 1 + 1));
+    budget.read(10_000_000 - (cost.work as usize + 1 + 1));
     assert!(matches!(
         ex.decide(&[Source::Publish; 2], "abc", 24, false, None, budget),
         Decision::Ask(Reason::TooMuchWork, _)
@@ -298,4 +291,56 @@ fn twenty_four_bytes_not_characters() {
         };
         assert_eq!(marks.is_empty(), n == 8);
     }
+}
+
+#[test]
+fn ordinary_large_save_does_not_spend_a_document_per_changed_word() {
+    // In the older version "old" occurred at 120 separate positions.
+    let mut ex = Example {
+        seq: vec![],
+        count: 2,
+        older_reads: 0,
+    };
+    for i in 0..50_000 {
+        if i % 415 == 0 && i / 415 < 120 {
+            for c in "old".chars() {
+                ex.seq.push((ex.seq.len() as u32, c, 2));
+            }
+            for c in "new".chars() {
+                ex.seq.push((ex.seq.len() as u32, c, 5));
+            }
+        } else {
+            ex.seq.push((
+                ex.seq.len() as u32,
+                if i % 80 == 79 { '\n' } else { ' ' },
+                7,
+            ));
+        }
+    }
+    let draft = ex.text(0).value + "end";
+    let decision = ex.decide(
+        &[Source::Publish; 2],
+        &draft,
+        24,
+        false,
+        None,
+        Budget::default(),
+    );
+    assert!(
+        matches!(decision, Decision::Edit {at:0, ref marks,..} if marks.is_empty()),
+        "{decision:?}"
+    );
+    assert_eq!(ex.older_reads, 0);
+}
+
+#[test]
+fn a_read_of_n_alone_has_no_charge() {
+    let mut ex = fixture();
+    let mut budget = Budget::default();
+    budget.read(9_999_998);
+    let decision = ex.decide(&[Source::Publish; 2], "Xab ", 24, false, None, budget);
+    assert!(
+        matches!(decision, Decision::Edit { at: 0, .. }),
+        "{decision:?}"
+    );
 }
