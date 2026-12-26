@@ -427,45 +427,59 @@ fn a_batch_whose_result_nobody_gets() {
     });
 }
 
-/// `cli_revoke_batch_resume`: while one run works on an action, another one stops.
+/// `cli_revoke_batch_resume`: while one run works on an action, another one stops, whether
+/// the first has a request under way or is between two.
 #[test]
 fn two_runs_never_continue_one_revocation() {
+    // The first request is `init`'s, and then there is one for each batch. Between two, the
+    // run has the lock of the cut file and no other.
+    let gates: [fn(&mut Fixture) -> Gate; 2] = [
+        |f| Gate::nth(f, "entry.submit", 3),
+        |f| Gate::after(f, "entry.submit", 2, "request.status"),
+    ];
     with_cli_within(LONG, async {
-        let mut gate = None;
-        let (f, front) = small(|f| {
-            // The first one is `init`'s, and then one for each batch.
-            let mut made = Gate::nth(f, "entry.submit", 3);
-            let front = std::mem::replace(&mut made.front, Fixture::empty());
-            let seen = made.seen.clone();
-            gate = Some(made);
-            (front, seen)
-        });
-        let gate = gate.unwrap();
-        let (key, target) = device(0x85);
-        let grants = granted(&f, key, 1..6);
-        let host = f.start();
-        let mut first = owner(&front, &["revoke", "device"], &[&target, "--batch"]);
-        with_passphrase(&mut first);
-        let first = first.arg("--json").stdout(Stdio::piped()).spawn().unwrap();
-        gate.arrived();
-
-        let there = files(&front, "journal");
-        let second = revoke(&front, &target, &[]);
-        assert_eq!(
-            (second.exit, second.code()),
-            (1, "RequestInFlight"),
-            "{second:?}"
-        );
-        assert!(second.settled.is_empty());
-        assert_eq!(files(&front, "journal"), there);
-        assert_eq!(live(&f, key).await.len(), 3);
-        gate.open();
-        let out = String::from_utf8(first.wait_with_output().unwrap().stdout).unwrap();
-        let first = common::writes::heard(0, &out);
-        assert_eq!(batches(&first), pairs(&grants, &COMMITTED));
-        drop(host);
-        is_one_chain(&f, &grants, RevocationReason::Revoked);
+        for (gate, under_way) in gates.into_iter().zip([1, 0]) {
+            two_runs(gate, under_way).await;
+        }
     });
+}
+
+async fn two_runs(gate: fn(&mut Fixture) -> Gate, under_way: usize) {
+    let mut made = None;
+    let (f, front) = small(|f| {
+        let mut gate = gate(f);
+        let front = std::mem::replace(&mut gate.front, Fixture::empty());
+        let seen = gate.seen.clone();
+        made = Some(gate);
+        (front, seen)
+    });
+    let gate = made.unwrap();
+    let (key, target) = device(0x85);
+    let grants = granted(&f, key, 1..6);
+    let host = f.start();
+    let mut first = owner(&front, &["revoke", "device"], &[&target, "--batch"]);
+    with_passphrase(&mut first);
+    let first = first.arg("--json").stdout(Stdio::piped()).spawn().unwrap();
+    gate.arrived();
+
+    let there = files(&front, "journal");
+    let requests = there.iter().filter(|name| name.ends_with(".req"));
+    assert_eq!(requests.count(), under_way);
+    let second = revoke(&front, &target, &[]);
+    assert_eq!(
+        (second.exit, second.code()),
+        (1, "RequestInFlight"),
+        "{second:?}"
+    );
+    assert!(second.settled.is_empty());
+    assert_eq!(files(&front, "journal"), there);
+    assert_eq!(live(&f, key).await.len(), 3);
+    gate.open();
+    let out = String::from_utf8(first.wait_with_output().unwrap().stdout).unwrap();
+    let first = common::writes::heard(0, &out);
+    assert_eq!(batches(&first), pairs(&grants, &COMMITTED));
+    drop(host);
+    is_one_chain(&f, &grants, RevocationReason::Revoked);
 }
 
 /// Without an answer the run says how far it is, and the next one goes on.

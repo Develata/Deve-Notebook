@@ -798,6 +798,39 @@ fn two_signatures_at_once() {
     });
 }
 
+/// No lock is held while the user types, so by then another command can have left an entry of
+/// the same action. It is settled, and nothing is signed a second time.
+#[test]
+fn an_entry_made_while_the_key_is_asked_for_is_found() {
+    with_cli_within(LONG, async {
+        let (f, _) = founded().await;
+        let _host = f.start();
+        let (key, target) = device(0x5f);
+        let args = plain(&target, "new:person:P");
+        killed_signing(&f, &["grant"], &args, "Sync").unwrap();
+        let [entry] = &files(&f, "journal")[..] else {
+            panic!("one entry")
+        };
+        let (path, away) = (
+            root(&f).join("journal").join(entry),
+            f.base.path().join(entry),
+        );
+        fs::rename(&path, &away).unwrap();
+        let mut answers = script([(YES, "yes".to_owned()), (asks::OLD, PASS.to_owned())]);
+        let ((exit, out, err), shown) = converse(owner(&f, &["grant"], &args), move |shown| {
+            let answer = answers(shown)?;
+            if answer.starts_with(PASS) {
+                fs::rename(&away, &path).unwrap();
+            }
+            Some(answer)
+        });
+        assert_eq!(exit, 1, "{shown}{out}{err}");
+        assert!(err.contains("RecoveredPending"), "{err}");
+        assert_eq!(rights(&f, key).await.len(), 1);
+        assert!(entries(&f).is_empty());
+    });
+}
+
 /// `cli_revoke_unsent_grant`: a grant that nobody sent is settled and revoked by one
 /// command, and never gives the device its rights back.
 #[test]

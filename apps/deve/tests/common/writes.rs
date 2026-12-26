@@ -212,17 +212,33 @@ impl Gate {
         Self::nth(f, word, 1)
     }
 
-    pub fn nth(f: &mut Fixture, word: &'static str, n: usize) -> Self {
+    pub fn nth(f: &mut Fixture, word: &'static str, mut n: usize) -> Self {
+        Self::at(f, move |method| {
+            n -= usize::from(method == word);
+            n == 0
+        })
+    }
+
+    /// At the first message of a method after so many of another.
+    pub fn after(f: &mut Fixture, word: &'static str, mut n: usize, next: &'static str) -> Self {
+        Self::at(f, move |method| {
+            let is_next = n == 0 && method == next;
+            n = n.saturating_sub(usize::from(method == word));
+            is_next
+        })
+    }
+
+    fn at(f: &mut Fixture, which: impl FnMut(&str) -> bool + Send + 'static) -> Self {
         let (here, arrived) = mpsc::channel();
         let (open, opened) = mpsc::channel::<()>();
-        let kept = Mutex::new((n, opened));
+        let kept = Mutex::new(Some((which, opened)));
         let (front, seen) = behind(f, move |text| {
-            if method(text) != word {
-                return Fate::Pass;
-            }
-            let (left, opened) = &mut *kept.lock().unwrap();
-            *left = left.wrapping_sub(1);
-            if *left == 0 {
+            let mut kept = kept.lock().unwrap();
+            let is_it = kept.as_mut().is_some_and(|(which, _)| which(&method(text)));
+            let taken = if is_it { kept.take() } else { None };
+            // Whatever comes meanwhile passes.
+            drop(kept);
+            if let Some((_, opened)) = taken {
                 here.send(()).unwrap();
                 // An error is the end of the test.
                 let _ = opened.recv();

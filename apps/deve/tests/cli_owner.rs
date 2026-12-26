@@ -698,13 +698,15 @@ fn the_time_of_init_is_bounded() {
         frozen(&f);
         let lock = fs::File::open(configuration(&f).join(".init.lock")).unwrap();
         lock.lock().unwrap();
+        // More time than the rest of the command takes, or it would run out without the lock.
+        let time = Duration::from_secs(5);
         for extra in [&[][..], &["--recover-rejected"]] {
             let mut command = owner(&f, &["init"], extra);
             with_passphrase(&mut command);
             if extra.is_empty() {
                 drop(with_card(&mut command));
             }
-            command.args(["--deadline-ms", "700"]);
+            command.args(["--deadline-ms", &time.as_millis().to_string()]);
             let began = Instant::now();
             let told = tells(command);
             assert_eq!(
@@ -712,7 +714,7 @@ fn the_time_of_init_is_bounded() {
                 (1, "DeadlineExceeded"),
                 "{extra:?}"
             );
-            assert!(began.elapsed() >= Duration::from_millis(700));
+            assert!(began.elapsed() >= time);
         }
         drop(lock);
         // Over before anything was done, and while a person thinks.

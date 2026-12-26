@@ -7,13 +7,14 @@ mod common;
 
 use common::{
     Fixture,
-    cli::{everything, said},
+    cli::{everything, root, said},
     killed::killed_with,
     mode,
     owner::{
         LONG, PASS, configuration, frozen, frozen_entry, holding, inherits, initialize, owner,
         recover_rejected, reject, seal_root, tells, with_passphrase,
     },
+    private,
     writes::{Told, end_host, heard, inside, inside_to, with_cli_within},
 };
 use serde_json::{Value, json};
@@ -190,6 +191,13 @@ fn a_recovery_that_may_not_be_changes_nothing() {
         // Without a configuration nothing at all is made.
         let f = Fixture::empty();
         seal_root(&f);
+        let before = everything(f.base.path());
+        let told = tells(recover_rejected(&f));
+        assert_eq!((told.exit, told.code()), (1, "InitNoRecord"), "{told:?}");
+        assert_eq!(everything(f.base.path()), before);
+        // Nor where only the directory of this one is missing.
+        private(&root(&f));
+        private(&root(&f).join("repos"));
         let before = everything(f.base.path());
         let told = tells(recover_rejected(&f));
         assert_eq!((told.exit, told.code()), (1, "InitNoRecord"), "{told:?}");
@@ -454,7 +462,7 @@ fn a_recovery_under_an_umask_that_takes_the_right_to_write() {
     });
 }
 
-/// Two at once, and an `init` beside one: there is never more than one live first request.
+/// Two at once: one publishes a record, and the other finds it.
 #[test]
 fn two_recoveries_at_once_publish_one_record() {
     with_cli_within(LONG, async {
