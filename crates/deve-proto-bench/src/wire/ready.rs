@@ -11,7 +11,7 @@ use super::{
     client,
     process::{Host, Layout},
 };
-use crate::{args::Args, p2d::redb_header, spike2::ids::Repo, stats::percentiles};
+use crate::{args::Args, p2d::reopen::Reopen, spike2::ids::Repo, stats::percentiles};
 use anyhow::{Context, Result, bail, ensure};
 use deve_ledger::store::{Options, Store};
 use serde_json::{Value, json};
@@ -75,22 +75,12 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
             let dir = work.join(format!("{mode}-{number}"));
             let layout = prepared.layout.copy_to(&dir)?;
             cut(&prepared, &layout, quick)?;
-            let db = layout.store.join("ledger.redb");
-            let header = redb_header::read(&db)?;
-            ensure!(
-                header.recovery_required && header.two_phase_commit == quick,
-                "the cut store does not ask for the {mode} repair"
-            );
+            let open = Reopen::Killed { quick };
+            let header = open.inspect(&layout.store.join("ledger.redb"))?;
             // Once a kind, on a copy: the repair redb does take.
             let callbacks = (number == 0)
-                .then(|| repairs(&prepared, &layout, &dir.join("witness")))
+                .then(|| repairs(&prepared, &layout, &dir.join("witness"), open))
                 .transpose()?;
-            if let Some(callbacks) = callbacks {
-                ensure!(
-                    (callbacks > 0) != quick,
-                    "the {mode} repair ran {callbacks} full-repair steps"
-                );
-            }
             let (ns, cpus) = start(&prepared, &layout, &dir)?;
             host_cpus = cpus;
             times.push(ns);
@@ -123,9 +113,9 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     let fields = json!({
         "workload": {
             "starts_each": samples,
-            "last_commit": "one empty-effect commit by `wire hold`, then SIGKILL",
+            "last_commit": "one empty-effect commit by `wire hold`, then SIGKILL. full and quick name the commit option. D119 checks both files in full",
             "until": "the first answered hello",
-            "os_page_cache": "holds the store: it was read through just before",
+            "os_page_cache": "read through before timing. Residency was not measured",
         },
         "repair_modes": MODES.map(|(mode, _)| mode),
         "store_bytes": store_bytes,
@@ -164,10 +154,12 @@ fn cut(prepared: &Prepared, layout: &Layout, quick: bool) -> Result<()> {
 }
 
 /// The full-repair steps redb takes on a copy of the cut store.
-fn repairs(prepared: &Prepared, layout: &Layout, dir: &Path) -> Result<u64> {
+fn repairs(prepared: &Prepared, layout: &Layout, dir: &Path, open: Reopen) -> Result<u64> {
     let copy = layout.copy_to(dir)?;
+    open.inspect(&copy.store.join("ledger.redb"))?;
     let (store, profile) =
         Store::metrics_open(&copy.store, prepared.repo, Options::default(), &|| None)?;
+    open.witness(&store, profile.repair_callbacks)?;
     store.close()?;
     std::fs::remove_dir_all(dir)?;
     Ok(profile.repair_callbacks)
@@ -179,8 +171,8 @@ fn start(prepared: &Prepared, layout: &Layout, dir: &Path) -> Result<(u64, Optio
         .enable_all()
         .build()?;
     let log = dir.join("host.log");
-    // Read through, so that the OS holds it on every system: a copy need not
-    // leave it there.
+    // Read through before timing on every system. A copy need not warm
+    // the page cache and memory pressure can evict pages at any time.
     let store = layout.store.join("ledger.redb");
     let mut bytes = File::open(&store).with_context(|| format!("opening {}", store.display()))?;
     std::io::copy(&mut bytes, &mut std::io::sink())?;

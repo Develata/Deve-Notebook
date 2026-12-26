@@ -618,9 +618,11 @@ fn ready_times_a_start_after_each_kind_of_cut_commit() {
     for (start, quick) in starts.iter().zip([false, true]) {
         assert_eq!(start["recovery_required"], true);
         assert_eq!(start["two_phase_commit"], quick);
-        // redb rebuilds what a full repair rebuilds only after a full commit.
+        // Both cuts need D119's full check, including the one with
+        // allocator state recorded. The header still distinguishes them.
+        assert_eq!(start["mode"], if quick { "quick" } else { "full" });
         let steps = start["full_repair_callbacks"].as_u64().unwrap();
-        assert_eq!(steps > 0, !quick);
+        assert!(steps > 0);
         assert!(start["ready_ns"].as_u64().unwrap() > 0);
     }
     let copied = sha256_file(&earlier.join("store/ledger.redb")).unwrap();
