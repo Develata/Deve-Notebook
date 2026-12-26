@@ -88,7 +88,12 @@ impl Journal {
         if let Err(error) =
             check_name(&part, None).and_then(|()| check_name(output, previous.as_ref()))
         {
-            fs::remove_file(&path)?;
+            if let Err(cleanup) = fs::remove_file(&path) {
+                return Err(error.context(format!(
+                    "could not remove empty journal {}: {cleanup}",
+                    path.display()
+                )));
+            }
             return Err(error);
         }
         let mut journal = Self {

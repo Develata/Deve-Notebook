@@ -561,9 +561,12 @@ fn check_smoke_path(path: &Path, acceptance: &Path) -> Result<Option<std::fs::Me
     } else {
         parent
     };
+    // The parent must already exist when we look for the evidence root.
+    // Another publisher may create both directories before we open the journal.
+    let dir = dir.canonicalize()?;
     if acceptance.try_exists()? {
         ensure!(
-            !dir.canonicalize()?.starts_with(acceptance.canonicalize()?),
+            !dir.starts_with(acceptance.canonicalize()?),
             "a smoke or rehearsal cannot write acceptance evidence"
         );
     }
@@ -851,6 +854,31 @@ mod tests {
         // Use existing directories as stand-ins, without creating an artifact.
         let output = workspace().join("crates/../docs/acceptance/a3.json");
         assert!(check_smoke_path(&output, &workspace().join("docs")).is_err());
+    }
+
+    #[test]
+    fn a_publisher_can_create_the_evidence_directory_after_the_trial_checks() -> Result<()> {
+        let scratch = crate::test_dir::TestDir::create("late-parent")?;
+        let acceptance = scratch.path().join("acceptance");
+        let folder = acceptance.join("other/p5");
+        let output = folder.join("a3.json");
+        let checked = check_smoke_path(&output, &acceptance);
+        // Another run creates the default directory before the trial claims its journal.
+        std::fs::create_dir_all(&folder)?;
+        let result = checked.and_then(|previous| {
+            Journal::create(&output, &json!({}), previous)?.publish(&json!({"trial":true}))
+        });
+        let failure = result.expect_err("trial must stop before it can publish");
+        assert_eq!(
+            failure
+                .downcast_ref::<std::io::Error>()
+                .map(std::io::Error::kind),
+            Some(std::io::ErrorKind::NotFound),
+            "{failure:#}"
+        );
+        assert!(!output.try_exists()?);
+        assert_eq!(std::fs::read_dir(folder)?.count(), 0);
+        Ok(())
     }
 
     #[test]
