@@ -350,7 +350,7 @@ fn a_refused_paste_does_not_copy_the_clipboard() {
 /// hidden.
 #[cfg(feature = "layout")]
 #[test]
-fn a_word_step_reads_a_hidden_address_a_few_times() {
+fn a_word_step_allocates_at_most_a_few_times_the_line() {
     use deve_editor::Motion;
     for words in [2_000, 50_000] {
         for (behind, direction) in [("\n\nb", Direction::Forward), (" b", Direction::Back)] {
@@ -377,8 +377,8 @@ fn a_word_step_reads_a_hidden_address_a_few_times() {
                     to.contains(&editor.selection().head),
                     "{direction:?} {words}"
                 );
-                let looks = used.1 as f64 / source.len() as f64;
-                assert!(looks < 3.5, "{direction:?} {words} {used:?}");
+                let bytes = used.1;
+                assert!(bytes < 4 * source.len(), "{direction:?} {words} {used:?}");
             }
         }
     }

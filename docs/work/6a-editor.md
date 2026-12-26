@@ -763,7 +763,7 @@ Two rules of the backup became simpler. A skipped edit hurries the backup, witho
 | Finding | Before | Test |
 |---|---|---|
 | A word step stopped at the other name of the caret's own place | A preview of `[a](foo) b`: forward from 2 went to 8, which looks the same. With the shift key only hidden source was selected. | `a_word_step_does_not_stop_at_the_other_name_of_its_place`, `a_word_step_takes_the_word_that_touches_hidden_source`, and the random texts |
-| One key looked at the hidden source once for each word in it | An address of 100,000 letters in 50,000 words: not done after 20 seconds | `a_word_step_reads_a_hidden_address_a_few_times` counts the bytes that one key allocates. In a line of 4,009 bytes with 2,000 words these were 8,308,540, and now 8,380. In one of 100,009 bytes with 50,000 words they are 200,428. |
+| One key looked at the hidden source once for each word in it | An address of 100,000 letters in 50,000 words: not done after 20 seconds | `a_word_step_allocates_at_most_a_few_times_the_line` counts the bytes that one key allocates. In a line of 4,009 bytes with 2,000 words these were 8,308,540, and now 8,380. In one of 100,009 bytes with 50,000 words they are 200,428. |
 
 A word step now makes at most three tries: from the caret, from the other name of its place, and from the next stop. Codex also asked which direction counts after a soft wrap. The rule is stated above, and `the_row_of_the_head_decides_which_edge_is_left` holds it. And the crash test now also begins before the first write. In both cases the backup must be asked for with the report, before the submission.
 
