@@ -1,10 +1,12 @@
 //! A shared host-signed client for one repository (`docs/work/6a-client.md`).
 
 mod backup;
+mod delivery;
 mod disk;
 mod files;
 mod identity;
 mod policy;
+mod proof;
 mod seal;
 mod shell;
 mod submission;
