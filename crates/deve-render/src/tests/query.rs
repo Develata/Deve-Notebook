@@ -202,6 +202,28 @@ fn a_passage_has_objects_the_text_in_their_place_or_nothing() {
     assert_eq!(all[2].places(0..0), [home; 2]);
 }
 
+/// What a step by words asks for.
+#[test]
+fn a_passage_leads_to_words_and_objects() {
+    let word = pane("&eacute;t&eacute; x", Preview, 300.0);
+    let passage = word.show().passage(after(0)).unwrap();
+    assert_eq!(passage.text, "\u{e9}t\u{e9} x");
+    assert_eq!(passage.places(0..5), [after(0), before(17)]);
+
+    let text = "- [ ] \u{fffc} $x$\u{fffc}![i](i.png) $y$\u{301}";
+    let pane = pane(text, Preview, 300.0);
+    let layout = pane.show();
+    let passage = layout.passage(after(0)).unwrap();
+    let signs = passage.text.match_indices('\u{fffc}');
+    let found = signs.map(|(i, sign)| {
+        let [_, end] = passage.places(i..i + sign.len());
+        let object = layout.beside(end, Affinity::Before).unwrap();
+        object.map(|object| &text[object.range])
+    });
+    let [task, x, image, y] = ["[ ]", "$x$", "![i](i.png)", "$y$"].map(Some);
+    assert_eq!(found.collect::<Vec<_>>(), [task, None, x, None, image, y]);
+}
+
 #[test]
 fn the_rest_of_a_tab_is_one_piece_of_a_passage() {
     // Two columns of the second tab are its indentation, and two are code.
@@ -652,6 +674,36 @@ fn check(pane: &Pane, is_exact: bool) {
                 let is_after = again.at == 0 || !is_end && again.at < to;
                 assert_eq!(name.affinity == Affinity::After, is_after);
             }
+        }
+        // From either end one step leads to another passage, and further on in the
+        // source, but at the ends of the document.
+        for (end, by) in [(0, Step::Previous), (to, Step::Next)] {
+            let [edge, _] = passage.places(end..end);
+            let next = layout.step(edge, by).unwrap();
+            let (last, on) = match by {
+                Step::Previous => (stops.first(), next.offset < edge.offset),
+                _ => (stops.last(), next.offset > edge.offset),
+            };
+            if last == Some(&stop(edge)) {
+                assert_eq!(next.offset, edge.offset, "{by:?} in {text:?}");
+            } else {
+                assert!(on, "{by:?} from {edge:?} in {text:?}");
+                let there = view.spot(next).unwrap();
+                let is_other = there.block != spot.block
+                    || laid.unit_of(there.stop) != laid.unit_of(spot.stop);
+                assert!(is_other, "{by:?} from {edge:?} in {text:?}");
+            }
+        }
+        // The sign for an object leads to it. The text can have that sign itself, and
+        // so can the source of a diagram that cannot be drawn.
+        for (i, sign) in passage.text.match_indices('\u{fffc}') {
+            let [_, end] = passage.places(i..i + sign.len());
+            let found = layout.beside(end, Affinity::Before).unwrap();
+            let shown = (from + i) as u32..(from + i + sign.len()) as u32;
+            let own = laid.shown.objects.iter().find(|o| o.shown == shown);
+            let start = view.slots()[spot.block].at as usize;
+            let own = own.map(|o| start + o.source.start as usize);
+            assert_eq!(found.map(|o| o.range.start), own, "{i} in {text:?}");
         }
     }
 
