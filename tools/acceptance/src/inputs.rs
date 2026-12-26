@@ -220,7 +220,6 @@ impl CachedFile {
 
 pub struct Workspace<'a> {
     root: &'a Path,
-    pub target: PathBuf,
     dirs: BTreeMap<String, PathBuf>,
     edges: BTreeMap<PathBuf, Vec<PathBuf>>,
     targets: BTreeMap<PathBuf, Vec<Target>>,
@@ -270,7 +269,6 @@ impl<'a> Workspace<'a> {
         #[derive(Deserialize)]
         struct Metadata {
             packages: Vec<Package>,
-            target_directory: PathBuf,
         }
         // --no-deps still lists all declared edges, including build, dev and
         // optional path dependencies. Intersect with members, never the registry.
@@ -339,7 +337,6 @@ impl<'a> Workspace<'a> {
         );
         let mut workspace = Self {
             root,
-            target: meta.target_directory,
             dirs,
             edges,
             targets,

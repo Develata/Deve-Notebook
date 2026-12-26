@@ -169,7 +169,11 @@ fn row_fields(row: &str) -> Vec<String> {
 import json, sys, tomllib
 with open(sys.argv[1], "rb") as matrix:
     rows = tomllib.load(matrix)["flows"]
-print(json.dumps(next(r for r in rows if r["id"] == sys.argv[2])["external"]["fields"]))
+row = sys.argv[2]
+contract = next(r for r in rows if r["id"] == row)["external"]
+platform = "" if row == "ipc_host_tail_latency" else "{os}/"
+assert contract["artifact"] == "evidence/{source_sha}/p6/" + platform + row + ".json"
+print(json.dumps(contract["fields"]))
 "#,
         )
         .arg(matrix)

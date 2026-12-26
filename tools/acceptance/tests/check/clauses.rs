@@ -47,7 +47,7 @@ state = "planned"
 mode = "automated"
 lane = "{lane}"
 {inputs}
-external = {{ {policy}artifact = "target/acceptance/{id}.json", command = {script}, fields = {fields:?} }}
+external = {{ {policy}artifact = "evidence/{id}.json", command = {script}, fields = {fields:?} }}
 "#
         ),
     );
@@ -59,7 +59,7 @@ fn run(f: &Fixture, id: &str, inputs: &str, ok: bool) -> Value {
 }
 
 fn artifact(f: &Fixture, id: &str) -> Value {
-    serde_json::from_slice(&fs::read(f.0.join(format!("target/acceptance/{id}.json"))).unwrap())
+    serde_json::from_slice(&fs::read(f.0.join(format!(".git/deve/evidence/{id}.json"))).unwrap())
         .unwrap()
 }
 
@@ -393,7 +393,7 @@ fn external_commands_cannot_pass_on_exit_status_alone() {
     bind_command(&f, id, "", "external", &contract);
     let external = f.run(&["check", "--row", id], true, false);
     assert_eq!(external["rows"][0]["status"], "NOT TESTED");
-    assert!(!f.0.join("target/acceptance/paired.json").exists());
+    assert!(!f.0.join(".git/deve/evidence/paired.json").exists());
 
     // Simulate promotion with the same fields. Only stdout changes between
     // attempts, so the blocked attempt must revoke the seeded fingerprint.
@@ -441,7 +441,7 @@ fn external_commands_cannot_pass_on_exit_status_alone() {
                     && finding["message"] == format!("command does not record {field}"))
         );
     }
-    assert!(!f.0.join("target/acceptance/unrecordable.json").exists());
+    assert!(!f.0.join(".git/deve/evidence/unrecordable.json").exists());
 }
 
 #[cfg(unix)]

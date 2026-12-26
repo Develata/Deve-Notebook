@@ -72,9 +72,10 @@ dependency graph check can declare `inputs = ["Cargo.lock"]` since all
 member manifests are always included. A build declares its package.
 For a script, declare the script itself and any files or packages it reads.
 
-External artifact paths must be unique across rows, start with `target/acceptance/`, use forward slashes and allow only
+External artifact paths must be unique across rows, start with `evidence/`, use forward slashes and allow only
 `{source_sha}` and `{os}` substitutions. Empty, `.` and `..` components are
-invalid. Every contract requires `source_sha`, `toolchain` and `os`. Gates also
+invalid. The first component after `evidence/` cannot be `nextest` or `concurrent`.
+Every contract requires `source_sha`, `toolchain` and `os`. Gates also
 require `verdict`. Agent evidence names two independent reviewers and their
 individual decisions in `reviewer_1`, `verdict_1`, `reviewer_2` and `verdict_2`.
 The gate verdict records the final decision. Both `review` and `manual`
@@ -93,16 +94,19 @@ add a separate row anchored to the clause for the full assertion.
 Other external contracts still require separate evidence. Closing a work item
 requires checking the actual evidence, including every observation.
 
-### Converting an older matrix (D89)
+### Converting an older matrix (D89 and D99)
 
 Keep the pre-conversion matrix for comparison. With Python 3.11 or newer,
-run `python3 -I scripts/compact-flows.py --write docs/acceptance/flows.toml`
+run `python3 -I scripts/compact-flows.py --evidence --write docs/acceptance/flows.toml`
 on the merged file. Without `--write` this prints a preview. A second run
 leaves the bytes unchanged. Unsupported edits to the old layout stop
 conversion before replacement. Run
-`python3 -I scripts/compare-flows.py OLD.toml docs/acceptance/flows.toml`
+`python3 -I scripts/compare-flows.py --evidence OLD.toml docs/acceptance/flows.toml`
 and lint. The independent comparison checks the declarations, row order,
 field types and values, including quotes, controls, commands and test keys.
+The separate `--evidence` option on both scripts changes only the artifact
+prefix from `target/acceptance/` to `evidence/` alongside the D89 edits.
+Omit it on both scripts to keep the previous prefix when integrating D89 alone.
 The inventory stays manual. Exercise refusal and equality controls with
 `python3 -I tools/acceptance/tests/conversion.py`.
 
@@ -319,11 +323,16 @@ pass because the snapshots agree. Restoring that file later does not
 invalidate the retry's fingerprint. Resolve the original finding before
 retrying and avoid concurrent edits during verification.
 
-For publication, `target/` means the target directory reported by Cargo,
-including a custom directory or a symlinked target. The rest of the path
-expands `{source_sha}` and `{os}`. Choose a dedicated output outside the
-inputs. The tool rejects redirections below the target root and tracked
-destinations. Only an intact artifact from the same row may be replaced,
+All worktrees share `<git common dir>/deve/evidence/` (D99). Resolve the
+common directory with `git rev-parse --path-format=absolute --git-common-dir`.
+The suffix after `evidence/` expands `{source_sha}` and `{os}`. Cargo's target
+directory has no effect. The tool rejects redirected or tracked destinations.
+A check with commands reserves the normal paths with a nonblocking file lock
+until it finishes publication. An overlapping command check uses the same
+suffix under a fresh `evidence/concurrent/<pid>-<ns>/` instead. Its row output
+names that path and the success record cites the actual file. The short
+ledger lock still serializes publication and revocation in either case.
+Only an intact artifact from the same row may be replaced,
 including a previous failure. Missing or incomplete fields on exit 0 replace
 an earlier pass with a `BLOCKED` artifact for this attempt. A publication
 failure blocks that row, revokes its success and leaves other rows eligible
@@ -416,7 +425,7 @@ reuse or execution. Any `on-timeout` setting is forbidden, as are explicit
 `leak-timeout.result = "pass"`, `flaky-result = "pass"` and
 `junit.flaky-fail-status = "success"`. The tool also rejects `run-extra-args`
 that can bypass the selected test through libtest help, listing or filtering.
-A fresh directory under Cargo's `target/nextest/acceptance-*/` holds the
+A fresh `evidence/nextest/acceptance-<pid>-<ns>/` directory holds the
 configuration and `report.xml`. The report must be fresh, match the generated
 name and nextest run UUID, and contain the exact expected set once each.
 An incomplete or mismatched report blocks the group. A failed test gives its
@@ -502,12 +511,12 @@ with each record independently. Only commands can supersede an artifact.
 A command run with another fingerprint at the same
 artifact path supersedes that evidence and forces a miss. Retention keeps the
 newest eight records per row and the newest eight marked, completed report
-directories per target plus those referenced by retained records.
-An unreferenced, incomplete report directory older than this check is
-pruned once no running check holds its ownership lock.
-A different environment is a miss, and so is a record whose cited report or
-command artifact no longer exists, for example because its worktree was
-removed (D95): the row runs again. A malformed or inconsistent record,
+directories per repository plus those referenced by retained records.
+Pruning skips live ownership locks and reports completed since this check
+started. It also reclaims abandoned, unreferenced runs with a matching
+configuration that predate this check. These rules cover linked worktrees.
+A different environment or missing evidence file causes a miss and
+another run (D95). A malformed or inconsistent record,
 including a changed JUnit report or a mismatched evidence type, is `INVALID`. The
 row runs and the finding keeps the command red. Replace it with a successful
 `--no-reuse` run.
@@ -518,8 +527,9 @@ Cargo can reuse a stale binary when source mtimes were backdated. Content
 hashing and `--no-reuse` alone cannot force a rebuild. **At phase exit use a
 fresh `CARGO_TARGET_DIR` and `check --no-reuse` on one SHA**, including
 all heavy rows. Do the same after restoring files with old timestamps.
-When the run has ended, delete Cargo's folders in that directory and keep
-its `acceptance/` and `nextest/`, which the ledger's records cite (D99).
+When the run has ended, delete only Cargo's own build folders (D99).
+Keep all reports and logs, including earlier `target/acceptance/` and
+`target/nextest/` evidence. The tool neither migrates nor consults those files.
 Reuse assumes deterministic tests and commands. Dynamic environment reads outside the
 tracked namespaces, ignored source files, undeclared external data and
 changes to interpreters, tools or wrappers at unchanged paths are outside the fingerprint.

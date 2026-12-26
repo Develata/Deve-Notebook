@@ -61,6 +61,26 @@ impl Fixture {
                 .unwrap()
                 .success()
         );
+        Self::populate(tool, root)
+    }
+
+    #[cfg(unix)]
+    fn linked(&self) -> Self {
+        let root = self.0.with_extension("linked");
+        assert!(
+            Command::new("git")
+                .current_dir(&self.0)
+                .args(["worktree", "add", "--quiet", "--detach", "--no-checkout"])
+                .arg(&root)
+                .arg("HEAD")
+                .status()
+                .unwrap()
+                .success()
+        );
+        Self::populate(Path::new(env!("CARGO_MANIFEST_DIR")), root)
+    }
+
+    fn populate(tool: &Path, root: PathBuf) -> Self {
         copy(&tool.join("tests/fixtures/workspace"), &root);
         fs::create_dir_all(root.join("docs/work")).unwrap();
         fs::write(root.join("docs/work/2.md"), "## X fixture\n").unwrap();
@@ -912,6 +932,75 @@ fn mismatched_evidence_cannot_borrow_a_shared_digest() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn shared_evidence_never_follows_old_records_or_redirected_directories() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new("old-record");
+    let check = ["check", "--row", "first"];
+    f.run(&check, true, false);
+    let path = f.records().pop().unwrap();
+    let original = fs::read_to_string(&path).unwrap();
+    let record = serde_json::from_str::<Value>(&original).unwrap();
+    let report = record["report"].as_str().unwrap();
+    let old = f.0.join("target/nextest/acceptance-legacy");
+    fs::create_dir_all(&old).unwrap();
+    // A valid digest and a re-signed record still cannot authorize an old path.
+    let saved = old.join("report.xml");
+    let bytes = fs::read(report).unwrap();
+    fs::write(&saved, &bytes).unwrap();
+    let evidence = f.0.join(".git/deve/evidence");
+    let nextest = evidence.join("nextest");
+    let elsewhere = evidence.join("report.xml");
+    fs::write(&elsewhere, &bytes).unwrap();
+    symlink(&old, nextest.join("link")).unwrap();
+    for other in [
+        saved.clone(),
+        elsewhere,
+        nextest.join("../report.xml"),
+        nextest.join("link/report.xml"),
+    ] {
+        fs::write(
+            &path,
+            resign(&original.replace(report, other.to_str().unwrap())),
+        )
+        .unwrap();
+        let rerun = f.run(&check, false, false);
+        assert_eq!(rerun["rows"][0]["invalid_record"], true);
+        assert_eq!(rerun["rows"][0]["status"], "RAN PASS");
+    }
+    fs::rename(&nextest, evidence.join("saved")).unwrap();
+    symlink(old.parent().unwrap(), &nextest).unwrap();
+    fs::write(
+        old.join("nextest.toml"),
+        "report-name = \"acceptance-legacy\"\n",
+    )
+    .unwrap();
+    let entries = || {
+        fs::read_dir(old.parent().unwrap())
+            .unwrap()
+            .map(|item| item.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = entries();
+    let blocked = f.run(&check, false, false);
+    assert_ne!(blocked["rows"][0]["status"], "RAN PASS");
+    // A command-only run still prunes after publication.
+    f.write(
+        "flows.toml",
+        include_str!("fixtures/workspace/commands.toml"),
+    );
+    let blocked = f.run(&check, false, false);
+    assert_eq!(blocked["rows"][0]["status"], "BLOCKED");
+    assert_eq!(entries(), before);
+    assert_eq!(fs::read(saved).unwrap(), bytes);
+    fs::rename(&evidence, f.0.join(".git/deve/safe")).unwrap();
+    symlink(f.0.join("target"), &evidence).unwrap();
+    f.run(&["check", "--no-reuse"], false, false);
+    assert_eq!(entries(), before);
+    assert!(!f.0.join("target/second.json").exists());
+}
+
 #[test]
 fn input_changes_force_execution_and_keep_eight() {
     let f = Fixture::new("inputs");
@@ -942,7 +1031,7 @@ fn input_changes_force_execution_and_keep_eight() {
         assert_eq!(check(), "RAN PASS", "unchanged fingerprint for {path}");
     }
     assert_eq!(f.records().len(), 8);
-    let reports = f.0.join("target/nextest");
+    let reports = f.0.join(".git/deve/evidence/nextest");
     let dirs = fs::read_dir(&reports)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())

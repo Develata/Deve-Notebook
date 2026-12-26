@@ -24,7 +24,7 @@ def check_layout(table, text):
                   f"expected one-line {key}")
 
 
-def compare(before, after):
+def compare(before, after, evidence):
     old, new = tomllib.loads(before), tomllib.loads(after)
     rows, converted = old.pop("flows"), new.pop("flows")
     check(typed(old) == typed(new), "top-level declarations changed")
@@ -44,6 +44,11 @@ def compare(before, after):
             check(a.pop("mode", "automated") == "automated", f"{name}: unexpected test mode")
         else:
             check("mode" in a, f"{name}: missing mode")
+        if evidence and "external" in a:
+            path = a["external"]["artifact"]
+            match = re.fullmatch(r"(?:target/acceptance|evidence)/(.+)", path)
+            check(match, f"{name}: unknown artifact prefix")
+            a["external"]["artifact"] = f"evidence/{match[1]}"
         for key in sorted(a.keys() | b.keys()):
             check(key in a and key in b and typed(a[key]) == typed(b[key]),
                   f"row {i} ({name}): {key} changed")
@@ -57,8 +62,9 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("before", type=Path)
     cli.add_argument("after", type=Path)
+    cli.add_argument("--evidence", action="store_true", help="require the D99 artifact prefix")
     args = cli.parse_args()
     try:
-        compare(args.before.read_bytes().decode(), args.after.read_bytes().decode())
+        compare(args.before.read_bytes().decode(), args.after.read_bytes().decode(), args.evidence)
     except (ValueError, KeyError, TypeError, AttributeError, OSError) as error:
         raise SystemExit(f"comparison failed: {error}") from None

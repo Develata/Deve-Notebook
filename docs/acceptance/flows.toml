@@ -465,7 +465,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 inputs = ["Cargo.lock"]
-external = { artifact = "target/acceptance/{source_sha}/p5-5/core_dependency_boundary.json", command = '''
+external = { artifact = "evidence/{source_sha}/p5-5/core_dependency_boundary.json", command = '''
 set -o pipefail
 cargo tree --locked -p deve-core -e normal --prefix none --depth 1 |
 awk '{ print } NR > 1 && $1 == "deve-crdt" { found = 1 } END { exit found }'
@@ -483,7 +483,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 inputs = ["Cargo.lock"]
-external = { artifact = "target/acceptance/{source_sha}/p5-5/core_workspace_dependencies.json", command = '''
+external = { artifact = "evidence/{source_sha}/p5-5/core_workspace_dependencies.json", command = '''
 set -o pipefail
 members=$(cargo tree --locked --workspace --all-features --target all -e normal,build --depth 0 --prefix none) || exit $?
 check_tree() {
@@ -528,7 +528,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 packages = ["deve"]
-external = { artifact = "target/acceptance/{source_sha}/p5-5/build_deve_no_defaults.json", command = "cargo build --locked -p deve --no-default-features", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+external = { artifact = "evidence/{source_sha}/p5-5/build_deve_no_defaults.json", command = "cargo build --locked -p deve --no-default-features", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
 
 [[flows]]
 id = "engine_e1_view"
@@ -1585,7 +1585,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 inputs = ["docs/research/2026-12-15-p5-diff/diff_v1.py"]
-external = { artifact = "target/acceptance/{source_sha}/p5-6/diff_v1_reference.json", command = "python3 -I docs/research/2026-12-15-p5-diff/diff_v1.py", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+external = { artifact = "evidence/{source_sha}/p5-6/diff_v1_reference.json", command = "python3 -I docs/research/2026-12-15-p5-diff/diff_v1.py", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
 
 [[flows]]
 id = "workspace_without_similar"
@@ -1599,7 +1599,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 inputs = ["Cargo.lock"]
-external = { artifact = "target/acceptance/{source_sha}/p5-6/workspace_without_similar.json", command = "rc=0; grep -q '^name = \"similar\"$' Cargo.lock || rc=$?; test \"$rc\" -eq 1   # 1 = absent; 0 or 2 fail", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+external = { artifact = "evidence/{source_sha}/p5-6/workspace_without_similar.json", command = "rc=0; grep -q '^name = \"similar\"$' Cargo.lock || rc=$?; test \"$rc\" -eq 1   # 1 = absent; 0 or 2 fail", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
 
 [[flows]]
 id = "diff_v1_trace_digests_current"
@@ -1614,7 +1614,7 @@ mode = "automated"
 lane = "pr"
 inputs = ["docs/research/2026-12-15-p5-diff/diff_v1.py", "docs/research/2026-12-15-p5-diff/trace_digests.py", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#P5-6 step 2, the diff v1 (2026-12-17)", quote = "a tampered digest fails `--check`" }
-external = { artifact = "target/acceptance/{source_sha}/p5-6/diff_v1_trace_digests_current.json", command = "python3 -I -B docs/research/2026-12-15-p5-diff/trace_digests.py --check", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+external = { artifact = "evidence/{source_sha}/p5-6/diff_v1_trace_digests_current.json", command = "python3 -I -B docs/research/2026-12-15-p5-diff/trace_digests.py --check", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
 
 [[flows]]
 id = "workspace_without_similar_parsed"
@@ -1629,7 +1629,7 @@ mode = "automated"
 lane = "pr"
 inputs = ["Cargo.lock"]
 control = { spec = "docs/work/2-p5.md#P5-6 step 2, the diff v1 (2026-12-17)", quote = "but fails the parse (1)" }
-external = { artifact = "target/acceptance/{source_sha}/p5-6/workspace_without_similar_parsed.json", command = "python3 -I -c \"import sys, tomllib; d = tomllib.load(open('Cargo.lock', 'rb')); sys.exit(any(p['name'] == 'similar' for p in d['package']))\"", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+external = { artifact = "evidence/{source_sha}/p5-6/workspace_without_similar_parsed.json", command = "python3 -I -c \"import sys, tomllib; d = tomllib.load(open('Cargo.lock', 'rb')); sys.exit(any(p['name'] == 'similar' for p in d['package']))\"", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
 
 [[flows]]
 id = "deve_core_product_lint"
@@ -1645,7 +1645,7 @@ lane = "pr"
 packages = ["deve-core"]
 inputs = ["Cargo.lock"]
 control = { spec = "docs/work/2-p5.md#P5-6 step 2, the diff v1 (2026-12-17)", quote = "the row fails (101) while the workspace gate passes" }
-external = { artifact = "target/acceptance/{source_sha}/p5-6/deve_core_product_lint.json", command = "cargo clippy --locked -p deve-core --lib -- -D warnings", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+external = { artifact = "evidence/{source_sha}/p5-6/deve_core_product_lint.json", command = "cargo clippy --locked -p deve-core --lib -- -D warnings", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
 
 [[flows]]
 id = "deve_product_lint"
@@ -1661,7 +1661,7 @@ lane = "pr"
 packages = ["deve"]
 inputs = ["Cargo.lock"]
 control = { spec = "docs/work/2-p6.md#Part 5a, the test seams of Env behind testkit (2026-12-21)", quote = "the row fails while the workspace gate passes" }
-external = { artifact = "target/acceptance/{source_sha}/p6/deve_product_lint.json", command = "cargo clippy --locked -p deve --lib --bins -- -D warnings", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+external = { artifact = "evidence/{source_sha}/p6/deve_product_lint.json", command = "cargo clippy --locked -p deve --lib --bins -- -D warnings", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
 
 [[flows]]
 id = "apps_without_test_limits"
@@ -1675,7 +1675,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 inputs = ["apps"]
-external = { artifact = "target/acceptance/{source_sha}/p5-6/apps_without_test_limits.json", reuse = false, command = "rc=0; rg -n 'with_diff_limits|DiffLimits::for_tests' apps/ || rc=$?; test \"$rc\" -eq 1", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+external = { artifact = "evidence/{source_sha}/p5-6/apps_without_test_limits.json", reuse = false, command = "rc=0; rg -n 'with_diff_limits|DiffLimits::for_tests' apps/ || rc=$?; test \"$rc\" -eq 1", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
 
 [[flows]]
 id = "apps_no_test_limit_callers"
@@ -1689,7 +1689,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 inputs = ["apps"]
-external = { artifact = "target/acceptance/{source_sha}/p5-6/apps_no_test_limit_callers.json", reuse = false, command = '''
+external = { artifact = "evidence/{source_sha}/p5-6/apps_no_test_limit_callers.json", reuse = false, command = '''
 rc=0
 rg --no-config --no-ignore --hidden --follow --text --encoding none -n 'with_diff_limits|for_tests' apps/ || rc=$?
 test "$rc" -eq 1
@@ -2285,7 +2285,7 @@ mode = "automated"
 lane = "pr"
 packages = ["deve"]
 inputs = ["scripts/check-product-features.sh"]
-external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features.json", command = "export CRATE=deve-core\nscripts/check-product-features.sh", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "selections", "dependency_trees"] }
+external = { artifact = "evidence/{source_sha}/p5-6/product_features.json", command = "export CRATE=deve-core\nscripts/check-product-features.sh", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "selections", "dependency_trees"] }
 
 [[flows]]
 id = "product_features_unknown_package"
@@ -2300,7 +2300,7 @@ mode = "automated"
 lane = "pr"
 packages = ["deve"]
 inputs = ["scripts/check-product-features.sh"]
-external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_unknown_package.json", command = "export CRATE=deve-core\nrc=0; scripts/check-product-features.sh -p no-such-package >&2 || rc=$?; printf \"%s\\n\" \"$rc\" || exit 1; test \"$rc\" -eq 2", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code", "stderr_excerpt"] }
+external = { artifact = "evidence/{source_sha}/p5-6/product_features_unknown_package.json", command = "export CRATE=deve-core\nrc=0; scripts/check-product-features.sh -p no-such-package >&2 || rc=$?; printf \"%s\\n\" \"$rc\" || exit 1; test \"$rc\" -eq 2", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code", "stderr_excerpt"] }
 
 [[flows]]
 id = "product_features_forced_testkit"
@@ -2315,7 +2315,7 @@ mode = "automated"
 lane = "pr"
 packages = ["deve"]
 inputs = ["scripts/check-product-features.sh"]
-external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_forced_testkit.json", command = "export CRATE=deve-core\nrc=0; scripts/check-product-features.sh -p deve --features deve-core/testkit >&2 || rc=$?; printf \"%s\\n\" \"$rc\" || exit 1; test \"$rc\" -eq 4", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code", "stderr_excerpt"] }
+external = { artifact = "evidence/{source_sha}/p5-6/product_features_forced_testkit.json", command = "export CRATE=deve-core\nrc=0; scripts/check-product-features.sh -p deve --features deve-core/testkit >&2 || rc=$?; printf \"%s\\n\" \"$rc\" || exit 1; test \"$rc\" -eq 4", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code", "stderr_excerpt"] }
 
 [[flows]]
 id = "product_features_cargo_failure"
@@ -2330,7 +2330,7 @@ mode = "automated"
 lane = "pr"
 packages = ["deve"]
 inputs = ["scripts/check-product-features.sh"]
-external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_cargo_failure.json", command = "export CRATE=deve-core\nrc=0; CARGO=false scripts/check-product-features.sh >&2 || rc=$?; printf \"%s\\n\" \"$rc\" || exit 1; test \"$rc\" -eq 2", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code", "stderr_excerpt"] }
+external = { artifact = "evidence/{source_sha}/p5-6/product_features_cargo_failure.json", command = "export CRATE=deve-core\nrc=0; CARGO=false scripts/check-product-features.sh >&2 || rc=$?; printf \"%s\\n\" \"$rc\" || exit 1; test \"$rc\" -eq 2", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code", "stderr_excerpt"] }
 
 [[flows]]
 id = "product_features_silent_cargo"
@@ -2345,7 +2345,7 @@ mode = "automated"
 lane = "pr"
 packages = ["deve"]
 inputs = ["scripts/check-product-features.sh"]
-external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_silent_cargo.json", command = "export CRATE=deve-core\nrc=0; CARGO=true scripts/check-product-features.sh >&2 || rc=$?; printf \"%s\\n\" \"$rc\" || exit 1; test \"$rc\" -eq 6", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code", "stderr_excerpt"] }
+external = { artifact = "evidence/{source_sha}/p5-6/product_features_silent_cargo.json", command = "export CRATE=deve-core\nrc=0; CARGO=true scripts/check-product-features.sh >&2 || rc=$?; printf \"%s\\n\" \"$rc\" || exit 1; test \"$rc\" -eq 6", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code", "stderr_excerpt"] }
 
 [[flows]]
 id = "product_features_empty_inverted"
@@ -2360,7 +2360,7 @@ mode = "automated"
 lane = "pr"
 packages = ["deve"]
 inputs = ["scripts/check-product-features.sh", "scripts/fake-cargo-empty-inverted.sh"]
-external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_empty_inverted.json", command = "export CRATE=deve-core\nrc=0; CARGO=scripts/fake-cargo-empty-inverted.sh scripts/check-product-features.sh >&2 || rc=$?; printf \"%s\\n\" \"$rc\" || exit 1; test \"$rc\" -eq 6", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code", "stderr_excerpt"] }
+external = { artifact = "evidence/{source_sha}/p5-6/product_features_empty_inverted.json", command = "export CRATE=deve-core\nrc=0; CARGO=scripts/fake-cargo-empty-inverted.sh scripts/check-product-features.sh >&2 || rc=$?; printf \"%s\\n\" \"$rc\" || exit 1; test \"$rc\" -eq 6", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code", "stderr_excerpt"] }
 
 [[flows]]
 id = "product_features_deve"
@@ -2376,7 +2376,7 @@ lane = "pr"
 packages = ["deve"]
 inputs = ["scripts/check-product-features.sh"]
 control = { spec = "docs/work/2-p6.md#Part 5a, the test seams of Env behind testkit (2026-12-21)", quote = "forced on `deve`, the check exits 4" }
-external = { artifact = "target/acceptance/{source_sha}/p6/product_features_deve.json", command = "export CRATE=deve\nscripts/check-product-features.sh", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "selections", "dependency_trees"] }
+external = { artifact = "evidence/{source_sha}/p6/product_features_deve.json", command = "export CRATE=deve\nscripts/check-product-features.sh", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "selections", "dependency_trees"] }
 
 [[flows]]
 id = "engine_not_initialized_command"
@@ -3613,7 +3613,7 @@ control = { spec = "docs/work/2-p5.md#P5-7: acceptance evidence", quote = "A for
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5/a3.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "history_sizes", "correctness", "counters", "append_times", "verdict"] }
+external = { artifact = "evidence/{source_sha}/p5/a3.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "history_sizes", "correctness", "counters", "append_times", "verdict"] }
 
 [[flows]]
 id = "engine_stale_command_latency"
@@ -3627,7 +3627,7 @@ kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5/nv1.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "phase_timings", "latency", "baseline"] }
+external = { artifact = "evidence/{source_sha}/p5/nv1.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "phase_timings", "latency", "baseline"] }
 
 [[flows]]
 id = "engine_cache_charge_measurement"
@@ -3641,7 +3641,7 @@ kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5/charge.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "cache_charges", "tree_sizes", "update_timings", "allocation_peaks", "joint_peak"] }
+external = { artifact = "evidence/{source_sha}/p5/charge.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "cache_charges", "tree_sizes", "update_timings", "allocation_peaks", "joint_peak"] }
 
 [[flows]]
 id = "engine_command_peak_measurement"
@@ -3655,7 +3655,7 @@ kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5/peaks.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "cases", "correctness", "allocator_peak", "vmhwm", "tree_rebuild_time"] }
+external = { artifact = "evidence/{source_sha}/p5/peaks.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "cases", "correctness", "allocator_peak", "vmhwm", "tree_rebuild_time"] }
 
 [[flows]]
 id = "engine_diff_measurement"
@@ -3669,7 +3669,7 @@ kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5/diff.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "cases", "correctness", "diff_trace", "trace_replays", "phase_timings", "allocator_peak", "vmhwm"] }
+external = { artifact = "evidence/{source_sha}/p5/diff.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "cases", "correctness", "diff_trace", "trace_replays", "phase_timings", "allocator_peak", "vmhwm"] }
 
 [[flows]]
 id = "engine_diff_limit_grid"
@@ -3683,7 +3683,7 @@ kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5/diff-grid.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "cases", "correctness", "diff_trace", "trace_replays", "phase_timings", "candidates", "allocator_peak", "vmhwm"] }
+external = { artifact = "evidence/{source_sha}/p5/diff-grid.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "cases", "correctness", "diff_trace", "trace_replays", "phase_timings", "candidates", "allocator_peak", "vmhwm"] }
 
 [[flows]]
 id = "engine_hidden_order_measurement"
@@ -3697,7 +3697,7 @@ kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5/hidden_order.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "cases", "timings", "allocator_peak"] }
+external = { artifact = "evidence/{source_sha}/p5/hidden_order.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "cases", "timings", "allocator_peak"] }
 
 [[flows]]
 id = "engine_derived_tables_measurement"
@@ -3711,7 +3711,7 @@ kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5/tables.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "table_bytes", "pages_written", "rebuild_time"] }
+external = { artifact = "evidence/{source_sha}/p5/tables.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "table_bytes", "pages_written", "rebuild_time"] }
 
 [[flows]]
 id = "engine_keystroke_observation"
@@ -3725,7 +3725,7 @@ kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5/keystroke.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "latency", "vmhwm"] }
+external = { artifact = "evidence/{source_sha}/p5/keystroke.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "latency", "vmhwm"] }
 
 [[flows]]
 id = "product_features_joint"
@@ -3740,7 +3740,7 @@ mode = "automated"
 lane = "pr"
 packages = ["deve", "deve-proto-bench"]
 inputs = ["scripts/check-product-features.sh"]
-external = { artifact = "target/acceptance/{source_sha}/p5-7/product_features_joint.json", command = "export CRATE=deve-core\nrc=0; scripts/check-product-features.sh -p deve -p deve-proto-bench --features deve-proto-bench/engine >&2 || rc=$?; printf \"%s\\n\" \"$rc\" || exit 1; test \"$rc\" -eq 4", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code", "stderr_excerpt"] }
+external = { artifact = "evidence/{source_sha}/p5-7/product_features_joint.json", command = "export CRATE=deve-core\nrc=0; scripts/check-product-features.sh -p deve -p deve-proto-bench --features deve-proto-bench/engine >&2 || rc=$?; printf \"%s\\n\" \"$rc\" || exit 1; test \"$rc\" -eq 4", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code", "stderr_excerpt"] }
 
 [[flows]]
 id = "clippy_bench_engine"
@@ -3754,7 +3754,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 packages = ["deve-proto-bench"]
-external = { artifact = "target/acceptance/{source_sha}/p5-7/clippy_bench_engine.json", command = "cargo clippy --locked -p deve-proto-bench --all-targets --features engine -- -D warnings", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+external = { artifact = "evidence/{source_sha}/p5-7/clippy_bench_engine.json", command = "cargo clippy --locked -p deve-proto-bench --all-targets --features engine -- -D warnings", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
 
 [[flows]]
 id = "engine_diff_constants"
@@ -3784,7 +3784,7 @@ covers = ["doc.edit", "DiffLimits"]
 state = "required"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5/v1-rerun.json", fields = ["source_sha", "toolchain", "os", "commands", "limits", "test_results", "oracle_results", "scenario_evidence", "verdict"] }
+external = { artifact = "evidence/{source_sha}/p5/v1-rerun.json", fields = ["source_sha", "toolchain", "os", "commands", "limits", "test_results", "oracle_results", "scenario_evidence", "verdict"] }
 
 # P6 — Host and local IPC
 
@@ -4700,7 +4700,7 @@ covers = ["peer-credentials"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
-external = { artifact = "target/acceptance/{source_sha}/p6-3/ipc_peer_uid_refusal-{os}.json", command = "scripts/peer-uid-refusal.sh", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+external = { artifact = "evidence/{source_sha}/p6-3/ipc_peer_uid_refusal-{os}.json", command = "scripts/peer-uid-refusal.sh", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
 packages = ["deve"]
 inputs = ["scripts/peer-uid-refusal.sh"]
 
@@ -4872,7 +4872,7 @@ kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
-external = { artifact = "target/acceptance/{source_sha}/p6/{os}/ipc_buffer_idle_measurement.json", fields = ["source_sha", "toolchain", "inputs_sha256", "seed", "workload", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "profiles", "connections", "idle_memory"] }
+external = { artifact = "evidence/{source_sha}/p6/{os}/ipc_buffer_idle_measurement.json", fields = ["source_sha", "toolchain", "inputs_sha256", "seed", "workload", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "profiles", "connections", "idle_memory"] }
 
 [[flows]]
 id = "clippy_bench_wire"
@@ -4886,7 +4886,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 packages = ["deve-proto-bench"]
-external = { artifact = "target/acceptance/{source_sha}/p6/clippy_bench_wire.json", command = "cargo clippy --locked -p deve-proto-bench --all-targets --features wire -- -D warnings", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+external = { artifact = "evidence/{source_sha}/p6/clippy_bench_wire.json", command = "cargo clippy --locked -p deve-proto-bench --all-targets --features wire -- -D warnings", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
 
 [[flows]]
 id = "test_bench_wire"
@@ -4900,7 +4900,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 packages = ["deve-proto-bench", "deve"]
-external = { artifact = "target/acceptance/{source_sha}/p6/test_bench_wire.json", command = "cargo test --locked -p deve-proto-bench --features wire", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+external = { artifact = "evidence/{source_sha}/p6/test_bench_wire.json", command = "cargo test --locked -p deve-proto-bench --features wire", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
 
 [[flows]]
 id = "ipc_buffer_latency_measurement"
@@ -4914,7 +4914,7 @@ kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
-external = { artifact = "target/acceptance/{source_sha}/p6/{os}/ipc_buffer_latency_measurement.json", fields = ["source_sha", "toolchain", "inputs_sha256", "seed", "workload", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "profiles", "transfer_size", "small_command_p99"] }
+external = { artifact = "evidence/{source_sha}/p6/{os}/ipc_buffer_latency_measurement.json", fields = ["source_sha", "toolchain", "inputs_sha256", "seed", "workload", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "profiles", "transfer_size", "small_command_p99"] }
 
 [[flows]]
 id = "ipc_host_tail_latency"
@@ -4928,7 +4928,7 @@ kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p6/ipc_host_tail_latency.json", fields = ["source_sha", "toolchain", "inputs_sha256", "seed", "workload", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "latency", "container_config", "memory", "stress", "peak_line_verdict"] }
+external = { artifact = "evidence/{source_sha}/p6/ipc_host_tail_latency.json", fields = ["source_sha", "toolchain", "inputs_sha256", "seed", "workload", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "latency", "container_config", "memory", "stress", "peak_line_verdict"] }
 
 [[flows]]
 id = "ipc_locks_unsupported"
@@ -5110,7 +5110,7 @@ state = "planned"
 mode = "automated"
 lane = "linux+macos"
 kind = "observation"
-external = { artifact = "target/acceptance/{source_sha}/p6/{os}/ipc_writer_latency.json", fields = ["source_sha", "toolchain", "os", "binary_identity", "inputs_sha256", "seed", "workload", "command", "hardware", "profile", "samples", "exit_code", "latency", "limit_control"] }
+external = { artifact = "evidence/{source_sha}/p6/{os}/ipc_writer_latency.json", fields = ["source_sha", "toolchain", "os", "binary_identity", "inputs_sha256", "seed", "workload", "command", "hardware", "profile", "samples", "exit_code", "latency", "limit_control"] }
 
 [[flows]]
 id = "ipc_restore_reused_number"
@@ -6192,7 +6192,7 @@ kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
-external = { artifact = "target/acceptance/{source_sha}/p6/{os}/ipc_host_ready_measurement.json", fields = ["source_sha", "toolchain", "inputs_sha256", "seed", "workload", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "repair_modes", "store_bytes", "ready_time"] }
+external = { artifact = "evidence/{source_sha}/p6/{os}/ipc_host_ready_measurement.json", fields = ["source_sha", "toolchain", "inputs_sha256", "seed", "workload", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "repair_modes", "store_bytes", "ready_time"] }
 
 [[flows]]
 id = "ipc_joint_unlock_measurement"
@@ -6206,7 +6206,7 @@ kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
-external = { artifact = "target/acceptance/{source_sha}/p6/{os}/ipc_joint_unlock_measurement.json", fields = ["source_sha", "toolchain", "inputs_sha256", "seed", "workload", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "host_peak", "unlock_peak", "joint_peak", "connections_before_unlock", "connections_after_unlock"] }
+external = { artifact = "evidence/{source_sha}/p6/{os}/ipc_joint_unlock_measurement.json", fields = ["source_sha", "toolchain", "inputs_sha256", "seed", "workload", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "host_peak", "unlock_peak", "joint_peak", "connections_before_unlock", "connections_after_unlock"] }
 
 # P7 — Real CLI
 
@@ -6516,7 +6516,7 @@ kind = "gate"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p8/build_workspace_store.json", fields = ["source_sha", "toolchain", "os", "command", "enabled_features", "exit_code", "verdict"] }
+external = { artifact = "evidence/{source_sha}/p8/build_workspace_store.json", fields = ["source_sha", "toolchain", "os", "command", "enabled_features", "exit_code", "verdict"] }
 
 [[flows]]
 id = "build_light_client"
@@ -6530,7 +6530,7 @@ kind = "gate"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p8/build_light_client.json", fields = ["source_sha", "toolchain", "os", "command", "dependency_tree", "exit_code", "verdict"] }
+external = { artifact = "evidence/{source_sha}/p8/build_light_client.json", fields = ["source_sha", "toolchain", "os", "command", "dependency_tree", "exit_code", "verdict"] }
 
 [[flows]]
 id = "build_model_wasm"
@@ -6544,7 +6544,7 @@ kind = "gate"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p8/build_model_wasm.json", fields = ["source_sha", "toolchain", "os", "command", "target", "output", "exit_code", "verdict"] }
+external = { artifact = "evidence/{source_sha}/p8/build_model_wasm.json", fields = ["source_sha", "toolchain", "os", "command", "target", "output", "exit_code", "verdict"] }
 
 [[flows]]
 id = "phase2_legacy_mapping"
@@ -6558,7 +6558,7 @@ kind = "gate"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p8/phase2_legacy_mapping.json", fields = ["source_sha", "toolchain", "os", "legacy_baseline", "dispositions", "disposition_evidence", "verdict"] }
+external = { artifact = "evidence/{source_sha}/p8/phase2_legacy_mapping.json", fields = ["source_sha", "toolchain", "os", "legacy_baseline", "dispositions", "disposition_evidence", "verdict"] }
 
 [[flows]]
 id = "phase2_work_item_evidence"
@@ -6572,7 +6572,7 @@ kind = "gate"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p8/phase2_work_item_evidence.json", fields = ["source_sha", "toolchain", "os", "work_items", "commands", "evidence", "verdict"] }
+external = { artifact = "evidence/{source_sha}/p8/phase2_work_item_evidence.json", fields = ["source_sha", "toolchain", "os", "work_items", "commands", "evidence", "verdict"] }
 
 [[flows]]
 id = "phase2_gate_evidence_review"
@@ -6586,7 +6586,7 @@ kind = "gate"
 state = "planned"
 mode = "agent"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p8/phase2_gate_evidence_review.json", fields = ["source_sha", "toolchain", "os", "reviewer_1", "verdict_1", "reviewer_2", "verdict_2", "evidence", "verdict"] }
+external = { artifact = "evidence/{source_sha}/p8/phase2_gate_evidence_review.json", fields = ["source_sha", "toolchain", "os", "reviewer_1", "verdict_1", "reviewer_2", "verdict_2", "evidence", "verdict"] }
 
 [[flows]]
 id = "model_codec_examples"
@@ -6694,7 +6694,7 @@ lane = "pr"
 control = { spec = "docs/work/2-p6.md#Negative controls of part 1", quote = "Force `deve-model/testkit` on the first product selection and `model_product_features` fails with exit 4." }
 packages = ["deve"]
 inputs = ["scripts/check-product-features.sh"]
-external = { artifact = "target/acceptance/{source_sha}/p6/model_product_features.json", command = "export CRATE=deve-model\nscripts/check-product-features.sh", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "selections", "dependency_trees"] }
+external = { artifact = "evidence/{source_sha}/p6/model_product_features.json", command = "export CRATE=deve-model\nscripts/check-product-features.sh", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "selections", "dependency_trees"] }
 
 [[flows]]
 id = "model_product_features_forced_testkit"
@@ -6710,7 +6710,7 @@ lane = "pr"
 control = { spec = "docs/work/2-p6.md#Negative controls of part 1", quote = "Omit the forced feature and `model_product_features_forced_testkit` fails because the guard exits 0." }
 packages = ["deve"]
 inputs = ["scripts/check-product-features.sh"]
-external = { artifact = "target/acceptance/{source_sha}/p6/model_product_features_forced_testkit.json", command = "export CRATE=deve-model\nrc=0; scripts/check-product-features.sh -p deve --features deve-model/testkit >&2 || rc=$?; printf \"%s\\n\" \"$rc\" || exit 1; test \"$rc\" -eq 4", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code", "stderr_excerpt"] }
+external = { artifact = "evidence/{source_sha}/p6/model_product_features_forced_testkit.json", command = "export CRATE=deve-model\nrc=0; scripts/check-product-features.sh -p deve --features deve-model/testkit >&2 || rc=$?; printf \"%s\\n\" \"$rc\" || exit 1; test \"$rc\" -eq 4", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code", "stderr_excerpt"] }
 
 [[flows]]
 id = "protocol_product_features"
@@ -6725,7 +6725,7 @@ mode = "automated"
 lane = "pr"
 packages = ["deve"]
 inputs = ["scripts/check-product-features.sh"]
-external = { artifact = "target/acceptance/{source_sha}/p6/protocol_product_features.json", command = "export CRATE=deve-protocol\nscripts/check-product-features.sh", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "selections", "dependency_trees"] }
+external = { artifact = "evidence/{source_sha}/p6/protocol_product_features.json", command = "export CRATE=deve-protocol\nscripts/check-product-features.sh", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "selections", "dependency_trees"] }
 
 [[flows]]
 id = "protocol_codec_memory"

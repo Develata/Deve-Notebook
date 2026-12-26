@@ -109,6 +109,7 @@ fn production_id_inventory_is_tracked_sorted_and_exact_in_both_directions() {
     assert_eq!(errors(VALID)[0].0, "row_inventory");
     fs::remove_file(root.join(file)).unwrap();
     assert_eq!(errors(VALID)[0].0, "row_inventory");
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -376,7 +377,7 @@ fn required_evidence_and_test_keys() {
         &changed(
             &format!("tests = [{TEST}]"),
             &format!(
-                "tests = [{TEST}]\nexternal = {{ artifact = \"target/acceptance/receipt.json\", fields = [\"source_sha\", \"toolchain\", \"os\", \"verdict\"] }}"
+                "tests = [{TEST}]\nexternal = {{ artifact = \"evidence/receipt.json\", fields = [\"source_sha\", \"toolchain\", \"os\", \"verdict\"] }}"
             ),
         ),
         "conflicting_evidence",
@@ -626,14 +627,18 @@ fn artifact_paths_binding_and_gate_verdict() {
         "/tmp/a",
         "x/../a",
         "C:/a",
-        "target/acceptance/../a",
-        "target/acceptance/{nope}",
-        "target/acceptance/{os",
-        "target/acceptance/x}",
-        "target/acceptance/{{os}}",
+        "target/acceptance/old.json",
+        "evidence/nextest/acceptance-x/report.xml",
+        "evidence/NexTest",
+        "evidence/concurrent/a",
+        "evidence/../a",
+        "evidence/{nope}",
+        "evidence/{os",
+        "evidence/x}",
+        "evidence/{{os}}",
     ] {
         rejects(
-            &changed("target/acceptance/{source_sha}/script.json", path),
+            &changed("evidence/{source_sha}/script.json", path),
             "artifact_path",
             "relative",
         );

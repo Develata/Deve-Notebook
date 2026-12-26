@@ -526,13 +526,16 @@ fn check_external(
             }
             if let Some(path) = external.string("artifact", true) {
                 let literal = path.replace("{source_sha}", "sha").replace("{os}", "os");
-                if !path.starts_with("target/acceptance/")
+                let namespace = literal.split('/').nth(1).unwrap_or_default();
+                if !path.starts_with("evidence/")
+                    || namespace.eq_ignore_ascii_case("nextest")
+                    || namespace.eq_ignore_ascii_case("concurrent")
                     || literal.contains(['{', '}'])
                     || !valid_repository_path(&literal)
                 {
                     external.add(
                         "artifact_path",
-                        "expected a relative artifact path under target/acceptance/ using only {source_sha} and {os}",
+                        "expected a relative artifact path under evidence/ (nextest and concurrent are reserved) using only {source_sha} and {os}",
                     );
                 }
             }

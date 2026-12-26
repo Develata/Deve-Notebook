@@ -40,7 +40,7 @@ def compact_arrays(block, table):
     return block
 
 
-def compact(source):
+def compact(source, evidence):
     doc = tomllib.loads(source)
     require({"flows", "due", "closed"} <= doc.keys() <= {"flows", "due", "closed", "obligations"},
             "unknown or incomplete matrix")
@@ -82,8 +82,13 @@ def compact(source):
         if "external" in row:
             external = row["external"]
             require({"artifact", "fields"} <= external.keys() <= {"artifact", "fields", "reuse", "command"}
-                    and strings(external["fields"]) and external["artifact"].startswith("target/acceptance/"),
+                    and strings(external["fields"]) and external["artifact"].startswith(("target/acceptance/", "evidence/")),
                     f"{name}: unknown external contract")
+            if evidence and external["artifact"].startswith("target/acceptance/"):
+                prefix = 'external = { artifact = "target/acceptance/'
+                require(block.count("\n" + prefix) == 1, f"{name}: unexpected artifact layout")
+                block = block.replace("\n" + prefix, '\nexternal = { artifact = "evidence/', 1)
+                external["artifact"] = "evidence/" + external["artifact"].removeprefix("target/acceptance/")
         for key in drop:
             line = f'{key} = "{row.pop(key)}"\n'
             require(block.count("\n" + line) == 1, f"{name}: unexpected {key} layout")
@@ -99,10 +104,11 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("matrix", type=Path)
     cli.add_argument("--write", action="store_true", help="atomically replace the input after validation")
+    cli.add_argument("--evidence", action="store_true", help="also migrate artifact paths (D99)")
     args = cli.parse_args()
     path = args.matrix
     source = path.read_bytes().decode()
-    result = compact(source)
+    result = compact(source, args.evidence)
     if not args.write:
         print(result, end="")
     elif source != result:

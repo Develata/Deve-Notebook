@@ -131,8 +131,11 @@ pub struct Evidence {
 
 // Called once under the ledger lock, after publication. Only touch our
 // own files. An interrupted run may predate the owner-lock convention.
-pub fn prune(target: &Path, started: SystemTime, retained: &BTreeSet<PathBuf>) -> Result<()> {
-    let parent = target.join("nextest");
+pub fn prune(evidence: &Path, started: SystemTime, retained: &BTreeSet<PathBuf>) -> Result<()> {
+    let parent = evidence.join("nextest");
+    if parent.ancestors().any(Path::is_symlink) {
+        return Err("redirected nextest directory".into());
+    }
     if !parent.try_exists()? {
         return Ok(());
     }
@@ -156,23 +159,29 @@ pub fn prune(target: &Path, started: SystemTime, retained: &BTreeSet<PathBuf>) -
                     .any(|line| line == format!("report-name = \"{name}\""))
             })
         {
-            let owner = dir.join(".running");
-            if owner.try_exists()? {
-                let file = File::options().read(true).write(true).open(owner)?;
-                match file.try_lock() {
-                    Ok(()) => {}
-                    Err(TryLockError::WouldBlock) => continue,
-                    Err(TryLockError::Error(e)) => return Err(e.into()),
-                }
-            }
             expired.push(dir);
         }
     }
     completed.sort_unstable();
-    expired.extend(completed.into_iter().rev().skip(8).map(|(_, dir)| dir));
+    expired.extend(
+        completed
+            .into_iter()
+            .rev()
+            .skip(8)
+            .filter_map(|(when, dir)| (when < started).then_some(dir)),
+    );
     for dir in expired {
         if retained.contains(&dir.join("report.xml")) {
             continue;
+        }
+        let owner = dir.join(".running");
+        if owner.try_exists()? {
+            let file = File::options().read(true).write(true).open(owner)?;
+            match file.try_lock() {
+                Ok(()) => {}
+                Err(TryLockError::WouldBlock) => continue,
+                Err(TryLockError::Error(e)) => return Err(e.into()),
+            }
         }
         for name in ["report.xml", "nextest.toml", ".completed", ".running"] {
             let path = dir.join(name);
@@ -217,7 +226,7 @@ fn config_text(report: &Path, name: &str, heavy: bool) -> Result<String> {
 
 pub fn run(
     root: &Path,
-    target: &Path,
+    evidence: &Path,
     build: &Build,
     targets: &BTreeSet<&str>,
     keys: &BTreeSet<Key>,
@@ -240,8 +249,8 @@ pub fn run(
             .duration_since(SystemTime::UNIX_EPOCH)?
             .as_nanos()
     );
-    let dir = target.join("nextest").join(&name);
-    fs::create_dir_all(dir.parent().unwrap())?;
+    let dir = evidence.join("nextest").join(&name);
+    crate::ledger::directory(dir.parent().unwrap())?;
     fs::create_dir(&dir)?;
     let owner = File::create_new(dir.join(".running"))?;
     owner.lock()?;
@@ -434,6 +443,37 @@ mod tests {
         };
         assert_eq!(seconds(false), 600);
         assert_eq!(seconds(true), 1800);
+    }
+
+    #[test]
+    fn prune_respects_running_completed_and_contemporaneous_reports() -> Result<()> {
+        let ns = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)?
+            .as_nanos();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("target/retention-{}-{ns}", process::id()));
+        let dir = |n| root.join(format!("nextest/acceptance-0-{n}"));
+        let time = |n| SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(n);
+        for n in 1..=11 {
+            fs::create_dir_all(dir(n))?;
+            let mut marker = File::create_new(dir(n).join(".completed"))?;
+            std::io::Write::write_all(&mut marker, b"deve-acceptance")?;
+            marker.set_modified(time(n))?;
+        }
+        let owner = File::create_new(dir(2).join(".running"))?;
+        owner.lock()?;
+        let retained = BTreeSet::from([dir(1).join("report.xml")]);
+        prune(&root, time(3), &retained)?;
+        for n in 1..=11 {
+            assert!(dir(n).is_dir(), "pruned {n}");
+        }
+        drop(owner);
+        prune(&root, time(12), &retained)?;
+        for n in 1..=11 {
+            assert_eq!(dir(n).is_dir(), n == 1 || n > 3);
+        }
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]

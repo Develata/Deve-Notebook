@@ -7,7 +7,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SCRIPTS = HERE.parents[2] / "scripts"
-BASE = (HERE / "fixtures/valid.toml").read_text(encoding="utf-8")
+NEW = (HERE / "fixtures/valid.toml").read_text(encoding="utf-8")
+BASE = NEW.replace('artifact = "evidence/', 'artifact = "target/acceptance/')
 OLD = BASE.replace('surface = ', 'audience = "both"\nphase = "2"\nsurface = ').replace(
     "tests = [", 'mode = "automated"\ntests = [\n  '
 ).replace(" }]", " },\n]")
@@ -37,6 +38,22 @@ class Conversion(unittest.TestCase):
             self.script("compact", "--write", self.after)
             self.assertEqual(self.after.read_text(encoding="utf-8"), BASE)
             self.script("compare", self.before, self.after)
+
+    def test_evidence_is_an_independent_prefix_only(self):
+        for source in (OLD, BASE, NEW):
+            text = 'target/acceptance/keep'
+            self.before.write_text(source.replace('outcome = "', 'outcome = "' + text), encoding="utf-8")
+            output = self.script("compact", "--evidence", self.before)
+            self.assertEqual(output, NEW.replace('outcome = "', 'outcome = "' + text))
+            self.after.write_text(output, encoding="utf-8")
+            self.script("compare", "--evidence", self.before, self.after)
+            self.script("compare", self.before, self.after, ok=source == NEW)
+            self.after.write_text(output.replace("script.json", "other.json"), encoding="utf-8")
+            self.script("compare", "--evidence", self.before, self.after, ok=False)
+        self.before.write_text(BASE.replace("target/acceptance/", "other/"), encoding="utf-8")
+        self.script("compact", "--evidence", self.before, ok=False)
+        self.after.write_text(NEW, encoding="utf-8")
+        self.script("compare", "--evidence", self.before, self.after, ok=False)
 
     def test_refusal_is_lossless(self):
         for bad in [

@@ -342,6 +342,11 @@ pub fn inspect(
             groups.entry(row.build()).or_default().push(job);
         }
     }
+    let (command_dir, _claim) = if commands.is_empty() {
+        (ledger.evidence.clone(), None)
+    } else {
+        ledger.command_dir()?
+    };
     let mut completed = Vec::new();
     let mut context = Execution {
         started,
@@ -349,6 +354,7 @@ pub fn inspect(
         input,
         rows: &rows,
         workspace: ws,
+        command_dir: &command_dir,
         ledger,
         source: &source,
         no_reuse: opts.no_reuse,
@@ -410,6 +416,7 @@ struct Execution<'a> {
     rows: &'a [Row],
     workspace: &'a Workspace<'a>,
     ledger: Ledger,
+    command_dir: &'a Path,
     source: &'a Source,
     no_reuse: bool,
 }
@@ -488,7 +495,7 @@ impl Execution<'_> {
                     command.verdict = "BLOCKED";
                     let external = job.row.external.as_ref().unwrap();
                     if let Err(e) =
-                        command.publish(root, &self.workspace.target, id, external, source, fp)
+                        command.publish(root, self.command_dir, id, external, source, fp)
                     {
                         report.add(
                             "environment",
@@ -531,15 +538,17 @@ impl Execution<'_> {
                 let evidence = if let Some(command) = &mut job.command {
                     command.verdict = job.result.status;
                     let external = job.row.external.as_ref().unwrap();
-                    match command.publish(
-                        root,
-                        &self.workspace.target,
-                        &job.row.id,
-                        external,
-                        source,
-                        fp,
-                    ) {
-                        Ok((path, sha)) => Evidence::Command(path, sha),
+                    match command.publish(root, self.command_dir, &job.row.id, external, source, fp)
+                    {
+                        Ok((path, sha)) => {
+                            if self.command_dir != ledger.evidence {
+                                let suffix = path.strip_prefix(&ledger.evidence)?;
+                                job.result
+                                    .reason
+                                    .push_str(&format!(", evidence/{}", suffix.display()));
+                            }
+                            Evidence::Command(path, sha)
+                        }
                         Err(error) => {
                             let reason = format!("command evidence failed: {error}");
                             report.add("environment", &job.row.id, &reason);
@@ -565,7 +574,7 @@ impl Execution<'_> {
         for run in completed.iter().filter_map(|(_, run)| run.as_ref()) {
             fs::write(run.path.with_file_name(".completed"), b"deve-acceptance")?;
         }
-        nextest::prune(&self.workspace.target, self.started, &ledger.reports()?)
+        nextest::prune(&ledger.evidence, self.started, &ledger.reports()?)
     }
 
     fn lookup(&mut self, jobs: &mut [Job], report: &mut Report) -> Result<()> {
@@ -708,7 +717,7 @@ impl Execution<'_> {
             }
             Some(nextest::run(
                 self.root,
-                &self.workspace.target,
+                &self.ledger.evidence,
                 build,
                 &targets,
                 &pending,

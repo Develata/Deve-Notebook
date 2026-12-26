@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env,
-    fs::{self, File},
+    fs::{self, File, TryLockError},
     io::{self, ErrorKind, Write},
     path::{Path, PathBuf},
     time::SystemTime,
@@ -106,9 +106,22 @@ pub enum Lookup {
 }
 pub struct Ledger {
     dir: PathBuf,
+    pub evidence: PathBuf,
     // One ledger per check. Cache the observed digest (or read failure),
     // never a verdict: each row has its own expected digest.
     junit: BTreeMap<PathBuf, io::Result<String>>,
+}
+
+// Check before creating parents too, so a redirected prefix gets no writes.
+pub fn directory(path: &Path) -> Result<()> {
+    if path.ancestors().any(Path::is_symlink) {
+        return Err(format!("redirected evidence directory: {}", path.display()).into());
+    }
+    fs::create_dir_all(path)?;
+    if path.canonicalize()? != path {
+        return Err(format!("unexpected evidence directory: {}", path.display()).into());
+    }
+    Ok(())
 }
 
 fn regular_file(path: &Path) -> io::Result<()> {
@@ -162,21 +175,49 @@ impl Ledger {
             root,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
         )?;
-        let dir = Path::new(common.trim_end()).join("deve/acceptance-ledger");
-        fs::create_dir_all(&dir)?;
+        let deve = Path::new(common.trim_end()).canonicalize()?.join("deve");
+        let dir = deve.join("acceptance-ledger");
+        let evidence = deve.join("evidence");
+        directory(&dir)?;
+        directory(&evidence)?;
         Ok(Self {
             dir,
+            evidence,
             junit: BTreeMap::new(),
         })
     }
 
-    pub fn lock(&self) -> Result<File> {
-        let file = File::options()
+    fn lock_file(&self, name: &str) -> io::Result<File> {
+        File::options()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(self.dir.join("lock"))?;
+            .open(self.dir.join(name))
+    }
+
+    // Reserve the normal command paths through finalization, even while
+    // running nextest. An overlapping check can run without waiting.
+    pub fn command_dir(&self) -> Result<(PathBuf, Option<File>)> {
+        let claim = self.lock_file("commands.lock")?;
+        match claim.try_lock() {
+            Ok(()) => Ok((self.evidence.clone(), Some(claim))),
+            Err(TryLockError::WouldBlock) => {
+                let parent = self.evidence.join("concurrent");
+                directory(&parent)?;
+                let ns = SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)?
+                    .as_nanos();
+                let dir = parent.join(format!("{}-{ns}", std::process::id()));
+                fs::create_dir(&dir)?;
+                Ok((dir, None))
+            }
+            Err(TryLockError::Error(e)) => Err(e.into()),
+        }
+    }
+
+    pub fn lock(&self) -> Result<File> {
+        let file = self.lock_file("lock")?;
         file.lock()?;
         Ok(file)
     }
@@ -198,6 +239,14 @@ impl Ledger {
         };
         if let Ok(mut record) = serde_json::from_slice::<Record>(&data)
             && record.matches(row, fp, source)?
+            && record.report.starts_with(&self.evidence)
+            && !record
+                .report
+                .components()
+                .any(|p| p == std::path::Component::ParentDir)
+            && !record.report.ancestors().any(Path::is_symlink)
+            && record.report.starts_with(self.evidence.join("nextest"))
+                == record.junit_sha256.is_some()
         {
             if let Some(expected) = record.junit_sha256 {
                 let observed = self
@@ -234,7 +283,7 @@ impl Ledger {
     }
 
     // A less frequent row can still cite an older report. Protect it even
-    // after many runs of other rows in the same target directory.
+    // after many runs of other rows in this repository.
     pub fn reports(&self) -> Result<BTreeSet<PathBuf>> {
         let mut retained = BTreeSet::new();
         for entry in fs::read_dir(&self.dir)? {
