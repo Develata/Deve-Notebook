@@ -4,7 +4,8 @@
 mod client;
 #[allow(dead_code)]
 mod common;
-#[path = "ipc_flows/editor.rs"]
+// Keep the six names used by the existing IPC acceptance rows.
+#[path = "ipc_flows/adapter/mod.rs"]
 mod editor;
 
 use common::{

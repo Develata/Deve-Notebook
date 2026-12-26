@@ -5,14 +5,12 @@ use crate::common::host::hello;
 use deve_client::{Address, Attempt, Client, ConnectError, Document, Files, client};
 use deve_editor::{Access, Changes, Editor, HostEvent, Pos, Request, Selection};
 use deve_protocol::{client::Failure, limits::HostLimits, transport::Error as Transport};
-use std::{
-    path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+use std::{path::Path, sync::Arc};
+use tokio::{
+    net::UnixStream,
+    sync::{Semaphore, watch},
+    task::JoinHandle,
 };
-use tokio::{net::UnixStream, sync::Semaphore, task::JoinHandle};
 
 pub fn address(doc: OpId) -> Address {
     Address {
@@ -29,12 +27,31 @@ pub async fn make_doc(f: &Fixture, p: &mut Peer, initial: &'static str) -> OpId 
     doc
 }
 
+pub async fn dial(
+    addr: std::path::PathBuf,
+    repo: deve_model::RepoId,
+    store: Bytes,
+) -> Result<Peer, ConnectError> {
+    let socket = UnixStream::connect(&addr).await.unwrap();
+    match Peer::connect(socket, &HostLimits::default(), repo, store).await {
+        Ok(mut c) => {
+            assert!(matches!(
+                c.call(&hello()).await.unwrap(),
+                Response::Result(Reply::Hello(_))
+            ));
+            Ok(c)
+        }
+        Err(Failure::Transport(Transport::Busy)) => Err(ConnectError::Later("Busy".into())),
+        Err(e) => panic!("unexpected handshake failure {e:?}"),
+    }
+}
+
 pub struct Shell {
     pub files: Files,
     pub client: Client,
     driver: JoinHandle<()>,
     permits: Arc<Semaphore>,
-    attempts: Arc<AtomicUsize>,
+    attempts: watch::Receiver<usize>,
 }
 
 impl Shell {
@@ -54,28 +71,18 @@ impl Shell {
     ) -> Self {
         let files = Files::open(home).unwrap();
         let (client, driver) = client(repo, store, files.clone()).unwrap();
-        let (permits, attempts) = (Arc::new(Semaphore::new(1)), Arc::new(AtomicUsize::new(0)));
-        let (gate, tries) = (permits.clone(), attempts.clone());
+        let permits = Arc::new(Semaphore::new(1));
+        let gate = permits.clone();
+        let (tries, attempts) = watch::channel(0);
         let driver = tokio::spawn(driver.run(move |repo, store| {
             let (addr, gate) = (addr.clone(), gate.clone());
-            assert!(tries.fetch_add(1, Ordering::SeqCst) < 20, "connection loop");
+            tries.send_modify(|n| {
+                *n += 1;
+                assert!(*n <= 20, "connection loop");
+            });
             async move {
                 gate.acquire().await.unwrap().forget();
-                let socket = UnixStream::connect(&addr).await.unwrap();
-                let result = match Peer::connect(socket, &HostLimits::default(), repo, store).await
-                {
-                    Ok(mut c) => {
-                        assert!(matches!(
-                            c.call(&hello()).await.unwrap(),
-                            Response::Result(Reply::Hello(_))
-                        ));
-                        Ok(c)
-                    }
-                    Err(Failure::Transport(Transport::Busy)) => {
-                        Err(ConnectError::Later("Busy".into()))
-                    }
-                    Err(e) => panic!("unexpected handshake failure {e:?}"),
-                };
+                let result = dial(addr, repo, store).await;
                 Attempt {
                     damaged: false,
                     result,
@@ -96,7 +103,24 @@ impl Shell {
     }
 
     pub fn attempts(&self) -> usize {
-        self.attempts.load(Ordering::SeqCst)
+        *self.attempts.borrow()
+    }
+
+    pub async fn attempting(&self, attempt: usize) {
+        let mut count = self.attempts.clone();
+        let n = tokio::time::timeout(common::WAIT, count.wait_for(|n| *n >= attempt))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(*n, attempt);
+    }
+
+    pub async fn ended(self, expected: usize) {
+        tokio::time::timeout(common::WAIT, self.driver)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(*self.attempts.borrow(), expected);
     }
 
     pub async fn open(&self, doc: OpId, max: usize, backups: bool) -> Window {
@@ -149,7 +173,7 @@ impl Window {
         self.editor.view().to_string()
     }
 
-    pub async fn next(&mut self) -> (HostEvent, Changes) {
+    pub async fn take(&mut self) -> (HostEvent, Changes) {
         let event = tokio::time::timeout(common::WAIT, self.port.next())
             .await
             .unwrap_or_else(|_| {
@@ -161,8 +185,13 @@ impl Window {
             })
             .expect("event before end");
         let changes = self.editor.take(self.now, event.clone());
-        self.flush();
         (event, changes)
+    }
+
+    pub async fn next(&mut self) -> (HostEvent, Changes) {
+        let result = self.take().await;
+        self.flush();
+        result
     }
 
     pub async fn until(&mut self, condition: impl Fn(&Editor) -> bool) {

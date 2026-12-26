@@ -265,8 +265,10 @@ fn client_damaged_store() {
         let corrupt = || "StoreCorrupt".into();
         let host = f.start();
         app.allow(1);
-        w.until(|e| e.access() == &Access::Paused(corrupt()) || app.attempts() >= 3)
-            .await;
+        // Leave the shell paused until both closes reach the socket.
+        // Taking a transient ReadWrite can start a write against a dying
+        // host. A broken pipe before its Close is no report of corruption.
+        app.attempting(3).await;
         assert!(matches!(
             stopped_by(host),
             deve_ledger::store::StoreError::StoreCorrupt(_)
@@ -275,6 +277,8 @@ fn client_damaged_store() {
         assert_eq!(w.view(), "baseab字");
         let host = f.start();
         app.allow(1);
+        let files = app.files.clone();
+        app.ended(3).await;
         w.until(|e| e.closed().is_some()).await;
         assert!(matches!(
             stopped_by(host),
@@ -286,18 +290,10 @@ fn client_damaged_store() {
             panic!("one draft")
         };
         assert_eq!(draft.reason(), &Reason::Closed(corrupt()));
-        // A successful subscribe can make the first edit eligible before
-        // the damaged delta arrives. It may already be in the uncertain half.
-        let text: String = draft
-            .perhaps()
-            .into_iter()
-            .chain(draft.rest())
-            .flat_map(|p| p.words())
-            .map(|s| s.come.as_str())
-            .collect();
-        assert_eq!(text, "ab字");
+        assert!(draft.perhaps().is_none());
+        assert_eq!(draft.rest().unwrap().words()[0].come, "ab字");
         w.close().await;
-        let saved = app.files.saved(f.repo, address(doc)).unwrap();
+        let saved = files.saved(f.repo, address(doc)).unwrap();
         assert!(saved.unreadable.is_empty());
         let text: String = saved
             .texts
@@ -305,7 +301,5 @@ fn client_damaged_store() {
             .map(|k| k.words[0].come.as_str())
             .collect();
         assert_eq!(text, "ab字");
-        assert_eq!(app.attempts(), 3);
-        app.stop().await;
     });
 }
