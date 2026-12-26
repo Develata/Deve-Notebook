@@ -435,8 +435,11 @@ impl Command {
             return define(me, name, body, count);
         };
         // As LaTeX does it: the command looks for a `[`, then calls the body with
-        // what it found or with the default.
-        define(me, format!("{name}@default"), default, 0);
+        // what it found or with the default. The call with the default is a macro
+        // of its own, so that RaTeX counts each copy of it.
+        let mut short = Out::default();
+        short.0.push(Token::new(format!("{name}@body"), 0, 0));
+        define(me, format!("{name}@short"), short.group(default).done(), 0);
         define(me, format!("{name}@body"), body, count);
         let call = Out::default().text(r"\deve@optional").native(&name).done();
         define(me, name, call, 0);
@@ -445,16 +448,14 @@ impl Command {
 
 fn optional_command(me: &mut MacroExpander<'_>) -> Expansion {
     let name = me.pop_token().text;
-    let first = match optional(me)? {
-        Some(tokens) => tokens,
-        None => match me.get_macro(&format!("{name}@default")) {
-            Some(MacroDefinition::Tokens { tokens, .. }) => tokens.clone(),
-            _ => Vec::new(),
-        },
-    };
     let mut out = Out::default();
-    out.0.push(Token::new(format!("{name}@body"), 0, 0));
-    Ok(out.group(first).done())
+    if let Some(first) = optional(me)? {
+        out.0.push(Token::new(format!("{name}@body"), 0, 0));
+        out = out.group(first);
+    } else {
+        out.0.push(Token::new(format!("{name}@short"), 0, 0));
+    }
+    Ok(out.done())
 }
 
 fn declare_operator(me: &mut MacroExpander<'_>) -> Expansion {
@@ -1197,6 +1198,31 @@ mod tests {
             read().unwrap();
             let result: ParseResult<()> = (1..40).try_for_each(|_| read());
             assert!(result.unwrap_err().message.contains("resource limit"));
+        }
+    }
+
+    /// Also if the body has no use for the argument, so that nothing else would
+    /// count the copies.
+    #[test]
+    fn a_default_spends_the_parsers_copy_budget_at_each_call() {
+        let long = "x".repeat(3000);
+        for definition in [
+            format!(r"\newcommand{{\a}}[1][{long}]{{y}}"),
+            format!(r"\newcommand{{\a}}[2][{long}]{{#2}}"),
+            format!(r"\newcommand{{\a}}{{{long}}}"),
+        ] {
+            let mut me = MacroExpander::new("", Mode::Math);
+            install(&mut me);
+            let mut read = |tex: &str| -> ParseResult<()> {
+                me.push_tokens(Out::default().text(tex).done());
+                while !me.expand_next_token()?.is_eof() {}
+                Ok(())
+            };
+            read(&definition).unwrap();
+            read(r"\a z").unwrap();
+            let result: ParseResult<()> = (1..40).try_for_each(|_| read(r"\a z"));
+            let error = result.expect_err(&definition[..24]);
+            assert!(error.message.contains("resource limit"));
         }
     }
 
