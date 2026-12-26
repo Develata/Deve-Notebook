@@ -362,6 +362,7 @@ impl Layout<'_> {
     pub fn caret(&self, at: Pos) -> Result<Caret, QueryError>;                 // a Place, see "Open: composition"
     pub fn step(&self, from: Pos, step: Step) -> Result<Pos, QueryError>;
     pub fn line(&self, at: Pos) -> Result<Line<'_>, QueryError>;               // range, rectangle, displayed text
+    pub fn passage(&self, at: Pos) -> Result<Passage<'_>, QueryError>;         // displayed text without its wraps, and the way back
     pub fn beside(&self, at: Pos, side: Affinity) -> Result<Option<Object>, QueryError>;
     pub fn page(&self, number: u32) -> Result<Page, QueryError>;               // Page { number, range, rect, exact }
     pub fn paint_page(&self, number: u32, out: &mut DisplayList) -> Result<(), QueryError>;
@@ -387,6 +388,12 @@ pub struct Caret {
     pub x: f32,                           // from the left edge of the text area, without zoom; for Up and Down
     pub exact: bool,                      // whether rect is
 }
+pub struct Passage<'a> {
+    pub text: &'a str,
+    pub at: usize,                        // where the place is in it, in bytes
+    /* private */
+}
+impl Passage<'_> { pub fn places(&self, range: Range<usize>) -> [Pos; 2]; }     // of a part of `text`
 pub struct Object { pub range: Range<usize>, pub kind: ObjectKind }
 pub enum ObjectKind { Formula, Image(ExternalId), Diagram(ExternalId), TaskBox { checked: bool }, Footnote }
 pub struct Hit<'a> { pub at: Pos, pub object: Option<Object>, pub link: Option<Link<'a>> }
@@ -405,7 +412,10 @@ pub struct Link<'a> { pub range: Range<usize>, pub class: TargetClass, pub targe
 - **A replacement is one piece.** `&fjlig;` shows `fj`, and there are stops before and after it but none between. The same goes for a formula, an image and every other object. `rects` for a part of a replacement is the rectangle of the whole.
 - **Hidden syntax makes one stop out of several offsets.** In `a**b**` between `a` and `b` it has two names: `{1, Before}`, the end of what precedes, and `{3, After}`, the start of what follows. `step` never goes from one name to the other; `hit` gives the one on the side of the character that was hit.
 - **`snap`** takes any position to a stop: `Before` to the nearest one at or before it, `After` to the nearest one at or after it, and to the only one left at the ends of the text. `caret`, `step` and `beside` do this themselves. The view never changes a selection.
-- `Step` is `Left`, `Right` (as seen on screen), `Previous`, `Next` (in the text), `Up { x }`, `Down { x }`, `LineStart`, `LineEnd`. Movement by words is the editor's, over the source text, with `snap` at its end.
+- `Step` is `Left`, `Right` (as seen on screen), `Previous`, `Next` (in the text), `Up { x }`, `Down { x }`, `LineStart`, `LineEnd`. Movement by words is the editor's, over the displayed text, with `passage`.
+- **`passage` gives the displayed text around a place up to where it ends hard:** a line, or a paragraph that flows, however many rows it has. A `<br>` in a cell and a hard break end one too. An empty line has an empty text. So the rule of what a word is stands in one place, the editor. The text is that of the layout, lent and not copied, and nothing of it is kept.
+  - **What counts as what.** U+FFFC stands for a formula, an image on screen, a diagram and the box of a task, one for each. The source can have that character too; `beside` says which it is. An entity, the number of a footnote, a tab, and the text in place of an image are the characters that they show. The last one stands between U+2068 and U+2069. What hangs before a line shown as source (`- `, `> `) is part of its text.
+  - **`places` is the way back:** the stops around a part of the text, the first as `After` and the second as `Before`. So hidden syntax beside the part is outside. An end inside of a replacement or a grapheme goes on to its end. At the ends of the text there is one side only, so an empty part there gives one place twice, and `step` from it leaves the text. Every range has an answer: it is cut to the text, and a reversed one is empty at its start.
 - **`Left` and `Right` cross what stands there on screen,** also where the direction changes. At the end of a row they cross the next character of the text, since both rows meet in one stop. Where a text ends on screen, they go on to the text below or above it, by its direction.
 - **`Up` in the first line goes to its start, `Down` in the last one to its end.** At the ends of the text every step stays where it is.
 - **A replacement that is longer than a row** is cut like a word, and has its stops in the first and the last of its rows. `Up` and `Down` pass over a row without a stop.

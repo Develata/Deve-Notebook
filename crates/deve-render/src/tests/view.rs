@@ -762,14 +762,27 @@ fn a_far_place_has_the_same_answers(seed: u64, cases: u32) {
                 None => pane.show().snap(at),
             }
         };
+        let passage = |pane: &Pane, one: &(f64, bool, Option<Step>)| {
+            let at = offset(&text, one.0);
+            let at = if one.1 { after(at) } else { before(at) };
+            let passage = pane.show().passage(at)?;
+            let places = passage.places(0..passage.text.len());
+            Ok::<_, QueryError>((passage.text.to_owned(), passage.at, places))
+        };
         let first: Vec<_> = asked.iter().map(|one| ask(&small, one)).collect();
         for one in &asked {
+            // The text around a place is there as soon as the place is.
+            let bare = (one.0, one.1, None);
+            prop_assert_eq!(passage(&small, one).err(), ask(&small, &bare).err());
             if let Err(QueryError::NotLaidOut(need)) = ask(&small, one) {
                 let res = &mut res.borrow_mut();
                 small.view.prepare(&small.doc, res, &need).unwrap();
             }
             prop_assert_eq!(small.view.stamp(), Some(&stamp));
             prop_assert_eq!(ask(&small, one), ask(&large, one), "{:?}", one);
+            if let Ok(shown) = passage(&small, one) {
+                prop_assert_eq!(shown, passage(&large, one).unwrap());
+            }
             // An answer stays, and only a missing one can come.
             for (one, answer) in asked.iter().zip(&first) {
                 let is_missing = matches!(answer, Err(QueryError::NotLaidOut(_)));

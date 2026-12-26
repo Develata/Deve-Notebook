@@ -8,9 +8,10 @@ use super::pane::{Pane, after, any_page, any_state, any_touches, before, point, 
 use crate::{
     changes::Affinity,
     changes::Pos,
+    externals::ExternalState,
     frame::Scroll,
-    geometry::Rect,
-    query::{Layout, ObjectKind, QueryError, Step},
+    geometry::{Rect, Size},
+    query::{Layout, ObjectKind, Passage, QueryError, Step},
     settings::Mode::{self, Live, Preview, Source},
     source::tests::runner,
     target::TargetClass,
@@ -90,6 +91,124 @@ fn a_replacement_is_one_piece() {
     assert_eq!(rects(&layout, 4..5), whole);
     assert_eq!(rects(&layout, 1..8), whole);
     assert_eq!(rects(&layout, 4..4), []);
+}
+
+/// The passages of a text from its start, as an editor walks over them.
+fn passages(pane: &Pane) -> Vec<Passage<'_>> {
+    let layout = pane.show();
+    let mut all = Vec::new();
+    let mut at = after(0);
+    loop {
+        let passage = layout.passage(at).unwrap();
+        all.push(passage);
+        let [_, end] = passage.places(0..usize::MAX);
+        at = step(pane, end, Step::Next);
+        if at == end {
+            break all;
+        }
+        assert!(all.len() < 100, "it comes to an end");
+    }
+}
+
+fn shown(pane: &Pane) -> Vec<String> {
+    let all = passages(pane);
+    all.iter().map(|p| p.text.to_owned()).collect()
+}
+
+#[test]
+fn a_passage_is_what_is_shown_up_to_a_hard_end() {
+    let text = "one **two**\nthree\\\nfour\n\n\
+                | a | b |\n|---|---|\n| e<br>f | &fjlig; |\n\n- $x$ y";
+    let shown = |mode| {
+        // So narrow that a paragraph has several rows.
+        let pane = pane(text, mode, 60.0);
+        assert!(pane.show().line(after(0)).unwrap().text.len() < 11);
+        shown(&pane)
+    };
+    let table = ["a", "b", "e", "f", "fj"];
+    let all = [&["one two three", "four"][..], &table, &["\u{fffc} y"]].concat();
+    assert_eq!(shown(Preview), all);
+    // Here the blank lines are shown, and those of a paragraph end hard.
+    let before = ["one two", "three", "four", ""];
+    let all = [&before[..], &table, &["", "\u{fffc} y"]].concat();
+    assert_eq!(shown(Live), all);
+    // Each line of the source, also an empty one.
+    let lines: Vec<_> = text.split('\n').collect();
+    assert_eq!(shown(Source), lines);
+}
+
+#[test]
+fn a_part_of_a_passage_has_two_places_around_it() {
+    let line = "**ab** &fjlig; [^1] **e\u{301}x**";
+    let pane = pane(&format!("{line}\n\n[^1]: n"), Preview, 300.0);
+    let layout = pane.show();
+    let whole = layout.passage(after(0)).unwrap();
+    assert_eq!((whole.text, whole.at), ("ab fj 1 e\u{301}x", 0));
+    let len = whole.text.len();
+    // Hidden syntax at the ends of the line is outside, and so is that beside a
+    // part.
+    let end = line.len() - 2;
+    assert_eq!(whole.places(0..len), [after(2), before(end)]);
+    assert_eq!(whole.places(0..2), [after(2), before(4)]);
+    assert_eq!(whole.places(2..3), [after(6), before(7)]);
+    // Any part of an entity is all of it. So is that of a letter with its sign.
+    for part in [3..5, 3..4, 4..5, 4..4] {
+        assert_eq!(whole.places(part), [after(7), before(14)]);
+    }
+    assert_eq!(whole.places(6..7), [after(15), before(19)]);
+    for part in [8..9, 9..11, 10..10] {
+        assert_eq!(whole.places(part), [after(22), before(25)]);
+    }
+    // At the ends of the text there is one side only.
+    assert_eq!(whole.places(0..0), [after(2); 2]);
+    assert_eq!(whole.places(len..len), [before(end); 2]);
+    // What a host may pass too.
+    assert_eq!(whole.places(len + 1..usize::MAX), [before(end); 2]);
+    #[expect(clippy::reversed_empty_ranges, reason = "it is what a host may pass")]
+    let backwards = whole.places(2..0);
+    assert_eq!(backwards, whole.places(2..2));
+    // A place in hidden source is where `snap` puts it.
+    let at = |at| layout.passage(at).unwrap().at;
+    assert_eq!([at(after(1)), at(before(5)), at(after(5))], [0, 2, 2]);
+    assert_eq!([at(before(10)), at(after(10))], [3, 5]);
+}
+
+#[test]
+fn a_passage_has_objects_the_text_in_their_place_or_nothing() {
+    let text = "- [ ] a ![alt *b*](a.png) c\n\n```\nx\n\ny\n```\n\n$$z$$";
+    let mut pane = pane(text, Preview, 300.0);
+    let mut answer = |state| {
+        pane.answer(&[state]);
+        pane.update(Scroll::Keep);
+        let all = shown(&pane);
+        assert_eq!(all[1..], ["x", "", "y", "\u{fffc}"]);
+        all[0].clone()
+    };
+    let size = Size::new(10.0, 10.0).unwrap();
+    let ready = answer(ExternalState::Ready { size });
+    assert_eq!(ready, "\u{fffc}a \u{fffc} c");
+    let blocked = answer(ExternalState::Blocked);
+    assert_eq!(blocked, "\u{fffc}a \u{2068}alt b a.png\u{2069} c");
+    let all = passages(&pane);
+    let part = blocked.find("lt").unwrap();
+    let image = [
+        after(text.find('!').unwrap()),
+        before(text.find(" c").unwrap()),
+    ];
+    assert_eq!(all[0].places(part..part + 2), image);
+    // An empty line is its only place.
+    let home = after(text.find("\n\ny").unwrap() + 1);
+    assert_eq!((all[2].text, all[2].at), ("", 0));
+    assert_eq!(all[2].places(0..0), [home; 2]);
+}
+
+#[test]
+fn the_rest_of_a_tab_is_one_piece_of_a_passage() {
+    // Two columns of the second tab are its indentation, and two are code.
+    let pane = pane("-\t\tx", Preview, 300.0);
+    let passage = passages(&pane)[0];
+    assert_eq!(passage.text, "  x");
+    assert_eq!(passage.places(1..1), [after(2), before(3)]);
 }
 
 #[test]
@@ -287,6 +406,7 @@ fn what_is_no_place_is_said_to_be_none() {
         assert_eq!(layout.step(before(bad), Step::Next), none);
         assert_eq!(layout.caret(after(bad)), Err(QueryError::NoSuchPlace));
         assert_eq!(layout.line(after(bad)), Err(QueryError::NoSuchPlace));
+        assert_eq!(layout.passage(after(bad)).err(), none.clone().err());
         let beside = layout.beside(after(bad), Affinity::After);
         assert_eq!(beside, Err(QueryError::NoSuchPlace));
         let rects = layout.rects(0..bad, &mut Vec::new());
@@ -434,6 +554,8 @@ fn check(pane: &Pane, is_exact: bool) {
     if lines.is_empty() {
         for offset in offsets {
             assert_eq!(layout.snap(after(offset)), Err(QueryError::NoSuchPlace));
+            let passage = layout.passage(after(offset));
+            assert_eq!(passage.err(), Some(QueryError::NoSuchPlace));
         }
         return;
     }
@@ -493,6 +615,46 @@ fn check(pane: &Pane, is_exact: bool) {
 
     let is_ltr = !text.contains(|c| ('\u{590}'..'\u{600}').contains(&c));
     names.dedup();
+
+    let mut known: Vec<&str> = Vec::new();
+    for &at in &names {
+        let passage = layout.passage(at).unwrap();
+        let spot = view.spot(at).unwrap();
+        // It is the text of the lines that wrap into each other.
+        let laid = view.laid(spot.block).unwrap();
+        let own = laid.row_of(spot.stop);
+        let is_soft = |row: &usize| laid.sheet.rows[*row].soft;
+        let first = (0..own).rev().take_while(is_soft).last().unwrap_or(own);
+        let last = (own..).find(|row| !is_soft(row)).unwrap();
+        let above = row_of(at) - own;
+        let rows = &lines[above + first..=above + last];
+        let joined: String = rows.iter().map(|line| line.text).collect();
+        assert_eq!(passage.text, joined);
+        if known.iter().any(|text| std::ptr::eq(*text, passage.text)) {
+            continue;
+        }
+        known.push(passage.text);
+        // From every byte of it a way leads to the stop beside it, and back.
+        let from = spot.stop.at as usize - passage.at;
+        let to = passage.text.len();
+        let near = |range: Range<usize>| {
+            let of = |at: usize| (spot.block, (from + at) as u32);
+            stops.range(of(range.start)..=of(range.end))
+        };
+        for i in 0..=to {
+            let start = (passage.places(i..to)[0], near(0..i).next_back());
+            let end = (passage.places(0..i)[1], near(i..to).next());
+            for (is_end, (name, expected)) in [(false, start), (true, end)] {
+                assert_eq!(Some(&stop(name)), expected, "{i} in {text:?}");
+                assert_eq!(layout.snap(name), Ok(name));
+                let again = layout.passage(name).unwrap();
+                assert!(std::ptr::eq(again.text, passage.text));
+                let is_after = again.at == 0 || !is_end && again.at < to;
+                assert_eq!(name.affinity == Affinity::After, is_after);
+            }
+        }
+    }
+
     // A row in the middle of a long replacement has no stop, and is passed over.
     let rows: BTreeSet<usize> = names.iter().map(|at| row_of(*at)).collect();
     for at in names {
