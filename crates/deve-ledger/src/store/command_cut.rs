@@ -471,6 +471,15 @@ impl<'cut> CommandCut<'cut> {
         self.rows.level(&id)
     }
 
+    /// Recheck the special author of a held agent key in this transaction.
+    pub fn agent_author(&self, key: SignerKey) -> Result<Option<ActorId>> {
+        let mut reads = self.reads.get();
+        let result =
+            super::identity::TipGrants::new(self.rows, self.versions, &mut reads).agent(key);
+        self.reads.set(reads);
+        result
+    }
+
     /// All admitted grants to a grantee, with each grant's admitted revocations.
     pub fn grants(&self, key: SignerKey) -> Result<Vec<GrantAtCut>> {
         self.count(|r| r.grants += 1);

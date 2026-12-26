@@ -295,6 +295,24 @@ fn integrity_i5_identity_author_stops_on_corruption() {
 }
 
 #[test]
+fn a_misindexed_grant_stops_the_agent_binding() {
+    let world = World::build();
+    let wrong = key("D2");
+    for (target, why) in [("g1", "identity grant grantee"), ("c0", "identity grant")] {
+        let dir = Directory::new();
+        let mut store = start(&dir, hot_options(0));
+        seed(&mut store, &world, &["g1", "c0"]);
+        let index = [wrong.0, world.id(target).0].concat();
+        store
+            .test_edit_raw_row("grants_by_grantee", &index, Some(&[]))
+            .unwrap();
+        corrupt(store.agent_author(wrong), why);
+        stopped(store.agent_author(wrong));
+        stopped(store.identity_author(key("D1")));
+    }
+}
+
+#[test]
 fn integrity_i5_identity_closure_stops_on_corruption() {
     let dir = Directory::new();
     let world = World::build();

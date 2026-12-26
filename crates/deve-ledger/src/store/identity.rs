@@ -1,8 +1,10 @@
 //! Identity reads at one committed redb snapshot (P4b, S2 §6.2).
 
-use super::disk::{Key, ReadRows, Tab, Value};
+use super::command_cut::admitted_op;
+use super::disk::{Key, ReadRows, Rows, Tab, Value};
+use super::lifecycle::Versions;
 use super::probes::{decode_kept, dependencies};
-use super::{Result, Store, StoreError, bytes};
+use super::{CommandReads, Result, Store, StoreError, bytes};
 use crate::{State, rules::OpKind};
 use deve_model::{ActorId, ActorKind, Frontier, Grant, Op, OpId, Payload, SignerKey};
 use redb::{ReadableDatabase, ReadableTable};
@@ -111,8 +113,8 @@ impl AuthorGrants {
 }
 
 impl AuthorRead {
-    /// Only the host's own binding can use the default author (including
-    /// an explicit proof by that same host key).
+    /// Bind the host key, including a proof by that same key. A held
+    /// agent key requires the stricter check in [Store::agent_author].
     pub fn session_author(self, host: SignerKey, session: SignerKey) -> Option<ActorId> {
         if session == host { self.author } else { None }
     }
@@ -262,39 +264,105 @@ impl Store {
         self.run_read(|| {
             let txn = self.db.begin_read()?;
             let rows = ReadRows::read(&txn)?;
-            let reader = Reader {
-                store: self,
-                rows: &rows,
-            };
-            let mut grants = AuthorGrants::default();
-            for row in rows[Tab::Grants].range(key.0.as_slice()..)? {
-                let (grant_key, _) = row?;
-                if !grant_key.value().starts_with(&key.0) {
-                    break;
-                }
-                let id = indexed_id(grant_key.value())?;
-                let revoked = rows[Tab::Revocations]
-                    .range(id.0.as_slice()..)?
-                    .next()
-                    .transpose()?
-                    .is_some_and(|(revocation, _)| revocation.value().starts_with(&id.0));
-                let authors = if revoked {
-                    Vec::new()
-                } else {
-                    let Payload::Grant(grant) = reader.admitted(id)?.payload else {
-                        return Err(StoreError::StoreCorrupt("identity grant"));
-                    };
-                    grant.authors
-                };
-                if grants
-                    .add(revoked, authors.into_iter().map(|a| (a.actor, a.kind)))
-                    .is_break()
-                {
-                    break;
-                }
-            }
-            Ok(grants.read())
+            TipGrants::new(&rows, &self.versions, &mut CommandReads::default()).author(key)
         })
+    }
+
+    /// The default author, if only ever named as an agent. The caller
+    /// separately checks possession of this key by the host and the client.
+    pub fn agent_author(&self, key: SignerKey) -> Result<Option<ActorId>> {
+        self.run_read(|| {
+            let txn = self.db.begin_read()?;
+            let rows = ReadRows::read(&txn)?;
+            TipGrants::new(&rows, &self.versions, &mut CommandReads::default()).agent(key)
+        })
+    }
+}
+
+/// The same queries at a binding's snapshot and inside the writer's
+/// transaction. Keep only one decoded grant and the default-author fold.
+pub(super) struct TipGrants<'a, T> {
+    rows: &'a Rows<T>,
+    versions: &'a Versions,
+    reads: &'a mut CommandReads,
+}
+
+impl<'a, T: ReadableTable<Key, Value>> TipGrants<'a, T> {
+    pub(super) fn new(
+        rows: &'a Rows<T>,
+        versions: &'a Versions,
+        reads: &'a mut CommandReads,
+    ) -> Self {
+        Self {
+            rows,
+            versions,
+            reads,
+        }
+    }
+
+    fn grant(&mut self, index: &[u8], id: OpId) -> Result<Grant> {
+        self.reads.grant_candidates += 1;
+        self.reads.bodies += 1;
+        let Some(Op {
+            payload: Payload::Grant(grant),
+            ..
+        }) = admitted_op(self.rows, self.versions, id)?
+        else {
+            return Err(StoreError::StoreCorrupt("identity grant"));
+        };
+        if !index.starts_with(&grant.grantee.0) {
+            return Err(StoreError::StoreCorrupt("identity grant grantee"));
+        }
+        Ok(grant)
+    }
+
+    fn author(&mut self, key: SignerKey) -> Result<AuthorRead> {
+        self.reads.grants += 1;
+        let mut grants = AuthorGrants::default();
+        for row in self.rows[Tab::Grants].range(key.0.as_slice()..)? {
+            let (grant_key, _) = row?;
+            if !grant_key.value().starts_with(&key.0) {
+                break;
+            }
+            let id = indexed_id(grant_key.value())?;
+            self.reads.revocations += 1;
+            if self.rows[Tab::Revocations]
+                .range(id.0.as_slice()..)?
+                .next()
+                .transpose()?
+                .is_some_and(|(revocation, _)| revocation.value().starts_with(&id.0))
+            {
+                continue;
+            }
+            let grant = self.grant(grant_key.value(), id)?;
+            if grants
+                .add(false, grant.authors.into_iter().map(|a| (a.actor, a.kind)))
+                .is_break()
+            {
+                break;
+            }
+        }
+        Ok(grants.read())
+    }
+
+    pub(super) fn agent(&mut self, key: SignerKey) -> Result<Option<ActorId>> {
+        let Some(who) = self.author(key)?.author else {
+            return Ok(None);
+        };
+        // D150. No restriction to this key or to live grants in this pass.
+        self.reads.grants += 1;
+        for row in self.rows[Tab::Grants].iter()? {
+            let (index, _) = row?;
+            let grant = self.grant(index.value(), indexed_id(index.value())?)?;
+            if grant
+                .authors
+                .iter()
+                .any(|a| a.actor == who && a.kind != ActorKind::Agent)
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some(who))
     }
 }
 

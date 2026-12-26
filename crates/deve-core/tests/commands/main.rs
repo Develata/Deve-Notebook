@@ -1,5 +1,6 @@
 //! End-to-end command tests with the product writer, real signatures and reopen.
 
+mod agent;
 mod alias;
 mod anchor;
 mod bootstrap;
