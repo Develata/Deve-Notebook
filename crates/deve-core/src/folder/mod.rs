@@ -17,6 +17,9 @@ mod binding;
 mod files;
 mod names;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod publish;
+mod state;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod trials;
 
 type Digest = [u8; 32];

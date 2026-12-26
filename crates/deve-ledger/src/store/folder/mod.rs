@@ -68,6 +68,18 @@ pub struct Fingerprint {
 }
 
 impl Fingerprint {
+    /// Fingerprint a bounded stream without allocating a second copy of a
+    /// document already held in memory. The caller checks file stability.
+    pub fn stream(mut input: impl std::io::Read) -> std::io::Result<Self> {
+        use sha2::{Digest, Sha256};
+        let mut digest = Sha256::new();
+        let len = std::io::copy(&mut input, &mut digest)?;
+        Ok(Self {
+            hash: digest.finalize().into(),
+            len,
+        })
+    }
+
     /// Hash without any encoding or line-ending conversion.
     pub fn of(bytes: &[u8]) -> Self {
         use sha2::{Digest, Sha256};

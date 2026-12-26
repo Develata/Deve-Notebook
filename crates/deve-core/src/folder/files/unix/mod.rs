@@ -12,7 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
-use super::{FileId, Files, Hold, Kind, Move, Stat, Time};
+use super::{FileId, Files, Fingerprint, Hold, Kind, Move, Stat, Time};
 
 pub(in crate::folder) struct Disk {
     root: File,
@@ -90,6 +90,19 @@ impl Disk {
         } else {
             Ok(attr)
         }
+    }
+
+    fn stable(&self, file: &File, path: &Path, before: Stat, count: u64) -> io::Result<()> {
+        if count != before.size
+            || self.here(stat::of(file)?)? != before
+            || self.stat(path)? != before
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "file changed while reading",
+            ));
+        }
+        Ok(())
     }
 
     fn space(&self) -> io::Result<libc::statfs> {
@@ -239,6 +252,12 @@ impl Files for Disk {
         listing::names(&self.directory(path)?)
     }
 
+    fn fingerprint(&self, path: &Path) -> io::Result<(Stat, Fingerprint)> {
+        let (file, before) = self.regular(path, READ)?;
+        let bytes = Fingerprint::stream((&file).take(before.size.saturating_add(1)))?;
+        self.stable(&file, path, before, bytes.len)?;
+        Ok((before, bytes))
+    }
     fn read(&self, path: &Path, limit: usize) -> io::Result<(Stat, Vec<u8>)> {
         let (file, before) = self.regular(path, READ)?;
         if before.size > limit as u64 {
@@ -251,15 +270,7 @@ impl Files for Disk {
         if bytes.len() > limit {
             return Err(io::ErrorKind::FileTooLarge.into());
         }
-        if bytes.len() as u64 != before.size
-            || self.here(stat::of(&file)?)? != before
-            || self.stat(path)? != before
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "file changed while reading",
-            ));
-        }
+        self.stable(&file, path, before, bytes.len() as u64)?;
         Ok((before, bytes))
     }
 

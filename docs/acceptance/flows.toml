@@ -1,5 +1,5 @@
 # Source of flow-to-verification bindings. See README.md for the schema.
-due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8", "M1"]
+due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8", "M1", "M2"]
 closed = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5"]
 obligations = [
   { spec = "docs/work/2-p6-wire.md", kind = "headings", prefix = "Method", surface = "ipc" },
@@ -7488,3 +7488,111 @@ tests = [
     { binary = "deve::cli_folder", test = "status_and_retirement_of_a_damaged_binding_across_restarts" },
     { binary = "deve::cli_folder", test = "a_rebound_session_cannot_change_the_host_binding" },
 ]
+
+[[flows]]
+id = "folder_kill_after_confirm"
+outcome = "An acknowledged edit and a pending external save both survive a kill and restart."
+surface = "cli"
+due = "M2"
+spec = "docs/work/3-rows.md#The roadmap's gates"
+quote = "The host is killed right after an edit was confirmed, with a save outside not yet read: after a restart both texts are in the document or its candidate, and the file has the document's text."
+covers = ["A1","doc.edit","folder.scan"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "folder_save_before_swap"
+outcome = "A save just before replacement, even a prefix, is entered once on its own version. An empty save goes to a candidate."
+surface = "cli"
+due = "M2"
+spec = "docs/work/3-rows.md#The roadmap's gates"
+quote = "A save `E` just before the swap of `N`"
+covers = ["A1","folder.scan","folder.candidates"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "folder_kill_every_step"
+outcome = "After each kill and each failed publish step the file converges on the document without an extra edit."
+surface = "cli"
+due = "M2"
+spec = "docs/work/3-rows.md#The roadmap's gates"
+quote = "the host adds no op, and the file, the record and the document agree in the end"
+covers = ["A1","folder.scan","folder.status"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "folder_two_renames"
+outcome = "A publish on HFS+ survives failure of either rename and preserves a new file in the gap."
+surface = "cli"
+due = "M2"
+spec = "docs/work/3-rows.md#The roadmap's gates"
+quote = "a file made in the gap is not replaced but entered"
+covers = ["A1","folder.scan"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "folder_bytes"
+outcome = "A publish and a full scan preserve Unicode, line endings, tabs, NUL, BOM and the exact Frontier."
+surface = "cli"
+due = "M2"
+spec = "docs/work/3-rows.md#ADR 0022"
+quote = "after a publish, a forced scan and a restart the file's bytes are the document's"
+covers = ["folder.scan","doc.text","doc.edit"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "folder_open_file"
+outcome = "A late save through a descriptor or mapping is entered on the version displaced by the publish."
+surface = "cli"
+due = "M2"
+spec = "docs/work/3-rows.md#What this spec adds"
+quote = "A program holds the file open during a publish and writes afterwards"
+covers = ["folder.scan","doc.text"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "folder_old_files"
+outcome = "Unknown private names survive. Grace, the 21-file limit, the old-file budget and the store reserve delay publishing without blocking edits."
+surface = "cli"
+due = "M2"
+spec = "docs/work/3-rows.md#What this spec adds"
+quote = "an old file goes after its time, and at most 21 of a document exist"
+covers = ["OldFilesFull","LowSpace","folder.status"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "folder_restored_store"
+outcome = "A different run number halts before writing. Resume and restore retain the chosen side and preserve outside saves and unknown files across further kills."
+surface = "cli"
+due = "M2"
+spec = "docs/work/3-rows.md#What this spec adds"
+quote = "with another number of the run, or none, the folder is halted and nothing in it changes"
+covers = ["FolderRestored","folder.restore","folder.resume","NeedsConfirmation"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "folder_second_name"
+outcome = "A second link prevents replacement and retirement. Changes through either link are taken in."
+surface = "cli"
+due = "M2"
+spec = "docs/work/3-rows.md#What this spec adds"
+quote = "A link that is made during a publish keeps the old file until it is gone"
+covers = ["HardLinked","folder.status","folder.scan"]
+state = "planned"
+mode = "automated"
+lane = "pr"

@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::{FileId, Time};
+use deve_ledger::store::folder::Fingerprint;
 
 #[allow(unsafe_code)]
 pub(super) mod unix;
@@ -56,6 +57,7 @@ pub(super) trait Files {
     fn filesystem(&self) -> io::Result<String>;
     fn stat(&self, path: &Path) -> io::Result<Stat>;
     fn list(&self, dir: &Path) -> io::Result<Vec<OsString>>;
+    fn fingerprint(&self, path: &Path) -> io::Result<(Stat, Fingerprint)>;
     fn read(&self, path: &Path, limit: usize) -> io::Result<(Stat, Vec<u8>)>;
     fn mkdir(&self, dir: &Path, mode: u32) -> io::Result<()>;
     /// Always creates a fresh file. Splitting durability out lets a test

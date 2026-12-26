@@ -330,3 +330,35 @@ mod recovery {
         }
     }
 }
+
+#[test]
+fn streamed_fingerprint_uses_all_short_reads_and_reports_errors() {
+    use std::io::{Cursor, Error, ErrorKind, Read};
+    struct Parts<'a>(&'a [u8], usize, bool);
+    impl Read for Parts<'_> {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.is_empty() && self.2 {
+                return Err(Error::other("read"));
+            }
+            let n = out.len().min(self.1);
+            self.0.read(&mut out[..n])
+        }
+    }
+    let bytes: Vec<u8> = (0u8..=255).cycle().take(81_931).collect();
+    for n in [0, 1, 31, 4096, 8192, 8193, bytes.len()] {
+        let want = Fingerprint::of(&bytes[..n]);
+        assert_eq!(Fingerprint::stream(Cursor::new(&bytes[..n])).unwrap(), want);
+        for chunk in [3, 117, 1024] {
+            assert_eq!(
+                Fingerprint::stream(Parts(&bytes[..n], chunk, false)).unwrap(),
+                want
+            );
+            assert_eq!(
+                Fingerprint::stream(Parts(&bytes[..n], chunk, true))
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::Other
+            );
+        }
+    }
+}

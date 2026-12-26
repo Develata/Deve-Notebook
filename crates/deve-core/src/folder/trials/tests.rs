@@ -102,7 +102,7 @@ fn apfs_exchange_identity_and_open_probe() {
 }
 
 #[cfg(target_os = "macos")]
-mod image {
+pub(in crate::folder) mod image {
     use super::*;
     use std::process::Command;
     use tempfile::TempDir;
@@ -132,7 +132,7 @@ mod image {
         }
     }
 
-    fn image(format: &str, run: impl FnOnce(&Disk)) {
+    pub(in crate::folder) fn image(format: &str, run: impl FnOnce(&Disk)) {
         let dir = tempfile::tempdir().unwrap();
         let image = dir.path().join("test.dmg");
         let mount = dir.path().join("mnt");

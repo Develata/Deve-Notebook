@@ -180,4 +180,4 @@ fn try_files(files: &impl Files, dir: &Path) -> Result<Capabilities, Error> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -54,7 +54,8 @@ pub(super) fn hold(disk: &Disk, path: &Path, how: Hold) -> io::Result<Guard> {
             return Err(super::invalid());
         }
         // SAFETY: the kernel chooses an address for a nonempty file. The
-        // pointer is never dereferenced. Drop unmaps this exact region.
+        // probe does not touch the byte. Only the controlled late-write test
+        // accesses it. Drop unmaps this exact region.
         let addr = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -232,4 +233,19 @@ pub(super) fn open(disk: &Disk, path: &Path) -> io::Result<bool> {
         return Err(blocked());
     }
     Ok(size > 0)
+}
+
+#[cfg(test)]
+impl Guard {
+    /// Simulate a save through the still-live mapping after a rename.
+    pub(in crate::folder) fn write_first(&mut self, byte: u8) -> io::Result<()> {
+        let addr = self.mapping.expect("a mapped nonempty test file");
+        // SAFETY: hold mapped the first byte shared and writable. This
+        // test owns the mapping, never truncates the backing file, and
+        // keeps the guard alive until the synchronous flush completes.
+        unsafe {
+            addr.cast::<u8>().write_volatile(byte);
+            check(libc::msync(addr, 1, libc::MS_SYNC))
+        }
+    }
 }

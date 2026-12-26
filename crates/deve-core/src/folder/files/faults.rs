@@ -23,8 +23,14 @@ pub(in crate::folder) struct Power {
     pub bytes: Bytes,
 }
 
+type BeforeRename = (PathBuf, Box<dyn FnOnce(&Disk)>);
+
 pub(in crate::folder) struct Faults {
     pub cannot_ask: bool,
+    before_rename: RefCell<Option<BeforeRename>>,
+    pub opened: Cell<Option<bool>>,
+    pub space: Cell<Option<(bool, u64)>>,
+    pub draws: RefCell<Vec<[u8; 16]>>,
     pub fail_after: Cell<Option<usize>>,
     pub locks_both: bool,
     pub misses_mapping: bool,
@@ -69,6 +75,10 @@ impl Faults {
             disk: Disk::open(dir.path()).unwrap(),
             locks_both: false,
             cannot_ask: false,
+            before_rename: Default::default(),
+            opened: Default::default(),
+            space: Default::default(),
+            draws: Default::default(),
             fail_after: Cell::new(None),
             misses_mapping: false,
             mapped: Cell::new(false),
@@ -81,7 +91,7 @@ impl Faults {
         }
     }
 
-    fn call<T>(
+    pub(in crate::folder) fn call<T>(
         &self,
         what: &'static str,
         path: &Path,
@@ -93,13 +103,18 @@ impl Faults {
             return Err(io::Error::from_raw_os_error(libc::EIO));
         }
         let result = run();
-        if self.fail_after.get() == n && result.is_ok() {
+        if self.fail_after.get() == n {
             return Err(io::Error::from_raw_os_error(libc::EIO));
         }
         if self.stop.get() == n {
             panic!("stopped after {what}");
         }
         result
+    }
+
+    pub fn before_rename(&self, path: &Path, work: impl FnOnce(&Disk) + 'static) {
+        self.before_rename
+            .replace(Some((path.to_owned(), Box::new(work))));
     }
 
     fn undo(&self, paths: &[&Path], action: Undo) {
@@ -211,7 +226,12 @@ impl Files for Faults {
     type Guard = <Disk as Files>::Guard;
 
     fn token(&self) -> io::Result<[u8; 16]> {
-        self.call("token", Path::new(""), || self.disk.token())
+        self.call("token", Path::new(""), || {
+            self.draws
+                .borrow_mut()
+                .pop()
+                .map_or_else(|| self.disk.token(), Ok)
+        })
     }
     fn location(&self) -> io::Result<PathBuf> {
         self.call("location", Path::new(""), || self.disk.location())
@@ -220,7 +240,11 @@ impl Files for Faults {
         self.call("nested", Path::new(""), || self.disk.nested())
     }
     fn store_space(&self, store: &Path) -> io::Result<(bool, u64)> {
-        self.call("space", Path::new(""), || self.disk.store_space(store))
+        self.call("space", Path::new(""), || {
+            self.space
+                .get()
+                .map_or_else(|| self.disk.store_space(store), Ok)
+        })
     }
     fn ignore_sync(&self, dir: &Path) -> io::Result<()> {
         self.call("ignore", dir, || self.disk.ignore_sync(dir))
@@ -239,6 +263,9 @@ impl Files for Faults {
     }
     fn list(&self, p: &Path) -> io::Result<Vec<OsString>> {
         self.call("list", p, || self.disk.list(p))
+    }
+    fn fingerprint(&self, p: &Path) -> io::Result<(Stat, Fingerprint)> {
+        self.call("fingerprint", p, || self.disk.fingerprint(p))
     }
     fn read(&self, p: &Path, limit: usize) -> io::Result<(Stat, Vec<u8>)> {
         self.call("read", p, || self.disk.read(p, limit))
@@ -273,6 +300,15 @@ impl Files for Faults {
             },
             b,
             || {
+                if self
+                    .before_rename
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|(at, _)| at == b)
+                {
+                    let (_, run) = self.before_rename.take().unwrap();
+                    run(&self.disk);
+                }
                 let saved = if how == Move::Run {
                     self.copy(b).ok()
                 } else {
@@ -342,6 +378,9 @@ impl Files for Faults {
     }
     fn open_elsewhere(&self, p: &Path) -> io::Result<bool> {
         self.call("open", p, || {
+            if let Some(answer) = self.opened.get() {
+                return Ok(answer);
+            }
             if self.cannot_ask {
                 return Err(io::ErrorKind::Unsupported.into());
             }
