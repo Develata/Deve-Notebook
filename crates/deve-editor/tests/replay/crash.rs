@@ -542,6 +542,15 @@ fn answer_that_brings_a_deletion(wait: u64, entries: usize) {
         changes,
         answer,
     });
+    // At once, and in this order. A later write would leave a moment in which
+    // the text is out and the file does not say so.
+    let asked = &world.session.requests;
+    let in_order = matches!(
+        &asked[..],
+        [Request::Backup(kept), Request::Submit { edit, .. }]
+            if matches!(&kept[..], [text] if text.edit == Some(*edit))
+    );
+    assert!(in_order, "{asked:?}");
     world.work();
     pass(&mut world, 3 * 8);
     assert_eq!(world.host.wire.len(), 1, "only the text went out");

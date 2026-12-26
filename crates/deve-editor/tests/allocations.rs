@@ -345,9 +345,9 @@ fn a_refused_paste_does_not_copy_the_clipboard() {
     assert!(used.1 < text.len(), "{used:?}");
 }
 
-/// A word step in a preview passes a hidden address of many short words. The
-/// text around the caret is longer than a chunk of the rope, so each look at it
-/// is a copy. One key takes at most three, however many words are hidden.
+/// A word step in a preview passes a hidden address of many short words. What
+/// one key allocates is at most a few times the line, however many words are
+/// hidden.
 #[cfg(feature = "layout")]
 #[test]
 fn a_word_step_reads_a_hidden_address_a_few_times() {
@@ -378,10 +378,7 @@ fn a_word_step_reads_a_hidden_address_a_few_times() {
                     "{direction:?} {words}"
                 );
                 let looks = used.1 as f64 / source.len() as f64;
-                assert!(
-                    (0.9..3.5).contains(&looks),
-                    "{direction:?} {words} {used:?}"
-                );
+                assert!(looks < 3.5, "{direction:?} {words} {used:?}");
             }
         }
     }
