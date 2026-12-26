@@ -10,17 +10,17 @@ use deve_editor::{
 };
 
 /// The name of a character of a run that is known by one byte.
-fn name(run: u8, offset: u32) -> Name {
+pub fn name(run: u8, offset: u32) -> Name {
     let run = RunId([run; 32]);
     Name { run, offset }
 }
 
-fn run(run: u8, offset: u32, len: u32) -> NameRun {
+pub fn run(run: u8, offset: u32, len: u32) -> NameRun {
     NameRun::new(name(run, offset), len).unwrap()
 }
 
 /// A text that came as one run each.
-fn text(runs: &[(u8, &str)]) -> Confirmed {
+pub fn text(runs: &[(u8, &str)]) -> Confirmed {
     let all: String = runs.iter().map(|run| run.1).collect();
     let runs = runs
         .iter()
@@ -30,14 +30,14 @@ fn text(runs: &[(u8, &str)]) -> Confirmed {
 }
 
 /// A report: a place, how much goes, and what comes under which name.
-fn report(len: u32, at: u32, deleted: u32, text: &str, name: Name) -> Changes {
+pub fn report(len: u32, at: u32, deleted: u32, text: &str, name: Name) -> Changes {
     let mut report = Builder::new(len);
     report.delete(Pos(at), deleted).unwrap();
     report.insert(Pos(at), text, name).unwrap();
     report.finish().unwrap()
 }
 
-fn changed(from: u64, changes: Changes, answer: Option<Answer>) -> HostEvent {
+pub fn changed(from: u64, changes: Changes, answer: Option<Answer>) -> HostEvent {
     HostEvent::Changed {
         from: Revision(from),
         to: Revision(from + 1),
@@ -46,7 +46,7 @@ fn changed(from: u64, changes: Changes, answer: Option<Answer>) -> HostEvent {
     }
 }
 
-fn snapshot(revision: u64, text: &Confirmed, answer: Option<Answer>) -> HostEvent {
+pub fn snapshot(revision: u64, text: &Confirmed, answer: Option<Answer>) -> HostEvent {
     HostEvent::Snapshot {
         revision: Revision(revision),
         text: text.text().clone(),
@@ -55,25 +55,25 @@ fn snapshot(revision: u64, text: &Confirmed, answer: Option<Answer>) -> HostEven
     }
 }
 
-fn refused(edit: EditId, then: Then) -> HostEvent {
+pub fn refused(edit: EditId, then: Then) -> HostEvent {
     let code = Code::from("no");
     HostEvent::Refused { edit, code, then }
 }
 
-fn unknown() -> HostEvent {
+pub fn unknown() -> HostEvent {
     let (edit, code) = (FIRST, Code::from("nobody knows"));
     HostEvent::Unknown { edit, code }
 }
 
-fn closed() -> HostEvent {
+pub fn closed() -> HostEvent {
     let code = Code::from("gone");
     HostEvent::Closed { code }
 }
 
 /// The host speaks of the first edit.
-const FIRST: EditId = EditId(1);
+pub const FIRST: EditId = EditId(1);
 
-fn answer(edit: EditId, names: &[NameRun]) -> Option<Answer> {
+pub fn answer(edit: EditId, names: &[NameRun]) -> Option<Answer> {
     Some(Answer {
         edit,
         names: names.to_vec(),
@@ -216,7 +216,9 @@ const EVENTS: &[(&str, Act)] = &[
         s.requests.clear();
         s.submit();
     }),
-    ("time for a backup", |s| s.tick(BACKUP_AFTER)),
+    ("time for a backup", |s| {
+        s.tick(BACKUP_AFTER);
+    }),
     ("the user gives up", |s| drop(s.give_up())),
 ];
 
@@ -615,6 +617,34 @@ fn a_part_can_be_discarded() {
 
 // The end of an edit.
 
+/// `a → x` was refused. Then the user deletes the `a` alone, and somebody else
+/// brings it back. To the draft it is gone with the user's own edit, whether the
+/// host tells of both in one report or in two.
+#[test]
+fn a_draft_does_not_delete_again_what_the_user_deleted() {
+    for at_once in [true, false] {
+        let mut session = Session::open(&text(&[(1, "ab")]), 0);
+        write(&mut session, 0, 1, "x", false);
+        session.submit().unwrap();
+        session.take(refused(FIRST, Then::Draft));
+        assert_eq!(drafts(&session), [("".into(), "a→x".into())]);
+        let delete = |editor: &mut Editor, now| editor.delete(now, Pos(0), Pos(1));
+        session.call(delete).unwrap();
+        let edit = session.submit().unwrap().edit;
+        let gone = report(2, 0, 1, "", name(9, 0));
+        let back = report(1, 0, 0, "a", name(1, 0));
+        if at_once {
+            session.take(changed(0, gone.then(&back).unwrap(), answer(edit, &[])));
+        } else {
+            session.take(changed(0, gone, answer(edit, &[])));
+            session.take(changed(1, back, None));
+        }
+        assert_eq!(session.view(), "ab");
+        session.put_back(0, Half::Rest);
+        assert_eq!(session.view(), "xab");
+    }
+}
+
 /// The answer got lost, the user puts the rest back, and the edit comes late.
 #[test]
 fn a_late_edit_is_there_once_with_its_rest() {
@@ -986,6 +1016,29 @@ fn a_skipped_deletion_cannot_hide_the_next_submission_after_a_crash() {
             assert!(before.is_empty());
         }
     }
+}
+
+/// The answer comes while a second edit cannot leave. The next backup has only
+/// that one, and it comes in its time.
+#[test]
+fn an_answered_edit_leaves_the_backup_while_another_waits() {
+    let mut session = state(Life::InFlight);
+    session.tick(BACKUP_AFTER);
+    let come = |session: &mut Session| match session.requests.pop() {
+        Some(Request::Backup(kept)) => {
+            let words = kept.into_iter().flat_map(|kept| kept.words);
+            words.map(|swap| swap.come).collect::<Vec<_>>()
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(come(&mut session), ["hel", "lo"]);
+    session.take(paused());
+    let mine = report(2, 2, 0, "hel", name(3, 0));
+    session.take(changed(0, mine, answer(FIRST, &[run(3, 0, 3)])));
+    assert_eq!(session.requests, []);
+    assert_eq!(session.editor.next_call(), Some(2 * BACKUP_AFTER));
+    session.tick(2 * BACKUP_AFTER);
+    assert_eq!(come(&mut session), ["lo"]);
 }
 
 /// Even if nothing leaves for a draft, the file must forget both edits.

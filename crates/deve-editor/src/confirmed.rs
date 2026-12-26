@@ -53,6 +53,22 @@ impl Confirmed {
         inserted: &[NameRun],
         actual: &Changes,
     ) -> Result<Changes, ChangeError> {
+        let mut on_screen = self.clone();
+        let step = on_screen.absorb(shown, inserted, actual)?;
+        *self = Self {
+            text: on_screen.text.changed(&step)?,
+            names: on_screen.names.changed(&step)?,
+        };
+        Ok(step)
+    }
+
+    /// The same, but this becomes the text on screen and not yet the later one.
+    pub(crate) fn absorb(
+        &mut self,
+        shown: &Changes,
+        inserted: &[NameRun],
+        actual: &Changes,
+    ) -> Result<Changes, ChangeError> {
         let shown = shown.with_names(inserted)?;
         // Everything that was typed goes, and everything that was deleted
         // comes back. Then the host's report follows. What goes and comes under
@@ -63,10 +79,7 @@ impl Confirmed {
             names: self.names.changed(&shown)?,
         };
         let step = on_screen.correct(&raw)?;
-        *self = Self {
-            text: self.text.changed(actual)?,
-            names: on_screen.names.changed(&step)?,
-        };
+        *self = on_screen;
         Ok(step)
     }
 

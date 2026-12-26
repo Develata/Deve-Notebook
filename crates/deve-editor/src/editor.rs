@@ -2,7 +2,8 @@
 //! host is asked to do.
 //!
 //! The view is always `S∘P∘Q`: the host's text `S`, the one edit in flight `P`,
-//! and the queue `Q` behind it. The rules are in `docs/work/6a-editor.md`.
+//! and the queue `Q` behind it. What the host reported and the view does not show
+//! yet is held. The rules are in `docs/work/6a-editor.md`.
 
 mod backup;
 mod commands;
@@ -150,14 +151,15 @@ pub struct Pending<'a> {
 /// says makes it panic.
 #[derive(Debug)]
 pub struct Editor {
-    /// The host's text at `revision`, without what is held.
+    /// The host's text at `revision`, and the user's edits that it has answered
+    /// since. Without what is held.
     confirmed: Confirmed,
     revision: Revision,
     /// The edit that the host has.
     flight: Option<Edit>,
     queue: VecDeque<Edit>,
-    /// What the host reported since `revision`, and up to where. Only behind an
-    /// edit in flight.
+    /// The way from there to the host's text at `head`. It is not shown behind
+    /// an edit in flight, or while the user holds the pointer down.
     held: Changes,
     head: Revision,
     /// A report did not fit, and only a snapshot helps. How long the host has
@@ -271,13 +273,15 @@ impl Editor {
         self.gap.is_some()
     }
 
-    /// The host's text that the view is made of.
+    /// The host's text that the view is made of. While the user holds the
+    /// pointer down, it also has their edits that were answered meanwhile.
     pub fn confirmed(&self) -> &Confirmed {
         &self.confirmed
     }
 
     /// The revision of that text, and the one of the last report that was taken
-    /// in. They differ while an edit is in flight.
+    /// in. They differ while an edit is in flight, and while others' changes wait
+    /// for the pointer.
     pub fn revisions(&self) -> (Revision, Revision) {
         (self.revision, self.head)
     }
@@ -319,7 +323,9 @@ impl Editor {
         std::mem::take(&mut self.requests)
     }
 
-    /// When the editor has to be called again if nothing happens before.
+    /// When the editor has to be called again if nothing happens before. That can
+    /// be now: what waited for the pointer shows in the next [`tick`](Self::tick)
+    /// after the release.
     pub fn next_call(&self) -> Option<u64> {
         if self.closed.is_some() {
             return None;
@@ -328,14 +334,15 @@ impl Editor {
         let gap = self.gap.filter(|_| !paused);
         let left = |taken| self.snapshot_within.saturating_sub(taken);
         let gap = gap.map(|taken| self.now.saturating_add(left(taken)));
-        let calls = [gap, self.batch_ends(), self.backups.due()];
+        let calls = [gap, self.batch_ends(), self.backups.due(), self.shows_at()];
         calls.into_iter().flatten().min()
     }
 
-    /// Time passes and nothing else happens.
-    pub fn tick(&mut self, now: u64) {
+    /// Time passes and nothing else happens. Returns the step of the view: what
+    /// waited for the pointer can show.
+    pub fn tick(&mut self, now: u64) -> Changes {
         self.clock(now);
-        self.settle_down();
+        self.finish(self.nothing(), None)
     }
 
     // For all parts.
@@ -367,11 +374,13 @@ impl Editor {
     }
 
     /// The beginning of a call for the user. What is due by then happens first,
-    /// so a batch that is over takes nothing more.
+    /// so a batch that is over takes nothing more. But nothing that is held shows:
+    /// the call has places in the view as it was.
     fn pass(&mut self, now: u64) {
         #[cfg(feature = "layout")]
         self.end_gesture();
-        self.tick(now);
+        self.clock(now);
+        self.settle_down();
     }
 
     /// The time of a call. It never goes back. The host's word and a user who
@@ -388,6 +397,35 @@ impl Editor {
                 self.close(Reason::NoSnapshot);
             }
         }
+    }
+
+    /// The end of a call that is not the user's change: `step` is what it did to
+    /// the view, and what is held follows if it can.
+    fn finish(&mut self, step: Changes, place: Option<Pos>) -> Changes {
+        // An edit that can leave does not wait for the pointer.
+        self.end_batch_in_time();
+        let step = step.then(&self.show_held()).expect(FITS);
+        let step = self.shown(step, place);
+        self.settle_down();
+        step
+    }
+
+    /// When what is held shows, if nothing else happens. None if nothing is held,
+    /// or if it waits for the end of the edit in flight.
+    fn shows_at(&self) -> Option<u64> {
+        if self.closed.is_some() || self.flight.is_some() || self.held.is_identity() {
+            return None;
+        }
+        // The next edit leaves from the host's last text. So that shows first.
+        let leaves = self.host_takes() && self.queue.front().is_some_and(|edit| edit.closed);
+        let waits = self.pointer_until().filter(|_| !leaves);
+        Some(waits.unwrap_or(self.now))
+    }
+
+    /// Without a layout there is no pointer.
+    #[cfg(not(feature = "layout"))]
+    fn pointer_until(&self) -> Option<u64> {
+        None
     }
 
     /// The end of every call: a batch can be over, a backup can be due, and the
@@ -414,8 +452,8 @@ impl Editor {
         }
     }
 
-    /// Whether an edit that is closed would leave now.
-    fn can_submit(&self) -> bool {
+    /// Whether the host would take an edit now.
+    fn host_takes(&self) -> bool {
         self.closed.is_none()
             && self.access == Access::ReadWrite
             && self.gap.is_none()
@@ -423,7 +461,9 @@ impl Editor {
     }
 
     fn submit(&mut self) {
-        if !self.can_submit() || !self.queue.front().is_some_and(|edit| edit.closed) {
+        // It is made on the host's last text, and that shows in the next tick.
+        let is_last = self.held.is_identity();
+        if !(self.host_takes() && is_last && self.queue.front().is_some_and(|edit| edit.closed)) {
             return;
         }
         let mut edit = self.queue.pop_front().expect("there is one");

@@ -134,9 +134,7 @@ impl Editor {
             (None, None) => self.leave(false, &Reason::GivenUp),
         };
         self.follow = None;
-        let step = self.shown(step, None);
-        self.settle_down();
-        step
+        self.finish(step, None)
     }
 
     /// Puts one part of a draft back into the view, as one step. The other part

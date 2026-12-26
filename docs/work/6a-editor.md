@@ -54,11 +54,11 @@
 - **Edit:** one request to change the document. It gets an `EditId` from a counter when it is queued. An edit that goes again after a refusal gets a new one.
 - **Settled:** the host knows for good whether the request of an edit was carried out. That is a fact about the host, and not the same as the end of the edit in the editor (["Two ends"](#two-ends-two-owners)).
 - **Step:** one user action, the unit of undo, named by a `StepId`. One step can span several edits. Both numbers belong to one editor session: two windows on one document have two sessions, and the adapter keeps their numbers apart.
-- **Confirmed text `S`:** the host's text at the revision `r` that the editor last took in.
+- **Confirmed text `S`:** the host's text at the revision `r` that the view was last brought to. [While the pointer is down](#while-the-pointer-is-down) it can also have an edit of the user that was answered since.
 - **In flight `P`:** the one edit that was submitted and has not ended.
 - **Queue `Q`:** edits made on screen and not submitted yet. The last one may still be open, that is, growing.
 - **View:** what is on screen, always `S∘P∘Q`: `S` with `P` applied, then `Q`.
-- **Held changes `H`:** what the host reported after `r` and the view does not show yet.
+- **Held changes `H`:** the way from `S` to the host's text at the editor's **head**, the last revision that it took in. The view does not show them yet.
 - **Draft:** edits that left the view, kept for the user. They are the same chain as `P` and `Q`, only not shown.
 
 # The host interface
@@ -173,7 +173,7 @@ pub enum Action {
 
 | Call | What it does |
 |---|---|
-| `take(event)`, `requests()`, `tick()`, `next_call()` | The host's side: an event in, the requests out after every call, and the clock |
+| `take(event)`, `requests()`, `tick()`, `next_call()` | The host's side: an event in, the requests out after every call, and the clock. `tick` can move the view too: what waited for the pointer shows there. |
 | `select`, `insert`, `delete` | Typing: one splice that can go on in the open batch |
 | `edit(splices, selection)` | One command: an edit and a step of its own |
 | `end_step()` | The window loses the focus |
@@ -248,6 +248,8 @@ One edit at a time is with the host. Everything behind it waits in the queue. So
 | **Idle:** there is none | — | shown at once | — |
 | **Queued:** on screen, may still be growing | yes | shown at once, the edit is carried over them | it is submitted when its batch closes and access is `ReadWrite` |
 | **In flight:** the host has it | yes | held until it ends | the host must end it, or say `Paused` (duty 2). The user can give it up at any time. |
+
+"At once" has one exception: [while the pointer is down](#while-the-pointer-is-down), others' changes are held in the first two states too.
 
 An edit is **done** when an answer includes it, or when others have already done all of it, so that nothing of it is left to submit. Then it is dropped without a request.
 
@@ -344,12 +346,13 @@ It begins when a `Changed` does not start at the editor's head, or does not fit 
 4. The queue is carried over that step, and the next edit is submitted against the new revision.
 5. Where the queue and a foreign insertion meet in the same gap, **the queue's text goes first**. A replacement keeps the place of what it replaces, on both sides: what others inserted directly before a word that the queue replaces stays before it, as in the ledger ([S2](2-s2.md) §2.2: `bc → Z` in `LXbcYR` gives `LXZYR`). Text the queue deletes stays deleted, except for what others inserted inside it, which survives.
 6. With nothing in flight, a change is shown when it arrives, by the same steps 4 and 5.
+7. While the user holds the pointer down, a change goes to `H` also with nothing in flight. It is shown at the release, or 10 seconds after the press if that is earlier, by the same steps (D146, ["While the pointer is down"](#while-the-pointer-is-down)).
 
 **Three cases of rule 5 that are easy to get wrong:**
 
 - **Both replace the same word.** The queue has `a → Q`, and the host reports `a → R`. Nothing is left that `Q` could replace, so `Q` has lost its place and is a plain insertion. It goes first: `QR`. Both texts are there, as in the ledger.
 - **Splices that touch are one replacement.** `a → x` and `b → y` on `ab` are `ab → xy`: one splice, deleted as a whole and inserted as a whole. What someone else puts between `a` and `b` meanwhile is before or behind `xy`, never between. So the contract has `pos + len < next pos`.
-- **A deletion that is already done is done.** If a character that the queue deletes is gone at a revision that the editor takes in, the deletion has nothing left to do. The same holds for a character that the user's own edit in flight deletes: a draft that goes back has nothing left to do there. If someone restores the character later, it is on screen again. If it was gone only within one held stretch, it never went, and the queue still deletes it.
+- **A deletion that is already done is done.** If a character that the queue deletes is gone at a revision that the editor takes in, the deletion has nothing left to do. The same holds for a character that the user's own edit in flight deletes: a draft that goes back has nothing left to do there, also if the report that answers the edit brings the character back (`a_draft_does_not_delete_again_what_the_user_deleted`). If someone restores the character later, it is on screen again. If it was gone only within one held stretch, it never went, and the queue still deletes it.
 
 **Why wait.** Suppose the text is `ab`, the user inserts `X` between the two, and someone else inserts `Y` in the same place. The ledger orders `X` and `Y` by its CRDT, and for concurrent inserts in one gap that can depend on their `OpId`s. In host-signed mode the client learns its own `OpId` only from the receipt. So nobody on the client can know whether `aXYb` or `aYXb` is right. An editor that shows `Y` at once must guess, and after a wrong guess the text moves under the caret. Waiting costs one round trip of delay for other people's changes, and only while the user is typing.
 
@@ -369,6 +372,8 @@ Assumptions, for Deve's host:
 
 For an undo or a redo, `P` is not on screen, and the claim says nothing about where restored text appears. It appears at its old place in `<`.
 
+**An edit that was answered while the pointer is down** (rule 7) is still on screen as `S∘P` and is in flight no more. The view is then `txt(D_B ∪ E)` as before, with nothing in flight, and the next `T` contains `D_B ∪ E`. So the claim holds for the step at the release with the same `X`. There is never a second such edit, since nothing is submitted before `H` has shown.
+
 **Claim 2 (names are enough).** Under duty 5, the step that the editor computes keeps exactly the characters that are visible before and after. *Proof.* Add to every text a first and a last character that are always there. The editor writes the way from the view to `T` as "take `P` back, then `H`". This keeps some characters, among them the two that were added. Between two neighbouring kept ones it deletes some and inserts some. Let `c` be visible before and after and not kept. Before, it is between two neighbouring kept characters `k < c < k'`. By Claim 1 it is between the same two after. So it is deleted and inserted in the same stretch. In each stretch, the characters that are on both sides are in the same order on both sides, so one pass finds them all by their names. Conversely, what it keeps has one name on both sides, so it is one character. ∎
 
 **Claim 3 (the queue).** After the step the queue deletes exactly the characters it deleted before, as far as they are still there, and its insertions are between the same surviving neighbours. *Proof.* By Claim 2 the step deletes a character of the view only if it is gone. Carrying the queue over the step drops the deletion of a character that the step deletes, and no other, and moves an insertion past no character that the step keeps. ∎ The queue is then submitted against the new revision with the positions shown, and Claim 1 applies to it in turn.
@@ -378,6 +383,25 @@ For an undo or a redo, `P` is not on screen, and the claim says nothing about wh
 **A limit of the claim, when the user gives an edit up.** The text `xy` of the edit is reported without an answer, so it is held. Then the user gives the edit up. The user's `xy` leaves the screen and the host's `xy` comes, and nobody says that they are the same letters. A caret between the two has no surviving letter beside it. It goes before them (`a_caret_in_a_text_that_was_given_up_goes_before_it`).
 
 **What is not covered:** a host without (A2), in which a character can move and keep its name. A command that moves a paragraph must delete it and insert it with new names. Otherwise the report does not fit. The editor asks for a snapshot, and if that does not fit either, the session ends.
+
+### While the pointer is down
+
+Text that moves under a pressed pointer makes the user select something else. So the change of somebody else waits (D146). There is one mechanism for it and for an edit in flight: `H`, and one place where `H` shows. The pointer is only a second reason to hold it.
+
+- **From when to when.** From `Press`, `Extend` or `Word` to `release_pointer`, or to the next command of the user, which ends the drag as before. `Frame::pointer_down` says the same. It ends after 10 seconds at the latest, counted from the press by the editor's clock. Moving the pointer does not begin them again, and neither does another press while something waits. After them the user can go on dragging, and every change is shown when it arrives, until the next press. An edit in flight then still holds changes as always.
+- **What waits:** the text of others in a `Changed`, in an answer to the user's own edit and in a `Snapshot`. An undo or a redo of the user that is answered meanwhile shows at the release too, because one report has it and the changes of others together. The caret then stays where the press put it.
+- **What does not wait:**
+  - **An answer.** The edit is settled at once: it is not marked as pending any more, it can be undone, and the next backup does not have it. Its text goes into `S`, and `H` becomes the way from there on.
+  - **An edit that can leave.** It is submitted against a text of the host, and that must be the text on screen. So `H` shows first, before the release. This is the one case in which others' changes show early. It needs a second batch that was typed before the press, a batch that ends during it, access that comes back, or a refusal with `Again`.
+  - **A text that leaves the view:** `Refused`, `Unknown`, `ReadOnly` and `Closed` act at once, and the drafts are there.
+  - **Backups.** They look at the user's text and the clock and not at the pointer.
+  - **`Resync`,** and the end of a gap. The snapshot is taken in when it comes and only its text waits, so the time for a snapshot is over then.
+- **When it shows.** In the next `tick` or `take`, never in a command of the user: its places were read from the screen as it was. After a release `next_call` is now, and otherwise the end of the 10 seconds.
+- **What was held and does not fit** is found when it is to show, as behind an edit in flight, and is a gap then.
+
+**Why the edit is not submitted against the head instead,** with its places carried over `H`, so that nothing had to show early. The screen and the ledger could then have two orders. The text is `abc`, others delete the `b`, and the user's `x` behind the `b` is submitted in the text `ac`. There it goes right behind the `a`. If the `b` is restored before anything shows, the host has `axbc` and the screen `abxc`. Claim 1 would be wrong, and the report would not fit.
+
+**What a host sees.** A host without a layout sees nothing of this. One that uses the pointer has two things to do. After every call, `release_pointer` included, it asks `next_call` and calls `tick` when that says so. And it takes the step that `tick` returns like the one of `take`. It sends its events as they come and holds back nothing by itself. The base of a `Submit` is still the last revision that the editor took in. `revisions()` can give two numbers with nothing in flight, and `confirmed()` can then be a text that the host never had.
 
 ### How the step is computed
 
@@ -412,6 +436,8 @@ While an edit is in flight, other people's changes wait. So the time must be bou
 | The snapshot does not come: the stream is reset again and again, for example with `SnapshotTooLarge` | The time for a snapshot, which no reset and no pause begins again. Then the session ends, with drafts. |
 | The answer changes nothing, so no commit comes | The adapter answers at the editor's own revision ("Finding its own commit"). |
 
+A pointer that is held down is not in the table: it delays others' changes for 10 seconds at most, and no answer.
+
 Under `Paused` the held changes stay held, and the document is read-only, with a banner. `H` is one composed change set, and its size is that of the text it inserts.
 
 On a slow link, other people's changes show once per round trip while the user types without pause.
@@ -435,7 +461,7 @@ The two numbers are a start (D126 (4)). 500 ms is CodeMirror's default for the s
 
 **Without backups there is no bound.** One edit leaves per round trip. If an answer takes `t` seconds and the user closes a batch every `c < t` seconds, then after `τ` seconds about `τ/c − τ/t` edits are only in memory. With a second per answer and nine short edits a second, that is 80 edits after ten seconds, and it grows as long as the user types. If no answer comes at all, it is everything since the last submission.
 
-**With backups the bound is the backup interval and two local writes,** however slow the answers are: the write that may be under way, and the next one. The interval is a value of the start, one second by default. What was typed longer ago than that is in the document or in the backup. There are three conditions. The editor must be called when it asked to be. The host must begin the write when it gets the backup or when the one before is done, whatever else it waits for (duty 6): behind a submission that takes five seconds, a backup would be five seconds late. And the disk must take the write. If a write fails, the host says `Paused`, and the user cannot type into the void.
+**With backups the bound is the backup interval and two local writes,** however slow the answers are: the write that may be under way, and the next one. The interval is a value of the start, one second by default. What was typed longer ago than that is in the document or in the backup. There are three conditions. The editor must be called when it asked to be. The host must begin the write when it gets the backup or when the one before is done, whatever else it waits for (duty 6): behind a submission that takes five seconds, a backup would be five seconds late. And the disk must take the write. If a write fails, the host says `Paused`, and the user cannot type into the void. That others' changes wait [while the pointer is down](#while-the-pointer-is-down) changes nothing here.
 
 **A backup is every text that is not known to be in the document, as a whole:** the edit in flight, the queue and the drafts, edit by edit, each with its number if it has one and with its mark, and what an earlier session left. Its size has two parts:
 
@@ -732,7 +758,7 @@ Nothing here is decided, and nothing above depends on it. The interface to input
 
 ## Layout commands (E3)
 
-The host owns one `View` per pane. It borrows a `Frame` from the editor to get the document, selection in bytes and button state for `View::update`. It passes the view and the exact returned stamp to each visual command. Layout questions precede any change of the session. On `Stale` update and ask again, on `NotLaidOut` prepare the need. Release or cancel the pointer even if a final drag failed. A link gesture belongs to the host. An ordinary click uses the position of the hit.
+The host owns one `View` per pane. It borrows a `Frame` from the editor to get the document, selection in bytes and button state for `View::update`. It passes the view and the exact returned stamp to each visual command. Layout questions precede any change of the session. On `Stale` update and ask again, on `NotLaidOut` prepare the need. Release or cancel the pointer even if a final drag failed, and then look at `next_call`: what others changed since the press [has waited](#while-the-pointer-is-down) and shows in the next `tick`. A link gesture belongs to the host. An ordinary click uses the position of the hit.
 
 **A pane in `Preview` is not editable** (D141), and neither is the preview half of the split mode. There the caret moves, text is selected and copied, and links open. The editor does not know the mode, so this is the shell's duty: from such a pane it calls nothing that changes the text. That is input, a deletion, paste, cut, a syntax command, a tick of a task box, undo and redo.
 
@@ -788,7 +814,28 @@ The seventh was the promise about edits that are answered within a second. "What
 
 The start of the search in the next text had been in the code. It was taken out because no test failed without it, and no test had a formula of its own beside a word. `a_word_step_leads_to_the_nearest_of_all_displayed_words` now collects all displayed words of 300 random texts and compares each step with that list. It fails on the first two rows as well. The comparison of all keys with and without the shift key found a fault in the first repair: between two blank lines the head stayed, as both show nothing. The rectangles of the carets then showed a second one: in a preview of `אב[t](u)אב` the head did not get over the change of direction, where one place in the text is two on screen. 19 single changes to these fixes were tried, and each failed a test.
 
-The crate has 199 tests with layout and 165 without. Host clippy with warnings denied passed both ways. **Not run on this version:** the portable builds, the host tests and the workspace gates.
+**Others' changes wait for the pointer, 2026-12-27** (D146). The rule is in ["While the pointer is down"](#while-the-pointer-is-down). `tick` now returns a step, and nothing else in the interface is new. An answer is now taken in two steps for every edit: the edit goes into `S`, and then `H` shows if nothing holds it. That changes one case without a pointer. A draft and the user's edit in flight delete the same character, and the answer comes in one report with its return. Before, the draft put back deleted it again. Now it does not, as always when the host tells of the two one after the other. The tests of the older rules pass unchanged but for two, which had others' text appear under a pressed pointer. They now wait for it.
+
+| What | Test |
+|---|---|
+| The release, the drag that goes on in the same pane, and the selection | `what_others_do_waits_for_the_release` |
+| The 10 seconds, with the button still down after them | `it_waits_ten_seconds_from_the_press`, `another_press_does_not_make_it_wait_longer` |
+| A key while something waits, also after the 10 seconds | `a_key_means_the_text_on_screen` |
+| An answer, with the backups before and after it | `an_answer_counts_during_a_press`, `an_undo_that_is_answered_shows_at_the_release` |
+| An edit that leaves | `an_edit_that_leaves_shows_what_waits`, `a_batch_ends_during_a_press`, `an_edit_waits_for_the_host_only` |
+| A refusal, no answer, and `ReadOnly` | `a_text_that_leaves_the_view_does_not_wait` |
+| A lost connection, a gap and its snapshot, with and without the answer | `a_snapshot_waits_too` |
+| Reports that do not fit | `a_wrong_report_is_found_as_behind_an_edit` |
+| The layout goes, or the document closes | `it_ends_with_the_layout`, `a_closed_document_shows_nothing_more` |
+| The client is killed | `a_deletion_that_others_did_takes_no_mark_from_the_text_behind_it` also with the pointer down, and the two random runs below |
+
+The random sessions now press, drag, release and hold on past the 10 seconds, and `any_order_during_a_press` does little else. After every event they check what they always did, a crash included. They also check that the view moves during a press only for the user's own edits.
+
+**Negative controls.** 24 single changes to the rule were tried. Two were caught by nothing at first, and `a_batch_ends_during_a_press` and `an_answered_edit_leaves_the_backup_while_another_waits` hold them now. One is still caught by nothing: a report without room is refused only when it shows. A snapshot like that would be asked for without end. A test of it needs a text of nearly 2^32 scalars.
+
+A press ends a jump that has not arrived yet (D146 (3)). That is the renderer's and the shell's. Nothing in this crate, its tests or this document relies on a jump that goes on after a press.
+
+The crate has 216 tests with layout and 167 without. Host clippy with warnings denied passed both ways. **Not run on this version:** the portable builds, the host tests and the workspace gates.
 
 ## What the editor needs from `deve-render`
 

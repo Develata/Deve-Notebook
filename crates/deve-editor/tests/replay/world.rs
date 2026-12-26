@@ -7,6 +7,8 @@
 mod commands;
 
 use crate::ledger::{CharId, Kind, Ledger, OpId, Version};
+#[cfg(feature = "layout")]
+use crate::pane::Pane;
 use crate::session::{
     BACKUP_AFTER, Life, SNAPSHOT_WITHIN, Session, Submission, paused, read_only, read_write,
 };
@@ -20,6 +22,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub type Draw = (u8, u16, u16);
 
 const USER: u8 = 1;
+/// How long a press keeps back what others do.
+#[cfg(feature = "layout")]
+pub const HOLD: u64 = 10_000;
 const LETTERS: [char; 4] = ['a', 'b', '数', '\u{301}'];
 /// Line breaks that join and part.
 pub const BREAKS: [char; 4] = ['a', '\n', '\r', '\u{301}'];
@@ -140,7 +145,6 @@ enum Goes {
 /// An entry of a backup: its edit, its mark and its scalars.
 type Saved = (Option<EditId>, bool, Vec<Ident>);
 
-#[derive(Debug)]
 pub struct World {
     ledger: Ledger,
     /// The version after each commit. A revision is an index here.
@@ -154,6 +158,14 @@ pub struct World {
     idents: BTreeMap<CharId, Ident>,
     /// What the screen shows.
     view: Vec<Ident>,
+    /// What is under the pending edits, if it is no text of the host: the user's
+    /// edits were answered, and what others did waits.
+    absorbed: Option<Vec<Ident>>,
+    #[cfg(feature = "layout")]
+    pane: Option<Pane>,
+    /// The user holds the pointer down, and what others do waits until then.
+    down: bool,
+    until: u64,
     flight: Option<Typed>,
     queue: VecDeque<Typed>,
     /// The parts of the drafts: perhaps in the document, and not in it.
@@ -216,6 +228,11 @@ impl World {
             letters: Vec::new(),
             idents: BTreeMap::new(),
             view: Vec::new(),
+            absorbed: None,
+            #[cfg(feature = "layout")]
+            pane: None,
+            down: false,
+            until: 0,
             flight: None,
             queue: VecDeque::new(),
             drafts: Vec::new(),
@@ -313,7 +330,7 @@ impl World {
     }
 
     pub fn run(&mut self, (kind, a, b): Draw) {
-        let is_word = match kind % 20 {
+        let is_word = match kind % 22 {
             9 | 10 | 14 | 15 | 17 | 18 => true,
             16 => a % 6 < 2,
             _ => false,
@@ -327,7 +344,7 @@ impl World {
             }
         }
         let can_type = self.session.can_write();
-        match kind % 20 {
+        match kind % 22 {
             0 | 1 if can_type => self.type_text(1 + u32::from(b) % 2, a),
             2 => self.select(a, b),
             3 if can_type => self.delete(a),
@@ -347,6 +364,8 @@ impl World {
             17 => self.access(a),
             18 if a.is_multiple_of(3) => self.abandon(b),
             18 => self.nonsense(b),
+            #[cfg(feature = "layout")]
+            20 | 21 => self.pointer(a, b),
             _ => {}
         }
         self.pass(u64::from(b % 4));
@@ -369,6 +388,65 @@ impl World {
         self.session.select(selection);
         self.settle();
         assert_eq!(self.session.editor.selection(), selection);
+    }
+
+    /// The user presses, drags or releases, or holds on for long.
+    #[cfg(feature = "layout")]
+    fn pointer(&mut self, a: u16, b: u16) {
+        use deve_editor::Pointer;
+        match a % 8 {
+            0 | 1 if self.down => return self.release(),
+            2 if self.down => {
+                let left = self.until.saturating_sub(self.now);
+                return self.pass(left.saturating_sub(u64::from(b % 2)));
+            }
+            _ => {}
+        }
+        let action = match a % 8 {
+            0..=5 if self.down => Pointer::Drag,
+            6 => Pointer::Word,
+            7 => Pointer::Extend,
+            _ => Pointer::Press,
+        };
+        let editor = &mut self.session.editor;
+        let make = || Pane::new(editor, deve_render::Mode::Source);
+        let pane = self.pane.get_or_insert_with(make);
+        let stamp = pane.update(&mut self.session.editor);
+        let (x, y) = (f32::from(b % 512) / 4.0, f32::from(b >> 9));
+        let point = deve_render::Point::new(x, y).unwrap();
+        let view = &pane.view;
+        let press = |editor: &mut Editor, now| editor.pointer(now, view, &stamp, point, action);
+        self.session.call(press).unwrap();
+        let waits = self.session.life() != Life::InFlight && self.waits();
+        if action != Pointer::Drag && !waits {
+            self.until = self.now + HOLD;
+        }
+        (self.down, self.session.held_back) = (true, true);
+        self.follow = None;
+        self.note(match action {
+            Pointer::Drag => "dragged",
+            _ if waits => "pressed when something waits",
+            _ => "pressed",
+        });
+        self.settle();
+        assert!(self.down);
+    }
+
+    fn release(&mut self) {
+        #[cfg(feature = "layout")]
+        self.session.editor.release_pointer();
+        self.down = false;
+        self.settle();
+    }
+
+    /// Whether something is taken in that does not show.
+    fn waits(&self) -> bool {
+        self.taken_in() != self.seen_up_to() || self.poisoned
+    }
+
+    /// Whether the pointer keeps back what others do.
+    fn holds(&self) -> bool {
+        self.down && self.now < self.until
     }
 
     /// The user stops typing.
@@ -625,7 +703,8 @@ impl World {
     fn sent(&mut self, submission: Submission) {
         assert!(self.transit.is_none(), "one edit in flight");
         assert!(self.submitted.insert(submission.edit), "a new number");
-        assert_eq!(submission.base, self.session.editor.revisions().0);
+        let (revision, head) = self.session.editor.revisions();
+        assert_eq!((submission.base, revision), (head, head));
         assert!(!self.session.is_paused() && self.gap.is_none());
         let mut typed = self.queue.pop_front().unwrap();
         typed.sent = true;
@@ -790,6 +869,10 @@ impl World {
                 assert_eq!(self.session.view(), before, "nothing shows yet");
                 self.note("change while in flight");
             }
+            if !held && self.waits() {
+                assert!(self.holds());
+                self.note("a change waits for the pointer");
+            }
         }
     }
 
@@ -838,6 +921,7 @@ impl World {
         if self.gap.is_some() || self.poisoned {
             return;
         }
+        let holds = self.holds();
         let edit = self.session.in_flight();
         let visible = self.ledger.visible(&self.commits[base]);
         let mut report = Builder::new(visible.len() as u32);
@@ -893,9 +977,9 @@ impl World {
         };
         self.note(what);
         self.play(Goes::Stays, |session| session.take(event));
-        if what == "a name twice" && edit.is_some() {
+        if what == "a name twice" && self.gap.is_none() {
             // It is held, and nobody has looked at it.
-            assert!(self.gap.is_none());
+            assert!(edit.is_some() || holds);
             self.poisoned = true;
         } else {
             self.asked(edit);
@@ -1057,6 +1141,10 @@ impl World {
         (self.poisoned, self.gap) = (false, None);
         self.play(goes, |session| session.take(event));
         assert!(!self.session.editor.waits_for_snapshot() && !self.session.is_closed());
+        if self.session.life() != Life::InFlight && self.waits() {
+            assert!(self.holds());
+            self.note("a snapshot waits for the pointer");
+        }
     }
 
     fn access(&mut self, draw: u16) {
@@ -1129,7 +1217,7 @@ impl World {
     /// The idents of the host's text at the editor's revision, and then with
     /// each pending edit.
     fn chain(&mut self) -> Vec<Vec<Ident>> {
-        let mut chain = vec![self.visible(self.taken_in())];
+        let mut chain = vec![self.below()];
         let mut typed = self.flight.iter_mut().chain(&mut self.queue);
         for edit in self.session.editor.pending() {
             let typed = typed.next().expect("the world knows the edit");
@@ -1170,6 +1258,12 @@ impl World {
         }
     }
 
+    /// What is under the pending edits.
+    fn below(&self) -> Vec<Ident> {
+        let absorbed = self.absorbed.clone();
+        absorbed.unwrap_or_else(|| self.visible(self.taken_in()))
+    }
+
     /// The revision that the view is made of, and the last one that the editor
     /// has taken in. Both are commits.
     fn taken_in(&self) -> usize {
@@ -1207,7 +1301,7 @@ impl World {
     /// What the last call asked for, in its order.
     fn sync(&mut self) {
         // What others or the edit in flight have done already does not go.
-        let mut there: BTreeSet<_> = self.visible(self.taken_in()).into_iter().collect();
+        let mut there: BTreeSet<_> = self.below().into_iter().collect();
         if let Some(flight) = &self.flight {
             there.retain(|id| !flight.gone.contains(id));
         }
@@ -1270,9 +1364,20 @@ impl World {
         let on: Vec<_> = self.session.drafts().iter().map(Draft::on).collect();
         let first = self.session.editor.pending().next();
         let flight_step = first.filter(|edit| edit.in_flight).map(|edit| edit.step);
+        let held = self.holds();
         let step = act(&mut self.session);
         let waits = self.session.editor.waits_for_snapshot();
-        if self.poisoned && self.session.in_flight().is_none() {
+        self.see_pointer();
+        self.session.held_back = self.holds();
+        let next = self.session.editor.next_call();
+        assert!(next.is_none_or(|next| next > self.now), "it did all of it");
+        if goes == Goes::InDocument && self.waits() {
+            self.absorbed = Some(chain[1].clone());
+            self.note("an answer while something waits");
+        } else if !(self.waits() || waits || self.session.is_closed()) {
+            self.absorbed = None;
+        }
+        if self.poisoned && self.session.in_flight().is_none() && (waits || !self.holds()) {
             // The edit has ended, and what was held did not fit.
             self.poisoned = false;
             assert!(self.session.is_closed() || waits);
@@ -1315,6 +1420,18 @@ impl World {
                     leaves = true;
                 }
                 (Goes::InDocument | Goes::Stays, _) => {
+                    // To the drafts on the host's text, what it deleted is gone,
+                    // also if somebody has brought it back since. But a draft
+                    // can delete its own text, and that can be there twice.
+                    let drafts = self.drafts.iter_mut().zip(&on);
+                    for (draft, _) in drafts.filter(|(_, on)| on.is_none()) {
+                        let mut own = BTreeSet::new();
+                        for typed in draft.iter_mut().flatten() {
+                            let is_there = |id: &_| own.contains(id) || !flight.gone.contains(id);
+                            typed.gone.retain(is_there);
+                            own.extend(typed.ids.iter().copied());
+                        }
+                    }
                     let mut asked = self.asked.iter_mut();
                     if let Some(asked) = asked.find(|asked| Some(asked.own) == steps) {
                         asked.waits = false;
@@ -1333,6 +1450,19 @@ impl World {
                 .retain(|asked| !asked.waits || Some(asked.own) == flight);
             self.lost_undos += left.iter().filter(|typed| typed.control.is_some()).count();
         }
+        if !step.is_identity() && !leaves {
+            let is_less = self.session.editor.pending().count()
+                < numbers.len() - usize::from(goes == Goes::InDocument);
+            let mut requests = self.session.requests.iter();
+            let leaves = requests.any(|request| matches!(request, Request::Submit { .. }));
+            if held && self.down {
+                // Only for an edit that leaves then.
+                assert!(leaves || is_less, "what others did waits");
+                self.note("shown for an edit that leaves");
+            } else if self.down {
+                self.note("shown in spite of the pointer");
+            }
+        }
         self.left(&chain, &numbers, &on, left);
 
         self.sync();
@@ -1347,6 +1477,16 @@ impl World {
         };
         self.check_step(&old, caret, &step, sure);
         self.check();
+    }
+
+    /// A command of the user ends the drag.
+    fn see_pointer(&mut self) {
+        #[cfg(feature = "layout")]
+        {
+            let down = self.session.editor.frame().unwrap().pointer_down;
+            assert!(self.down || !down);
+            self.down = down;
+        }
     }
 
     /// The last edits of the view left it. They must be one draft now, and the
@@ -1470,6 +1610,7 @@ impl World {
 
     /// After every event.
     fn check(&mut self) {
+        self.see_pointer();
         self.session.check();
         let chain = self.chain();
         if !self.session.is_closed() {
@@ -1552,7 +1693,7 @@ impl World {
     fn pass(&mut self, time: u64) {
         self.advance(time);
         let now = self.now;
-        self.play(Goes::Stays, |session| tick(session, now));
+        self.play(Goes::Stays, |session| session.tick(now));
         assert!(!self.session.is_closed());
     }
 
@@ -1599,12 +1740,13 @@ impl World {
     }
 
     fn close(&mut self, end: End, goes: Goes) {
-        let base = self.visible(self.taken_in()).len();
+        let below = self.below();
         match end {
-            End::BadSnapshot if base >= 2 => {
+            End::BadSnapshot if below.len() >= 2 => {
                 // The host's text, back to front.
-                let base = &self.commits[self.taken_in()];
-                let mut chars = self.ledger.visible(base);
+                let all = self.ledger.order().iter().copied();
+                let mut chars: Vec<_> = all.collect();
+                chars.retain(|char| below.contains(&self.idents[char]));
                 chars.reverse();
                 let runs = chars.iter().map(|char| NameRun::new(Self::name(*char), 1));
                 let names = Names::new(runs.map(Result::unwrap)).unwrap();
@@ -1627,17 +1769,17 @@ impl World {
                 self.play(Goes::Stays, |session| session.take(paused()));
                 self.now += 10 * SNAPSHOT_WITHIN;
                 let now = self.now;
-                self.play(Goes::Stays, |session| tick(session, now));
+                self.play(Goes::Stays, |session| session.tick(now));
                 assert!(!self.session.is_closed(), "a pause does not count");
                 self.play(Goes::Stays, |session| session.take(read_write()));
                 self.now += SNAPSHOT_WITHIN - 1 - self.gap.unwrap();
                 let now = self.now;
-                self.play(Goes::Stays, |session| tick(session, now));
+                self.play(Goes::Stays, |session| session.tick(now));
                 assert!(!self.session.is_closed(), "there is time left");
                 self.note("closed without a snapshot");
                 self.now += 1;
                 let now = self.now;
-                self.play(goes, |session| tick(session, now));
+                self.play(goes, |session| session.tick(now));
             }
             _ => {
                 self.note("closed");
@@ -1648,6 +1790,8 @@ impl World {
     }
 
     fn drain(&mut self) {
+        self.release();
+        self.pass(0);
         for _ in 0..1000 {
             let arrived = self.seen_up_to() == self.head();
             if self.session.life() == Life::Idle && arrived && self.gap.is_none() {
@@ -1735,11 +1879,6 @@ fn half(perhaps: bool) -> Half {
         true => Half::Perhaps,
         false => Half::Rest,
     }
-}
-
-fn tick(session: &mut Session, now: u64) -> Changes {
-    session.tick(now);
-    Changes::identity(session.editor.view().len())
 }
 
 fn unknown(edit: EditId) -> HostEvent {

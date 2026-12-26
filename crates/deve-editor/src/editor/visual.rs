@@ -10,13 +10,17 @@ use deve_render::{
 };
 use std::ops::Range;
 
+/// How long after a press others' changes wait for the release, in milliseconds.
+const HOLD: u64 = 10_000;
+
 /// What an editor lends a pane for an update. Multiple panes share a document.
 pub struct Frame<'a> {
     /// Pass this to the pane's view.
     pub document: &'a Document,
     /// In bytes of this document revision, with affinities.
     pub selection: Places,
-    /// Pass this to the pane being dragged to hold its revealed ranges.
+    /// Pass this to the pane being dragged to hold its revealed ranges. While it
+    /// is true, others' changes wait too, for 10 seconds at most.
     pub pointer_down: bool,
 }
 
@@ -100,6 +104,8 @@ pub(super) struct State {
     sides: Option<(Affinity, Affinity)>,
     x: Option<f32>,
     drag: Option<Drag>,
+    /// How long others' changes wait for the end of the drag.
+    until: u64,
     search: Option<Search>,
 }
 
@@ -132,6 +138,7 @@ impl State {
             sides: None,
             x: None,
             drag: None,
+            until: 0,
             search: None,
         })
     }
@@ -238,6 +245,12 @@ impl Editor {
             state.x = None;
             state.drag = None;
         }
+    }
+
+    /// How long others' changes wait, if the user holds the pointer down.
+    pub(super) fn pointer_until(&self) -> Option<u64> {
+        let state = self.visual.as_ref()?;
+        state.drag.map(|_| state.until)
     }
 
     pub(super) fn forget_affinity(&mut self) {
@@ -391,7 +404,8 @@ impl Editor {
     }
 
     /// Place or extend the selection at a point in the pane. A press holds
-    /// reveal until release. A new command or press interrupts an earlier drag.
+    /// reveal until release, and what others change too, but for 10 seconds at
+    /// most. A new command or press interrupts an earlier drag.
     pub fn pointer(
         &mut self,
         now: u64,
@@ -455,11 +469,22 @@ impl Editor {
             }
         };
         self.select_visual(now, to, affinities, None, Some(drag));
+        // What waits for the pointer already does not wait longer for one more
+        // press.
+        let waits = self.flight.is_none() && !self.held.is_identity();
+        if action != Pointer::Drag
+            && !waits
+            && let Some(state) = &mut self.visual
+        {
+            state.until = self.now.saturating_add(HOLD);
+        }
         Ok(())
     }
 
     /// Release or cancel a drag even after a stale hit or a lost pointer.
-    /// A subsequent update may reveal the selection.
+    /// A subsequent update may reveal the selection. What others changed
+    /// meanwhile shows in the next [`tick`](Self::tick), and
+    /// [`next_call`](Self::next_call) asks for that at once.
     pub fn release_pointer(&mut self) {
         if let Some(state) = &mut self.visual {
             state.drag = None;

@@ -491,12 +491,32 @@ fn a_deletion_that_others_did_takes_no_mark_from_the_text_behind_it() {
     // The text arrives after the crash, or it never does.
     for (wait, entries) in [(BACKUP_AFTER + 8, 3), (0, 0)] {
         for arrives in [true, false] {
-            answer_that_brings_a_deletion(wait, entries, arrives);
+            answer_that_brings_a_deletion(wait, entries, arrives, |_| ());
+            #[cfg(feature = "layout")]
+            answer_that_brings_a_deletion(wait, entries, arrives, press);
         }
     }
 }
 
-fn answer_that_brings_a_deletion(wait: u64, entries: usize, arrives: bool) {
+/// The user presses, and does not let go.
+#[cfg(feature = "layout")]
+fn press(session: &mut Session) {
+    use crate::pane::Pane;
+    use deve_editor::Pointer::Press;
+    let mut pane = Pane::new(&mut session.editor, deve_render::Mode::Source);
+    let stamp = pane.update(&mut session.editor);
+    let point = deve_render::Point::new(0.0, 0.0).unwrap();
+    let act = |editor: &mut Editor, now| editor.pointer(now, &pane.view, &stamp, point, Press);
+    session.call(act).unwrap();
+    session.held_back = true;
+}
+
+fn answer_that_brings_a_deletion(
+    wait: u64,
+    entries: usize,
+    arrives: bool,
+    before: fn(&mut Session),
+) {
     let mut world = World::new(Setting {
         write: 8,
         there: 1000,
@@ -512,6 +532,7 @@ fn answer_that_brings_a_deletion(wait: u64, entries: usize, arrives: bool) {
     world.session.call(delete).unwrap();
     world.write_letter('二', false);
     world.session.call(Editor::end_step);
+    before(&mut world.session);
     let pass = |world: &mut World, time| {
         for _ in 0..time {
             let (kept, host) = world.kill();

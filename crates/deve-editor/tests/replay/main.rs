@@ -4,6 +4,7 @@
 //!   lost answers, against a small ledger.
 //! - `life`: every state of an edit against every event, and single cases.
 //! - `crash`: the client dies at every moment, and starts again from its disk.
+//! - `hold`: what others do while the user holds the pointer down.
 //! - `typing`: batches, steps, limits and the clock.
 //! - `commands`: what a key or a menu does.
 //! - `two_hosts`: one input stream, and a second host that refuses a write
@@ -11,8 +12,13 @@
 
 mod commands;
 mod crash;
+#[cfg(feature = "layout")]
+mod hold;
 mod ledger;
 mod life;
+#[cfg(feature = "layout")]
+#[path = "../pane/mod.rs"]
+mod pane;
 mod session;
 mod two_hosts;
 mod typing;
@@ -160,6 +166,56 @@ fn any_order_of_undos() {
         "redo",
         "refused",
         "undo",
+        "unknown, but committed",
+        "unknown, not committed",
+    ] {
+        let count = seen.get(what).copied().unwrap_or_default();
+        assert!(count >= 20, "{what}: {count}");
+    }
+}
+
+/// The user mostly holds the pointer down, and the host and others go on.
+#[cfg(feature = "layout")]
+#[test]
+fn any_order_during_a_press() {
+    // Little is typed, since a key ends the press.
+    const KINDS: [u8; 20] = [
+        0, 3, 7, 7, 9, 9, 11, 11, 12, 14, 14, 16, 17, 18, 20, 20, 20, 20, 20, 20,
+    ];
+    let mut seen = BTreeMap::<&str, u32>::new();
+    let mut state = 0x6a_e0_06_u64;
+    let mut draw = || {
+        state = state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+        (state >> 40) as u16
+    };
+    for round in 0..1200 {
+        let mut world = World::new(6);
+        for _ in 0..100 {
+            let kind = KINDS[usize::from(draw()) % KINDS.len()];
+            world.run((kind, draw(), draw()));
+        }
+        world.finish(ENDS[round % 6]);
+        for (what, count) in world.seen {
+            *seen.entry(what).or_default() += count;
+        }
+    }
+    println!("{seen:#?}");
+    for what in [
+        "a change waits for the pointer",
+        "a snapshot waits for the pointer",
+        "an answer while something waits",
+        "closed",
+        "closed by a bad snapshot",
+        "closed without a snapshot",
+        "dragged",
+        "found when it shows",
+        "gap",
+        "pressed",
+        "pressed when something waits",
+        "refused",
+        "refused, goes again",
+        "shown for an edit that leaves",
+        "shown in spite of the pointer",
         "unknown, but committed",
         "unknown, not committed",
     ] {

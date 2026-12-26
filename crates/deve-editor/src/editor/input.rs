@@ -361,7 +361,7 @@ impl Editor {
         self.queue.back().filter(|last| !last.closed)?;
         let pause = typing.last.saturating_add(self.timing.pause);
         // Behind another edit it can only wait, so it goes on growing.
-        Some(match self.can_submit() && self.queue.len() == 1 {
+        Some(match self.host_takes() && self.queue.len() == 1 {
             true => pause.min(typing.began.saturating_add(self.timing.age)),
             false => pause,
         })

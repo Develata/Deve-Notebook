@@ -3,23 +3,24 @@
 use super::{Editor, Reason};
 use crate::edit::{Edit, FITS, Work, carry, joined};
 use crate::host::{Access, Answer, Code, HostEvent, Request, Revision, Then};
-use crate::{ChangeError, Changes, Confirmed, First, NameRun, Pos};
+use crate::{ChangeError, Changes, Confirmed, First, Pos};
 
 impl Editor {
     /// The host says something. Returns the step of the view.
     pub fn take(&mut self, now: u64, event: HostEvent) -> Changes {
         self.clock(now);
+        let mut place = None;
         let step = match self.closed {
             Some(_) => self.nothing(),
-            None => self.hear(event),
+            None => self.hear(event, &mut place),
         };
-        self.settle_down();
-        step
+        self.finish(step, place)
     }
 
-    fn hear(&mut self, event: HostEvent) -> Changes {
-        let mut place = None;
-        let step = match event {
+    /// Returns what the event itself does to the view. `place` is for the caret,
+    /// in the text that shows then.
+    fn hear(&mut self, event: HostEvent, place: &mut Option<Pos>) -> Changes {
+        match event {
             // The snapshot will say what this one says.
             HostEvent::Changed { .. } if self.gap.is_some() => self.nothing(),
             HostEvent::Changed {
@@ -31,16 +32,11 @@ impl Editor {
                 let wanted = self.place(answer.as_ref());
                 let follows = from == self.head;
                 let report = self.held.then(&changes).ok().filter(|_| follows);
-                match report.map(|report| self.news(&report, to, answer)) {
-                    Some(Ok(step)) => {
-                        place = wanted;
-                        step
-                    }
-                    _ => {
-                        self.lose_track();
-                        self.nothing()
-                    }
+                match report.map(|report| self.news(report, to, answer)) {
+                    Some(Ok(())) => *place = wanted,
+                    _ => self.lose_track(),
                 }
+                self.nothing()
             }
             HostEvent::Snapshot {
                 revision,
@@ -51,15 +47,10 @@ impl Editor {
                 let wanted = self.place(answer.as_ref());
                 let text = Confirmed::new(text, names);
                 match text.and_then(|text| self.snapshot(revision, &text, answer)) {
-                    Ok(step) => {
-                        place = wanted;
-                        step
-                    }
-                    Err(error) => {
-                        self.close(Reason::BadSnapshot(error));
-                        self.nothing()
-                    }
+                    Ok(()) => *place = wanted,
+                    Err(error) => self.close(Reason::BadSnapshot(error)),
                 }
+                self.nothing()
             }
             HostEvent::Refused { edit, code, then } if self.in_flight() == Some(edit) => {
                 self.refused(code, then)
@@ -84,8 +75,7 @@ impl Editor {
                 self.close(Reason::Closed(code));
                 self.nothing()
             }
-        };
-        self.shown(step, place)
+        }
     }
 
     /// Where the answer puts the caret, if the user waits for it.
@@ -100,51 +90,59 @@ impl Editor {
         revision: Revision,
         text: &Confirmed,
         answer: Option<Answer>,
-    ) -> Result<Changes, ChangeError> {
+    ) -> Result<(), ChangeError> {
         let report = Changes::replace_all(self.base().len(), text)?;
         // It can be held for a while, and must be right then.
-        self.confirmed.correct(&report)?;
-        let step = self.news(&report, revision, answer)?;
+        let report = self.confirmed.correct(&report)?;
+        self.news(report, revision, answer)?;
         self.gap = None;
-        Ok(step)
+        Ok(())
     }
 
-    /// The host's text at `to` is known, perhaps with the edit in flight. An
-    /// error changes nothing.
+    /// The host's text at `to` is known, perhaps with the edit in flight. It is
+    /// held at first, and nothing changes on screen. An error changes nothing.
     fn news(
         &mut self,
-        report: &Changes,
+        report: Changes,
         to: Revision,
         answer: Option<Answer>,
-    ) -> Result<Changes, ChangeError> {
+    ) -> Result<(), ChangeError> {
         // An answer to an edit that was given up is anyone's change.
         let answer = answer.filter(|answer| self.in_flight() == Some(answer.edit));
-        let step = match (&self.flight, answer) {
-            (Some(edit), Some(answer)) => {
-                let end = Pos(report.len_after());
-                if answer.place.is_some_and(|place| place > end) {
-                    return Err(ChangeError::OutOfRange);
-                }
-                let (shown, step) = (joined(self.base().len(), [edit]), edit.step);
-                let shown = self.settle(&shown, &answer.names, report)?;
-                self.steps.is_there(step);
-                if let Some(edit) = self.flight.take()
-                    && edit.changes().is_none()
-                {
-                    self.steps.done(edit.step, &edit.work);
-                    self.review_steps(&Reason::NothingLeft);
-                }
-                shown
-            }
-            (Some(_), None) => {
-                // Nothing else shows while an edit is in flight.
-                (self.held, self.head) = (report.clone(), to);
-                return Ok(self.nothing());
-            }
-            (None, _) => self.settle(&Changes::identity(self.base().len()), &[], report)?,
+        // Now and not only when it shows: a snapshot without room would be asked
+        // for again and again.
+        let is_free = self.flight.is_none() || answer.is_some();
+        if is_free && !self.has_room(report.len_after(), 0) {
+            return Err(ChangeError::TooLong);
+        }
+        self.held = match answer {
+            Some(answer) => self.absorb(&answer, &report)?,
+            None => report,
         };
-        (self.revision, self.head) = (to, to);
-        Ok(step)
+        self.head = to;
+        Ok(())
+    }
+
+    /// The host's text has the edit in flight. From now on it is in the text
+    /// below the queue. Returns the way from there to the host's text: what
+    /// others did, or an undo. An error changes nothing.
+    fn absorb(&mut self, answer: &Answer, report: &Changes) -> Result<Changes, ChangeError> {
+        let end = Pos(report.len_after());
+        if answer.place.is_some_and(|place| place > end) {
+            return Err(ChangeError::OutOfRange);
+        }
+        let shown = joined(self.base().len(), &self.flight);
+        let others = self.confirmed.absorb(&shown, &answer.names, report)?;
+        let edit = self.flight.take().expect("the answer is for it");
+        Self::ride(&mut self.drafts, None, &shown);
+        self.move_drafts(edit.id, None);
+        self.backups.differs(self.now);
+        self.steps.is_there(edit.step);
+        if edit.changes().is_none() {
+            self.steps.done(edit.step, &edit.work);
+            self.review_steps(&Reason::NothingLeft);
+        }
+        Ok(others)
     }
 
     /// What the host said does not fit. The snapshot will say everything again.
@@ -165,7 +163,7 @@ impl Editor {
             let reason = Reason::Refused(code);
             self.lost_undos.push(reason.clone());
             self.review_steps(&reason);
-            return self.show_held();
+            return self.nothing();
         }
         // Only text has a number in the file.
         if edit.changes().is_some() {
@@ -175,17 +173,16 @@ impl Editor {
         (edit.id, edit.sent) = (self.new_edit(), false);
         self.move_drafts(old, Some(edit.id));
         self.queue.push_front(edit);
-        let back = match leaves {
+        match leaves {
             true => self.leave(false, &Reason::Refused(code)),
             false => self.nothing(),
-        };
-        back.then(&self.show_held()).expect(FITS)
+        }
     }
 
     /// The edit in flight has no answer, and will have none.
     pub(super) fn lose_answer(&mut self, reason: Reason) -> Changes {
         let edit = self.flight.as_ref().expect("an edit is in flight");
-        let back = match edit.work {
+        match edit.work {
             Work::Text(_) => self.leave(true, &reason),
             // Nothing on screen depends on it. It can be tried again.
             Work::Undo(_) | Work::Redo { .. } => {
@@ -195,8 +192,7 @@ impl Editor {
                 self.review_steps(&reason);
                 self.nothing()
             }
-        };
-        back.then(&self.show_held()).expect(FITS)
+        }
     }
 
     /// The last screen stays. What is not known to be in the document is in
@@ -208,50 +204,28 @@ impl Editor {
         (self.closed, self.gap) = (Some(reason), None);
     }
 
-    /// Nothing is in flight any more, so what was held shows.
-    fn show_held(&mut self) -> Changes {
+    /// What is held shows, if nothing hinders it. The host's text becomes the last
+    /// one that it reported, and everything pending is carried over the step.
+    pub(super) fn show_held(&mut self) -> Changes {
+        if self.flight.is_none() && self.held.is_identity() {
+            self.revision = self.head;
+        }
+        if self.shows_at().is_none_or(|at| at > self.now) {
+            return self.nothing();
+        }
         let nothing = Changes::identity(self.base().len());
-        let report = std::mem::replace(&mut self.held, nothing.clone());
-        match self.settle(&nothing, &[], &report) {
-            Ok(step) => {
-                self.revision = self.head;
-                step
-            }
-            Err(_) => {
-                self.lose_track();
-                self.nothing()
-            }
-        }
-    }
-
-    /// The host's text becomes what `report` says, which has the edit `shown`.
-    /// Everything pending is carried over the step. An error changes nothing.
-    fn settle(
-        &mut self,
-        shown: &Changes,
-        names: &[NameRun],
-        report: &Changes,
-    ) -> Result<Changes, ChangeError> {
-        if !self.has_room(report.len_after(), 0) {
-            return Err(ChangeError::TooLong);
-        }
-        let plain = self.drafts.iter().any(|draft| draft.on().is_none());
-        let below = match plain {
-            true => Some(self.confirmed.correct(report)?),
-            false => None,
+        let has_room = self.has_room(self.held.len_after(), 0);
+        let step = match has_room {
+            true => self.confirmed.take(&nothing, &[], &self.held),
+            false => Err(ChangeError::TooLong),
         };
-        let mut over = self.confirmed.take(shown, names, report)?;
+        let Ok(mut over) = step else {
+            self.lose_track();
+            return self.nothing();
+        };
         self.held = Changes::identity(self.base().len());
-        if let Some(below) = below {
-            Self::ride(&mut self.drafts, None, &below);
-        }
-        if let Some(edit) = self.in_flight() {
-            // It is in the host's text now, and what was typed on it is on
-            // that.
-            Self::ride(&mut self.drafts, Some(edit), &over);
-            self.move_drafts(edit, None);
-            self.backups.differs(self.now);
-        }
+        self.revision = self.head;
+        Self::ride(&mut self.drafts, None, &over);
         let before = self.deletions();
         let mut view = self.base().clone();
         for edit in &mut self.queue {
@@ -266,7 +240,7 @@ impl Editor {
             self.backups.differs(self.now);
             self.review_steps(&Reason::NothingLeft);
         }
-        Ok(over)
+        over
     }
 
     /// How much the queue deletes. Others can only make it less.

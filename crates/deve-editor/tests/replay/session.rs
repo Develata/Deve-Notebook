@@ -39,6 +39,9 @@ pub struct Session {
     pub requests: Vec<Request>,
     /// The submissions among them, for those who want only these.
     pub sent: VecDeque<Submission>,
+    /// The user holds the pointer down, or did at the last tick. So what others
+    /// changed can wait.
+    pub held_back: bool,
 }
 
 fn submission(request: &Request) -> Option<Submission> {
@@ -97,6 +100,7 @@ impl Session {
             now,
             requests: Vec::new(),
             sent: VecDeque::new(),
+            held_back: false,
         })
     }
 
@@ -109,9 +113,9 @@ impl Session {
         result
     }
 
-    pub fn tick(&mut self, now: u64) {
+    pub fn tick(&mut self, now: u64) -> Changes {
         self.now = now;
-        self.call(Editor::tick);
+        self.call(Editor::tick)
     }
 
     pub fn take(&mut self, event: HostEvent) -> Changes {
@@ -211,7 +215,7 @@ impl Session {
             assert!(editor.view().is_grapheme_boundary(end));
         }
         if let Some(next) = editor.next_call() {
-            assert!(next > self.now, "it is late already");
+            assert!(next > self.now || self.held_back, "it is late already");
         }
         if self.is_closed() {
             assert_eq!(self.life(), Life::Idle);
@@ -233,6 +237,7 @@ impl Session {
         let flights = editor.pending().filter(|edit| edit.in_flight);
         assert!(flights.count() <= 1);
         let (revision, head) = editor.revisions();
-        assert!(self.life() == Life::InFlight || revision == head);
+        let waits = self.life() == Life::InFlight || self.held_back;
+        assert!(waits || revision == head);
     }
 }

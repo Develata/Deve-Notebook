@@ -75,6 +75,8 @@ fn open(s: &str) -> Editor {
     Editor::open(start, 0).unwrap()
 }
 
+/// Somebody else writes. If the user holds the pointer down, it shows 10 seconds
+/// after the press, which was at 1.
 fn remote(editor: &mut Editor, at: u32, s: &str) {
     let mut change = Builder::new(editor.view().len());
     change.insert(Pos(at), s, name(2)).unwrap();
@@ -87,7 +89,9 @@ fn remote(editor: &mut Editor, at: u32, s: &str) {
             answer: None,
         },
     );
-    assert!(!step.is_identity());
+    let is_down = editor.frame().unwrap().pointer_down;
+    assert_eq!(step.is_identity(), is_down);
+    assert_ne!(editor.tick(10_001).is_identity(), is_down);
 }
 
 #[test]
