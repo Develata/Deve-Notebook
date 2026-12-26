@@ -249,7 +249,6 @@ esac
     assert!(
         v["memory"]["host_resident_peak"].as_u64().unwrap() >= j["host_peak"].as_u64().unwrap()
     );
-    assert!(v["memory"]["readings"].as_u64().unwrap() >= samples.len() as u64);
     assert_eq!(v["memory"]["of_which_during_unlock"], samples.len());
     for sample in samples {
         for high in ["host_hwm", "unlock_hwm"] {
@@ -279,6 +278,14 @@ esac
     );
     assert_eq!(v["exit_code"], 0);
     assert_eq!(v["peak_line_verdict"], "missed");
+    assert!(rss(&v["memory"], "host_resident_peak") >= rss(&v["stress"], "host_resident_before"));
+    assert!(v["memory"]["readings"].as_u64().unwrap() > samples.len() as u64);
+    if cfg!(target_os = "linux") {
+        assert_eq!(
+            rss(&v["memory"], "host_high_water"),
+            rss(&v["stress"], "host_high_water_before")
+        );
+    }
     assert_eq!(v["scale"], "smoke");
     for empty in ["findings", "incomplete"] {
         assert_eq!(v[empty], serde_json::json!([]), "{empty}");

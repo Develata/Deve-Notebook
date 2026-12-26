@@ -169,13 +169,21 @@ check_joint() {
             and ($a.memory.host_resident_peak | positive)
             and $a.memory.host_resident_peak >= .host_peak
             and ($a.memory.readings | positive)
-            and $a.memory.readings >= (.samples | length)
+            and $a.memory.readings > (.samples | length)
+            and ($a.stress.host_resident_before | positive)
+            and $a.memory.host_resident_peak >= $a.stress.host_resident_before
             and $a.memory.of_which_during_unlock == (.samples | length)
             and (if $os == "linux" then
                      ($a.memory.host_high_water | positive)
                      and $a.memory.host_high_water >= ([.samples[].host_hwm] | max)
+                     and $a.memory.host_high_water == $a.stress.host_high_water_before
+                     and $a.memory.host_high_water >= $a.memory.host_resident_peak
+                     and ($a.container_config.peak_line | positive)
+                     and $a.peak_line_verdict == (if $a.memory.host_high_water <= $a.container_config.peak_line
+                         then "passed" else "missed" end)
                  else
                      ($a.memory | has("host_high_water")) and $a.memory.host_high_water == null
+                     and ($a.stress | has("host_high_water_before")) and $a.stress.host_high_water_before == null
                  end)
             and .unlock_peak == ([.samples[].unlock_rss] | max)
             and .joint_peak == ([.samples[] | .host_rss + .unlock_rss] | max))
