@@ -4,6 +4,11 @@
 use crate::Point;
 use std::ops::Range;
 
+// Until the store-side intake is connected, only the comparisons call this.
+#[allow(dead_code)]
+pub(crate) mod lines;
+mod path;
+
 /// Search limits belonging to a version of `doc.edit`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DiffLimits {
@@ -227,7 +232,14 @@ pub fn diff_v1<B: BaseText + ?Sized>(
         b.extend(draft.scalars_from(p).take(nb as usize));
         #[cfg(feature = "testkit")]
         drop(middles);
-        search(&a, &b, p, limits, &mut trace)?
+        search::<false>(na, nb, p, limits, &mut trace, |x, y, cap| {
+            a[x as usize..]
+                .iter()
+                .zip(&b[y as usize..])
+                .take(cap as usize)
+                .take_while(|(l, r)| l == r)
+                .count() as u32
+        })?
     };
     if trace.reason != StopReason::Myers {
         trace.raw.push(Hunk {
@@ -237,7 +249,7 @@ pub fn diff_v1<B: BaseText + ?Sized>(
         });
     }
     let (hunks, ranges) = slide(base, draft, n, &trace.raw)?;
-    check_replay(base, draft, &hunks)?;
+    check_replay(base, draft, hunks.iter().cloned())?;
     Ok(DiffResult {
         hunks,
         ranges,
@@ -306,18 +318,22 @@ impl Trace {
     }
 }
 
-fn search(
-    a: &[char],
-    b: &[char],
+/// The grid and predecessor choice belong to both methods. The folder can
+/// spend more than W_max in one gap, so it saves only the direction bits.
+/// Match at most `cap` consecutive items starting at (x, y).
+fn search<const PACKED: bool>(
+    n: u32,
+    m: u32,
     p: u32,
     limits: DiffLimits,
     trace: &mut Trace,
+    snake: impl Fn(u32, u32, u32) -> u32,
 ) -> Result<StopReason, DiffDefect> {
     // Slice lengths came from the u32 middle lengths. All k and k +/- 1
     // are within +/- (u32::MAX + 1), so signed differences fit i64.
     #[cfg(feature = "testkit")]
     let search_phase = Point::DiffSearchBegin.enter();
-    let (n, m) = (a.len() as u32, b.len() as u32);
+    let mut path = path::Path::default();
     let mut rounds: Vec<Round> = Vec::new();
     for d in 0..=u32::MAX {
         if d > limits.d_max {
@@ -336,6 +352,9 @@ fn search(
         let capacity = usize::try_from(width.min(limits.w_max - trace.w))
             .map_err(|_| DiffDefect("round width exceeds usize"))?;
         let mut values = Vec::with_capacity(capacity);
+        if PACKED {
+            path.begin(lo, capacity);
+        }
         for k in (lo..=hi).step_by(2) {
             if !trace.unit(limits.w_max, d, k) {
                 #[cfg(feature = "testkit")]
@@ -347,25 +366,36 @@ fn search(
                     values.push(no_point(k));
                     continue;
                 };
+                if PACKED && mv.prev_k > k {
+                    path.down(k);
+                }
                 mv.x
             } else {
                 0
             };
             // Every usable predecessor stays in the grid, hence 0 <= x-k <= m.
-            let mut y = (i64::from(x) - k) as u32;
-            while x < n && y < m && a[x as usize] == b[y as usize] {
-                if !trace.unit(limits.w_max, d, k) {
-                    #[cfg(feature = "testkit")]
-                    drop(rounds);
-                    return Ok(StopReason::WMax);
-                }
-                x += 1;
-                y += 1;
+            let y = (i64::from(x) - k) as u32;
+            // Inspect at most one matching item beyond the remaining work.
+            // That item, like a failed charge in unit(), is not counted.
+            let remaining = limits.w_max - trace.w;
+            let cap = remaining.saturating_add(1).min(u64::from(u32::MAX)) as u32;
+            let same = snake(x, y, cap);
+            if u64::from(same) > remaining {
+                trace.w = limits.w_max;
+                trace.d_stop = Some(d);
+                trace.k_stop = Some(k);
+                return Ok(StopReason::WMax);
             }
+            trace.w += u64::from(same);
+            x += same;
             values.push(x);
-            if x == n && y == m {
+            if x == n && y + same == m {
                 trace.d = Some(d);
-                trace.raw = backtrack(&rounds, p, n, m)?;
+                trace.raw = if PACKED {
+                    path.replay(k, &snake)
+                } else {
+                    backtrack(&rounds, p, n, m)?
+                };
                 #[cfg(feature = "testkit")]
                 {
                     drop(values);
@@ -374,6 +404,9 @@ fn search(
                 }
                 return Ok(StopReason::Myers);
             }
+        }
+        if PACKED {
+            rounds.clear();
         }
         rounds.push(Round {
             lo,
@@ -470,13 +503,28 @@ fn slide<B: BaseText + ?Sized>(
     let _phase = Point::DiffSlideBegin.enter();
     let mut hunks = Vec::with_capacity(raw.len());
     let mut ranges = Vec::with_capacity(raw.len());
+    slide_to(base, draft, n, raw.iter().cloned(), |h, hi| {
+        ranges.push(Some((h.pos, hi)));
+        hunks.push(h);
+    })?;
+    Ok((hunks, ranges))
+}
+
+fn slide_to<B: BaseText + ?Sized>(
+    base: &B,
+    draft: &str,
+    n: u32,
+    raw: impl Iterator<Item = Hunk>,
+    mut put: impl FnMut(Hunk, u32),
+) -> Result<(), DiffDefect> {
     let mut prefix_base = Cursor::new(base.scalars_from(0));
     let mut prefix_draft = Cursor::new(draft.chars());
     let mut suffix_base = Cursor::new(base.scalars_from(0));
     let mut suffix_draft = Cursor::new(draft.chars());
     let mut left = 0;
-    for (i, h) in raw.iter().enumerate() {
-        let right = raw.get(i + 1).map_or(n, |next| next.pos);
+    let mut raw = raw.peekable();
+    while let Some(h) = raw.next() {
+        let right = raw.peek().map_or(n, |next| next.pos);
         let before = h.pos - left;
         let after = right - (h.pos + h.del);
         let extra_prefix = prefix_base
@@ -489,15 +537,17 @@ fn slide<B: BaseText + ?Sized>(
             .zip(suffix_draft.window(h.ins.end - before, before)?)
             .fold(0, |run, (x, y)| if x == y { run + 1 } else { 0 });
         let lo = h.pos - shift;
-        ranges.push(Some((lo, h.pos + extra_prefix)));
-        hunks.push(Hunk {
-            pos: lo,
-            del: h.del,
-            ins: h.ins.start - shift..h.ins.end - shift,
-        });
+        put(
+            Hunk {
+                pos: lo,
+                del: h.del,
+                ins: h.ins.start - shift..h.ins.end - shift,
+            },
+            h.pos + extra_prefix,
+        );
         left = h.pos + h.del;
     }
-    Ok((hunks, ranges))
+    Ok(())
 }
 
 /// Insertions already reference the draft. Check their offsets and compare
@@ -505,7 +555,7 @@ fn slide<B: BaseText + ?Sized>(
 fn check_replay<B: BaseText + ?Sized>(
     base: &B,
     draft: &str,
-    hunks: &[Hunk],
+    hunks: impl Iterator<Item = Hunk>,
 ) -> Result<(), DiffDefect> {
     #[cfg(feature = "testkit")]
     let _phase = Point::DiffReplayBegin.enter();

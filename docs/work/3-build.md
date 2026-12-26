@@ -1,0 +1,15 @@
+# Building the Markdown folder
+
+The contract is [3.md](3.md) and its five parts. The experiments and the models remain unchanged. Steps 1–5 exercise pieces before there is a folder in a repository. They add no acceptance row yet.
+
+## 1. From bytes to splices
+
+In `deve-core/src/diff.rs`, the same Myers grid, clipped diagonals, predecessor choice, left slide and replay serve both users. The request still stores rounds of coordinates and reports the v1 trace. The folder (`diff/lines.rs`) keeps two rows and one direction bit per point (`diff/path.rs`), retraces the winning moves and reads the matching runs forward again. The forward pass charges one probe even for an unreachable point, and one per matching item. It never charges the over-budget match. Replaying a winning path is outside this count.
+
+- Follow `diffs.py` for trimming. Trim the **line keys** before matching lines, then the characters in each block. Keys omit only leading and trailing spaces and tabs and the following run of CR/LF. Discard all anchors on a failed line search. Replace an unmatched block for crumbs when the kept scalar count is below four times the number of gaps between non-break changes.
+- For the last file version and a save changing only CR/LF, try direct inclusion in either direction. Search other gaps to distance 10,000 independently of work, comparing eight bytes at once on long runs. Charge the distance, or 10,000 on fallback, against 100,000. Older comparisons spend the shared work instead. The op count belongs to the builder after base choice.
+- A table entry is 16 bytes. Above 2²⁰ lines fall back to scalars. Non-ASCII scalar searches index every 32nd byte position **by scalar count**. Provisional scripts may have more changes than the final edit. Keep distances between splices and lengths in memory, normally four bytes per hunk, and stream them for sliding and replay. Nothing of that representation goes to disk.
+- `cargo test --locked -p deve-core --lib --test diff` includes the v1 oracle. `lines_vs_model` streams 3,982 vectors from `tests/oracle/folder.py` (Python 3, isolated, no cache writes), including all 21 README families, seeded random Unicode, limited work, and every pair of break runs through length four. Compare splices, work, fallbacks and the search count. Other tests count allocated bytes on the test thread, prove the two sides of the line-table bound, and replay 99,999 and 100,000 searched changes with a free direct insertion of 100,001. The next searched change fails the whole save.
+- Temporary controls caught and restored. Charging ordinary work on a gap replaced 12,000 characters instead of 6,000. Refusing equality lost the 100,000 case. Allowing one more line broke the ceiling. Lowering the crumb threshold from four to one disagreed with vector 1.
+
+Serves `folder_bytes`, `folder_line_endings`, `folder_ambiguous` and `folder_too_many_changes` in [3-rows](3-rows.md). The tests here say nothing yet about actual ops, persistence, the watcher or RSS.
