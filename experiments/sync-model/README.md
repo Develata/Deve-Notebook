@@ -49,8 +49,19 @@ python3 -I -B probe.py
   injected. A `Reset` requires discarding the link and opening a fresh
   one. The page driver serializes replies. `Window` checks cumulative
   credit for supplied bytes independently of `Follow.finish`. There
-  is no transport scheduler in the model.
-- Each new original at the receiver commits separately in this model.
+  is no transport scheduler in that check.
+- [session.py](session.py) interleaves the two directions of §7, one
+  delivered message, credit or indivisible writer transaction at a time.
+  Both local cuts are taken back to back after Hello. The existing
+  discovery oracle supplies a transcript from those cuts. A page can
+  span transactions and a transaction can wake earlier records. Both
+  kinds of admission feed the reverse direction's delivery log.
+  Metadata costs one symbolic unit and parts cost their weight plus
+  one. Credit is returned on the lane's next turn. Polling a tip models
+  a reliable wake. The model does not encode messages or implement
+  the proposed wire hash mapping, watch registration, authentication,
+  resource enforcement, or the host's scheduling of several connections.
+- Outside the duplex traces each incoming original commits separately.
   A simulated reopen replays the retained originals, possibly from an
   earlier prefix, replacing the local epoch. This checks cursor loss
   only. The product must restore the recorded state, including holds,
@@ -123,6 +134,29 @@ intermediates and exception overflow.
 commits, wake-ups, echoes, retention boundaries, generation changes,
 ahead and reused numbers, missing rows, repeated and invalid credit acks
 and a commit larger than its credit window.
+
+[Duplex traces](test_session.py) check four cases with injected page,
+window, part and slice limits. Fixing the salt makes prefixes repeatable.
+
+- Lose the connection at every boundary of a trace with an equal group
+  of 257 heads, divergent edits and a late root. Check the exact records
+  on each side, cursor movement only on Done and exactly the outstanding
+  bodies on reconnection. There are 170 message deliveries including
+  credits and six transactions, giving 177 cuts including the empty one.
+- At each of 146 boundaries of a second trace, including quiescence,
+  append on both sides, waking a parked op on one. Check both cursors
+  reach their own tips with one comparison each, without echoing bodies.
+- Stop, abort or disconnect between the two slices of a three-body page.
+  Only the first two survive. On reconnect request the third.
+- Change support with both directions mid-part, or evict the suffix
+  during catch-up. Both lanes retire and a fresh connection converges.
+
+These are finite checks of one interleaving policy. An ordered connection
+can break after any delivered prefix. Losses within one message are modelled
+as failure to deliver it. The tests do not enumerate all network schedules.
+Two in-memory controls failed as intended. Bypassing the reverse log lost
+the first committed slice's publication. Setting the cursor to the latest
+tip on Done skipped concurrent admissions in 79 append cases.
 
 ## Original 29 checks on 2026-12-26
 

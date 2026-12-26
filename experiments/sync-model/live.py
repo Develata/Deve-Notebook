@@ -48,8 +48,7 @@ class Delivery:
         # Replica inserts exactly once into heights, in admission order.
         # Read just the suffix, including old records woken by this batch.
         start = len(self.peer.heights)
-        for frame in frames:
-            self.peer.put(frame)
+        outcomes = tuple(self.peer.put(frame) for frame in frames)
         count = len(self.peer.heights) - start
         if count:
             ids = tuple(islice(reversed(self.peer.heights), count))[::-1]
@@ -57,6 +56,7 @@ class Delivery:
             self.rows[self.tip.number] = self.tip, ids
             if abbreviated:
                 self.evict(self.tip.number)
+        return outcomes
 
     def evict(self, through):
         position, _ = self.rows[through]
@@ -101,14 +101,14 @@ class Follow:
         self.target = log.tip
         self.active = Delta(log.peer, sink, limit)
 
-    def _check(self):
+    def check(self):
         if self.binding != (context(self.log.peer), context(self.sink)):
             raise Reset("epoch or support")
         if self.target.generation != self.log.tip.generation:
             raise Reset("generation")
 
     def next_commit(self):
-        self._check()
+        self.check()
         if self.active is not None:
             raise Stop("unfinished transfer")
         row = self.log.after(self.cursor)
@@ -121,7 +121,7 @@ class Follow:
         return self.active
 
     def finish(self, transfer):
-        self._check()
+        self.check()
         if transfer is None or transfer is not self.active or not transfer.done:
             raise Stop("incomplete or stale transfer")
         self.cursor = self.target

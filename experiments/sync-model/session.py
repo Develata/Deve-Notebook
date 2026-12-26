@@ -1,0 +1,170 @@
+"""Interruptible duplex trace for the unsigned session draft.
+
+One step delivers one logical message (including credit), or commits one
+writer slice. No bytes, clocks or speculative writes. Discovery is the joint
+oracle already checked by test_comparison: emit its questions and answers
+from the two frozen cuts. Only page requests consult current durable records.
+"""
+
+from dataclasses import dataclass
+
+from discovery import GROUPS, digests, target_key
+from exchange import Stop, context
+from live import Follow, Reset, Window
+from replica import Outcome
+
+
+@dataclass(frozen=True)
+class Step:
+    lane: int  # Source endpoint, also on replies.
+    kind: str
+    value: object = None
+
+
+def directory(search, other, limit):
+    """Yield the transcript, omitting exactly the groups inferred locally."""
+    heads = search.heads
+    equal = set()
+    if sum(map(len, heads.values())) > GROUPS:
+        a, b = digests(heads), digests(other.heads)
+        equal = {i for i in range(GROUPS) if a[i] == b[i]}
+        yield "diff", frozenset(range(GROUPS)) - equal
+    targets = sorted((t for t in heads if target_key(t)[1] not in equal), key=target_key)
+    count = sum(len(heads[t]) for t in targets)
+    if count != search.sent_heads:
+        raise Stop("inconsistent frozen directory")
+    yield "dir", (len(targets), count)
+    for target in targets:
+        for ids in limit.chunks(heads[target]):
+            yield "heads", (target, ids)
+            yield "have", tuple(k in search.common for k in ids)
+    for r, probes in enumerate(search.probes):
+        for ids in limit.chunks(probes):
+            yield "probe", (r, ids)
+            yield "have", tuple(k in search.common for k in ids)
+    yield "boundary", len(search.probes)
+
+
+class Session:
+    """A fair serialized interleaving of two independent lane machines.
+
+    The fixture gives metadata one unit and parts an extra unit of
+    envelope. Return credit at the next turn of that lane, even mid-page.
+    A local slice is indivisible. Its frame count can be cut short to
+    simulate the soft writer deadline.
+    """
+
+    def __init__(self, left, right, limit, *, part, window, slice_frames):
+        if min(part, slice_frames) < 1 or part + 1 > window:
+            raise Stop("incompatible bounds")
+        self.logs = (left, right)
+        self.binding = tuple(context(log.peer) for log in self.logs)
+        self.limit = limit
+        self.part = part
+        self.window = window
+        self.slice_frames = slice_frames
+        self.turn = 0
+        self.follow = ()
+        self.lanes = tuple(self._credited(i) for i in range(2))
+
+    def _lane(self, i):
+        yield "hello", self.binding[i]
+        if not self.follow:
+            # Both Hellos have arrived. In this schedule the two endpoints
+            # capture back to back, each using one cut for both roles.
+            left, right = self.logs
+            self.follow = (
+                Follow(left, right.peer, self.limit),
+                Follow(right, left.peer, self.limit),
+            )
+        sink = self.logs[1 - i]
+        link = self.follow[i]
+        cut = link.active
+        other = self.follow[1 - i].active
+        yield "cut", link.target
+        yield from directory(cut.search, other.search, link.limit)
+        yield "hint", cut.summary
+        del cut, other
+
+        while True:
+            x = link.active
+            if x is None:
+                x = link.next_commit()
+                if x is None:
+                    yield None
+                    continue
+            pages = x.sender.cut.pages
+            yield "plan", (link.target, len(pages))
+            for number, ids in enumerate(pages):
+                request = x.request()
+                yield "page", (number, request.direct, ids)
+                if not request.direct:
+                    yield "want", request.ids
+                answer = x.sender.serve(request)
+                size = sum(frame.op.weight for frame in answer.frames)
+                for offset in range(0, size, self.part):
+                    yield "part", (offset, min(self.part, size - offset))
+
+                # No partial assembly is visible to the writer. A completed
+                # slice, including wake-ups, feeds the opposite live log.
+                frames = x.checked_frames(answer)
+                for start in range(0, len(frames), self.slice_frames):
+                    batch = frames[start:start + self.slice_frames]
+                    if Outcome.REFUSED in sink.commit(*batch):
+                        raise Stop("copy refused")
+                    yield "transaction", tuple(f.op.id for f in batch)
+                x.record_page(request)
+                del answer, frames, request
+                yield "recorded", number
+            if not x.done:
+                raise Stop("short transfer")
+            yield "end", len(pages)
+            link.finish(x)
+            del x, pages
+            yield "done", link.cursor
+
+    def _credited(self, i):
+        windows = {False: Window(self.window), True: Window(self.window)}
+        for action in self._lane(i):
+            if action is None:
+                yield None
+                continue
+            kind, value = action
+            if kind == "transaction":
+                yield Step(i, kind, value)
+                continue
+            reply = kind in ("diff", "have", "hint", "want", "recorded", "done")
+            credit = windows[reply]
+            size = 1 + (value[1] if kind == "part" else 0)
+            n = credit.send(bytes(size))
+            yield Step(i, kind, value)
+            credit.consume(n)
+            yield Step(i, "credit", (reply, n))
+
+    def step(self):
+        """Return None only after polling both directions at the tip."""
+        if not self.lanes:
+            raise Stop("retired")
+        try:
+            if not self.follow and self.binding != tuple(context(log.peer) for log in self.logs):
+                raise Reset("epoch or support")
+            for link in self.follow:
+                link.check()
+            for _ in self.lanes:
+                i = self.turn
+                self.turn = 1 - i
+                event = next(self.lanes[i])
+                if event is not None:
+                    return event
+            return None
+        except Stop:
+            self.close("abort")
+            raise
+
+    def close(self, reason="loss"):
+        """Terminal controls need no credit. Loss can also swallow that control."""
+        if reason not in ("loss", "stop", "abort"):
+            raise ValueError(reason)
+        for lane in self.lanes:
+            lane.close()
+        self.lanes = self.follow = ()

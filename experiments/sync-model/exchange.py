@@ -236,8 +236,8 @@ class Exchange:
         self._outstanding = None
         self._retry = True
 
-    def deliver(self, answer: Reply, lose_after=None):
-        """Commit one original at a time. A disconnect may lose the last reply."""
+    def checked_frames(self, answer: Reply):
+        """Check a staged page before giving any part of it to a writer."""
         # A sender can restart after sending. Receipt depends only on the
         # receiver's own epoch and the attempt it still recognizes.
         self._check_receiver()
@@ -250,6 +250,23 @@ class Exchange:
         if sum(f.op.weight for f in frames) > self.limit.payload:
             self.disconnect()
             raise Stop("oversized reply")
+        return frames
+
+    def record_page(self, request: Request):
+        """Only the durable ledger can discharge the outstanding request."""
+        self._check_receiver()
+        if request is None or request is not self._outstanding:
+            raise Stop("no matching live attempt")
+        if not all(k in self.sink.kept for k in self._page):
+            self.disconnect()
+            raise Stop("no durable record")
+        self._outstanding = None
+        self._index += 1
+        self._retry = False
+
+    def deliver(self, answer: Reply, lose_after=None):
+        """Commit one original at a time. A disconnect may lose the last reply."""
+        frames = self.checked_frames(answer)
         if lose_after is not None and not 0 <= lose_after <= len(frames):
             raise ValueError("not a cut of this reply")
         for n, frame in enumerate(frames):
@@ -262,9 +279,4 @@ class Exchange:
         if lose_after is not None:
             self.disconnect()
             return
-        if not all(k in self.sink.kept for k in self._page):
-            self.disconnect()
-            raise Stop("no durable record")
-        self._outstanding = None
-        self._index += 1
-        self._retry = False
+        self.record_page(answer.request)
