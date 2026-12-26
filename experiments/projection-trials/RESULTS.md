@@ -31,6 +31,7 @@ Run from 2026-12-24 to 2026-12-26 for Phase 3 ([roadmap](../../docs/roadmap.md))
 python3 editors.py target/release/projection-trials out/editors       # editors and watchers
 ./watcher-gaps.sh target/release/projection-trials EMPTY_DIRECTORY    # what the watcher does not say
 python3 mapped-mtime.py EMPTY_DIRECTORY
+python3 -I pids.py                                                    # macOS: whose processes are named
 target/release/projection-trials burst EMPTY_DIRECTORY 20000
 sh identity.sh                                                        # inode, birth time, locks; needs Docker
 sh locks.sh                                                           # a lock on a file just made; needs Docker
@@ -136,6 +137,7 @@ Another process opened `P` before the exchange and wrote after it.
 - A write to a file whose last name is gone succeeds, and is lost silently.
 - On APFS a mapped write without `msync` moved the mtime at `munmap` or at the end of the process (`mapped-mtime.py`).
 - **"Is it open elsewhere?"** On macOS `proc_listpidspath` said yes while the file was held or mapped and no afterwards, in every case. On Linux a write lease (`F_SETLEASE`) gave the same answers on ext4 and tmpfs. On overlayfs it said **no** for a file that was only mapped, although the mapping still wrote to it. On the shared folder it fails with `EINVAL`.
+- **On macOS the processes of other users are not named,** and no error says so (`pids.py`, 2026-12-27, as an ordinary user). Every process uses its own program file. Asked about that file, the system named 0 of 127 processes of root, 0 of 63 of other users, and 568 of 723 of the same user. A second run looked at those of the same user that were not named: all that still ran were `/bin/sh`, which starts another program file in its place. *Inferred:* the same holds for a document that such a process has open.
 
 How long a slot must be kept follows from this: until the system says that nobody has the file open, where it can be asked and is right, and for a fixed time everywhere else.
 

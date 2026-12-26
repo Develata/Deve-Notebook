@@ -13,7 +13,7 @@ Three rules carry the rest:
 
 ADR 0022 §3: a regular file whose name ends in `.md`, in any case of the letters, and that is not ignored.
 
-- **Ignored** are `.deve/`, every entry whose name begins with a dot, and what `.deveignore` in the root of the folder names. It has the syntax of `.gitignore`. A change of it starts a full scan.
+- **Ignored** are `.deve/`, every entry whose name begins with a dot, and what `.deveignore` in the root of the folder names. It has the syntax of `.gitignore`. A change of it starts a full scan. A line without a meaning is passed over, `status` names it, and until it is corrected no new file becomes a document. If `.deveignore` cannot be read at all, no scan is made until it can.
   - The rule for the dot covers `.git`, `.obsidian`, and the files that editors and `sed` make for a moment (`.a.md.swp`, `.#a.md`, `.!PID!a.md`).
   - `.gitignore` itself is not read: what git should not store is often what a notebook should.
 - **A symbolic link** is not followed and is no document.
@@ -70,7 +70,7 @@ A scan lists the folder and compares the list with the records. The watcher only
 
 **Which file is which document.** Each rule goes over the **whole** set of files and documents before the next begins:
 
-1. **By the file itself.** A file at a document's path that is the one in a document's record, or the one that is staged in its [open publish](3-publish.md#a-publish), belongs to that document, wherever it lies. If it lies there twice, as a hard link, the path in the record counts, else the first.
+1. **By the file itself.** A file at a document's path that is the one in a document's record, or the one that is staged in its [open publish](3-publish.md#a-publish), belongs to that document, wherever it lies. If it lies there twice, as a hard link, the path in the record counts, else the first. Two documents can have two names of one file. So every document whose file is at the path of its record gets it before another one's file is looked for elsewhere.
 2. **By the path.** A document that has no file yet gets the one at the path of its record, if no document has that by now. The path is that of the directory as it is now called. Vim, Emacs and git put a new file there at a save. Vim and Emacs move the old one to `a.md~`, which is no document's name, so the first rule does not see it.
    - If the host had begun to [rename the file](#what-the-ledger-does-to-the-folder) and nothing is at the old path, the new path counts. A document that gets its file by this second rule while a rename is open always has the mark [`OtherFile`](3-intake.md#marks): an editor may have saved the file anew, or a stranger's file may lie there, and nothing tells the two apart.
 3. **By the text.** A document whose file is missing gets a new file that has exactly the text of its record, if this is the only pair possible on both sides.
@@ -97,7 +97,7 @@ What stays without a partner is gone, or new. **The names come first, then the t
 - **The record says for which place in the ledger the file's name was chosen.** A name that somebody else gave the file was chosen for none, until it is the ledger's. Without that, a node that is renamed in the ledger and back keeps the wrong file name for good (the model found it).
 - **One case goes wrong without a loss:** a program renames `b.md` over `a.md` between the host's look and its swap. The swap then takes the other document's file. Its text becomes an edit of the first document, and the second goes to the trash with its history.
 
-**A folder without identity** has no birth time, or its files do not keep these through a rename, as `attach` found. No number counts there. In place of the first and the third rule:
+**A folder without identity** has no birth time, or its files do not keep these through a rename, as `attach` found. No number counts there, also not when the host writes: a file is the document's own only at the path of its record, with the text of its record. In place of the first and the third rule:
 
 - **By the whole text:** a file belongs to the document whose record has its text, or whose open publish has staged it. First at the path of the record, and then anywhere, if this is the only pair possible on both sides. Documents that a scan has put into the trash come last.
 - **Then by the path,** as above. So a file that is renamed and changed between two scans is a new document there, and the old one is gone. One that is renamed over another document's, and changed, is an edit of that one. Nothing is lost by either.
