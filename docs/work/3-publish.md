@@ -42,6 +42,37 @@ The tables lie in the store's file, so that an op taken from a file and the chan
 - **The records name versions and hashes,** never commit numbers, which a restored store gives out again (D98).
 - **The records of a folder stay** when it is detached or another one is attached ([3-names.md](3-names.md#the-first-scan)). `deve folder forget ID` removes them.
 
+### Stored bytes (schema 1, folder rows version 1)
+
+These seven optional primary tables are present together, even after the last forget. Each is redb `&[u8] -> &[u8]`. Concatenate fields from left to right. Only the value starts with `01`. Numbers are big endian, tags and flags one byte. Flags take only 0 and 1. `?X` is a flag followed by X only for 1. No padding, trailing bytes, code for an unknown variant or alternative encoding.
+
+* `id` is 32 raw bytes (node, document, actor or op). `token` is 16 raw bytes (folder, branch, intent, run or file name). The random name on disk is the 32 lower-case hex digits of the token. `data` is u32 byte count and that many bytes. `str` is UTF-8 data. A path is absolute native data, without NUL. A place is parent id then name str. A place in the folder has a single nonempty component, with no slash, NUL or leading dot. A ledger spelling is kept verbatim. A node key or document ID cannot be ROOT or TRASH.
+* `ms` is u64 Unix milliseconds. An unavailable time uses the absent option. A file time is i64 Unix seconds in two's complement, then u32 nanoseconds below a billion. A file ID is u64 inode and ?file time of birth. Attributes are u64 byte length, modification and change times.
+* A frontier has S1's u64 count and strictly increasing op IDs. A fingerprint is SHA-256 of the exact bytes (32 raw bytes) and u64 byte length. A version is frontier then fingerprint. A visit is version and a source byte (0 publish, 1 save). A history is ?visit for the oldest dropped witness, then u16 count (1 through 256) and visits, oldest first through N. Only a full list can have a witness. It names main-branch versions even when the last observed bytes belong to a candidate.
+* Answer bytes are 0 none, 1 files, 2 notebook. The folder answer covers the scan. Each document keeps its answer through its old files and then P. Pause codes 1 through 6 in order are NotUtf8, FileTooLarge, KeptFull, TooManyChanges, BaseNotRepresentable, CapacityExceeded. A pause is code, flag for an old file, ?fingerprint of the bytes copied, ?ms since.
+
+| Table | Key | Value after 01 |
+|---|---|---|
+| folder | folder token | attached flag, path data, root file ID, strategy (1 exchange, 2 two renames, 3 replace file), can-ask flag, identity flag, actor id, halt (0 none, 1 folder changed, 2 too many missing, 3 too many name changes, 4 restored, 5 occupied private name), answer, run token, ?second run token |
+| folder_files | folder token, node id | place in folder, ?place chosen for in ledger, file ID, scan-trashed flag, ?ms first missing, ?ms first present, ?ms trashed, answer, ?document (absent for directory). A document is history, observed fingerprint, ?attributes at read, ?pause, ?ms last publish. Equal fingerprints mean the observed text is N |
+| folder_publish | folder token, node id | 1, destination, stage token, ?second token for old file, staged file ID, staged version **or** 2, destination, ?intermediate token **or** 3, token to remove into old/ **or** 4 for empty directory removal. A destination is place in folder then place in ledger. The stage keeps its token from new/ to old/ |
+| folder_old | folder token, old token | document id, history, first expected fingerprint, ?second expected fingerprint, ?ms since displacement. Two expected texts occur in recovery. When the text is entered or kept the row expects just those bytes |
+| folder_candidates | branch token other than MAIN | document id, base frontier N, version on branch, reason (1 through 8 in the order in [Asked](3-intake.md#asked-a-candidate)), ?ms |
+| folder_marks | document id, u64 number | reason (1 through 5 in the order in [Marks](3-intake.md#marks)), ?intent (author id, intent token), frontier of the text in question, u64 start, u64 end exclusive in scalars. The intent identifies the ops of the save without repeating the whole chain per mark. No intent for a note without a save |
+| folder_kept | document id, SHA-256 of bytes | data, at most 16 MiB, matching the hash |
+
+Worked vectors. A pair of hex digits followed by `*n` denotes n copies of that byte (decimal n). Spaces are for reading. Here the folder is /x, inode 7. The document x.md has the empty text with the empty frontier. One proposal inserts a single byte 61. The final sample keeps the single non-UTF-8 byte ff. Each line stands alone.
+
+```text
+folder a1*16 = 01 01 00000002 2f78 00*7 07 00 01 01 01 b2*32 00 00 c3*16 00
+folder_files a1*16 d4*32 = 01 00*32 00000004 782e6d64 00 00*7 08 00 00 00 00 00 00 01 00 0001 00*8 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 00*8 00 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 00*8 00 00 00
+folder_publish a1*16 d4*32 = 01 01 00*32 00000004 782e6d64 00*32 00000004 782e6d64 e5*16 00 00*7 09 00 00*8 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 00*8
+folder_old a1*16 e5*16 = 01 d4*32 00 0001 00*8 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 00*8 00 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 00*8 00 00
+folder_candidates f6*16 = 01 d4*32 00*8 00*7 01 17*32 ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb 00*7 01 02 00
+folder_marks d4*32 00*7 01 = 01 05 00 00*8 00*8 00*8
+folder_kept d4*32 a8100ae6aa1940d0b663bb31cd466142ebbdbd5187131b92d93818987832eb89 = 01 00000001 ff
+```
+
 ## The folder
 
 ```text
