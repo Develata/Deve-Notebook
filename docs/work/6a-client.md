@@ -1,12 +1,12 @@
 # Phase 6a: `deve-client`, one client's connection to a host
 
-- **Status:** contract for review. No code yet. [Open points](#open-points) O1 to O5 need an answer first.
+- **Status:** contract, second version, after Codex's review of `85ef3c1b4` ([what it changed](#review-of-2026-12-26)). No code yet. O1 to O4 of the [open points](#open-points) wait for the owner.
 - **Phase:** 6a. Decided by D141; the reason for the crate is in `6a.md`. This is the shared client crate of [ADR 0024](../adr/0024-remote-client-mode.md), decision 2. Its first module is `E5` of [`6a-editor.md`](6a-editor.md).
 - **Not repeated here:** what an answer of the host means for an edit, how an edit finds its own commit, names, resets and the marks after a crash are in [`6a-editor.md`, "Deve's adapter"](6a-editor.md#deves-adapter). The retry rules are [S2](2-s2.md) §1.7, the recovery order is [P6](2-p6.md#failures-part-8), the messages are the [wire document](2-p6-wire.md). This file says who does it, in which state, and at what cost. It covers host-signed mode only (D126 (9)): the client holds no key.
 
 ## What it owns
 
-**An open document** is one document in one window, with one `Editor`; the panes of a split share it. The same document in two windows is open twice. "Per document" below means this.
+**An open document** is one document in one window, with one `Editor`; the panes of a split share it. The same document in two windows is open twice, and a document opened again is a new one: it has its own revisions, IDs and queue. A late answer for the old one settles its request and reaches no editor. "Per document" below means this.
 
 | Thing | Owner |
 |---|---|
@@ -21,30 +21,35 @@
 
 **Not here:** windows, the outbox and signing, finding or starting a host, socket paths, the file tree, looking a document up by its path (it is opened by `DocId` and `BranchId`), history and review surfaces.
 
-**The connector** is one async function of the application. It gets the repository and the store, and gives a `deve-protocol` client after its `hello`, or a code with `Later` or `Final`. That client refuses any other repository or store by itself. On the desktop it can wrap `launch`, which needs the `hello` itself to know that the host lives. On other platforms it is another transport or a host in the same process. Only the connector may start a host, and never after HTTP 503.
+**The connector** is one async function of the application. It gets the repository and the store, and gives a `deve-protocol` client after its `hello`, or a code with `Later` or `Final`. With either it says whether a host reported damage meanwhile, as `launch::start_after` does. That client refuses any other repository or store by itself. On the desktop it can wrap `launch`, which needs the `hello` itself to know that the host lives. On other platforms it is another transport or a host in the same process. Only the connector may start a host, and never after HTTP 503.
 
 ## How it runs
 
 - **One future owns the socket.** The application runs it on any tokio runtime with a clock. `deve-protocol`'s client has one call outstanding, and dropping a call drops the connection. So nothing ever cancels a call, `Abandon` included. Only the wait for a push is given up, through `event_or`.
 - **The calls of several documents take turns,** one call each. While one waits, no push is offered to any of them.
-- **One thread owns the disk.** A backup never waits for the connection. A `Submit` waits until every backup before it, or a newer one, is on the disk (duty 6). Of several that wait, only the newest is written. If a write fails, the editor is told `Paused`, and it is tried again.
-- **The shell never blocks.** It hands over the editor's requests and takes `HostEvent`s from a queue, one queue per document.
+- **Each document has a disk thread of its own for its backups,** and one more thread writes the rejected records of all. So a backup waits for one write of its own file at most, and the bound of S2 §1.7, one interval plus two local writes per window, holds with several windows. It never waits for the connection or for a record. That is at most five threads.
+- **A `Submit` waits** until every backup before it, or a newer one, is on the disk (duty 6). Of several backups that wait, only the newest is written. If a write fails, the editor is told `Paused`, and it is tried again.
+- **The shell never blocks.** It takes `HostEvent`s from a queue, one per document, and hands over the editor's requests before it takes the next event. So a `Submit` names the last event taken. The heads of that revision and of all in the queue are kept.
+- **Of the connection's state only the newest is kept** in the queue, so a connection that comes and goes does not fill it.
 - **A shell that does not take its events** loses the stream, not the events: past the queue's limit the crate closes that subscription, and resumes from the last queued cursor when there is room.
 
 ## States of a connection
 
 | State | What the editor is told | Next |
 |---|---|---|
-| **Connecting:** the connector works | `Paused`, at once on a loss | connected: Settling. `Later`: Waiting. `Final`: Ended |
+| **Connecting:** the connector works | `Paused` | connected: Settling. `Later`: Waiting. `Final`: Ended |
 | **Waiting:** 100 ms, doubled up to 10 s | `Paused` with the last code | the time is over, or the shell says "try now": Connecting |
-| **Settling:** the open requests, then the stream, per document | `Paused` | each document goes to Up on its own |
-| **Up** | `ReadWrite`, or `ReadOnly` if the session has no author | a loss: Connecting |
+| **Settling:** the open requests, then the stream, per document | `Paused` | each document goes to Up on its own. A loss: Waiting |
+| **Up** | `ReadWrite`, or `ReadOnly` if the session has no author | a loss after 10 s of Up: Connecting, and the pause begins at 100 ms again. An earlier loss: Waiting |
 | **Ended** | `Closed` with the code. What was typed is in drafts and in the backup. | only opening again |
 
-- **Ended** is for what a new attempt repeats: another repository or store, an incompatible version, and the second `StoreCorrupt` since the client began. After the first one it connects once more (P6). Damage does not heal, so nothing in between resets the count.
-- **`Later`** is everything else, HTTP 503 and a host that stops with `StoreIo` included. The pause begins at 100 ms again only after 10 s of Up, so a host that dies at each start is not started ten times a second.
-- **An author who appears later** is seen only by a new connection, since a session keeps its author (D69). "Try now" makes one, once nothing is in flight.
-- **When the last document is closed** and no request is open, the connection closes, so that the host's idle exit can count.
+- **What a code does to the connection** is `ErrorCode::disposition` in `deve-model`. This crate has no second table.
+- **`Final`:** another repository or store, an incompatible version, and a start that is refused with `StoreCorrupt`. **`Later`:** everything else, HTTP 503 and a host that stops with `StoreIo` included.
+- **Damage is counted in reports, and the second one ends the client.** Nothing in between resets the count. After the first there is one more attempt: one call of the connector, however many hosts it asks. The error, a `StoreStopped` with that cause and the Close of one connection are one report. What the connector heard counts only if there was no report before, since it can be the same host on its way out. If it was the first, damage on the connection that it then gives is the second.
+- **What the count is still for.** Under D138 a store whose block failed its checksum does not start again, so the next attempt is `Final` by itself. The count is for what a start does not see: damage above the blocks, such as a row that cannot be decoded, and a host that was killed before it could leave its checksums. Without it the client would start such a host for ever.
+- **"Try now"** ends a pause. It also drops the connection when an answer is overdue (O2), and Waiting then begins at 10 s, so that clicks cannot fill the host's places.
+- **An author who appears later** is seen only by a new connection, since a session keeps its author (D69). So `AuthorNotBound` is not tried again on the same one. "Try now" makes a new one, also with that edit in flight.
+- **When the last document is closed** and no request is open that a resend could settle, the connection closes, so that the host's idle exit can count.
 
 ## A request after a loss, a restart or a lost answer
 
@@ -60,18 +65,21 @@ These are one case for the client: it holds bytes without a receipt and does not
 | It was refused, and the answer was lost | the receipt | writes the rejected record, then says `Refused` |
 | Its ID has another digest: a defect | `RequestConflict` | `Paused` with the code, and never sends it again |
 | The ledger was restored to before it | `unknown` | sends the same bytes; the limit of "exactly once" in `6a-editor.md` holds |
-| The host has another key now | not asked: the client cannot act for the old key | says `Unknown` and drops the bytes. It never asks under the new key, whose `unknown` would mean nothing. |
+| The host has another key now | not asked: the client cannot act for the old key | says `Unknown`, for an undo or redo too, and drops the bytes for good. It never asks under the new key, whose `unknown` would mean nothing. |
 
 - **An error without a record** (`6a-editor.md`, the table of answers): `Paused` with the code, and the same bytes again with the pauses of Waiting, unless they would fail again.
-- **A document has one edit in flight,** but it can have more open requests, since giving an edit up does not settle it. They are sent in order. Past their limit in bytes the next one waits under `Paused`.
-- **A slow answer** is no loss (O2). After 10 s without one the editor is told `Paused`, and the client goes on waiting on the same connection. The protocol client allows it: its read deadline begins with the first byte of a message (`transport/tracker.rs`).
-- **Leaving the application** waits for the disk, not for an answer.
+- **A document has one edit in flight,** but it can have more open requests, since giving an edit up does not settle it. They are sent in order, but one that was given up holds no later one back. Past the connection's allowance for bytes the next one waits under `Paused`.
+- **A slow answer** is no loss (O2). After 10 s without one **every document of the connection** is told `Paused`, not only its own, since no other call or push gets through. An acknowledgement and the opening of a stream count as calls. The client goes on waiting on the same connection until the user says "try now". The protocol client allows it: its read deadline begins with the first byte of a message (`transport/tracker.rs`).
+- **Closing a document or the application** waits for the disk, never for the host.
 
 ## Streams
 
 - One subscription per document, resumed from the last cursor whose whole snapshot or commit was put into the shell's queue.
 - `CursorInvalid` or a `stream.reset`: a new `stream.open`. The old text stays until the new snapshot is complete. The time for a snapshot (30 s, the editor's start value) runs over all attempts and stops only under `Paused`.
-- `ResourceExhausted` is `Paused` with the code, and tried again with pauses. `SnapshotTooLarge` for a new snapshot too is `Closed` for this document alone: the next one would be as large.
+- `ResourceExhausted:Versions` passes: `Paused` with the code, and tried again with the pauses of Waiting, without an end of its own. The user can close the document.
+- A fifth document is refused by this crate itself, with a code of its own (O1). So `ResourceExhausted:Subscriptions` from the host means that the numbering is used up, and the client makes a new connection.
+- `FrontierRefExpired` while heads are paged: what is staged goes, the last text stays, and the stream is opened anew.
+- `SnapshotTooLarge` for a new snapshot too is `Closed` for this document alone: the next one would be as large.
 - A version of more than 64 heads is paged with `frontier.heads` before it is installed. A `frontier_ref` is never kept over a connection.
 
 ## Files
@@ -80,12 +88,19 @@ These are one case for the client: it holds bytes without a receipt and does not
 
 **The backup file,** one per document: version, repository, store, branch, document, the host's key, the IDs of the files it took over, then every `Kept` in order with its mark, `RequestId` and digest, and a SHA-256 over all of it. It is replaced as a whole: temporary file, fsync, rename, fsync of the directory. An empty backup removes the file.
 
-- **At opening** a window takes over every file of its document that no living window has. Its own file is on the disk with all of that before it removes them, and one that is named in it as taken over is ignored. So a crash between offers nothing twice.
-- **The marks** follow the table in `6a-editor.md`, with one addition: **if the store or the host's key is not the one in the file, every entry with a `RequestId` is marked.** Under another key the host answers `unknown` also for what it committed.
+- **At opening** a document takes over every file of its kind that no living one has. One registry in the process gives them out, one opening at a time. A file that another intact file names is ignored, but it is taken over too.
+  1. The new file names every file found, the ignored ones, and every name in their lists. It is on the disk before anything goes.
+  2. The files found are unlinked, and the directory is fsynced.
+  3. Only then may the new file drop the names, or go when it is empty.
+
+  So a crash at any point, and one after it, offers nothing twice.
+- **The marks** follow the table in `6a-editor.md`, with one addition: **if the store or the host's key is not the one in the file, every entry with a `RequestId` is marked.** Under another key the host answers `unknown` also for what it committed. The marks hold as long as the ledger was not restored in between (`6a-editor.md`, "Exactly once has a limit").
 - **A damaged file, or one of a newer version,** stays where it is and is reported. No text is ever dropped in silence.
 - **Without a host,** or when the document cannot be opened, the shell can still list the texts of the files, all marked.
 
 **Rejected records** (O3): one file per refused request, on the disk before `Refused` goes out, also with backups off (S2 §1.7). It holds the request's bytes and digest, the key, and the receipt with its whole detail, whose pages are written as they come. It stays until the user disposes of it: the crate lists the records and deletes one when the shell says so.
+
+**What 6a shows of durability.** The directory is created when first needed, and its parent is fsynced before a file in it is relied on. The steps of taking over and replacing are one function. A model test runs it with a kill at each step and with the loss of any subset of what was not fsynced. On Linux and macOS a process is also killed at each step. Windows (replacing, flushing a directory), Android (the lock) and iOS are open until their shells.
 
 ## Limits on memory
 
@@ -93,13 +108,15 @@ Worst cases derived from today's `HostLimits`, not measured (D68).
 
 | What | At most |
 |---|---|
-| Per connection: codec buffers, grown by the largest message so far | 9 MiB in, 4.1 MiB out |
-| Per connection: one message while it is decoded | 9 MiB, freed after it |
+| Per connection: codec buffers, grown by the largest message so far | 9 MiB in, 4.125 MiB out |
+| Per connection: one message while it is decoded | no number yet. The host's 9 MiB are proved for its own input. A test here counts the largest push. |
 | Per connection: one snapshot, and per stream one commit, while it is put together | 32 MiB each (`snapshot_bytes`), beside the old text |
 | Per connection: pushes held behind a version of more than 64 heads | 8 MiB, the sum of the windows |
-| Per document: open requests | 16 MiB together, the largest single request S2 allows |
+| Per connection: the bytes of all open requests, those of closed documents included | 16 MiB together. That is the largest request S2 allows, so one that is alone always fits. |
+| Per document: a `Submit` that waits for that | the edit as the editor gave it, 1 MiB of inserted text |
 | Per document: events the shell has not taken | 8 MiB, plus the one that passed it |
 | Per document: versions | 32 bytes per head, for the last event taken and each in the queue |
+| Per connection: one fingerprint | a copy of the heads and 4 bytes: 16 MiB and 4 bytes for 524,288 heads. The host can name no version over 32 MiB of IDs. |
 | Per document: steps and answered undos | 24 and 32 bytes each, for the session |
 | Per document: backups | the one being written and the newest one waiting; their size is in `6a-editor.md`, "What a crash can lose" |
 
@@ -109,7 +126,7 @@ On the host a connection reserves 25,798,397 bytes, whatever it does, and there 
 
 | Crate | Why | Cost |
 |---|---|---|
-| `deve-editor` without `layout`, `deve-protocol` | D141 | — |
+| `deve-editor` with `default-features = false`, `deve-protocol` | D141 | — |
 | `deve-model` | the IDs and messages in `deve-protocol`'s own interface, which does not re-export them | none: in both already |
 | `tokio` (`sync`, `time`) | the clock and the queues | none: `deve-protocol` has both features |
 | `getrandom`, `sha2`, `thiserror` | IDs, the checksum of a file, errors; all in the workspace | no memory kept |
@@ -124,7 +141,7 @@ Never `deve-core`, `deve-ledger`, `deve-crdt`, `deve-render` or `redb`. `deve-pr
 | `launch/`, `endpoint/` | stay. They start processes and need `deve-ledger`'s `Descriptor`. A desktop connector can wrap them; where they live then is 6b's question. |
 | `session/link.rs` (`Link`) | stays. It carries one command, bound to a journal entry, a device key and at most three reconnects. This crate carries a session without end and no key. The order of recovery is the same, and P6 is the contract of both. |
 | `journal/`, `drafts.rs` | stay. A journal entry is on the disk before it is sent, and an editor's request never is (D131). |
-| heads paging (`session.rs`), "does the host end with this code?" (`ends` in `link.rs`) | needed by both (O5) |
+| heads paging (`session.rs`), "does the host end with this code?" (`ends` in `link.rs`) | both move to `deve-protocol::client` (O5) |
 | the translation in `tests/ipc_flows/editor.rs` | a fixture. Once the rows below run through this crate it goes, and its checks stay. |
 
 ## Planned rows
@@ -143,16 +160,33 @@ Phase `6a`, due `6a-client`, state `planned`, mode `automated`. The four `editor
 
 The tests are new files in `apps/deve/tests` against the real host, with the relay and the fault seams of `tests/common`. They need a development dependency in `apps/deve/Cargo.toml`. What becomes of a request and what a file means are pure functions with tests of their own in the crate.
 
+**Plain tests** (D86), each with a control:
+
+- the same first edit in two windows gives two edits, and a late answer for a closed document reaches no editor;
+- a refusal with backups off leaves its record before `Refused`; a receipt that changes while its pages are read is asked for again;
+- leaving before the backup's time has the text on the disk; closing under a call without an answer returns;
+- an edit in several parts, also with a loss between two of them; an allowance that is full, and a largest request alone;
+- backups of four documents due at once, with one disk write held: the others are written;
+- damage seen by the connector beside a success and beside a failure, and by a connection;
+- a host that ends right after each `hello` is asked with growing pauses; a queue that nobody empties keeps its bound.
+
 ## Open points
 
 | | Question | Recommendation |
 |---|---|---|
-| **O1** | One connection per repository and process, or one per open document? | **One, shared.** A connection has room for four streams (8 MiB of windows, 2 MiB at least each), so four open documents, or three beside the file tree of 6b; a fifth is refused with a code. Both numbers are provisional limits of P6. Tabs that are not on screen can give their stream up later (6b). The price: while one document's call waits, the others see no change, since `deve-protocol`'s client has one call at a time. The host would take eight. One per document has no such wait, but reserves 25.8 MB each on the host and takes them from its 12. |
-| **O2** | `6a-editor.md` says that a call without an answer in time drops the connection. A dropped connection keeps its place on the host until its calls are done, so a client that reconnects during one slow write can fill all 12. Change it? | **Yes: keep waiting,** with `Paused` after 10 s. A local host that dies closes the socket. A silent peer exists only over a network: the WebSocket item adds its own test for that. |
+| **O1** | One connection per repository and process, or one per open document? | **One, shared.** A connection has room for four streams (8 MiB of windows, 2 MiB at least each), so four open documents, or three beside the file tree of 6b; a fifth is refused with a code. Both numbers are provisional limits of P6. Tabs that are not on screen can give their stream up later (6b). The price: while one document's call waits, the others see no change, since `deve-protocol`'s client has one call at a time. The host would take eight. One call that hangs pauses all of them (O2). One per document has no such wait, but reserves 25.8 MB each on the host and takes them from its 12. |
+| **O2** | `6a-editor.md` says that a call without an answer in time drops the connection. A dropped connection keeps its place on the host until its calls are done, so a client that reconnects during one slow write can fill all 12. Change it? | **Yes: keep waiting,** with `Paused` after 10 s, and let "try now" drop the connection, with 10 s before the next. A local host that dies closes the socket. One that hangs is not woken by a second connection, which only takes a place. Codex objects to waiting without an end. A silent network peer is for the WebSocket item. |
 | **O3** | Who writes the rejected record of S2? `rejected/` and its format belong to the CLI's journal, on Unix only. | **This crate, in its own directory.** `deve request list` does not show it. Not taken: the format moved into a shared crate, which couples two stores for the sake of a list. |
 | **O4** | D141 names two dependencies. The table above has five more. | **Read D141 as "of Deve's crates that hold behaviour"** and accept the table. |
-| **O5** | Heads paging and `ends` are needed here and in the CLI. They belong in `deve-protocol::client`, which is not mine, and the CLI's files are P7's. | **Move them there,** as a commit of its own that the CLI takes over when P7 is done. Until then this crate has its own copy, named as such. |
-| **O6** | No push tells that a document went to the trash or a grant was revoked. | **Leave it in 6a:** the next edit is refused, and its text becomes a draft. 6b opens the tree's stream anyway. Not blocking. |
+| **O5** | Heads paging and `ends` are needed here and in the CLI. | **Decided** by the ordering session: both move to `deve-protocol::client`, in a commit of its own before this crate's first code, over `ErrorCode::disposition`. |
+| **O6** | No push tells that a document went to the trash or a grant was revoked. | **Leave it in 6a:** the next edit is refused, unless another grant allows it, and its text becomes a draft. 6b opens the tree's stream anyway. Not blocking. |
+
+## Review of 2026-12-26
+
+Codex (`85ef3c1b4`) named eight blockers, three smaller points and one thing to verify. Taken in: taking over files (B2), the disk threads (B3), the condition of the marks (B4), counting damage (B7), the limits (B8), the three smaller points, and what is tested on which platform. B6 is taken in part, in O2. Two were not taken:
+
+- **B1, two windows could make the same request.** A document is one window's, and its `RequestId` is random, so two first edits are two requests. The definition now says it for reopening too, and a test holds it.
+- **B5, keep the bytes when the host has another key.** `6a-editor.md` gives such a request up, for the reason of D116 (S2 §1.8): what was sent under the old key ended with the host that had it. The text is in a marked draft by then. If the old key came back and the bytes were sent, a text that the user has put back would be there twice.
 
 ## Docs this item updates
 
