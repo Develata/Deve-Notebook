@@ -136,6 +136,7 @@ fn open_locked(
         let primary = || {
             let txn = db.begin_read()?;
             let (root_key, old) = binding(&txn, pin)?;
+            super::folder::View::open(&txn)?.attached()?;
             let rows = ReadRows::read(&txn)?;
             if options
                 .limits

@@ -14,6 +14,7 @@ mod crash;
 pub mod damage;
 mod disk;
 mod engine;
+pub mod folder;
 mod guard;
 mod hot;
 pub mod identity;

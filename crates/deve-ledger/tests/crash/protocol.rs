@@ -44,6 +44,7 @@ fn encode(event: CrashEvent) -> String {
                     "raise {} {} {}",
                     limits.events, limits.chars, limits.parent_links
                 ),
+                CrashContent::Folder => "folder".to_string(),
                 CrashContent::Rebuild => "rebuild".to_string(),
             };
             format!("content {n} {clock} {content}")

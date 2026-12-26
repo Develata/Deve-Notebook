@@ -731,6 +731,11 @@ impl Store {
         value: Option<&[u8]>,
     ) -> Result<()> {
         use super::disk::Tab;
+        if super::folder::TABLES.contains(&name) {
+            let txn = super::immediate(&self.db)?;
+            super::folder::raw_change(&txn, name, key, value)?;
+            return super::commit(txn);
+        }
         self.test_edit_row(|rows| {
             let tab = Tab::ALL
                 .iter()
@@ -772,6 +777,7 @@ impl Store {
         self.run_read(|| {
             let txn = self.db.begin_read()?;
             let rows = super::disk::ReadRows::read(&txn)?;
+            super::folder::View::open(&txn)?.check()?;
             super::rebuild::audit(&rows, &self.versions)
         })
     }

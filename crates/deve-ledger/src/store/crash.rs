@@ -17,6 +17,7 @@ pub enum CrashContent {
     Request(RequestKey),
     Record(RequestKey),
     Raise(Limits),
+    Folder,
     Rebuild,
 }
 

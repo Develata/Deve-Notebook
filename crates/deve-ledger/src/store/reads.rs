@@ -34,6 +34,8 @@ impl Store {
         let txn = self.db.begin_read()?;
         Ok(ReadView {
             rows: ReadRows::read(&txn)?,
+            #[cfg(feature = "testkit")]
+            txn,
             store: self,
             check_stop,
         })
@@ -108,6 +110,8 @@ impl Store {
 
 /// One redb read transaction shared by several queries.
 pub struct ReadView<'a> {
+    #[cfg(feature = "testkit")]
+    txn: redb::ReadTransaction,
     rows: ReadRows,
     store: &'a Store,
     // The direct Store entry has already admitted its operation. An
@@ -444,6 +448,9 @@ impl ReadView<'_> {
     /// Sorted raw rows for storage-layout assertions.
     pub fn table_rows(&self, name: &str) -> Result<TableRows> {
         self.read(|rows| {
+            if super::folder::TABLES.contains(&name) {
+                return super::folder::View::open(&self.txn)?.raw(name);
+            }
             let tab = Tab::ALL
                 .iter()
                 .copied()

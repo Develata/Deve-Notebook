@@ -87,6 +87,7 @@ pub(super) fn rebuild(
     let txn = immediate(db)?;
     let old = {
         let read = db.begin_read()?;
+        super::folder::View::open(&read)?.check()?;
         match read.open_table(Tab::Counters.definition()) {
             // S1 §4 excludes the old generation only if its tag and width
             // still decode. A redb error opening or reading the table is fatal.

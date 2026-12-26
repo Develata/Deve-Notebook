@@ -59,7 +59,8 @@ pub(in crate::store) fn store(
         binding(&txn, pin)?;
         let rows = ReadRows::read(&txn)?;
         disk::check_frame_count(&rows)?;
-        rows.check_admission_counts()
+        rows.check_admission_counts()?;
+        crate::store::folder::View::open(&txn)?.check()
     };
     stopped.checked(verify())?;
     stopped.checked(db.close().map_err(StoreError::from))
