@@ -37,6 +37,10 @@ pub enum Heard {
     /// The same, and it takes it from no session: a command that was made under a key which
     /// is not the host's now.
     Stranded,
+    /// The same, for a command under the host's key whose author is not the author of this
+    /// session. No session that is opened now can send it. One from before may have sent it,
+    /// and the host judges it with the author of that one.
+    Unbound,
     /// It waits for a dependency. Only the answer to a send says more.
     Waiting(Option<wire::Waiting>),
     /// The result. Only the answer to a send has the next base (S2 §2.7).
@@ -440,13 +444,17 @@ impl Link {
         let until = self.until;
         let client = self.session(key.creating_key).await?;
         let foreign = client.host_key() != Some(key.creating_key);
+        let author = client.author();
         let answer = within(until, client.call(&call)).await?.map(heard);
         Ok(
             match self.answered(answer)?.unwrap_or_else(Heard::Refused) {
-                // A signed entry any session may bring, and a command only the host's own.
-                Heard::Unknown if foreign && matches!(entry.form(), Form::Command(_)) => {
-                    Heard::Stranded
-                }
+                // A signed entry any session may bring, and a command only the host's own, for
+                // its own author.
+                Heard::Unknown => match entry.form() {
+                    Form::Command(_) if foreign => Heard::Stranded,
+                    Form::Command(command) if Some(command.author()) != author => Heard::Unbound,
+                    _ => Heard::Unknown,
+                },
                 heard => heard,
             },
         )
@@ -576,6 +584,7 @@ fn status(heard: &Heard) -> Status {
     match heard {
         Heard::Unknown => Status::Unknown,
         Heard::Stranded => Status::Stranded,
+        Heard::Unbound => Status::Unbound,
         Heard::Waiting(_) => Status::Waiting,
         Heard::Conflict => Status::Conflict,
         Heard::Refused(_) => Status::Refused,

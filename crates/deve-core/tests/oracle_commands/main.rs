@@ -143,6 +143,9 @@ struct Case {
     next_request: u64,
     /// The engine's body limit, as [`Self::limit_bodies`] set it.
     body_limit: usize,
+    /// How often [`Self::open`] compared the author beside an external
+    /// editor, by what the host's grants named then.
+    beside_editors: BTreeMap<&'static str, usize>,
 }
 
 impl Case {
@@ -208,6 +211,7 @@ impl Case {
             next_intent: 1,
             next_request: 1,
             body_limit: 1 << 20,
+            beside_editors: BTreeMap::new(),
         };
         for frame in &frames[1..] {
             case.admit(frame);
@@ -273,15 +277,20 @@ impl Case {
 
     /// A grant to the host key `K`.
     fn grant(&mut self, rng: &mut SplitMix64) -> OpId {
-        let person = |name: &str| AuthorEntry {
+        let named = |name: &str, kind| AuthorEntry {
             actor: actor(name),
-            kind: ActorKind::Person,
+            kind,
             label: name.into(),
         };
+        let person = |name| named(name, ActorKind::Person);
+        let editor = |name| named(name, ActorKind::ExternalEditor);
         // Authors sorted by actor ("E" < "P").
-        let authors = match rng.below(8) {
-            0 => vec![person("E"), person("P")],
-            1 => vec![person("E")],
+        let authors = match rng.below(32) {
+            0..=2 => vec![person("E"), person("P")],
+            3..=5 => vec![person("E")],
+            6..=9 => vec![editor("E"), person("P")],
+            10 | 11 => vec![editor("E")],
+            12 => vec![editor("P")],
             _ => vec![person("P")],
         };
         let caps = *rng.pick(&[Caps::ALL_V1, Caps::ALL_V1, Caps::TREE, Caps::TEXT]);
@@ -537,10 +546,21 @@ impl Case {
     }
 
     /// Opens a session; both sides must bind the same author.
-    fn open(&self, with: SignerKey) -> Held {
+    fn open(&mut self, with: SignerKey) -> Held {
         let author = self.world.session_author(key("K"), with);
         let session = self.engine.open_session(with).unwrap();
         assert_eq!((session.key(), session.author()), (with, author));
+        let [editors, others] = self.world.named_authors(key("K"));
+        let named = match others.len() {
+            _ if with != key("K") || editors.is_empty() => None,
+            0 => Some("no author beside external editors alone"),
+            1 if editors.is_disjoint(&others) => Some("an author beside an external editor"),
+            1 => Some("an author that is an external editor too"),
+            _ => None,
+        };
+        if let Some(named) = named {
+            *self.beside_editors.entry(named).or_default() += 1;
+        }
         Held {
             session,
             key: with,
@@ -724,7 +744,8 @@ type Seen = BTreeMap<(NodeKind, String), usize>;
 fn scenario(seed_value: u64, seen: &mut Seen, facets: &mut BTreeMap<&'static str, usize>) {
     let mut rng = SplitMix64(seed_value);
     let mut case = Case::new();
-    // Another key with one author, `P`, beside `D1` with two (`g1`).
+    // Another key with one author, `P`, beside `D1`, whose `g1` names an
+    // external editor too.
     case.admit(&fixture("g4"));
     let mut sessions = vec![case.open(key("K"))];
     let mut grants = Vec::new();
@@ -868,13 +889,16 @@ fn scenario(seed_value: u64, seen: &mut Seen, facets: &mut BTreeMap<&'static str
         }
         *seen.entry((kind, label)).or_default() += 1;
     }
+    for (named, opened) in case.beside_editors {
+        *facets.entry(named).or_default() += opened;
+    }
 }
 
 #[test]
 fn create_against_oracle() {
     let mut seen = Seen::new();
     let mut facets = BTreeMap::new();
-    for seed_value in 0..64 {
+    for seed_value in 0..128 {
         scenario(seed_value, &mut seen, &mut facets);
     }
     eprintln!(
@@ -888,6 +912,9 @@ fn create_against_oracle() {
         "committed for an author a new session would not have",
         "SigningRefused:Revoked for an author a new session would not have",
         "AuthorNotBound for the author a new session would have",
+        "no author beside external editors alone",
+        "an author beside an external editor",
+        "an author that is an external editor too",
     ] {
         assert!(facets.contains_key(f), "{f} never reached");
     }

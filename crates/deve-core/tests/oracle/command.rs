@@ -21,8 +21,8 @@ pub mod text_rule;
 use deve_ledger::store::codec::{Candidate, Detail, Position, SigningReason, TreePositions};
 use deve_ledger::{encode, op_id};
 use deve_model::{
-    ActorId, BranchId, Caps, Frontier, IntentId, NodeId, NodeKind, NodeRef, Op, OpId, Payload,
-    ProposalScope, RepoId, SignerKey, Target, TreeMove,
+    ActorId, ActorKind, BranchId, Caps, Frontier, IntentId, NodeId, NodeKind, NodeRef, Op, OpId,
+    Payload, ProposalScope, RepoId, SignerKey, Target, TreeMove,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -229,21 +229,33 @@ impl World {
             .collect()
     }
 
-    /// S2 §1.2's bound author: the authors of the host key's admitted,
-    /// unrevoked grants, when there is exactly one.
+    /// Whom the host key's admitted, unrevoked grants name as external
+    /// editors, and whom as anything else.
+    pub fn named_authors(&self, host: SignerKey) -> [BTreeSet<ActorId>; 2] {
+        let entries = || {
+            self.ops
+                .iter()
+                .filter_map(|(id, op)| match &op.payload {
+                    Payload::Grant(g) if g.grantee == host && self.revocations(*id).is_empty() => {
+                        Some(g)
+                    }
+                    _ => None,
+                })
+                .flat_map(|g| &g.authors)
+        };
+        [true, false].map(|editor| {
+            entries()
+                .filter(|a| (a.kind == ActorKind::ExternalEditor) == editor)
+                .map(|a| a.actor)
+                .collect()
+        })
+    }
+
+    /// S2 §1.2's bound author with D121 (4): the only actor that is named as
+    /// something other than an external editor, also if it is named as one too.
     pub fn bound_author(&self, host: SignerKey) -> Option<ActorId> {
-        let authors: BTreeSet<ActorId> = self
-            .ops
-            .iter()
-            .filter_map(|(id, op)| match &op.payload {
-                Payload::Grant(g) if g.grantee == host && self.revocations(*id).is_empty() => {
-                    Some(g)
-                }
-                _ => None,
-            })
-            .flat_map(|g| g.authors.iter().map(|a| a.actor))
-            .collect();
-        (authors.len() == 1).then(|| *authors.first().unwrap())
+        let [_, others] = self.named_authors(host);
+        (others.len() == 1).then(|| *others.first().unwrap())
     }
 
     /// The author a session opened now has for its lifetime (S2 §1.2): the

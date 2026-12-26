@@ -48,7 +48,7 @@ KEY = {n: h(v) for n, v in B5["keys"].items()}
 REPO = h(B5["repos"]["R1"])
 MAIN_ID = bytes(16)
 BODIES = {n: h(o["body"]) for n, o in B5["ops"].items()}
-BODIES["gH"] = h(P5["p5_fixture_ops"]["gH"]["body"])
+BODIES.update({n: h(P5["p5_fixture_ops"][n]["body"]) for n in ("gH", "gU")})
 LG = p5.Ledger(BODIES)
 OID = LG.id
 P = p5.actor("P")

@@ -368,6 +368,10 @@ pub enum Status {
     /// The same, for a command that was made under a key which is not the host's now. Only
     /// a session under the host's key sends one (S2 §1.3), so this one goes nowhere.
     Stranded,
+    /// The same, for a command under the host's key whose author is not the author of the
+    /// host's session now. No session that is opened now sends it, but what was sent before
+    /// may still be on its way to the host.
+    Unbound,
     /// It waits for a dependency.
     Waiting,
     /// A committed receipt.
@@ -516,6 +520,7 @@ impl<'j> Work<'j> {
             Reply::Status(status) => Event::Host(match status {
                 Status::Unknown => Answer::Unknown,
                 Status::Stranded => Answer::Stranded,
+                Status::Unbound => Answer::Unbound,
                 Status::Waiting => Answer::Waiting,
                 Status::Committed => Answer::Committed,
                 Status::Conflict => Answer::Conflict,

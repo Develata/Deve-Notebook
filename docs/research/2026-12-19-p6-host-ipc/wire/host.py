@@ -526,8 +526,10 @@ class Host:
         return [o for o in ops if o.kind == GRANT and o.data["grantee"] == key and o.id not in revoked]
 
     def bound_author(self):
-        authors = {a for g in self.grants(h(self.host_key)) for a, _, _ in g.data["authors"]}
-        return authors.pop().hex() if len(authors) == 1 else None
+        """The only actor that a grant names as anything but an external editor (D121)."""
+        entries = [(a, ACTOR_KINDS[k]) for g in self.grants(h(self.host_key)) for a, k, _ in g.data["authors"]]
+        others = {a for a, k in entries if k != "external_editor"}
+        return others.pop().hex() if len(others) == 1 else None
 
     def call(self, method, p):
         """Step 11. Returns the result or raises Fault; `self.pushes` then has what goes out."""

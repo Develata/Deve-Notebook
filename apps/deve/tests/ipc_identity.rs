@@ -10,6 +10,7 @@ use common::{
         grant::{grant_op, signed},
         run,
     },
+    relay::{Fate, behind, method},
     spawned::Spawner,
     upload::short_messages,
 };
@@ -30,7 +31,11 @@ use deve_model::{
     ActorId, ActorKind, AuthorEntry, Frontier, Op, OpId, Payload, Revocation, RevocationReason,
     SignerKey,
 };
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 const NOW: Clock<'static> = &|| Some(1);
 
@@ -74,6 +79,24 @@ fn grant_to(f: &Fixture, n: u8, parents: &[OpId], key: SignerKey, actors: &[Acto
             label: "l".repeat(100),
         })
         .collect();
+    op
+}
+
+/// The same grant, with `actors` as external editors.
+fn with_editors(op: Op, actors: &[ActorId]) -> Op {
+    with_kind(op, ActorKind::ExternalEditor, actors)
+}
+
+/// The same grant, with `actors` of this kind.
+fn with_kind(mut op: Op, kind: ActorKind, actors: &[ActorId]) -> Op {
+    let Payload::Grant(grant) = &mut op.payload else {
+        unreachable!("a grant")
+    };
+    for author in &mut grant.authors {
+        if actors.contains(&author.actor) {
+            author.kind = kind;
+        }
+    }
     op
 }
 
@@ -122,17 +145,27 @@ fn build(f: &Fixture, store: &mut impl IdentityStore) -> Ledger {
     };
     let mut send = |e: &Entry| commit(store, e);
     // One actor over two grants; two actors in one; a key that loses its only
-    // grant; a key with one live and one twice-revoked grant; a wide grant.
-    for (n, key, actors) in [
-        (20, key_of(11), vec![actor(1)]),
-        (21, key_of(11), vec![actor(1)]),
-        (22, key_of(12), vec![actor(1), actor(2)]),
-        (23, key_of(13), vec![actor(1)]),
-        (24, key_of(14), vec![actor(1)]),
-        (25, key_of(14), vec![actor(2)]),
-        (26, key_of(16), (1..=40).map(actor).collect()),
+    // grant; a key with one live and one twice-revoked grant; a wide grant; an
+    // actor beside an external editor; one of two that is an external editor
+    // too; the same alone; and one that only its entry as an editor is left of.
+    for (n, key, actors, editors) in [
+        (20, key_of(11), vec![actor(1)], vec![]),
+        (21, key_of(11), vec![actor(1)], vec![]),
+        (22, key_of(12), vec![actor(1), actor(2)], vec![]),
+        (23, key_of(13), vec![actor(1)], vec![]),
+        (24, key_of(14), vec![actor(1)], vec![]),
+        (25, key_of(14), vec![actor(2)], vec![]),
+        (26, key_of(16), (1..=40).map(actor).collect(), vec![]),
+        (27, key_of(17), vec![actor(1), actor(2)], vec![actor(1)]),
+        (28, key_of(18), vec![actor(1), actor(2)], vec![actor(1)]),
+        (29, key_of(18), vec![actor(1)], vec![]),
+        (33, key_of(19), vec![actor(1)], vec![]),
+        (34, key_of(19), vec![actor(1)], vec![actor(1)]),
+        (35, key_of(20), vec![actor(1)], vec![]),
+        (36, key_of(20), vec![actor(1)], vec![actor(1)]),
     ] {
-        head = add(&mut send, &grant_to(f, n, &[head], key, &actors));
+        let op = with_editors(grant_to(f, n, &[head], key, &actors), &editors);
+        head = add(&mut send, &op);
         grants.push(head);
     }
     let earlier: Frontier = [head].into_iter().collect();
@@ -140,7 +173,8 @@ fn build(f: &Fixture, store: &mut impl IdentityStore) -> Ledger {
     // Two revocations of one grant, neither past the other.
     let first = add(&mut send, &revoke(f, 31, &[lost], grants[6]));
     let _second = add(&mut send, &revoke(f, 32, &[lost], grants[6]));
-    let keys = [11, 12, 13, 14, 15, 16]
+    let _person = add(&mut send, &revoke(f, 37, &[lost], grants[13]));
+    let keys = [11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
         .into_iter()
         .map(key_of)
         .chain([f.key()])
@@ -197,13 +231,17 @@ fn the_seam_reads_the_ledgers_own_cuts_and_authors_however_the_rows_are_cut() {
             // The shapes are all there.
             let read = |has_grant, author: Option<ActorId>| AuthorRead { has_grant, author };
             assert_eq!(
-                direct.0[..6],
+                direct.0[..10],
                 [
                     read(true, Some(actor(1))),
                     read(true, None),
                     read(false, None),
                     read(true, Some(actor(1))),
                     read(false, None),
+                    read(true, None),
+                    read(true, Some(actor(2))),
+                    read(true, None),
+                    read(true, Some(actor(1))),
                     read(true, None),
                 ]
             );
@@ -218,10 +256,24 @@ fn the_seam_reads_the_ledgers_own_cuts_and_authors_however_the_rows_are_cut() {
     });
 }
 
+/// What happens once, between two pages of a listing.
+type Between = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
 #[test]
 fn adopt_returns_the_devices_author_from_pages_of_one_row() {
     run(async {
-        let f = Fixture::initialized();
+        let mut f = Fixture::initialized();
+        let between = Between::default();
+        let due = between.clone();
+        // Adopt reads through a relay, and the test writes to the host itself.
+        let (front, _) = behind(&mut f, move |text| {
+            // A page token: the first page is read, and has fixed the version.
+            if method(text) == "identity.grants" && text.contains(r#""page":"#) {
+                let act = due.lock().unwrap().take();
+                act.into_iter().for_each(|act| act());
+            }
+            Fate::Pass
+        });
         let _host = f.start_with(|config, _| config.reads.units.grants = 1);
         let mut ipc = seam(&f);
         // The repository's root file, as its owner's machine would hold it.
@@ -240,7 +292,7 @@ fn adopt_returns_the_devices_author_from_pages_of_one_row() {
             };
             let launch = Launch {
                 exe: deve(),
-                runtime_dir: Some(&f.run),
+                runtime_dir: Some(&front.run),
                 deadline: Duration::from_secs(30),
             };
             let mode = Mode::Adopt(f.repo);
@@ -255,7 +307,25 @@ fn adopt_returns_the_devices_author_from_pages_of_one_row() {
         // None: adopt makes the key, which no grant names.
         assert_eq!(adopt(), read(false, None));
         let key = DeviceKey::open(&device).unwrap().public_key();
-        let mut head = f.genesis();
+        // A live grant containing only external editors still names this
+        // device. Neither a cut nor adopt may lose that grant on an empty
+        // page of candidates. Its two entries are on separate pages.
+        let two = [actor(3), actor(4)];
+        let editors = with_editors(grant_to(&f, 58, &[f.genesis()], key, &two), &two);
+        commit(&mut ipc, &entry(&f, 58, &editors));
+        let mut head = id_of(&editors);
+        assert_eq!(adopt(), read(true, None));
+        assert_eq!(
+            ipc.cut(&Cut::Tip, Grants::Key(key)).unwrap().grants[0].id,
+            head
+        );
+
+        let mixed = grant_to(&f, 59, &[head], key, &[actor(1), actor(3)]);
+        let mixed = with_kind(with_editors(mixed, &two), ActorKind::Person, &[actor(1)]);
+        commit(&mut ipc, &entry(&f, 59, &mixed));
+        head = id_of(&mixed);
+        assert_eq!(adopt(), read(true, Some(actor(1))));
+
         let mut grant = |ipc: &mut HostStore, n: u8, actors: &[ActorId]| {
             let op = grant_to(&f, n, &[head], key, actors);
             commit(ipc, &entry(&f, n, &op));
@@ -265,11 +335,21 @@ fn adopt_returns_the_devices_author_from_pages_of_one_row() {
         grant(&mut ipc, 60, &[actor(1)]);
         assert_eq!(adopt(), read(true, Some(actor(1))));
         grant(&mut ipc, 61, &[actor(1)]);
-        assert_eq!(adopt(), read(true, Some(actor(1))), "one actor, twice");
+        assert_eq!(
+            adopt(),
+            read(true, Some(actor(1))),
+            "one actor in three grants"
+        );
         let second = grant(&mut ipc, 62, &[actor(2)]);
         assert_eq!(adopt(), read(true, None), "two actors");
-        // Its revocation is a row, and so a page, of its own.
-        commit(&mut ipc, &entry(&f, 63, &revoke(&f, 63, &[second], second)));
+        // Its revocation comes between two pages of the next adopt, which keeps
+        // the version of its first page. Only a fresh read has the revocation,
+        // a row, and so a page, of its own.
+        let mut other = seam(&f);
+        let late = entry(&f, 63, &revoke(&f, 63, &[second], second));
+        *between.lock().unwrap() = Some(Box::new(move || commit(&mut other, &late)));
+        assert_eq!(adopt(), read(true, None), "the version of the first page");
+        assert!(between.lock().unwrap().is_none(), "no second page");
         assert_eq!(adopt(), read(true, Some(actor(1))));
         ipc.close().unwrap();
     });

@@ -52,12 +52,28 @@
   "store_S0": {
    "admitted": [
     "g1",
+    "gU",
     "g4",
     "c0",
     "t0",
     "m1"
    ],
    "bound_author": null,
+   "host_key": "D1",
+   "host_key_grants": [
+    "g1",
+    "gU"
+   ]
+  },
+  "store_S1": {
+   "admitted": [
+    "g1",
+    "g4",
+    "c0",
+    "t0",
+    "m1"
+   ],
+   "bound_author": "P",
    "host_key": "D1",
    "host_key_grants": [
     "g1"

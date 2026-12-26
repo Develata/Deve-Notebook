@@ -67,19 +67,29 @@ fn session_checks() {
     let e = db.reopen(e);
     persisted(&e, &ok);
     absent(&e, req("D2", 1), &r);
-    let db = Db::vector("store_S0");
-    let mut e = db.engine();
-    e.test_set_signer(Box::new(Signer("D1")));
-    let v = &vectors()["commands"]["NB1"];
-    let raw = unhex(v["request"].as_str().unwrap());
-    let r = RequestV1::decode_command(&raw).unwrap();
-    assert_eq!(r.digest(), unhex_array(v["digest"].as_str().unwrap()));
-    assert_eq!(
-        run(&mut e, req("D1", 1), &r),
-        CommandSettlement::Unrecorded(Code::AuthorNotBound)
-    );
-    assert_eq!(signatures(), 1);
-    absent(&db.reopen(e), req("D1", 1), &r);
+    // D1 for two persons, then for one beside an external editor (D121).
+    for (name, bound) in [("NB1", false), ("DA1", true)] {
+        let v = &vectors()["commands"][name];
+        let db = Db::vector(v["store"].as_str().unwrap());
+        let mut e = db.engine();
+        e.test_set_signer(Box::new(Signer("D1")));
+        let raw = unhex(v["request"].as_str().unwrap());
+        let r = RequestV1::decode_command(&raw).unwrap();
+        assert_eq!(r.digest(), unhex_array(v["digest"].as_str().unwrap()));
+        let got = run(&mut e, req("D1", 1), &r);
+        if bound {
+            let receipt = receipt(got);
+            assert_eq!(receipt.state, ReceiptState::Committed);
+            let made = op(&e, receipt.inline_ops[0].id);
+            assert_eq!((made.signer, made.author), (key("D1"), actor("P")));
+            assert_eq!(made.grant, Some(id(&fixture("g1"))));
+            assert_eq!(signatures(), 2);
+        } else {
+            assert_eq!(got, CommandSettlement::Unrecorded(Code::AuthorNotBound));
+            assert_eq!(signatures(), 1);
+            absent(&db.reopen(e), req("D1", 1), &r);
+        }
+    }
 }
 
 #[test]
