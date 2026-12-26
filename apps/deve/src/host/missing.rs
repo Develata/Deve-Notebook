@@ -4,7 +4,7 @@ use deve_ledger::store::codec::{OPS_PER_PAGE, RequestKey};
 use deve_model::{OpId, SignerKey, wire::*};
 use std::io;
 
-/// Provisional cache bounds. Sixteen slots limit the linear search. 24 MiB
+/// Shared cache bounds (D137 (4)). Sixteen slots limit the linear search. 24 MiB
 /// holds a maximum 524,288-ID list (16 MiB) and leaves room for a smaller one.
 #[derive(Clone, Copy, Debug)]
 pub struct MissingLimits {

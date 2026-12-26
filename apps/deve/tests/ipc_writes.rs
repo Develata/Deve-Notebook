@@ -344,7 +344,15 @@ fn ipc_candidate_connections() {
                 assert_eq!(config.limits.connections, N);
                 assert_eq!(config.limits.connection_bytes, bytes);
                 assert_eq!(config.replica_budget, 96 << 20);
-                assert_eq!(config.view_budget, 80 << 20);
+                assert_eq!(config.view_budget, 72 << 20);
+                assert_eq!(config.reads.versions.entries, 178);
+                assert_eq!(config.missing.entries, 16);
+                assert_eq!(config.missing.bytes, 24 << 20);
+                assert_eq!(config.limits.handshake_ms, 5_000);
+                assert_eq!(config.limits.hello_ms, 10_000);
+                assert_eq!(config.limits.wire.read_deadline_ms, 30_000);
+                assert_eq!(config.limits.write_ms, 30_000);
+                assert_eq!(config.drain, std::time::Duration::from_secs(5));
                 if budget != bytes {
                     config.limits.connection_bytes = budget;
                 }
