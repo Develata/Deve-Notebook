@@ -26,7 +26,7 @@ use deve_model::{
     ActorId, ActorKind, AuthorEntry, Caps, Frontier, Grant, IntentId, OpId, ProposalScope, RepoId,
     SignerKey,
 };
-use record::{Link, Record};
+use record::{First, Link, Record};
 use std::{
     cell::Cell,
     ffi::CStr,
@@ -463,8 +463,31 @@ pub struct Progress {
     pub repo: Cell<Option<RepoId>>,
     /// Whether its host was reached.
     pub reached: Cell<bool>,
+    /// The first request, once it is durable and was checked.
+    pub request: Cell<Option<FirstRequest>>,
     /// Whether an earlier run made the request.
     pub resumed: Cell<bool>,
+}
+
+/// What names a first request.
+#[derive(Clone, Copy, Debug)]
+pub struct FirstRequest {
+    /// Its creating key and request ID.
+    pub key: RequestKey,
+    /// Its digest.
+    pub digest: [u8; 32],
+    /// The intent of its grant.
+    pub intent: IntentId,
+}
+
+impl FirstRequest {
+    fn of(entry: &Entry, first: &First) -> Self {
+        Self {
+            key: entry.key(),
+            digest: entry.digest(),
+            intent: first.intent,
+        }
+    }
 }
 
 /// Create or adopt through the repository's host. This process holds no store.
@@ -570,7 +593,7 @@ pub(crate) fn run<O: Opener>(
     let key = if chain.is_some() && !adopt {
         known_device(places)?
     } else {
-        Some(DeviceKey::open_or_create(places.device)?.public_key())
+        Some(DeviceKey::open_or_create_until(places.device, until)?.public_key())
     };
     checkpoint("device-published");
     let root = root_file::open_or_create_asking(places.root, expected, descriptor, ask, options)?;
@@ -621,7 +644,7 @@ pub(crate) fn run<O: Opener>(
                     (store, Start::New(instance, labels))
                 }
             };
-            let result = finish(&at, &mut store, start, presenter, clock);
+            let result = finish(&at, &mut store, start, presenter, clock, progress);
             store.close()?;
             result
         }
@@ -751,6 +774,7 @@ fn finish(
     start: Start<'_>,
     presenter: &mut dyn FnMut(PaperCard) -> Result<Presented, CardRefused>,
     clock: Clock<'_>,
+    progress: &Progress,
 ) -> Result<Initialized, InitError> {
     let repo = at.root.repo_id();
     let chain = match start {
@@ -772,6 +796,8 @@ fn finish(
     checkpoint("record-published");
     let first = chain.verified(repo, descriptor_of(&at.root))?;
     let entry = &chain.active().entry;
+    let request = FirstRequest::of(entry, &first);
+    progress.request.set(Some(request));
     let receipt = match settled(store, entry)? {
         Some(receipt) => receipt,
         None => {
@@ -934,7 +960,7 @@ pub(crate) fn recover<O: Opener>(
         until,
     };
     let store = open_own(opener, places, &at, &chain, progress)?;
-    let result = replace(&at, &store, &chain, give);
+    let result = replace(&at, &store, &chain, give, progress);
     store.close()?;
     result.map(|n| (pin, n))
 }
@@ -945,6 +971,7 @@ fn replace(
     store: &impl IdentityStore,
     chain: &Chain,
     give: &mut dyn FnMut(&Receipt) -> bool,
+    progress: &Progress,
 ) -> Result<u32, InitError> {
     let active = chain.active();
     let entry = &active.entry;
@@ -961,6 +988,7 @@ fn replace(
     }
     let link = chain.next()?;
     let old = active.verified(at.root.repo_id(), descriptor_of(&at.root))?;
+    progress.request.set(Some(FirstRequest::of(entry, &old)));
     let labels = Labels {
         person: &old.person.label,
         device: &old.label,

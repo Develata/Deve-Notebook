@@ -439,6 +439,44 @@ fn a_yes_holds_for_what_it_was_shown() {
     });
 }
 
+/// S2 §6.2, "The final check", for a revocation whose reply was lost: the next run gives its
+/// result and stops, and looks for what the device has left all the same.
+#[test]
+fn a_recovered_revocation_has_its_final_check() {
+    with_cli_within(LONG, async {
+        let (f, _) = founded().await;
+        let host = f.start();
+        let (key, target) = device(0x5b);
+        for later in [false, true] {
+            grants_somebody(&f, &target);
+            let words = ["revoke", "device"];
+            killed_signing(&f, &words, &[&target], "Give(Committed)").unwrap();
+            assert!(live(&f, key).await.is_empty());
+            let after = later.then(|| grants_somebody(&f, &target));
+            let again = signs(&f, &words, &[&target]);
+            assert_eq!((again.exit, again.code()), (1, "RecoveredPending"));
+            assert_eq!(again.settled[0]["recovered"], true);
+            assert!(again.last.get("request").is_none(), "nothing new was sent");
+            let left: Vec<_> = after.into_iter().collect();
+            let expected =
+                json!({"outside": left.iter().map(id).collect::<Vec<_>>(), "journal": []});
+            assert_eq!(again.last["result"], expected);
+            assert_eq!(live(&f, key).await, left);
+        }
+
+        // People get the same, and so they do of a check that could not be made.
+        killed_signing(&f, &["revoke", "device"], &[&target], "Give(Committed)").unwrap();
+        let after = grants_somebody(&f, &target);
+        let mut command = owner(&f, &["revoke", "device"], &[&target]);
+        with_passphrase(&mut command);
+        let ended = command.output().unwrap();
+        let said = String::from_utf8([ended.stdout, ended.stderr].concat()).unwrap();
+        assert!(said.contains("RecoveredPending"), "{said}");
+        assert!(said.contains(&format!("`deve revoke grant {}`", id(after))));
+        drop(host);
+    });
+}
+
 /// S2 §6.2, "The final check": the store goes back to before the revocation once that has
 /// its receipt. The grant is live then, so nobody may take the command for a success.
 #[test]

@@ -102,7 +102,7 @@ pub async fn govern(
             command.own.stand = Stand::Resumed;
         }
     }
-    command.look().await?;
+    command.look(&sign).await?;
 
     // 4. The user's yes to what is about to be signed.
     let grant = match &sign {
@@ -122,14 +122,18 @@ pub async fn govern(
     // made one of the same action.
     let payload = root::unlocked(found, &key, found.until.map(|until| until.into_std()))?;
     let mut takes = false;
-    if let Some(grant) = &grant {
-        // What another command granted or revoked meanwhile can change it.
+    loop {
+        command.look(&sign).await?;
+        let Some(grant) = &grant else { break };
+        // What another command granted or revoked meanwhile can change it. This is the last
+        // thing before the signature.
         takes = command.takes_default_author(grant).await?;
-        if takes && asks && !warned {
-            confirm(grant, takes, found.until).await?;
+        if !takes || !asks || warned {
+            break;
         }
+        warned = true;
+        confirm(grant, takes, found.until).await?;
     }
-    command.look().await?;
 
     // 6 to 9. What is signed, its entry, its receipt, and the end of the entry.
     match sign {
@@ -286,8 +290,21 @@ async fn confirm(grant: &Grant, takes: bool, until: Option<Instant>) -> Result<(
 }
 
 impl Govern<'_, '_> {
-    pub async fn look(&mut self) -> Result<(), End> {
-        self.own.look(self.link, self.output).await
+    /// Look at the journal. It ends a run that found the result of an earlier one. If that one
+    /// revoked a device at once, what the device has left is looked for all the same.
+    async fn look(&mut self, sign: &Sign) -> Result<(), End> {
+        let looked = self.own.look(self.link, self.output).await;
+        match (looked, sign) {
+            (
+                Err(End::Failed(failure)),
+                &Sign::RevokeDevice {
+                    device,
+                    batch: false,
+                    ..
+                },
+            ) if failure.is_recovered() => Err(self.recovered(device, failure)),
+            (looked, _) => looked,
+        }
     }
 
     /// Whether the device has a default author now, and none after this grant. The rule is
@@ -342,28 +359,30 @@ impl Govern<'_, '_> {
 
     /// Why nothing was signed. What did not fit one operation is in a draft by then.
     pub fn unsigned(&mut self, error: EntryError) -> End {
-        let draft = match error {
-            EntryError::BaseNotRepresentable(draft) => *draft,
+        let error = match error {
+            EntryError::BaseNotRepresentable(draft) => match self.kept(*draft) {
+                Ok(refused) => refused,
+                Err(error) => return error,
+            },
             error => {
                 let (place, at_tip) = (&self.found.place, self.at == Version::Tip);
-                return Failure::unsigned(error, place.real(), place.repo, at_tip).into();
+                Failure::unsigned(error, place.real(), place.repo, at_tip)
             }
         };
-        let refused = RootSignError::BaseNotRepresentable(Box::new(draft.detail.clone()));
-        match self.kept(draft) {
-            Ok(()) => Failure::from(refused).into(),
-            Err(error) => error,
-        }
+        error.into()
     }
 
-    fn kept(&mut self, draft: entries::Draft) -> Result<(), End> {
+    /// Keep what does not fit one operation, and say so.
+    pub fn kept(&mut self, draft: entries::Draft) -> Result<Failure, End> {
+        let refused = RootSignError::BaseNotRepresentable(Box::new(draft.detail.clone()));
         self.found.in_time()?;
         let path = drafts::unsigned(self.root, self.found.place.repo, draft)?;
         let path = file(&path);
         self.output
             .table(Object::new().put("draft", path.as_str()).value());
         self.output
-            .people(|out| writeln!(out, "draft {}", line(&path)))
+            .people(|out| writeln!(out, "draft {}", line(&path)))?;
+        Ok(refused.into())
     }
 
     /// Sign one operation, and have it settled. `more` is what the result says beside it.

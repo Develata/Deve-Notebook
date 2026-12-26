@@ -6,11 +6,16 @@ use crate::{
     cli::{error::Failure, prompt::Terminal},
     drill::{CardInput, Verified, drill},
     init::Presented,
+    key_file::{Refused, in_time},
     paper_card::PaperCard,
 };
 use deve_ledger::Descriptor;
 use deve_model::RepoId;
-use std::{fs::File, io::Write, time::Instant};
+use std::{
+    fs::File,
+    io::{self, Write},
+    time::Instant,
+};
 use zeroize::Zeroizing;
 
 /// The top of an empty screen, and nothing to scroll back to, as far as the terminal knows
@@ -45,8 +50,22 @@ fn text(card: &PaperCard) -> Zeroizing<String> {
     text
 }
 
+/// Refuse to show a card once the time is over: that has an effect like any other step.
+fn may_show(until: Option<Instant>) -> Result<(), Failure> {
+    in_time(until).map_err(|_| Failure::deadline())
+}
+
+/// Why the card is not known to be on paper, once it was to be shown.
+fn not_shown(error: io::Error) -> Failure {
+    match Refused::of(&error) {
+        Some(Refused::Time) => Failure::deadline(),
+        _ => Failure::card_refused(format!("the terminal failed: {error}")),
+    }
+}
+
 /// Write the card to a descriptor. It is not checked then.
-pub fn give(card: &PaperCard, to: &mut File) -> Result<Presented, Failure> {
+pub fn give(card: &PaperCard, to: &mut File, until: Option<Instant>) -> Result<Presented, Failure> {
+    may_show(until)?;
     to.write_all(text(card).as_bytes())
         .map_err(Failure::card_refused)?;
     Ok(Presented::Shown)
@@ -59,27 +78,28 @@ pub fn show(card: &PaperCard, until: Option<Instant>) -> Result<Presented, Failu
         root_key: root.public_key(),
         nonce: root.nonce(),
     };
+    // Each time after the first follows an answer that came in time.
+    may_show(until)?;
     let mut terminal = terminal(WHAT)?;
-    let failed = |error| unanswered(WHAT, &error);
     let mut why = String::new();
     loop {
-        terminal.show(CLEAR).map_err(failed)?;
-        terminal.show(&text(card)).map_err(failed)?;
+        terminal.show(CLEAR).map_err(not_shown)?;
+        terminal.show(&text(card)).map_err(not_shown)?;
         let written = terminal.ask(
             &format!("{why}\nWrite it down on paper. Type yes once you have: "),
             until,
         );
         // Whatever the answer is, the card is not left on the screen.
         let cleared = terminal.show(CLEAR);
-        if *written.map_err(failed)? != b"yes\n" {
+        if *written.map_err(not_shown)? != b"yes\n" {
             return Err(Failure::card_refused("the card was not written down"));
         }
-        cleared.map_err(failed)?;
+        cleared.map_err(not_shown)?;
         let check = terminal.ask(
             "Type yes to check the paper now, by typing the card in from it. Anything else skips this: ",
             until,
         );
-        if *check.map_err(failed)? != b"yes\n" {
+        if *check.map_err(not_shown)? != b"yes\n" {
             return Ok(Presented::Shown);
         }
         match check_paper(&mut terminal, root.repo_id(), descriptor, until)? {
@@ -174,6 +194,29 @@ mod tests {
         assert!(digits.contains(&format!("nonce{}\n", card.nonce)));
         assert!(digits.contains(&format!("repository{}\n", card.repo)));
         assert!(shown.contains("owns the repository"));
+    }
+
+    /// D116: showing it is a step, so it does not begin once the time is over. There is no
+    /// terminal here, and nobody asks for one.
+    #[test]
+    fn no_card_is_shown_after_the_time() {
+        let card = PaperCard::encode(&RootPayload::from_seed(&[9; 32], [2; 16]));
+        let to = tempfile::NamedTempFile::new().unwrap();
+        let over = Some(Instant::now());
+        let given = give(&card, &mut to.reopen().unwrap(), over);
+        assert_eq!(given.err().unwrap().code, "DeadlineExceeded");
+        assert_eq!(to.as_file().metadata().unwrap().len(), 0);
+        assert_eq!(show(&card, over).err().unwrap().code, "DeadlineExceeded");
+        assert!(give(&card, &mut to.reopen().unwrap(), None).is_ok());
+        assert_ne!(to.as_file().metadata().unwrap().len(), 0);
+    }
+
+    /// A terminal that fails under the card leaves it unknown whether it was seen.
+    #[test]
+    fn a_card_that_could_not_be_shown_was_refused() {
+        let failed = not_shown(io::Error::from_raw_os_error(libc::EIO));
+        assert_eq!(failed.code, "CardRefused");
+        assert_eq!(not_shown(Refused::Time.into()).code, "DeadlineExceeded");
     }
 
     /// The longest card there can be: 24 words of eight letters.

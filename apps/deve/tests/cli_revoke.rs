@@ -39,7 +39,7 @@ use std::{
     process::Stdio,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -482,6 +482,36 @@ async fn two_runs(gate: fn(&mut Fixture) -> Gate, under_way: usize) {
     is_one_chain(&f, &grants, RevocationReason::Revoked);
 }
 
+/// A host that does not take even one revocation at this cut. Nothing was sent, so no action
+/// stays behind, and the next run has a cut of its own.
+#[test]
+fn a_first_batch_that_cannot_be_sent_ends_its_action() {
+    with_cli_within(LONG, async {
+        let mut limits = None;
+        let (f, front) = small(|f| {
+            let made = behind(f, |_| Fate::Pass);
+            limits = Some(made.1.clone());
+            made
+        });
+        let limits = limits.unwrap();
+        let (key, target) = device(0x8f);
+        let grants = granted(&f, key, 1..4);
+        let host = f.start();
+        limits.limit_requests(39 + 200);
+        let told = revoke(&front, &target, &[]);
+        assert_eq!((told.exit, told.code()), (1, "RevocationTooLarge"));
+        assert!(told.settled.is_empty(), "{told:?}");
+        assert_eq!(files(&front, "journal"), [""; 0]);
+        assert_eq!(live(&f, key).await, grants);
+        limits.limit_requests(LIMIT);
+        // Another reason would not go with the cut that was given up.
+        let told = revoke(&front, &target, &["--reason", "lease_expired"]);
+        assert_eq!(told.exit, 0, "{told:?}");
+        drop(host);
+        is_one_chain(&f, &grants, RevocationReason::LeaseExpired);
+    });
+}
+
 /// Without an answer the run says how far it is, and the next one goes on.
 #[test]
 fn a_batch_without_an_answer() {
@@ -521,6 +551,114 @@ fn a_batch_without_an_answer() {
             assert_eq!(told.settled[0]["request"], lost.last["request"]);
             assert_eq!(told.settled[1]["recovered"], false);
             assert_eq!(batches(&told), pairs(&grants, &COMMITTED));
+            drop(host);
+            is_one_chain(&f, &grants, RevocationReason::Revoked);
+        }
+    });
+}
+
+/// What a host behind [`deaf`] does not answer.
+#[derive(Clone, Default)]
+struct Deaf {
+    /// Nothing but `hello`.
+    all: Arc<AtomicBool>,
+    /// What is asked or sent of a request.
+    requests: Arc<AtomicBool>,
+    /// It hears those again as soon as the grants are read, which comes after the look at the
+    /// journal.
+    until_read: Arc<AtomicBool>,
+}
+
+fn deaf() -> (Fixture, Fixture, Deaf) {
+    let deaf = Deaf::default();
+    let to = deaf.clone();
+    let (f, front) = small(|f| {
+        behind(f, move |text| {
+            let is = |switch: &AtomicBool| switch.load(Ordering::SeqCst);
+            match &method(text)[..] {
+                "hello" => Fate::Pass,
+                _ if is(&to.all) => Fate::Cut,
+                "request.status" | "entry.submit" if is(&to.requests) => Fate::Cut,
+                "identity.grants" if is(&to.until_read) => {
+                    to.requests.store(false, Ordering::SeqCst);
+                    Fate::Pass
+                }
+                _ => Fate::Pass,
+            }
+        })
+    });
+    (f, front, deaf)
+}
+
+/// The entry of a batch is there, and its status cannot be had. Nothing is signed for it
+/// again: the run sends the same bytes, and ends when nobody answers.
+#[test]
+fn a_batch_that_nobody_answers_for_is_not_signed_again() {
+    with_cli_within(LONG, async {
+        let (f, front, deaf) = deaf();
+        let (key, target) = device(0x8e);
+        let grants = granted(&f, key, 1..6);
+        let host = f.start();
+        deaf.requests.store(true, Ordering::SeqCst);
+        let first = revoke(&front, &target, &[]);
+        assert_eq!((first.exit, first.code()), (3, "RequestUnanswered"));
+        let request = first.last["request"].clone();
+        let there = files(&front, "journal");
+        let again = revoke(&front, &target, &[]);
+        assert_eq!(
+            (again.exit, again.code()),
+            (3, "RequestUnanswered"),
+            "{again:?}"
+        );
+        assert!(again.last.get("request").is_none(), "{again:?}");
+        assert_eq!(batches(&again)[0], batches(&first)[0]);
+        assert_eq!(files(&front, "journal"), there);
+        assert_eq!(live(&f, key).await.len(), 5);
+        deaf.requests.store(false, Ordering::SeqCst);
+        let told = revoke(&front, &target, &[]);
+        assert_eq!((told.exit, told.settled.len()), (0, 3), "{told:?}");
+        assert_eq!(told.settled[0]["request"], request);
+        drop(host);
+        is_one_chain(&f, &grants, RevocationReason::Revoked);
+    });
+}
+
+/// The receipt of a batch was given, and nothing can be read after that. The end says of the
+/// batch what its receipt says, whether this run sent it first or found its entry.
+#[test]
+fn a_batch_is_committed_as_soon_as_its_receipt_is_given() {
+    with_cli_within(LONG, async {
+        for recovered in [false, true] {
+            let (f, front, deaf) = deaf();
+            let (key, target) = device(0x90);
+            let grants = granted(&f, key, 1..6);
+            let host = f.start();
+            let words = ["revoke", "device"];
+            let args = [&target[..], "--batch"];
+            if recovered {
+                killed_signing(&front, &words, &args, "Give(Committed)").unwrap();
+                deaf.requests.store(true, Ordering::SeqCst);
+                deaf.until_read.store(true, Ordering::SeqCst);
+            }
+            let passphrase = holding(PASS).into_raw_fd().to_string();
+            let mut line = owner(&front, &words, &args);
+            line.args(["--json", "--passphrase-fd", &passphrase]);
+            let all = deaf.all.clone();
+            let made = inside(&line, move |step| {
+                if step == "SyncGone(Some(Committed))" {
+                    all.store(true, Ordering::SeqCst);
+                }
+            });
+            let (exit, out) = made.join().unwrap();
+            let told = common::writes::heard(exit, &out);
+            assert_ne!(told.exit, 0, "{told:?}");
+            assert_eq!(told.settled.len(), 1, "{told:?}");
+            assert_eq!(told.settled[0]["recovered"], recovered);
+            let states: Vec<_> = batches(&told).into_iter().map(|(_, state)| state).collect();
+            assert_eq!(states[0], "committed", "{told:?}");
+            assert!(states[1..].iter().all(|state| state == "unsent"));
+            deaf.all.store(false, Ordering::SeqCst);
+            assert_eq!(revoke(&front, &target, &[]).exit, 0);
             drop(host);
             is_one_chain(&f, &grants, RevocationReason::Revoked);
         }

@@ -120,7 +120,7 @@ pub fn card(output: &mut Output<'_>, place: Place, key: RootFile, to: Option<Fil
     let (found, until) = found(place)?;
     let card = PaperCard::encode(&unlocked(&found, &key, until)?);
     let presented = match to {
-        Some(mut to) => card::give(&card, &mut to)?,
+        Some(mut to) => card::give(&card, &mut to, until)?,
         None => card::show(&card, until)?,
     };
     let verified = matches!(presented, Presented::Verified(_));

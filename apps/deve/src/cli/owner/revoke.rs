@@ -16,7 +16,7 @@ use crate::{
         batch::{self, ActionRecord, BatchRecord, Invocation, Preparation, Progress},
     },
     identity_ipc::HostError,
-    identity_store::{CutError, SeamError},
+    identity_store::{CutError, IdentityStore, SeamError},
     journal::{
         EntryId, Head,
         cut::{Batch, Cut as Record, CutRun},
@@ -26,9 +26,9 @@ use crate::{
     root_signer::RootSigner,
     session::{Refusal, ends, spelled},
 };
-use deve_ledger::store::{ReceiptState, codec::RequestKey, identity::Cut};
+use deve_ledger::store::{Receipt, ReceiptState, RequestStatus, codec::RequestKey, identity::Cut};
 use deve_model::{Frontier, IntentId, OpId, RevocationReason, SignerKey, json::Encode};
-use std::io::Write;
+use std::{io::Write, time::Instant};
 
 /// How often the final check starts again after a lost connection.
 const RESTARTS: u32 = 3;
@@ -230,8 +230,7 @@ impl Govern<'_, '_> {
                 rejected: None,
             }));
         }
-        self.found.in_time()?;
-        Ok(Ok(self.own.journal.begin_cut(Record {
+        let record = Record {
             repo: self.found.place.repo,
             instance: self.found.place.instance.0.clone(),
             device,
@@ -239,7 +238,13 @@ impl Govern<'_, '_> {
             heads,
             intent,
             reason,
-        })?))
+        };
+        Ok(Ok(self.own.journal.begin_cut(record, self.until())?))
+    }
+
+    /// When nothing more may be published.
+    fn until(&self) -> Option<Instant> {
+        self.found.until.map(|until| until.into_std())
     }
 
     /// Bring a recorded action to its end. `None`: it was over already, by a rejection that
@@ -252,10 +257,6 @@ impl Govern<'_, '_> {
     ) -> Result<Option<Revoked>, End> {
         let cut = run.cut().clone();
         let instance = self.found.place.real().to_owned();
-        let key = |request_id| RequestKey {
-            creating_key: cut.creating_key,
-            request_id,
-        };
         let invocation = Invocation {
             instance: &instance,
             creating_key: cut.creating_key,
@@ -273,52 +274,67 @@ impl Govern<'_, '_> {
             device: cut.device,
             reason: cut.reason,
         };
-        let begun = batch::begin(&store, &instance, cut.creating_key, action);
+        let fresh = batch::begin(&store, &instance, cut.creating_key, action);
         drop(store);
-        let mut record = begun.map_err(|error| self.unread(error, &run))?;
+        let mut record = fresh.map_err(|error| self.unread(error, &run))?;
         record.batches = run.batches().iter().map(recorded).collect();
         let mut revoked = Revoked {
             cut: cut.heads.clone(),
             grants: record.grants.clone(),
-            parts: Vec::new(),
+            parts: begun(&record),
             rejected: None,
         };
+        self.output.table(revoked.table().value());
         loop {
+            // What was sent already has its own entry. Its result comes first, whatever it
+            // is, also one that this very run could not get when it looked at the journal,
+            // and nothing is signed for it again.
+            if let Some((index, id)) = self.sent(&record, &run)? {
+                if let Some(rejected) = self.own.again(self.link, self.output, id).await? {
+                    return self.over(run, revoked, rejected).map(Some);
+                }
+                self.is_over(&mut revoked, index, id);
+                continue;
+            }
             let store = self.store()?;
             let progress =
                 batch::prepare_with_limit(&store, signer, &invocation, &mut record, limit);
             drop(store);
-            let progress = progress.map_err(|error| self.unread(error, &run))?;
+            let progress = match progress {
+                Ok(progress) => progress,
+                // This action never sent anything, and no run could at its cut.
+                Err(
+                    error @ (EntryError::BaseNotRepresentable(_)
+                    | EntryError::RevocationTooLarge { .. }),
+                ) if run.batches().is_empty() => {
+                    let refused = match error {
+                        EntryError::BaseNotRepresentable(draft) => self.kept(*draft)?.into(),
+                        error => self.unsigned(error),
+                    };
+                    run.end()?;
+                    return Err(refused);
+                }
+                Err(error) => return Err(self.unread(error, &run)),
+            };
             revoked.parts = parts(&record, &progress, run.batches().len());
             self.output.table(revoked.table().value());
-            // What was sent already has its own entry. Its result comes first, whatever it
-            // is, also one that this very run could not get when it looked at the journal.
-            // A later batch waits for the one that is next, so its entry has to wait too.
-            let sent = progress.done.iter().chain(progress.pending.first());
-            let sent = sent.map(|&n| EntryId(key(record.batches[n].request_id)));
-            if let Some(id) = self.own.first_of(sent)? {
-                if let Some(rejected) = self.own.again(self.link, self.output, id).await? {
-                    return self.over(run, revoked, rejected).map(Some);
-                }
-                continue;
-            }
             match progress.next {
                 Preparation::Ready(prepared) => {
                     let entry = prepared.entry();
                     if let Some(next) = record.batches.get(run.batches().len()) {
-                        self.found.in_time()?;
-                        run.record(kept(next))?;
+                        run.record(kept(next), self.until())?;
                         revoked.parts[prepared.index].state = PENDING;
                         self.output.table(revoked.table().value());
                     }
-                    let (key, request) = (entry.key(), entry.encode());
+                    let (key, request, index) = (entry.key(), entry.encode(), prepared.index);
                     // They are in the request, and in the journal's entry from here on.
-                    record.batches[prepared.index].frames = None;
+                    record.batches[index].frames = None;
                     drop(prepared);
                     let settled = self.own.commit(self.link, self.output, key, request, None);
                     if let Some(rejected) = settled.await? {
                         return self.over(run, revoked, rejected).map(Some);
                     }
+                    self.is_over(&mut revoked, index, EntryId(key));
                 }
                 Preparation::Waiting(_) => {
                     let why = "a batch waits for operations that this store does not have, and its request was given up, so nobody can send it again";
@@ -340,6 +356,71 @@ impl Govern<'_, '_> {
                 }
             }
         }
+    }
+
+    /// The entry of the first batch that has one, if every batch before it has committed: a
+    /// later one chains on it, so its entry has to wait.
+    fn sent(
+        &mut self,
+        record: &ActionRecord,
+        run: &CutRun,
+    ) -> Result<Option<(usize, EntryId)>, End> {
+        let id = |batch: &BatchRecord| {
+            EntryId(RequestKey {
+                creating_key: record.creating_key,
+                request_id: batch.request_id,
+            })
+        };
+        let ids: Vec<_> = record.batches.iter().map(id).collect();
+        let Some(index) = self.own.first_of(&ids)? else {
+            return Ok(None);
+        };
+        if index > 0 {
+            let store = self.store()?;
+            for (before, id) in record.batches[..index].iter().zip(&ids) {
+                let status = store.status(id.0, before.digest);
+                let committed = |receipt: &Receipt| receipt.state == ReceiptState::Committed;
+                match status.map_err(|error| self.unread(error.into(), run))? {
+                    RequestStatus::Receipt(receipt) if committed(&receipt) => {}
+                    _ => return Ok(None),
+                }
+            }
+        }
+        Ok(Some((index, ids[index])))
+    }
+
+    /// A batch whose receipt was given says so at once, whatever comes next.
+    fn is_over(&mut self, revoked: &mut Revoked, index: usize, id: EntryId) {
+        // Otherwise another command finished it, and the host knows how.
+        if self.own.gave(id) {
+            revoked.parts[index].state = COMMITTED;
+            self.output.table(revoked.table().value());
+        }
+    }
+
+    /// The end of a run that found the result of an earlier one, which is no batch. The final
+    /// check is made all the same. What that request covered is not known here, so each live
+    /// grant is named.
+    pub fn recovered(&mut self, device: SignerKey, recovered: Failure) -> End {
+        let device = Device {
+            key: device,
+            covered: &[],
+            revoked: Vec::new(),
+        };
+        let left = match self.left(&device) {
+            Ok(left) => left,
+            Err(why) => return recovered.also(&why.unchecked().text).into(),
+        };
+        let table = Object::new()
+            .put("outside", &left.outside)
+            .put("journal", &left.journal);
+        self.output.table(table.value());
+        let lines = left.lines();
+        let said = self.output.people(|out| {
+            let mut lines = lines.iter();
+            lines.try_for_each(|said| writeln!(out, "{}", line(said)))
+        });
+        said.map_or_else(|error| error, |()| recovered.into())
     }
 
     /// A rejected batch ends its action, once its result was given (D101).
@@ -484,6 +565,25 @@ fn recorded(batch: &Batch) -> BatchRecord {
         start: batch.start,
         end: batch.end,
     }
+}
+
+/// How far a recorded action is known to be before the host was asked.
+fn begun(record: &ActionRecord) -> Vec<Part> {
+    let sent = record.batches.iter().map(|batch| Part {
+        grants: batch.grants.clone(),
+        state: PENDING,
+    });
+    let mut parts: Vec<_> = sent.collect();
+    let is_sent = |grant: &OpId| parts.iter().any(|part| part.grants.contains(grant));
+    let unsent = record.grants.iter().filter(|grant| !is_sent(grant));
+    let unsent: Vec<_> = unsent.copied().collect();
+    if !unsent.is_empty() {
+        parts.push(Part {
+            grants: unsent,
+            state: UNSENT,
+        });
+    }
+    parts
 }
 
 /// How far the action is. The first `sent` batches are in the journal.

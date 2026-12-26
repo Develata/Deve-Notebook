@@ -9,16 +9,16 @@ use super::{
     read::{utc, version},
     write,
 };
+#[cfg(feature = "owner")]
+use crate::init::FirstRequest;
 use crate::{
     drafts::Holds,
     journal::{Entry, EntryId, Form, Head, Listed, Target, TargetKind},
     session::{Beside, spelled},
 };
-#[cfg(feature = "owner")]
-use deve_ledger::store::codec::RequestKey;
 use deve_ledger::{
     decode_body, parse_frame,
-    store::codec::{Detail, decode_detail},
+    store::codec::{Detail, RequestKey, decode_detail},
 };
 use deve_model::{
     IntentId,
@@ -124,11 +124,15 @@ fn arguments(command: &Command<'_>) -> Option<Vec<(&'static str, Json)>> {
 /// The identity of a request, and its intent if it has one.
 pub fn request(entry: &Entry) -> Json {
     let head = &entry.head;
+    identity(&head.key, &head.digest, intent_of(entry))
+}
+
+fn identity(key: &RequestKey, digest: &[u8; 32], intent: Option<IntentId>) -> Json {
     Object::new()
-        .put("creating_key", &head.key.creating_key)
-        .put("request_id", &head.key.request_id)
-        .put("digest", &head.digest)
-        .put("intent", &intent_of(entry))
+        .put("creating_key", &key.creating_key)
+        .put("request_id", &key.request_id)
+        .put("digest", digest)
+        .put("intent", &intent)
         .value()
 }
 
@@ -325,28 +329,31 @@ fn maker(recovered: bool) -> &'static str {
     }
 }
 
+/// The identity of a first request, as [`request`] gives that of an entry.
+#[cfg(feature = "owner")]
+pub fn first_request(request: &FirstRequest) -> Json {
+    identity(&request.key, &request.digest, Some(request.intent))
+}
+
 /// The receipt of a first request, which is in no journal: the line for programs, and those
 /// for people.
 #[cfg(feature = "owner")]
-pub fn first(receipt: &wire::Receipt, recovered: bool) -> (Object, Vec<String>) {
-    let request = Object::new()
-        .put("creating_key", &receipt.creating_key)
-        .put("request_id", &receipt.request_id)
-        .put("digest", &receipt.digest);
+pub fn first(
+    receipt: &wire::Receipt,
+    request: &FirstRequest,
+    recovered: bool,
+) -> (Object, Vec<String>) {
     let detail = detail_of(receipt);
     let object = Object::new()
         .put("method", "init")
-        .put("request", &request.value())
+        .put("request", &first_request(request))
         .put("receipt", receipt)
         .put("detail", &detail.as_ref().and_then(detail::json))
         .put("recovered", &recovered);
-    let id = EntryId(RequestKey {
-        creating_key: receipt.creating_key,
-        request_id: receipt.request_id,
-    });
     let mut lines = vec![
         format!("{}{}: init", maker(recovered), result_of(receipt)),
-        format!("request {id}"),
+        format!("request {}", EntryId(request.key)),
+        format!("intent {}", spelled(&request.intent)),
     ];
     lines.extend(detail.iter().flat_map(detail::lines));
     (object, lines)

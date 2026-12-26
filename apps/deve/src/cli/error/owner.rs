@@ -90,10 +90,17 @@ impl Failure {
                     Some(false) => "is not in the ledger",
                     None => "may be in the ledger or not",
                 };
+                // No grant can be the second one of a ledger that has none.
+                let first = match record.admitted {
+                    Some(true) => "",
+                    _ => {
+                        ". If that ledger has no grant at all, neither can help: see the guide on recovering a repository identity"
+                    }
+                };
                 Self::new(
                     "InitDeviceChanged",
                     format!(
-                        "the first grant, {}, was made for another device key than this one. It names the person {}, and {state}. `deve init --adopt` attaches this device, and `deve grant` lets it write",
+                        "the first grant, {}, was made for another device key than this one. It names the person {}, and {state}. `deve init --adopt` attaches this device, and `deve grant` lets it write{first}",
                         spelled(&record.grant),
                         spelled(&record.actor)
                     ),
@@ -310,6 +317,7 @@ impl From<journal::cut::CutError> for Failure {
                     &path.with_file_name(format!("{action}.cut")),
                 )
             }
+            Cut::Deadline => Self::deadline(),
             Cut::State(error) => error.into(),
         }
     }
@@ -480,11 +488,47 @@ impl From<RootSignError> for Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::device::DeviceKeyError;
+    use crate::{device::DeviceKeyError, init::ChangedDevice};
     use std::io;
 
     fn code(failure: impl Into<Failure>) -> String {
         failure.into().code
+    }
+
+    /// `grant` helps only where the ledger has a grant already.
+    #[test]
+    fn a_changed_device_is_told_what_may_not_help() {
+        let nowhere = Path::new("/nowhere");
+        let places = Locations {
+            device: nowhere,
+            config: nowhere,
+            root: nowhere,
+            store: nowhere,
+        };
+        for (admitted, first) in [(Some(true), false), (Some(false), true), (None, true)] {
+            let record = ChangedDevice {
+                actor: deve_model::ActorId([1; 32]),
+                grant: deve_model::OpId([2; 32]),
+                admitted,
+            };
+            let error = InitError::InitDeviceChanged(Box::new(record));
+            let text = Failure::init(error, &places, None).text;
+            assert!(text.contains("`deve grant` lets it write"), "{text}");
+            assert_eq!(text.contains("has no grant at all"), first, "{text}");
+        }
+    }
+
+    /// The time is not a failure of the files.
+    #[test]
+    fn what_no_file_is_to_blame_for_has_one_code() {
+        let over = || io::Error::from(crate::key_file::Refused::Time);
+        assert_eq!(code(DeviceKeyError::from(over())), "DeadlineExceeded");
+        assert_eq!(code(RootFileError::from(over())), "DeadlineExceeded");
+        assert_eq!(code(journal::cut::CutError::Deadline), "DeadlineExceeded");
+        // So has a system without random bytes, which is no failure of the root file's place.
+        let none = || io::Error::other("none");
+        assert_eq!(code(RootFileError::Random(none())), "RandomUnavailable");
+        assert_eq!(code(DeviceKeyError::Random), "RandomUnavailable");
     }
 
     /// S2 §8: a path that §A.3 refuses, a link and a pipe are told from another failure.

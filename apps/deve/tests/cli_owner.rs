@@ -152,10 +152,13 @@ fn grants_of(f: &Fixture) -> Vec<OpId> {
 /// The request that the first record of `f` holds.
 fn request(f: &Fixture) -> Value {
     let entry = frozen_entry(&fs::read(configuration(f).join("init.request")).unwrap());
+    let frame = entry.frames.iter().next().unwrap();
+    let op = deve_ledger::decode_frame(frame).unwrap().0.op;
     json!({
         "creating_key": id(entry.creating_key),
         "request_id": id(entry.request_id),
         "digest": id(entry.digest),
+        "intent": id(op.intent),
     })
 }
 
@@ -166,6 +169,9 @@ fn committed(told: &Told, recovered: bool) -> &Value {
     assert_eq!(settled["method"], "init", "{told:?}");
     assert_eq!(settled["recovered"], recovered, "{told:?}");
     assert_eq!(settled["receipt"]["state"], "committed", "{told:?}");
+    // A request is a command's own if that one made it.
+    let own = (!recovered).then_some(&settled["request"]);
+    assert_eq!(told.last.get("request"), own, "{told:?}");
     &told.last["result"]
 }
 
@@ -889,6 +895,26 @@ fn the_time_of_init_is_bounded() {
                 "{extra:?}"
             );
             assert!(began.elapsed() >= time);
+        }
+        drop(lock);
+        // Another repository makes the device's key, which they share.
+        let g = round();
+        fs::create_dir_all(&g.device).unwrap();
+        common::mode(&g.device, 0o700);
+        let lock = fs::File::create(g.device.join(".device.key.lock")).unwrap();
+        common::mode(&g.device.join(".device.key.lock"), 0o600);
+        lock.lock().unwrap();
+        for adopt in [None, Some(g.pin())] {
+            let mut command = owner(&g, &["init"], &[]);
+            with_passphrase(&mut command);
+            match &adopt {
+                None => drop(with_card(&mut command)),
+                Some(repo) => drop(command.args(["--adopt", repo])),
+            }
+            command.args(["--deadline-ms", &time.as_millis().to_string()]);
+            let told = tells(command);
+            let ended = (told.exit, told.code());
+            assert_eq!(ended, (1, "DeadlineExceeded"), "{adopt:?}");
         }
         drop(lock);
         // Over before anything was done, and while a person thinks.

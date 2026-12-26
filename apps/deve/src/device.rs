@@ -4,6 +4,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::time::Instant;
 
 use deve_ledger::TAG_OP_SIG;
 use deve_model::SignerKey;
@@ -71,6 +72,9 @@ pub enum DeviceKeyError {
     /// P4 §A.3 refuses the path.
     #[error("{0}")]
     PathRefused(&'static str),
+    /// The time of [`DeviceKey::open_or_create_until`] has passed.
+    #[error("the time ran out")]
+    Deadline,
     /// A filesystem operation failed.
     #[error("device key I/O failed: {0}")]
     Io(#[source] io::Error),
@@ -80,7 +84,8 @@ impl From<io::Error> for DeviceKeyError {
     fn from(error: io::Error) -> Self {
         match Refused::of(&error) {
             Some(Refused::Path(why)) => Self::PathRefused(why),
-            _ => Self::Io(error),
+            Some(Refused::Time) => Self::Deadline,
+            None => Self::Io(error),
         }
     }
 }
@@ -99,11 +104,20 @@ impl DeviceKey {
     /// if needed. The caller controls the directory's ancestors. The path
     /// must not end in `/` or `/.` or contain a `..` component.
     pub fn open_or_create(directory: &Path) -> Result<Self, DeviceKeyError> {
+        Self::open_or_create_until(directory, None)
+    }
+
+    /// [`DeviceKey::open_or_create`], which waits for no other process and publishes no key
+    /// once the time is over.
+    pub fn open_or_create_until(
+        directory: &Path,
+        until: Option<Instant>,
+    ) -> Result<Self, DeviceKeyError> {
         let parent = parent_directory(directory);
         let directory = Directory::open_or_create_private(directory).map_err(directory_error)?;
         directory
             .publish(
-                None,
+                until,
                 c"device.key",
                 LeftoverTemps::Remove,
                 |mut file| read_key(&mut file),

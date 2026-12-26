@@ -7,8 +7,8 @@ use deve_ledger::{
     Descriptor, check_binding, decode_frame, parse_frame, store::codec::RequestKey, verify_op,
 };
 use deve_model::{
-    ActorId, ActorKind, AuthorEntry, Caps, OpId, Payload, ProposalScope, RepoId, SignerKey,
-    request::record_checksum,
+    ActorId, ActorKind, AuthorEntry, Caps, IntentId, OpId, Payload, ProposalScope, RepoId,
+    SignerKey, request::record_checksum,
 };
 
 /// The place of a recovery record in its chain.
@@ -28,6 +28,7 @@ pub(super) struct First {
     /// The grant's own label, which is the device's.
     pub label: String,
     pub grant: OpId,
+    pub intent: IntentId,
 }
 
 pub(super) struct Record {
@@ -192,6 +193,7 @@ impl Record {
             editor,
             label: grant.label,
             grant: decoded.id,
+            intent: op.intent,
         })
     }
 }

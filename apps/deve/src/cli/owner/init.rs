@@ -5,7 +5,7 @@ use super::{Place, RootFile, card, check_terminal, grouped};
 use crate::{
     cli::{
         Places,
-        entry::first,
+        entry::{first, first_request},
         error::Failure,
         output::{Answer, Json, Object, Outcome, Output},
     },
@@ -18,7 +18,7 @@ use crate::{
     session::spelled,
     state::{self, StateRoot},
 };
-use deve_ledger::store::{Receipt, Settlement};
+use deve_ledger::store::{Receipt, Settlement, identity::AuthorRead};
 use deve_model::{RepoId, wire::Bytes};
 use std::{cell::Cell, fs::File, io::Write, os::unix::ffi::OsStringExt};
 
@@ -98,7 +98,7 @@ pub fn init(output: &mut Output<'_>, place: Place, key: RootFile, act: Act) -> A
     };
     let ran = match act {
         Act::RecoverRejected => {
-            let mut give = |receipt: &Receipt| given(output, receipt, true);
+            let mut give = |receipt: &Receipt| given(output, receipt, &progress);
             init::recover_rejected(&locations, &mut ask, options, launch, &progress, &mut give)
                 .map(Ran::Recovered)
         }
@@ -113,7 +113,7 @@ pub fn init(output: &mut Output<'_>, place: Place, key: RootFile, act: Act) -> A
         } => {
             let mut presenter = |card: PaperCard| {
                 let presented = match &mut to {
-                    Some(to) => card::give(&card, to),
+                    Some(to) => card::give(&card, to, until),
                     None => card::show(&card, until),
                 };
                 presented.map_err(|failure| {
@@ -135,15 +135,19 @@ pub fn init(output: &mut Output<'_>, place: Place, key: RootFile, act: Act) -> A
             Bytes(places.instance.clone().into_os_string().into_vec()),
         );
     }
+    // One that an earlier run made is in its receipt's line only, as everywhere.
+    if let (Some(request), false) = (progress.request.get(), progress.resumed.get()) {
+        output.made(first_request(&request));
+    }
     match ran {
         Ok(Ran::Recovered((repo, record))) => recovered(output, repo, record),
-        Ok(Ran::Finished(done)) => finished(output, done, progress.resumed.get()),
+        Ok(Ran::Finished(done)) => finished(output, done, &progress),
         Err(InitError::NotGiven) => Err(ungiven(output)),
         Err(error) => {
             if let InitError::Settlement(settlement) = &error
                 && let Settlement::Receipt(receipt) = &**settlement
             {
-                if !given(output, receipt, progress.resumed.get()) {
+                if !given(output, receipt, &progress) {
                     return Err(ungiven(output));
                 }
                 output.concluded(Outcome::Refused);
@@ -167,10 +171,11 @@ enum Ran {
 }
 
 /// Give the receipt of the first request, and say whether it was written and flushed.
-fn given(output: &mut Output<'_>, receipt: &Receipt, recovered: bool) -> bool {
+fn given(output: &mut Output<'_>, receipt: &Receipt, progress: &Progress) -> bool {
     // The host wrote it, and this is the same value.
     let receipt = receipt_of(receipt.clone()).expect("a receipt of the wire");
-    let (settled, people) = first(&receipt, recovered);
+    let request = progress.request.get().expect("it was checked before");
+    let (settled, people) = first(&receipt, &request, progress.resumed.get());
     output.settled(settled, &people)
 }
 
@@ -194,7 +199,19 @@ fn recovered(output: &mut Output<'_>, repo: RepoId, record: u32) -> Answer {
     Ok(Some(Box::new(result.value())))
 }
 
-fn finished(output: &mut Output<'_>, done: Initialized, resumed: bool) -> Answer {
+/// Whom the commands of an adopted device speak for (S2 §1.2).
+fn whose(author: &AuthorRead) -> String {
+    match (&author.author, author.has_grant) {
+        (Some(author), _) => format!("author {}", spelled(author)),
+        (None, false) => {
+            "this device has no grant here: `deve grant` gives it one, and an author".to_owned()
+        }
+        // Another grant does not help if there are several already.
+        (None, true) => "this device has a grant here, and no one author of its own: `deve identity grants` shows whom its grants name".to_owned(),
+    }
+}
+
+fn finished(output: &mut Output<'_>, done: Initialized, progress: &Progress) -> Answer {
     let result = match done {
         Initialized::Created {
             repo,
@@ -204,7 +221,7 @@ fn finished(output: &mut Output<'_>, done: Initialized, resumed: bool) -> Answer
             grant,
             receipt,
         } => {
-            if !given(output, &receipt, resumed) {
+            if !given(output, &receipt, progress) {
                 return Err(ungiven(output));
             }
             output.concluded(Outcome::Done);
@@ -237,13 +254,7 @@ fn finished(output: &mut Output<'_>, done: Initialized, resumed: bool) -> Answer
             output.people(|out| {
                 writeln!(out, "repository {}", spelled(&repo))?;
                 writeln!(out, "device {}", grouped(&spelled(&device)))?;
-                match &author.author {
-                    Some(author) => writeln!(out, "author {}", spelled(author))?,
-                    None => writeln!(
-                        out,
-                        "this device has no author of its own here: `deve grant` gives it one"
-                    )?,
-                }
+                writeln!(out, "{}", whose(&author))?;
                 match &old_record {
                     OldRecord::Absent => Ok(()),
                     OldRecord::Unreadable => {
@@ -288,13 +299,28 @@ fn finished(output: &mut Output<'_>, done: Initialized, resumed: bool) -> Answer
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::{cli, test_support::traced};
+    use deve_model::ActorId;
     use std::{
         ffi::OsString,
         fs::{self, DirBuilder, File},
         io,
         os::{fd::IntoRawFd, unix::fs::DirBuilderExt},
     };
+
+    /// S2 §1.2: a grant helps a device that has none, and not one with several authors.
+    #[test]
+    fn a_device_without_an_author_is_told_what_helps() {
+        let said = |has_grant, author| whose(&AuthorRead { has_grant, author });
+        assert_eq!(
+            said(true, Some(ActorId([7; 32]))),
+            format!("author {}", "07".repeat(32))
+        );
+        assert!(said(false, None).contains("`deve grant` gives it one"));
+        let several = said(true, None);
+        assert!(several.contains("`deve identity grants`") && !several.contains("`deve grant`"));
+    }
 
     /// D107: a recovery makes no directory, and makes durable those that it finds, down to
     /// the one of its records.

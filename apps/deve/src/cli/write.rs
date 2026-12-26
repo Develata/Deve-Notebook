@@ -267,18 +267,15 @@ impl<'r> Own<'r> {
         })
     }
 
-    /// The first of these that is in the journal still.
+    /// The place of the first of these that is in the journal still.
     #[cfg(feature = "owner")]
-    pub fn first_of(
-        &self,
-        ids: impl IntoIterator<Item = EntryId>,
-    ) -> Result<Option<EntryId>, StateError> {
+    pub fn first_of(&self, ids: &[EntryId]) -> Result<Option<usize>, StateError> {
         let look = self.journal.look()?.entries;
-        let mut ids = ids.into_iter();
-        Ok(ids.find(|id| look.iter().any(|listed| listed.id == *id)))
+        let is_there = |id: &EntryId| look.iter().any(|listed| listed.id == *id);
+        Ok(ids.iter().position(is_there))
     }
 
-    /// Whether this command gave the result of an entry that it found.
+    /// Whether this command gave the result of an entry.
     #[cfg(feature = "owner")]
     pub fn gave(&self, id: EntryId) -> bool {
         self.given.contains(&id)
@@ -317,7 +314,8 @@ impl<'r> Own<'r> {
         }
         ran?;
         let worked = settle(link, output, &mut work, false, file).await?;
-        ended(output, EntryId(key), &worked)
+        drop(work);
+        self.ended(output, EntryId(key), &worked)
     }
 
     /// The same for a request of this action that is in the journal already.
@@ -332,7 +330,22 @@ impl<'r> Own<'r> {
         let mut work = self.journal.work(id, Role::Same, self.patience());
         let worked = settle(link, output, &mut work, true, None).await;
         self.waited += work.waited();
-        ended(output, id, &worked?)
+        drop(work);
+        let worked = worked?;
+        self.ended(output, id, &worked)
+    }
+
+    /// The end of a request of this command's own. Its result was given if it has one.
+    fn ended(
+        &mut self,
+        output: &mut Output<'_>,
+        id: EntryId,
+        worked: &Worked,
+    ) -> Result<Option<Failure>, End> {
+        if let step::End::Dequeued(_) = worked.end {
+            self.given.push(id);
+        }
+        ended(output, id, worked)
     }
 
     /// Settle those that are not handled yet, and stop unless the command may go on (S2

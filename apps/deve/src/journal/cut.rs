@@ -8,13 +8,17 @@ use super::{
     files::{self, Opened, Publication},
     format::{Fields, Hashed, Name, ReadError, most},
 };
-use crate::state::StateError;
+use crate::{
+    key_file::{Refused, in_time},
+    state::StateError,
+};
 use deve_model::{Frontier, IntentId, OpId, RepoId, RevocationReason, SignerKey};
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{self, BufReader, BufWriter, Read, Write},
     path::PathBuf,
+    time::Instant,
 };
 
 fn checkpoint(_stage: &str) {
@@ -39,6 +43,9 @@ pub enum CutError {
         /// The file.
         path: PathBuf,
     },
+    /// The time ran out before the file had its name.
+    #[error("the time ran out")]
+    Deadline,
     /// A file or a directory could not be used.
     #[error(transparent)]
     State(#[from] StateError),
@@ -191,8 +198,9 @@ pub struct CutRun {
 }
 
 impl Journal<'_> {
-    /// Begin an action: publish its cut file, and hold its lock.
-    pub fn begin_cut(&self, cut: Cut) -> Result<CutRun, CutError> {
+    /// Begin an action: publish its cut file, and hold its lock. It is not published any
+    /// more once the time is over.
+    pub fn begin_cut(&self, cut: Cut, until: Option<Instant>) -> Result<CutRun, CutError> {
         let action = action(cut.repo, &cut.instance, cut.device);
         let name = Name::Cut(action);
         let write = || -> io::Result<_> {
@@ -200,6 +208,7 @@ impl Journal<'_> {
             let (out, checksum) = cut.write(out)?;
             let mut publication = out.into_inner()?;
             publication.sync()?;
+            in_time(until)?;
             Ok((publication.link(&name.file())?, checksum))
         };
         let (lock, checksum) = write().map_err(|error| match error.kind() {
@@ -207,7 +216,7 @@ impl Journal<'_> {
             io::ErrorKind::AlreadyExists => CutError::InFlight {
                 path: self.entries.at(&name),
             },
-            _ => self.entries.failed(&name)(error).into(),
+            _ => unpublished(&self.entries, &name, error),
         })?;
         checkpoint("cut-linked");
         self.entries.sync()?;
@@ -295,6 +304,14 @@ fn unread(folder: &Folder, name: &Name) -> impl FnOnce(ReadError) -> CutError {
     }
 }
 
+/// Why a file did not get its name.
+fn unpublished(folder: &Folder, name: &Name, error: io::Error) -> CutError {
+    match Refused::of(&error) {
+        Some(Refused::Time) => CutError::Deadline,
+        _ => folder.failed(name)(error).into(),
+    }
+}
+
 impl CutRun {
     /// The action.
     pub fn cut(&self) -> &Cut {
@@ -323,9 +340,11 @@ impl CutRun {
 
     /// Record the next batch, before it is sent.
     ///
+    /// It is not recorded any more once the time is over.
+    ///
     /// # Panics
     /// If it does not start where the last one ended. Nobody could resume the action then.
-    pub fn record(&mut self, batch: Batch) -> Result<(), CutError> {
+    pub fn record(&mut self, batch: Batch, until: Option<Instant>) -> Result<(), CutError> {
         assert!(self.follows(&batch), "not the next batch");
         let folder = &self.folder;
         let k = u32::try_from(self.batches.len() + 1).expect("each batch revokes a grant");
@@ -334,9 +353,10 @@ impl CutRun {
             let out = BufWriter::new(Publication::create(&folder.directory)?);
             let mut publication = batch.write(k, out)?.into_inner()?;
             publication.sync()?;
+            in_time(until)?;
             publication.link(&name.file())
         };
-        write().map_err(folder.failed(&name))?;
+        write().map_err(|error| unpublished(folder, &name, error))?;
         checkpoint("batch-linked");
         folder.sync()?;
         checkpoint("batch-synced");
@@ -454,9 +474,9 @@ mod tests {
     fn the_files_have_the_bytes_of_the_table() {
         let setup = Setup::new();
         let journal = setup.journal();
-        let mut run = journal.begin_cut(cut()).unwrap();
-        run.record(batch(1)).unwrap();
-        run.record(batch(2)).unwrap();
+        let mut run = journal.begin_cut(cut(), None).unwrap();
+        run.record(batch(1), None).unwrap();
+        run.record(batch(2), None).unwrap();
         let sealed = |fields: Vec<u8>| {
             let checksum = Sha256::digest(&fields);
             (
@@ -509,9 +529,9 @@ mod tests {
         let setup = Setup::new();
         let journal = setup.journal();
         assert!(resume(&journal).unwrap().is_none());
-        let mut run = journal.begin_cut(cut()).unwrap();
+        let mut run = journal.begin_cut(cut(), None).unwrap();
         for k in 1..=12 {
-            run.record(batch(k)).unwrap();
+            run.record(batch(k), None).unwrap();
         }
         let in_flight = |result: Result<(), CutError>| {
             assert!(
@@ -520,7 +540,7 @@ mod tests {
             );
         };
         in_flight(resume(&journal).map(drop));
-        in_flight(journal.begin_cut(cut()).map(drop));
+        in_flight(journal.begin_cut(cut(), None).map(drop));
         drop(run);
         let run = resume(&journal).unwrap().unwrap();
         assert_eq!(run.cut(), &cut());
@@ -532,15 +552,33 @@ mod tests {
         assert!(resume(&journal).unwrap().is_none());
     }
 
+    /// D116: neither file gets its name once the time is over, and nothing of it stays.
+    #[test]
+    fn nothing_is_recorded_after_the_time() {
+        let setup = Setup::new();
+        let journal = setup.journal();
+        let over = Some(Instant::now());
+        let begun = journal.begin_cut(cut(), over).map(drop);
+        assert!(matches!(begun, Err(CutError::Deadline)), "{begun:?}");
+        assert_eq!(setup.files("journal"), [""; 0]);
+
+        let mut run = journal.begin_cut(cut(), None).unwrap();
+        let recorded = run.record(batch(1), over);
+        assert!(matches!(recorded, Err(CutError::Deadline)), "{recorded:?}");
+        assert_eq!(setup.files("journal"), [cut_name(&cut())]);
+        assert!(run.batches().is_empty());
+        run.record(batch(1), None).unwrap();
+    }
+
     /// Each file is durable before its action goes on, and the cut file's end before the
     /// first record goes.
     #[test]
     fn every_step_of_an_action_is_durable() {
         let setup = Setup::new();
         let journal = setup.journal();
-        let mut run = journal.begin_cut(cut()).unwrap();
+        let mut run = journal.begin_cut(cut(), None).unwrap();
         assert!(is_durable(&setup, &cut_name(&cut()), true));
-        run.record(batch(1)).unwrap();
+        run.record(batch(1), None).unwrap();
         let record = setup.files("journal")[0].clone();
         assert!(record.ends_with(".cut-1") && is_durable(&setup, &record, true));
         drop(run);
@@ -566,8 +604,8 @@ mod tests {
         for at in ["cut-removed", "cut-gone"] {
             let setup = Setup::new();
             let journal = setup.journal();
-            let mut run = journal.begin_cut(cut()).unwrap();
-            run.record(batch(1)).unwrap();
+            let mut run = journal.begin_cut(cut(), None).unwrap();
+            run.record(batch(1), None).unwrap();
             let next = Cut {
                 intent: IntentId([6; 16]),
                 ..cut()
@@ -583,8 +621,8 @@ mod tests {
                 if stage == at {
                     let setup = Setup::at(&scratch);
                     let journal = setup.journal();
-                    let mut run = journal.begin_cut(new.clone()).unwrap();
-                    run.record(new_batch.clone()).unwrap();
+                    let mut run = journal.begin_cut(new.clone(), None).unwrap();
+                    run.record(new_batch.clone(), None).unwrap();
                 }
             };
             observed(begins, || run.end()).unwrap();
@@ -604,8 +642,8 @@ mod tests {
         let write = |name: &str| fs::write(setup.root.path("journal").join(name), []).unwrap();
         write(&old);
         write(&others);
-        let mut run = journal.begin_cut(cut()).unwrap();
-        run.record(batch(1)).unwrap();
+        let mut run = journal.begin_cut(cut(), None).unwrap();
+        run.record(batch(1), None).unwrap();
         assert!(!setup.files("journal").contains(&old));
         drop(run);
         write(&old);
@@ -621,9 +659,9 @@ mod tests {
         let setup = Setup::new();
         let journal = setup.journal();
         let path = |name: &str| setup.root.path("journal").join(name);
-        let mut run = journal.begin_cut(cut()).unwrap();
+        let mut run = journal.begin_cut(cut(), None).unwrap();
         for k in 1..=3 {
-            run.record(batch(k)).unwrap();
+            run.record(batch(k), None).unwrap();
         }
         drop(run);
         let corrupt = |name: &str| match resume(&journal) {
@@ -660,7 +698,7 @@ mod tests {
             instance: b"/moved".to_vec(),
             ..cut()
         };
-        let own = journal.begin_cut(moved.clone()).unwrap();
+        let own = journal.begin_cut(moved.clone(), None).unwrap();
         assert_eq!(resume(&journal).unwrap().unwrap().cut(), &cut());
         drop(own);
         let bytes = fs::read(path(cut_file)).unwrap();
@@ -698,9 +736,9 @@ mod tests {
         ] {
             let setup = Setup::new();
             let journal = setup.journal();
-            let mut run = journal.begin_cut(cut()).unwrap();
+            let mut run = journal.begin_cut(cut(), None).unwrap();
             for k in 1..=recorded {
-                run.record(batch(k)).unwrap();
+                run.record(batch(k), None).unwrap();
             }
             let files = setup.files("journal");
             let next = Batch {
@@ -708,7 +746,7 @@ mod tests {
                 ..batch(recorded + 1)
             };
             let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                run.record(next).map(drop)
+                run.record(next, None).map(drop)
             }));
             assert!(refused.is_err());
             assert_eq!(setup.files("journal"), files);
@@ -721,11 +759,11 @@ mod tests {
     fn a_run_keeps_the_directory_that_it_locked() {
         let setup = Setup::new();
         let journal = setup.journal();
-        let mut run = journal.begin_cut(cut()).unwrap();
+        let mut run = journal.begin_cut(cut(), None).unwrap();
         let (here, there) = (setup.root.path("journal"), setup.root.path("moved"));
         fs::rename(&here, &there).unwrap();
         let other = setup.journal();
-        run.record(batch(1)).unwrap();
+        run.record(batch(1), None).unwrap();
         assert_eq!(setup.files("journal"), [""; 0]);
         assert_eq!(setup.files("moved").len(), 2);
         drop(other);
@@ -738,10 +776,10 @@ mod tests {
         let journal = setup.journal();
         let mut run = match resume(&journal).unwrap() {
             Some(run) => run,
-            None => journal.begin_cut(cut()).unwrap(),
+            None => journal.begin_cut(cut(), None).unwrap(),
         };
         for k in run.batches().len() as u8 + 1..=2 {
-            run.record(batch(k)).unwrap();
+            run.record(batch(k), None).unwrap();
         }
         run.end().unwrap();
     }
