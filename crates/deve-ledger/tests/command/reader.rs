@@ -418,6 +418,7 @@ fn command_view_differential() {
     }
     let doc = node(&world, "c0");
     let reader = store.reader();
+    store.set_a3_counting(true);
     for heads in [&[][..], &["t0"], &["k1"], &["tX", "k1", "tm"]] {
         let frontier: Frontier = heads.iter().map(|id| world.id(id)).collect();
         let mut closure = HashSet::new();
@@ -490,6 +491,17 @@ fn command_view_differential() {
             );
             assert_eq!(tree.nodes(), ref_tree.nodes());
             assert_eq!((work.fed, tree_work.fed), expected);
+            let mut counted = store.take_a3_counters();
+            let read = std::mem::take(&mut counted.view_replay.read_load);
+            assert_eq!(counted, Default::default());
+            assert_eq!(
+                read,
+                deve_ledger::store::ViewBatchCounts {
+                    completed: 2,
+                    fed: expected.0 + expected.1,
+                    ..Default::default()
+                }
+            );
             assert_eq!(work.scanned, if frontier.is_empty() { 0 } else { 3 });
         }
     }
@@ -553,10 +565,23 @@ fn command_view_updates_use_commit_runs() {
         ],
         "first admissions preserve targets and branches"
     );
+    store.set_a3_counting(true);
     for (branch, mut text, mut tree) in views {
         let mut sink = Sink(Vec::new());
         assert!(reader.update_text(&mut text, &info, &mut sink).unwrap());
         assert!(reader.update_tree(&mut tree, &info).unwrap());
+        let work = store.take_a3_counters().view_replay;
+        assert_eq!(
+            work,
+            deve_ledger::store::ViewReplay {
+                view_update: deve_ledger::store::ViewBatchCounts {
+                    completed: 2,
+                    fed: if branch == BranchId::MAIN { 1 } else { 3 },
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        );
         let (cold_text, cold_tree) = reader
             .at_cut(|cut| {
                 let text_heads = cut.heads(Target::Doc(doc), branch)?;
@@ -578,6 +603,9 @@ fn command_view_updates_use_commit_runs() {
             cold_tree.nodes(),
             "updated tree differs from cold view on {branch:?}"
         );
+        let work = store.take_a3_counters().view_replay;
+        assert_eq!(work.read_load.completed, 2);
+        assert_eq!(work.view_update, Default::default());
         if branch == BranchId::MAIN {
             assert_eq!(sink.0, [(0, world.id("tX"), 0, 1)]);
         } else {
@@ -587,6 +615,52 @@ fn command_view_updates_use_commit_runs() {
             );
         }
     }
+
+    let (mut text, _) = reader.text_view(doc, &frontier, b).unwrap().unwrap();
+    let (mut tree, _) = reader.tree_view(&frontier, b).unwrap().unwrap();
+    store.close().unwrap();
+    let mut sink = Sink(Vec::new());
+    assert!(matches!(
+        reader.update_text(&mut text, &info, &mut sink),
+        Err(StoreError::StoreStopped)
+    ));
+    assert!(matches!(
+        reader.update_tree(&mut tree, &info),
+        Err(StoreError::StoreStopped)
+    ));
+    assert!(sink.0.is_empty());
+}
+
+#[test]
+fn view_counts_follow_the_store_across_readers_and_resets() {
+    let (_a, mut a) = Database::create();
+    let (_b, mut b) = Database::create();
+    let (ra, rb) = (a.reader(), b.reader());
+    let read = |r: &Reader| {
+        r.at_cut(|cut| {
+            let empty = Frontier::default();
+            let bound = cut.for_frontier_l(&empty);
+            assert!(bound.tree_view(&empty, BranchId::MAIN)?.is_some());
+            let unknown = Frontier::from([OpId([7; 32])]);
+            assert!(cut.tree_view(&unknown, BranchId::MAIN)?.is_none());
+            Ok(())
+        })
+        .unwrap();
+    };
+    read(&ra);
+    a.set_a3_counting(true);
+    b.set_a3_counting(true);
+    read(&ra);
+    read(&rb);
+    read(&ra);
+    assert_eq!(a.take_a3_counters().view_replay.read_load.completed, 2);
+    assert_eq!(b.take_a3_counters().view_replay.read_load.completed, 1);
+    assert_eq!(a.take_a3_counters(), Default::default());
+    a.set_a3_counting(false);
+    read(&ra);
+    read(&rb);
+    assert_eq!(a.take_a3_counters(), Default::default());
+    assert_eq!(b.take_a3_counters().view_replay.read_load.completed, 1);
 }
 
 fn recv<T>(rx: &Receiver<T>) -> T {

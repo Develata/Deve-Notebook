@@ -93,7 +93,7 @@ impl<'a, T: ReadableTable<Key, Value>> Context<'a, T> {
     ) -> Result<bool> {
         let query = Query::new(self.rows, index);
         #[cfg(feature = "testkit")]
-        if let Some(o) = self.observations.filter(|o| o.enabled) {
+        if let Some(o) = self.observations.filter(|o| o.enabled()) {
             let query = query.measured();
             let result = run(&query);
             let dependencies = self.op.parents.len() as u64

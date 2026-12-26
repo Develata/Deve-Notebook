@@ -225,6 +225,7 @@ fn a3(out: &mut Value, cases: &[Value]) -> u64 {
     out["history_sizes"] = json!(sizes);
     out["counters"] = by_case(cases, |c| {
         json!({
+            "view_replay":c["view_replay"],
             "violations":c["violations"], "hot_hits":c["hot_hits"], "view_hits":c["view_hits"],
             "stale_loads":c["stale_loads"], "judge_rows":c["judge_rows"], "trusted_replay":c["trusted_replay"],
             "command_scanned":c["command_scanned"], "command_fed":c["command_fed"],

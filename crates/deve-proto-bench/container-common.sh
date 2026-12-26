@@ -97,12 +97,33 @@ cgroup_dump='for f in memory.max memory.swap.max memory.peak memory.events memor
     cat "/sys/fs/cgroup/$f"
 done'
 
-# What the kernel enforced, beside what Docker was asked for: the dump $1 has
-# the limit $2 and no OOM kill. $3 names the run.
+# What the kernel enforced. All held containers have the requested memory
+# limit, no swap and no OOM kill. Only pass $4 for a bound container. Wire
+# rows B-D place individual processes on different CPUs inside one cgroup.
 check_cgroup() {
-    [[ $(sed -n '/^== memory.max$/{n;p;}' "$1") = "$2" ]] \
-        || fail "$3: the cgroup's limit is not $2"
-    grep -qx 'oom_kill 0' "$1" || fail "$3: an OOM kill, or no cgroup counters"
+    awk -v limit="$2" -v cpus="${4:-}" '
+        /^== / { section = $0; next }
+        section == "== memory.max" {
+            if ("x" $0 != "x" limit) bad = 1
+            memory++
+        }
+        section == "== memory.swap.max" {
+            if ($0 !~ /^0$/) bad = 1
+            swap++
+        }
+        section == "== memory.events" && $1 == "oom_kill" {
+            if ($0 != "oom_kill 0") bad = 1
+            kills++
+        }
+        section == "== cpuset.cpus.effective" && cpus != "" {
+            if ($0 != cpus && !(cpus == "0-1" && $0 == "0,1")) bad = 1
+            placement++
+        }
+        END {
+            exit (bad || memory != 1 || swap != 1 || kills != 1 ||
+                  (cpus != "" && placement != 1))
+        }
+    ' "$1" || fail "$3: check memory ($2), swap, OOM kills and CPU placement in $1"
 }
 
 # H12: bind the two records and recompute all three maxima from the same
@@ -161,24 +182,84 @@ check_joint() {
     ' "$load" "$joint" >/dev/null || fail "$joint is incomplete or disagrees with the load"
 }
 
-# Publishes the artifact $3 as $1/$2.json, and the files after it as that run's
-# container in $1/$2-container.
+# Publish the JSON last. The native runner reserves its cases first and
+# checks .part and then the final name. Here we take .part first and look
+# for its cases. No writer may replace either an old or a late result.
 publish() {
-    local evidence=$1 name=$2 artifact=$3
-    shift 3
-    mkdir -p "$evidence"
-    mkdir "$evidence/$name-container"
-    cp "$@" "$evidence/$name-container/"
-    cp "$artifact" "$evidence/$name.json"
+    local evidence=$1 name=$2
+    refuse_published "$evidence" "$name"
+    python3 -B - "$@" <<'PY' || exit 1
+import os
+import shutil
+import sys
+from pathlib import Path
+
+folder, name, artifact, *records = sys.argv[1:]
+root = Path(folder)
+result = root / (name + ".json")
+part = root / (name + ".json.part")
+cases = root / (name + ".json.cases.jsonl")
+beside = root / (name + "-container")
+
+
+def refuse_existing(path):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return
+    raise FileExistsError(f"{path} already exists")
+
+
+def check_owner():
+    if not os.path.samestat(part.lstat(), os.fstat(stage.fileno())):
+        raise OSError(f"{part} changed during publication")
+
+
+try:
+    root.mkdir(parents=True, exist_ok=True)
+    with part.open("xb") as stage:
+        try:
+            refuse_existing(cases)
+            refuse_existing(result)
+            beside.mkdir()
+        except OSError:
+            # Release only our own still-empty reservation.
+            check_owner()
+            part.unlink()
+            raise
+        with open(artifact, "rb") as src:
+            shutil.copyfileobj(src, stage)
+        stage.flush()
+        os.fsync(stage.fileno())
+        for record in records:
+            with open(record, "rb") as src, (beside / Path(record).name).open("xb") as dst:
+                shutil.copyfileobj(src, dst)
+        refuse_existing(cases)
+        check_owner()
+        # A shell ln could treat an existing result as a destination directory.
+        os.link(part, result)
+        check_owner()
+        part.unlink()
+except OSError as error:
+    sys.exit(f"Cannot publish {result}: {error}. Run files remain beside {artifact}")
+PY
     echo "Evidence: $evidence/$name.json, its container in $name-container"
 }
 
-# A run that exists is not measured again over its evidence.
+# Every full runner calls this before measurement. Diagnostics do not need
+# Python. A dangling symlink also occupies a name.
 refuse_published() {
-    if [[ -e $1/$2.json || -e $1/$2-container ]]; then
-        echo "$1 already has $2: move it away to measure again" >&2
+    local path
+    for path in "$1/$2.json"{,.part,.cases.jsonl} "$1/$2-container"; do
+        if [[ -e $path || -L $path ]]; then
+            echo "$path already exists: move it away to measure again" >&2
+            exit 1
+        fi
+    done
+    python3 -B -c 'import os, pathlib, shutil' || {
+        echo "Full evidence publication requires Python 3" >&2
         exit 1
-    fi
+    }
 }
 
 # A container of image $image on the run's volume $name-data, to its end.

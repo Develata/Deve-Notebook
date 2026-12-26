@@ -182,6 +182,24 @@ fn hot_a1_repeated_undos_of_one_intent() {
     assert_eq!(c.replay_past_questions, MOVES as u64 + 2);
     let passes: usize = (2..UNDOS).map(|before| MOVES + before).sum();
     assert_eq!(c.kernel_stored_cover_steps, passes as u64);
+
+    let frontier = [late.id, second.id].into_iter().collect();
+    let (_, work) = store
+        .reader()
+        .tree_view(&frontier, deve_model::BranchId::MAIN)
+        .unwrap()
+        .unwrap();
+    let read = store.take_a3_counters().view_replay.read_load;
+    assert_eq!(work.fed, (MOVES + UNDOS + 4) as u64);
+    assert_eq!(
+        read,
+        deve_ledger::store::ViewBatchCounts {
+            completed: 1,
+            fed: work.fed,
+            stored_cover_steps: passes as u64,
+            ..Default::default()
+        }
+    );
 }
 
 /// The same in a text, where a cover is known by its ends from 65 ops on. A
@@ -236,6 +254,26 @@ fn hot_a1_repeated_undos_of_one_text_intent() {
     // The first undo is turned off in the effect version and in the prepare
     // version, and each takes a pass over the inserts.
     assert_eq!(c.judgment_kernel_stored_cover_steps, 2 * INSERTS as u64);
+
+    let frontier = [history[1].id, revert.id].into_iter().collect();
+    let (_, work) = store
+        .reader()
+        .text_view(first_doc(&world), &frontier, deve_model::BranchId::MAIN)
+        .unwrap()
+        .unwrap();
+    let read = store.take_a3_counters().view_replay.read_load;
+    assert_eq!(work.fed, (INSERTS + UNDOS + 2) as u64);
+    // As at first judgment, switching the first Undo off visits its
+    // 65-op prefix in both versions. The concurrent root is outside it.
+    assert_eq!(
+        read,
+        deve_ledger::store::ViewBatchCounts {
+            completed: 1,
+            fed: work.fed,
+            stored_cover_steps: 2 * INSERTS as u64,
+            ..Default::default()
+        }
+    );
 }
 
 /// A load that ends in an error still reports the passes it made. The error

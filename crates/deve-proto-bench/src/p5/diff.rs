@@ -402,16 +402,15 @@ mod tests {
 
     #[test]
     fn a_missing_or_changed_trace_is_refused() -> Result<()> {
-        let dir = std::env::temp_dir().join(format!("p5-traces-{}", std::process::id()));
-        let _remove = Directory(dir.clone());
-        std::fs::create_dir(&dir)?;
-        let error = check_traces(&dir).unwrap_err().to_string();
+        let scratch = crate::test_dir::TestDir::create("traces")?;
+        let dir = scratch.path();
+        let error = check_traces(dir).unwrap_err().to_string();
         assert!(
             error.contains("no trace") && error.contains("A1.json"),
             "{error}"
         );
         std::fs::write(dir.join("A1.json"), "{}")?;
-        let error = check_traces(&dir).unwrap_err().to_string();
+        let error = check_traces(dir).unwrap_err().to_string();
         assert!(error.contains("not the pinned trace"), "{error}");
         Ok(())
     }

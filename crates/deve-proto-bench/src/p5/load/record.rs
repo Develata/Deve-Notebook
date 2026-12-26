@@ -54,6 +54,8 @@ pub(in crate::p5) struct Row {
     pub rebased: bool,
     pub build_ns: u64,
     pub replay_ns: u64,
+    /// A whole edit may be refused before Diff. A reached phase may take zero ticks.
+    pub diff_ran: bool,
     pub diff_ns: u64,
     pub refusal: Option<Box<str>>,
 }
@@ -108,6 +110,7 @@ impl Records {
                 rebased: false,
                 build_ns: 0,
                 replay_ns: 0,
+                diff_ran: false,
                 diff_ns: 0,
                 refusal: None,
                 phases: [0; PHASES.len()],
@@ -165,6 +168,7 @@ impl Recorder for Records {
                 .context("missing older version")?
                 + c.report.phase_ns(SinceNamedBegin).unwrap_or(0);
         }
+        r.diff_ran = c.report.counts().diff_calls != 0;
         r.diff_ns = [DiffTrimBegin, DiffSlideBegin, DiffReplayBegin]
             .into_iter()
             .filter_map(|p| c.report.phase_ns(p))
@@ -260,6 +264,33 @@ impl Recorder for Records {
             "reason_bytes":rows().filter_map(|r|r.refusal.as_ref()).map(|s|s.len()).sum::<usize>()});
         Ok(value)
     }
+}
+
+#[test]
+fn a_reached_zero_tick_diff_is_still_a_sample() -> Result<()> {
+    // Recorder only. Model a clock too coarse to separate begin and end.
+    let plan = (1..=2)
+        .map(|seq| plan::Planned {
+            client: 0,
+            seq,
+            class: Class::AgentBlock,
+            scheduled_ns: 0,
+            signer: [0; 32],
+            id: plan::request_id(182, 0, seq),
+        })
+        .collect();
+    let mut records = Records::from_plan(plan, 1, 0, true, false)?;
+    let row = &mut records.rows[0][1];
+    row.whole = true;
+    row.diff_ran = true;
+    row.stale = true;
+    let mut summary = json!({});
+    nv1::summarize(&records.rows, 0, &mut vec![], &mut summary, true)?;
+    assert_eq!(summary["diff"]["stop_reasons"]["one-sided"], 1);
+    let diff = &summary["latency"]["stale"]["agent_block_whole"]["committed"]["phases"]["Diff"];
+    assert_eq!(diff["count"], 1);
+    assert_eq!(diff["sum_ns"], 0);
+    Ok(())
 }
 
 #[cfg(test)]

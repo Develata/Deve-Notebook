@@ -124,6 +124,110 @@ fn command_view_update_fault_counts_entries_once_and_is_scoped() {
     });
 }
 
+// Keep the update's ID, header and log lookup consistent with one another
+// while making event conversion fail. A normal admission cannot do this.
+// Mutate only the fixture and the in-memory list passed to the reader.
+fn wrong_second_payload(store: &mut Store, world: &World, info: &mut CommitInfo, text: bool) {
+    let (second, wrong) = if text { ("tX", "c0") } else { ("m1", "t0") };
+    let mut op = world.get(second).op.clone();
+    op.payload = world.get(wrong).op.payload.clone();
+    let bad = super::harness::signed(op, "D1");
+    let id = world.id(second);
+    let (_, record) = store
+        .table_rows("ops")
+        .unwrap()
+        .into_iter()
+        .find(|(key, _)| key == &id.0)
+        .unwrap();
+    let row = info.admissions.iter_mut().find(|e| e.id == id).unwrap();
+    // Both targets start empty. This is slot 1 in each target's own log.
+    store.test_write_log(row.target, 1, &frame(&bad)).unwrap();
+    store
+        .test_edit_raw_row("ops", &bad.id.0, Some(&record))
+        .unwrap();
+    row.id = bad.id;
+}
+
+#[test]
+fn command_view_counts_stop_before_a_failed_conversion_and_exclude_the_sink() {
+    use deve_ledger::store::{Reader, ViewBatchCounts, ViewReplay, with_hook_counts};
+
+    // A genuine checked decode, on the update thread but outside its decoder.
+    struct Inspect<'a>(&'a Reader);
+    impl ChangeSink for Inspect<'_> {
+        fn insert(&mut self, _: u32, id: OpId, _: u32, _: u32) {
+            assert!(self.0.at_cut(|cut| cut.op(id)).unwrap().is_some());
+        }
+        fn delete(&mut self, _: u32, _: u32) {
+            panic!("fixture inserts");
+        }
+    }
+
+    for text in [false, true] {
+        let world = World::build();
+        let (_db, mut store) = Database::create();
+        let reader = store.reader();
+        let empty = Frontier::root();
+        let mut doc = reader
+            .text_view(node(&world, "c0"), &empty, BranchId::MAIN)
+            .unwrap()
+            .unwrap()
+            .0;
+        let mut tree = reader.tree_view(&empty, BranchId::MAIN).unwrap().unwrap().0;
+        let frames = ["g1", "c0", "m1", "t0", "tX"].map(|name| frame(world.get(name)));
+        let mut info = store
+            .deliver_product_slice(
+                &frames.each_ref().map(Vec::as_slice),
+                DeliverySliceLimits {
+                    time: std::time::Duration::MAX,
+                    ..Default::default()
+                },
+                CLOCK,
+            )
+            .unwrap()
+            .commit
+            .unwrap();
+        assert_eq!(info.admissions.len(), frames.len());
+        wrong_second_payload(&mut store, &world, &mut info, text);
+        store.set_a3_counting(true);
+        if text {
+            let (result, hooks) =
+                with_hook_counts(|| reader.update_text(&mut doc, &info, &mut Inspect(&reader)));
+            assert!(
+                matches!(result, Err(StoreError::StoreCorrupt("text payload"))),
+                "{result:?}"
+            );
+            assert_eq!(hooks.stored_row_predicate, 1);
+        } else {
+            let (result, hooks) =
+                with_hook_counts(|| reader.update_tree_reporting(&mut tree, &info));
+            assert_eq!(hooks.stored_row_predicate, 0);
+            assert!(
+                matches!(result, Err(StoreError::StoreCorrupt("tree payload"))),
+                "{result:?}"
+            );
+            assert_eq!(tree.test_replayed_entries(), 1);
+        }
+        // Both operations fed the first event, neither completed. Failed
+        // replicas must be discarded even when counters show partial work.
+        assert_eq!(
+            store.take_a3_counters().view_replay,
+            ViewReplay {
+                view_update: ViewBatchCounts {
+                    fed: 1,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        );
+        assert_eq!(store.take_a3_counters().view_replay, ViewReplay::default());
+        assert!(matches!(
+            reader.initialized(),
+            Err(StoreError::StoreStopped)
+        ));
+    }
+}
+
 #[test]
 fn command_tree_update_reports_no_partial_commit() {
     let world = World::build();

@@ -4466,7 +4466,7 @@ tests = [
 # P5-7 — Evidence from the fixed benchmark workloads
 [[flows]]
 id = "engine_a3_at_scale"
-outcome = "Across the pinned warm, cold and stale append workloads at 10³, 10⁴ and 10⁵ ops, the engine meets the A3 counter limits and the lane-specific hit and load assertions."
+outcome = "Across the pinned warm, cold and stale append workloads at 10³, 10⁴ and 10⁵ ops, the engine meets the A3 counter limits and lane-specific hit and load assertions. Counters distinguish the judging replica, command and read view loads, and commit updates, with checked coverage even during warm-up."
 surface = "engine"
 audience = "both"
 phase = "2"
@@ -4483,7 +4483,7 @@ external = { artifact = "target/acceptance/{source_sha}/p5/a3.json", fields = ["
 
 [[flows]]
 id = "engine_stale_command_latency"
-outcome = "Running the pinned stale-command workload records phase timings and end-to-end p50, p95, p99 and maximum against the P2d baseline."
+outcome = "Running the pinned stale-command workload records phase timings and end-to-end p50, p95, p99 and maximum against the P2d baseline. A refusal before Diff contributes no Diff sample. A reached Diff counts even at zero ticks."
 surface = "engine"
 audience = "both"
 phase = "2"
