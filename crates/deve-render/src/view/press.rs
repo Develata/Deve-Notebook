@@ -31,6 +31,15 @@ impl Press {
             self.looks.entry(seen.id).or_insert(seen.look);
         }
     }
+
+    /// Forgets the looks of entries that are gone, since no block gets their IDs
+    /// again. After it there are at most as many looks as entries. O(1) if that
+    /// was so before, else O(looks · log entries).
+    pub fn trim(&mut self, externals: &Externals) {
+        if self.looks.len() > externals.len() {
+            self.looks.retain(|id, _| externals.get(*id).is_some());
+        }
+    }
 }
 
 /// What the selections were: the main one, and all that is shown as source.
@@ -124,6 +133,12 @@ impl View {
     #[cfg(test)]
     pub(crate) fn is_held(&self, id: ExternalId) -> bool {
         self.looks().is_some_and(|looks| looks.contains_key(&id))
+    }
+
+    /// How many looks are held.
+    #[cfg(test)]
+    pub(crate) fn held_looks(&self) -> usize {
+        self.looks().map_or(0, HashMap::len)
     }
 
     pub(super) fn holds_numbers(&self) -> bool {

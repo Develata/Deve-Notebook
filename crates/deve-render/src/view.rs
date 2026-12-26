@@ -342,6 +342,9 @@ impl View {
         }
         self.choose_side();
         self.drop_far();
+        if let Some(press) = &mut self.press {
+            press.trim(&res.externals);
+        }
 
         self.revision = have;
         self.head = input.selections.first().map(|s| s.head);

@@ -243,6 +243,11 @@ impl Externals {
         }
     }
 
+    /// How many entries there are, of all documents.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
     pub fn get(&self, id: ExternalId) -> Option<External<'_>> {
         self.entries.get(&id).map(|entry| External {
             document: &entry.document,
