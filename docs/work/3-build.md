@@ -13,3 +13,15 @@ In `deve-core/src/diff.rs`, the same Myers grid, clipped diagonals, predecessor 
 - Temporary controls caught and restored. Charging ordinary work on a gap replaced 12,000 characters instead of 6,000. Refusing equality lost the 100,000 case. Allowing one more line broke the ceiling. Lowering the crumb threshold from four to one disagreed with vector 1.
 
 Serves `folder_bytes`, `folder_line_endings`, `folder_ambiguous` and `folder_too_many_changes` in [3-rows](3-rows.md). The tests here say nothing yet about actual ops, persistence, the watcher or RSS.
+
+## 2. The choice of version
+
+`deve-core/src/folder/base` takes a save and a narrow view of the history. The caller identifies already known texts and exact older texts. A changed piece is a maximal run of IDs on just one side of a pair of versions. Use insertion runs for identity, Unicode scalars for ranges and bytes for the 24-byte test. A piece of an earlier save can be overwritten by a second program. It gets a separate `SavedOver` mark. Where the app brought the missing piece, `Kept` means it stayed and `TakenBack` means the save removed it. The check also considers what MAIN still had after a concurrent deletion.
+
+- Compare the text to N and go to older texts only if something went back. Measure the actual distance before collapsing a suffix of saves to N. The newest version wins a tie of identical texts. The command's `Changes::since` computes Q9 overlap and slide ranges for this path too. A candidate always uses N's script.
+- The Python model's [listed differences](../research/2026-12-24-projection-diff/README.md#where-the-script-differs-from-the-spec) stay in the model. In the product an exhausted work budget asks on N too. Read costs count scalars, including changed pieces and older texts. The comparison with N for changes of CR/LF alone is free of that budget. For a cut list there is only the oldest dropped witness. A lost piece across that gap needs no assumption about the writer.
+- `bases_vs_model` streams the original `small_cases`, 88,992 exhaustive histories (including the one-byte threshold control family) and seeded longer histories. It checks reason, chosen version, splices, and which ranges have piece marks. Separate tests cover cut lists, repeated candidates and saves from another file, the work bound and seven versus eight three-byte characters.
+
+- Controls caught and restored. Skipping the exact return, counting characters in place of bytes, reversing the cut, saves and ambiguity checks, and ignoring what disappears only in the merge each failed. Without the duplicate check `abXYc` was an edit instead of an ask. Omitting the cost of N survived an already expensive case. A zero-search whitespace edit now detects it.
+
+Serves `folder_stale_buffer`, `folder_exact_old_text`, `folder_ambiguous`, `folder_two_programs`, `folder_candidates` and `folder_too_many_changes`. Real history readers, the marks after a commit, file quiet time and the candidate transaction are M3 work.

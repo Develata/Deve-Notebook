@@ -35,6 +35,29 @@ impl Script {
         self.distance
     }
 
+    /// Each insertion borrows the original UTF-8 bytes. Replay already
+    /// checked both offsets of every splice, in draft order.
+    pub(crate) fn inserted<'a, 'b>(
+        &'b self,
+        draft: &'a str,
+    ) -> impl Iterator<Item = (Hunk, u32, &'a str)> + 'b
+    where
+        'a: 'b,
+    {
+        let mut chars = draft.chars();
+        let mut at = 0;
+        self.iter().map(move |(h, last)| {
+            chars
+                .by_ref()
+                .take((h.ins.start - at) as usize)
+                .for_each(drop);
+            let tail = chars.as_str();
+            chars.by_ref().take(h.ins.len()).for_each(drop);
+            at = h.ins.end;
+            (h, last, &tail[..tail.len() - chars.as_str().len()])
+        })
+    }
+
     pub(crate) fn iter(&self) -> impl Iterator<Item = (Hunk, u32)> + '_ {
         // Private scratch bytes, produced only by push above.
         let mut bytes = self.bytes.iter().copied();

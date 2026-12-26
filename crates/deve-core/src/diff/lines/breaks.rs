@@ -1,6 +1,6 @@
 use super::{Budget, Error, Hunk, Raw, char_hunks};
 
-pub(super) fn alone(a: &str, b: &str) -> bool {
+pub(crate) fn alone(a: &str, b: &str) -> bool {
     let text = |c: &u8| !matches!(c, b'\r' | b'\n');
     a.bytes().filter(text).eq(b.bytes().filter(text))
 }

@@ -1,6 +1,6 @@
 //! Lines first, then scalar edits (3-intake, "Which diff").
 //! Offsets that leave this module count scalars, even in a file with a BOM.
-mod breaks;
+pub(crate) mod breaks;
 mod script;
 pub(crate) use script::Script;
 #[cfg(test)]

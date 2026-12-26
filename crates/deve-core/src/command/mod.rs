@@ -7,6 +7,7 @@ mod base;
 mod control;
 mod document;
 mod edit;
+pub(crate) use edit::folder_overlaps;
 mod graph;
 mod tree;
 

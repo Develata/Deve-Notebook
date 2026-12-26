@@ -46,7 +46,45 @@ def lines():
         vector(name, doc.old, doc.text)
 
 
+def bases():
+    b = model("2026-12-24-projection-diff", "bases")
+    decide = b.decide
+
+    def vector(log, versions, main, draft, *args, **kwargs):
+        choice, hunks, marks = answer = decide(log, versions, main, draft, *args, **kwargs)
+        if choice is None:
+            result = hunks
+        elif draft in (log.text(main), log.text(versions[0][0])):
+            result = "known"
+        else:
+            def mark(m):
+                index, _, came, chars = m
+                at = index + (not came)
+                pos = log.ids(versions[at][0]).index(chars[0][0])
+                return at, pos, pos + len(chars)
+            result = [next(i for i, (v, _) in enumerate(versions) if v == choice),
+                      hunks, [mark(m) for m in marks]]
+        masks = [(i, c, sum(1 << j for j, (v, _) in enumerate(versions) if i in v)
+                  | (int(i in main) << len(versions))) for i, c in log.seq]
+        send(b.TRACE, [who == "save" for _, who in versions], masks, draft, result)
+        return answer
+
+    b.decide = vector
+    b.small_cases()
+    for args in [("a",), ("aa",), ("a", "xy", 1)]:
+        b.every_small_history(*args)
+    for kind in b.KINDS.values():
+        if kind.get("forgotten"):  # the spec stores one witness instead
+            continue
+        rng = random.Random(37)
+        for _ in range(12):
+            h = b.history(rng, **kind)
+            if h:
+                log, held, main, _, mine = h
+                vector(log, held, main, log.text(mine))
+
+
 if __name__ == "__main__":
     if hasattr(signal, "alarm"):
         signal.alarm(60)
-    {"lines": lines}[sys.argv[1]]()
+    {"lines": lines, "bases": bases}[sys.argv[1]]()

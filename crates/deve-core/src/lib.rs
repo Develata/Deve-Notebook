@@ -16,6 +16,9 @@ pub mod diff;
 mod diff;
 mod engine;
 mod events;
+// Only tests reach this module until the engine jobs are connected in M1.
+#[allow(dead_code)]
+mod folder;
 #[cfg(test)]
 mod folder_oracle;
 mod read;

@@ -112,6 +112,31 @@ impl Change<'_> {
     }
 }
 
+fn folder_changes<'a>(script: &diff::lines::Script, draft: &'a str) -> Vec<Change<'a>> {
+    script
+        .inserted(draft)
+        .enumerate()
+        .map(|(index, (h, last, text))| Change {
+            index: index as u32,
+            pos: h.pos,
+            end: h.pos + h.del,
+            last,
+            text,
+        })
+        .collect()
+}
+
+/// The folder needs the same Q9 ranges before choosing a branch. It never
+/// asks for the command refusal or its full detail.
+pub(crate) fn folder_overlaps(
+    script: &diff::lines::Script,
+    draft: &str,
+    list: &[DiffRun],
+) -> Result<Vec<deve_ledger::store::codec::Overlap>> {
+    let changes = Changes::since(folder_changes(script, draft), list, false)?;
+    Ok(changes.ranges().map(|(_, r)| r).collect())
+}
+
 fn normalize<'a>(
     base: &Base<'_>,
     input: &'a EditInput<'a>,
