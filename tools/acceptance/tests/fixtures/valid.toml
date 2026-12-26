@@ -5,13 +5,10 @@ closed = []
 id = "verified_shape"
 outcome = "After re-opening the store, its committed receipt is returned."
 surface = "library"
-audience = "agent"
-phase = "2"
 due = "P6"
 spec = "docs/spec.md#Gate map"
 covers = ["A1"]
 state = "required"
-mode = "automated"
 lane = "pr"
 features = ["deve-ledger/store", "deve-ledger/testkit"]
 tests = [{ binary = "deve-ledger::command", test = "transaction::example" }]
@@ -22,8 +19,6 @@ legacy = ["STORE-005", "case.store-005"]
 id = "future_script"
 outcome = "The owner can distinguish the two markers in the recorded animation."
 surface = "external"
-audience = "human"
-phase = "2"
 due = "P7"
 spec = "docs/spec.md"
 quote = "The captured evidence shows the result."
@@ -32,14 +27,12 @@ state = "planned"
 mode = "review"
 mode_reason = "Only the owner reliably rejects the blurred recording in the control pair."
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/script.json", fields = ["source_sha", "toolchain", "os", "verdict", "owner_receipt"] }
+external = { artifact = "evidence/{source_sha}/script.json", fields = ["source_sha", "toolchain", "os", "verdict", "owner_receipt"] }
 
 [[flows]]
 id = "required_script"
 outcome = "Two independent agents identify the expected result in the captured evidence."
 surface = "external"
-audience = "both"
-phase = "2"
 due = "P7"
 spec = "docs/spec.md#Gate map"
 quote = "A fixture promise has an observable result."
@@ -47,14 +40,12 @@ covers = ["fixture"]
 state = "required"
 mode = "agent"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/required.json", fields = ["source_sha", "toolchain", "os", "verdict", "reviewer_1", "verdict_1", "reviewer_2", "verdict_2"] }
+external = { artifact = "evidence/{source_sha}/required.json", fields = ["source_sha", "toolchain", "os", "verdict", "reviewer_1", "verdict_1", "reviewer_2", "verdict_2"] }
 
 [[flows]]
 id = "conditional_shell"
 outcome = "When users reconnect, the optional shell gives haptic feedback."
 surface = "browser"
-audience = "both"
-phase = "5"
 due = "P7"
 spec = "docs/spec.md#Appendix"
 quote = "An optional shell can reconnect."

@@ -114,7 +114,14 @@ done
 
 # B and C take run A's store. Evidence takes its digest from the records that a
 # full A of the same commit published, never from the directory it is given.
-record=repo/target/acceptance/c1/p6/ipc_host_tail_latency.json
+git init --quiet --template= source
+git -C source worktree add --quiet --orphan -b test ../repo
+for platform in linux macos; do
+    [[ $(evidence_dir repo c1 p6 "$platform") = "$(pwd -P)/source/.git/deve/evidence/c1/p6/$platform" ]] \
+        || fail "wrong $platform evidence root"
+done
+if evidence_dir repo ../escape p6 >/dev/null 2>&1; then fail "unchecked commit"; fi
+record=source/.git/deve/evidence/c1/p6/ipc_host_tail_latency.json
 named=${record%.json}-container/store.sha256
 mkdir -p a/work/store "${named%/*}"
 echo store > a/work/store/ledger.redb
@@ -132,6 +139,11 @@ refuse_from() {
 }
 [[ $(left_by_a a smoke repo c1) = "$sha" ]] || fail "a smoke does not take its own store"
 refuse_from "nothing published" full c1
+legacy=repo/target/acceptance/c1/p6
+mkdir -p "$legacy/ipc_host_tail_latency-container"
+jq -n '{source_sha:"c1",scale:"full",exit_code:0}' > "$legacy/ipc_host_tail_latency.json"
+echo "$sha" > "$legacy/ipc_host_tail_latency-container/store.sha256"
+refuse_from "only old evidence" full c1
 echo "$sha" > "$named"
 for no in 'c1 smoke 0' 'c1 full 1' 'c2 full 0'; do
     # shellcheck disable=SC2086 # three arguments
@@ -139,6 +151,19 @@ for no in 'c1 smoke 0' 'c1 full 1' 'c2 full 0'; do
     refuse_from "a published record of $no" full c1
 done
 published c1 full 0
+mv "$named" "$named.saved"
+ln -s "$PWD/$legacy/ipc_host_tail_latency-container/store.sha256" "$named"
+refuse_from "a redirected store digest" full c1
+mv "$named.saved" "$named"
+mv "${named%/*}" "$PWD/records"
+ln -s "$PWD/records" "${named%/*}"
+refuse_from "a redirected container directory" full c1
+mv "${named%/*}" "$PWD/redirect"
+mv "$PWD/records" "${named%/*}"
+mv "$record" "$record.saved"
+ln -s "$PWD/$legacy/ipc_host_tail_latency.json" "$record"
+refuse_from "a redirected run A record" full c1
+mv "$record.saved" "$record"
 [[ $(left_by_a a full repo c1) = "$sha" ]] || fail "a published run A is not taken"
 # A smoke's directory given to a full run: its own file agrees with its store,
 # and the published run A names another.

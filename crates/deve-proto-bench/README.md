@@ -517,18 +517,28 @@ cache. The per-child budget fields are bytes. The calibration uses 96 MiB
 per cache, with the resident MAIN tree charged separately. These are
 experimental settings. Reserve full runs (omit `--smoke`) for a quiet window.
 
-Default paths use the workspace root and the embedded `DEVE_BUILD_COMMIT`.
+All full P5 and P6 runs use the embedded `DEVE_BUILD_COMMIT` or the
+prepared run's commit. Resolve `evidence/` under `<git common dir>/deve/`
+in the source repository. Find that directory with
+`git rev-parse --path-format=absolute --git-common-dir` from any linked
+worktree. The runners share these paths and refuse occupied names. The
+first publication for a commit stays in place. Missing Git metadata blocks
+publication. Keep legacy files in place. The runners never import evidence
+from Cargo's target directory.
+Smoke and rehearsal paths remain relative to the workspace.
 
 | Run | Default JSON |
 | --- | --- |
-| Full scenario, including plain `diff` | `target/acceptance/{source_sha}/p5/<scenario>.json` |
-| Full `diff --grid` | `target/acceptance/{source_sha}/p5/diff-grid.json` |
+| Full scenario, including plain `diff` | `evidence/{source_sha}/p5/<scenario>.json` |
+| Full `diff --grid` | `evidence/{source_sha}/p5/diff-grid.json` |
 | Smoke scenario | `target/p5-smoke/{source_sha}/<scenario>.json` |
 | `diff --grid --smoke` | `target/p5-smoke/{source_sha}/diff-grid.json` |
 | `nv1` or `keystroke` with `--rehearse` | `target/p5-smoke/{source_sha}/<scenario>.json` |
 
-`--out` overrides the default. Smoke runs reject destinations under
-`target/acceptance`. A smoke verdict covers only the small workload.
+An explicit `--out` overrides the default. The P5 launcher rejects legacy
+`target/acceptance/` destinations. Smoke runs and rehearsals also reject
+destinations under shared `evidence/`. A smoke verdict covers only the
+small workload.
 The engine smoke tests use Python 3.11+ (`tomllib`
 and `hashlib`) to check the matrix contracts and executable digest without
 adding a Cargo dependency or writing to the acceptance path.
@@ -846,7 +856,7 @@ crates/deve-proto-bench/run-p5-container.sh remove "$DIR"
 - Each run's results, a failed run's too, are copied to a new directory under `DIR`, and
   Ctrl-C stops the container first. After a full run come P2d's checks of the host: no
   gap in the Low Power Mode samples, both power profiles off, the container's limits.
-  Only then is the output copied to `target/acceptance/<commit>/p5/`, never over an
+  Only then is the output copied to `evidence/<commit>/p5/`, never over an
   existing one, with the host's and the cgroup's files in `<scenario>-container/`.
 - After a zero exit, the runner checks the exported report before marking the
   container as copied. If export fails, recover the stopped container's results
@@ -1167,7 +1177,7 @@ build of [2-p6-9.md](../../docs/work/2-p6-9.md), section 4.
 ### Runs B, C and D through their runner
 
 `run-wire-rows.sh` ties each artifact to the commit and to the host binary's SHA-256, and
-publishes it under `target/acceptance/<commit>/p6/linux` or `macos`.
+publishes it under `evidence/<commit>/p6/linux` or `macos`.
 
 - **linux** takes the `DIR` that `run-wire-container.sh prepare` made, so run A's image and
   volume. One container with the memory limit of A's host (`WIRE_MEMORY` replaces it), no
@@ -1180,7 +1190,7 @@ publishes it under `target/acceptance/<commit>/p6/linux` or `macos`.
 `FROM` is a run directory of run A, whose store the run starts from: `full` needs it for
 `writer` and `ready`, on macOS too. For `full` the store there has to have the digest that
 a published full run A of the same commit names, in
-`target/acceptance/<commit>/p6/ipc_host_tail_latency-container/store.sha256`; a smoke
+`evidence/<commit>/p6/ipc_host_tail_latency-container/store.sha256`. A smoke
 compares it with the directory's own `store.sha256`. The driver's own `--from` compares
 only its copy with the file.
 

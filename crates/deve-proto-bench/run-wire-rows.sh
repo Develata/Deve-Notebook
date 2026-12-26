@@ -130,8 +130,8 @@ macos() {
     (cd "$dir/bin" && shasum -a 256 -c ../bin.sha256 >/dev/null) \
         || { echo "$dir: the binaries are not the ones prepared" >&2; exit 1; }
     host_sha=$(shasum -a 256 "$dir/bin/deve" | cut -d' ' -f1)
-    evidence=$repo/target/acceptance/$commit/p6/macos
     if [[ $mode = full ]]; then
+        evidence=$(evidence_dir "$repo" "$commit" p6 macos)
         for name in "${files[@]}"; do refuse_published "$evidence" "$name"; done
     fi
     if [[ -n $from ]]; then
@@ -224,11 +224,11 @@ linux() {
     commit=$(jq -er .commit "$dir/run.json")
     repo=$(jq -er .repo "$dir/run.json")
     image=$name:arm64
-    evidence=$repo/target/acceptance/$commit/p6/linux
     # Another limit than D104's is a diagnosis: it publishes nothing.
     local publishable=no
     [[ $mode != full || $MEMORY != "$wire_memory" ]] || publishable=yes
     if [[ $publishable = yes ]]; then
+        evidence=$(evidence_dir "$repo" "$commit" p6 linux)
         for name_of in "${files[@]}"; do refuse_published "$evidence" "$name_of"; done
     fi
     # The host takes CPUs 0 and 1: the driver needs others.

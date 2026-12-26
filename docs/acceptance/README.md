@@ -13,14 +13,23 @@ outward surface, or guards an invariant, crash recovery, a build boundary or
 external evidence. Rows planned before D86 stay, and no existing row is
 deleted or merged (D89).
 
+Keep `docs/acceptance/row-ids.txt` under version control beside the
+production matrix (D133, D146). Add each new row by hand as `<id> <state>`,
+one per line in strictly increasing ID order. Change a state deliberately
+in both files. Lint checks both directions, including when
+the production path is supplied explicitly. It names a vanished row
+(`missing_row`), an unlisted ID (`unlisted_row`) or mismatched states
+(`row_state`), including a downgrade from required to planned. The tool never
+updates the list. Independent fixtures need no inventory.
+
 ## Schema
 
 The top-level `due` array declares the accepted work-item IDs. Each must be
 defined in a Git-tracked `docs/work/<phase>.md` plan, even if no row uses it
 yet (`unknown_work_item`). Take the part before the first hyphen (`P5` for
 `P5-6`). An ATX heading title or the first cell of a table body row must equal
-that name or start with the name followed by a space. Each row's `phase`
-must be one of the phases defining its item (`phase_mismatch`).
+that name or start with the name followed by a space. The work item
+identifies its phase. Do not put `phase` or `audience` on a row (D89).
 
 List completed items in `closed`, a required subset of `due` that can be
 empty. Closing an item makes any remaining or reintroduced `planned` row
@@ -32,8 +41,6 @@ the following fields.
 | `id` | Stable, unique identifier matching `[a-z0-9_]+`. Keep it when a test is renamed. |
 | `outcome` | One sentence with an observable result. |
 | `surface` | `library`, `engine`, `ipc`, `cli`, `mcp`, `ws`, `desktop`, `browser`, `android`, `ios`, or `external`. |
-| `audience` | `agent`, `human`, or `both`. |
-| `phase` | Roadmap phase `1a`, `1b`, `2`, `3`, `4`, `5`, `5b`, `6a`, `6b`, `7`, `8`, or `9`. |
 | `due` | Work item from the top-level list. |
 | `spec` | Repository-relative path, optionally followed by `#` and the literal text of an ATX heading, including inline Markdown. Line numbers are forbidden. |
 | `quote` | Verbatim excerpt from the clause. Required when the clause is not itself a heading. |
@@ -41,7 +48,7 @@ the following fields.
 | `kind` | `gate` (default) or `observation`. An observation requires evidence before closure but has no threshold on the measured value. It cannot bind `tests`. |
 | `state` | `planned`, `required`, or `conditional`. |
 | `condition` | Triggering decision, required only for `conditional` rows and forbidden otherwise. |
-| `mode` | Required verification method from the ladder below. Changing it requires owner approval. |
+| `mode` | Omit on a row with `tests`, where it means `automated`. Otherwise write the method explicitly, including for a planned row or automated command. Changing the method requires owner approval. |
 | `mode_reason` | Required for `review` and `manual`, forbidden otherwise. Explain in one sentence why no higher level works. |
 | `lane` | `pr` for routine checks, `linux+macos` for evidence on both OSes, `macos` for a Mac-specific check, or `external` for a dedicated run. A platform lane can also carry an external evidence contract. |
 | `tests` | Exact nextest keys such as `{ binary = "deve", test = "module::function" }`. Use `package` for library unit tests (even when the library has a different name), `package::bin/name` for binary unit tests and `package::target` for integration tests. Top-level tests use the function name alone. The binary's short name must be unique in the workspace, so a package whose library and binary share a name must rename one before either is bound. Every listed key is required when the binding applies. |
@@ -53,7 +60,8 @@ the following fields.
 | `control` | Optional `{ spec = "...", quote = "..." }` pointing to a negative control listed in a governing work item. Both fields are mandatory. The row’s anchor rules apply. |
 | `legacy` | Optional legacy `requirement_id` or `case_id` values for clearly overlapping behavior. A reference only addresses the overlap described in the row. P8 records the dispositions of the legacy cases. |
 
-Lists must have distinct entries and, except for `closed`, be non-empty. A required
+Write a one-element array on one line. Lists must have distinct entries
+and, except for `closed`, be non-empty. A required
 row takes either `tests` or `external`. A planned row omits `tests` and may
 describe its future external evidence. A conditional row may describe either
 binding and states the decision that activates it. Only automated rows outside
@@ -64,9 +72,10 @@ dependency graph check can declare `inputs = ["Cargo.lock"]` since all
 member manifests are always included. A build declares its package.
 For a script, declare the script itself and any files or packages it reads.
 
-External artifact paths must be unique across rows, start with `target/acceptance/`, use forward slashes and allow only
+External artifact paths must be unique across rows, start with `evidence/`, use forward slashes and allow only
 `{source_sha}` and `{os}` substitutions. Empty, `.` and `..` components are
-invalid. Every contract requires `source_sha`, `toolchain` and `os`. Gates also
+invalid. The first component after `evidence/` cannot be `nextest` or `concurrent`.
+Every contract requires `source_sha`, `toolchain` and `os`. Gates also
 require `verdict`. Agent evidence names two independent reviewers and their
 individual decisions in `reviewer_1`, `verdict_1`, `reviewer_2` and `verdict_2`.
 The gate verdict records the final decision. Both `review` and `manual`
@@ -85,12 +94,36 @@ add a separate row anchored to the clause for the full assertion.
 Other external contracts still require separate evidence. Closing a work item
 requires checking the actual evidence, including every observation.
 
+### Converting an older matrix (D89 and D99)
+
+Keep the pre-conversion matrix for comparison. With Python 3.11 or newer,
+run `python3 -I scripts/compact-flows.py --evidence --write docs/acceptance/flows.toml`
+on the merged file. Without `--write` this prints a preview. A second run
+leaves the bytes unchanged. Unsupported edits to the old layout stop
+conversion before replacement. Run
+`python3 -I scripts/compare-flows.py --evidence OLD.toml docs/acceptance/flows.toml`
+and lint. The independent comparison checks the declarations, row order,
+field types and values, including quotes, controls, commands and test keys.
+The separate `--evidence` option on both scripts changes only the artifact
+prefix from `target/acceptance/` to `evidence/` alongside the D89 edits.
+Omit it on both scripts to keep the previous prefix when integrating D89 alone.
+The inventory stays manual. Exercise refusal and equality controls with
+`python3 -I tools/acceptance/tests/conversion.py`.
+
 ### Obligations
 
-The optional top-level `obligations` array checks coverage from the
-specification back to the rows. Omit it to turn this check off. Each entry
-is a table with `spec`, `kind`, an optional row `surface` and only the
-additional field required by its kind. Unknown fields are findings.
+The top-level `obligations` array checks coverage from the specification
+back to the rows. Each entry is a table with `spec`, `kind`, an optional
+row `surface` and only the additional field required by its kind. Unknown
+fields are findings.
+
+D89 requires seven sources in `docs/acceptance/flows.toml`, including when
+selected by an explicit path. These are the P6 wire methods, pushes,
+errors and endpoint start codes, the model's code literals, the Phase 2
+gate map and the P6 scope table. Lint names each missing source with
+`missing_obligation_source`. The document, anchor, extractor, column or
+prefix and allowed surface set must match. Their order is immaterial.
+Independent fixture matrices can declare their own sources or omit them.
 
 | Kind | Source and keys |
 | --- | --- |
@@ -290,11 +323,16 @@ pass because the snapshots agree. Restoring that file later does not
 invalidate the retry's fingerprint. Resolve the original finding before
 retrying and avoid concurrent edits during verification.
 
-For publication, `target/` means the target directory reported by Cargo,
-including a custom directory or a symlinked target. The rest of the path
-expands `{source_sha}` and `{os}`. Choose a dedicated output outside the
-inputs. The tool rejects redirections below the target root and tracked
-destinations. Only an intact artifact from the same row may be replaced,
+All worktrees share `<git common dir>/deve/evidence/` (D99). Resolve the
+common directory with `git rev-parse --path-format=absolute --git-common-dir`.
+The suffix after `evidence/` expands `{source_sha}` and `{os}`. Cargo's target
+directory has no effect. The tool rejects redirected or tracked destinations.
+A check with commands reserves the normal paths with a nonblocking file lock
+until it finishes publication. An overlapping command check uses the same
+suffix under a fresh `evidence/concurrent/<pid>-<ns>/` instead. Its row output
+names that path and the success record cites the actual file. The short
+ledger lock still serializes publication and revocation in either case.
+Only an intact artifact from the same row may be replaced,
 including a previous failure. Missing or incomplete fields on exit 0 replace
 an earlier pass with a `BLOCKED` artifact for this attempt. A publication
 failure blocks that row, revokes its success and leaves other rows eligible
@@ -367,7 +405,13 @@ hit. The binary ID must exist, its short name must be unique and its named
 tests must be present. Only `heavy = true` rows can bind ignored tests. They
 use `--release --run-ignored all`. A heavy group skips release discovery when
 every selected row has a valid hit. Any miss triggers discovery for that
-group. The nextest version is checked even on hits. With `--skip-heavy`
+group. When every selected binary, hits included, names a unique enabled
+workspace integration target, discovery and execution both pass the same
+sorted `--test` names. Units, collisions, missing or disabled targets, required
+features, wrong owners and uncertain names keep full discovery for the group.
+Both paths keep `--workspace` for feature unification. The listed ID,
+package, integration target name and kind must agree with the binding.
+The nextest version is checked even on hits. With `--skip-heavy`
 they report `SKIPPED (--skip-heavy)` without discovery or execution.
 
 Missing, renamed, ignored, compiled-out or ambiguous bindings block their
@@ -381,7 +425,7 @@ reuse or execution. Any `on-timeout` setting is forbidden, as are explicit
 `leak-timeout.result = "pass"`, `flaky-result = "pass"` and
 `junit.flaky-fail-status = "success"`. The tool also rejects `run-extra-args`
 that can bypass the selected test through libtest help, listing or filtering.
-A fresh directory under Cargo's `target/nextest/acceptance-*/` holds the
+A fresh `evidence/nextest/acceptance-<pid>-<ns>/` directory holds the
 configuration and `report.xml`. The report must be fresh, match the generated
 name and nextest run UUID, and contain the exact expected set once each.
 An incomplete or mismatched report blocks the group. A failed test gives its
@@ -399,7 +443,11 @@ Each SHA-256 fingerprint covers the following inputs.
   path dependency or a local `[patch]` path blocks verification.
 - Every workspace member's manifest, the root manifest and lockfile,
   `rust-toolchain.toml`, the tool's manifest and lockfile and the row's
-  declared files. Command directories include tracked and non-ignored
+  declared files. The fingerprint for a Rust test includes the workspace
+  owners and kinds of targets sharing its short name. Unit tests conservatively
+  cover all short names in their package. An implicitly discovered target
+  can make a name ambiguous without changing any manifest.
+  Command directories include tracked and non-ignored
   untracked files recursively. Command file digests include Unix execute bits. Member manifests matter because Cargo can unify features.
 - The row's original TOML from its header to the next row or EOF, its own
   literal command or sorted test features and profile, OS, architecture, nextest version and
@@ -430,7 +478,10 @@ Each SHA-256 fingerprint covers the following inputs.
   appears, so use a fresh target directory for a guaranteed rebuild.
 
 Sorted names are length-framed and paired with fixed-size digests. After
-classifying tests and commands, the tool checks the inputs again per row. Changed
+classifying tests and commands, the tool compares the entire matrix with
+the bytes it linted. Any difference blocks passing results, including for a
+single selected row. Across separate invocations only the bound row's text
+enters its fingerprint. The tool checks the remaining inputs again per row. Changed
 inputs are named and prevent a pass for the affected rows. Failures keep
 their test diagnostics. An unrelated dirty-state change does not block reuse.
 Only the post-run comparison can exempt a newly created or modified
@@ -453,17 +504,20 @@ report each passing row can publish even if a different row failed. Each
 record is published by temporary file and rename. A shared ledger failure blocks
 the run. Records include
 the origin, environment, fingerprint, JUnit or command artifact path
-and SHA-256, Unix time in nanoseconds and a checksum. A command hit requires
-the original artifact digest. A run with another fingerprint at the same
+and SHA-256, Unix time in nanoseconds and a checksum. Reuse requires the
+evidence type bound by the row and the original digest. During one check
+the tool reads a shared JUnit report once, comparing its actual SHA-256
+with each record independently. Only commands can supersede an artifact.
+A command run with another fingerprint at the same
 artifact path supersedes that evidence and forces a miss. Retention keeps the
 newest eight records per row and the newest eight marked, completed report
-directories per target plus those referenced by retained records.
-An unreferenced, incomplete report directory older than this check is
-pruned once no running check holds its ownership lock.
-A different environment is a miss, and so is a record whose cited report or
-command artifact no longer exists, for example because its worktree was
-removed (D95): the row runs again. A malformed or inconsistent record,
-including one whose command artifact holds something else, is `INVALID`. The
+directories per repository plus those referenced by retained records.
+Pruning skips live ownership locks and reports completed since this check
+started. It also reclaims abandoned, unreferenced runs with a matching
+configuration that predate this check. These rules cover linked worktrees.
+A different environment or missing evidence file causes a miss and
+another run (D95). A malformed or inconsistent record,
+including a changed JUnit report or a mismatched evidence type, is `INVALID`. The
 row runs and the finding keeps the command red. Replace it with a successful
 `--no-reuse` run.
 
@@ -473,8 +527,9 @@ Cargo can reuse a stale binary when source mtimes were backdated. Content
 hashing and `--no-reuse` alone cannot force a rebuild. **At phase exit use a
 fresh `CARGO_TARGET_DIR` and `check --no-reuse` on one SHA**, including
 all heavy rows. Do the same after restoring files with old timestamps.
-When the run has ended, delete Cargo's folders in that directory and keep
-its `acceptance/` and `nextest/`, which the ledger's records cite (D99).
+When the run has ended, delete only Cargo's own build folders (D99).
+Keep all reports and logs, including earlier `target/acceptance/` and
+`target/nextest/` evidence. The tool neither migrates nor consults those files.
 Reuse assumes deterministic tests and commands. Dynamic environment reads outside the
 tracked namespaces, ignored source files, undeclared external data and
 changes to interpreters, tools or wrappers at unchanged paths are outside the fingerprint.

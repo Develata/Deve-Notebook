@@ -121,12 +121,14 @@ run() {
     commit=$(jq -er .commit "$dir/run.json")
     repo=$(jq -er .repo "$dir/run.json")
     image=$name:arm64
-    evidence=$repo/target/acceptance/$commit/p6
     local publishable=no
     [[ $mode != full || $MEMORY != "$wire_memory" || $PEAK_LINE != "$wire_peak_line" ]] \
         || publishable=yes
-    [[ $publishable != yes ]] || refuse_published "$evidence" "$row"
-    [[ $publishable != yes ]] || refuse_published "$evidence/linux" "$joint"
+    if [[ $publishable = yes ]]; then
+        evidence=$(evidence_dir "$repo" "$commit" p6)
+        refuse_published "$evidence" "$row"
+        refuse_published "$evidence/linux" "$joint"
+    fi
     owner_sha=$(on_volume "$image" sha256sum /usr/local/bin/key_evidence | cut -d' ' -f1)
     # The host takes CPUs 0 and 1: the driver needs others.
     cpus=$("${docker_cmd[@]}" info --format '{{.NCPU}}')

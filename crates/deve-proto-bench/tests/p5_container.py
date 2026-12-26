@@ -120,7 +120,7 @@ class Container(unittest.TestCase):
         self.root = Path(work.name).resolve()
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        for tool in ["awk", "cat", "cp", "date", "dirname", "grep", "jq", "mkdir", "mktemp", "mv", "sed"]:
+        for tool in ["awk", "cat", "cp", "date", "dirname", "git", "grep", "jq", "mkdir", "mktemp", "mv", "sed"]:
             (self.bin / tool).symlink_to(shutil.which(tool))
         self.exe("docker", DOCKER)
         self.exe("sleep", "#!/bin/sh\nexec /bin/sleep 0.05\n")
@@ -130,16 +130,21 @@ class Container(unittest.TestCase):
         self.dir = self.root / "run dir"
         self.dir.mkdir()
         (self.dir / "ready").touch()
-        data = dict(repo=str(self.root), commit=COMMIT, name="p5-1-2")
+        self.repo = self.root / "linked checkout"
+        subprocess.run(["git", "init", "-q", "--template=", self.root], check=True, timeout=15)
+        subprocess.run(["git", "-C", self.root, "worktree", "add", "-q", "--orphan",
+                        "-b", "test", self.repo], check=True, timeout=15)
+        data = dict(repo=str(self.repo), commit=COMMIT, name="p5-1-2")
         (self.dir / "run.json").write_text(json.dumps(data))
         (self.dir / "setup.json").write_text(json.dumps(dict(content_digest=FRAMES)))
-        self.evidence = self.root / "target/acceptance" / COMMIT / "p5"
+        self.evidence = self.root / ".git/deve/evidence" / COMMIT / "p5"
         self.result = self.evidence / "nv1.json"
         self.writer, self.load = "a" * 64, "b" * 64
         self.env = dict(PATH=str(self.bin), P2D_AC_POWER="yes", P2D_NO_POWER_AUTOMATION="yes",
                         writer=self.writer, load=self.load, P5_MEMORY=MEMORY, PYTHONDONTWRITEBYTECODE="1")
         (self.root / "dump").write_text(DUMP)
         (self.root / "left").touch()
+        (self.root / "calls").touch()
 
     def exe(self, tool, source):
         path = self.bin / tool
@@ -238,8 +243,40 @@ class Container(unittest.TestCase):
             path.unlink()
         self.assertNotIn("create ", self.calls)
 
+    def test_redirected_publication(self):
+        (self.root / "dir").mkdir()
+        (self.root / "alias").symlink_to("dir", target_is_directory=True)
+        self.assertNotEqual(self.common("refuse_published alias nv1").returncode, 0)
+        self.assertNotEqual(self.common("publish alias/nested nv1 dump").returncode, 0)
+        self.assertFalse(list((self.root / "dir").iterdir()))
+
+    def test_no_fallback_or_redirect(self):
+        old = self.repo / "target/acceptance" / COMMIT / "p5"
+        old.mkdir(parents=True)
+        self.evidence.parent.mkdir(parents=True)
+        self.evidence.symlink_to(old, target_is_directory=True)
+        self.assertNotEqual(self.runner().returncode, 0)
+        self.assertNotIn("create ", self.calls)
+        self.assertFalse(list(old.iterdir()))
+        self.evidence.unlink()
+        self.evidence.parent.rename(self.root / "saved")
+        self.evidence.parent.symlink_to(self.root / "saved", target_is_directory=True)
+        self.assertNotEqual(self.common(f"evidence_dir . {COMMIT} p5").returncode, 0)
+        self.evidence.parent.unlink()
+        (self.bin / "git").unlink()
+        self.assertNotEqual(self.runner().returncode, 0)
+        self.assertNotIn("create ", self.calls)
+        self.assertFalse(list(old.iterdir()))
+        self.assertFalse(self.evidence.exists())
+        self.exe("git", "#!/bin/sh\nprintf 'relative\\n'\n")
+        self.assertNotEqual(self.common("evidence_dir . c1 p6").returncode, 0)
+
     def test_full(self):
+        old = self.repo / "target/acceptance" / COMMIT / "p5/nv1.json"
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b"legacy")
         run = self.runner()
+        self.assertEqual(old.read_bytes(), b"legacy")
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(self.result.read_bytes(), (self.root / "actual").read_bytes())
         self.assertFalse(self.result.with_suffix(".json.part").exists())

@@ -67,7 +67,7 @@ pub struct Row {
     #[serde(default)]
     kind: Kind,
     state: String,
-    mode: String,
+    mode: Option<String>,
     lane: String,
     #[serde(default)]
     pub tests: Vec<Key>,
@@ -98,7 +98,7 @@ impl Row {
             .as_ref()?
             .command
             .as_deref()
-            .filter(|_| self.mode == "automated" && self.lane != "external")
+            .filter(|_| self.mode.as_deref() == Some("automated") && self.lane != "external")
     }
 
     pub fn required(&self) -> bool {
@@ -170,8 +170,10 @@ fn inactive(row: &Row, explicit: bool) -> Option<String> {
         Some(format!("lane {} requires separate evidence", row.lane))
     } else if !row.required() && !(explicit && row.state == "planned" && row.command().is_some()) {
         Some(format!("{} ({})", row.state, row.lane))
-    } else if row.mode != "automated" {
-        Some(format!("{} judgment required", row.mode))
+    } else if let Some(mode) = &row.mode
+        && mode != "automated"
+    {
+        Some(format!("{mode} judgment required"))
     } else {
         None
     }
@@ -340,12 +342,20 @@ pub fn inspect(
             groups.entry(row.build()).or_default().push(job);
         }
     }
+    let (command_dir, _claim) = if commands.is_empty() {
+        (ledger.evidence.clone(), None)
+    } else {
+        ledger.command_dir()?
+    };
     let mut completed = Vec::new();
-    let context = Execution {
+    let mut context = Execution {
         started,
         root,
-        target: &ws.target,
-        ledger: &ledger,
+        input,
+        rows: &rows,
+        workspace: ws,
+        command_dir: &command_dir,
+        ledger,
         source: &source,
         no_reuse: opts.no_reuse,
     };
@@ -402,8 +412,11 @@ impl Outcome {
 struct Execution<'a> {
     started: SystemTime,
     root: &'a Path,
-    target: &'a Path,
-    ledger: &'a Ledger,
+    input: &'a str,
+    rows: &'a [Row],
+    workspace: &'a Workspace<'a>,
+    ledger: Ledger,
+    command_dir: &'a Path,
     source: &'a Source,
     no_reuse: bool,
 }
@@ -416,17 +429,18 @@ impl Execution<'_> {
         report: &mut Report,
     ) -> Result<()> {
         let root = self.root;
-        let current = parse(&fs::read_to_string(path)?)?;
-        let mut after = Workspace::load(root, &current)?;
+        // Selection and lint depend on the entire matrix. Keep this check
+        // out of the stored key so unrelated edits between runs stay local.
+        if fs::read(path)? != self.input.as_bytes() {
+            return Err("input changed during check: matrix".into());
+        }
+        let mut after = Workspace::load(root, self.rows)?;
         let now = Source::read(root)?;
         for (jobs, _) in completed.iter_mut() {
             for job in jobs {
-                let changed = match current.iter().find(|row| row.id == job.row.id) {
-                    None => Some("matrix row removed".to_owned()),
-                    Some(row) => match after.fingerprint(row, &now) {
-                        Ok(fp) => job.before.changed(&fp, &after, row),
-                        Err(e) => Some(e.to_string()),
-                    },
+                let changed = match after.fingerprint(job.row, &now) {
+                    Ok(fp) => job.before.changed(&fp, &after, job.row),
+                    Err(e) => Some(e.to_string()),
                 };
                 if let Some(name) = changed {
                     let reason = format!("input changed during check: {name}");
@@ -451,7 +465,7 @@ impl Execution<'_> {
         let Self {
             root,
             source,
-            ledger,
+            ref ledger,
             ..
         } = *self;
         if let Err(error) = self.recheck_inputs(path, completed, report) {
@@ -480,7 +494,9 @@ impl Execution<'_> {
                 {
                     command.verdict = "BLOCKED";
                     let external = job.row.external.as_ref().unwrap();
-                    if let Err(e) = command.publish(root, self.target, id, external, source, fp) {
+                    if let Err(e) =
+                        command.publish(root, self.command_dir, id, external, source, fp)
+                    {
                         report.add(
                             "environment",
                             id,
@@ -505,7 +521,7 @@ impl Execution<'_> {
         let Self {
             root,
             source,
-            ledger,
+            ref ledger,
             ..
         } = *self;
         // Always revoke the fingerprint captured before execution, including
@@ -522,8 +538,17 @@ impl Execution<'_> {
                 let evidence = if let Some(command) = &mut job.command {
                     command.verdict = job.result.status;
                     let external = job.row.external.as_ref().unwrap();
-                    match command.publish(root, self.target, &job.row.id, external, source, fp) {
-                        Ok((path, sha)) => Evidence::Command(path, sha),
+                    match command.publish(root, self.command_dir, &job.row.id, external, source, fp)
+                    {
+                        Ok((path, sha)) => {
+                            if self.command_dir != ledger.evidence {
+                                let suffix = path.strip_prefix(&ledger.evidence)?;
+                                job.result
+                                    .reason
+                                    .push_str(&format!(", evidence/{}", suffix.display()));
+                            }
+                            Evidence::Command(path, sha)
+                        }
                         Err(error) => {
                             let reason = format!("command evidence failed: {error}");
                             report.add("environment", &job.row.id, &reason);
@@ -549,10 +574,10 @@ impl Execution<'_> {
         for run in completed.iter().filter_map(|(_, run)| run.as_ref()) {
             fs::write(run.path.with_file_name(".completed"), b"deve-acceptance")?;
         }
-        nextest::prune(self.target, self.started, &ledger.reports()?)
+        nextest::prune(&ledger.evidence, self.started, &ledger.reports()?)
     }
 
-    fn lookup(&self, jobs: &mut [Job], report: &mut Report) -> Result<()> {
+    fn lookup(&mut self, jobs: &mut [Job], report: &mut Report) -> Result<()> {
         if !self.no_reuse {
             let _lock = self.ledger.lock()?;
             for Job { row, result, .. } in jobs.iter_mut() {
@@ -563,11 +588,10 @@ impl Execution<'_> {
                 {
                     continue;
                 }
-                match self.ledger.read(
-                    &row.id,
-                    result.fingerprint.as_deref().unwrap(),
-                    self.source,
-                )? {
+                match self
+                    .ledger
+                    .read(row, result.fingerprint.as_deref().unwrap(), self.source)?
+                {
                     Lookup::Hit(origin, dirty) => {
                         result.resolved = true;
                         result.status = "REUSED PASS";
@@ -591,7 +615,7 @@ impl Execution<'_> {
         Ok(())
     }
 
-    fn execute_commands(&self, jobs: &mut [Job], report: &mut Report) -> Result<()> {
+    fn execute_commands(&mut self, jobs: &mut [Job], report: &mut Report) -> Result<()> {
         self.lookup(jobs, report)?;
         for job in jobs {
             let result = &mut job.result;
@@ -643,15 +667,27 @@ impl Execution<'_> {
     }
 
     fn execute(
-        &self,
+        &mut self,
         build: &Build,
         jobs: &mut Vec<Job>,
         report: &mut Report,
     ) -> Result<Option<nextest::Run>> {
         nextest::check_version(self.root)?;
         self.lookup(jobs, report)?;
-        if !build.heavy || jobs.iter().any(|job| job.result.origin.is_none()) {
-            let list = nextest::discover(self.root, build)?;
+        if build.heavy && jobs.iter().all(|job| job.result.origin.is_some()) {
+            return Ok(None);
+        }
+        let targets = if build.heavy {
+            let binaries = jobs
+                .iter()
+                .flat_map(|job| &job.row.tests)
+                .map(|key| key.binary.as_str());
+            self.workspace.release_targets(binaries).unwrap_or_default()
+        } else {
+            BTreeSet::new()
+        };
+        {
+            let list = nextest::discover(self.root, build, &targets)?;
             jobs.retain_mut(|job| {
                 let issues = job
                     .row
@@ -679,7 +715,13 @@ impl Execution<'_> {
             for job in jobs.iter_mut() {
                 job.executed = job.row.tests.iter().any(|key| pending.contains(key));
             }
-            Some(nextest::run(self.root, self.target, build, &pending)?)
+            Some(nextest::run(
+                self.root,
+                &self.ledger.evidence,
+                build,
+                &targets,
+                &pending,
+            )?)
         };
         for Job { row, result, .. } in jobs {
             if let Some(run) = &run

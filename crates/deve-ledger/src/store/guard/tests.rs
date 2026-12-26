@@ -319,6 +319,8 @@ struct KeptFile {
     bytes: Mutex<Vec<u8>>,
     reads_fail: AtomicBool,
     fail_at: Mutex<Option<u8>>,
+    /// A path, and for each read since then whether a file had that name.
+    watched: Mutex<Option<(PathBuf, Vec<bool>)>>,
 }
 impl Kept {
     fn flags(&self) -> u8 {
@@ -337,6 +339,9 @@ impl StorageBackend for Kept {
         Ok(self.0.bytes.lock().unwrap().len() as u64)
     }
     fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), BackendError> {
+        if let Some((path, reads)) = &mut *self.0.watched.lock().unwrap() {
+            reads.push(path.is_file());
+        }
         if self.0.reads_fail.load(Ordering::Relaxed) {
             return Err(io::Error::from_raw_os_error(5).into());
         }
@@ -456,6 +461,7 @@ fn a_table_that_no_sound_close_left_is_compared_before_it_is_removed() {
                 assert!(guard().is_ok());
                 fs::write(&table, &left).unwrap();
             } else {
+                *disk.0.watched.lock().unwrap() = Some((table.clone(), vec![]));
                 assert!(
                     matches!(
                         guard(),
@@ -464,6 +470,12 @@ fn a_table_that_no_sound_close_left_is_compared_before_it_is_removed() {
                     "{end:?}: block {block}"
                 );
                 assert_eq!(fs::read(&table).unwrap(), left);
+                // A kill during the comparison must not cost the table, so
+                // it has its name all the time, not only before and after.
+                let (_, reads) = disk.0.watched.lock().unwrap().take().unwrap();
+                // The header, then the chunks up to that of the block.
+                assert_eq!(reads.len(), 2 + block / CHUNK);
+                assert!(reads.iter().all(|named| *named), "{end:?}: {reads:?}");
             }
             disk.flip(block);
         }
