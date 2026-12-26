@@ -342,7 +342,7 @@ It begins when a `Changed` does not start at the editor's head, or does not fit 
 
 1. At most one edit is with the host.
 2. Changes that arrive while it is in flight are composed into `H` and **not shown**.
-3. When it ends, everything known is applied at once. If an answer includes it, the text becomes the host's text `T`. If not, the text becomes `S∘H`.
+3. When it ends, everything known is applied at once. If an answer includes it, the text becomes the host's text `T`. If not, the text becomes `S∘H`. Under a pressed pointer, what others changed can wait longer (rule 7).
 4. The queue is carried over that step, and the next edit is submitted against the new revision.
 5. Where the queue and a foreign insertion meet in the same gap, **the queue's text goes first**. A replacement keeps the place of what it replaces, on both sides: what others inserted directly before a word that the queue replaces stays before it, as in the ledger ([S2](2-s2.md) §2.2: `bc → Z` in `LXbcYR` gives `LXZYR`). Text the queue deletes stays deleted, except for what others inserted inside it, which survives.
 6. With nothing in flight, a change is shown when it arrives, by the same steps 4 and 5.
@@ -392,14 +392,14 @@ Text that moves under a pressed pointer makes the user select something else. So
 - **What waits:** the text of others in a `Changed`, in an answer to the user's own edit and in a `Snapshot`. An undo or a redo of the user that is answered meanwhile shows at the release too, because one report has it and the changes of others together. The caret then stays where the press put it.
 - **What does not wait:**
   - **An answer.** The edit is settled at once: it is not marked as pending any more, it can be undone, and the next backup does not have it. Its text goes into `S`, and `H` becomes the way from there on.
-  - **An edit that can leave.** It is submitted against a text of the host, and that must be the text on screen. So `H` shows first, before the release. This is the one case in which others' changes show early. It needs a second batch that was typed before the press, a batch that ends during it, access that comes back, or a refusal with `Again`.
+  - **An edit that can leave.** It is submitted against a text of the host, and that must be the text on screen. So `H` shows first, before the release. This is the one case in which others' changes show early. It needs a second batch that was typed before the press, a batch that ends during it, access that comes back, or a refusal with `Again`. If others have done all of the edit already, it is dropped then and nothing is submitted.
   - **A text that leaves the view:** `Refused`, `Unknown`, `ReadOnly` and `Closed` act at once, and the drafts are there.
   - **Backups.** They look at the user's text and the clock and not at the pointer.
   - **`Resync`,** and the end of a gap. The snapshot is taken in when it comes and only its text waits, so the time for a snapshot is over then.
-- **When it shows.** In the next `tick` or `take`, never in a command of the user: its places were read from the screen as it was. After a release `next_call` is now, and otherwise the end of the 10 seconds.
+- **When it shows.** In the next `tick` or `take`, or when the user gives an edit up. Never in a command that names a place or changes the text: its places were read from the screen as it was. After a release `next_call` is now, and otherwise the end of the 10 seconds.
 - **What was held and does not fit** is found when it is to show, as behind an edit in flight, and is a gap then.
 
-**Why the edit is not submitted against the head instead,** with its places carried over `H`, so that nothing had to show early. The screen and the ledger could then have two orders. The text is `abc`, others delete the `b`, and the user's `x` behind the `b` is submitted in the text `ac`. There it goes right behind the `a`. If the `b` is restored before anything shows, the host has `axbc` and the screen `abxc`. Claim 1 would be wrong, and the report would not fit.
+**Why the edit is not submitted against the head instead,** with its places carried over `H`, so that nothing had to show early. The screen and the ledger could then have two orders. The text is `abc`, others delete the `b`, and the user's `x` behind the `b` is submitted in the text `ac`. By the ledger's rule ([1a-semantics](1a-semantics.md)) it goes right behind the `a` there, before the deleted `b`. That was read and not tried with the ledger. That such a report does not fit was tried with this crate. If the `b` is restored before anything shows, the host has `axbc` and the screen `abxc`. Claim 1 would be wrong.
 
 **What a host sees.** A host without a layout sees nothing of this. One that uses the pointer has two things to do. After every call, `release_pointer` included, it asks `next_call` and calls `tick` when that says so. And it takes the step that `tick` returns like the one of `take`. It sends its events as they come and holds back nothing by itself. The base of a `Submit` is still the last revision that the editor took in. `revisions()` can give two numbers with nothing in flight, and `confirmed()` can then be a text that the host never had.
 
