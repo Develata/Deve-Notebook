@@ -1200,6 +1200,81 @@ fn a_dropped_wait_offers_nothing_that_was_staged() {
     });
 }
 
+/// An ACK inside event_or ignores stop until the host replies. The caller
+/// can see its own deadline start, even after an arbitrarily long idle wait.
+#[test]
+fn the_call_clock_times_an_internal_ack_but_never_an_idle_wait() {
+    run(async {
+        for fatal in [false, true] {
+            let (near, far) = tokio::io::duplex(64 * 1024);
+            let server = tokio::spawn(scripted(far, move |call| {
+                let value: serde_json::Value = serde_json::from_str(call).unwrap();
+                let result =
+                    |r: &Reply<'_>| Outgoing::Result(value["id"].as_str().unwrap(), r).to_json();
+                match value["method"].as_str().unwrap() {
+                    "hello" => vec![result(&greeting())],
+                    "stream.open" => vec![
+                        result(&Reply::StreamOpen(Subscription {
+                            subscription: 1,
+                            window_bytes: WINDOW,
+                        })),
+                        Outgoing::Push(&Push::SnapshotBegin(SnapshotBegin {
+                            subscription: 1,
+                            message: 1,
+                            version: version(1, false),
+                        }))
+                        .to_json(),
+                    ],
+                    "stream.ack" if fatal => vec![
+                        Outgoing::Error(
+                            value["id"].as_str(),
+                            &Error::StoreStopped(StopCause {
+                                cause: ErrorCode::StoreCorrupt,
+                            }),
+                        )
+                        .to_json(),
+                    ],
+                    "stream.ack" => vec![],
+                    _ => panic!("unexpected call"),
+                }
+            }));
+            let mut client = Client::connect(near, &HostLimits::default(), REPO, instance())
+                .await
+                .unwrap();
+            let clock = client.call_clock();
+            client.call(&hello()).await.unwrap();
+            assert!(
+                client
+                    .event_or(time::sleep(Duration::from_secs(15)))
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(clock.since(), None);
+            client.call(&open()).await.unwrap();
+            assert_eq!(clock.since(), None);
+            let start = time::Instant::now();
+            let mut next = Box::pin(client.event_or(time::sleep(Duration::from_secs(1))));
+            let waited = time::timeout(Duration::from_secs(10), &mut next).await;
+            if fatal {
+                assert!(
+                    matches!(
+                        waited,
+                        Ok(Err(Failure::Acknowledgement(ErrorCode::StoreCorrupt)))
+                    ),
+                    "{waited:?}"
+                );
+            } else {
+                assert!(waited.is_err());
+                assert_eq!(clock.since(), Some(start));
+            }
+            drop(next);
+            assert_eq!(clock.since(), None);
+            server.abort();
+        }
+    });
+}
+
 /// A commit of no visible change.
 fn end(message: u64, parts: u32) -> Push<'static> {
     Push::CommitEnd(CommitEnd {

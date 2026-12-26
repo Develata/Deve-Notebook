@@ -5,13 +5,39 @@ use crate::{
     parts::UploadPlan,
     transport::{self, Socket},
 };
-use std::pin::pin;
+use std::{
+    pin::pin,
+    sync::{Arc, Mutex},
+};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::time::Instant;
+
+/// A read-only clock for the single outstanding call, including each
+/// acknowledgement inside [Client::event_or] and each part of an upload.
+#[derive(Clone, Default)]
+pub struct CallClock(Arc<Mutex<Option<Instant>>>);
+
+impl CallClock {
+    /// When the current call started. Poll the call before reading this.
+    /// A wait for a push by itself has no start.
+    pub fn since(&self) -> Option<Instant> {
+        *self.0.lock().unwrap()
+    }
+}
+
+struct Timed<'a>(&'a Mutex<Option<Instant>>);
+
+impl Drop for Timed<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap() = None;
+    }
+}
 
 /// Client over an already connected byte stream. Cancelling a call
 /// abandons the socket, since the request may already be on the wire.
 pub struct Client<S> {
     socket: Option<Socket<S>>,
+    clock: Option<CallClock>,
     session: Session,
     text: Option<transport::Text>,
 }
@@ -29,6 +55,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         let socket = Socket::upgrade(io, limits, false).await?;
         Ok(Self {
             socket: Some(socket),
+            clock: None,
             session: Session {
                 local_max: limits.wire.message_bytes as usize,
                 subscriptions: limits.subscriptions as usize,
@@ -37,6 +64,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             text: None,
         })
     }
+    /// Observe round trips even while the driver is mutably borrowed.
+    pub fn call_clock(&mut self) -> CallClock {
+        self.clock.get_or_insert_default().clone()
+    }
+
     /// The host's own key, known since hello.
     pub fn host_key(&self) -> Option<SignerKey> {
         self.session.host_key()
@@ -69,6 +101,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     }
     async fn round(&mut self, payload: String) -> Result<Response<'_>, Failure> {
         let mut socket = self.socket.take().ok_or(Failure::State)?;
+        let _timed = self.clock.as_ref().map(|clock| {
+            *clock.0.lock().unwrap() = Some(Instant::now());
+            Timed(&clock.0)
+        });
         self.text = None;
         let mut text = socket.exchange(payload).await?;
         while self.session.staged(&text)? {
@@ -132,9 +168,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                     consumed_message,
                     applied_cursor: None,
                 });
-                if let Response::Error(_) = self.call(&ack).await? {
+                if let Response::Error(error) = self.call(&ack).await? {
+                    // An internal acknowledgement must not hide a fatal
+                    // answer from the caller's recovery policy.
+                    let code = match error {
+                        Error::StoreStopped(stop) => stop.cause,
+                        other => other.code(),
+                    };
                     self.socket = None;
                     self.session.close();
+                    if ends(Ok((code, None))).is_some() {
+                        return Err(Failure::Acknowledgement(code));
+                    }
                     return Err(Failure::Protocol);
                 }
                 continue;
