@@ -10,8 +10,8 @@ use std::{
     os::unix::net::{UnixListener, UnixStream},
     path::Path,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
     time::Instant,
@@ -21,6 +21,9 @@ use std::{
 pub enum Fate {
     /// The host gets it, and the client the host's answer.
     Pass,
+    /// Forward it and count all host bytes from here to EOF, including
+    /// any incomplete reply. Arm only once per connection.
+    Count(Arc<AtomicUsize>),
     /// Nobody gets it, and the client no answer.
     Hold,
     /// The host gets it and answers. The client's connection ends in place of the answer.
@@ -80,11 +83,16 @@ pub fn relay(f: &Fixture, run: &Path, fate: impl Fn(&str) -> Fate + Send + Sync 
             // Set before the host gets the message, so whatever it says next is the answer.
             let lost = Arc::new(AtomicBool::new(false));
             let losing = lost.clone();
+            let count = Arc::new(OnceLock::<Arc<AtomicUsize>>::new());
+            let counting = count.clone();
             thread::spawn(move || {
                 let (mut from, mut to) = back;
                 let mut bytes = [0; 1 << 14];
                 let mut end = Shutdown::Write;
                 while let Ok(n @ 1..) = from.read(&mut bytes) {
+                    if let Some(counter) = counting.get() {
+                        counter.fetch_add(n, Ordering::SeqCst);
+                    }
                     if losing.load(Ordering::SeqCst) {
                         end = Shutdown::Both;
                         break;
@@ -97,7 +105,7 @@ pub fn relay(f: &Fixture, run: &Path, fate: impl Fn(&str) -> Fate + Send + Sync 
             });
             // Its end is the client's, or the host's: neither is a failure of the relay.
             thread::spawn(move || {
-                let _ = forward(client, &host, &messages, &*fate, &lost);
+                let _ = forward(client, &host, &messages, &*fate, &lost, &count);
                 let _ = host.shutdown(Shutdown::Write);
             });
         }
@@ -111,6 +119,7 @@ fn forward(
     seen: &Seen,
     fate: &dyn Fn(&str) -> Fate,
     lost: &AtomicBool,
+    count: &OnceLock<Arc<AtomicUsize>>,
 ) -> std::io::Result<()> {
     let mut upgrade = Vec::new();
     while !upgrade.ends_with(b"\r\n\r\n") {
@@ -129,6 +138,10 @@ fn forward(
         seen.0.lock().unwrap().push(text.clone());
         match fate(&text) {
             Fate::Pass => host.write_all(&raw)?,
+            Fate::Count(bytes) => {
+                count.set(bytes).unwrap();
+                host.write_all(&raw)?;
+            }
             Fate::Hold => {}
             Fate::Lose => {
                 lost.store(true, Ordering::SeqCst);

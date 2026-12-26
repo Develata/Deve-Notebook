@@ -1,9 +1,11 @@
 //! One outstanding call, and the streams' staging. Invalid input is terminal.
 mod check;
 mod driver;
+mod heads;
 mod stage;
 pub use check::fingerprint;
-pub use driver::Client;
+pub use driver::{CallClock, Client};
+pub use heads::Heads;
 pub use stage::{Content, Event, Installable};
 
 use crate::limits::HostLimits;
@@ -32,9 +34,53 @@ pub enum Failure {
     /// The injected signer declined.
     #[error("session signing failed")]
     Signing,
+    /// The host stopped during an internal acknowledgement.
+    #[error("stream acknowledgement interrupted by {0:?}")]
+    Acknowledgement(ErrorCode),
     /// Socket, upgrade or timeout.
     #[error(transparent)]
     Transport(#[from] crate::transport::Error),
+}
+
+/// Did the host stop, and if so was it over damage? A closed connection
+/// without an answer is also a loss. A refusal that closes only this
+/// caller's connection (for instance a failed proof) stays a refusal.
+/// Supply the cause with `StoreStopped`.
+pub fn ends(said: Result<(ErrorCode, Option<ErrorCode>), &Failure>) -> Option<bool> {
+    use crate::transport::Error::PeerClosed;
+    use ErrorCode::StoreCorrupt;
+    match said {
+        Err(Failure::Transport(PeerClosed { reason, .. })) => Some(reason == StoreCorrupt.name()),
+        Err(Failure::Acknowledgement(code)) => Some(*code == StoreCorrupt),
+        Err(_) => Some(false),
+        Ok((code, cause)) => {
+            let why = cause.unwrap_or(code);
+            (code.disposition().connection == Connection::Closed
+                && why.disposition().close == Some(1011))
+            .then_some(why == StoreCorrupt)
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_stop_reports_its_cause_on_every_carrier() {
+    use ErrorCode::*;
+    for code in [StoreCorrupt, StoreIo, CounterOverflow] {
+        let damaged = Some(code == StoreCorrupt);
+        assert_eq!(ends(Ok((code, None))), damaged);
+        assert_eq!(ends(Ok((StoreStopped, Some(code)))), damaged);
+        let closed = crate::transport::Error::PeerClosed {
+            code: 1011,
+            reason: code.name().into(),
+        };
+        assert_eq!(ends(Err(&Failure::Transport(closed))), damaged);
+        assert_eq!(ends(Err(&Failure::Acknowledgement(code))), damaged);
+    }
+    assert_eq!(ends(Err(&Failure::Protocol)), Some(false));
+    for code in [ClockUnavailable, BadSessionProof, MessageTooLarge] {
+        assert_eq!(ends(Ok((code, None))), None);
+    }
 }
 
 /// A checked response borrowing the received JSON.

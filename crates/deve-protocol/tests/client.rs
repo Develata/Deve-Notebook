@@ -674,6 +674,7 @@ fn unix_bind_and_uploads() {
                 Response::Result(Reply::SessionBind(SessionBindResult { author: None, .. }))
             ));
             let wrong = UploadPlan::write(context().host_key, [2; 16], &req).unwrap();
+            assert!(!c.connected_to(context().repo, &context().instance));
             assert!(matches!(
                 c.upload(&wrong).await.unwrap(),
                 Response::Error(Error::CreatingKeyMismatch(_))
@@ -750,5 +751,88 @@ fn upload_progress() {
             assert!(matches!(c.upload(&plan).await, Err(Failure::Protocol)));
         };
         futures_util::future::join(server, client).await;
+    });
+}
+
+#[test]
+fn one_round_per_turn_and_no_plan_substitution() {
+    runtime().block_on(async {
+        let (io, other) = tokio::io::duplex(4096);
+        let mut limits = HostLimits::default();
+        limits.wire.part_bytes = 8;
+        limits.wire.request_bytes = 512;
+        let (tx, rx) = server::channel();
+        let (h, mut jobs) = host();
+        let permit = Admission::new(limits.clone()).unwrap().reserve().unwrap();
+        let server = tokio::spawn(server::serve(other, permit, context(), h, rx));
+        let mut c = Client::connect(io, &limits, context().repo, context().instance)
+            .await
+            .unwrap();
+        let plan = UploadPlan::frontier(&Frontier::from([OpId([5; 32])])).unwrap();
+        let other = UploadPlan::frontier(&Frontier::root()).unwrap();
+        let digest = record_checksum(&[&1u32.to_be_bytes()[..], &[5; 32]].concat());
+        assert_eq!(plan.identity(), Identity::Frontier(digest));
+        assert_eq!(plan.bytes().len(), 36);
+        let host = async {
+            let Some(Job::Open(t)) = jobs.recv().await else {
+                panic!()
+            };
+            tx.send(Completion::Opened(t, None)).unwrap();
+            let Some(Job::Call(t)) = jobs.recv().await else {
+                panic!()
+            };
+            assert_eq!(t.id(), "4"); // hello, begin, part, other document
+            let status = Reply::RequestStatus(RequestStatusResult {
+                outcome: StatusOutcome::Unknown,
+            });
+            tx.send(Completion::Answer(t.answer(Ok(&status)).ok().unwrap()))
+                .unwrap();
+            assert!(matches!(jobs.recv().await, Some(Job::Free)));
+            let Some(Job::Finish(t, p)) = jobs.recv().await else {
+                panic!()
+            };
+            assert_eq!(t.id(), "9");
+            assert_eq!(p.bytes(), plan.bytes());
+            drop(p);
+            let reply = Reply::FrontierFinish(FrontierFinishResult {
+                version: Version {
+                    count: 1,
+                    heads: Some(vec![OpId([5; 32])]),
+                    fingerprint: digest,
+                    ..version()
+                },
+            });
+            tx.send(Completion::Answer(t.answer(Ok(&reply)).ok().unwrap()))
+                .unwrap();
+            tx.send(Completion::Close(None)).unwrap();
+        };
+        let peer = async {
+            assert!(!c.connected_to(context().repo, &context().instance));
+            c.call(&hello()).await.unwrap();
+            assert!(c.connected_to(context().repo, &context().instance));
+            assert!(!c.connected_to(RepoId([0; 32]), &context().instance));
+            assert!(!c.connected_to(context().repo, &Bytes(vec![])));
+            for turn in 0..6 {
+                assert!(c.upload_step(&plan).await.unwrap().is_none());
+                if turn == 1 {
+                    assert!(matches!(c.upload_step(&other).await, Err(Failure::State)));
+                    assert!(matches!(
+                        c.call(&status()).await,
+                        Ok(Response::Result(Reply::RequestStatus(_)))
+                    ));
+                }
+            }
+            assert!(matches!(
+                c.upload_step(&plan).await,
+                Ok(Some(Response::Result(Reply::FrontierFinish(_))))
+            ));
+        };
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            futures_util::future::join(host, peer),
+        )
+        .await
+        .unwrap();
+        server.await.unwrap().unwrap();
     });
 }

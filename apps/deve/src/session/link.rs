@@ -19,9 +19,8 @@ use deve_model::{
     wire::{self, Call, ErrorCode, Signature},
 };
 use deve_protocol::{
-    client::{Failure, Response},
+    client::{Failure, Response, ends},
     parts::UploadPlan,
-    transport::Error as Transport,
 };
 use std::{io, path::Path, time::Duration};
 use tokio::time::{Instant, timeout_at};
@@ -260,7 +259,7 @@ impl Link {
     ) -> Result<Result<T, Refusal>, Missed> {
         let ends = match &answer {
             Err(failure) => ends(Err(failure)),
-            Ok(Err(refusal)) => ends(Ok(refusal)),
+            Ok(Err(refusal)) => ends(Ok((refusal.code, refusal.cause))),
             Ok(Ok(_)) => None,
         };
         let (why, damaged) = match (answer, ends) {
@@ -282,7 +281,7 @@ impl Link {
     pub fn reason(&mut self, stopped: Stopped) -> Stopped {
         let ends = match &stopped {
             Stopped::Call(CallError::Connection(failure)) => ends(Err(failure)),
-            Stopped::Call(CallError::Refused(refusal)) => ends(Ok(refusal)),
+            Stopped::Call(CallError::Refused(refusal)) => ends(Ok((refusal.code, refusal.cause))),
             _ => None,
         };
         match (ends, self.damaged.take()) {
@@ -556,23 +555,6 @@ enum Answered {
     Page(Vec<u8>),
     /// Whether the result was given.
     Given(bool),
-}
-
-/// Whether the host ends with what it said here, and then whether over damage. There is no
-/// other place that decides it.
-fn ends(said: Result<&Refusal, &Failure>) -> Option<bool> {
-    use ErrorCode::{CounterOverflow, StoreCorrupt, StoreIo, StoreStopped};
-    match said {
-        Err(Failure::Transport(Transport::PeerClosed { reason, .. })) => {
-            Some(reason == StoreCorrupt.name())
-        }
-        Err(_) => Some(false),
-        Ok(refusal) => matches!(
-            refusal.code,
-            StoreCorrupt | StoreIo | CounterOverflow | StoreStopped
-        )
-        .then(|| [Some(refusal.code), refusal.cause].contains(&Some(StoreCorrupt))),
-    }
 }
 
 fn store_corrupt() -> Refusal {

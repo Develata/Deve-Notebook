@@ -15,7 +15,7 @@ use deve_model::{
     wire::{self, At, Bytes, Call, ErrorCode, FrontierRef, Reply, Token, TreeRoot},
 };
 use deve_protocol::{
-    client::{Failure, Response, fingerprint},
+    client::{Failure, Heads, Response, fingerprint},
     parts::UploadPlan,
 };
 use std::{
@@ -282,33 +282,16 @@ fn is(version: &wire::Version, heads: &Frontier) -> bool {
 /// All heads of a version, also of one with too many to come with it: those that its
 /// fingerprint was made of.
 pub async fn heads(client: &mut Client, version: &wire::Version) -> Result<Frontier, CallError> {
-    if let Some(heads) = &version.heads {
-        return Ok(heads.iter().copied().collect());
-    }
-    let mut heads: Vec<OpId> = Vec::new();
-    let mut page = 0;
-    while heads.len() < version.count as usize {
-        let call = Call::FrontierHeads(wire::FrontierHeads {
-            frontier_ref: version.frontier_ref,
-            page,
-        });
-        let before = heads.len();
+    let limits = client.limits().ok_or(Failure::State)?;
+    let invalid = |_| CallError::Unexpected("heads of another version");
+    let mut pages = Heads::new(version, limits).map_err(invalid)?;
+    while let Some(call) = pages.call() {
         match client.call(&call).await? {
-            Response::Result(Reply::FrontierHeads(answer)) => heads.extend(answer.heads.iter()),
+            Response::Result(Reply::FrontierHeads(page)) => pages.accept(page).map_err(invalid)?,
             other => return Err(unexpected(other)),
         }
-        // So the loop ends, whatever the host answers.
-        if heads.len() == before {
-            return Err(CallError::Unexpected("a page of heads with nothing new"));
-        }
-        page += 1;
     }
-    let in_order = heads.is_sorted_by(|a, b| a < b);
-    let heads: Frontier = heads.into_iter().collect();
-    match in_order && is(version, &heads) {
-        true => Ok(heads),
-        false => Err(CallError::Unexpected("heads of another version")),
-    }
+    Ok(pages.finish().map_err(invalid)?.into_iter().collect())
 }
 
 /// A node, as the user names it.
