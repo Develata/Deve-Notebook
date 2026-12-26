@@ -31,8 +31,6 @@ impl Pen<'_> {
         visible: std::ops::Range<Units>,
         owned: std::ops::Range<Units>,
     ) {
-        // An empty range within a line would meet it.
-        let visible = if visible.is_empty() { 0..0 } else { visible };
         self.frames(laid, left, top, visible.clone());
         let place = |set: &Set| laid.lines[set.row as usize];
         let smashed = laid.smashed.iter().map(|i| &laid.sets[*i as usize]);

@@ -303,8 +303,16 @@ fn live_companion_ink_can_cross_the_window_while_its_panel_is_outside() {
 
 #[test]
 fn two_translucent_rules_are_submitted_once_in_document_order() {
-    let text =
-        "$$x\\smash{\\rule[-5em]{0.25em}{10em}}$$\n\nq\n\n$$x\\smash{\\rule[-6em]{0.45em}{12em}}$$";
+    let first = r"x\smash{\rule[-5em]{0.25em}{10em}}";
+    let second = r"x\smash{\rule[-6em]{0.45em}{12em}}";
+    let blocks = format!("$${first}$$\n\nq\n\n$${second}$$");
+    let lines = format!("${first}$\\\nq\\\n${second}$");
+    // In both the first line is above the window.
+    check_order_of_rules(&blocks, 64, 88);
+    check_order_of_rules(&lines, 40, 100);
+}
+
+fn check_order_of_rules(text: &str, height: usize, top: usize) {
     let painted = |height, dy| {
         let mut pane = open(text, height, Flow::Scroll);
         pane.settings.palette.text = [100, 20, 140, 117];
@@ -335,11 +343,11 @@ fn two_translucent_rules_are_submitted_once_in_document_order() {
     assert_eq!(expected.len(), 2);
     assert!(expected[0].0 < expected[1].0);
     assert!(expected.iter().all(|m| m.2[3] == 117));
-    let (actual, cropped) = painted(64, 88.0);
+    let (actual, cropped) = painted(height, top as f32);
     assert_eq!(actual, expected);
-    for y in 0..64 {
-        let central = |row| row * STRIDE + 80 * 4..row * STRIDE + 180 * 4;
-        assert_eq!(cropped[central(y)], full[central(88 + y)]);
+    for y in 0..height {
+        let row = |y: usize| y * STRIDE..(y + 1) * STRIDE;
+        assert_eq!(cropped[row(y)], full[row(top + y)]);
     }
 }
 

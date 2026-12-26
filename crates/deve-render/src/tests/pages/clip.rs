@@ -163,6 +163,43 @@ fn the_built_in_painter_clips_in_pixels_of_a_larger_surface() {
 }
 
 #[test]
+fn a_sheet_that_leaves_the_viewport_paints_nothing_there() {
+    // Within the letters of the second line.
+    const HEIGHT: usize = 42;
+    let mut pane = Pane::new(&"mmmm ".repeat(60), Mode::Preview, 60.0, HEIGHT as f32);
+    pane.settings.flow = paper(100.0, 100.0, 1, 1.0);
+    pane.update(Scroll::Keep);
+    let sheet = pane.show().page(0).unwrap().rect;
+    assert!(sheet.x + sheet.width > 80.0 && sheet.y + sheet.height > 80.0);
+    let mut list = DisplayList::default();
+    pane.show().paint(&mut list);
+    let (width, height) = (120, 120);
+    let mut bytes = vec![0; width * height * 4];
+    let target = raster::Target {
+        pixels: &mut bytes,
+        width: width as u32,
+        height: height as u32,
+        scale: 1.0,
+        layer: Layer::Content,
+    };
+    raster::draw(&list, &mut pane.res.borrow_mut(), target).unwrap();
+    let mut near = [0; 2];
+    for (i, pixel) in bytes.chunks_exact(4).enumerate() {
+        let (x, y) = (i % width, i / width);
+        if x >= 60 || y >= HEIGHT {
+            assert_eq!(pixel, [0; 4], "{x}, {y}");
+        } else if pixel[3] > 0 {
+            near[0] += usize::from(x >= 57);
+            near[1] += usize::from(y + 3 >= HEIGHT);
+        }
+    }
+    assert!(
+        near[0] > 0 && near[1] > 0,
+        "text crosses both edges: {near:?}"
+    );
+}
+
+#[test]
 fn a_float_goes_over_the_edge_of_a_sheet() {
     let mut pane = Pane::new(r"aaaa $\rule{2em}{3em}$", Mode::Live, 160.0, 200.0);
     pane.settings.flow = paper(100.0, 20.0, 1, 1.0);
