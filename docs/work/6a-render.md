@@ -1706,7 +1706,7 @@ of a view that shows every sheet, and the caret on screen after each movement to
 place. Two older tests in `held.rs` had expected the line that is nearest in height.
 The work in 6, 7 and 8 is counted, not timed.
 
-Of 30 planted defects 22 were caught at once. Seven more have a case since then. For
+Of 31 planted defects 23 were caught at once. Seven more have a case since then. For
 one, a filter of parts of a selection that are beside the sheet, no case could be
 found, and the filter is gone. The test of 7 was among the seven: after the repair of
 1 its scene no longer came to the search. Its new scene, between two rows of 400

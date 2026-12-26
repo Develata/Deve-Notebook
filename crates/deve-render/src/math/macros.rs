@@ -1306,6 +1306,20 @@ mod tests {
         for note in [MARKED, WIDE, OPEN, AHEAD] {
             let read = Out::default().text(note).0;
             assert!(read.iter().all(|token| token.text != note), "{note}");
+            // The name that is defined is that of one token.
+            for command in ["new", "renew", "provide"] {
+                for name in [note.to_owned(), format!(r"\{note}")] {
+                    let tex = format!(r"\{command}command{{{name}}}[1][multline]{{multline}}");
+                    let operator = format!(r"\DeclareMathOperator{{{name}}}{{multline}}");
+                    let paired = format!(r"\DeclarePairedDelimiter{{{name}}}{{(}}{{)}}");
+                    for tex in [tex, operator, paired] {
+                        let mut me = MacroExpander::new(&tex, Mode::Math);
+                        install(&mut me);
+                        while me.expand_next_token().is_ok_and(|token| !token.is_eof()) {}
+                        assert!(me.get_macro(note).is_none(), "{tex}");
+                    }
+                }
+            }
         }
         for name in [r"\deve@open", r"\deve@wide", r"\deve@marked"] {
             let mut me = MacroExpander::new("", Mode::Math);
