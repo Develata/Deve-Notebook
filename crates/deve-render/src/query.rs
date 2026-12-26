@@ -859,22 +859,19 @@ impl<'a> Layout<'a> {
     /// [`QueryError::NoSuchPlace`] past the end or in scrolling text.
     pub fn page(&self, number: u32) -> Result<Page, QueryError> {
         let s = self.view.sheets.as_ref().ok_or(QueryError::NoSuchPlace)?;
-        if number >= s.breaks.count() {
+        if number >= s.count() {
             return Err(if s.exact {
                 QueryError::NoSuchPlace
             } else {
                 QueryError::NotBroken
             });
         }
-        if s.breaks
-            .blocks(number)
-            .any(|i| self.view.heights().get(i).guesses != 0)
-        {
+        if !s.is_broken(number, self.view.heights()) {
             return Err(QueryError::NotBroken);
         }
         Ok(Page {
             number,
-            range: s.breaks.source(
+            range: s.source(
                 number,
                 |i| self.view.slots()[i].at as usize,
                 self.doc.text().len(),

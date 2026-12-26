@@ -1,6 +1,7 @@
 //! The choice of paper, and the map from a part of a block to the screen.
 
 mod breaks;
+mod run;
 mod sheets;
 
 use crate::{
@@ -9,7 +10,10 @@ use crate::{
 };
 use std::ops::Range;
 
-pub(crate) use breaks::{Breaks, Cuts};
+pub(crate) use breaks::Cuts;
+#[cfg(test)]
+pub(crate) use run::Extent;
+pub(crate) use run::{Climb, Fill, Sheet, Start};
 pub(crate) use sheets::Sheets;
 
 /// How to arrange a document, in any of the three modes.

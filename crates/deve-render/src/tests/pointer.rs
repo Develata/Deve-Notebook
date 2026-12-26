@@ -378,7 +378,7 @@ fn the_looks_of_images_that_are_gone_go_too() {
         assert!(entries < 3_200, "the store does not grow");
         assert!(pane.view.held_looks() <= entries);
     }
-    assert!(pane.view.is_held(a));
+    assert!(pane.view.has_look(a));
     pane.view.assert_sound();
     assert_eq!(pane.y("end"), first);
     pane.is_down = false;
@@ -480,7 +480,7 @@ fn a_held_view_is_as_its_twin(seed: u64, cases: u32) {
                     let mut res = held.res.borrow_mut();
                     let all = res.externals(held.doc.id());
                     let all: Vec<_> = all
-                        .filter(|id| shown.contains(id) || held.view.is_held(*id))
+                        .filter(|id| shown.contains(id) || held.view.has_look(*id))
                         .collect();
                     if !all.is_empty() {
                         let _ = res.set_external(all[which.index(all.len())], *state);

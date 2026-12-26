@@ -4,6 +4,7 @@ mod clip;
 mod held;
 mod jumps;
 mod overhang;
+mod run;
 mod smash;
 
 use super::pane::{Pane, after, by, caret, point};
@@ -643,18 +644,19 @@ fn estimates_that_collapse_one_by_one_do_not_rescan_the_entire_window() {
 }
 
 #[test]
-fn disjoint_column_windows_also_settle_before_paint() {
+fn rows_with_columns_beside_the_screen_settle_before_paint() {
     let text = format!("[x]({})\n\n", "a".repeat(60)).repeat(160);
     let mut pane = Pane::new(&text, Mode::Live, 40.0, 150.0);
     pane.settings.flow = paper(20.0, 19.0, 10, 1.0);
     for scroll in [Scroll::Keep, Scroll::Page(24), Scroll::Page(42)] {
         pane.update(scroll);
         let sheets = pane.view.sheets.as_ref().unwrap();
-        assert!(sheets.windows().len() > 1);
-        for n in sheets.near() {
-            for i in sheets.breaks.needed(n) {
-                assert_eq!(pane.view.heights().get(i).guesses, 0);
-                assert!(pane.view.laid(i).is_some());
+        let near = sheets.near();
+        assert!(near.start.is_multiple_of(10) && near.len() >= 10);
+        for n in near {
+            assert!(sheets.breaks.is_measured(n, pane.view.heights()));
+            for part in sheets.parts(n, false) {
+                assert!(pane.view.laid(part.block).is_some());
             }
         }
         let mut out = DisplayList::default();

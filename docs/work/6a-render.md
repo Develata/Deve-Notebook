@@ -266,7 +266,7 @@ Both return `Option<Preview>` with the source range, the rectangle, and whether 
 **While the pointer is down, nothing on screen moves but by scrolling.** That is one rule for all of it. From the first `update` with `pointer_down` to the first one without:
 
 - **Held** as it was at the last `update` before: what is revealed, whether there is a companion and a float, their contents, the sizes of images and diagrams, the equation numbers, the page breaks, a jump that is pending, and with these every answer of `hit`. The pointer was pressed on that layout.
-- **Still done:** scrolling, also by itself at an edge. Blocks that come into view are laid out under the held rules and are then held too. A height that turns out other than estimated moves what is off the screen. A page keeps its breaks, even if the page before it turns out too short. None gets too full (R6, "While the pointer is down").
+- **Still done:** scrolling, also by itself at an edge. Blocks that come into view are laid out under the held rules and are then held too. A height that turns out other than estimated moves what is off the screen. A page keeps what is on it and its column. One that comes in above over text that was an estimate is filled from its lower end. So it is full, and only the first page of the text can be short and stand further to the right until the release (R6, "While the pointer is down").
 - **On release** everything that waited applies in one update, around the line of the selection's head.
 - **An edit by somebody else** cannot wait, since a held layout of another text would give wrong offsets. The blocks that it changes are laid out again, still by the held rules, whose ranges follow by `map`. The line of the selection's head stays. If the way is too long to follow, the hold ends with the `Reset`.
 - **Settings and the viewport** are the host's own and apply at once.
@@ -1301,10 +1301,10 @@ Composition is not an input yet ("Open: composition"), so what it does to the fl
 - **The states** of images can change meanwhile, by the host or for another view. So at the press the view notes the ones that its blocks show, O(blocks). One that comes into view and is not among them has its state of now, which is then noted too. Edits by others can bring in ever more images meanwhile, so a noted state goes when the store of images has dropped its entry: there are never more of them than entries.
 - **A preview** is not drawn anew, also not when its interval is over, and `next_update` is `None`: the release is an update anyway. If somebody else changes its source or its block, it stays as a picture, `Waiting`. Another width or other settings apply at once, so the previews of the held selection are then made anew.
 - **An edit by somebody else** moves the selections by `Document::map`. Text that is put in at an end of one is outside. The table of the numbers goes by the place in the list of formulas, so it is carried over: the formulas of the blocks that stayed keep their numbers, and others have none.
-- **New macros** end the hold for the numbers, since every formula is another one then. In `Source` there are none to hold.
-- **What `prepare` and `advance` find** before the press is only taken if it goes with what is held. After it they work with what is held. In `Pages` heights wait for the release anyway, so those that were found with numbers read before the press are kept, and `advance` goes on with these numbers.
+- **New macros** end the hold for the numbers, since every formula is another one then. In `Source` there are none to hold. The update that shows such formulas first makes the table from what is read by then, and that one is held from there.
+- **What `prepare` and `advance` find** before the press is only taken if it goes with what is held. After it they work with what is held. In `Pages` heights wait for the release anyway, so those that were found with numbers read before the press are kept, and `advance` goes on with these numbers. Numbers that are read after it enter with the release. Then some blocks can have to be laid out again, although nothing remained before.
 - `exact` is false while a new table waits for the release.
-- If the way from the last text is too long, the update takes the new inputs. The next one with the pointer down holds what this one showed.
+- If the way from the last text is too long, for the line that stays or for a selection, the update takes the new inputs. The next one with the pointer down holds what this one showed.
 
 ### Tests of R5
 
@@ -1492,10 +1492,10 @@ Columns, zoom, gap and pan change only where each sheet stands.
 The view keeps the layouts of visible sheets and about one screen on
 each side for keyboard movement. If nothing on screen has a line, it doubles
 that distance until it goes one screen beyond the nearest line, which then
-answers a hit. For each run of adjacent sheets in
-this window the view finds the first estimate by index and fills from
-there with the new measurements. The old index still locates other
-columns. Reflow reconciles the provisional cuts before the next lookup.
+answers a hit. These are whole rows, also the columns beside the screen, since
+the lower row of two depends on every sheet between them. The view finds the
+first estimate there by index and fills from it with the new measurements.
+Reflow reconciles the provisional cuts before the next lookup.
 Each retry consumes at least one estimate. Only the settled window
 asks for layouts of measured blocks that have left the screen.
 
@@ -1522,29 +1522,52 @@ pointer is down.
 A jump arrives when the start is known. An image later on the page
 may still move its end, and then `Page::exact` is false. Otherwise an
 edit follows the same anchor as in scrolling text, including its column
-if the line moves to another sheet.
+if the line moves to another sheet. Between two sheets there can be no line on
+screen. Then the nearest one is the anchor.
 
-**While the pointer is down** the sheets that are laid out keep what is on
-them, their column and their place on screen (added on 2026-12-26):
+**While the pointer is down: a run of sheets.** What is on screen is a run:
+consecutive sheets in whole rows, each a list of its parts, with the place in
+the text where it begins and the one where the last ends. An update without the
+pointer takes it from the breaks. While the pointer is down the run stays, and
+the breaks do not change (2026-12-27; before, pins held single blocks in the
+breaks, and blank sheets kept their columns).
 
-- What `advance` finds waits aside until the release. The count of pages, the
-  scroll state and the stamp stay. `remaining` still goes to 0 in both reports,
-  so a loop over it ends. `exact` can be false until the release.
-- A block that comes into view is measured, since it is shown. So a way up over
-  estimates changes what stands before the held sheets. Each block that is laid
-  out is therefore pinned: its first line stays at its place on the sheet. What
-  is missing before it is left free. So the sheet before can be too short, and
-  with several columns up to `columns - 1` blank ones follow it. No sheet is
-  too full, since then a part of the text could not be seen or selected.
-- A pending jump keeps its state. The line that stays is that of the head, or
-  the first one. Another `Page` or `By` acts at once. At the release the jump
-  goes on, as nothing has ended it, and shows the top of its page.
-- Another text cannot wait. Then nothing is pinned, all flows again around the
-  line that stays, and is held from there.
-- At the release everything flows as if there had been no pointer.
-- **A limit.** With several columns a row can be wider than the screen and the
-  one screen beside it. If a way sideways then measures sheets between two rows
-  on screen, and these need another row, the lower row moves down.
+- **What is measured waits aside,** by `advance` and on the way. If the breaks
+  agree with the run, the count, the scroll state and the stamp stay. `remaining`
+  still goes to 0 in both reports, so a loop over it ends. `exact` can be false
+  until the release.
+- **Scrolling adds sheets at either end** as soon as one is within one screen.
+  It comes from the breaks if they agree with the run at that end and all on it
+  is measured. Otherwise a lower one is filled from where the run ends, by the
+  rule of every sheet, and an upper one from its lower edge: the longest stretch
+  of lines before the run that fits. So a sheet is never too full, and an upper
+  one is short only where the text begins. Sheets that were passed stay in the
+  run, so the way back shows the same.
+- **A sheet keeps its column.** The numbers of the sheets before the run are a
+  guess then: the first sheet of the text can come earlier or later than thought.
+  `content`, `offset` and the count change together, and nothing on screen moves.
+  With several columns the first sheet can stand further to the right. No sheet
+  is at the places left of it.
+- **Columns, zoom, gap and viewport** arrange the run anew and complete its rows.
+  Only here a sheet can change its column.
+- **Who answers.** What is on a sheet of the run, from the run. If the breaks
+  agree with both ends, all else comes from the breaks. Beyond an end where they
+  do not, `page(n)` is `NotBroken` and a `caret` stands on that side of the run.
+  If that is the upper end, all numbers are guesses, so no page is `exact`.
+- **Another text, text area or setting of the layout** cannot use the run, nor
+  can a jump to a place outside of it or a movement by two screens or more past
+  its first or last row. Such an update is an ordinary one, with the held selections,
+  pictures and numbers. It takes what waited aside, and what it shows is held
+  from there.
+- **A pending jump** waits while the pointer is down, and only `View::goal` says
+  so. At the release it goes on, as nothing has ended it, and shows the top of
+  its page. Any movement ends it, here too.
+- **At the release** everything flows as if there had been no pointer, around the
+  line that stays. If the breaks did not agree with the run, that is news.
+- **The cost.** A held update looks at the sheets near the screen, and not at the
+  rest of the run or of the text. One more sheet takes its lines, and at most
+  the blocks that they are in are laid out. Since a window has whole rows, paper
+  with very many columns lays out the whole text.
 
 **Tests.** Compare breaks with a plain walk over random heights, including
 an over-height first or last line. Compare reflow after edits with a new
@@ -1589,6 +1612,48 @@ move and end a drag. Thirteen defects were planted one at a time in the pins,
 the blank sheets, what waits aside, the jump and the release. Four of them
 passed at first, and led to the check that nothing overlaps, a label that is
 read last, and an edit after `advance` or under a pending jump. All fail now.
+
+**Second review, 2026-12-27.** Pins could not hold the sheets. With the pointer
+down some could still move or get too full, the release changed answers
+under an old stamp, and every update went over all pins. The run above replaces
+them. Gone are the pins, the blank sheets, the separate windows of columns, the
+limit for wide rows and the flag that said whether numbers were held. One thing
+stays: a pending jump still waits, since it is in the list of what is held. That
+is one rule in one place now (`View::goal`). The jump has moved from the sheets
+to the view, so another text area does not lose it.
+
+The code has grown. The files concerned had 4,023 lines without their tests and
+have 4,711, or 3,133 and 3,628 without comments and blank lines. `run.rs` has 398
+of them, `sheets.rs` grew by 130, `view/paged.rs` by 153 and `view.rs` by 34.
+`breaks.rs` shrank by 19 and `view/press.rs` by 11. The breaks know nothing of
+the pointer any more.
+
+`tests/pages/run.rs` has four properties of random texts, papers, movements,
+sizes and edits, against the lines of a view that never saw a pointer:
+
+- Between the sheets of a run no line is missing or there twice, none is divided,
+  and none leaves its sheet, by its lower edge too. Each sheet is full from one of
+  its ends, but for the first and the last of the text.
+- What was held is still held after every movement by less than two screens, with
+  its column, and the lines on screen move together, as far as was asked.
+- After the release the line that stays is where it was, and all sheets are those
+  of a new view.
+- Two answers that differ have two stamps.
+
+A longer movement has no line that is on screen before and after it. So only the
+first, third and fourth property say something about it. In `pages/run.rs` two
+more compare a sheet that is filled from above with the breaks, and one that is
+filled from below with a plain search for the longest stretch. The work of a
+`Keep` without news is counted, not timed: after a drag over more than 900
+sheets it reads only those near the screen. The test of pins in `breaks.rs` is
+gone with them. The sequences of the review are cases in `tests/pages/held.rs`.
+
+The properties found two faults of this change. A movement by less than two
+screens could end in the gap behind the run and leave it. And with only blank
+paper on screen the release kept the offset, although the content above it became
+another one. So the nearest line is the anchor there. Beyond the 200 cases of a
+normal run, 20,000 or more of each property passed once in the development
+profile. The heavy versions, with 50,000 each, have not run.
 
 An independent walk checks page ownership and source ranges with
 positive gaps, insertions and reversals. A grid is built only for a

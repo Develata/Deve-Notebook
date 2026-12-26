@@ -3,7 +3,10 @@
 use std::{collections::HashMap, ops::Range};
 
 use super::{Pane, by, caret, paper};
-use crate::{Align, Flow, JumpState, Mode, Point, Scroll, tests::pane::after};
+use crate::{
+    Align, Anchor, Delta, Flow, JumpState, Mode, Page, Point, QueryError, Scroll, Selection, Size,
+    tests::pane::after,
+};
 
 /// Paragraphs of 1 to 30 words, all of them different. The estimates of their
 /// heights are wrong by a line or two.
@@ -83,11 +86,11 @@ fn what_is_found_ahead_waits_for_the_release() {
             let next = pane.update(Scroll::Keep);
             // A host that goes on while something remains comes to an end.
             assert_eq!(next.remaining, left);
+            assert_eq!(pane.screen(), shown);
+            assert_eq!((next.scroll, next.stamp), (held.scroll, held.stamp.clone()));
             if left == 0 {
                 break;
             }
-            assert_eq!(pane.screen(), shown);
-            assert_eq!((next.scroll, next.stamp), (held.scroll, held.stamp.clone()));
             rounds += 1;
             assert!(rounds < 80, "each round finds some");
         }
@@ -119,6 +122,8 @@ fn a_pending_jump_waits_for_the_release() {
         let jump = next.scroll.jump.unwrap();
         assert_eq!((jump.page, jump.state), (20, JumpState::Arrived));
         assert_eq!(pane.show().page(20).unwrap().rect.y, 0.0);
+        // Another text is there than was thought.
+        assert_ne!(pane.screen(), shown);
     }
 }
 
@@ -267,6 +272,7 @@ fn new_macros_under_the_pointer_make_new_numbers_and_new_sheets() {
     for rounds in 0.. {
         pane.update(by(20.0));
         pane.view.assert_sound();
+        has_lines_on_sheets(&pane);
         let res = &mut pane.res.borrow_mut();
         let left = pane.view.advance(&pane.doc, res, 7).unwrap();
         pane.view.assert_sound();
@@ -315,5 +321,131 @@ fn numbers_read_before_the_press_wait_with_the_heights_that_go_with_them() {
     let next = pane.update(Scroll::Keep);
     pane.view.assert_sound();
     assert_eq!(next.unread, 0);
+    assert_eq!(sheets(&mut pane), plain(&pane));
+}
+
+/// Every line is inside of the text area of a sheet. Its margins are 10.
+fn has_lines_on_sheets(pane: &Pane) {
+    let pages: Vec<_> = pane.show().pages().collect();
+    for line in pane.show().lines() {
+        let (top, bottom) = (line.rect.y, line.rect.y + line.rect.height);
+        let is_on = |page: &Page| {
+            let sheet = page.rect;
+            (sheet.x..sheet.x + sheet.width).contains(&line.rect.x)
+                && top >= sheet.y + 9.95
+                && bottom <= sheet.y + sheet.height - 9.95
+        };
+        assert!(pages.iter().any(is_on), "{line:?}");
+    }
+}
+
+/// A link whose height was thought to be two lines, and a drag from the line behind
+/// it to its sheet. So that sheet is filled from below, in the second column.
+fn short_link() -> Pane {
+    let text = format!("[x]({})\n\nB", "t".repeat(50));
+    let mut pane = Pane::new(&text, Mode::Preview, 50.0, 10.0);
+    pane.settings.flow = paper(100.0, 20.0, 2, 1.0);
+    pane.update(to(&pane, "B"));
+    assert_eq!(pane.show().pages().next().unwrap().number, 2);
+    pane.is_down = true;
+    pane.update(Scroll::Keep);
+    for _ in 0..5 {
+        pane.update(by(-10.0));
+    }
+    pane
+}
+
+fn pages(pane: &Pane) -> Vec<Page> {
+    pane.show().pages().collect()
+}
+
+#[test]
+fn a_release_that_breaks_other_sheets_is_news() {
+    let mut pane = short_link();
+    let held = pane.update(Scroll::Keep);
+    let before: Vec<_> = (0..3).map(|n| pane.show().page(n)).collect();
+    assert!(before.iter().flatten().all(|page| !page.exact));
+    pane.is_down = false;
+    let next = pane.update(Scroll::Keep);
+    let after: Vec<_> = (0..3).map(|n| pane.show().page(n)).collect();
+    assert!(after[1].as_ref().unwrap().exact);
+    assert_eq!(after[2], Err(QueryError::NoSuchPlace));
+    assert_ne!(before, after);
+    assert_ne!(held.stamp, next.stamp);
+}
+
+#[test]
+fn other_columns_are_held_too() {
+    let mut pane = short_link();
+    pane.settings.flow = paper(100.0, 20.0, 3, 1.0);
+    pane.size = Size::new(380.0, 10.0).unwrap();
+    let first = pane.update(Scroll::Keep);
+    let shown = (pane.screen(), pages(&pane));
+    assert!(!shown.0.is_empty());
+    let next = pane.update(Scroll::Keep);
+    assert_eq!((pane.screen(), pages(&pane)), shown);
+    assert_eq!((next.scroll, next.stamp), (first.scroll, first.stamp));
+}
+
+/// All sheets are of one row, but the first of the text stands at the right.
+#[test]
+fn a_sheet_that_comes_in_above_stands_before_the_ones_that_were_there() {
+    let mut pane = short_link();
+    let right = |x| Scroll::By(Delta::new(x, 0.0).unwrap());
+    pane.update(right(130.0));
+    let shown = pages(&pane);
+    assert_eq!(shown.len(), 1);
+    assert_eq!((shown[0].number, shown[0].range.start), (0, 0));
+    assert_eq!(pane.screen()[0].0, "x");
+    // At the left there is no sheet, and a hit finds the nearest line.
+    pane.update(right(-130.0));
+    assert_eq!((pages(&pane), pane.screen()), (vec![], vec![]));
+    let hit = pane.show().hit(Point::new(10.0, 5.0).unwrap());
+    assert_eq!(pane.show().line(hit.at).unwrap().text, "x");
+}
+
+#[test]
+fn a_text_that_cannot_be_followed_ends_the_hold() {
+    let table = "| a | b |\n|---|---|\n| c | d |\n\nx";
+    let mut pane = Pane::new(table, Mode::Live, 200.0, 100.0);
+    pane.update(Scroll::Keep);
+    pane.is_down = true;
+    pane.update(Scroll::Keep);
+    for _ in 0..8_193 {
+        let end = pane.doc.text().len();
+        pane.edit(end..end, "y");
+    }
+    let (anchor, head) = (after(2), after(6));
+    pane.selections = vec![Selection { anchor, head }];
+    let next = pane.update(Scroll::Keep);
+    assert_eq!(next.anchor, Anchor::Reset);
+    assert!(!pane.show().revealed().is_empty());
+    // And a new one begins.
+    let shown = pane.show().revealed().to_vec();
+    pane.selections = vec![caret(after(pane.doc.text().len()))];
+    pane.update(Scroll::Keep);
+    assert_eq!(pane.show().revealed(), shown);
+}
+
+#[test]
+fn what_was_found_with_the_first_numbers_stays_until_the_release() {
+    let text = "$$\\begin{equation}x\\end{equation}$$\n\n".repeat(65);
+    let mut pane = Pane::new(&text, Mode::Source, 200.0, 100.0);
+    pane.update(Scroll::Keep);
+    pane.is_down = true;
+    pane.update(Scroll::Keep);
+    pane.settings.mode = Mode::Preview;
+    pane.settings.flow = paper(100.0, 100.0, 1, 1.0);
+    let first = pane.update(Scroll::Keep);
+    assert_eq!(first.unread, 1);
+    pane.finish();
+    for _ in 0..3 {
+        let next = pane.update(Scroll::Keep);
+        assert_eq!((next.remaining, next.unread), (0, 0));
+        assert_eq!((next.scroll, &next.stamp), (first.scroll, &first.stamp));
+        pane.view.assert_sound();
+    }
+    pane.is_down = false;
+    pane.update(Scroll::Keep);
     assert_eq!(sheets(&mut pane), plain(&pane));
 }
