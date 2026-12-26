@@ -47,28 +47,18 @@ impl OutlinePen for Pen {
     }
 }
 
-/// The formula in black on white, `em` pixels to the em, as a PPM file.
-fn picture(formula: &Formula, em: f32) -> Vec<u8> {
+fn raster(formula: &Formula, em: f32) -> Pixmap {
     let line = formula.width + 2.0;
     let down = formula.place(line, &mut Vec::new()).down;
-    let width = ((line + 1.0) * em).ceil() as u32;
-    let height = ((formula.ascent + formula.descent + down + 1.0) * em).ceil() as u32;
-    let mut image = Pixmap::new(width.max(1), height.max(1)).expect("a size");
-    image.fill(Color::WHITE);
+    let width = ((line + 1.0) * em).ceil();
+    let height = ((formula.ascent + formula.descent + down + 1.0) * em).ceil();
+    let mut drawing = Vec::new();
     let baseline = (formula.ascent + 0.5) * em;
     for item in &placed(formula, line) {
         let (x, y) = ((item.x + 0.5) * em, item.y * em + baseline);
-        let mut paint = Paint::default();
-        match item.ink {
-            Ink::Text => paint.set_color_rgba8(0, 0, 0, 255),
-            Ink::Error => paint.set_color_rgba8(210, 0, 0, 255),
-            Ink::Link => paint.set_color_rgba8(0, 0, 210, 255),
-            Ink::Fixed([r, g, b, a]) => paint.set_color_rgba8(r, g, b, a),
-        }
-        let still = Transform::identity();
-        let fill = |image: &mut Pixmap, path: Option<tiny_skia::Path>| {
+        let mut fill = |path: Option<tiny_skia::Path>| {
             if let Some(path) = path {
-                image.fill_path(&path, &paint, FillRule::Winding, still, None);
+                drawing.push((item.ink, path, true));
             }
         };
         let rect = |x, y, w: f32, h: f32| {
@@ -77,7 +67,7 @@ fn picture(formula: &Formula, em: f32) -> Vec<u8> {
         match &item.shape {
             Shape::Glyph { face, scale } => {
                 let Face::BuiltIn(font, c) = *face else {
-                    fill(&mut image, rect(x, y - 0.5 * em, 0.5 * em, 0.5 * em));
+                    fill(rect(x, y - 0.5 * em, 0.5 * em, 0.5 * em));
                     continue;
                 };
                 let file = file(font);
@@ -91,18 +81,15 @@ fn picture(formula: &Formula, em: f32) -> Vec<u8> {
                 let size = DrawSettings::unhinted(Size::new(em * scale), LocationRef::default());
                 let outline = font.outline_glyphs().get(glyph).expect("an outline");
                 outline.draw(size, &mut pen).expect("drawn");
-                fill(&mut image, pen.path.finish());
+                fill(pen.path.finish());
             }
             Shape::Line {
                 width, thickness, ..
             } => {
                 let thickness = (thickness * em).max(1.0);
-                fill(
-                    &mut image,
-                    rect(x, y - thickness / 2.0, width * em, thickness),
-                );
+                fill(rect(x, y - thickness / 2.0, width * em, thickness));
             }
-            Shape::Rect { width, height } => fill(&mut image, rect(x, y, width * em, height * em)),
+            Shape::Rect { width, height } => fill(rect(x, y, width * em, height * em)),
             Shape::Path {
                 segments,
                 fill: solid,
@@ -126,26 +113,101 @@ fn picture(formula: &Formula, em: f32) -> Vec<u8> {
                         Segment::Close => path.close(),
                     }
                 }
-                for path in paths {
-                    let path = path.finish();
-                    if *solid {
-                        fill(&mut image, path);
-                    } else if let Some(path) = path {
-                        let stroke = Stroke {
-                            width: (0.05 * em).max(1.0),
-                            ..Stroke::default()
-                        };
-                        image.stroke_path(&path, &paint, &stroke, still, None);
-                    }
+                for path in paths.into_iter().filter_map(PathBuilder::finish) {
+                    drawing.push((item.ink, path, *solid));
                 }
             }
         }
     }
+
+    // The layout box controls spacing. A smash or a lap can have ink
+    // outside that box. Grow the canvas by whole pixels without reflow.
+    let stroke = Stroke {
+        width: (0.05 * em).max(1.0),
+        ..Stroke::default()
+    };
+    let (mut left, mut top, mut right, mut bottom) = (0.0_f32, 0.0_f32, width, height);
+    for (_, path, solid) in &drawing {
+        let bounds = path.bounds();
+        // Include the longest possible miter and one pixel of clear space.
+        let pad = if *solid {
+            1.0
+        } else {
+            1.0 + stroke.miter_limit * stroke.width / 2.0
+        };
+        left = left.min((bounds.left() - pad).floor());
+        top = top.min((bounds.top() - pad).floor());
+        right = right.max((bounds.right() + pad).ceil());
+        bottom = bottom.max((bounds.bottom() + pad).ceil());
+    }
+    let shift = Transform::from_translate(-left, -top);
+    let mut image = Pixmap::new((right - left) as u32, (bottom - top) as u32).expect("a size");
+    image.fill(Color::WHITE);
+    for (ink, path, solid) in drawing {
+        let mut paint = Paint::default();
+        match ink {
+            Ink::Text => paint.set_color_rgba8(0, 0, 0, 255),
+            Ink::Error => paint.set_color_rgba8(210, 0, 0, 255),
+            Ink::Link => paint.set_color_rgba8(0, 0, 210, 255),
+            Ink::Fixed([r, g, b, a]) => paint.set_color_rgba8(r, g, b, a),
+        }
+        if solid {
+            image.fill_path(&path, &paint, FillRule::Winding, shift, None);
+        } else {
+            image.stroke_path(&path, &paint, &stroke, shift, None);
+        }
+    }
+    image
+}
+
+/// The formula in black on white, `em` pixels to the em, as a PPM file.
+fn picture(formula: &Formula, em: f32) -> Vec<u8> {
+    let image = raster(formula, em);
     let mut file = format!("P6 {} {} 255\n", image.width(), image.height()).into_bytes();
     for pixel in image.pixels() {
         file.extend([pixel.red(), pixel.green(), pixel.blue()]);
     }
     file
+}
+
+#[test]
+fn a_zero_sized_box_keeps_its_ink() {
+    fn extent(source: &str) -> (u32, u32) {
+        let formula = draw(source);
+        assert_eq!(formula.state, State::Clean, "{source}");
+        let image = raster(&formula, 40.0);
+        let (w, h) = (image.width(), image.height());
+        let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
+        for (i, pixel) in image.pixels().iter().enumerate() {
+            if pixel.red() < 255 {
+                let (x, y) = (i as u32 % w, i as u32 / w);
+                left = left.min(x);
+                top = top.min(y);
+                right = right.max(x);
+                bottom = bottom.max(y);
+            }
+        }
+        assert!(left < right && top < bottom, "no ink for {source}");
+        assert!(
+            left > 0 && top > 0 && right + 1 < w && bottom + 1 < h,
+            "clipped picture of {source}"
+        );
+        (right - left, bottom - top)
+    }
+    for (command, body) in [
+        (r"\smash", r"\frac{a}{b}"),
+        (r"\smash", r"\frac{\frac{a}{b}}{\frac{a}{b}}"),
+        (r"\mathllap", "abcdef"),
+        (r"\mathrlap", "abcdef"),
+        (r"\mathclap", "abcdef"),
+    ] {
+        let expected = extent(body);
+        let source = format!("{command}{{{body}}}");
+        let actual = extent(&source);
+        // The origin may land on a different fraction of a pixel.
+        assert!(actual.0.abs_diff(expected.0) <= 1, "{source}");
+        assert!(actual.1.abs_diff(expected.1) <= 1, "{source}");
+    }
 }
 
 /// Writes pictures into the folder `DEVE_PICTURES`: of the corpus, or of the

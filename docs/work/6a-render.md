@@ -1,7 +1,7 @@
 # Phase 6a: `deve-render`
 
 - **Phase:** 6a, the library half that D112 starts beside the main line. The other half is `deve-editor` (`6a-editor.md`).
-- **Status:** R1 through R6 and R8 are built. R7 is left. The heavy suites have not run since the repairs after the second review. Those of R3 (four), R8 (one) and R5 (two) have not run in release at all. The interface below is accepted, and the owner's questions are answered (D127, 2026-12-25; "Decided by the owner"). It gets no third review of its own: the review of 6a's final code covers it, and the repairs after the second review with it. "Numbers, labels and references" was written after D127 and before its code. Two reviews so far, both on 2026-12-25:
+- **Status:** R1 through R8 are built on the integration branch. At `39e691bb9` all 13 heavy library checks passed in release on Linux arm64. The [R1 record](#tests-of-r1) gives the workload and memory conditions. Two other ignored functions write tables and pictures for review. The app checks and phase acceptance remain open. D127 accepts the interface. The final code review covers the interface and subsequent repairs together. The first two reviews took place on 2026-12-25.
   - Codex on `ecb8b36c9`: 18 blockers, eight of them in the interface.
   - Two fresh Opus agents on `03e086ce5`, one for the interface and one for the code. The one for the interface found two blockers, the one for the code four (a panic, the end of a comment, `\providecommand`, unfinished definitions). Each of the four failed a new test first. All findings are taken in below, but for one that is a known limit now. **This was no cross-model review:** the agents are of the same model family as the author. Codex's safety filter had stopped its run after nine minutes, without a report.
 - **Decided before this spec,** and cited here, not restated: ADR 0020 (the stack), ADR 0021 with D82 to D84 (live rendering, tables, previews, partial math), ADR 0022 §4 to §6 (dialect, activation, edits), ADR 0023 (platform conventions), ADR 0026 (the boundary, one layout, batched calls), D21 (math delimiters), D60 (pages), D66 (clicks and Backspace on a formula, late results), D68 (no measurement before 6a's acceptance), D87 (LaTeX is the reference), D127 (what this crate draws, and with what).
@@ -705,7 +705,7 @@ New spans are written to one reused buffer and compared with the old block found
 - **The dialect,** `source/tests/dialect.rs`: all 23 GFM examples of tables, task items, strikethrough and extended autolinks, copied from the specification; front matter; alerts; footnotes; comments and `<br>`; every delimiter of a formula. Every case that overrules comrak also shows that comrak alone gets it wrong. The findings B9 to B12 of the review of `ecb8b36c9` have their cases here; all of them fail on that commit (2026-12-25).
 - **The ends of comments,** in the same file: on all texts of up to five pieces, in five kinds of blocks, what is hidden is what a direct search for the first `-->` finds. Data and instructions with one more sign before the end have their cases, and a byte order mark has no width.
 - **`$` against a small reference scanner** written from the text of the ADR: all 55,987 strings of up to six letters over `$`, `a`, `1`, space, U+00A0 and `\`.
-- **The reader against comrak, both ways,** `source/tests/readers.rs`: by comrak's rules it gives comrak's blocks, and the product gives what the reader gives for every block. On all texts of up to 4 or 5 letters over five alphabets of delimiters and one of addresses, and on random paragraphs in 15 kinds of containers with 7 kinds of ends, lazy lines and tabs included. A test shows that the random texts hold every construct. Beyond the suite's 30,000 cases of each of the four random properties, 1,500,000 of each ran once on 2026-12-25 before the scanners were rewritten to count their steps, and 300,000 of each on the code as it is. The heavy form (3,000,000 each) has not run yet.
+- **The reader against comrak, both ways,** `source/tests/readers.rs`: by comrak's rules it gives comrak's blocks, and the product gives what the reader gives for every block. On all texts of up to 4 or 5 letters over five alphabets of delimiters and one of addresses, and on random paragraphs in 15 kinds of containers with 7 kinds of ends, lazy lines and tabs included. A test shows that the random texts hold every construct. Beyond the suite's 30,000 cases of each of the four random properties, 1,500,000 of each ran once on 2026-12-25 before the scanners were rewritten to count their steps, and 300,000 of each on the code as it is. `heavy_readers_agree` subsequently passed at `39e691bb9` with 3,000,000 cases for each property.
 - **Linear work:** for 10,000 random texts "beginning, piece repeated, middle, second piece repeated, end", the bytes looked at grow by at most the factor of the length, between 100 and 400 repetitions. What is asked of comrak for a new entity or character is not in that count; it is about 40 bytes each time.
 - **The mapping of positions,** `changes.rs`: against a model in which every character has a number, over several steps, for both affinities; and the order of places is kept.
 - **Properties,** `source/tests/properties.rs`, over random documents made of 84 difficult pieces, with fixed seeds: the spans partition the bytes and no block falls back to its source; where the adapter does not overrule comrak, our HTML equals comrak's; after every edit the blocks equal those of a new document, and a kept identity means the same source and the same block. A heavy run (`--ignored`, in release) has a hundred times the cases. The way between the source and the displayed text is tested with R3 (`tests/shown.rs`).
@@ -795,11 +795,11 @@ The corpus is the 115 formulas of [the coverage study](../research/2026-12-21-ma
 | State | Corpus | Meaning |
 |---|---|---|
 | `Clean` | 109 | Drawn, no mark |
-| `Marked` | 4 | Drawn in part, or only near to LaTeX, with the error mark |
-| `Failed` | 2 | The source is shown |
+| `Marked` | 5 | Drawn in part, or only near to LaTeX, with the error mark |
+| `Failed` | 1 | The source is shown |
 
-- **Marked:** 041 `@{…}` (ignored), 042 `\cline` and `\multicolumn` (approximated), 073 (Chinese in `\text`; the test host has no font), 107 `\ce` (`mhchem` is off).
-- **Failed:** 034, a lone `\eqref`; 091, `tikzcd`.
+- **Marked:** 034 (a lone `\eqref` shows its unresolved key since `20ba860b5`), 041 `@{…}` (ignored), 042 `\cline` and `\multicolumn` (approximated), 073 (Chinese in `\text`; the test host has no font), 107 `\ce` (`mhchem` is off).
+- **Failed:** 091, `tikzcd`.
 - The coverage study found 25 refused and 6 drawn wrongly by RaTeX 0.1.16 alone.
 
 **Four comparisons with LaTeX:**
@@ -821,10 +821,85 @@ The corpus is the 115 formulas of [the coverage study](../research/2026-12-21-ma
 - **Links,** `tests/links.rs`: targets, classes and rectangles, these against sizes that the source states; a link changes no size; no written colour makes one.
 - **Cost,** `tests/cost.rs`: the counts above.
 - **Counts:** a stored formula is neither parsed nor laid out. The limits stand in the tests as numbers, not as the constants they check.
-- **Hostile input,** `tests/hostile.rs`: random pieces, damaged corpus formulas, and formulas made to hurt end within the bound with finite sizes. A heavy run (`--ignored`, in release) has 400,000 of them. On 2026-12-24 it found a repair inside of a stretch that was already given up, which panicked. That is fixed, has its own cases, and the invariant is asserted in debug builds. **The heavy run has not been repeated** since the repairs were rewritten on 2026-12-25; only the plain form has, with 3,000 random texts, the damaged ones and those made to hurt. Since the second review, these hold arguments of more than 4 KiB of Chinese for every macro of this crate, and an unknown command with a name as long.
+- **Hostile input,** `tests/hostile.rs`: random pieces, damaged corpus formulas, and formulas made to hurt end within the bound with finite sizes. A heavy run (`--ignored`, in release) has 400,000 of them. On 2026-12-24 it found a repair inside of a stretch that was already given up, which panicked. That is fixed, has its own cases, and the invariant is asserted in debug builds. After the repairs of 2026-12-25 the ordinary run covered 3,000 random texts, damaged formulas and difficult inputs. The Linux release run at `39e691bb9` also passed `many_random_formulas_do_no_harm` with four seeds of 100,000 texts each and the damaged corpus. Since the second review, these hold arguments of more than 4 KiB of Chinese for every macro of this crate, and an unknown command with a name as long.
 - **Negative controls:** 26 defects were planted by hand one at a time on 2026-12-24, such as a macro that is not marked, a key without the style, or a cell that swallows the next. The tests caught 25. The bound on the columns that `*{n}{…}` writes out was not watched; it has a test now, which catches that defect.
 - **Negative controls of the repairs of 2026-12-25:** 40 defects were planted by a script one at a time, in definitions, the store, macros, environments, bold, links, costs, target classes and places. The tests now catch all 40. Six passed at first and have a test each since then: the formulas of old definitions kept their text alive, the names of nested environments were not compared, a link had the place of the first layout, or of its last copy only (two defects), and one place could be filled without a bound. Two more were planted and dropped: one changed nothing, and the other showed that a group around every link was not needed, which is removed.
 - **Negative controls of the repairs after the second review:** 20 defects, planted in the same way on the same day, and all are caught. Three passed at first and have a case each since then: an address that ends at its first inner brace, a `\let` to another command that did not count as a definition, and a kept name of an environment with a place of its own.
+
+### Side-by-side pictures (D87, 2026-12-26 UTC)
+
+The [comparison script](../../crates/deve-render/scripts/latex-pairs.py)
+pairs every formula with its own TeX document. Start in a clean checkout.
+Use the packages from `scripts/latex-sizes.py` and the four additions
+below. The comparison needs Python 3,
+TeX Live, `pdfinfo` and `pdftoppm`. Run on trusted repository inputs.
+The test has no host fonts. It draws a failed formula as a blank image.
+This tests the formula library. The document view has its own source
+fallback, scrolling and paper boundaries.
+
+```bash
+set -euo pipefail
+out=$(mktemp -d)
+tests=crates/deve-render/src/math/tests
+scripts=crates/deve-render/scripts
+unset DEVE_PICTURES DEVE_FORMULAS DEVE_TABLE DEVE_LATEX
+python3 -B "$scripts/test_latex_pairs.py"
+cut -f1 "$tests/commands.txt" > "$out/commands.formulas"
+for group in corpus commands; do
+    mkdir "$out/$group"
+    (
+        export DEVE_PICTURES="$out/$group"
+        if [ "$group" = commands ]; then export DEVE_FORMULAS="$out/commands.formulas"; fi
+        cargo test --locked --release -p deve-render --lib -- --ignored --exact \
+            math::tests::picture::pictures --nocapture --test-threads=1
+    ) > "$out/$group.log" 2>&1
+done
+digest=$(python3 -B "$scripts/latex-pairs.py" "$out")
+python3 -B "$scripts/latex-pairs.py" "$out" "$out/pairs" --expect "$digest"
+printf '%s\n' "$out/pairs/index.html"
+```
+
+The page gives the capture digest, source, state, engine and warnings.
+The final `manifest.json` lists the digest of the index, then the two
+images and the TeX input for every pair. A matching digest binds inputs
+and pictures. It cannot date a capture. Compare the original-size images
+and keep separate judgments by ID, including any qualifications of the
+reference. An unresolved label in an isolated formula has no earlier
+equation to name.
+
+On the original render build `75b15fa68`, two Codex reviewers
+independently inspected the 115 corpus and 88
+command pictures against 199 initial references and four supplements.
+The final set has 200 pdfTeX and three XeTeX references. The additions
+are `unicode-math` with Latin Modern Math for 067 and 108, `xeCJK` with
+Fandol Song for 073, and `braket` with pdfTeX for 114. Five declaration
+examples move the declaration to the preamble. The original table of
+187 measured boxes stays a separate comparison.
+
+- The old test canvas cut the fraction in `commands-084` and
+  `corpus-100`. The picture tool now includes the paths of the ink,
+  including strokes outside the height or width requested by TeX.
+  Both reviewers independently rechecked the two changed pictures. The other 201
+  were unchanged. This repair leaves the product layout alone.
+- Both noted that successive extensible arrows touch in `corpus-089`.
+  The first two tips form a cross. This affects a `Clean` picture.
+  The two bars between adjacent `\bra` and `\ket` in 113, the left
+  scripts of `\prescript` and the lighter stretched or radical signs
+  are among the differences recorded above. Crowded cancellations in
+  070 and dots in 065 also warrant care when reading. Some reference
+  pictures of hollow 1 and individual delimiters are themselves
+  ambiguous.
+- The marked 042, 073 and 107 show the limits of partial arrays, a
+  missing host font and `\ce` without `mhchem`. The failed 091 has
+  no drawing of its diagram. A blank `\strut` in `commands-055` is
+  expected. No change of supported constructs follows.
+
+A separate test of actual viewport painting at `75b15fa68` found two
+problems. A fraction with suppressed height and depth disappears when
+the last pixel of its row scrolls away even though the fraction still
+has strokes inside the viewport. On paper without margins, its ink
+can also reach the gap between sheets. The picture comparisons do not
+close these cases, the application gate or the matrix row.
 
 ## R3: layout
 
@@ -1342,8 +1417,8 @@ a tall formula, a diagram, tables, soft wraps, late numbers and a pixel
 comparison of a sheet in the viewport and on its own. Crate fmt, host
 clippy with `--all-targets -- -D warnings`, `cargo test --locked -p deve-render`
 (368 unit and seven integration tests), the dependency check and its
-self-test passed. The 15 ignored tests, portable builds, workspace gates
-and independent review remain for acceptance. No shell, PDF writer or
+self-test passed. That run excluded 13 heavy checks and two tools.
+The later Linux release results are in [R1](#tests-of-r1). No shell, PDF writer or
 timing measurements were involved.
 
 **Review, 2026-12-25.** A chain of shrinking estimates on small sheets
@@ -1363,13 +1438,12 @@ Checks include these cases, column windows, the largest paper and
 zoom, and image requests and retained layouts without a viewport.
 
 After review, crate fmt, host clippy for all targets and 50 tests passed
-(40 for pages, ten for queries). The full crate and integration gates
-remain to be run with this change.
+(40 for pages, ten for queries). The [R1 record](#tests-of-r1) reports
+the subsequent full crate and heavy checks. Integrated phase gates remain open.
 
 ## R7
 
-R7 gets its section here before its code. It follows R3 and covers the
-gate cases of ADR 0022 ("Delimiter conversion", "Edits").
+R7 follows R3 and covers the gate cases of ADR 0022 ("Delimiter conversion", "Edits").
 
 ### R7. Plans for syntax commands
 
@@ -1512,8 +1586,8 @@ and above a nested list. `tests/syntax.rs` checks refusal at EOF and
 the one-byte change with a separator. The rule is in R1 alone.
 
 After both repairs, 338 library tests and 26 integration tests passed,
-including 19 public syntax and conversion tests. The 15 ignored heavy
-tests were left out. Clippy and formatting passed for this package.
+including 19 public syntax and conversion tests. This run excluded
+13 heavy checks and two tools. Clippy and formatting passed for this package.
 
 ```bash
 cargo test --locked -p deve-render --lib --test syntax --test conversion --test document --test no_ambient_state --no-fail-fast
@@ -1521,10 +1595,13 @@ cargo clippy --locked -p deve-render --lib --tests -- -D warnings
 cargo fmt -p deve-render --check
 ```
 
-These are renderer checks. Exact edit ranges show that body characters
-outside the seams are untouched. Actual authors, Frontier, submission
-and undo still need the editor and ledger journey. No UI policy or new
-acceptance row follows from this library change (D86).
+Exact edit ranges show that body characters outside the seams are untouched.
+The [editor and Unix host test](6a-editor.md#the-editor-and-the-unix-host)
+also converts four delimiters in one intent while another connection adds a
+prefix. It checks the original author's runs, the eight receipt operations,
+undo, redo and the reopened heads. It uses explicit splices. Editor backup
+and restoring a selection after process death remain open. The renderer
+change adds no UI policy or acceptance row (D86).
 
 ## Boundaries
 

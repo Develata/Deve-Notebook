@@ -16,8 +16,11 @@ const EXPECTED: &str = include_str!("corpus.txt");
 const COMMANDS: &str = include_str!("commands.txt");
 
 pub(super) fn formulas() -> impl Iterator<Item = (usize, &'static str)> {
-    let lines = CORPUS.lines().enumerate();
-    lines.filter_map(|(number, line)| Some((number, line.split_once('|')?.1)))
+    CORPUS.lines().enumerate().map(|(number, line)| {
+        let (_, source) = line.split_once('|').expect("category and formula");
+        assert!(!source.is_empty(), "missing formula {number}");
+        (number, source)
+    })
 }
 
 /// Formulas whose size is not that of LaTeX, by the first column of their
@@ -72,9 +75,19 @@ struct Line<'a> {
     latex: Option<[f32; 3]>,
 }
 
-fn numbers(text: &str) -> Option<[f32; 3]> {
-    let mut numbers = text.split(' ').map(|n| n.parse().ok());
-    Some([numbers.next()??, numbers.next()??, numbers.next()??])
+fn numbers(text: &str) -> [f32; 3] {
+    let mut parts = text.split(' ');
+    let values = std::array::from_fn(|_| {
+        let n = parts
+            .next()
+            .expect("three numbers")
+            .parse::<f32>()
+            .expect("a number");
+        assert!(n.is_finite(), "{text}");
+        n
+    });
+    assert!(parts.next().is_none(), "extra dimension in {text}");
+    values
 }
 
 /// The lines of a table.
@@ -88,18 +101,25 @@ fn lines(table: &str) -> impl Iterator<Item = Line<'_>> {
             name,
             source: name,
             state,
-            ours: numbers(ours).expect("three numbers"),
+            ours: numbers(ours),
             signs,
-            latex: numbers(latex),
+            latex: (latex != "-").then(|| numbers(latex)),
         }
     })
 }
 
 /// The table of the study, with the formulas in place of their numbers.
 fn corpus() -> Vec<Line<'static>> {
-    let lines = formulas().zip(lines(EXPECTED));
-    let lines = lines.map(|((_, source), line)| Line { source, ..line });
-    lines.collect()
+    // Count both inputs before zip, which stops at the shorter one.
+    assert_eq!(CORPUS.lines().count(), 115);
+    assert_eq!(EXPECTED.lines().count(), 115);
+    formulas()
+        .zip(lines(EXPECTED))
+        .map(|((number, source), line)| {
+            assert_eq!(line.name, format!("{number:03}"));
+            Line { source, ..line }
+        })
+        .collect()
 }
 
 fn size(formula: &Formula) -> [f32; 3] {
@@ -109,9 +129,8 @@ fn size(formula: &Formula) -> [f32; 3] {
 
 #[test]
 fn no_formula_gets_worse() {
-    let corpus = corpus();
-    assert_eq!((corpus.len(), EXPECTED.lines().count()), (115, 115));
-    for line in corpus.into_iter().chain(lines(COMMANDS)) {
+    assert_eq!(COMMANDS.lines().count(), 88);
+    for line in corpus().into_iter().chain(lines(COMMANDS)) {
         let formula = draw(line.source);
         let state = format!("{:?}", formula.state);
         assert_eq!(state, line.state, "{}", line.source);
