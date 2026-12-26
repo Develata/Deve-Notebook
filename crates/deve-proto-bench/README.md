@@ -1091,14 +1091,20 @@ target/release/wire idle --corpus "$CORPUS" --work "$D_WORK" \
   --host target/release/deve --out idle.json --latency-out transfer.json
 ```
 
-- **`writer`** (NV2): `--runs` (3) requests of `--ops` (10^6) four-character inserts each,
-  about 16 MB, sent in parts, each on a cold document of its own. Beside each, a one-character
+- **`writer`** (NV2): `--runs` (3) requests, each a `doc.edit` of 10,000 inserts at one
+  position, the most that one plans (D137), with text that makes the request exactly
+  16 MiB, sent in 64 parts, each on a cold document of its own. Beside each, a one-character
   `doc.edit` every 50 ms on another document and a new connection every second.
+  `requests[]` records the encoded bytes, the text's bytes, the base's heads and the
+  digest. After them, alone, a control: one insert more at the same size on one more cold
+  document. It must be refused with `TooManyChanges`, with no op and unchanged heads, and
+  `request.status` must give the same receipt (`limit_control`). No latency has it.
   `latency.before` holds the commands answered before the request began, the baseline,
   `sending` those while the parts went, `settling` those due or in flight between the last
   part and the answer, and `after` those due later, which what was held back goes ahead
   of. A refused or late command or connection is recorded and does not fail the run. The
-  run fails, after the artifact is written, if a request does not commit, if a sender
+  run fails, after the artifact is written, if a request does not commit, if the control
+  does not hold, if a sender
   stops because it cannot reconnect, or if a request has no committed command before it
   or while it settled (`requests[].refused`, `requests[].gave_up`, `failed`).
   `longest_ns` counts the refused ones too. A connection closed while the engine settles
@@ -1146,7 +1152,8 @@ both records and on `full` publishes `p6/ipc_host_tail_latency.json` and
 pairs, a failed load or stress, a digest mismatch or a wrong peak stops publication.
 
 A run leaves its store in `DIR/<run>/work`, which `--from` takes; the volume keeps the
-run until the copies of its artifact and store match. The host's cgroup is in the
+run until the copies of its artifact and store match. A run that passed also writes the
+store's SHA-256 to `DIR/<run>/store.sha256`. The host's cgroup is in the
 artifact before and after the last step. `full` is D40's 12 clients, and the shipped host takes four: it needs the candidate
 build of [2-p6-9.md](../../docs/work/2-p6-9.md), section 4.
 
@@ -1164,7 +1171,9 @@ publishes it under `target/acceptance/<commit>/p6/linux` or `macos`.
   `load.json` stays with its evidence. Nothing limits or places the processes.
 
 `FROM` is a run directory of run A, whose store the run starts from: `full` needs it for
-`writer` and `ready`, on macOS too.
+`writer` and `ready`, on macOS too. The runner stops unless the store there still has the
+digest of its `store.sha256`. The driver's own `--from` compares only its copy with the
+file.
 
 ```sh
 crates/deve-proto-bench/run-wire-rows.sh linux "$DIR" writer smoke

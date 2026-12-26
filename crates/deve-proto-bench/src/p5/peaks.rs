@@ -10,6 +10,7 @@ use deve_ledger::store::{
     codec::{self, Detail, Section},
 };
 use deve_model::{
+    code::Code,
     request::{Command, EditInput},
     *,
 };
@@ -25,6 +26,24 @@ pub(super) const CASES: [&str; 8] = [
     "grants",
     "tree_restore",
 ];
+
+/// The most ops that one `doc.edit` plans (D137).
+const OPS: usize = 10_000;
+
+/// One insert more than that, on the base of the edit that then commits:
+/// refused whole, before any signature.
+fn over_limit(h: &mut Host, b: OpId) -> Result<Value> {
+    let input = EditInput::Splices(vec![splice(1, 0, "z"); OPS + 1]);
+    let (r, report) = h.command(h.edit(b, false, input))?;
+    ensure!(
+        matches!(&r.state, ReceiptState::Rejected { code, .. } if code == Code::TooManyChanges.name())
+            && r.op_count == 0
+            && report.counts().signatures == 0,
+        "{:?}",
+        r.state
+    );
+    Ok(json!({"splices":OPS + 1,"command":report.value(),"receipt":pages(h,&r)?}))
+}
 
 fn pages(h: &Host, r: &Receipt) -> Result<Value> {
     let mut total = 0;
@@ -246,7 +265,7 @@ pub(super) fn run(case: Case) -> Result<Value> {
                 }
                 "committed_inserts" => {
                     s.text(ins(3, "!"))?;
-                    n
+                    case.size(OPS, 1025)
                 }
                 _ => unreachable!(),
             };
@@ -254,22 +273,25 @@ pub(super) fn run(case: Case) -> Result<Value> {
             let mut h = s.open(case, None)?;
             let sub = h.e.subscribe(MAIN, Scope::Document(h.doc))?;
             h.read(MAIN, &At::Tip)?;
+            // First: after the commit its base would meet a conflict instead.
+            let over = committed.then(|| over_limit(&mut h, b)).transpose()?;
             let cmd = h.edit(b, false, EditInput::Splices(vec![splice(1, 0, "z"); count]));
             let (r, report) = h.command(cmd)?;
             let receipt = pages(&h, &r)?;
             let mut result = json!({"splices":count,"command":report.value(),"receipt":receipt});
             if committed {
                 ensure!(
-                    r.state == ReceiptState::Committed && r.op_count == n as u64,
+                    r.state == ReceiptState::Committed && r.op_count == count as u64,
                     "{:?}",
                     r.state
                 );
                 let event = sub.try_recv()?;
                 ensure!(
                     !event.reset
-                        && event.admissions.len() == n
-                        && report.counts().signatures == n as u64
+                        && event.admissions.len() == count
+                        && report.counts().signatures == count as u64
                 );
+                result["over_limit"] = over.unwrap_or_default();
                 result["event_admissions"] = json!(event.admissions.len());
                 result["preflight_peak_growth_bytes"] =
                     result["command"]["phases"]["CommandPreflight"]["peak_growth_bytes"].clone();

@@ -208,6 +208,8 @@ run() {
         publish "$evidence" "$row" "$out/$row.json" "$host"/* "$out/cgroup.txt" "$out/host.log"
         publish "$evidence/linux" "$joint" "$out/$joint.json" "$host"/* "$out/$row.json" "$out/driver.log"
     fi
+    # Only of a run that passed: B and C start from this file and no other.
+    shasum -a 256 "$out/work/store/ledger.redb" | cut -d' ' -f1 > "$out/store.sha256"
     echo "$id passed. Its results are in $out"
 }
 

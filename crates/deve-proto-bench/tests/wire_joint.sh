@@ -54,8 +54,11 @@ jq --arg sha "$(shasum -a 256 linux-load.json | cut -d' ' -f1)" '
 ' joint.json > linux.json
 check_joint linux-load.json linux.json "$owner" linux
 # Missing the line is an observation. Stress itself stays outside the line.
+# The counters are approximate: a high water below an observed RSS, or below
+# an earlier reading, is recorded and refuses nothing.
 for change in '.memory.host_high_water=13 | .stress.host_high_water_before=13 | .peak_line_verdict="missed"' \
-    '.stress.host_high_water_after=99'; do
+    '.stress.host_high_water_after=99' '.memory.host_resident_peak=13' \
+    '.stress.host_high_water_before=11'; do
     jq "$change" linux-load.json > observed.json
     jq --arg digest "$(shasum -a 256 observed.json | cut -d' ' -f1)" \
         '.inputs_sha256.load=$digest' linux.json > observed-joint.json
@@ -96,8 +99,8 @@ reject_load linux linux-load.json linux.json '.memory.host_high_water=13 | .stre
 reject_load linux linux-load.json linux.json '.peak_line_verdict="missed"'
 reject_load linux linux-load.json linux.json 'del(.stress.host_high_water_before)'
 reject_load linux linux-load.json linux.json '.stress.host_high_water_before=null'
-reject_load linux linux-load.json linux.json '.stress.host_high_water_before=11'
-reject_load linux linux-load.json linux.json '.memory.host_resident_peak=13'
+reject_load linux linux-load.json linux.json '.stress.host_high_water_before=0'
+reject_load linux linux-load.json linux.json '.memory.host_high_water=0'
 reject_load linux linux-load.json linux.json '.container_config.peak_line="12"'
 reject_load linux linux-load.json linux.json '.container_config.peak_line=null | .peak_line_verdict="not judged"'
 reject_load macos load.json joint.json '.stress.host_high_water_before=12'

@@ -319,22 +319,32 @@ impl Peak {
         }
     }
 
-    /// End the load *after* the independent reads. Share this sample with
-    /// stress so that neither side can miss a peak at the boundary.
+    /// The load's last sample, shared with stress so that neither side can
+    /// miss a peak at the boundary. Gives it and the figure that the line
+    /// judges: the highest `VmHWM` read up to here (D104). `/proc`'s counters
+    /// are approximate, so no comparison of one with another refuses anything,
+    /// only a reading that is missing or zero.
     fn finish(&mut self, last: Option<Memory>) -> Result<(Memory, u64)> {
         let last = last.context("no host memory at the end of the load")?;
         ensure!(last.resident > 0, "no final resident reading");
         if cfg!(target_os = "linux") {
-            let high = last.high_water.context("no final VmHWM")?;
-            ensure!(
-                high >= self.resident.max(last.resident) && Some(high) >= self.high_water,
-                "invalid final VmHWM"
-            );
+            ensure!(last.high_water.is_some_and(|h| h > 0), "no final VmHWM");
         }
         self.record(last.resident, last.high_water);
-        // Linux R2 uses the kernel high water. A native smoke can supply
-        // a line on a system that offers only sampled RSS.
+        // A native smoke can supply a line on a system that offers only
+        // sampled RSS.
         Ok((last, self.high_water.unwrap_or(self.resident)))
+    }
+
+    /// [`Self::finish`] after `reads`: the end check is part of the load, so
+    /// the last sample comes after it.
+    fn close<T>(
+        &mut self,
+        reads: impl FnOnce() -> T,
+        sample: impl FnOnce() -> Option<Memory>,
+    ) -> (T, Result<(Memory, u64)>) {
+        let seen = reads();
+        (seen, self.finish(sample()))
     }
 }
 
@@ -960,14 +970,14 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
             .build()?;
         runtime.block_on(bounded(verify(&target, &hot, &watched, &imports)))
     };
-    let (differ, imports_differ, check_error) = match &driven.failure {
+    let reads = || match &driven.failure {
         Some(_) => (None, None, None),
         None => match check() {
             Ok((differ, imports)) => (Some(differ), Some(imports), None),
             Err(e) => (None, None, Some(format!("{e:#}"))),
         },
     };
-    let boundary = peak.finish(host.memory());
+    let ((differ, imports_differ, check_error), boundary) = peak.close(reads, || host.memory());
     let host_cgroup = || attach.map(|pid| cgroup(&format!("/proc/{pid}/root")));
     let before_stress = host_cgroup();
 
@@ -1195,30 +1205,43 @@ mod tests {
     fn include_the_end_check_before_stress() {
         use super::{Memory, Peak};
         let mut peak = Peak::default();
-        peak.record(9, Some(10));
+        // An earlier RSS above every high water, as counters kept per CPU can
+        // read.
+        peak.record(12, Some(10));
         assert!(peak.finish(None).is_err());
         assert!(peak.finish(Some(Memory::default())).is_err());
-        let mut last = Memory {
-            resident: 8,
-            high_water: None,
-        };
         if cfg!(target_os = "linux") {
-            assert!(peak.finish(Some(last)).is_err());
-            last.high_water = Some(9);
-            assert!(peak.finish(Some(last)).is_err());
-            let impossible = Memory {
-                resident: 12,
-                high_water: Some(11),
-            };
-            assert!(peak.finish(Some(impossible)).is_err());
+            for high_water in [None, Some(0)] {
+                let last = Memory {
+                    resident: 8,
+                    high_water,
+                };
+                assert!(peak.finish(Some(last)).is_err());
+            }
         }
-        last.high_water = Some(11);
-        let (before, judged) = peak.finish(Some(last)).unwrap();
-        assert_eq!(peak.samples, 2);
-        assert_eq!(peak.resident, 9);
-        assert_eq!(peak.high_water, before.high_water);
+        // The sample is there only once the reads have run.
+        let read = std::cell::Cell::new(false);
+        let last = Memory {
+            resident: 8,
+            high_water: Some(11),
+        };
+        let ((), boundary) = peak.close(|| read.set(true), || read.get().then_some(last));
+        let (before, judged) = boundary.unwrap();
+        assert_eq!(before.high_water, Some(11));
+        // Judged is the highest VmHWM, not the higher RSS.
         assert_eq!(judged, 11);
+        assert_eq!(
+            (peak.resident, peak.high_water, peak.samples),
+            (12, Some(11), 2)
+        );
         assert_eq!(peak_line_verdict(Some(10), Some(judged)), "missed");
+        // A later reading below an earlier one refuses and lowers nothing.
+        let fallen = Memory {
+            resident: 8,
+            high_water: Some(9),
+        };
+        let (before, judged) = peak.finish(Some(fallen)).unwrap();
+        assert_eq!((before.high_water, judged), (Some(9), 11));
     }
 
     #[test]

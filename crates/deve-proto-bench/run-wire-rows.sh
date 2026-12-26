@@ -53,7 +53,7 @@ choose() {
             ;;
         smoke)
             case $1 in
-                writer) args+=(--smoke --ops 30000 --runs 2) ;;
+                writer) args+=(--smoke --runs 2) ;;
                 ready) args+=(--smoke --samples 1) ;;
                 idle) args+=(--smoke --settle-ms 100 --transfer-secs 1) ;;
             esac
@@ -70,6 +70,16 @@ check_row() {
         and .exit_code == 0 and .binary_identity == $host
         and ($store == "" or .inputs_sha256.store_db == $store)
     ' "$1" >/dev/null || fail "$1 is not this run's, or did not pass"
+}
+
+# The digest of the store in run A's directory $1: the one that A wrote when it
+# passed, or the run stops.
+left_by_a() {
+    local sha
+    sha=$(shasum -a 256 "$1/work/store/ledger.redb" | cut -d' ' -f1)
+    [[ -f $1/store.sha256 && $(cat "$1/store.sha256") = "$sha" ]] \
+        || fail "$1: the store is not the one that run A left"
+    echo "$sha"
 }
 
 prepare_macos() {
@@ -135,7 +145,7 @@ macos() {
     fi
     if [[ -n $from ]]; then
         from=$(cd "$from" && pwd -P)
-        store_sha=$(shasum -a 256 "$from/work/store/ledger.redb" | cut -d' ' -f1)
+        store_sha=$(left_by_a "$from")
         args+=(--from "$from/work")
     fi
     out=$dir/$row-$mode-$(date +%s)
@@ -256,7 +266,7 @@ linux() {
     fi
     # Run A's store, onto the volume: the copy has to have its digest.
     if [[ -n $from ]]; then
-        store_sha=$(shasum -a 256 "$from/work/store/ledger.redb" | cut -d' ' -f1)
+        store_sha=$(left_by_a "$from")
         [[ $(on_volume -i "$image" sh -ec '
                 mkdir -p "$1/store"
                 cat > "$1/store/ledger.redb"

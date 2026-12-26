@@ -164,7 +164,7 @@ pub(super) fn prepare_input(
     copy_ledger(&source, &db).with_context(|| format!("copying {}", source.display()))?;
     ensure!(
         expected == sha256_file(&db)?,
-        "the store copy differs from its recorded input"
+        "the store copy differs from what it was copied from"
     );
     let pem = device_key_pem(&host_writer(&setup.meta)?.device.seed);
     fs::OpenOptions::new()
