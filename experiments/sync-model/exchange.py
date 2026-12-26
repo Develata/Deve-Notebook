@@ -121,10 +121,13 @@ def context(peer: Replica):
 
 class Sender:
     def __init__(self, peer, versions, limit, maybe):
+        self._bind(peer, limit, Cut.capture(peer, versions, limit), maybe)
+
+    def _bind(self, peer, limit, cut, maybe):
         self.peer = peer
         self._binding = context(peer)
         self._sweep = object()
-        self.cut = Cut.capture(peer, versions, limit)
+        self.cut = cut
         self._maybe = maybe  # None gives exact requests after process loss.
         self._limit = limit
 
@@ -182,10 +185,18 @@ class Exchange:
     ):
         if source.repo != sink.repo:
             raise Stop("different repository pins")
+        notice = self._begin(sink, limit, Sender(source, sink.versions, limit, maybe))
+        # A positive gap answer promises an ID in the ordered sweep.
+        for chunk in limit.chunks(sink.missing()):
+            self.gaps.update(self.sender.available(self._sweep, chunk))
+        if covered(notice.head_count, notice.heads, sink):
+            self._index = self._end
+
+    def _begin(self, sink, limit, sender):
         self.sink = sink
         self.limit = limit
         self._receiver = context(sink)
-        self.sender = Sender(source, sink.versions, limit, maybe)
+        self.sender = sender
         self._index = 0
         self._outstanding = None
         self._page = ()
@@ -193,12 +204,8 @@ class Exchange:
         notice = self.sender.advertise()
         self._sweep = notice.sweep
         self._end = notice.page_count
-        # A positive gap answer promises an ID in the ordered sweep.
         self.gaps = {}
-        for chunk in limit.chunks(sink.missing()):
-            self.gaps.update(self.sender.available(self._sweep, chunk))
-        if covered(notice.head_count, notice.heads, sink):
-            self._index = self._end
+        return notice
 
     def _check_receiver(self):
         if self._receiver != context(self.sink):

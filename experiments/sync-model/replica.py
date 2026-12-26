@@ -20,6 +20,7 @@ class Op:
     author: str = "Ada"
     target: str = "text"
     weight: int = 1  # Declared frame bytes for page arithmetic only.
+    branch: str = "main"
 
     def __post_init__(self):
         if (
@@ -60,6 +61,22 @@ class Replica:
         self.state: dict[int, Outcome] = {}
         self.heights: dict[int, int] = {}
         self._dependents = defaultdict(set)
+        self.tips = defaultdict(set)
+        self.pending = set()  # All non-admitted records, including rejections.
+
+    def _admit(self, body):
+        self.heights[body.id] = 1 + max((self.heights[d] for d in body.deps), default=-1)
+        self.pending.remove(body.id)
+        # Raw S1 heads over all branches. The repository has no such table.
+        # There use a cover by same-target direct edges of either kind.
+        tips = self.tips[body.target]
+        tips.add(body.id)
+        if body.target == "repo":
+            tips.difference_update(body.deps)
+        else:
+            for d in body.parents:
+                if self.kept[d].op.branch == body.branch:
+                    tips.discard(d)
 
     def put(self, frame: Copy) -> Outcome:
         op = frame.op
@@ -71,6 +88,7 @@ class Replica:
             return Outcome.DUPLICATE
 
         self.kept[op.id] = frame
+        self.pending.add(op.id)
         for dep in op.deps:
             self._dependents[dep].add(op.id)
         queue = deque([op.id])
@@ -87,7 +105,7 @@ class Replica:
                 state = Outcome.REJECTED
             else:
                 state = Outcome.ADMITTED
-                self.heights[key] = 1 + max((self.heights[d] for d in body.deps), default=-1)
+                self._admit(body)
             self.state[key] = state
             if state != Outcome.PARKED:
                 queue.extend(self._dependents[key])
@@ -125,3 +143,4 @@ class Replica:
         self.incarnation = new.incarnation
         self.kept, self.state = new.kept, new.state
         self.heights, self._dependents = new.heights, new._dependents
+        self.tips, self.pending = new.tips, new.pending

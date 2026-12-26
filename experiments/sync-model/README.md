@@ -1,11 +1,12 @@
-# Checking the catch-up proposal
+# Checking the two-peer exchange
 
 This experiment exercises the [unsigned Phase 5 draft](../../docs/work/5-sync.md).
 Run from this directory with the Python standard library. The recorded
 run used Python 3.13. No workspace crate, service or trace is needed.
 
 ~~~sh
-python3 -B -m unittest -v
+python3 -B -m unittest -q
+python3 -I -B probe.py
 ~~~
 
 ## Model boundary
@@ -16,17 +17,39 @@ python3 -B -m unittest -v
   for distinct content, including any payload not represented here.
   A v1 per-DAG `seq` records a local admission position. The model
   omits it and does not infer order between replicas from it. It also
-  abstracts over DAG and branch partitions. Competing siblings can share
-  the same author and dependencies. Positive signature labels mean verified
+  maintains target covers separately from exact global L maxima. For
+  documents and tree remove own-branch parents. For the repository
+  remove direct same-target dependencies of either kind. The model
+  maintains this cover incrementally. S1 needs a repository scan.
+  Competing siblings can share the same author and dependencies.
+  Positive signature labels mean verified
   copies of a particular body. Zero denotes an invalid copy.
-- [exchange.py](exchange.py) freezes the sender's admitted cut. Only
+- [exchange.py](exchange.py) retains the baseline sweep. Only
   advertisement, gap answers, page offers, requests and replies pass
   between the sides. They are Python values. An attempt is identified
   by object identity. This assumes authenticated binding and detects
   stale replies in the model only. Memory holds the whole cut for
   enumeration. A request for a direct page stands for the sender's own
   choice to put IDs and bodies in one message.
-- Each successful delivery of a new original commits separately.
+- [discovery.py](discovery.py) compares each cover with receiver
+  admissions and probes endpoints of disjoint walks. It computes
+  differences against K locally with a lazy walk of K's past. The
+  receiver builds a salted bitmap over records outside that past,
+  including pending records. The hash and budgets are model parameters.
+- [delta.py](delta.py) merges per-DAG sorted runs. It chooses direct
+  or exact delivery per op before grouping consecutive equal choices.
+  A negative propagates across successors, even through omitted rules,
+  only when all receiver records are admitted. Both exchanges share
+  page bounds, request validation, delivery and retry.
+- [live.py](live.py) follows a single writer. Drive all source writes
+  through `Delivery.commit` while following. Insertion order in the
+  heights map gives first admissions, including wake-ups. A generation
+  can start with existing history. Eviction and abbreviation are
+  injected. A `Reset` requires discarding the link and opening a fresh
+  one. The page driver serializes replies. `Window` checks cumulative
+  credit for supplied bytes independently of `Follow.finish`. There
+  is no transport scheduler in the model.
+- Each new original at the receiver commits separately in this model.
   A simulated reopen replays the retained originals, possibly from an
   earlier prefix, replacing the local epoch. This checks cursor loss
   only. The product must restore the recorded state, including holds,
@@ -37,7 +60,55 @@ python3 -B -m unittest -v
   payload. No claim about a wire encoding, signatures, disk, real
   limits, hold policy, or elapsed time follows.
 
-## Checks on 2026-12-26
+## Count the difference
+
+[probe.py](probe.py) gives both exchanges a one-branch chain and a
+receiver short by the last original, with 200 bytes per frame, 173
+items and 127 KiB per page. The baseline hint has seeded 1% extra
+positives. The new filter is empty because the entire receiver history
+is in the common past.
+
+| N | Old pages / explicit IDs | New pages / explicit IDs | New slots | Head / probe IDs | Probe rounds | Bitmap bytes | Bodies each |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,000 | 6 / 1,000 | 1 / 0 | 1 | 1 / 1 | 1 | 0 | 1 |
+| 4,000 | 24 / 4,000 | 1 / 0 | 1 | 1 / 1 | 1 | 0 | 1 |
+| 16,000 | 93 / 16,000 | 1 / 0 | 1 | 1 / 1 | 1 | 0 | 1 |
+
+A **slot** counts an eligible occurrence on a data page, even if sent
+directly. **Explicit IDs** count every ID on exact offer pages, including
+ones already recorded. Neither includes discovery, body fields or retries.
+
+For the same cut each new slot is an old slot. An old global skip
+implies every per-target cover is admitted. With **identical per-ID
+answers** and no overflow, each new explicit ID was positive and hence
+on an old exact page. Compare overflow with exact mode on both sides.
+Different salts or fallback versus lucky negatives need not preserve
+the explicit-ID inequality. Neither bound limits all metadata or pages.
+
+## New checks
+
+[Differential checks](test_comparison.py) repeat all three baseline
+enumerations below, including upgrades, from separate copies of each
+initial state. Compare actual offers, admissions, recorded states,
+L heads and retained copies. Check the residual against an independent
+walk, the factor-two bound, probe uniqueness and bounds. When hits
+include every record, require exactly the missing bodies. Also run
+300 seeded histories with overlapping paths and four targets.
+
+[Reconnect traces](test_delta.py) cover opaque and parked heads,
+cross-document order, incomplete pages, the two deployment topologies,
+rollback and repeated one-body connections. The empty-first-page
+trace stays stuck. In the A5 control, salt zero and receiver-only
+ID 1 give an actual false positive for 27503. Its child is negative.
+Check the exact request and both bodies in causal order. Other tests
+check fresh salts and the exact fallback at a small bitmap cap.
+
+[Live traces](test_live.py) include append during the cut, filtered-empty
+commits, wake-ups, echoes, retention boundaries, generation changes,
+ahead and reused numbers, missing rows, repeated and invalid credit acks
+and a commit larger than its credit window.
+
+## Original 29 checks on 2026-12-26
 
 [Traces](test_traces.py) and [enumerations](test_finite.py) ran 29
 tests. The small graph checks compute the expected sets directly
