@@ -176,21 +176,20 @@ impl Sheets {
 
     fn transform(&self, n: u32, part: Piece, export: bool) -> Map {
         let p = self.paper;
-        let (x, y, z) = if export {
-            (0.0, 0.0, 1.0)
-        } else {
-            let sheet = self.rect(n);
-            (sheet.x, sheet.y, p.zoom)
+        let (sheet, z) = match export {
+            true => (Rect::of(p.size), 1.0),
+            false => (self.rect(n), p.zoom),
         };
         let inset = p.width() * (1.0 - part.scale) * 0.5;
         Map {
             start: part.start,
             end: part.end,
-            x: x + (p.margins.left.get() + inset) * z,
-            y: y + (p.margins.top.get() + length(part.at)) * z,
+            x: sheet.x + (p.margins.left.get() + inset) * z,
+            y: sheet.y + (p.margins.top.get() + length(part.at)) * z,
             // Keep the inverse defined even if two tiny positive factors
             // would round their product to zero.
             scale: (z * part.scale).max(f32::from_bits(1)),
+            sheet: Some(sheet),
         }
     }
 

@@ -451,13 +451,13 @@ Paper, margins, columns, gap and zoom are settings. Columns, zoom and scrolling 
 
 `DisplayList` is one batch of flat arrays: glyph runs, glyphs, rectangles, paths, external rectangles, and the order to paint them. The caller keeps the value and its memory from frame to frame. It has two layers, **backgrounds** and **content**: the host paints the first, then its own selections and marks from `rects`, then the second, then the caret. Colours are already resolved from the palette. An external rectangle carries its `ExternalId`.
 
-**Clips (D139).** In `Pages` the ink of one sheet never reaches another sheet or the gap between them. The list says so by itself: `Draw::Clip(i)` stands in the order of the content, before what belongs to a sheet. The background has none today, since nothing in it leaves the text area. Every painter, the host's own too, does this:
+**Clips (D139).** In `Pages` the ink of one sheet never reaches another sheet or the gap between them. The list says so by itself: `Draw::Clip(i)` stands in the order of the content, before what belongs to a sheet. The background has none today: its rectangles end at the edge of their sheet, also where a letter is wider than the paper. Every painter, the host's own too, does this:
 
 - Each layer begins with the viewport as its clip.
 - `Draw::Clip(i)` paints nothing. From there on, everything of this layer goes only inside of `rectangles()[i].rect` and the viewport, up to the next `Clip`, which replaces it.
 - That holds for the host's pixels of a `Draw::External` too. A host that paints these apart from the order takes the last `Clip` before each.
 
-What the host adds between the layers needs no clip, since `rects` are inside of their sheet. A float stands over all sheets, after a `Clip` with the whole viewport. A list of `Scroll` or of `paint_page` has none.
+What the host adds between the layers needs no clip, since `rects` are inside of their sheet, like every rectangle of a line, a link or a caret. A float stands over all sheets, after a `Clip` with the whole viewport. A list of `Scroll` or of `paint_page` has none.
 
 `raster::draw(&DisplayList, &mut Resources, Target)` paints a layer with tiny-skia into the host's `&mut [u8]`. A host with its own painter reads the arrays instead.
 

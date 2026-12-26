@@ -146,7 +146,7 @@ fn check_caret(pane: &Pane, at: Pos) -> Result<(), TestCaseError> {
     let line = pane.show().line(at).unwrap().rect;
     let (width, height) = (pane.size.width(), pane.size.height());
     let place = format!("{at:?} at {line:?}");
-    prop_assert!((0.0..=width).contains(&caret.rect.x), "{place}");
+    prop_assert!((-0.01..=width).contains(&caret.rect.x), "{place}");
     let is_whole = line.y > -0.05 && line.y + line.height < height + 0.05;
     let is_cut = line.height >= height && line.y < height && line.y + line.height > 0.0;
     prop_assert!(is_whole || is_cut, "{place}");

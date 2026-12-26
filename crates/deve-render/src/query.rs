@@ -985,7 +985,8 @@ impl<'a> Layout<'a> {
         })
     }
 
-    /// The part of a row from `left` to `right` in the text area.
+    /// The part of a row from `left` to `right` in the text area, as far as it is on
+    /// the sheet.
     fn rect(&self, row: OnScreen<'_>, left: f32, right: f32) -> Rect {
         let line = row.laid.lines[row.row];
         row.map.rect(left, line.top, right - left, line.height)
@@ -1034,9 +1035,11 @@ impl<'a> Layout<'a> {
     fn parts(&self, row: OnScreen<'_>, shown: &Range<u32>, out: &mut Vec<Rect>) {
         let mut parts = Vec::new();
         row.laid.spans(row.row, shown, &mut parts);
-        let rects = parts
-            .iter()
-            .map(|(left, right)| self.rect(row, *left, *right));
+        // One that is beside the sheet has nothing left.
+        let rects = parts.iter().filter_map(|&(left, right)| {
+            let rect = self.rect(row, left, right);
+            (rect.width > 0.0 || left == right).then_some(rect)
+        });
         out.extend(rects.filter(|r| self.across(*r)));
     }
 
@@ -1052,7 +1055,7 @@ impl<'a> Layout<'a> {
                 continue;
             };
             let baseline = row.map.at(laid.lines[row.row].baseline);
-            out.extend(formula.links.iter().map(|link| {
+            let links = formula.links.iter().map(|link| {
                 let [x, y] = laid.places[(set.places.start + link.piece) as usize];
                 let [left, top, right, bottom] = link.place;
                 let [left, right] = [left, right].map(|at| set.x + (x + at) * set.size);
@@ -1061,14 +1064,15 @@ impl<'a> Layout<'a> {
                     range: self.source(block, &object.source),
                     class: link.class,
                     target: &link.target,
-                    rect: Rect {
+                    rect: row.map.cut(Rect {
                         x: row.map.left(left),
                         y: baseline + top * row.map.scale,
                         width: (right - left) * row.map.scale,
                         height: (bottom - top) * row.map.scale,
-                    },
+                    }),
                 }
-            }));
+            });
+            out.extend(links.filter(|link| link.rect.width > 0.0 && link.rect.height > 0.0));
         }
         let text = &laid.sheet.rows[row.row].text;
         let body = &self.doc.blocks()[block].body;

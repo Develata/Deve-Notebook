@@ -156,6 +156,52 @@ fn tall_ink_ends_where_the_next_sheet_begins() {
     }
 }
 
+/// A letter that is wider than the paper.
+#[test]
+fn a_panel_and_a_selection_end_at_the_edge_of_the_paper() {
+    let none = Length::new(0.0).unwrap();
+    let margins = Margins {
+        top: none,
+        left: none,
+        right: none,
+        bottom: none,
+    };
+    let gap = Length::new(10.0).unwrap();
+    for text in ["`x`", "[x](u)", "`xy` `z`"] {
+        for columns in [1, 2] {
+            let mut pane = Pane::new(text, Mode::Preview, 60.0, 200.0);
+            let size = Size::new(4.0, 20.0).unwrap();
+            let paper = Paper::new(size, margins, columns, gap, 1.0).unwrap();
+            pane.settings.flow = Flow::Pages(paper);
+            pane.update(Scroll::Keep);
+            pane.finish();
+            pane.update(Scroll::Keep);
+            assert_apart(&pane);
+            let show = pane.show();
+            let mut rects = Vec::new();
+            show.rects(0..text.len(), &mut rects).unwrap();
+            assert!(rects.iter().any(|r| r.width == 4.0));
+            rects.extend(show.links().map(|link| link.rect));
+            rects.extend(show.lines().map(|line| line.rect));
+            for at in 0..=text.len() {
+                rects.push(show.caret(after(at)).unwrap().rect);
+            }
+            let is_on_a_sheet = |r: &Rect| {
+                show.pages().any(|page| {
+                    let sheet = page.rect;
+                    r.x >= sheet.x
+                        && r.x + r.width <= sheet.x + sheet.width
+                        && r.y >= sheet.y
+                        && r.y + r.height <= sheet.y + sheet.height
+                })
+            };
+            for rect in rects {
+                assert!(is_on_a_sheet(&rect), "{text}: {rect:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn the_built_in_painter_clips_in_pixels_of_a_larger_surface() {
     let text = format!("a\n\nb\n\nc\n\n{TALL}\n\nd");
