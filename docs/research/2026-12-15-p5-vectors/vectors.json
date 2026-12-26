@@ -312,6 +312,28 @@
    "request_len": 200,
    "store": "store_C7"
   },
+  "DA1": {
+   "args": {
+    "B": {
+     "base": [
+      "m1"
+     ],
+     "branch": "MAIN",
+     "intent": 2018
+    },
+    "name": "new.md",
+    "parent": "ROOT"
+   },
+   "author": "P",
+   "digest": "ead32b4cb1473ad909a463da6be2f88515cfc79dac0eff4ab7c4cc3a716fe096",
+   "expected": "committed: one Move New Doc under ROOT named \"new.md\", by P. It is signed by D1 under g1.",
+   "method": "doc.create",
+   "method_version": 1,
+   "note": "NB1's arguments but for the intent: a person beside an external editor is the session's author",
+   "request": "0001eaeef6fd567c6e27ad54d9418c2902375613c0042d02e349401936ad8f057b79010000000a646f632e63726561746500015000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000016b7ff212eb3e91ccbee006141aed7593bc53ccf459c78891a9df3632df424c72000000000000000000000000000007e2000000066e65772e6d64",
+   "request_len": 193,
+   "store": "store_S1"
+  },
   "NB1": {
    "args": {
     "B": {
@@ -329,7 +351,7 @@
    "expected": "AuthorNotBound, unrecorded (\u00a71.5 row 5)",
    "method": "doc.create",
    "method_version": 1,
-   "note": "the old store_S: a D1 session cannot bind P; nothing is signed or recorded",
+   "note": "two persons under one key: a D1 session cannot bind P; nothing is signed or recorded",
    "request": "0001eaeef6fd567c6e27ad54d9418c2902375613c0042d02e349401936ad8f057b79010000000a646f632e63726561746500015000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000016b7ff212eb3e91ccbee006141aed7593bc53ccf459c78891a9df3632df424c72000000000000000000000000000007de000000066e65772e6d64",
    "request_len": 193,
    "store": "store_S0"
@@ -1203,6 +1225,15 @@
    "note": "the root key signs it (B5 \u00a7A.4); this standard-library script signs nothing, so the tests sign gH with the root seed 0x01 x 32 and an Ed25519 signer",
    "op_id": "176cb959c071d0b67fbaca94e521fd6b44c7330cd0ace9bcd1542905c6fed73a",
    "signature": null
+  },
+  "gU": {
+   "body": "0001eaeef6fd567c6e27ad54d9418c2902375613c0042d02e349401936ad8f057b7900000000000000000000000000000000008a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000bba0000000160ae65669adf69cac73e2b59e3bc9230c5c2da64f6dc51b95e96ca231478f67e00000000118139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394000000015531000000000000000000000000000000000000000000000000000000000000010000000255310101001f000000000000000000000000067365636f6e64",
+   "body_len": 271,
+   "fields": "Grant: grantee D1; authors U1 (person, \"U1\"); main 1; proposals any; caps all five; lease 0; enrolment none; label \"second\" | Repo | MAIN | root | intent 3002 | parents {g1} | auth_deps none",
+   "label": "a P5 fixture, not one of B5's: a second person for D1 (D121)",
+   "note": "signed by the tests, as gH is",
+   "op_id": "13b954bd2777184e64821941d3e53b30c25e8e8a8d3a886c1bff9a2b72dc82d4",
+   "signature": null
   }
  },
  "reproduced": {
@@ -1289,12 +1320,28 @@
   "store_S0": {
    "admitted": [
     "g1",
+    "gU",
     "g4",
     "c0",
     "t0",
     "m1"
    ],
    "bound_author": null,
+   "host_key": "D1",
+   "host_key_grants": [
+    "g1",
+    "gU"
+   ]
+  },
+  "store_S1": {
+   "admitted": [
+    "g1",
+    "g4",
+    "c0",
+    "t0",
+    "m1"
+   ],
+   "bound_author": "P",
    "host_key": "D1",
    "host_key_grants": [
     "g1"

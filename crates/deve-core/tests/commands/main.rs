@@ -98,8 +98,8 @@ fn signed(op: &Op, signer: &str) -> Vec<u8> {
 }
 
 fn fixture(name: &str) -> Vec<u8> {
-    if name == "gH" {
-        let g = &vectors()["p5_fixture_ops"]["gH"];
+    if ["gH", "gU"].contains(&name) {
+        let g = &vectors()["p5_fixture_ops"][name];
         let body = unhex(g["body"].as_str().unwrap());
         assert_eq!(
             op_id(&body),
@@ -324,8 +324,8 @@ fn next(e: &Engine, r: &RequestV1<'_>, receipt: &Receipt) -> Frontier {
         .unwrap()
 }
 
-/// D1's session as P, then `g1`. `g1` names two authors, so a grant of its own
-/// (returned) binds P before it (D69).
+/// D1's session as P under a grant of its own (returned), then `g1`, which
+/// names P beside an external editor.
 fn device() -> (Db, Engine, Session, OpId) {
     let mut first = grant(980, 0, Frontier::root());
     let Payload::Grant(g) = &mut first.payload else {

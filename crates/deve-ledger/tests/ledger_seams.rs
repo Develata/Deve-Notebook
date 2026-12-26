@@ -315,44 +315,92 @@ mod author {
     use proptest::prelude::*;
     use std::collections::BTreeSet;
 
-    fn check_order(rows: &[(u32, bool, Vec<u8>)]) -> AuthorRead {
+    type Entries = Vec<(ActorId, ActorKind)>;
+
+    /// Feeds the grants in this order, and compares every step with the two
+    /// sets the rule is stated on.
+    fn check_order<'a>(rows: impl IntoIterator<Item = &'a (bool, Entries)>) -> AuthorRead {
         let mut grants = AuthorGrants::default();
-        let mut live = 0;
-        let mut distinct = BTreeSet::new();
-        for (_, revoked, ids) in rows {
-            let actors = ids.iter().map(|id| ActorId([*id; 32]));
+        let mut live = false;
+        let (mut editors, mut others) = (BTreeSet::new(), BTreeSet::new());
+        for (revoked, entries) in rows {
             if !revoked {
-                live += 1;
-                distinct.extend(actors.clone());
+                live = true;
+                for (actor, kind) in entries {
+                    match kind {
+                        ActorKind::ExternalEditor => editors.insert(*actor),
+                        _ => others.insert(*actor),
+                    };
+                }
             }
-            assert_eq!(grants.add(*revoked, actors).is_break(), distinct.len() > 1);
+            let settled = others.len() > 1 || !others.is_disjoint(&editors);
+            let stopped = grants.add(*revoked, entries.iter().copied()).is_break();
+            assert_eq!(stopped, settled);
             assert_eq!(
                 grants.read(),
                 AuthorRead {
-                    has_grant: live > 0,
-                    author: (distinct.len() == 1).then(|| *distinct.first().unwrap()),
+                    has_grant: live,
+                    author: others.first().copied().filter(|_| !settled),
                 }
             );
         }
         grants.read()
     }
 
+    /// Mostly external editors, so that one other actor among them is common.
+    fn entry() -> impl Strategy<Value = (ActorId, ActorKind)> {
+        let kind = prop_oneof![
+            6 => Just(ActorKind::ExternalEditor),
+            1 => Just(ActorKind::Person),
+            1 => Just(ActorKind::Agent),
+            1 => Just(ActorKind::Plugin),
+            1 => Just(ActorKind::Peer),
+        ];
+        ((1u8..5).prop_map(|id| ActorId([id; 32])), kind)
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
         #[test]
         fn any_grant_order_matches_set(mut rows in prop::collection::vec(
-            (any::<u32>(), any::<bool>(), prop::collection::vec(1u8..5, 0..5)), 0..20
+            (any::<u32>(), (any::<bool>(), prop::collection::vec(entry(), 0..5))), 0..8
         )) {
-            let expected = check_order(&rows);
+            let expected = check_order(rows.iter().map(|row| &row.1));
             rows.sort_by_key(|row| row.0);
-            prop_assert_eq!(check_order(&rows), expected);
+            prop_assert_eq!(check_order(rows.iter().map(|row| &row.1)), expected);
         }
+    }
+
+    /// Every sequence of at most four grants that name one or two of two
+    /// actors, each as a person or as an external editor, revoked or not.
+    #[test]
+    fn every_short_history_matches_the_sets() {
+        let kinds = [ActorKind::Person, ActorKind::ExternalEditor];
+        let one = |id| kinds.map(|kind| (ActorId([id; 32]), kind));
+        let mut entries: Vec<Entries> = one(1).iter().chain(&one(2)).map(|&e| vec![e]).collect();
+        for a in one(1) {
+            entries.extend(one(2).map(|b| vec![a, b]));
+        }
+        let grants: Vec<(bool, Entries)> = [false, true]
+            .into_iter()
+            .flat_map(|revoked| entries.iter().map(move |e| (revoked, e.clone())))
+            .collect();
+        assert_eq!(grants.len(), 16);
+        let mut histories = 0;
+        for len in 0..=4u32 {
+            for n in 0..16usize.pow(len) {
+                check_order((0..len).map(|i| &grants[n / 16usize.pow(i) % 16]));
+                histories += 1;
+            }
+        }
+        assert_eq!(histories, 69_905);
     }
 
     #[test]
     fn empty_live_grant_counts_without_an_actor() {
         let mut grants = AuthorGrants::default();
-        assert!(grants.add(true, [support::actor("B")]).is_continue());
+        let person = |name| (support::actor(name), ActorKind::Person);
+        assert!(grants.add(true, [person("B")]).is_continue());
         assert!(!grants.read().has_grant);
         assert!(grants.add(false, []).is_continue());
         assert_eq!(
@@ -362,7 +410,7 @@ mod author {
                 author: None
             }
         );
-        assert!(grants.add(false, [support::actor("A")]).is_continue());
+        assert!(grants.add(false, [person("A")]).is_continue());
         assert_eq!(grants.read().author, Some(support::actor("A")));
     }
 
@@ -497,7 +545,7 @@ mod author {
                 if grants
                     .add(
                         !row.revocations.is_empty(),
-                        row.grant.authors.into_iter().map(|a| a.actor),
+                        row.grant.authors.into_iter().map(|a| (a.actor, a.kind)),
                     )
                     .is_break()
                 {

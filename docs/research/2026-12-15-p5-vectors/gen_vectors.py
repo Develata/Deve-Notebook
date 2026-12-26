@@ -88,8 +88,9 @@ ALL_CAPS = 0x001F
 P_INSERT, P_DELETE, P_MOVE, P_UNDO, P_REVERT, P_ANCHOR, P_GRANT, P_REVOCATION = (
     0x01, 0x02, 0x03, 0x04, 0x05, 0x10, 0x11, 0x12)
 
-# The P5 fixture grant gH's intent: outside B5's 1-75 (§F, "Intents") and this script's 1000 and 2001-2016.
+# The P5 fixture grant gH's intent: outside B5's 1-75 (§F, "Intents") and this script's 1000 and 2001-2018.
 GH_INTENT = 3001
+GU_INTENT = 3002
 
 
 # ------------------------------------------------------------ primitives (B5 §A.1, S2 §1.4)
@@ -492,9 +493,12 @@ class Store:
                 and self.lg.op[n]["grant_fields"]["grantee"] == self.host and n not in self.revoked]
 
     def bound_author(self):
-        """S2 §1.2: the authors of the host key's admitted, unrevoked grants; bound only when exactly one."""
-        authors = {a for g in self.host_grants() for a, _, _ in self.lg.op[g]["grant_fields"]["authors"]}
-        return authors.pop() if len(authors) == 1 else None
+        """S2 §1.2 with D121 (4): of the authors of the host key's admitted, unrevoked grants, the only one
+        that is named as anything but an external editor, unless it is named as an external editor too."""
+        entries = [(a, k) for g in self.host_grants() for a, k, _ in self.lg.op[g]["grant_fields"]["authors"]]
+        editors = {a for a, k in entries if k == KIND["external editor"]}
+        others = {a for a, k in entries if k != KIND["external editor"]}
+        return others.pop() if len(others) == 1 and not others & editors else None
 
     def signing_grant(self, author, branch, cap):
         """S2 §2.6's candidates (no lease or clock in these stores: every lease is 0). Exactly one here."""
@@ -641,12 +645,17 @@ def main():
     gh_fields = dict(grantee=key["K"], authors=[("P", "person", "P")], main=1, proposals="any", caps=ALL_CAPS,
                      lease=0, enrolment=None, label="host")
     gh = root_grant(intent(GH_INTENT), [g1_id], [], **gh_fields)
-    lg = Ledger(dict(pre, gH=gh))
+    # ---- the P5 fixture grant gU: a second person for D1, so that a D1 session has two (D121)
+    gu_fields = dict(gh_fields, grantee=key["D1"], authors=[("U1", "person", "U1")], label="second")
+    gu = root_grant(intent(GU_INTENT), [g1_id], [], **gu_fields)
+    lg = Ledger(dict(pre, gH=gh, gU=gu))
     oid = lg.id
     # By hand: the envelope is 140 bytes with no parents (g1: 140 + a 136-byte payload = 276), plus 32 for
     # the parent g1; the payload is tag 1, grantee 32, count 4, one author 32 + 1 + 4 + 1, main 1, proposals 1,
     # caps 2, lease 8, enrolment 1, label 4 + 4 = 96.
     check(len(gh) == 140 + 32 + 96, "gH's body is %d bytes, not 268" % len(gh))
+    # gU's author label is one byte longer, and so are the two of its own label.
+    check(len(gu) == len(gh) + 1 + 2, "gU's body is %d bytes, not 271" % len(gu))
     k_users = [n for n in lg.op if lg.op[n]["signer"] == key["K"] or (
         lg.op[n]["kind"] == P_GRANT and lg.op[n]["grant_fields"]["grantee"] == key["K"])]
     # Among L0's encoded ops only; B5 §F's k2, k3, k4 and gB also use K and are in no store here either.
@@ -654,7 +663,8 @@ def main():
 
     stores = {
         "store_S": Store("store_S", lg, ["g1", "gH", "c0", "t0", "m1"], key["K"], key_name),
-        "store_S0": Store("store_S0", lg, ["g1", "g4", "c0", "t0", "m1"], key["D1"], key_name),
+        "store_S0": Store("store_S0", lg, ["g1", "gU", "g4", "c0", "t0", "m1"], key["D1"], key_name),
+        "store_S1": Store("store_S1", lg, ["g1", "g4", "c0", "t0", "m1"], key["D1"], key_name),
         "store_C6": Store("store_C6", lg, ["g1", "c0", "t0", "tX", "g7"], key["D4"], key_name),
         "store_C7": Store("store_C7", lg, ["g1", "g4", "c0", "t0"], key["D2"], key_name),
     }
@@ -670,7 +680,8 @@ def main():
     check(k1["branch"] == BRANCH_B, "k1 is on branch B")
     check(undo_targets(lg, ["k1"], MAIN, k1["author"], k1["intent"]) == [], "a branch-B op is an undo target on MAIN")
     check(undo_targets(lg, ["k1"], BRANCH_B, k1["author"], k1["intent"]) == ["k1"], "k1 is no undo target on B")
-    check(stores["store_S0"].bound_author() is None, "store_S0 binds no author (g1 names E and P)")
+    check(stores["store_S0"].bound_author() is None, "store_S0 binds no author (g1 names P, and gU names U1)")
+    check(stores["store_S1"].bound_author() == actor("P"), "store_S1 binds P (g1's other author is a file editor)")
     check(stores["store_C6"].bound_author() == actor("U1"), "store_C6 binds U1")
     check(stores["store_C7"].bound_author() == actor("P"), "store_C7 binds P")
 
@@ -718,7 +729,16 @@ def main():
                 "signature": None,
                 "note": "the root key signs it (B5 §A.4); this standard-library script signs nothing, so the tests "
                         "sign gH with the root seed 0x01 x 32 and an Ed25519 signer",
-            }
+            },
+            "gU": {
+                "label": "a P5 fixture, not one of B5's: a second person for D1 (D121)",
+                "fields": "Grant: grantee D1; authors U1 (person, \"U1\"); main 1; proposals any; caps all five; "
+                          "lease 0; enrolment none; label \"second\" | Repo | MAIN | root | intent %d | parents {g1} "
+                          "| auth_deps none" % GU_INTENT,
+                "body": gu.hex(), "body_len": len(gu), "op_id": oid["gU"].hex(),
+                "signature": None,
+                "note": "signed by the tests, as gH is",
+            },
         },
         "stores": {n: s.describe() for n, s in stores.items()},
         "reproduced": {},
@@ -901,15 +921,19 @@ def main():
     put("AL3", "branch.alias.remove", p, {"name": "draft", "expected": BRANCH_B, "intent": intent(2012)}, S,
         "rejected, recorded: AliasChanged (draft is free in store_S)")
 
-    # NB1: the old setup. D1's admitted, unrevoked grant g1 names E and P, so the session binds no author.
+    # NB1: two persons. D1's admitted, unrevoked grants g1 and gU name P and U1, so the session binds no author.
     put("NB1", "doc.create", p, {"parent": ROOT, "B": Bv(MAIN, [oid["m1"]], intent(2014)), "name": "new.md"},
         "store_S0", "AuthorNotBound, unrecorded (§1.5 row 5)",
-        "the old store_S: a D1 session cannot bind P; nothing is signed or recorded")
+        "two persons under one key: a D1 session cannot bind P; nothing is signed or recorded")
+    # DA1: the same without gU. g1 also names E, an external editor, so P is the only author (D121).
+    put("DA1", "doc.create", p, {"parent": ROOT, "B": Bv(MAIN, [oid["m1"]], intent(2018)), "name": "new.md"},
+        "store_S1", "committed: one Move New Doc under ROOT named \"new.md\", by P. It is signed by D1 under g1.",
+        "NB1's arguments but for the intent: a person beside an external editor is the session's author")
 
     methods = {v["method"] for v in out["commands"].values()}
     check(len(methods) == 12, "every method has a vector: %s" % sorted(methods))
 
-    # ---- construction checks: built ops alone, no session (D1's sessions bind no author)
+    # ---- construction checks: built ops alone, no session
     def construct(name, typed, builder, expect, b5_name=None, cross=None, note="", who=("D1", "P", "g1")):
         built = builder(typed)
         res = built_json(built, expect)
@@ -927,7 +951,7 @@ def main():
             "equals": b5_name, "cross_check": None if cross is None else {"body_len": cross[0], "op_id_prefix": cross[1]},
             "note": note}
 
-    # D1 signs under g1 here, with author P given by hand: a D1 session binds no author (NB1).
+    # D1 signs under g1 here, with author P given by hand.
     d1 = Store("d1", lg, ["g1", "c0", "t0", "m1"], key["D1"], key_name)
     an3 = {"B": Bv(MAIN, [], b5_intent["AN3"]), "name": "empty", "message": ""}
     construct("CX1", ("anchor.create", an3), lambda t: build_anchor(lg, d1, r1, p, t[1]),

@@ -120,7 +120,8 @@ pub struct Grant {
 pub struct AuthorEntry {
     /// The actor.
     pub actor: ActorId,
-    /// What kind of actor it is.
+    /// What kind of actor it is. One rule of the host reads it: an external
+    /// editor is not a session's default author (D121). No check of an op does.
     pub kind: ActorKind,
     /// Display name.
     pub label: String,

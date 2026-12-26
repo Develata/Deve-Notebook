@@ -273,15 +273,21 @@ impl Case {
 
     /// A grant to the host key `K`.
     fn grant(&mut self, rng: &mut SplitMix64) -> OpId {
-        let person = |name: &str| AuthorEntry {
+        let named = |name: &str, kind| AuthorEntry {
             actor: actor(name),
-            kind: ActorKind::Person,
+            kind,
             label: name.into(),
         };
+        let person = |name| named(name, ActorKind::Person);
+        let editor = |name| named(name, ActorKind::ExternalEditor);
         // Authors sorted by actor ("E" < "P").
-        let authors = match rng.below(8) {
-            0 => vec![person("E"), person("P")],
-            1 => vec![person("E")],
+        // The last case is rare: until it is revoked, no session has an author.
+        let authors = match rng.below(32) {
+            0..=2 => vec![person("E"), person("P")],
+            3..=5 => vec![person("E")],
+            6..=9 => vec![editor("E"), person("P")],
+            10 | 11 => vec![editor("E")],
+            12 => vec![editor("P")],
             _ => vec![person("P")],
         };
         let caps = *rng.pick(&[Caps::ALL_V1, Caps::ALL_V1, Caps::TREE, Caps::TEXT]);
@@ -724,7 +730,8 @@ type Seen = BTreeMap<(NodeKind, String), usize>;
 fn scenario(seed_value: u64, seen: &mut Seen, facets: &mut BTreeMap<&'static str, usize>) {
     let mut rng = SplitMix64(seed_value);
     let mut case = Case::new();
-    // Another key with one author, `P`, beside `D1` with two (`g1`).
+    // Another key with one author, `P`, beside `D1`, whose `g1` names an
+    // external editor too.
     case.admit(&fixture("g4"));
     let mut sessions = vec![case.open(key("K"))];
     let mut grants = Vec::new();
@@ -863,7 +870,15 @@ fn scenario(seed_value: u64, seen: &mut Seen, facets: &mut BTreeMap<&'static str
             }
             _ => None,
         };
-        for f in facet.into_iter().chain(lifetime) {
+        let [editors, others] = case.world.named_authors(key("K"));
+        let beside = match (editors.is_empty(), others.len(), fresh) {
+            _ if held.key != key("K") => None,
+            (false, 0, _) => Some("no author beside external editors alone"),
+            (false, 1, Some(_)) => Some("an author beside an external editor"),
+            (false, 1, None) => Some("no author that is an external editor too"),
+            _ => None,
+        };
+        for f in facet.into_iter().chain(lifetime).chain(beside) {
             *facets.entry(f).or_default() += 1;
         }
         *seen.entry((kind, label)).or_default() += 1;
@@ -874,7 +889,7 @@ fn scenario(seed_value: u64, seen: &mut Seen, facets: &mut BTreeMap<&'static str
 fn create_against_oracle() {
     let mut seen = Seen::new();
     let mut facets = BTreeMap::new();
-    for seed_value in 0..64 {
+    for seed_value in 0..128 {
         scenario(seed_value, &mut seen, &mut facets);
     }
     eprintln!(
@@ -888,6 +903,9 @@ fn create_against_oracle() {
         "committed for an author a new session would not have",
         "SigningRefused:Revoked for an author a new session would not have",
         "AuthorNotBound for the author a new session would have",
+        "no author beside external editors alone",
+        "an author beside an external editor",
+        "no author that is an external editor too",
     ] {
         assert!(facets.contains_key(f), "{f} never reached");
     }

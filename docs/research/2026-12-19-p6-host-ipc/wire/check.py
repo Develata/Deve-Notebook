@@ -577,7 +577,8 @@ class Run:
         self.s2, self.data, self.vectors = s2, data, vectors
         self.keys = vectors["B5"]["keys"]
         self.bodies = {n: bytes.fromhex(o["body"]) for n, o in vectors["B5"]["ops"].items()}
-        self.bodies["gH"] = bytes.fromhex(vectors["P5"]["p5_fixture_ops"]["gH"]["body"])
+        for name in ("gH", "gU"):
+            self.bodies[name] = bytes.fromhex(vectors["P5"]["p5_fixture_ops"][name]["body"])
         lease, revocations = detail_ops()
         self.ops = {**revocations, lease.id: lease}
         for body in self.bodies.values():

@@ -188,11 +188,12 @@ impl Failure {
         )
     }
 
-    /// The host's key speaks for nobody, or for several.
+    /// The host's key speaks for nobody, for several, or for an external editor.
     pub fn no_author() -> Self {
         Self::new(
             Code::AuthorNotBound.name(),
-            "this device has no author of its own here: its grant names none, or several",
+            "this device has no author of its own here: its grants name nobody, several \
+             authors, or one that is an external editor",
         )
     }
 
