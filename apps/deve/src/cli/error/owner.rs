@@ -329,6 +329,18 @@ impl From<StoreError> for Failure {
     }
 }
 
+impl Failure {
+    /// The final check of `revoke device` found grants live whose revocation had committed.
+    pub fn revocation_lost(count: usize) -> Self {
+        Self::new(
+            "RevocationLost",
+            format!(
+                "{count} of the revoked grants are live again: the store was put back to before their revocation. Revoke the device again"
+            ),
+        )
+    }
+}
+
 impl From<RootFileError> for Failure {
     fn from(error: RootFileError) -> Self {
         let text = error.to_string();

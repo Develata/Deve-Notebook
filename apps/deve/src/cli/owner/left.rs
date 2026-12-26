@@ -22,6 +22,8 @@ const AT_ONCE: Patience = Patience::For(Duration::ZERO);
 pub struct Left {
     /// The device's live grants that the revocation did not cover.
     pub outside: Vec<OpId>,
+    /// Its live grants whose revocation had committed: the store went back to before it.
+    pub live_again: Vec<OpId>,
     /// The entries of a `grant` to it that have no terminal receipt now.
     pub journal: Vec<EntryId>,
 }
@@ -41,8 +43,10 @@ pub enum Unchecked {
 pub struct Device<'a> {
     /// Its key.
     pub key: SignerKey,
-    /// Its grants that were revoked, in ID order.
+    /// Its grants that the revocation is of, in ID order.
     pub covered: &'a [OpId],
+    /// Those of them whose revocation committed.
+    pub revoked: Vec<OpId>,
 }
 
 /// Look once. `grants` knows an entry that can give the device rights, and `here` one of this
@@ -77,9 +81,18 @@ pub fn left(
         }
     }
     from.sync()?;
-    let outside = entries::outside(store, device.key, device.covered)?;
-    Ok(Left { outside, journal })
+    let mut outside = entries::live(store, device.key)?;
+    // One that nobody revoked yet, or whose revocation was rejected, is live as it should be.
+    let live_again = outside.extract_if(.., |grant| device.revoked.contains(grant));
+    let live_again = live_again.collect();
+    outside.retain(|grant| device.covered.binary_search(grant).is_err());
+    Ok(Left {
+        outside,
+        live_again,
+        journal,
+    })
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,7 +222,8 @@ mod tests {
         fn check(&self, store: &impl IdentityStore) -> Left {
             let device = Device {
                 key: DEVICE,
-                covered: &[OpId([1; 32])],
+                covered: &[1, 2, 3].map(|n| OpId([n; 32])),
+                revoked: vec![OpId([3; 32]), OpId([2; 32])],
             };
             let to_it = |head: &Head| {
                 head.method == GRANT && head.target.as_ref().is_some_and(|at| at.id == DEVICE.0)
@@ -251,7 +265,7 @@ mod tests {
     }
 
     /// Whatever has no receipt here and now is named, and so is a live grant that the
-    /// revocation did not cover.
+    /// revocation did not cover, or whose revocation is gone.
     #[test]
     fn what_can_still_give_rights_is_named() {
         let setup = Setup::new();
@@ -273,13 +287,14 @@ mod tests {
         let mut asked = Vec::new();
         let store = Told {
             settled: vec![1, 3, 4, 5, 6, 7],
-            live: vec![OpId([1; 32]), OpId([4; 32])],
+            live: vec![OpId([1; 32]), OpId([2; 32]), OpId([4; 32])],
             asked: RefCell::new(|entry| asked.extend(entry)),
         };
         let mut found = setup.check(&store);
         drop(store);
         found.journal.sort_by_key(|id| id.0.request_id);
         assert_eq!(found.outside, [OpId([4; 32])]);
+        assert_eq!(found.live_again, [OpId([2; 32])]);
         assert_eq!(found.journal, [unknown, foreign, elsewhere, held, damaged]);
         asked.sort();
         assert_eq!(asked, [1, 2], "only what can be asked about here");

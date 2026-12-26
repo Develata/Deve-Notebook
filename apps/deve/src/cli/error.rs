@@ -100,6 +100,15 @@ impl Failure {
         }
     }
 
+    /// This machine cannot say what time it is.
+    #[cfg(feature = "owner")]
+    pub fn no_clock() -> Self {
+        Self::new(
+            Code::ClockUnavailable.name(),
+            "--lease needs the time of this machine, whose clock is before 1970",
+        )
+    }
+
     /// An error on the way to a host.
     pub fn host_io(error: impl ToString) -> Self {
         Self::new("HostIo", error.to_string())

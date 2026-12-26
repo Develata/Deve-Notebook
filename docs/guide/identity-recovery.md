@@ -22,8 +22,10 @@ Verify the repository's `RepoId` through an independent channel first. Keep the 
 - An `init` that was stopped is run again with the same arguments. It never makes a second first grant.
 - `KEY` is a device's whole public key. `deve init --adopt` prints it on that device. `PERSON` is the `ActorId` that the person has already, or `new` for somebody who has none.
 - `grant` shows whom it is for and what it lets them do, and signs after a `yes`. A script with `--json` is not asked.
+- `--lease SECONDS` makes a grant that ends by itself, that long after it was made. The host's clock decides when that is.
 - A `grant` or a `revoke` that was stopped is run again with the same arguments. It then gives the result of the first one, and stops. Run it once more only if you want another.
 - `revoke device` is one request or none. If a device has too many grants for one, it says `RevocationTooLarge`, and `--batch` revokes them in parts. Until it ends, the device keeps the rest of its rights. A stopped one goes on when it is run again.
+- `RevocationLost` means that the revocation had its receipt, and that the ledger was then put back to a state before it. The device has its rights again. Find out who restored the ledger, and revoke the device again.
 
 ## Lost machine
 

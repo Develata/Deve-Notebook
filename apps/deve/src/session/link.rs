@@ -144,6 +144,8 @@ pub struct Worked {
     pub heard: Option<Heard>,
     /// Why the last question had no answer.
     pub missed: Option<String>,
+    /// Why nobody can be asked about this entry from here.
+    pub unsendable: Option<Unsendable>,
 }
 
 impl Link {
@@ -312,7 +314,7 @@ impl Link {
         file: Option<&Path>,
         mut give: impl FnMut(&Work<'_>, &Heard, &Beside) -> bool,
     ) -> Result<Worked, Stopped> {
-        let (mut heard, mut missed) = (None, None);
+        let (mut heard, mut missed, mut unsendable) = (None, None, None);
         loop {
             let answer = match work.run()? {
                 Want::Status(entry) => self.status(entry).await.map(Answered::Heard),
@@ -341,7 +343,12 @@ impl Link {
                     if heard.is_some() {
                         self.damaged = None;
                     }
-                    return Ok(Worked { end, heard, missed });
+                    return Ok(Worked {
+                        end,
+                        heard,
+                        missed,
+                        unsendable,
+                    });
                 }
             };
             let reply = match answer {
@@ -353,7 +360,10 @@ impl Link {
                 Ok(Answered::Page(page)) => Reply::Page(page),
                 Ok(Answered::Given(true)) => Reply::Given,
                 Ok(Answered::Given(false)) => Reply::NotGiven,
-                Err(Missed::Unsendable(why)) => Reply::Unsendable(why),
+                Err(Missed::Unsendable(why)) => {
+                    unsendable = Some(why);
+                    Reply::Unsendable(why)
+                }
                 Err(Missed::Stopped(stopped)) => return Err(stopped),
                 Err(Missed::Lost(why)) => {
                     (heard, missed) = (None, Some(why));

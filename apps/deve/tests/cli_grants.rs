@@ -41,6 +41,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const YES: &str = "to go on: ";
@@ -278,6 +279,7 @@ fn a_grant_is_signed_as_it_was_said() {
             ),
         ];
         let mut signed = Vec::new();
+        let began = now();
         for (args, expected) in cases {
             let args = [&["--device", &device][..], &args].concat();
             let told = signs(&f, &["grant"], &args);
@@ -299,11 +301,202 @@ fn a_grant_is_signed_as_it_was_said() {
                 assert_eq!((drawn.len(), &drawn[0].label[..]), (1, "X"));
                 assert!(!expected.authors.iter().any(|a| a.actor == drawn[0].actor));
                 assert_ne!(drawn[0].actor, ActorId::ROOT);
+                // The moment at which it ends (D46).
+                let lease = began + expected.lease_term..=now() + expected.lease_term;
+                assert!(lease.contains(&found.lease_term), "{found:?}");
+                found.lease_term = expected.lease_term;
             }
             assert_eq!(found, expected);
             assert_eq!((op.author, op.target), (ActorId::ROOT, Target::Repository));
             assert_eq!(op.parents, [before].into(), "on the newest grant");
             before = grant;
+        }
+    });
+}
+
+/// The clock as a grant names a moment.
+fn now() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.unwrap().as_secs()
+}
+
+/// D46: a lease is given as a duration, and holds from now on until it is over. A command
+/// that is run again after a kill finds its entry, though the lease would end later now.
+#[test]
+fn a_lease_holds_until_it_is_over() {
+    with_cli_within(LONG, async {
+        let (mut f, _) = founded().await;
+        let other = f.base.path().join("other");
+        let key = DeviceKey::open_or_create(&other).unwrap().public_key();
+        let target = id(key);
+        let leased = |seconds: &'static str| {
+            let args = plain(&target, "new:person:P");
+            [&args[..], &["--lease", seconds]].concat()
+        };
+        committed(&signs(&f, &["grant"], &leased("10")));
+        let given = Instant::now();
+        end_host(&f).await;
+        let own = std::mem::replace(&mut f.device, other);
+        commits(&f, &["doc", "create"], &["--path", "/a"]);
+        std::thread::sleep(Duration::from_secs(11).saturating_sub(given.elapsed()));
+        let late = tell(&f, &["doc", "create"], &["--path", "/b"]);
+        assert_eq!(late.exit, 1, "{late:?}");
+        assert!(late.last.to_string().contains("LeaseExpired"), "{late:?}");
+        end_host(&f).await;
+        f.device = own;
+
+        // People see the end, and one that no number has is refused.
+        let long = leased("86400");
+        let command = owner(&f, &["grant"], &long);
+        let ((exit, ..), shown) = converse(command, script([(YES, "no".to_owned())]));
+        assert_eq!(exit, 1);
+        let mut lines = shown.lines();
+        let end = lines.find_map(|line| line.trim().strip_prefix("Until "));
+        let (end, rest) = end.expect(&shown).split_once(' ').unwrap();
+        assert!(end.starts_with("20") && end.ends_with('Z'), "{shown}");
+        assert_eq!(rest, "by the clock of the host, or until it is revoked");
+        let told = signs(&f, &["grant"], &leased("18446744073709551615"));
+        assert_eq!((told.exit, told.code()), (2, "Usage"), "{told:?}");
+        assert_eq!(rights(&f, key).await.len(), 1);
+
+        for step in ["Sync", "Give(Committed)"] {
+            let before = rights(&f, key).await.len();
+            let killed = killed_signing(&f, &["grant"], &long, step);
+            assert_eq!(killed.as_deref(), Ok(step));
+            let second = now();
+            while now() == second {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let again = signs(&f, &["grant"], &long);
+            assert_eq!((again.exit, again.code()), (1, "RecoveredPending"));
+            assert_eq!(rights(&f, key).await.len(), before + 1, "{step}");
+            assert!(entries(&f).is_empty());
+        }
+        end_host(&f).await;
+    });
+}
+
+/// D147 (4): a program is told of a grant after which its device has no default author, and
+/// of no other one.
+#[test]
+fn a_program_is_told_what_a_grant_takes_away() {
+    with_cli_within(LONG, async {
+        let (f, _) = founded().await;
+        let _host = f.start();
+        let (_, target) = device(0x55);
+        for (author, takes) in [
+            ("new:person:Q", false),
+            ("new:external_editor", false),
+            ("new:agent:R", true),
+            // It has none any more.
+            ("new:person:S", false),
+        ] {
+            let told = signs(&f, &["grant"], &plain(&target, author));
+            let result = committed(&told);
+            let grant = &result["op"];
+            let expected = match takes {
+                true => json!({"takes_default_author": true, "op": grant}),
+                false => json!({"op": grant}),
+            };
+            assert_eq!(result, &expected, "{author}");
+        }
+    });
+}
+
+/// Another grant for the device commits after the user said yes. The question was answered
+/// for a grant that took nothing away, so it is asked again.
+#[test]
+fn a_yes_holds_for_what_it_was_shown() {
+    with_cli_within(LONG, async {
+        for (word, n) in [("yes", 0x59), ("no", 0x5a)] {
+            let (f, _) = founded().await;
+            let f = Arc::new(f);
+            let _host = f.start();
+            let (key, target) = device(n);
+            let command = owner(&f, &["grant"], &plain(&target, "new:person:P"));
+            let mut answers = script([
+                (YES, "yes".to_owned()),
+                (asks::OLD, PASS.to_owned()),
+                (YES, word.to_owned()),
+            ]);
+            let (there, to) = (f.clone(), target.clone());
+            let ((exit, out, err), shown) = converse(command, move |shown| {
+                let answer = answers(shown)?;
+                if answer.starts_with(PASS) {
+                    grants_somebody(&there, &to);
+                }
+                Some(answer)
+            });
+            assert_eq!(exit, i32::from(word == "no"), "{shown}{out}{err}");
+            const WARNING: &str = "The device has no author of its own after this grant";
+            let (first, second) = shown.split_once(asks::OLD).unwrap();
+            assert!(!first.contains(WARNING), "{shown}");
+            assert!(second.contains(WARNING), "{shown}");
+            let count = rights(&f, key).await.len();
+            assert_eq!(count, 1 + usize::from(word == "yes"));
+            assert!(entries(&f).is_empty());
+        }
+    });
+}
+
+/// S2 §6.2, "The final check": the store goes back to before the revocation once that has
+/// its receipt. The grant is live then, so nobody may take the command for a success.
+#[test]
+fn a_revocation_that_the_store_lost_is_told_of() {
+    with_cli_within(LONG, async {
+        for (n, (batch, json, step)) in [
+            (false, true, "SyncGone(Some(Committed))"),
+            (true, true, "cut-gone"),
+            (false, false, "SyncGone(Some(Committed))"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (f, _) = founded().await;
+            let f = Arc::new(f);
+            let (key, target) = device(0x78 + n as u8);
+            let grant = grants_somebody(&f, &target);
+            end_host(&f).await;
+            let before = f.backup();
+            let mut args = vec![&target[..]];
+            args.extend(batch.then_some("--batch"));
+            let passphrase = holding(PASS).into_raw_fd().to_string();
+            let mut line = owner(&f, &["revoke", "device"], &args);
+            line.args(["--passphrase-fd", &passphrase]);
+            line.args(json.then_some("--json"));
+            let there = f.clone();
+            let made = inside(&line, move |at| {
+                if at == step {
+                    // The command's own thread runs its client.
+                    let host = there.clone();
+                    let ended = std::thread::spawn(move || {
+                        let mut runtime = tokio::runtime::Builder::new_current_thread();
+                        let runtime = runtime.enable_all().build().unwrap();
+                        runtime.block_on(end_host(&host));
+                    });
+                    ended.join().unwrap();
+                    there.restore(&before);
+                }
+            });
+            let (exit, out) = made.join().unwrap();
+            assert_eq!(exit, 1, "{out}");
+            assert_eq!(live(&f, key).await, [grant]);
+            if json {
+                let told = common::writes::heard(exit, &out);
+                assert_eq!(told.code(), "RevocationLost", "{told:?}");
+                assert_eq!(told.own()["receipt"]["state"], "committed");
+                let result = &told.last["result"];
+                assert_eq!(result["live_again"], json!([id(grant)]));
+                assert_eq!(result["outside"], json!([]));
+            } else {
+                assert!(out.contains("0 of 1 grants of the device are revoked"));
+                let said = format!("the grant {} is live again", id(grant));
+                assert!(out.contains(&said), "{out}");
+            }
+            let again = signs(&f, &["revoke", "device"], &args);
+            assert!(committed(&again).get("live_again").is_none(), "{again:?}");
+            assert!(live(&f, key).await.is_empty());
+            end_host(&f).await;
         }
     });
 }

@@ -107,6 +107,11 @@ async fn receipt(f: &Fixture, peer: &mut Peer, request: &Value) -> Value {
 /// How often a lost answer is asked for.
 const STATUSES: usize = 3;
 
+/// What a removal says of a request that a host may still carry out (D147).
+fn removed_late(entry: &str) -> Value {
+    json!({"id": entry, "state": "removed", "may_still_commit": true})
+}
+
 /// A create whose reply was lost has its receipt given to the next run, which makes
 /// nothing. The run after that is a new action.
 #[test]
@@ -839,7 +844,7 @@ fn cli_journal_corrupt_entry() {
                 continue;
             }
             assert_eq!(gone.exit, 0, "{damage}: {gone:?}");
-            assert_eq!(gone.last["result"], is(&entry, "removed"));
+            assert_eq!(gone.last["result"], removed_late(&entry));
             assert!(!path.exists() && files(&front, "rejected").is_empty());
             assert_eq!(journal.join("aside").exists(), damage == "link");
         }
@@ -935,7 +940,14 @@ fn an_entry_of_another_key_is_only_sent_under_that_key() {
         let gone = tell(&front, &["request", "abandon"], &[&entry]);
         assert_eq!(gone.exit, 0, "{gone:?}");
         assert!(gone.settled.is_empty(), "its result is out of reach");
+        // What the host with that key had ended with it.
+        assert_eq!(gone.last["result"], is(&entry, "removed"));
         assert!(entries(&front).is_empty());
+        // A signed entry can have been sent by any session of its key.
+        let signed = RequestV1::signed_entry(f.repo, &frames).unwrap();
+        let granted = leave_of(&front, old, &action, 8, None, signed.encode());
+        let gone = tell(&front, &["request", "abandon"], &[&granted]);
+        assert_eq!(gone.last["result"], removed_late(&granted), "{gone:?}");
         drop(host);
     });
 }
@@ -985,8 +997,10 @@ fn an_entry_of_another_place_is_never_sent() {
             assert_eq!((other.exit, other.named().len()), (0, 0), "{other:?}");
         }
         assert!(sent(&seen).iter().all(|id| *id != entry[65..]));
+        // The host of that place was not asked, and can have it.
         let gone = tell(&front, &["request", "abandon"], &[&entry]);
         assert_eq!(gone.exit, 0, "{gone:?}");
+        assert_eq!(gone.last["result"], removed_late(&entry));
         assert!(entries(&front).is_empty());
     });
 }
@@ -1487,7 +1501,7 @@ fn a_command_of_another_author_can_be_given_up() {
         let told = abandon(&command);
         assert_eq!(told.exit, 0, "{told:?}");
         assert!(told.settled.is_empty());
-        assert_eq!(told.last["result"], is(&command, "removed"));
+        assert_eq!(told.last["result"], removed_late(&command));
         assert_eq!(seen.methods()[before..], ["hello", "request.status"]);
         assert_eq!(entries(front), from_ref(&signed));
 

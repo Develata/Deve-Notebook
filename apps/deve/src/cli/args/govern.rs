@@ -289,7 +289,7 @@ pub fn tree() -> [Clap; 2] {
                 .long("lease")
                 .value_name("SECONDS")
                 .value_parser(value_parser!(u64).range(1..))
-                .help("For how long, for good by default"),
+                .help("For how long from now on, for good by default"),
         )
         .arg(version_at());
     let revoke = group("revoke", "Take rights away")

@@ -190,22 +190,17 @@ impl DevicePlan {
         if store.repo() != self.repo {
             return Err(EntryError::RepositoryMismatch);
         }
-        outside(store, self.device, &self.grants)
+        let mut live = live(store, self.device)?;
+        live.retain(|grant| self.grants.binary_search(grant).is_err());
+        Ok(live)
     }
 }
 
-/// The live grants of a device at a fresh tip that are none of `covered`, which is sorted.
-pub fn outside(
-    store: &impl IdentityStore,
-    device: SignerKey,
-    covered: &[OpId],
-) -> Result<Vec<OpId>, EntryError> {
-    let live = store.cut(&Cut::Tip, Grants::Key(device))?.grants;
-    Ok(live
-        .into_iter()
-        .filter(|g| g.revocations.is_empty() && covered.binary_search(&g.id).is_err())
-        .map(|g| g.id)
-        .collect())
+/// The live grants of a device at a fresh tip.
+pub fn live(store: &impl IdentityStore, device: SignerKey) -> Result<Vec<OpId>, EntryError> {
+    let grants = store.cut(&Cut::Tip, Grants::Key(device))?.grants;
+    let live = grants.into_iter().filter(|g| g.revocations.is_empty());
+    Ok(live.map(|g| g.id).collect())
 }
 
 /// Build the whole chain or refuse. An empty plan needs no submission.

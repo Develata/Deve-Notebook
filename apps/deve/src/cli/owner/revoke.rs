@@ -73,13 +73,21 @@ impl Revoked {
         }
     }
 
-    fn lines(&self) -> Vec<String> {
+    /// The grants whose revocation has its receipt.
+    fn committed(&self) -> Vec<OpId> {
         let revoked = self.parts.iter().filter(|part| part.state == COMMITTED);
-        let count: usize = revoked.map(|part| part.grants.len()).sum();
-        vec![match self.grants.len() {
+        revoked.flat_map(|part| &part.grants).copied().collect()
+    }
+
+    /// `again` of the committed ones are live again.
+    fn line(&self, again: usize) -> String {
+        match self.grants.len() {
             0 => "the device had no grant to revoke".to_owned(),
-            all => format!("{count} of {all} grants of the device are revoked"),
-        }]
+            all => format!(
+                "{} of {all} grants of the device are revoked",
+                self.committed().len() - again
+            ),
+        }
     }
 }
 
@@ -91,12 +99,18 @@ impl Left {
                 spelled(grant)
             )
         });
+        let again = self.live_again.iter().map(|grant| {
+            format!(
+                "warning: the grant {} is live again: the store went back to before its revocation",
+                spelled(grant)
+            )
+        });
         let entries = self.journal.iter().map(|id| {
             format!(
                 "warning: a grant to the device is not settled, and can still give it rights: `deve request resend {id}`, then revoke the device again"
             )
         });
-        grants.chain(entries).collect()
+        again.chain(grants).chain(entries).collect()
     }
 }
 
@@ -364,26 +378,32 @@ impl Govern<'_, '_> {
 
     /// The final check, and the end of the command.
     fn finished(&mut self, device: SignerKey, revoked: Revoked) -> Answer {
-        let covered = &revoked.grants;
         let device = Device {
             key: device,
-            covered,
+            covered: &revoked.grants,
+            revoked: revoked.committed(),
         };
         let left = self.left(&device);
-        let (table, mut lines) = (revoked.table(), revoked.lines());
+        let again = left.as_ref().map_or(0, |left| left.live_again.len());
+        let (table, mut lines) = (revoked.table(), vec![revoked.line(again)]);
         let table = match &left {
             Ok(left) => {
                 lines.extend(left.lines());
-                let table = table.put("outside", &left.outside);
-                table.put("journal", &left.journal).value()
+                let table = table
+                    .put("outside", &left.outside)
+                    .put("journal", &left.journal);
+                match again {
+                    0 => table.value(),
+                    _ => table.put("live_again", &left.live_again).value(),
+                }
             }
             Err(_) => table.value(),
         };
         // It failed only if nobody says it: the revocation itself is settled.
         if left.is_ok() || revoked.rejected.is_some() {
-            let outcome = match revoked.rejected {
-                Some(_) => Outcome::Refused,
-                None => Outcome::Done,
+            let outcome = match revoked.rejected.is_some() || again > 0 {
+                true => Outcome::Refused,
+                false => Outcome::Done,
             };
             self.output.concluded(outcome);
         }
@@ -393,6 +413,7 @@ impl Govern<'_, '_> {
             lines.try_for_each(|said| writeln!(out, "{}", line(said)))
         })?;
         match (revoked.rejected, left) {
+            (None, Ok(_)) if again > 0 => Err(Failure::revocation_lost(again).into()),
             (None, Ok(_)) => Ok(Some(Box::new(table))),
             (None, Err(why)) => Err(why.unchecked().into()),
             (Some(rejected), Ok(_)) => Err(rejected.into()),

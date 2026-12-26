@@ -10,6 +10,7 @@ use crate::{
         entry::{Notices, file, hex},
         error::Failure,
         output::{Answer, End, Object, Output, line},
+        read::utc,
         write::{self, Own, concluded, confirmed, random},
     },
     drafts,
@@ -32,7 +33,11 @@ use deve_model::{
     wire::{Call, IdentityGrants, Reply},
 };
 use deve_protocol::client::Response;
-use std::io::Write;
+use std::{
+    io::Write,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tokio::time::Instant;
 
 /// The method of the entry that revokes one grant.
 const REVOKE_GRANT: &str = "revoke grant";
@@ -101,30 +106,46 @@ pub async fn govern(
 
     // 4. The user's yes to what is about to be signed.
     let grant = match &sign {
-        Sign::Grant(granted) => Some(grant_of(granted)?),
+        Sign::Grant(granted) => {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH);
+            Some(grant_of(granted, now.ok().map(|now| now.as_secs()))?)
+        }
         _ => None,
     };
+    let mut warned = false;
     if let (Some(grant), true) = (&grant, asks) {
-        command.confirm(grant).await?;
+        warned = command.takes_default_author(grant).await?;
+        confirm(grant, warned, found.until).await?;
     }
 
     // 5. The root key. No lock of an entry is held meanwhile, so another command can have
     // made one of the same action.
     let payload = root::unlocked(found, &key, found.until.map(|until| until.into_std()))?;
+    let mut takes = false;
+    if let Some(grant) = &grant {
+        // What another command granted or revoked meanwhile can change it.
+        takes = command.takes_default_author(grant).await?;
+        if takes && asks && !warned {
+            confirm(grant, takes, found.until).await?;
+        }
+    }
     command.look().await?;
 
     // 6 to 9. What is signed, its entry, its receipt, and the end of the entry.
     match sign {
         Sign::Grant(_) => {
             let grant = grant.expect("just made");
-            let signed = command.one(payload, |store, signer, key, cut, intent| {
+            // Only what is so is said (D147).
+            let more = Object::new().put("takes_default_author", &takes.then_some(true));
+            let signed = command.one(payload, more, |store, signer, key, cut, intent| {
                 entries::grant(store, signer, key, cut, intent, grant)
             });
             signed.await
         }
         Sign::RevokeGrant { grant, reason } => {
             let revocation = Revocation { grant, reason };
-            let signed = command.one(payload, |store, signer, key, cut, intent| {
+            let more = Object::new();
+            let signed = command.one(payload, more, |store, signer, key, cut, intent| {
                 entries::revoke_grant(store, signer, key, cut, intent, revocation)
             });
             signed.await
@@ -167,8 +188,20 @@ fn action(found: &Found, sign: &Sign) -> Action {
     }
 }
 
+/// When a lease ends that begins now: a grant names the moment, in seconds since 1970 (D46).
+/// 0 is for good.
+fn end_of_lease(seconds: u64, now: Option<u64>) -> Result<u64, Failure> {
+    if seconds == 0 {
+        return Ok(0);
+    }
+    let now = now.ok_or_else(Failure::no_clock)?;
+    now.checked_add(seconds)
+        .ok_or_else(|| Failure::usage("--lease ends after the last moment that a grant can name"))
+}
+
 /// The payload to sign. Its authors stand in the order of their IDs, and new ones are drawn.
-fn grant_of(granted: &Granted) -> Result<Grant, Failure> {
+fn grant_of(granted: &Granted, now: Option<u64>) -> Result<Grant, Failure> {
+    let lease_term = end_of_lease(granted.lease, now)?;
     let mut authors: Vec<AuthorEntry> = Vec::with_capacity(granted.authors.len());
     for named in &granted.authors {
         let actor = match named.actor {
@@ -190,7 +223,7 @@ fn grant_of(granted: &Granted) -> Result<Grant, Failure> {
         main: granted.main,
         proposals: granted.proposals.clone(),
         caps: granted.caps,
-        lease_term: granted.lease,
+        lease_term,
         enrolment: None,
         label: granted.label.clone(),
     })
@@ -229,30 +262,32 @@ fn statement(grant: &Grant) -> Vec<String> {
     lines.push(format!("On: {}", branches.join(", ")));
     lines.push(match grant.lease_term {
         0 => "For good, until it is revoked".to_owned(),
-        seconds => format!("For {seconds} seconds"),
+        end => format!(
+            "Until {} by the clock of the host, or until it is revoked",
+            utc(end.saturating_mul(1000))
+        ),
     });
     lines
+}
+
+/// Ask for the user's yes. `takes` is [`Govern::takes_default_author`] (D145).
+async fn confirm(grant: &Grant, takes: bool, until: Option<Instant>) -> Result<(), End> {
+    let mut lines = statement(grant);
+    if takes {
+        lines.push(
+            "The device has no author of its own after this grant: its later commands get AuthorNotBound"
+                .to_owned(),
+        );
+    }
+    match confirmed(lines, until).await? {
+        Some(true) => Ok(()),
+        _ => Err(unconfirmed().into()),
+    }
 }
 
 impl Govern<'_, '_> {
     pub async fn look(&mut self) -> Result<(), End> {
         self.own.look(self.link, self.output).await
-    }
-
-    /// Ask for the user's yes. Only people are warned of what a grant takes away (D145): a
-    /// member for programs is the owner's to decide.
-    async fn confirm(&mut self, grant: &Grant) -> Result<(), End> {
-        let mut lines = statement(grant);
-        if self.takes_default_author(grant).await? {
-            lines.push(
-                "The device has no author of its own after this grant: its later commands get AuthorNotBound"
-                    .to_owned(),
-            );
-        }
-        match confirmed(lines, self.found.until).await? {
-            Some(true) => Ok(()),
-            _ => Err(unconfirmed().into()),
-        }
     }
 
     /// Whether the device has a default author now, and none after this grant. The rule is
@@ -331,10 +366,11 @@ impl Govern<'_, '_> {
             .people(|out| writeln!(out, "draft {}", line(&path)))
     }
 
-    /// Sign one operation, and have it settled.
+    /// Sign one operation, and have it settled. `more` is what the result says beside it.
     async fn one(
         &mut self,
         payload: RootPayload,
+        more: Object,
         build: impl FnOnce(
             &HostStore,
             &RootSigner<'_>,
@@ -361,7 +397,7 @@ impl Govern<'_, '_> {
         concluded(self.output, rejected)?;
         self.output
             .people(|out| writeln!(out, "op {}", spelled(&op)))?;
-        Ok(Some(Box::new(Object::new().put("op", &op).value())))
+        Ok(Some(Box::new(more.put("op", &op).value())))
     }
 }
 
@@ -379,4 +415,22 @@ pub fn open(found: &Found) -> Result<HostStore, crate::identity_store::SeamError
 /// The ID of an operation in a frame of this program's own making.
 fn op_of(frame: &[u8]) -> OpId {
     op_id(parse_frame(frame).expect("just signed").body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// D46: a lease is told as a duration, and signed as the moment at which it ends.
+    #[test]
+    fn a_lease_ends_at_a_moment() {
+        let ends = |seconds, now| end_of_lease(seconds, now).map_err(|failure| failure.code);
+        let code = |code: &str| Err(code.to_owned());
+        assert_eq!(ends(60, Some(1_800_000_000)), Ok(1_800_000_060));
+        assert_eq!(ends(u64::MAX - 7, Some(7)), Ok(u64::MAX));
+        assert_eq!(ends(u64::MAX - 7, Some(8)), code("Usage"));
+        assert_eq!(ends(1, None), code("ClockUnavailable"));
+        // One that is for good asks no clock.
+        assert_eq!(ends(0, None), Ok(0));
+    }
 }
