@@ -14,6 +14,8 @@ jq -n '("a" * 64) as $sha | {
     os:"macos fixture", toolchain:"fixture", hardware:"fixture", profile:"fixture",
     seed:182, binary_identity:$sha, command:["load"], workload:{people:2,agents:2},
     memory:{host_resident_peak:9,host_high_water:null,readings:3,of_which_during_unlock:2},
+    stress:{host_resident_before:8,host_high_water_before:null},
+    container_config:{peak_line:null},peak_line_verdict:"not judged",
     inputs_sha256:{host_binary:$sha, driver_binary:$sha, store_db:$sha, setup_record:$sha,
                    import_frames:$sha, owner_binary:$sha, owner_fixture:$sha}
 }' > load.json
@@ -44,12 +46,21 @@ for change in '.joint_peak=16' '.host_peak=99' '.unlock_peak=22' '.samples=[]' \
     echo "refused $change"
 done
 
-jq '.os="linux fixture" | .memory.host_high_water=12' load.json > linux-load.json
+jq '.os="linux fixture" | .memory.host_high_water=12 | .stress.host_high_water_before=12 |
+    .container_config.peak_line=12 | .peak_line_verdict="passed"' load.json > linux-load.json
 jq --arg sha "$(shasum -a 256 linux-load.json | cut -d' ' -f1)" '
     .os="linux fixture" | .inputs_sha256.load=$sha |
     (.samples[] |= (.host_hwm=12 | .unlock_hwm=10))
 ' joint.json > linux.json
 check_joint linux-load.json linux.json "$owner" linux
+# Missing the line is an observation. Stress itself stays outside the line.
+for change in '.memory.host_high_water=13 | .stress.host_high_water_before=13 | .peak_line_verdict="missed"' \
+    '.stress.host_high_water_after=99'; do
+    jq "$change" linux-load.json > observed.json
+    jq --arg digest "$(shasum -a 256 observed.json | cut -d' ' -f1)" \
+        '.inputs_sha256.load=$digest' linux.json > observed-joint.json
+    check_joint observed.json observed-joint.json "$owner" linux
+done
 for change in 'del(.samples[1].host_hwm)' '.samples[0].unlock_hwm=null' '.samples[0].host_hwm=0'; do
     jq "$change" linux.json > altered.json
     if (check_joint linux-load.json altered.json "$owner" linux) 2>/dev/null; then
@@ -77,3 +88,20 @@ for change in '.memory.host_resident_peak=8' '.memory.readings=1' '.memory.readi
 done
 reject_load macos load.json joint.json '.memory.host_high_water=12'
 reject_load linux linux-load.json linux.json '.memory.host_high_water=11'
+
+# The unlock fits, but the end check pushed the kernel high water over
+# the line before stress started. Rebinding the digest must not hide that.
+reject_load linux linux-load.json linux.json '.stress.host_high_water_before=13'
+reject_load linux linux-load.json linux.json '.memory.host_high_water=13 | .stress.host_high_water_before=13'
+reject_load linux linux-load.json linux.json '.peak_line_verdict="missed"'
+reject_load linux linux-load.json linux.json 'del(.stress.host_high_water_before)'
+reject_load linux linux-load.json linux.json '.stress.host_high_water_before=null'
+reject_load linux linux-load.json linux.json '.stress.host_high_water_before=11'
+reject_load linux linux-load.json linux.json '.memory.host_resident_peak=13'
+reject_load linux linux-load.json linux.json '.container_config.peak_line="12"'
+reject_load linux linux-load.json linux.json '.container_config.peak_line=null | .peak_line_verdict="not judged"'
+reject_load macos load.json joint.json '.stress.host_high_water_before=12'
+for change in '.stress.host_resident_before=10' 'del(.stress.host_resident_before)' '.memory.readings=2'; do
+    reject_load linux linux-load.json linux.json "$change"
+    reject_load macos load.json joint.json "$change"
+done

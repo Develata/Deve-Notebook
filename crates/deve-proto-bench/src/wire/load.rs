@@ -7,7 +7,7 @@ use super::{
     board::{Board, Viewed},
     client::{self, Answered, Connection, Drafts, Job, Run, Tally, Target, Watched, class_name},
     joint::Joint,
-    process::{self, Host, Layout, Setup},
+    process::{self, Host, Layout, Memory, Setup},
     stress,
 };
 use crate::{
@@ -319,9 +319,22 @@ impl Peak {
         }
     }
 
-    /// The larger of the two readings, as far as they exist.
-    fn value(&self) -> Option<u64> {
-        (self.samples > 0).then(|| self.resident.max(self.high_water.unwrap_or(0)))
+    /// End the load *after* the independent reads. Share this sample with
+    /// stress so that neither side can miss a peak at the boundary.
+    fn finish(&mut self, last: Option<Memory>) -> Result<(Memory, u64)> {
+        let last = last.context("no host memory at the end of the load")?;
+        ensure!(last.resident > 0, "no final resident reading");
+        if cfg!(target_os = "linux") {
+            let high = last.high_water.context("no final VmHWM")?;
+            ensure!(
+                high >= self.resident.max(last.resident) && Some(high) >= self.high_water,
+                "invalid final VmHWM"
+            );
+        }
+        self.record(last.resident, last.high_water);
+        // Linux R2 uses the kernel high water. A native smoke can supply
+        // a line on a system that offers only sampled RSS.
+        Ok((last, self.high_water.unwrap_or(self.resident)))
     }
 }
 
@@ -954,6 +967,7 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
             Err(e) => (None, None, Some(format!("{e:#}"))),
         },
     };
+    let boundary = peak.finish(host.memory());
     let host_cgroup = || attach.map(|pid| cgroup(&format!("/proc/{pid}/root")));
     let before_stress = host_cgroup();
 
@@ -983,12 +997,12 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         && driven.imports.iter().all(|i| i.admitted == i.frames)
         && cold_opens(&driven).count() as u64 == driven.cold_opens;
     let (latencies, samples, windows) = latency(&driven);
-    let verdict = peak_line_verdict(plan.peak_line, peak.value());
+    let judged_peak = boundary.as_ref().ok().map(|&(_, bytes)| bytes);
+    let verdict = peak_line_verdict(plan.peak_line, judged_peak);
     if verdict == "missed" {
         eprintln!(
             "PEAK LINE MISSED: the host held {:?} bytes, the line is {:?}",
-            peak.value(),
-            plan.peak_line
+            judged_peak, plan.peak_line
         );
     }
     // Why the run does not count, though its figures stand in the artifact.
@@ -1048,11 +1062,12 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     // container the driver with the host.
     artifact::write(out, artifact.clone(), fields.clone())?;
     let mut stress_ok = false;
-    let stressed = match &driven.failure {
-        Some(_) => Err(anyhow!("not run: the load failed")),
-        None => {
+    let stressed = match (&driven.failure, boundary) {
+        (Some(_), _) => Err(anyhow!("not run: the load failed")),
+        (None, Err(error)) => Err(error),
+        (None, Ok((before, _))) => {
             let docs = &stage_docs[stage_docs.len() - connections..];
-            stress::run(&target, &mut host, docs, seed)
+            stress::run(&target, &mut host, docs, seed, before)
         }
     };
     match stressed {
@@ -1174,6 +1189,36 @@ mod tests {
         }
         assert_eq!(value["answer_refused"]["keystroke"]["count"], 2);
         assert_eq!(value["answer_refused"]["keystroke"]["p99_ns"], 1_000_000);
+    }
+
+    #[test]
+    fn include_the_end_check_before_stress() {
+        use super::{Memory, Peak};
+        let mut peak = Peak::default();
+        peak.record(9, Some(10));
+        assert!(peak.finish(None).is_err());
+        assert!(peak.finish(Some(Memory::default())).is_err());
+        let mut last = Memory {
+            resident: 8,
+            high_water: None,
+        };
+        if cfg!(target_os = "linux") {
+            assert!(peak.finish(Some(last)).is_err());
+            last.high_water = Some(9);
+            assert!(peak.finish(Some(last)).is_err());
+            let impossible = Memory {
+                resident: 12,
+                high_water: Some(11),
+            };
+            assert!(peak.finish(Some(impossible)).is_err());
+        }
+        last.high_water = Some(11);
+        let (before, judged) = peak.finish(Some(last)).unwrap();
+        assert_eq!(peak.samples, 2);
+        assert_eq!(peak.resident, 9);
+        assert_eq!(peak.high_water, before.high_water);
+        assert_eq!(judged, 11);
+        assert_eq!(peak_line_verdict(Some(10), Some(judged)), "missed");
     }
 
     #[test]

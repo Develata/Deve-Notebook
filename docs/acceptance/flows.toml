@@ -6085,7 +6085,7 @@ kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p6/ipc_host_tail_latency.json", fields = ["source_sha", "toolchain", "inputs_sha256", "seed", "workload", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "latency", "container_config"] }
+external = { artifact = "target/acceptance/{source_sha}/p6/ipc_host_tail_latency.json", fields = ["source_sha", "toolchain", "inputs_sha256", "seed", "workload", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "latency", "container_config", "memory", "stress", "peak_line_verdict"] }
 
 [[flows]]
 id = "ipc_locks_unsupported"
@@ -7616,7 +7616,7 @@ control = { spec = "docs/work/2-damaged-store.md#Checking a stopped store withou
 
 [[flows]]
 id = "cli_recover_derived"
-outcome = "Running deve recover on a store with a missing derived table repairs it and the host starts again, both for a store from before P5, whose start fails with DerivedMissing, and for one with a removed reachability table, while a missing receipt page is not repaired and the command says what its success does not prove."
+outcome = "Running deve recover repairs a store from before P5 whose start fails with DerivedMissing, one with a removed reachability table, and one with a malformed delivery generation. The host starts again and serves the original receipt. A missing receipt page stays missing and the command says what its success does not prove."
 surface = "cli"
 audience = "both"
 phase = "2"
@@ -7627,7 +7627,10 @@ covers = ["H7", "recover", "DerivedMissing"]
 state = "required"
 mode = "automated"
 lane = "linux+macos"
-tests = [{ binary = "deve::cli_recover", test = "cli_recover_derived" }]
+tests = [
+  { binary = "deve::cli_recover", test = "cli_recover_derived" },
+  { binary = "deve::cli_recover", test = "cli_recover_malformed_generation_preserves_receipt" },
+]
 
 [[flows]]
 id = "ipc_host_ready_measurement"

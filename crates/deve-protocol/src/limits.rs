@@ -75,7 +75,7 @@ impl Default for HostLimits {
                 read_deadline_ms: 30_000,
             },
             whole_text: false,
-            // P6 part 9 measurement build. Keep both admission checks.
+            // D137 (1). Keep both the count and byte admission checks.
             connections: 12,
             connection_bytes: 0,
             calls: 8,

@@ -966,7 +966,8 @@ target/release/wire load --corpus "$CORPUS" --work "$NEW_DIR" \
   four connections, so more clients need a host built for them.
 - `--memory-limit` and `--peak-line` are recorded. They set no limit: the container
   does. `peak_line_verdict` in the artifact says `passed`, `missed` or `not judged`.
-  The exit code does not: it says only that the load ran as it should.
+  On Linux R2 uses the host's `VmHWM` through the independent reads after
+  the unlock. A completed load can miss the line and still exit zero.
 - `--work` must not exist. It gets a copy of the store, checked against the setup
   record, the device key of the corpus's first person and the host's runtime directory.
   The host's log is `host.log` there.
@@ -1048,8 +1049,10 @@ differs from what it should be.
 
 At the end, every connection at once sends a `doc.edit` of nearly a message's limit into a
 cold document of its own, and then each reads that document's snapshot. The artifact's
-`stress` holds the host's memory before and during it, apart from the load's peak and its
-line: one sample, since the host's interleaving decides it.
+`stress` starts with the last sample of the load. Linux records the same value in
+`memory.host_high_water` and `stress.host_high_water_before`. The runner checks that
+value against the requested line and the reported verdict. Only the subsequent
+stress activity lies outside R2. The host's interleaving affects its peak.
 
 The artifact is written before this step, with `stress_error` "did not finish" and
 `exit_code` 1, and again after it: a host that dies in the step takes, in a container,
@@ -1061,6 +1064,15 @@ A run that has failed drops the calls still waiting, so a host that stops answer
 it, `--settle-secs` (60) after the window.
 
 ### Runs B, C and D
+
+During setup the driver writes a new `ledger.redb` and syncs its
+data after each 8 MiB, including the final partial batch (D137 (6)).
+Allow space for a full copy on disk. This applies to the pristine
+input, a stopped run chosen with `--from` and C's private copies.
+For `--from` it checks the pristine file against the setup record
+and the new copy against the earlier run's ledger. Keep both inputs
+unchanged. The setup copies only the ledger data file. The product
+host's commit and sync policy stays the same.
 
 Each takes `--corpus DIR --work NEW_DIR --host DEVE --out FILE` and works on a copy of the
 pristine store. `--from WORK` takes the store an earlier run left in its work directory
