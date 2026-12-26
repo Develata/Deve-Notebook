@@ -1,6 +1,8 @@
 //! The private directory is shared by the application's windows. Its
 //! advisory lock is held through the last write, even during shutdown.
+mod rejected;
 mod replace;
+pub use rejected::Record;
 
 use crate::{
     Address,

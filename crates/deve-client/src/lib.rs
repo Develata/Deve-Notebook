@@ -7,7 +7,7 @@ mod policy;
 mod seal;
 
 use deve_model::{BranchId, DocId};
-pub use files::{FileError, Files, Saved};
+pub use files::{FileError, Files, Record, Saved};
 
 /// Which document to open. Opening this address twice creates two sessions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
