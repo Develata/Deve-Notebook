@@ -677,6 +677,15 @@ Reduce budgets on a miss. Their costs and RSS remain unmeasured here.
   rolling handshake interval across peers. Back off after Busy or 503.
   A fresh comparison can repeat full scans.
 
+### Load interface
+
+Before a server takes another peer's history, require the engine's
+go-ahead for the proposed delivery, including the resulting cold loads
+and wake-ups. Obtain it before any irreversible effect. If unavailable,
+abort with Limit. Keep earlier commits, acknowledge no unrecorded slot
+and advance no position for the interrupted unit. D114 (3) owns how the
+engine can give that answer.
+
 ### A full pool must still accept repairs
 
 Estimate an ordinary repository limit of 1,024 records and 32 MiB of
@@ -761,14 +770,6 @@ and A5 is unchanged.
    P6 helpers at the host boundary without changing its wire?
 2. Permit the ledger preparation in §7, with an outside repair turn
    and explicit deferral only for excess pending growth?
-3. **Before serving others**, require D114(3)'s container starts with
-   12,000 ops × 12,000 undos, linear and forked. Bound work per load in
-   graph visits and decide how to refuse excess before taking the history.
-   Include repeated cold loads during delivery. Require D137 R3's
-   planned keystroke to answer p95 ≤ 16 ms during large imports (missed
-   at 31.192 ms), or explicit owner revision. Measure A6 separately with
-   continuous edits and catch-up, cold start, long opens, P50/P99 and peak
-   RSS. Reduce budgets on a miss. No transaction count settles these gates.
 
 ## Future acceptance
 
