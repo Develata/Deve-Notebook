@@ -1,5 +1,6 @@
 //! Breaks as a reader and an editor see them.
 
+mod held;
 mod overhang;
 
 use super::pane::{Pane, after, by, caret, point};
@@ -423,7 +424,10 @@ fn reflow_after_edits_agrees_with_a_new_view_in_each_mode() {
     use crate::{View, source::tests::runner};
     use proptest::prelude::*;
 
-    let edits = prop::collection::vec((0.0..1.0_f64, 0.0..0.25_f64, any_page(4)), 1..5);
+    // Before an edit is looked at, a drag begins with it or behind it.
+    let drags = prop::option::of((any::<bool>(), 0..9_usize, -150.0..150.0_f32));
+    let edit = (0.0..1.0_f64, 0.0..0.25_f64, any_page(4), drags);
+    let edits = prop::collection::vec(edit, 1..5);
     let modes = prop::sample::select(vec![Mode::Live, Mode::Source, Mode::Preview]);
     let generate = (any_page(14), modes, edits, 1..4_u32, 8..85_u32);
     let snapshot = |p: &mut Pane| {
@@ -463,10 +467,26 @@ fn reflow_after_edits_agrees_with_a_new_view_in_each_mode() {
             let mut pane = Pane::with(&shared, &text, mode, 320.0, 160.0);
             pane.settings.flow = paper(80.0, h as f32, cols, 1.25);
             pane.update(Scroll::Page(0));
-            for (start, len, new) in edits {
+            for (start, len, new, drag) in edits {
                 let a = offset(pane.doc.text(), start);
                 let b = offset(pane.doc.text(), (start + len).min(1.0));
+                if matches!(drag, Some((true, ..))) {
+                    pane.is_down = true;
+                    pane.update(Scroll::Keep);
+                    let res = &mut pane.res.borrow_mut();
+                    pane.view.advance(&pane.doc, res, 4).unwrap();
+                }
                 pane.edit(a..b, &new);
+                if let Some((_, blocks, y)) = drag {
+                    pane.is_down = true;
+                    for scroll in [by(y), Scroll::Keep, by(-y)] {
+                        pane.update(scroll);
+                        let res = &mut pane.res.borrow_mut();
+                        pane.view.advance(&pane.doc, res, blocks).unwrap();
+                        pane.view.assert_sound();
+                    }
+                    pane.is_down = false;
+                }
                 let incremental = snapshot(&mut pane);
                 let old = std::mem::replace(&mut pane.view, View::new(&pane.doc));
                 let clean = snapshot(&mut pane);

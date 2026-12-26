@@ -84,7 +84,8 @@ impl Hold {
     }
 }
 
-/// What was found out since the last update. The next one takes it.
+/// What was found out since the last update. The next one takes it, or in
+/// [`Flow::Pages`] the one that releases the pointer.
 ///
 /// **Invariants:** `heights` are right for the newest table. `doubts` are the
 /// blocks with a known height that is not, and that have none in `heights`.
@@ -304,6 +305,11 @@ impl View {
                 all: selected.chain(input.reveal.iter().cloned()).collect(),
             }
         });
+        if self.press.is_none()
+            && let Some(sheets) = &mut self.sheets
+        {
+            sheets.breaks.release();
+        }
         let held_ink = self.restore_ink(!self.is_news && self.viewport == input.viewport);
         self.take_aside(&res.externals);
         res.fonts.trim();
@@ -449,7 +455,7 @@ impl View {
     /// Reads what is left of the formulas that can have a number, and then finds
     /// the heights of more blocks, from the top: up to `blocks` formulas and
     /// blocks together. What it finds enters with the next update, and no answer
-    /// changes before.
+    /// changes before. In [`Flow::Pages`] heights wait until the pointer is up.
     ///
     /// # Errors
     ///
@@ -683,9 +689,18 @@ impl View {
     }
 
     /// Takes what was found out since the last update. If something is held, only
-    /// what goes with that.
+    /// what goes with that. Heights would move held sheets, so there they wait
+    /// for the release. A block that comes into view is measured anyway.
     fn take_aside(&mut self, externals: &Externals) {
         let mut aside = std::mem::take(&mut self.aside);
+        if self.press.is_some() && self.sheets.is_some() {
+            let laid = std::mem::take(&mut aside.laid);
+            self.aside = aside;
+            aside = Aside {
+                laid,
+                ..Aside::default()
+            };
+        }
         self.is_news |= !aside.laid.is_empty();
         for (block, (height, basis, ink)) in aside.heights {
             if !self.fits(block, &basis, externals) {
@@ -784,6 +799,8 @@ impl View {
     /// height, if `anew` does not say otherwise, and what their formulas say, if
     /// the macros are the same. O(blocks).
     fn list(&mut self, doc: &Document, anew: bool, says_other: bool) {
+        // What still waits there is of the blocks before.
+        self.aside = Aside::default();
         let old = std::mem::take(&mut self.slots);
         let new = doc.blocks();
         let mut own: Vec<Stretch> = Vec::with_capacity(new.len());
@@ -986,6 +1003,7 @@ impl View {
         }
         self.table = self.list.table();
         self.list.seen();
+        self.aside = Aside::default();
         // Also if no block reads otherwise: the report can say more.
         self.is_news = true;
         for block in 0..self.slots.len() {
@@ -1171,6 +1189,11 @@ impl View {
                 sheets.breaks.change(block, Some(Cuts::of(&laid)));
             }
             self.bases[block] = laid.basis.clone();
+            // It can have been found ahead, and wait for the release.
+            if self.aside.heights.remove(&block).is_some() {
+                self.aside.cuts.remove(&block);
+                self.aside.known -= 1;
+            }
         }
         laid
     }

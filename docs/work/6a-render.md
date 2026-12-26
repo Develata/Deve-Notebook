@@ -266,7 +266,7 @@ Both return `Option<Preview>` with the source range, the rectangle, and whether 
 **While the pointer is down, nothing on screen moves but by scrolling.** That is one rule for all of it. From the first `update` with `pointer_down` to the first one without:
 
 - **Held** as it was at the last `update` before: what is revealed, whether there is a companion and a float, their contents, the sizes of images and diagrams, the equation numbers, the page breaks, a jump that is pending, and with these every answer of `hit`. The pointer was pressed on that layout.
-- **Still done:** scrolling, also by itself at an edge. Blocks that come into view are laid out under the held rules and are then held too. A height that turns out other than estimated moves what is off the screen. A page keeps its breaks, even if it turns out too full or too short.
+- **Still done:** scrolling, also by itself at an edge. Blocks that come into view are laid out under the held rules and are then held too. A height that turns out other than estimated moves what is off the screen. A page keeps its breaks, even if the page before it turns out too short. None gets too full (R6, "While the pointer is down").
 - **On release** everything that waited applies in one update, around the line of the selection's head.
 - **An edit by somebody else** cannot wait, since a held layout of another text would give wrong offsets. The blocks that it changes are laid out again, still by the held rules, whose ranges follow by `map`. The line of the selection's head stays. If the way is too long to follow, the hold ends with the `Reset`.
 - **Settings and the viewport** are the host's own and apply at once.
@@ -1493,11 +1493,33 @@ from there to the viewport. The queries, previews and display list use
 that map. Inverting it gives the local point for a hit. Vertical movement
 keeps x in the unzoomed text area. `paint_page` maps just that page to
 its own paper, without the screen arrangement. A jump follows its page
-through successive estimates while the scroll request is `Keep`.
+through successive estimates while the scroll request is `Keep` and no
+pointer is down.
 A jump arrives when the start is known. An image later on the page
 may still move its end, and then `Page::exact` is false. Otherwise an
 edit follows the same anchor as in scrolling text, including its column
 if the line moves to another sheet.
+
+**While the pointer is down** the sheets that are laid out keep what is on
+them, their column and their place on screen (added on 2026-12-26):
+
+- What `advance` finds waits aside until the release. The count of pages, the
+  scroll state and the stamp stay. `Progress::remaining` still goes to 0.
+- A block that comes into view is measured, since it is shown. So a way up over
+  estimates changes what stands before the held sheets. Each block that is laid
+  out is therefore pinned: its first line stays at its place on the sheet. What
+  is missing before it is left free. So the sheet before can be too short, and
+  with several columns up to `columns - 1` blank ones follow it. No sheet is
+  too full, since then a part of the text could not be seen or selected.
+- A pending jump keeps its state. The line that stays is that of the head, or
+  the first one. Another `Page` or `By` acts at once. At the release the jump
+  goes on, as nothing has ended it, and shows the top of its page.
+- Another text cannot wait. Then nothing is pinned, all flows again around the
+  line that stays, and is held from there.
+- At the release everything flows as if there had been no pointer.
+- **A limit.** With several columns a row can be wider than the screen and the
+  one screen beside it. If a way sideways then measures sheets between two rows
+  on screen, and these need another row, the lower row moves down.
 
 **Tests.** Compare breaks with a plain walk over random heights, including
 an over-height first or last line. Compare reflow after edits with a new
@@ -1532,6 +1554,16 @@ Filling adjacent sheets together takes 64 visits in two passes and 672
 placements. These are counts for this input. Changes of anchor or a
 disjoint set of columns can still require further passes. A paged caret
 now skips the unused lookup in the scrolling index.
+
+**Review, 2026-12-26.** None of the rules for a pressed pointer was there.
+A height found by `advance`, a pending jump and a way up over estimates each
+moved the text under the pointer. The five tests of `tests/pages/held.rs`
+failed before the fix. A property in `pages/breaks.rs` changes random blocks
+before the pinned ones. The random edits against fresh views now also begin,
+move and end a drag. Thirteen defects were planted one at a time in the pins,
+the blank sheets, what waits aside, the jump and the release. Four of them
+passed at first, and led to the check that nothing overlaps, a label that is
+read last, and an edit after `advance` or under a pending jump. All fail now.
 
 An independent walk checks page ownership and source ranges with
 positive gaps, insertions and reversals. A grid is built only for a

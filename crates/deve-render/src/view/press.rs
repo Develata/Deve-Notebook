@@ -58,6 +58,9 @@ impl View {
             press.note(basis);
         }
         self.press = Some(press);
+        if let Some(sheets) = &mut self.sheets {
+            sheets.pin();
+        }
     }
 
     /// The touches of the last update in the text of `doc`, if something is held.
