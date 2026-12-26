@@ -672,8 +672,22 @@ fn ipc_session_author_fixed() {
         let (mut original, h) = host.client().await;
         assert_eq!(h.author, Some(AUTHOR));
         let (mut writer, _) = host.client().await;
+        let mut editor = grant_op(f.repo, f.key(), 20, [f.genesis()].into());
+        let Payload::Grant(g) = &mut editor.payload else {
+            unreachable!()
+        };
+        g.authors[0].actor = ActorId([5; 32]);
+        g.authors[0].kind = ActorKind::ExternalEditor;
+        let added = committed(
+            &mut writer,
+            &Call::EntrySubmit(f.entry(20, &signed(&editor))),
+        )
+        .await;
+        let (_, h) = host.client().await;
+        assert_eq!(h.author, Some(AUTHOR));
+
         let bob = ActorId([4; 32]);
-        let mut add = grant_op(f.repo, f.key(), 3, [f.genesis()].into());
+        let mut add = grant_op(f.repo, f.key(), 3, [added.ops[0].op].into());
         let Payload::Grant(g) = &mut add.payload else {
             unreachable!()
         };

@@ -255,7 +255,34 @@ fn adopt_returns_the_devices_author_from_pages_of_one_row() {
         // None: adopt makes the key, which no grant names.
         assert_eq!(adopt(), read(false, None));
         let key = DeviceKey::open(&device).unwrap().public_key();
-        let mut head = f.genesis();
+        // A live grant containing only external editors still names this
+        // device. Neither a cut nor adopt may lose that grant on an empty
+        // page of candidates. Its two entries are on separate pages.
+        let mut editors = grant_to(&f, 58, &[f.genesis()], key, &[actor(3), actor(4)]);
+        let Payload::Grant(g) = &mut editors.payload else {
+            unreachable!()
+        };
+        for a in &mut g.authors {
+            a.kind = ActorKind::ExternalEditor;
+        }
+        commit(&mut ipc, &entry(&f, 58, &editors));
+        let mut head = id_of(&editors);
+        assert_eq!(adopt(), read(true, None));
+        assert_eq!(
+            ipc.cut(&Cut::Tip, Grants::Key(key)).unwrap().grants[0].id,
+            head
+        );
+
+        let mut mixed = grant_to(&f, 59, &[head], key, &[actor(1), actor(3)]);
+        let Payload::Grant(g) = &mut mixed.payload else {
+            unreachable!()
+        };
+        g.authors[0].kind = ActorKind::Person;
+        g.authors[1].kind = ActorKind::ExternalEditor;
+        commit(&mut ipc, &entry(&f, 59, &mixed));
+        head = id_of(&mixed);
+        assert_eq!(adopt(), read(true, Some(actor(1))));
+
         let mut grant = |ipc: &mut HostStore, n: u8, actors: &[ActorId]| {
             let op = grant_to(&f, n, &[head], key, actors);
             commit(ipc, &entry(&f, n, &op));
@@ -265,7 +292,11 @@ fn adopt_returns_the_devices_author_from_pages_of_one_row() {
         grant(&mut ipc, 60, &[actor(1)]);
         assert_eq!(adopt(), read(true, Some(actor(1))));
         grant(&mut ipc, 61, &[actor(1)]);
-        assert_eq!(adopt(), read(true, Some(actor(1))), "one actor, twice");
+        assert_eq!(
+            adopt(),
+            read(true, Some(actor(1))),
+            "one actor in three grants"
+        );
         let second = grant(&mut ipc, 62, &[actor(2)]);
         assert_eq!(adopt(), read(true, None), "two actors");
         // Its revocation is a row, and so a page, of its own.

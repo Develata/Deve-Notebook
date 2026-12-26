@@ -195,7 +195,12 @@ fn cx2_witness_covered_only_by_create() {
     let (_db, mut e, session, bound) = device();
     admit(&mut e, &fixture("c0"));
     admit(&mut e, &signed(&revoke(bound), "R"));
-    assert_eq!(e.open_session(key("D1")).unwrap().author(), None);
+    // D121: g1 alone still binds P. The original session must continue
+    // to construct precisely t0, down to the signed body checked below.
+    assert_eq!(
+        e.open_session(key("D1")).unwrap().author(),
+        Some(actor("P"))
+    );
     let r = request(Command::DocEdit {
         doc: doc(),
         base: at(world().id("c0"), 7),

@@ -311,7 +311,7 @@ fn lock_probe_refuses_recovery_before_writes() {
 mod author {
     use super::*;
     use deve_ledger::store::identity::{AuthorGrants, AuthorRead, Cut, Grants};
-    use deve_model::{ActorId, IntentId, Payload};
+    use deve_model::{ActorId, ActorKind, IntentId, Payload};
     use proptest::prelude::*;
     use std::collections::BTreeSet;
 
@@ -386,6 +386,95 @@ mod author {
         };
         r.grant = grant.id;
         harness::signed(op, "R")
+    }
+
+    fn typed(w: &World, id: u64, actor: &str, kind: ActorKind) -> Signed {
+        let mut op = grant(w, id, actor).op;
+        let Payload::Grant(g) = &mut op.payload else {
+            unreachable!()
+        };
+        g.authors[0].kind = kind;
+        g.authors[0].label = format!("label-{id}");
+        harness::signed(op, "R")
+    }
+
+    #[test]
+    fn only_external_editors_are_absent_from_the_default_binding() {
+        let dir = Directory::new();
+        let mut store = create(&dir);
+        let w = World::build();
+        let read = |s: &Store, k, live: bool, unique: Option<&str>| {
+            assert_eq!(
+                s.identity_author(key(k)).unwrap(),
+                AuthorRead {
+                    has_grant: live,
+                    author: unique.map(support::actor),
+                }
+            );
+        };
+        // B5's original signed g1, including E and P. Its display data
+        // and both entries remain available in the full identity read.
+        deliver(&mut store, w.get("g1"));
+        read(&store, "D1", true, Some("P"));
+        read(&store, "K", false, None);
+        let original = store
+            .identity_cut(&Cut::Tip, Grants::Key(key("D1")))
+            .unwrap();
+        let Payload::Grant(g) = &w.get("g1").op.payload else {
+            unreachable!()
+        };
+        assert_eq!(&original.grants[0].grant, g);
+
+        let typed = |n, name, kind| typed(&w, n, name, kind);
+        let e = typed(1100, "E", ActorKind::ExternalEditor);
+        let agent = typed(1101, "A", ActorKind::Agent);
+        let duplicate = typed(1102, "A", ActorKind::Agent);
+        let plugin = typed(1103, "B", ActorKind::Plugin);
+        let peer = typed(1104, "B", ActorKind::Peer);
+        for (op, unique) in [
+            (&e, None),
+            (&agent, Some("A")),
+            (&duplicate, Some("A")),
+            (&plugin, None),
+            (&revoke(&w, 1105, &plugin), Some("A")),
+            (&peer, None),
+            (&revoke(&w, 1106, &agent), None),
+            (&revoke(&w, 1107, &duplicate), Some("B")),
+            (&revoke(&w, 1108, &peer), None),
+        ] {
+            deliver(&mut store, op);
+            read(&store, "K", true, unique);
+        }
+        deliver(&mut store, &revoke(&w, 1109, &e));
+        read(&store, "K", false, None);
+    }
+
+    /// One ID that is a person's in one live grant and an external editor's in
+    /// another is nobody's default author, whichever grant comes first.
+    #[test]
+    fn an_actor_that_is_also_an_external_editor_is_no_default_author() {
+        let w = World::build();
+        let person = typed(&w, 1200, "A", ActorKind::Person);
+        let editor = typed(&w, 1201, "A", ActorKind::ExternalEditor);
+        let other = typed(&w, 1202, "B", ActorKind::Person);
+        for order in [[&person, &editor], [&editor, &person]] {
+            let dir = Directory::new();
+            let mut store = create(&dir);
+            let read = |s: &Store| s.identity_author(key("K")).unwrap().author;
+            deliver(&mut store, w.get("g1"));
+            for op in order {
+                deliver(&mut store, op);
+            }
+            assert_eq!(read(&store), None);
+            // A second person does not take its place.
+            deliver(&mut store, &other);
+            assert_eq!(read(&store), None);
+            deliver(&mut store, &revoke(&w, 1203, &other));
+            assert_eq!(read(&store), None);
+            // Without the editor's grant it is a person like any other.
+            deliver(&mut store, &revoke(&w, 1204, &editor));
+            assert_eq!(read(&store), Some(support::actor("A")));
+        }
     }
 
     #[test]

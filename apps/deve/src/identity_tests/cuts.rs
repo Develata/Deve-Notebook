@@ -287,5 +287,5 @@ fn uninitialized_with_parked_or_refused_entries_and_author_is_unique() {
     committed(s.settle(&entry, NOW).unwrap());
     let author = s.identity_author(who(5)).unwrap();
     assert!(author.has_grant);
-    assert_eq!(author.author, None);
+    assert_eq!(author.author, Some(person()));
 }
