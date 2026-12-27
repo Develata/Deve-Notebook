@@ -4,6 +4,9 @@ mod bridge;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod controls;
 mod jobs;
+#[cfg(feature = "testkit")]
+#[doc(hidden)]
+pub mod probe;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use controls::{Controls, Status};
 #[cfg(test)]
@@ -14,16 +17,24 @@ pub use bridge::{Connection, Job};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod binding;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod drive;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod files;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod intake;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod kept;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod library;
 mod names;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod publish;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod scan;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use drive::{Clock, Directory, Problem, Progress, Run, Unknown};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use library::{Note, Page, Proposal};
 mod state;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod trials;

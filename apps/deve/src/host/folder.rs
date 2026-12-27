@@ -7,17 +7,64 @@ use deve_core::{
 use deve_ledger::store::StoreError;
 use deve_model::{code::Code, wire::*};
 
+mod link;
+mod review;
+mod watcher;
+mod worker;
+
+pub(super) use link::{Answer, Link};
+
 pub(super) enum Request {
+    Scan(FolderScan),
+    Resume(FolderTarget),
+    Restore(FolderTarget),
+    Move(FolderPath),
+    Kept(FolderOffset),
+    Export(FolderExport),
+    Discard(FolderCopy),
+    Candidates(FolderOffset),
+    CandidateShow(FolderShowCandidate),
+    Marks(FolderMarks),
+    MarkShow(FolderShowMark),
+    MarkClear(FolderMarkId),
+    Problems(FolderOffset),
     Status,
     Forget(FolderForget),
 }
 
+impl Request {
+    pub fn asynchronous(&self) -> bool {
+        !matches!(self, Self::Status | Self::Forget(_) | Self::Problems(_))
+    }
+}
+
 pub(super) fn run(
+    snapshot: Option<&link::Snapshot>,
     controls: &mut Controls,
     engine: &mut Engine,
     call: Request,
 ) -> Result<Result<Reply<'static>, Error<'static>>, StoreError> {
+    let progress = snapshot.map(|s| s.progress.as_ref());
     let result = match call {
+        Request::Problems(item) => {
+            let all = progress.map_or(&[][..], |s| s.problems.as_slice());
+            let (range, next) = review::page(item.offset, all.len());
+            let problems = all[range]
+                .iter()
+                .map(|p| FolderProblem {
+                    doc: p.node,
+                    path: p
+                        .path
+                        .as_ref()
+                        .map(|p| Bytes(p.as_os_str().as_encoded_bytes().to_vec())),
+                    code: p.code.and_then(|c| ErrorCode::from_name(c.name())),
+                    system: p.system.map(|n| n as u32),
+                    missing: p.missing,
+                    since: p.since,
+                })
+                .collect();
+            Ok(Reply::FolderProblems(FolderProblemPage { problems, next }))
+        }
         Request::Status => controls.status(engine).map(|s| {
             Reply::FolderStatus(FolderStatusResult {
                 id: s.id,
@@ -28,12 +75,27 @@ pub(super) fn run(
                 can_ask: s.can_ask,
                 code: s
                     .code
-                    .map(|c| ErrorCode::from_name(c.name()).expect("status code on wire")),
+                    .and_then(|c| ErrorCode::from_name(c.name()))
+                    .or_else(|| snapshot.and_then(|s| s.code)),
+                scanning: snapshot.is_some_and(|s| s.scanning),
+                watcher: snapshot.is_some_and(|s| s.watcher),
+                since: snapshot.and_then(|s| s.since),
+                last_scan: progress.and_then(|s| s.last_scan),
+                problems: progress.map_or(0, |s| s.problems.len() as u64),
+                largest: progress
+                    .and_then(|s| s.largest)
+                    .map(|(n, _)| Bytes(n.to_vec())),
+                largest_size: progress.and_then(|s| s.largest).map_or(0, |(_, n)| n),
+                holder: progress.and_then(|s| s.holder),
+                changed: progress.and_then(|s| s.restored).map(|v| v.0),
+                recognised: progress.and_then(|s| s.restored).map(|v| v.1),
+                missing: progress.and_then(|s| s.restored).map(|v| v.2),
             })
         }),
         Request::Forget(req) => controls
             .forget(engine, req.id, req.yes)
             .map(|()| Reply::FolderForget(Empty {})),
+        _ => unreachable!("folder thread request"),
     };
     match result {
         Ok(reply) => Ok(Ok(reply)),
@@ -43,13 +105,34 @@ pub(super) fn run(
             publishes: info.publishes.into_iter().map(Bytes).collect(),
             incomplete: info.incomplete,
         }))),
-        Err(e) => Ok(Err(match e.code() {
-            Code::FolderCorrupt => Error::FolderCorrupt(Empty {}),
-            Code::FolderVersionUnsupported => Error::FolderVersionUnsupported(Empty {}),
-            Code::FolderAlreadyAttached => Error::FolderAlreadyAttached(Empty {}),
-            Code::FolderInUse => Error::FolderInUse(Empty {}),
-            Code::NoFolder => Error::NoFolder(Empty {}),
-            _ => Error::FolderIo(Empty {}),
-        })),
+        Err(e) => Ok(Err(refusal(e.code()))),
+    }
+}
+
+fn refusal(code: Code) -> Error<'static> {
+    match code {
+        Code::FolderBoundElsewhere => Error::FolderBoundElsewhere(Empty {}),
+        Code::FolderUnsupported => Error::FolderUnsupported(Empty {}),
+        Code::LowSpace => Error::LowSpace(Empty {}),
+        Code::OldFilesFull => Error::OldFilesFull(Empty {}),
+        Code::PathBlocked => Error::PathBlocked(Empty {}),
+        Code::NotUtf8 => Error::NotUtf8(Empty {}),
+        Code::FileTooLarge => Error::FileTooLarge(Empty {}),
+        Code::KeptFull => Error::KeptFull(Empty {}),
+        Code::Ignored => Error::Ignored(Empty {}),
+        Code::HardLinked => Error::HardLinked(Empty {}),
+        Code::WatcherFailed => Error::WatcherFailed(Empty {}),
+        Code::BaseNotRepresentable => Error::BaseNotRepresentable(Empty {}),
+        Code::TooManyChanges => Error::TooManyChanges(Empty {}),
+        Code::CapacityExceeded => Error::CapacityExceeded(Empty {}),
+        Code::FolderCorrupt => Error::FolderCorrupt(Empty {}),
+        Code::FolderVersionUnsupported => Error::FolderVersionUnsupported(Empty {}),
+        Code::FolderAlreadyAttached => Error::FolderAlreadyAttached(Empty {}),
+        Code::FolderInUse => Error::FolderInUse(Empty {}),
+        Code::FolderHalted => Error::FolderHalted(Empty {}),
+        Code::FolderRestored => Error::FolderRestored(Empty {}),
+        Code::FolderAuthorMissing => Error::FolderAuthorMissing(Empty {}),
+        Code::NoFolder => Error::NoFolder(Empty {}),
+        _ => Error::FolderIo(Empty {}),
     }
 }

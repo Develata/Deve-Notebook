@@ -230,7 +230,7 @@ async fn read_at(found: &Found, link: &mut Link, output: &mut Output<'_>, ask: A
     // They are told of however this ends.
     output.notices(Notices::counted(write::open(found)?));
     let target = match &ask {
-        Ask::Checkout(_, _, Some(file)) => {
+        Ask::Checkout(_, _, Some(file)) | Ask::Folder(args::FolderAction::Export(_, file)) => {
             Some(Target::find(file, &[found.place.real(), &found.root])?)
         }
         _ => None,

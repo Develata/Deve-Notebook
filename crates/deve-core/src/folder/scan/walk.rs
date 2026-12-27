@@ -54,7 +54,7 @@ impl Input<'_> {
         if self.options.full
             || self.options.again.contains(&node)
             || recent
-            || row.paused
+            || row.pause.is_some()
             || row.file != stat.id
             || row.read != Some(publish::attributes(stat))
         {

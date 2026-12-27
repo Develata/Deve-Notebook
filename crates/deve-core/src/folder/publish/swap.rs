@@ -75,6 +75,8 @@ impl Staged {
                     let name = old.ok_or(Error::Stale)?;
                     let saved = private(OLD, name);
                     super::move_out(fs, path, &saved)?;
+                    #[cfg(feature = "testkit")]
+                    crate::folder::probe::at("Gap")?;
                     if fs.stat(&saved)?.kind != Kind::File {
                         reverse(fs, path, &saved)?;
                         return Err(BLOCKED);
@@ -106,9 +108,15 @@ impl Staged {
             return Err(Error::Stale);
         };
         self.move_stage(fs, stage)?;
+        #[cfg(feature = "testkit")]
+        crate::folder::probe::at("Move")?;
         let displaced = self.swap(fs, strategy, stage, old)?;
+        #[cfg(feature = "testkit")]
+        crate::folder::probe::at("Swap")?;
         // 6 Durable. The record advances only on this side of both syncs.
         durable(fs, &self.path)?;
+        #[cfg(feature = "testkit")]
+        crate::folder::probe::at("Durable")?;
         let previous = self.snapshot.record.as_ref();
         let record = observed(previous, to, file, version.clone(), None, now);
         let mut files = Vec::new();

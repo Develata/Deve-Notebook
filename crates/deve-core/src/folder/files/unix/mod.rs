@@ -16,6 +16,7 @@ use super::{FileId, Files, Fingerprint, Hold, Kind, Move, Stat, Time};
 
 pub(in crate::folder) struct Disk {
     root: File,
+    stopping: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     location: PathBuf,
     volume: stat::Volume,
     id: FileId,
@@ -78,6 +79,7 @@ impl Disk {
         let (volume, attr) = stat::of(&root)?;
         Ok(Self {
             root,
+            stopping: None,
             location: location.to_owned(),
             volume,
             id: attr.id,
@@ -90,6 +92,23 @@ impl Disk {
         } else {
             Ok(attr)
         }
+    }
+
+    pub(in crate::folder) fn fragment(
+        &self,
+        path: &Path,
+        offset: u64,
+        max: usize,
+    ) -> io::Result<(Stat, Vec<u8>)> {
+        use std::os::unix::fs::FileExt;
+        let (file, before) = self.regular(path, READ)?;
+        if offset > before.size || max == 0 || max > 65536 {
+            return Err(invalid());
+        }
+        let mut data = vec![0; (before.size - offset).min(max as u64) as usize];
+        file.read_exact_at(&mut data, offset)?;
+        self.stable(&file, path, before, before.size)?;
+        Ok((before, data))
     }
 
     fn stable(&self, file: &File, path: &Path, before: Stat, count: u64) -> io::Result<()> {
@@ -106,6 +125,7 @@ impl Disk {
     }
 
     fn space(&self) -> io::Result<libc::statfs> {
+        self.running()?;
         let mut out = std::mem::MaybeUninit::uninit();
         // SAFETY: fstatfs writes out on success, root is a live descriptor.
         unsafe {
@@ -114,7 +134,29 @@ impl Disk {
         }
     }
 
+    pub(in crate::folder) fn until(
+        mut self,
+        flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        self.stopping = Some(flag);
+        self
+    }
+
+    // A drain need not wait for a call already in the kernel. Once
+    // it returns, leave the next file step to normal crash recovery.
+    fn running(&self) -> io::Result<()> {
+        if self
+            .stopping
+            .as_ref()
+            .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire))
+        {
+            return Err(io::Error::other("folder stopped"));
+        }
+        Ok(())
+    }
+
     fn directory(&self, path: &Path) -> io::Result<File> {
+        self.running()?;
         let mut parent = self.root.try_clone()?;
         for part in path.components() {
             let Component::Normal(name) = part else {
@@ -176,6 +218,10 @@ impl Files for Disk {
     }
     fn store_space(&self, store: &Path) -> io::Result<(bool, u64)> {
         use std::os::unix::fs::MetadataExt;
+        #[cfg(feature = "testkit")]
+        if crate::folder::probe::at("StoreSpace").is_err() {
+            return Ok((true, 0));
+        }
         let other = Self::open(store)?;
         Ok((
             self.root.metadata()?.dev() == other.root.metadata()?.dev(),
@@ -216,6 +262,7 @@ impl Files for Disk {
         }
     }
     fn root_here(&self) -> io::Result<bool> {
+        self.running()?;
         let now = Self::open(&self.location)?;
         // The original directory is pinned, so its inode cannot be reused.
         Ok(self.volume == now.volume && self.id.inode == now.id.inode)
@@ -241,6 +288,7 @@ impl Files for Disk {
     }
 
     fn stat(&self, path: &Path) -> io::Result<Stat> {
+        self.running()?;
         if path.as_os_str().is_empty() {
             return self.here(stat::of(&self.root)?);
         }
@@ -407,4 +455,25 @@ impl Files for Disk {
     fn open_elsewhere(&self, path: &Path) -> io::Result<bool> {
         held::open(self, path)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_drain_prevents_the_next_rename() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let flag = Arc::new(AtomicBool::new(false));
+    let fs = Disk::open(dir.path()).unwrap().until(flag.clone());
+    std::fs::write(dir.path().join("a"), b"mine").unwrap();
+    fs.stat(Path::new("a")).unwrap();
+    flag.store(true, Ordering::Release);
+    assert!(
+        fs.rename(Path::new("a"), Path::new("b"), Move::Exclusive)
+            .is_err()
+    );
+    assert_eq!(std::fs::read(dir.path().join("a")).unwrap(), b"mine");
+    assert!(!dir.path().join("b").exists());
 }

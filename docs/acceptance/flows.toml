@@ -1,5 +1,5 @@
 # Source of flow-to-verification bindings. See README.md for the schema.
-due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8", "M1", "M2", "M3", "M4", "M5"]
+due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8", "M1", "M2", "M3", "M4", "M5", "M6"]
 closed = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5"]
 obligations = [
   { spec = "docs/work/2-p6-wire.md", kind = "headings", prefix = "Method", surface = "ipc" },
@@ -7929,6 +7929,90 @@ due = "M5"
 spec = "docs/work/3-publish.md#After a crash or a failed call"
 quote = "What `P` holds then (the states that ADR 0022 §3 asks for), with or without a still newer edit"
 covers = ["folder.scan","folder.marks"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_missed_event"
+outcome = "A scan recovers a missed save exactly once under the external editor."
+surface = "cli"
+due = "M6"
+spec = "docs/work/3-host.md#Watcher and scan"
+quote = "Everything a watcher misses, the next scan finds."
+covers = ["A1","folder.scan"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_write_fails"
+outcome = "Disk failure cannot stop an app edit. Status identifies the fault after restart and the pending file catches up."
+surface = "cli"
+due = "M6"
+spec = "docs/work/3-host.md#When something fails"
+quote = "what was not published is still pending after a restart, and is tried and reported again."
+covers = ["A1","folder.status"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_blocked_document"
+outcome = "A blocked path and invalid bytes do not block a third document."
+surface = "cli"
+due = "M6"
+spec = "docs/work/3-host.md#Who does what"
+quote = "A blocked document stops no other (A3)."
+covers = ["A3","PathBlocked","NotUtf8"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_interleaved"
+outcome = "Interleaved app edits and external saves preserve authors and content across a host restart."
+surface = "cli"
+due = "M6"
+spec = "docs/work/3-intake.md#What is written"
+quote = "So a save that has been taken in is never taken in again."
+covers = ["doc.edit","folder.scan"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_watcher_failed"
+outcome = "When the watcher fails to start, status reports it, regular commands work and scans take in saves."
+surface = "cli"
+due = "M6"
+spec = "docs/work/3-host.md#Watcher and scan"
+quote = "scans run every 30 seconds instead, and `status` says `WatcherFailed`."
+covers = ["WatcherFailed","folder.status"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_restore"
+outcome = "Restore repopulates the folder with the exact document bytes. An empty folder receives every document."
+surface = "cli"
+due = "M6"
+spec = "docs/work/3-host.md#Commands"
+quote = "Writes the text of every document, or of one under its best name."
+covers = ["folder.restore","folder.attach"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_host_stays"
+outcome = "A bound host remains alive and takes in saves beyond the idle threshold. Ordinary hosts still stop."
+surface = "cli"
+due = "M6"
+spec = "docs/work/3-host.md#Start and stop"
+quote = "A spawned host with a folder does not stop after ten minutes without a client."
+covers = ["folder.status","folder.scan"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"

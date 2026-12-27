@@ -194,3 +194,40 @@ fn a_verified_publish_can_rest_but_same_length_changes_wait_for_intake() {
     take(&mut active, &mut e, node);
     assert_eq!(read(&e, node), "bravo");
 }
+
+#[test]
+fn preview_after_restore_is_read_only_and_counts_only_recorded_files() {
+    let (_dir, mut e, _) = fixture();
+    let fs = disk();
+    let root = fs.location().unwrap();
+    let mut active = Bound::attach(&fs, &mut e, |_| {}).unwrap();
+    for x in ["a.md", "b.md", "c.md", "d.md"] {
+        put(&fs, x, x);
+    }
+    names(&mut active, &mut e, NOW);
+    for x in ["a.md", "b.md", "c.md", "d.md"] {
+        let node = id(&e, x);
+        take(&mut active, &mut e, node);
+    }
+    let a = id(&e, "a.md");
+    put(&fs, "a.md", "changed");
+    take(&mut active, &mut e, a);
+    fs::remove_file(root.join("c.md")).unwrap();
+    put(&fs, "a.md", "a.md");
+    put(&fs, "b.md", "another");
+    put(&fs, "new.md", "new");
+    let mut halted = active.row.clone();
+    halted.halt = Some(Halt::Restored);
+    active.set(&mut e, halted).unwrap();
+    let before = e.store.table_rows("folder_files").unwrap();
+    let heads = tree(&e).heads;
+    fs.calls.borrow_mut().clear();
+    assert_eq!(active.differences(&mut e).unwrap(), (2, 1, 1));
+    assert_eq!(e.store.table_rows("folder_files").unwrap(), before);
+    assert_eq!(tree(&e).heads, heads);
+    assert!(!fs.calls.borrow().iter().any(|(name, _)| matches!(
+        *name,
+        "create" | "rename" | "exchange" | "run" | "remove" | "rmdir" | "mkdir"
+    )));
+    assert_eq!(active.row.halt, Some(Halt::Restored));
+}

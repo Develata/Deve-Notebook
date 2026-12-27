@@ -82,18 +82,36 @@ impl Owner {
         )
     }
     fn read(self, fs: &impl Files) -> Result<Token> {
-        let (_, bytes) = fs
-            .read(Path::new(".deve/folder.json"), 512)
-            .map_err(|_| BOUND)?;
+        self.find(fs)?.ok_or(BOUND)
+    }
+
+    fn find(self, fs: &impl Files) -> Result<Option<Token>> {
+        let Some((_, bytes)) = identity(fs.read(Path::new(".deve/folder.json"), 512))? else {
+            return Ok(None);
+        };
         let id = bytes
             .strip_prefix(b"{\"folder\":\"")
             .and_then(|s| s.get(..32))
-            .and_then(token)
-            .ok_or(BOUND)?;
-        if self.marker(id).as_bytes() != bytes {
-            return Err(BOUND);
+            .and_then(token);
+        Ok(id.filter(|&n| self.marker(n).as_bytes() == bytes))
+    }
+}
+
+// A missing or malformed marker is a decision. A failed read is not.
+// Do not turn a transient device error into a durable restore prompt.
+fn identity<T>(observation: io::Result<T>) -> io::Result<Option<T>> {
+    use io::ErrorKind::{FileTooLarge, InvalidData, NotADirectory, NotFound};
+    match observation {
+        Ok(t) => Ok(Some(t)),
+        Err(e)
+            if matches!(
+                e.kind(),
+                NotFound | NotADirectory | InvalidData | FileTooLarge
+            ) || e.raw_os_error() == Some(libc::ELOOP) =>
+        {
+            Ok(None)
         }
-        Ok(id)
+        Err(e) => Err(e),
     }
 }
 
@@ -131,9 +149,8 @@ fn private_dirs(fs: &impl Files, admin: &Path) -> Result<()> {
     Ok(())
 }
 
-fn read_run(fs: &impl Files) -> Option<Token> {
-    let (_, bytes) = fs.read(Path::new(RUN), 32).ok()?;
-    token(&bytes)
+fn read_run(fs: &impl Files) -> Result<Option<Token>> {
+    Ok(identity(fs.read(Path::new(RUN), 32))?.and_then(|(_, bytes)| token(&bytes)))
 }
 
 // Three locations can hold a private name: new/, old/, and the rows.
@@ -198,7 +215,7 @@ impl<'a, F: Files> Bound<'a, F> {
                 return Err(BOUND);
             }
             if let Some(old) = &previous
-                && !recognizes(old, read_run(fs))
+                && !recognizes(old, read_run(fs)?)
             {
                 // Keep a restored folder halted. Even test writes in new/
                 // wait for the user's choice of a backup to trust.
@@ -284,7 +301,7 @@ impl<'a, F: Files> Bound<'a, F> {
             _lock: lock,
         };
         if rotate {
-            active.rotate(writer, false)?
+            active.rotate(writer, None)?
         }
         Ok(active)
     }
@@ -293,7 +310,10 @@ impl<'a, F: Files> Bound<'a, F> {
         let (id, row) = jobs::attached(writer)?;
         let owner = Owner::load(writer)?;
         let root = fs.stat(Path::new(""))?;
-        if !same_root(&row, root.id) || !fs.root_here()? || owner.read(fs).ok() != Some(id) {
+        if !same_root(&row, root.id)
+            || identity(fs.root_here())? != Some(true)
+            || owner.find(fs)? != Some(id)
+        {
             halt(writer, id, &row, Halt::Folder)?;
             return Err(Error::Code(Code::FolderHalted));
         }
@@ -307,7 +327,7 @@ impl<'a, F: Files> Bound<'a, F> {
             row,
             _lock: lock,
         };
-        active.rotate(writer, false)?;
+        active.rotate(writer, None)?;
         Ok(active)
     }
 
@@ -322,14 +342,15 @@ impl<'a, F: Files> Bound<'a, F> {
             return Err(halted(halt));
         }
         let owner = Owner::load(writer)?;
-        let failure =
-            if !self.fs.root_here().unwrap_or(false) || owner.read(self.fs).ok() != Some(self.id) {
-                Halt::Folder
-            } else if read_run(self.fs) != Some(self.row.run) {
-                Halt::Restored
-            } else {
-                return Ok(());
-            };
+        let failure = if identity(self.fs.root_here())? != Some(true)
+            || owner.find(self.fs)? != Some(self.id)
+        {
+            Halt::Folder
+        } else if read_run(self.fs)? != Some(self.row.run) {
+            Halt::Restored
+        } else {
+            return Ok(());
+        };
         let mut row = self.row.clone();
         row.halt = Some(failure);
         self.set(writer, row)?;
@@ -338,15 +359,20 @@ impl<'a, F: Files> Bound<'a, F> {
 
     // A successful handover admits two numbers only between its store
     // transactions. Use the one actually found, including after a kill.
-    pub fn rotate(&mut self, writer: &mut impl Writer, answered: bool) -> Result<()> {
+    fn rotate(&mut self, writer: &mut impl Writer, answer: Option<Answer>) -> Result<()> {
         let mut row = self.row.clone();
-        let found = read_run(self.fs);
-        if !answered && !recognizes(&row, found) {
+        let found = read_run(self.fs)?;
+        if answer.is_none() && !recognizes(&row, found) {
             row.halt = Some(Halt::Restored);
             self.set(writer, row)?;
             return Ok(());
         }
-        if row.halt.is_some() {
+        if answer.is_some() {
+            // The old number can be missing altogether. Until the
+            // replacement is durable, a crash must leave a halt, not
+            // a committed choice tied to a number nobody can find.
+            row.halt.get_or_insert(Halt::Restored);
+        } else if row.halt.is_some() {
             return Ok(());
         }
         if let Some(n) = found {
@@ -358,11 +384,22 @@ impl<'a, F: Files> Bound<'a, F> {
         }
         row.next = Some(next);
         self.set(writer, row.clone())?;
+        #[cfg(feature = "testkit")]
+        crate::folder::probe::at("RunPrepared")?;
         private_dirs(self.fs, Path::new(ADMIN))?;
         write_run(self.fs, next)?;
+        #[cfg(feature = "testkit")]
+        crate::folder::probe::at("RunSwitched")?;
         row.run = next;
         row.next = None;
-        self.set(writer, row)
+        if let Some(choice) = answer {
+            row.halt = None;
+            row.answer = choice;
+        }
+        self.set(writer, row)?;
+        #[cfg(feature = "testkit")]
+        crate::folder::probe::at("RunClosed")?;
+        Ok(())
     }
 }
 
@@ -390,3 +427,49 @@ pub(super) fn halt(writer: &mut impl Writer, id: Token, row: &Folder, reason: Ha
 
 #[cfg(test)]
 mod tests;
+
+impl<F: Files> Bound<'_, F> {
+    pub(in crate::folder) fn root_matches(&self, writer: &mut impl Writer) -> Result<()> {
+        if !self.fs.root_here()?
+            || Owner::load(writer)?.read(self.fs)? != self.id
+            || !same_root(&self.row, self.fs.stat(Path::new(""))?.id)
+        {
+            return Err(Error::Code(Code::FolderHalted));
+        }
+        Ok(())
+    }
+    pub fn answer(&mut self, writer: &mut impl Writer, choice: Answer) -> Result<()> {
+        self.root_matches(writer)?;
+        if self.row.halt == Some(Halt::Occupied) {
+            // Resolving a restore does not identify an occupied private
+            // name. A disappearance still has to be settled normally.
+            return Err(Error::Code(Code::FolderHalted));
+        }
+        self.rotate(writer, Some(choice))?;
+        #[cfg(feature = "testkit")]
+        crate::folder::probe::at("Answer")?;
+        Ok(())
+    }
+
+    pub fn moved(fs: &F, writer: &mut impl Writer, wait: impl FnOnce(Duration)) -> Result<()> {
+        let (id, row) = jobs::attached(writer)?;
+        let owner = Owner::load(writer)?;
+        let new_root = fs.stat(Path::new(""))?;
+        if !new_root.ours || fs.nested()? || owner.read(fs)? != id {
+            return Err(BOUND);
+        }
+        let _lock = trials::lock(fs, Path::new(ADMIN), u128::from_be_bytes(fs.token()?), wait)?;
+        if !fs.root_here()? || owner.read(fs)? != id {
+            return Err(BOUND);
+        }
+        let mut next = row.clone();
+        next.path = fs.location()?.as_os_str().as_bytes().to_owned();
+        next.root = new_root.id;
+        if !recognizes(&row, read_run(fs)?) || !same_root(&row, new_root.id) {
+            next.halt = Some(Halt::Restored);
+        } else if next.halt == Some(Halt::Folder) {
+            next.halt = None;
+        }
+        jobs::replace(writer, id, Some(row), next, false)
+    }
+}

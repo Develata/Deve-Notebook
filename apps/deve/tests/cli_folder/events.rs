@@ -1,0 +1,341 @@
+use super::{child::Child, restarts::prepared, *};
+
+fn no_event(mode: &str, period: u64) {
+    let f = prepared();
+    // Begin with a settled record. A watch hint cannot shorten the
+    // interval in either of the two tests.
+    let host = root(&f);
+    scan(&f);
+    stop(host);
+
+    let mut worker = Child::start(&f, mode);
+    ordinary_scan(&f);
+    let shown = status(&f);
+    assert_eq!(shown.contains("WatcherFailed"), mode == "fail", "{shown}");
+    fs::write(notes(&f).join("a.md"), "from file").unwrap();
+    assert_eq!(text(&f, "/a.md"), "begin\nend\n");
+    worker.tick(period);
+    worker.hear(&format!("scan {period}"));
+    assert_eq!(text(&f, "/a.md"), "begin\nend\n");
+    worker.tick(period + 2_000);
+    worker.hear(&format!("scan {}", period + 2_000));
+    assert_eq!(text(&f, "/a.md"), "from file");
+    if mode == "fail" {
+        edit(&f, "/a.md", 9, 0, "+edit");
+        assert_eq!(text(&f, "/a.md"), "from file+edit");
+    }
+    drop(worker);
+    let host = root(&f);
+    scan(&f);
+    if mode == "fail" {
+        both(&f, "a.md", "from file+edit");
+    } else {
+        both(&f, "a.md", "from file");
+    }
+    authors(&f, "/a.md", 1 + usize::from(mode == "fail"), 1);
+    stop(host);
+}
+
+#[test]
+fn folder_missed_event() {
+    no_event("miss", 300_000);
+}
+
+#[test]
+fn folder_watcher_failed() {
+    no_event("fail", 30_000);
+}
+
+#[test]
+fn real_event_updates_an_idle_host_without_a_scan_request() {
+    let f = prepared();
+    let host = root(&f);
+    scan(&f);
+    assert!(status(&f).contains("watcher: true"));
+    fs::write(notes(&f).join("a.md"), "file was saved").unwrap();
+    // An actual product event must complete before the first periodic scan.
+    let until = Instant::now() + WAIT;
+    for _ in 0..256 {
+        if text(&f, "/a.md") == "file was saved" {
+            break;
+        }
+        assert!(Instant::now() < until, "{}", status(&f));
+    }
+    both(&f, "a.md", "file was saved");
+    stop(host);
+    let host = root(&f);
+    scan(&f);
+    authors(&f, "/a.md", 1, 1);
+    stop(host);
+}
+
+#[test]
+fn folder_write_fails() {
+    let f = prepared();
+    let host = root(&f);
+    scan(&f);
+    let path = notes(&f).join(".deve/new");
+    common::mode(&path, 0o500);
+    let id = resolve(&f, "/a.md");
+    edit(&f, "/a.md", 10, 0, "still here\n");
+    let _ = common::cli::said(ask(&f, &["folder", "scan"], &[]));
+    let shown = status(&f);
+    let reason = format!("FolderIo (OS {}) since ", libc::EACCES);
+    assert!(
+        shown
+            .lines()
+            .any(|p| p.contains(&id) && p.contains(&reason)),
+        "{shown}"
+    );
+    assert_eq!(text(&f, "/a.md"), "begin\nend\nstill here\n");
+    assert_eq!(
+        fs::read_to_string(notes(&f).join("a.md")).unwrap(),
+        "begin\nend\n"
+    );
+    stop(host);
+    let host = root(&f);
+    let _ = common::cli::said(ask(&f, &["folder", "scan"], &[]));
+    assert!(status(&f).contains("FolderIo"));
+    assert_eq!(text(&f, "/a.md"), "begin\nend\nstill here\n");
+    common::mode(&path, 0o700);
+    scan(&f);
+    both(&f, "a.md", "begin\nend\nstill here\n");
+    assert!(!status(&f).contains("FolderIo"));
+    stop(host);
+}
+
+#[test]
+fn folder_blocked_document() {
+    let f = folder();
+    let host = root(&f);
+    let blocked = create(&f, "/blocked.md");
+    let bytes = create(&f, "/raw.md");
+    create(&f, "/good.md");
+    scan(&f);
+    let dir = notes(&f);
+    let path = dir.join("blocked.md");
+    let other = f.base.path().join("somebody-else");
+    fs::write(&other, "untouched").unwrap();
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&other, &path).unwrap();
+    fs::write(dir.join("raw.md"), [0xff]).unwrap();
+    edit(&f, "/blocked.md", 0, 0, "blocked");
+    edit(&f, "/raw.md", 0, 0, "raw");
+    edit(&f, "/good.md", 0, 0, "good");
+    scan(&f);
+    stop(host);
+    let host = root(&f);
+    edit(&f, "/good.md", 4, 0, " again");
+    scan(&f);
+    both(&f, "good.md", "good again");
+    let shown = status(&f);
+    for fact in [&blocked, &bytes, "PathBlocked", "NotUtf8"] {
+        assert!(shown.contains(fact), "{shown}");
+    }
+    assert!(path.is_symlink());
+    assert_eq!(fs::read_to_string(other).unwrap(), "untouched");
+    assert_eq!(fs::read(dir.join("raw.md")).unwrap(), [0xff]);
+    stop(host);
+}
+
+#[test]
+fn a_blocked_device_does_not_block_a_receipt_or_status() {
+    let f = prepared();
+    let host = Child::start(&f, "fast");
+    scan(&f);
+    host.arm(&f, "Look", false);
+    edit(&f, "/a.md", 0, 0, "one ");
+    host.hear("Look");
+    assert!(status(&f).contains("scanning: true"));
+    edit(&f, "/a.md", 0, 0, "two ");
+    assert_eq!(text(&f, "/a.md"), "two one begin\nend\n");
+    drop(host);
+    let host = root(&f);
+    scan(&f);
+    both(&f, "a.md", "two one begin\nend\n");
+    stop(host);
+}
+
+#[test]
+fn folder_host_stays() {
+    let unbound = with_editor();
+    let ordinary = Child::start(&unbound, "expire");
+    ordinary.hear("expired");
+    drop(ordinary);
+
+    let f = prepared();
+    let host = root(&f);
+    scan(&f);
+    stop(host);
+    let mut host = Child::start(&f, "idle");
+    host.hear("past-idle");
+    host.hear("scan 0");
+    fs::write(notes(&f).join("a.md"), "from an editor").unwrap();
+    host.tick(601_000);
+    host.hear("scan 601000");
+    host.tick(603_000);
+    host.hear("scan 603000");
+    // There has been no client since this spawned host began.
+    assert_eq!(text(&f, "/a.md"), "from an editor");
+    drop(host);
+    let host = root(&f);
+    scan(&f);
+    both(&f, "a.md", "from an editor");
+    authors(&f, "/a.md", 1, 1);
+    stop(host);
+}
+#[test]
+fn draining_a_worker_blocked_at_open_preserves_a_later_confirmation() {
+    let f = prepared();
+    let host = Child::start(&f, "fast");
+    scan(&f);
+    host.arm(&f, "Open", false);
+    edit(&f, "/a.md", 0, 0, "one ");
+    host.hear("Open");
+    edit(&f, "/a.md", 0, 0, "two ");
+    assert_eq!(text(&f, "/a.md"), "two one begin\nend\n");
+    host.terminate();
+    let host = root(&f);
+    scan(&f);
+    both(&f, "a.md", "two one begin\nend\n");
+    authors(&f, "/a.md", 3, 0);
+    stop(host);
+}
+
+#[test]
+fn an_expired_editor_cannot_import_but_clean_files_still_follow_the_notebook() {
+    // It counts at the test binding's cut of 2 ms, and has expired
+    // at product startup. The person's own grant has no expiry.
+    let f = with_editor_lease(2);
+    let host = root(&f);
+    for path in ["/a.md", "/b.md"] {
+        create(&f, path);
+        edit(&f, path, 0, 0, path);
+    }
+    stop(host);
+    let dir = notes(&f);
+    fs::create_dir(&dir).unwrap();
+    bind(&f, &dir);
+    let host = root(&f);
+    let _ = said(ask(&f, &["folder", "scan"], &[]));
+    assert!(status(&f).contains("FolderAuthorMissing"));
+    both(&f, "a.md", "/a.md");
+    both(&f, "b.md", "/b.md");
+    stop(host);
+    fs::write(dir.join("a.md"), "external").unwrap();
+    fs::write(dir.join("new.md"), "new text").unwrap();
+    let child = Child::start(&f, "fast");
+    edit(&f, "/a.md", 5, 0, " app");
+    edit(&f, "/b.md", 5, 0, " app");
+    let _ = said(ask(&f, &["folder", "scan"], &[]));
+    assert!(status(&f).contains("FolderAuthorMissing"));
+    assert_eq!(fs::read(dir.join("a.md")).unwrap(), b"external");
+    both(&f, "b.md", "/b.md app");
+    assert_eq!(text(&f, "/a.md"), "/a.md app");
+    failure(
+        &f,
+        &["tree", "resolve"],
+        &["--path", "/new.md"],
+        "PathNotFound",
+    );
+    drop(child);
+    let host = root(&f);
+    let _ = said(ask(&f, &["folder", "scan"], &[]));
+    assert_eq!(fs::read(dir.join("a.md")).unwrap(), b"external");
+    assert_eq!(fs::read(dir.join("new.md")).unwrap(), b"new text");
+    authors(&f, "/a.md", 2, 0);
+    both(&f, "b.md", "/b.md app");
+    stop(host);
+}
+
+#[test]
+fn an_in_place_writer_does_not_prevent_a_different_file_from_following_main() {
+    let f = prepared();
+    let host = root(&f);
+    create(&f, "/b.md");
+    scan(&f);
+    stop(host);
+    let mut worker = Child::start(&f, "miss");
+    worker.hear("scan 0");
+    let busy = f.base.path().join("busy");
+    fs::write(&busy, []).unwrap();
+    edit(&f, "/b.md", 0, 0, "safe");
+    let pending = request(&f, true);
+    worker.hear("scan 0");
+    worker.tick(2_000);
+    worker.hear("scan 2000");
+    both(&f, "b.md", "safe");
+    assert_eq!(text(&f, "/a.md"), "begin\nend\n");
+    fs::remove_file(busy).unwrap();
+    let saved = fs::read_to_string(notes(&f).join("a.md")).unwrap();
+    assert!(saved.starts_with("begin\nend\nxx"));
+    worker.tick(5_000);
+    worker.hear("scan 5000");
+    complete(pending);
+    drop(worker);
+    let host = root(&f);
+    scan(&f);
+    both(&f, "a.md", &saved);
+    both(&f, "b.md", "safe");
+    authors(&f, "/a.md", 1, 1);
+    stop(host);
+}
+
+#[test]
+fn a_directory_fault_reports_the_system_code_and_retries_the_exact_directory() {
+    let f = prepared();
+    let host = root(&f);
+    scan(&f);
+    let dir = notes(&f);
+    common::mode(&dir, 0o500);
+    let made = commits(&f, &["dir", "create"], &["--path", "/sub"]);
+    let id = made["detail"]["node"].as_str().unwrap();
+    scan(&f);
+    let shown = status(&f);
+    common::mode(&dir, 0o700);
+    let reason = format!("FolderIo (OS {}) since ", libc::EACCES);
+    assert!(
+        shown.lines().any(|p| p.contains(id) && p.contains(&reason)),
+        "{shown}"
+    );
+    scan(&f);
+    assert!(dir.join("sub").is_dir());
+    stop(host);
+    let host = root(&f);
+    scan(&f);
+    assert_eq!(resolve(&f, "/sub"), id);
+    assert!(!status(&f).contains("FolderIo"));
+    stop(host);
+}
+
+#[test]
+fn without_a_wall_clock_only_an_unlimited_editor_grant_can_take_in_a_save() {
+    for term in [0, 2] {
+        let f = with_editor_lease(term);
+        let host = root(&f);
+        create(&f, "/a.md");
+        edit(&f, "/a.md", 0, 0, "original");
+        stop(host);
+        fs::create_dir(notes(&f)).unwrap();
+        bind(&f, &notes(&f));
+        let host = Child::start(&f, "noclock");
+        scan(&f);
+        both(&f, "a.md", "original");
+        let file = notes(&f).join("a.md");
+        fs::write(&file, "file").unwrap();
+        scan(&f);
+        assert_eq!(fs::read(&file).unwrap(), b"file");
+        let shown = status(&f);
+        assert_eq!(shown.contains("ClockUnavailable"), term > 0, "{shown}");
+        assert_eq!(
+            text(&f, "/a.md"),
+            if term == 0 { "file" } else { "original" }
+        );
+        drop(host);
+        let host = root(&f);
+        scan(&f);
+        authors(&f, "/a.md", 1, usize::from(term == 0));
+        assert_eq!(fs::read(file).unwrap(), b"file");
+        stop(host);
+    }
+}

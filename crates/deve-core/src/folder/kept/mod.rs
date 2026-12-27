@@ -43,6 +43,24 @@ fn why(code: Code) -> Result<PauseCode> {
     })
 }
 
+// Get, reuse and discard must agree on what makes one intact copy.
+// Decoding the payload verifies its hash. Compare its paired length
+// even if no bytes were found, before authorizing any replacement.
+pub(super) fn checked(
+    view: &View,
+    key: (DocId, [u8; 32]),
+    index: &[(DocId, [u8; 32], u64)],
+) -> store::Result<Option<Kept>> {
+    let bytes = view.get::<Kept>(key)?;
+    let length = index
+        .iter()
+        .find_map(|&(id, hash, len)| ((id, hash) == key).then_some(len));
+    if bytes.as_ref().map(|value| value.0.len() as u64) != length {
+        return Err(store::StoreError::FolderCorrupt("kept length mismatch"));
+    }
+    Ok(bytes)
+}
+
 struct Copy {
     fingerprint: Fingerprint,
     contents: Kept,
@@ -68,23 +86,14 @@ impl Copy {
     ) -> store::Result<std::result::Result<Fingerprint, Code>> {
         let fp = self.fingerprint;
         let key = (doc, fp.hash);
-        let mut used = 0u64;
-        let existing = view.get::<Kept>(key)?;
         let list = view.kept()?;
-        for &(node, hash, len) in &list {
-            if (node, hash) == key {
-                // Do not rely on the index alone. The payload can be
-                // damaged even if its length still agrees.
-                if len != fp.len || existing.as_ref() != Some(&self.contents) {
-                    return Err(store::StoreError::FolderCorrupt("kept content mismatch"));
-                }
-                return Ok(Ok(fp));
+        if let Some(existing) = checked(view, key, &list)? {
+            if existing != self.contents {
+                return Err(store::StoreError::FolderCorrupt("kept content mismatch"));
             }
-            used = used.saturating_add(len);
+            return Ok(Ok(fp));
         }
-        if existing.is_some() {
-            return Err(store::StoreError::FolderCorrupt("missing kept length"));
-        }
+        let used = list.iter().fold(0u64, |n, row| n.saturating_add(row.2));
         if !self.fits(used, list.len()) {
             return Ok(Err(Code::KeptFull));
         }
@@ -230,7 +239,12 @@ impl<F: Files> Bound<'_, F> {
                 } else {
                     None
                 };
-                observed.pause(writer, code, kept)
+                #[cfg(feature = "testkit")]
+                crate::folder::probe::at("BeforePause")?;
+                let outcome = observed.pause(writer, code, kept)?;
+                #[cfg(feature = "testkit")]
+                crate::folder::probe::at("AfterPause")?;
+                Ok(outcome)
             }
             taken => Ok(taken),
         }
@@ -268,7 +282,12 @@ impl<F: Files> Bound<'_, F> {
             }
         }
         row.answer = answer;
-        super::state::commit(writer, self.id, &self.row, vec![change])
+        #[cfg(feature = "testkit")]
+        crate::folder::probe::at("BeforeResume")?;
+        super::state::commit(writer, self.id, &self.row, vec![change])?;
+        #[cfg(feature = "testkit")]
+        crate::folder::probe::at("AfterResume")?;
+        Ok(())
     }
 }
 

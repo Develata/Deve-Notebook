@@ -10,7 +10,7 @@ pub(in crate::folder) struct Info {
     pub kind: NodeKind,
     pub observed: Option<Fingerprint>,
     pub read: Option<Attributes>,
-    pub paused: bool,
+    pub pause: Option<(Code, Option<u64>)>,
     pub gone: bool,
     pub present: Option<u64>,
     pub missing: Option<u64>,
@@ -31,7 +31,11 @@ impl Info {
             },
             observed: row.doc.as_ref().map(|d| d.observed),
             read: row.doc.as_ref().and_then(|d| d.read),
-            paused: row.doc.as_ref().is_some_and(|d| d.pause.is_some()),
+            pause: row
+                .doc
+                .as_ref()
+                .and_then(|d| d.pause)
+                .map(|p| (super::super::kept::reason(p.code), p.since)),
             gone: row.gone,
             present: row.present,
             missing: row.missing,

@@ -148,32 +148,16 @@ fn status_and_retirement_of_a_damaged_binding_across_restarts() {
 
 #[test]
 fn status_names_the_author_and_forget_never_retires_an_active_id() {
-    use deve_ledger::store::folder::{Answer, FileId, Folder, Row, Strategy};
-    use deve_model::ActorId;
-    fn encoded<R: Row>(key: R::Key, row: &R) -> Vec<u8> {
-        row.encode(key).unwrap()
-    }
-    let f = Fixture::initialized();
+    // Use a valid marker, inode and expired external grant. A live
+    // worker now checks the directory before any client asks for it.
+    let f = product::with_editor_lease(2);
     let path = f.base.path().join("notes");
     std::fs::create_dir(&path).unwrap();
-    let header = Folder {
-        attached: true,
-        path: path.as_os_str().as_encoded_bytes().to_vec(),
-        root: FileId {
-            inode: 7,
-            birth: None,
-        },
-        strategy: Strategy::TwoRenames,
-        can_ask: false,
-        identity: false,
-        author: ActorId([55; 32]),
-        halt: None,
-        answer: Answer::None,
-        run: [1; 16],
-        next: None,
-    };
-    broken(&f, &encoded(ID, &header));
-    let id = "a1".repeat(16);
+    product::bind(&f, &path);
+    let store = f.open();
+    let key = store.table_rows("folder").unwrap().remove(0).0;
+    let id: String = key.iter().map(|b| format!("{b:02x}")).collect();
+    store.close().unwrap();
     // Damage to a *different* ID must not make this one detachable.
     let mut store = f.open();
     store
@@ -194,7 +178,7 @@ fn status_names_the_author_and_forget_never_retires_an_active_id() {
         let host = ready(&f, deve());
         let status = common::cli::result(ask(&f, &["folder", "status"], &[]));
         assert_eq!(status["id"], id);
-        assert_eq!(status["author"], "37".repeat(32));
+        assert_eq!(status["author"], "05".repeat(32));
         assert_eq!(status["code"], "FolderAuthorMissing");
         assert!(done(ask(&f, &["folder", "status"], &[])).contains("FolderAuthorMissing"));
         failure(
@@ -236,6 +220,26 @@ fn a_rebound_session_cannot_change_the_host_binding() {
             Error::CommandNeedsHostSession(Empty {}),
         )
         .await;
+        use deve_model::wire::{FolderCopy, FolderMarkId, FolderPath, FolderScan, FolderTarget};
+        for call in [
+            Call::FolderScan(FolderScan { full: true }),
+            Call::FolderResume(FolderTarget { doc: None }),
+            Call::FolderRestore(FolderTarget { doc: None }),
+            Call::FolderMove(FolderPath {
+                path: deve_model::wire::Bytes(b"/unused".to_vec()),
+            }),
+            Call::FolderDiscard(FolderCopy {
+                doc: None,
+                key: deve_model::wire::Bytes(b"x".to_vec()),
+            }),
+            Call::FolderMarkClear(FolderMarkId {
+                doc: deve_model::NodeId([4; 32]),
+                number: 7,
+            }),
+        ] {
+            common::reads::refused(&mut peer, &call, Error::CommandNeedsHostSession(Empty {}))
+                .await;
+        }
         common::reads::refused(
             &mut peer,
             &Call::FolderStatus(Empty {}),
@@ -311,3 +315,6 @@ fn an_ordinary_edit_leaves_the_detached_projection_intact() {
     assert_eq!(snapshot(&store), before);
     store.close().unwrap();
 }
+
+#[path = "cli_folder/mod.rs"]
+mod product;

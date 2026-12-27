@@ -11,6 +11,33 @@ use transfers::Rename;
 pub(super) mod occupied;
 pub(super) mod transfers;
 
+fn invalid_spelling(error: &std::io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::ENAMETOOLONG | libc::EINVAL | libc::EILSEQ)
+    )
+}
+
+// On APFS, stat of an unassigned scalar can return ENOENT, then
+// rename or mkdir rejects exactly the same leaf with EILSEQ. Probe
+// a new non-ASCII spelling in the private staging area first. O_EXCL
+// protects any earlier file. A crash leaves an ordinary unused stage.
+fn accepts(fs: &impl Files, leaf: &str) -> Result<bool> {
+    if leaf.is_ascii() {
+        return Ok(true);
+    }
+    let probe = Path::new(publish::NEW).join(leaf);
+    match fs.create(&probe, &[], 0o600, None) {
+        Ok(_) => {
+            fs.remove(&probe, false)?;
+            Ok(true)
+        }
+        Err(e) if invalid_spelling(&e) => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(true),
+        Err(e) => Err(e.into()),
+    }
+}
+
 struct Project<'a, 'fs, F: Files, W: Writer> {
     binding: &'a mut Bound<'fs, F>,
     writer: &'a mut W,
@@ -25,6 +52,63 @@ struct Project<'a, 'fs, F: Files, W: Writer> {
     now: Option<u64>,
 }
 
+// When the ledger refuses the entire name transaction, the proposed
+// paths are unusable. A clean record at the very same place can still
+// receive an edit from the app. Stage will verify its bytes again.
+impl Report {
+    pub(super) fn without_author(
+        &mut self,
+        code: Code,
+        catalog: &Catalog,
+        tree: &Tree,
+        walk: &Walk,
+        records: &[names::Record],
+        pairs: &names::Pairs,
+    ) {
+        let mut targets = Vec::new();
+        self.missing.clear();
+        self.fill.clear();
+        for (i, record) in records.iter().enumerate() {
+            if record.kind != NodeKind::Doc || record.gone {
+                continue;
+            }
+            let node = record.node;
+            if let Some((index, _)) = pairs.at[i]
+                && let Some(info) = catalog.rows.get(&node)
+                && let Some(place) = tree.place(node)
+                && info.chosen.as_ref() == Some(place)
+                && !catalog.opens.contains_key(&node)
+                && info.pause.is_none()
+                && info.answer == Answer::None
+                && info.missing.is_none()
+                && info.file == walk.stats[index].id
+                && info.read.is_some()
+                && record.hash == walk.listing.entries[index].hash
+                && let Ok(path) = catalog.path(&record.at)
+                && path == walk.paths[index]
+            {
+                targets.push(publish::Target {
+                    node,
+                    path,
+                    missing: false,
+                    to: Destination {
+                        at: record.at.clone(),
+                        chosen_for: place.clone(),
+                    },
+                });
+            } else {
+                self.problems.entry(node).or_insert(code);
+            }
+        }
+        for (i, owner) in pairs.owner.iter().enumerate() {
+            if owner.is_none() && walk.listing.entries[i].kind == NodeKind::Doc {
+                self.blocked.entry(walk.paths[i].clone()).or_insert(code);
+            }
+        }
+        self.restricted = Some(targets);
+    }
+}
+
 impl<F: Files> Bound<'_, F> {
     pub fn project_names(
         &mut self,
@@ -33,6 +117,9 @@ impl<F: Files> Bound<'_, F> {
         now: Option<u64>,
     ) -> Result<Vec<publish::Target>> {
         self.verify(writer)?;
+        if let Some(unchanged) = report.restricted.take() {
+            return Ok(unchanged);
+        }
         if report.deferred {
             return Ok(vec![]);
         }
@@ -102,7 +189,7 @@ impl<F: Files, W: Writer> Project<'_, '_, F, W> {
                 || self.report.stopped(id)
                 || self.catalog.opens.contains_key(&id)
                 || row.gone
-                || row.paused
+                || row.pause.is_some()
                 || row.missing.is_some()
             {
                 continue;
@@ -221,11 +308,12 @@ impl<F: Files, W: Writer> Project<'_, '_, F, W> {
             selected = Some((info.at.clone(), dest));
         } else {
             let mut tried = BTreeSet::new();
+            let mut ascii_only = false;
             for name in [false, true]
                 .into_iter()
                 .flat_map(|ascii| proposals(id, node.kind, &node.at.name, ascii))
             {
-                if !tried.insert(name.clone()) {
+                if (ascii_only && !name.is_ascii()) || !tried.insert(name.clone()) {
                     continue;
                 }
                 let at = Place {
@@ -262,15 +350,12 @@ impl<F: Files, W: Writer> Project<'_, '_, F, W> {
                         split = true;
                     }
                     Ok(Some(_)) => continue,
-                    Err(Error::Io(e))
-                        if matches!(
-                            e.raw_os_error(),
-                            Some(libc::ENAMETOOLONG | libc::EINVAL | libc::EILSEQ)
-                        ) =>
-                    {
+                    Err(Error::Io(e)) if invalid_spelling(&e) => continue,
+                    Err(e) => return Err(e),
+                    Ok(None) if !accepts(fs, &at.name)? => {
+                        ascii_only = true;
                         continue;
                     }
-                    Err(e) => return Err(e),
                     Ok(None) => {}
                 }
                 selected = Some((at, path));

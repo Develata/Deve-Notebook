@@ -60,6 +60,8 @@ impl Rename {
             via: self.via,
         };
         let snap = begin(binding, writer, self.node, open)?;
+        #[cfg(feature = "testkit")]
+        crate::folder::probe::at("BeforeRename")?;
         let row = snap.record.ok_or(CORRUPT)?;
         if row.file != before.id
             || before.kind
@@ -95,7 +97,11 @@ impl Rename {
             .via
             .map_or_else(|| self.from.clone(), |n| private(OLD, n));
         fs.rename(&source, &self.to, Move::Exclusive)?;
+        #[cfg(feature = "testkit")]
+        crate::folder::probe::at("Renamed")?;
         durable(fs, &source, &self.to)?;
+        #[cfg(feature = "testkit")]
+        crate::folder::probe::at("RenameSynced")?;
         let found = fs.stat(&self.to)?;
         let mut change = snap.change();
         let row = change.record.as_mut().ok_or(CORRUPT)?;
@@ -120,6 +126,8 @@ impl Rename {
         let info = Info::from_record(row.clone());
         change.open = None;
         state::commit(writer, binding.id, &binding.row, vec![change])?;
+        #[cfg(feature = "testkit")]
+        crate::folder::probe::at("RenameClosed")?;
         Ok((self.node, info))
     }
 }
@@ -142,8 +150,14 @@ pub(super) fn retire(
             }
             let saved = private(OLD, name);
             let snapshot = begin(binding, writer, node, Publish::Remove(name))?;
+            #[cfg(feature = "testkit")]
+            crate::folder::probe::at("BeforeRemove")?;
             move_out(fs, path, &saved)?;
+            #[cfg(feature = "testkit")]
+            crate::folder::probe::at("Removed")?;
             durable(fs, path, &saved)?;
+            #[cfg(feature = "testkit")]
+            crate::folder::probe::at("RemoveSynced")?;
             if fs.stat(&saved)?.kind != Kind::File {
                 fs.rename(&saved, path, Move::Exclusive)?;
                 durable(fs, &saved, path)?;
@@ -173,5 +187,8 @@ pub(super) fn retire(
         change.record = None;
         change
     };
-    state::commit(writer, binding.id, &binding.row, vec![change])
+    state::commit(writer, binding.id, &binding.row, vec![change])?;
+    #[cfg(feature = "testkit")]
+    crate::folder::probe::at("RemoveClosed")?;
+    Ok(())
 }

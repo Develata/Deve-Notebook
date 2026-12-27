@@ -23,7 +23,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-const NEW: &str = ".deve/new";
+pub(super) const NEW: &str = ".deve/new";
 pub(super) const OLD: &str = ".deve/old";
 pub(super) const LIMIT: u64 = 256_000_000;
 pub(super) const GROUP: usize = 64;
@@ -130,6 +130,9 @@ impl Inventory {
         Err(Error::Io(io::Error::other("no unused private name")))
     }
 
+    pub fn documents(&self) -> &BTreeMap<DocId, Vec<Token>> {
+        &self.by_doc
+    }
     pub fn old(&self, doc: DocId) -> &[Token] {
         self.by_doc.get(&doc).map_or(&[], Vec::as_slice)
     }
@@ -345,6 +348,8 @@ impl<F: Files> Batch<'_, F> {
             }
             return Ok(());
         }
+        #[cfg(feature = "testkit")]
+        crate::folder::probe::at("Look")?;
         if fallback && old.len() >= 21 {
             return Err(FULL);
         }
@@ -387,6 +392,8 @@ impl<F: Files> Batch<'_, F> {
         };
         self.fs.sync(&path, false)?;
         self.fs.sync(Path::new(NEW), true)?;
+        #[cfg(feature = "testkit")]
+        crate::folder::probe::at("Stage")?;
         // If the previous name is occupied, record the new choice
         // together with Open. A crash must not make that alias a move
         // by an external editor.
@@ -428,7 +435,13 @@ impl<F: Files> Batch<'_, F> {
         writer: &mut impl Writer,
         now: impl Fn() -> Option<u64>,
     ) -> Result<Vec<(DocId, Error)>> {
+        #[cfg(feature = "testkit")]
+        let installing = !self.work.is_empty();
         self.open(writer)?;
+        #[cfg(feature = "testkit")]
+        if installing {
+            crate::folder::probe::at("Open")?;
+        }
         let mut closing = Vec::new();
         let mut errors = Vec::new();
         for work in self.work {
@@ -445,6 +458,10 @@ impl<F: Files> Batch<'_, F> {
         }
         // 7 Close. Failed swaps remain open for settle on the next scan.
         state::commit(writer, self.id, self.row, closing)?;
+        #[cfg(feature = "testkit")]
+        if installing {
+            crate::folder::probe::at("Close")?;
+        }
         Ok(errors)
     }
 }

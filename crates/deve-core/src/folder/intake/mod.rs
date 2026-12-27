@@ -298,6 +298,12 @@ impl<F: Files> Bound<'_, F> {
             return Ok(Taken::Wait(LONG - saved.quiet));
         }
         let (_, free) = self.fs.store_space(store)?;
+        #[cfg(feature = "testkit")]
+        let limits = if crate::folder::probe::at("Ops").is_err() {
+            Limits { ops: 0, ..limits }
+        } else {
+            limits
+        };
         let pending = write::Pending::new(self, file, decision, fingerprint, free, limits)?;
         saved.durable(self.fs)?;
         pending.apply(writer, draft)

@@ -5,6 +5,7 @@ mod commit;
 mod incoming;
 mod missing;
 mod outgoing;
+mod preview;
 mod restart;
 mod tree;
 mod walk;
@@ -32,7 +33,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use tree::Tree;
+pub(super) use tree::Tree;
 use walk::Walk;
 
 const CORRUPT: Error = Error::Code(Code::FolderCorrupt);
@@ -50,18 +51,39 @@ pub(super) struct Options<'a> {
 #[derive(Default)]
 pub(super) struct Report {
     pub problems: BTreeMap<NodeId, Code>,
+    pub system: BTreeMap<NodeId, i32>,
     pub blocked: BTreeMap<PathBuf, Code>,
     pub recent: BTreeSet<NodeId>,
     pub missing: BTreeSet<NodeId>,
     pub fill: BTreeSet<NodeId>,
     pub deferred: bool,
     pub retired: BTreeSet<NodeId>,
+    restricted: Option<Vec<publish::Target>>,
 }
 
 impl Report {
-    fn fault(&mut self, node: NodeId, error: Error) -> Result<()> {
+    fn freeze(&mut self, tree: &Tree, catalog: &Catalog, rules: &names::spelling::Rules) {
+        self.problems
+            .extend(tree.hidden.iter().map(|&node| (node, Code::Ignored)));
+        for (&node, info) in &catalog.rows {
+            if let Ok(path) = catalog.path(&info.at)
+                && rules.ignored(&path, info.kind == NodeKind::Dir)
+            {
+                self.problems.insert(node, Code::Ignored);
+            }
+        }
+    }
+}
+
+impl Report {
+    pub(super) fn fault(&mut self, node: NodeId, error: Error) -> Result<()> {
         if matches!(error, Error::Store(_)) {
             return Err(error);
+        }
+        if let Error::Io(ref e) = error
+            && let Some(number) = e.raw_os_error()
+        {
+            self.system.insert(node, number);
         }
         self.problems.insert(node, error.code());
         Ok(())
@@ -72,6 +94,62 @@ impl Report {
 }
 
 impl<F: Files> Bound<'_, F> {
+    fn pair(
+        &self,
+        catalog: &Catalog,
+        rules: &names::spelling::Rules,
+        report: &mut Report,
+        options: Options<'_>,
+    ) -> Result<(Walk, Vec<names::Record>, names::Pairs)> {
+        let at = catalog.locations(report);
+        let frozen = report.problems.keys().copied().collect();
+        let input = walk::Input {
+            rules,
+            catalog,
+            at,
+            frozen,
+            options,
+        };
+        let mut first = input.walk(self.fs)?;
+        #[cfg(feature = "testkit")]
+        crate::folder::probe::at("BetweenLooks")?;
+        let second = input.walk(self.fs)?;
+        if first.blocked != second.blocked || first.paths != second.paths {
+            return Err(Error::Stale);
+        }
+        // Both passes must agree on names and directory times. A
+        // write in place is not a name change. Only use the later
+        // hash when the same single-link file is at its recorded
+        // home throughout, with no open transfer. Intake still
+        // requires two quiet seconds and a fresh look before use.
+        for (i, (a, b)) in first.stats.iter().zip(&second.stats).enumerate() {
+            let entry = &mut first.listing.entries[i];
+            let next = &second.listing.entries[i];
+            if a == b && entry.hash == next.hash {
+                continue;
+            }
+            let id = input.at.get(&second.paths[i]).ok_or(Error::Stale)?;
+            let info = &catalog.rows[id];
+            if entry.kind != NodeKind::Doc
+                || info.kind != NodeKind::Doc
+                || info.file != a.id
+                || info.file != b.id
+                || a.links != 1
+                || b.links != 1
+                || catalog.opens.contains_key(id)
+            {
+                return Err(Error::Stale);
+            }
+            entry.hash = next.hash;
+        }
+        let recs = catalog.records(&input.frozen);
+        let pairs = first
+            .listing
+            .pair(&second.listing, &recs, self.row.identity)
+            .ok_or(Error::Stale)?;
+        Ok((second, recs, pairs))
+    }
+
     pub fn scan_names(
         &mut self,
         writer: &mut impl Writer,
@@ -83,38 +161,9 @@ impl<F: Files> Bound<'_, F> {
         let mut catalog = Catalog::load(writer.reader(), self.id)?;
         let tree = Tree::load(writer.reader())?;
         let rules = walk::rules(self.fs)?;
-        let mut frozen = tree.hidden.clone();
-        for (&node, info) in &catalog.rows {
-            if let Ok(path) = catalog.path(&info.at)
-                && rules.ignored(&path, info.kind == NodeKind::Dir)
-            {
-                frozen.insert(node);
-            }
-        }
-        for &node in &frozen {
-            report.problems.insert(node, Code::Ignored);
-        }
+        report.freeze(&tree, &catalog, &rules);
         restart::begin(self, writer, &mut catalog, &mut report, options.now)?;
-        let at = catalog.locations(&mut report);
-        frozen.extend(report.problems.keys().copied());
-        let input = walk::Input {
-            rules: &rules,
-            catalog: &catalog,
-            at,
-            frozen,
-            options,
-        };
-        let first = input.walk(self.fs)?;
-        let mut second = input.walk(self.fs)?;
-        if first.blocked != second.blocked || first.stats != second.stats {
-            return Err(Error::Stale);
-        }
-        let recs = catalog.records(&input.frozen);
-        let pairs = first
-            .listing
-            .pair(&second.listing, &recs, self.row.identity)
-            .ok_or(Error::Stale)?;
-        drop(first);
+        let (mut second, recs, pairs) = self.pair(&catalog, &rules, &mut report, options)?;
         report.recent = std::mem::take(&mut second.recent);
         let mut scan = incoming::Pass {
             fs: self.fs,
@@ -132,7 +181,7 @@ impl<F: Files> Bound<'_, F> {
         };
         let counts = scan.prepare()?;
         let plan = scan.plan;
-        report.blocked.extend(second.blocked);
+        report.blocked.extend(std::mem::take(&mut second.blocked));
         let portion = match counts.portion(options.limit) {
             Ok(part) => part,
             Err(why) => {
@@ -163,7 +212,20 @@ impl<F: Files> Bound<'_, F> {
         } else {
             Answer::None
         };
-        plan.apply(self, writer, store, options.limit, answer, options.now)?;
+        match plan.apply(self, writer, store, options.limit, answer, options.now) {
+            Err(Error::Code(code @ (Code::FolderAuthorMissing | Code::ClockUnavailable))) => {
+                report.without_author(code, &catalog, &tree, &second, &recs, &pairs);
+                return Ok(report);
+            }
+            result => result?,
+        }
+        #[cfg(feature = "testkit")]
+        {
+            crate::folder::probe::at("AfterNames")?;
+            if portion.deferred {
+                crate::folder::probe::at("Portion")?;
+            }
+        }
         report.deferred = portion.deferred;
         publish::restart::tidy(self, writer)?;
         Ok(report)

@@ -193,3 +193,140 @@ fn the_owner_relation_survives_mixed_changes() {
 fn folder_names_random() {
     walk_names(1024);
 }
+
+// A string and a path per document are the entire oracle. The
+// application's unique lines go at the start and a file's at the
+// end. A repeated or missing action therefore changes the oracle.
+fn walk_folder(steps: usize, documents: usize) {
+    use crate::folder::drive::converge;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let seed = 0x61c7_4152_d309_a0fd;
+    eprintln!("folder_random seed={seed:#x} steps={steps} documents={documents}");
+    let mut rng = Choices(seed);
+    let (_dir, mut e, w) = fixture();
+    let fs = disk();
+    let root = fs.location().unwrap();
+    let mut active = Bound::attach(&fs, &mut e, |_| {}).unwrap();
+    let mut model = vec![];
+    for n in 0..documents {
+        let name = format!("page-{n}.md");
+        let text = format!("original {n}\n");
+        put(&fs, &name, &text);
+        model.push((name, text));
+    }
+    converge(&mut active, &mut e, &root, NOW).unwrap();
+    let nodes: Vec<_> = model.iter().map(|(name, _)| id(&e, name)).collect();
+    for step in 0..steps {
+        let now = NOW + 1_000_000 * (step as u64 + 1);
+        let i = rng.pick(model.len());
+        let node = nodes[i];
+        let (name, text) = &mut model[i];
+        let action = if step < 5 { step } else { rng.pick(5) };
+        let filename = root.join(&*name);
+        let renamed = format!("move-{step}.md");
+        match action {
+            0 | 4 => {
+                let line = format!("app {step}\n");
+                let mut op = w.get("t0").op.clone();
+                op.target = Target::Doc(node);
+                op.parents = e
+                    .reader()
+                    .at_cut(|cut| cut.heads(op.target, BranchId::MAIN))
+                    .unwrap();
+                op.intent = IntentId::from_u64(20_000 + step as u64);
+                op.auth_deps = Frontier::root();
+                op.payload = Payload::Insert {
+                    pos: 0,
+                    text: line.clone(),
+                };
+                admit(&mut e, &op, "D1");
+                if action == 4 {
+                    text.push_str(&format!("save {step}\n"));
+                    fs::write(&filename, text.as_bytes()).unwrap();
+                }
+                text.insert_str(0, &line);
+            }
+            1 => {
+                text.push_str(&format!("save {step}\n"));
+                if rng.pick(2) == 0 {
+                    fs::write(filename, text.as_bytes()).unwrap();
+                } else {
+                    let temp = root.join(".buffer");
+                    fs::write(&temp, text.as_bytes()).unwrap();
+                    fs::rename(temp, filename).unwrap();
+                }
+            }
+            2 => {
+                fs::rename(filename, root.join(&renamed)).unwrap();
+                *name = renamed;
+            }
+            _ => {
+                shift(
+                    &mut e,
+                    &w,
+                    node,
+                    NodeId::ROOT,
+                    &renamed,
+                    30_000 + step as u64,
+                );
+                *name = renamed;
+            }
+        }
+        fs.calls.borrow_mut().clear();
+        let at = 1 + rng.pick(24 + documents * 6);
+        // Preserve the real disk and store across a stopped client.
+        // Recovery never sees the previous schedule.
+        match step % 4 {
+            0 => fs.fail.set(Some(at)),
+            1 => fs.stop.set(Some(at)),
+            2 => fs.fail_after.set(Some(at)),
+            _ => {}
+        }
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            converge(&mut active, &mut e, &root, now)
+        }));
+        if let Err(panic) = outcome {
+            if !panic
+                .downcast_ref::<String>()
+                .is_some_and(|s| s.starts_with("stopped after "))
+            {
+                std::panic::resume_unwind(panic);
+            }
+            assert_eq!(at, fs.calls.borrow().len());
+        }
+        fs.fail.set(None);
+        fs.stop.set(None);
+        fs.fail_after.set(None);
+        drop(active);
+        active = Bound::start(&fs, &mut e, |_| {}).unwrap();
+        converge(&mut active, &mut e, &root, now + 500_000).unwrap();
+        let live = tree(&e);
+        let rows = catalog(&active, &e);
+        assert_eq!(live.live.len(), documents, "step {step}");
+        assert!(rows.opens.is_empty(), "open after step {step}");
+        for (i, (name, text)) in model.iter().enumerate() {
+            let id = nodes[i];
+            assert_eq!(live.nodes[&id].at.name, *name, "step {step}");
+            assert_eq!(rows.rows[&id].at.name, *name, "step {step}");
+            assert_eq!(&read(&e, id), text, "step {step}");
+            assert_eq!(
+                fs::read(root.join(name)).unwrap(),
+                text.as_bytes(),
+                "step {step}"
+            );
+        }
+    }
+    assert!(e.store.table_rows("folder_candidates").unwrap().is_empty());
+    e.store.test_audit_primary().unwrap();
+}
+
+#[test]
+fn alternating_saves_edits_and_moves_survive_restarts() {
+    walk_folder(9, 3);
+}
+
+#[test]
+#[ignore = "long seeded run through the engine and real files"]
+fn folder_random() {
+    walk_folder(4_096, 32);
+}

@@ -66,7 +66,7 @@ pub(in crate::folder::scan) fn split<F: Files>(
             if file.id != info.file || file.kind != Kind::File {
                 return Err(BLOCKED);
             }
-            if info.paused {
+            if info.pause.is_some() {
                 return Err(Error::Stale);
             }
             let at = if target.is_none() {

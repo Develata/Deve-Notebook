@@ -208,7 +208,7 @@ impl<F: Files> Pass<'_, F> {
                 && row.present.is_some()
                 && row.observed.map(|x| x.hash) == entry.hash
                 && (row.kind == NodeKind::Dir
-                    || row.paused
+                    || row.pause.is_some()
                     || row.read == Some(publish::attributes(self.walk.stats[i])))
                 && row.chosen == decision.chosen_for
                 && self.folder.answer == Answer::None

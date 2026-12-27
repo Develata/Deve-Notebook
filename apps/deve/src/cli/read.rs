@@ -29,6 +29,9 @@ pub async fn answer(
     command: &super::Found,
 ) -> Answer {
     match ask {
+        Ask::Folder(action) => {
+            super::folder::control(client, output, action, target, command).await
+        }
         Ask::RepoStatus => repo_status(client, output).await,
         Ask::FolderStatus => super::folder::status(client, output).await,
         Ask::FolderForget(id, yes) => super::folder::forget(client, output, id, yes, command).await,
@@ -194,6 +197,7 @@ async fn repo_status(client: &mut Client, output: &mut Output<'_>) -> Answer {
             status.readable_versions
         )
     })?;
+    super::folder::summary(client, output).await?;
     Ok(Some(Box::new(status)))
 }
 

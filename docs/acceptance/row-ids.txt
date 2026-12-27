@@ -262,6 +262,7 @@ engine_whole_before_v1 required
 folder_ambiguous planned
 folder_attach_refused planned
 folder_author planned
+folder_blocked_document planned
 folder_bytes planned
 folder_candidates planned
 folder_cut_short planned
@@ -269,13 +270,16 @@ folder_deleted_outside planned
 folder_deleted_unread planned
 folder_exact_old_text planned
 folder_halted planned
+folder_host_stays planned
 folder_ignore planned
 folder_inside planned
+folder_interleaved planned
 folder_kept planned
 folder_kill_after_confirm planned
 folder_kill_every_step planned
 folder_line_endings planned
 folder_lost_candidacy planned
+folder_missed_event planned
 folder_moved_by_ledger planned
 folder_names planned
 folder_names_random planned
@@ -292,6 +296,7 @@ folder_pause_kill planned
 folder_records_isolated required
 folder_recovery_states planned
 folder_renamed_outside planned
+folder_restore planned
 folder_restored_store planned
 folder_save_before_swap planned
 folder_second_name planned
@@ -301,6 +306,8 @@ folder_too_many_changes planned
 folder_two_programs planned
 folder_two_renames planned
 folder_two_sources planned
+folder_watcher_failed planned
+folder_write_fails planned
 init_terminal_refusal_kept required
 ipc_abort_frontier required
 ipc_abort_write required

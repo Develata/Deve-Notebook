@@ -22,6 +22,69 @@ impl Drop for Guard {
     }
 }
 
+// Status only. A PID is a hint for the user, never permission to
+// unlink. Other accounts, mappings, aliases and process exit can all
+// leave it unknown even while the lease check says busy.
+#[cfg(target_os = "linux")]
+fn first_holder(disk: &Disk, path: &Path) -> io::Result<Option<u32>> {
+    use super::Files;
+    use std::{fs, os::unix::fs::MetadataExt};
+    let wanted = disk.location()?.join(path);
+    let uid = fs::metadata("/proc/self")?.uid();
+    let mut budget = 16_384usize;
+    for process in fs::read_dir("/proc")?.take(4_096).flatten() {
+        let Some(pid) = process
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if !process.metadata().is_ok_and(|m| m.uid() == uid) {
+            continue;
+        }
+        let Ok(fds) = fs::read_dir(process.path().join("fd")) else {
+            continue;
+        };
+        for entry in fds.take(budget).flatten() {
+            budget -= 1;
+            if fs::read_link(entry.path()).is_ok_and(|p| p == wanted) {
+                return Ok(Some(pid));
+            }
+        }
+        if budget == 0 {
+            break;
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(target_os = "macos")]
+fn first_holder(disk: &Disk, path: &Path) -> io::Result<Option<u32>> {
+    query(disk, path).map(|(_, pid)| pid)
+}
+
+impl Disk {
+    pub(in crate::folder) fn holder(&self, path: &Path) -> Option<u32> {
+        first_holder(self, path).ok().flatten()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_pid_for_status_is_only_a_hint() {
+    use std::fs::{File, Permissions};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = Path::new("visible");
+    let file = File::create(dir.path().join(path)).unwrap();
+    file.set_permissions(Permissions::from_mode(0o600)).unwrap();
+    let disk = Disk::open(dir.path()).unwrap();
+    assert_eq!(disk.holder(path), Some(std::process::id()));
+    drop(file);
+    assert_eq!(disk.holder(path), None);
+}
+
 pub(super) fn hold(disk: &Disk, path: &Path, how: Hold) -> io::Result<Guard> {
     let flags = match how {
         Hold::Mapping => libc::O_RDWR,
@@ -186,6 +249,11 @@ fn private_writer(disk: &Disk, path: &Path) -> io::Result<super::Stat> {
 
 #[cfg(target_os = "macos")]
 pub(super) fn open(disk: &Disk, path: &Path) -> io::Result<bool> {
+    query(disk, path).map(|(any, _)| any)
+}
+
+#[cfg(target_os = "macos")]
+fn query(disk: &Disk, path: &Path) -> io::Result<(bool, Option<u32>)> {
     use super::Files;
     use std::ffi::{CStr, CString};
 
@@ -235,7 +303,11 @@ pub(super) fn open(disk: &Disk, path: &Path) -> io::Result<bool> {
     if before != disk.stat(path)? {
         return Err(blocked());
     }
-    Ok(any)
+    let pid = any
+        .then(|| u32::try_from(pids[0]).ok())
+        .flatten()
+        .filter(|pid| *pid != 0);
+    Ok((any, pid))
 }
 
 #[cfg(target_os = "macos")]

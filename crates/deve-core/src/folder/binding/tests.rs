@@ -16,7 +16,7 @@ fn fresh_binding_detach_and_reattach() {
     let active = Bound::attach(&fs, &mut writer, no_wait).unwrap();
     let id = active.id;
     let run = active.row.run;
-    assert_eq!(read_run(&fs), Some(run));
+    assert_eq!(read_run(&fs).unwrap(), Some(run));
     assert_eq!(
         fs.list(Path::new(ADMIN)).unwrap(),
         [".gitignore", "folder.json", "lock", "new", "old", "run"]
@@ -31,7 +31,7 @@ fn fresh_binding_detach_and_reattach() {
     active.verify(&mut writer).unwrap();
     assert_eq!(active.id, id);
     assert_ne!(active.row.run, run);
-    assert_eq!(read_run(&fs), Some(active.row.run));
+    assert_eq!(read_run(&fs).unwrap(), Some(active.row.run));
     assert!(active.row.next.is_none());
 }
 
@@ -184,7 +184,7 @@ fn reattachment_checks_the_run_before_starting_the_volume_trials() {
         *c,
         "create" | "rename" | "exchange" | "run" | "ignore" | "mkdir"
     )));
-    assert!(read_run(&fs).is_none());
+    assert!(read_run(&fs).unwrap().is_none());
 }
 
 #[test]
@@ -220,7 +220,7 @@ fn interrupted_rotation_never_revalidates_an_older_store() {
             }
             let mut live = Bound::start(&fs, &mut writer, no_wait).unwrap();
             live.verify(&mut writer).unwrap();
-            assert_ne!(read_run(&fs), Some(before.run));
+            assert_ne!(read_run(&fs).unwrap(), Some(before.run));
             assert!(live.row.next.is_none());
             drop(live);
             if power {
@@ -237,4 +237,39 @@ fn interrupted_rotation_never_revalidates_an_older_store() {
             jobs::detach(&mut writer).unwrap();
         }
     }
+}
+
+#[test]
+fn a_transient_read_error_is_not_evidence_for_a_change_of_folder_or_run() {
+    let (_dir, mut writer, _) = fixture();
+    let fs = no_probe();
+    let mut active = Bound::attach(&fs, &mut writer, no_wait).unwrap();
+    fs.calls.borrow_mut().clear();
+    active.verify(&mut writer).unwrap();
+    let calls = fs.calls.borrow().clone();
+    assert!(calls.iter().any(|(op, _)| *op == "root"));
+    for name in [RUN, ".deve/folder.json"] {
+        assert!(calls.iter().any(|(_, path)| path == Path::new(name)));
+    }
+    for (step, call) in calls.iter().enumerate() {
+        for fault in [&fs.fail, &fs.fail_after] {
+            fs.calls.borrow_mut().clear();
+            fault.set(Some(step + 1));
+            let error = active.verify(&mut writer).unwrap_err();
+            fault.set(None);
+            assert!(
+                matches!(error,Error::Io(ref e) if e.raw_os_error()==Some(libc::EIO)),
+                "{call:?} {error:?}"
+            );
+            assert!(active.row.halt.is_none());
+            assert_eq!(jobs::attached(&writer).unwrap().1, active.row);
+            active.verify(&mut writer).unwrap();
+        }
+    }
+    let root = fs.location().unwrap();
+    std::fs::rename(root.join(".deve/folder.json"), root.join("previous")).unwrap();
+    assert_eq!(
+        active.verify(&mut writer).unwrap_err().code(),
+        Code::FolderHalted
+    );
 }

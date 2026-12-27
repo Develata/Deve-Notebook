@@ -16,6 +16,8 @@ pub(super) struct Pending {
     fingerprint: Fingerprint,
     free: u64,
     limits: Limits,
+    #[cfg(feature = "testkit")]
+    exhausted: bool,
     branch: BranchId,
     intent: IntentId,
 }
@@ -49,6 +51,8 @@ impl Pending {
             fingerprint,
             free,
             limits,
+            #[cfg(feature = "testkit")]
+            exhausted: crate::folder::probe::at("Capacity").is_err(),
             branch,
             intent,
         })
@@ -131,6 +135,10 @@ impl Pending {
             max_ops: self.limits.ops,
             body: self.limits.body,
         };
+        #[cfg(feature = "testkit")]
+        if self.exhausted {
+            return Ok(Write::Skip(Err(Error::Code(Code::CapacityExceeded))));
+        }
         let (plan, heads) = match save.prepare(&cut, by)? {
             Ok(value) => value,
             Err(code) => return Ok(Write::Skip(Err(Error::Code(code)))),

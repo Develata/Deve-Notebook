@@ -91,6 +91,47 @@ impl Host for Connection {
             Call::RequestMissing(m) => Job::Missing(self.conn, ticket, m),
             Call::RepoStatus(_) => Job::Status(self.conn, ticket),
             Call::FolderStatus(_) => Job::Folder(self.conn, ticket, super::folder::Request::Status),
+            Call::FolderScan(item) => {
+                Job::Folder(self.conn, ticket, super::folder::Request::Scan(item))
+            }
+            Call::FolderResume(item) => {
+                Job::Folder(self.conn, ticket, super::folder::Request::Resume(item))
+            }
+            Call::FolderRestore(item) => {
+                Job::Folder(self.conn, ticket, super::folder::Request::Restore(item))
+            }
+            Call::FolderMove(item) => {
+                Job::Folder(self.conn, ticket, super::folder::Request::Move(item))
+            }
+            Call::FolderKept(item) => {
+                Job::Folder(self.conn, ticket, super::folder::Request::Kept(item))
+            }
+            Call::FolderExport(item) => {
+                Job::Folder(self.conn, ticket, super::folder::Request::Export(item))
+            }
+            Call::FolderDiscard(item) => {
+                Job::Folder(self.conn, ticket, super::folder::Request::Discard(item))
+            }
+            Call::FolderCandidates(item) => {
+                Job::Folder(self.conn, ticket, super::folder::Request::Candidates(item))
+            }
+            Call::FolderCandidateShow(item) => Job::Folder(
+                self.conn,
+                ticket,
+                super::folder::Request::CandidateShow(item),
+            ),
+            Call::FolderMarks(item) => {
+                Job::Folder(self.conn, ticket, super::folder::Request::Marks(item))
+            }
+            Call::FolderMarkShow(item) => {
+                Job::Folder(self.conn, ticket, super::folder::Request::MarkShow(item))
+            }
+            Call::FolderMarkClear(item) => {
+                Job::Folder(self.conn, ticket, super::folder::Request::MarkClear(item))
+            }
+            Call::FolderProblems(item) => {
+                Job::Folder(self.conn, ticket, super::folder::Request::Problems(item))
+            }
             Call::FolderForget(req) => {
                 Job::Folder(self.conn, ticket, super::folder::Request::Forget(req))
             }

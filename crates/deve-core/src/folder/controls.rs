@@ -33,6 +33,12 @@ pub struct Status {
 }
 
 impl Controls {
+    /// The engine can decide whether to request a folder worker without
+    /// opening any file outside the store.
+    pub fn attached(&self) -> bool {
+        !self.active.is_empty() && self.fault.is_none()
+    }
+
     /// Learn the current ID without touching the folder's filesystem.
     pub fn open(engine: &Engine) -> store::Result<Self> {
         let mut active = Vec::new();

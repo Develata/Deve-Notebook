@@ -1,7 +1,9 @@
 //! The command line to one typed command (P7, "The commands"). It reads no file, and asks
 //! nobody.
 
+mod folder;
 mod write;
+pub use folder::Action as FolderAction;
 
 pub use write::{Act, Change, Input, New, Request, Write};
 
@@ -52,6 +54,8 @@ pub enum Ask {
     RepoStatus,
     /// The local Markdown binding.
     FolderStatus,
+    /// Local inspection, review or repair.
+    Folder(FolderAction),
     /// Retire a detached binding and its scoped records.
     FolderForget([u8; 16], bool),
     /// The nodes in a directory.
@@ -221,7 +225,12 @@ fn command(matches: &ArgMatches, store: Option<OsString>) -> Result<Command, Fai
                 ));
             }
             let ask = ask(group, name, args)?;
-            Command::AtHost(Box::new(common(args, store)?), ask)
+            let common_args = if group == "folder" {
+                args.subcommand().map_or(args, |(_, child)| child)
+            } else {
+                args
+            };
+            Command::AtHost(Box::new(common(common_args, store)?), ask)
         }
     })
 }
@@ -234,6 +243,7 @@ fn ask(group: &str, name: &str, args: &ArgMatches) -> Result<Ask, Failure> {
             *args.get_one("folder-id").expect("required"),
             args.get_flag("yes"),
         ),
+        ("folder", _) => Ask::Folder(folder::parse(name, args)),
         ("tree", "list") => {
             let top = Node::Path(start(args), Vec::new());
             Ask::TreeList(cut(args), node(args)?.unwrap_or(top))
@@ -556,7 +566,7 @@ fn tree() -> Clap {
                         ),
                 ),
         )
-        .subcommand(
+        .subcommand(folder::extend(
             group("folder", "The Markdown folder")
                 .subcommand(at_host("status").about("Show the binding and its external editor"))
                 .subcommand(
@@ -572,7 +582,7 @@ fn tree() -> Clap {
                         )
                         .arg(flag("yes").help("Also retire old-file records and open publishes")),
                 ),
-        )
+        ))
         .subcommand(
             group("repo", "The repository").subcommand(
                 at_host("status").about("Its state, and the versions it can be read in"),
