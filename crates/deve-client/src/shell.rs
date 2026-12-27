@@ -181,14 +181,11 @@ impl Client {
         self.0.wake.notify_one();
     }
 
-    /// End the application after closing its editors. Await the driver
-    /// to drain the disk workers. This is allowed to cancel a socket call.
+    /// End socket work. Windows still accept backups. Close or drop them
+    /// before awaiting the driver, which drains their workers on shutdown.
     pub fn shutdown(&self) {
         self.0.shutdown.store(true, Ordering::Release);
         self.0.end("ClientShutdown".into());
-        for port in self.0.live() {
-            port.disk.stop();
-        }
         self.0.interrupt.notify_one();
         self.0.wake.notify_one();
     }
@@ -461,7 +458,10 @@ impl Document {
     /// Hand over one request in editor order, without waiting for the
     /// disk or socket. Backups continue after a terminal host event.
     pub fn send(&mut self, request: Request) -> Result<(), ClientError> {
-        if self.retired || self.point.is_none() || self.hub.ending() {
+        if self.retired
+            || self.point.is_none()
+            || (self.hub.ending() && !matches!(request, Request::Backup(_)))
+        {
             return Err(ClientError::Order);
         }
         match request {
@@ -533,10 +533,15 @@ impl Document {
     }
 
     /// Flush the last text, release its file and return the window slot.
+    /// Pass an empty list when backups are disabled or before start.
     /// If a write fails, keep the editor open and retry after fixing the disk.
     pub async fn close(&mut self, texts: Vec<Kept>) -> Result<(), ClientError> {
+        let writable = self.point.is_some() && self.port.backups && !self.retired;
+        if !writable && !texts.is_empty() {
+            return Err(ClientError::Order);
+        }
         if !self.retired {
-            if self.point.is_some() && self.port.backups && !self.hub.ending() {
+            if writable {
                 let fence = self.backup(texts)?;
                 loop {
                     let status = self.port.disk.status();

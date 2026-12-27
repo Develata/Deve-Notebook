@@ -53,6 +53,77 @@ fn begin(client: &Client, backups: bool) -> Document {
     doc
 }
 
+fn opened(doc: &Document) {
+    complete(async {
+        while doc.port.disk.opening().is_none() {
+            doc.port.ready.notified().await;
+        }
+    });
+}
+
+#[test]
+fn shutdown_keeps_the_editors_last_backup() {
+    let tmp = Scratch::new();
+    let (client, driver) = setup(&tmp);
+    let mut doc = begin(&client, true);
+    opened(&doc);
+    let start = Start::new(Revision(0), Text::default(), Names::default());
+    let mut editor = deve_editor::Editor::open(start, 0).unwrap();
+    editor.insert(0, "typed").unwrap();
+    assert!(editor.requests().is_empty());
+    client.shutdown();
+    let event = complete(doc.next()).unwrap();
+    assert!(matches!(&event, HostEvent::Closed { code } if code.as_str() == "ClientShutdown"));
+    editor.take(0, event);
+    let requests = editor.requests();
+    assert!(matches!(requests.as_slice(), [Request::Backup(_)]));
+    for request in requests {
+        doc.send(request).unwrap();
+    }
+    complete(doc.close(editor.backup())).unwrap();
+    complete(driver.hub.drained());
+    let b = example();
+    let (_, roots) = driver.hub.files.claim(b.repo, b.address).unwrap();
+    assert_eq!(roots[0].entries[0].text.words[0].come, "typed");
+}
+
+#[test]
+fn shutdown_close_cannot_succeed_on_a_broken_disk() {
+    let tmp = Scratch::new();
+    let (client, driver) = setup(&tmp);
+    let mut doc = begin(&client, true);
+    opened(&doc);
+    let held = Scratch::new();
+    std::fs::rename(&tmp.0, &held.0).unwrap();
+    client.shutdown();
+    let text = example().entries.remove(0).text;
+    assert!(matches!(
+        complete(doc.close(vec![text])),
+        Err(ClientError::Files(_))
+    ));
+    assert!(!doc.retired);
+    drop(doc);
+    complete(driver.hub.drained());
+}
+
+#[test]
+fn close_rejects_text_without_a_writable_window() {
+    let tmp = Scratch::new();
+    let (client, _driver) = setup(&tmp);
+    for backups in [false, true] {
+        let mut doc = begin(&client, backups);
+        if backups {
+            complete(doc.close(vec![])).unwrap();
+        }
+        let text = example().entries.remove(0).text;
+        assert!(matches!(
+            complete(doc.close(vec![text])),
+            Err(ClientError::Order)
+        ));
+        complete(doc.close(vec![])).unwrap();
+    }
+}
+
 fn edit(n: u64) -> Request {
     Request::Submit {
         edit: EditId(n),

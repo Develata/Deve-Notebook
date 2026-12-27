@@ -287,8 +287,12 @@ The shell passes `Files::open`'s handle to `client`, runs `Driver::run`
 with its connector and calls `Client::open` per window. It gives
 `Document::start`'s result to the editor and sends **all** the editor's
 requests before taking another event. At close it hands over the current
-backup and waits for the disk. Call `Client::shutdown` and await the
-driver at exit. Without a host, `Files::saved` marks every text and
+backup and waits for the disk. With backups disabled, before start or
+after retirement, pass an empty list. Other input then returns `Order`.
+`Client::shutdown` ends socket work and announces `Closed(ClientShutdown)`.
+A window still accepts backups until close or drop. Close each window
+before awaiting the driver at shutdown, since it drains their workers.
+A failed final write leaves the window available for retry. Without a host, `Files::saved` marks every text and
 reports unreadable files. The shell lists and disposes of rejected
 records separately.
 
