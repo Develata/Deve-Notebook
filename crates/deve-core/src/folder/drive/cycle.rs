@@ -32,6 +32,8 @@ impl<F: Files, W: Writer> Cycle<'_, '_, F, W> {
         } else {
             limit
         };
+        // A partial name pass can change which binding a rule covers.
+        let known = std::mem::take(&mut self.plan.exclusions_known);
         let mut report = self.bound.scan_names(
             self.writer,
             self.store,
@@ -44,7 +46,11 @@ impl<F: Files, W: Writer> Cycle<'_, '_, F, W> {
         )?;
         self.plan.warning = match report.ignore.take() {
             Some(e @ Error::Ignore { .. }) => Some(e),
-            Some(error) => return self.publish_only(report, error),
+            Some(error) => {
+                // No names were visited. Keep the previous classification.
+                self.plan.exclusions_known = known;
+                return self.publish_only(report, error);
+            }
             None => None,
         };
         self.plan.reread.clear();
@@ -86,6 +92,13 @@ impl<F: Files, W: Writer> Cycle<'_, '_, F, W> {
         // record. Its retry deadline matters just as much.
         let blocked: Vec<_> = self.plan.pace.blocked.keys().copied().collect();
         for node in blocked {
+            // A rule taking effect or going away is not a retry of
+            // the previous failure. Never mask it with an old code.
+            if self.plan.pace.blocked[&node].code == Code::Ignored
+                || report.problems.get(&node) == Some(&Code::Ignored)
+            {
+                continue;
+            }
             let named = paths
                 .get(&node)
                 .is_some_and(|path| self.paths.contains(path));
@@ -166,6 +179,8 @@ impl<F: Files, W: Writer> Cycle<'_, '_, F, W> {
             self.plan.pace.wait(now);
         }
         self.send(targets, &mut report)?;
+        // Projecting a directory may have just excluded a waiting child.
+        retrying.retain(|id| report.problems.get(id) != Some(&Code::Ignored));
         for (&node, &code) in &report.problems {
             if retrying.contains(&node) {
                 continue;
@@ -199,6 +214,7 @@ impl<F: Files, W: Writer> Cycle<'_, '_, F, W> {
             .pace
             .finish_pass(&live, &retrying, &report.missing);
         self.plan.last_scan = self.time.wall;
+        self.plan.exclusions_known = true;
         Ok(())
     }
 
@@ -214,6 +230,11 @@ impl<F: Files, W: Writer> Cycle<'_, '_, F, W> {
             .or_insert((why.code(), self.time.wall));
         if cause.0 != why.code() {
             *cause = (why.code(), self.time.wall);
+        }
+        // Frozen and active records have the same on-disk representation.
+        // Before the first good scan there is no safe subset to publish.
+        if !self.plan.exclusions_known {
+            return Err(why);
         }
         let mut targets = self
             .bound

@@ -358,6 +358,22 @@ impl<F: Files, W: Writer> Project<'_, '_, F, W> {
                     if kind == NodeKind::Dir {
                         pending.push(id);
                     }
+                    // A parent's rename can change a held child's full path
+                    // even before its next retry. A frozen file must also
+                    // stay frozen if the rules become unreadable next.
+                    let source = self
+                        .catalog
+                        .rows
+                        .get(&id)
+                        .map(|r| self.catalog.path(&r.at))
+                        .transpose();
+                    if let Ok(Some(path)) = &source
+                        && self.rules.ignored(path, kind == NodeKind::Dir)
+                    {
+                        self.report.system.remove(&id);
+                        self.report.problems.insert(id, Code::Ignored);
+                        continue;
+                    }
                     if self.report.stopped(id) || self.report.missing.contains(&id) {
                         continue;
                     }
@@ -374,7 +390,7 @@ impl<F: Files, W: Writer> Project<'_, '_, F, W> {
                     if self.catalog.opens.contains_key(&id) {
                         continue;
                     }
-                    match self.choose(id, taken.contains(&id)) {
+                    match source.and_then(|path| self.choose(id, taken.contains(&id), path)) {
                         Ok(Some(target)) => files.push(target),
                         Ok(None) => {}
                         Err(e) => self.fault(id, e)?,
@@ -410,7 +426,12 @@ impl<F: Files, W: Writer> Project<'_, '_, F, W> {
         Ok(texts)
     }
 
-    fn choose(&mut self, id: NodeId, taken: bool) -> Result<Option<publish::Target>> {
+    fn choose(
+        &mut self,
+        id: NodeId,
+        taken: bool,
+        source: Option<PathBuf>,
+    ) -> Result<Option<publish::Target>> {
         let fs = self.binding.fs;
         let node = &self.tree.nodes[&id];
         let current = self.catalog.rows.get(&id);
@@ -418,7 +439,6 @@ impl<F: Files, W: Writer> Project<'_, '_, F, W> {
             return Err(CORRUPT);
         }
         let missing = self.report.fill.contains(&id);
-        let source = current.map(|r| self.catalog.path(&r.at)).transpose()?;
         let held = current.is_some_and(|r| r.chosen.as_ref() == Some(&node.at))
             && (!missing
                 || match &source {

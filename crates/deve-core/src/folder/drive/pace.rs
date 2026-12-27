@@ -186,6 +186,7 @@ mod tests {
         bound: &mut Bound<'_, impl Files>,
         writer: &mut impl Writer,
         now: u64,
+        force: bool,
     ) {
         let store = bound.fs.location().unwrap();
         cycle::Cycle {
@@ -198,11 +199,62 @@ mod tests {
             },
             plan,
             full: true,
-            force: true,
+            force,
             paths: &BTreeSet::new(),
         }
         .run()
         .unwrap();
+    }
+
+    #[test]
+    fn a_changed_exclusion_takes_effect_even_during_retry_backoff() {
+        use crate::folder::{files::faults::Faults, tests::fixture};
+        for moved in [false, true] {
+            let (_dir, mut writer, world) = fixture();
+            let folder = Faults::new();
+            let mut bound = Bound::attach(&folder, &mut writer, |_| {}).unwrap();
+            let mut plan = Schedule::default();
+            let root = folder.location().unwrap();
+            let rules = root.join(".deveignore");
+            std::fs::create_dir(root.join("one")).unwrap();
+            std::fs::write(root.join("one/outside.md"), b"first save").unwrap();
+            cycle(&mut plan, &mut bound, &mut writer, 1_000, true);
+            let node = *plan.waiting.keys().next().unwrap();
+            cycle(&mut plan, &mut bound, &mut writer, 3_000, true);
+            let time = Clock {
+                now: 3_000,
+                wall: Some(3_000),
+            };
+            plan.pace.fail(node, Code::FolderIo, Some(libc::EIO), time);
+
+            // Both scans precede the retry deadline. Only the first one
+            // excludes this document, regardless of the previous fault.
+            let name = if moved {
+                // A rename can arrive after the periodic pass checked for
+                // notifications. The new path only exists after projection.
+                let tree = crate::folder::scan::Tree::load(writer.reader()).unwrap();
+                let parent = tree.nodes[&node].at.parent;
+                crate::folder::scan::tests::shift(
+                    &mut writer,
+                    &world,
+                    parent,
+                    NodeId::ROOT,
+                    "two",
+                    9102,
+                );
+                "two/outside.md"
+            } else {
+                "one/outside.md"
+            };
+            std::fs::write(&rules, name).unwrap();
+            cycle(&mut plan, &mut bound, &mut writer, 3_001, false);
+            assert!(root.join(name).is_file(), "{name}");
+            assert_eq!(plan.pace.blocked[&node].code, Code::Ignored, "{name}");
+            assert_eq!(plan.pace.blocked[&node].system, None, "{name}");
+            std::fs::remove_file(rules).unwrap();
+            cycle(&mut plan, &mut bound, &mut writer, 3_002, false);
+            assert!(!plan.pace.blocked.contains_key(&node), "{name}");
+        }
     }
 
     #[test]
@@ -216,11 +268,11 @@ mod tests {
         let file = folder.location().unwrap().join(path);
         std::fs::write(&file, b"first save").unwrap();
         let original = folder.stat(path).unwrap();
-        cycle(&mut plan, &mut bound, &mut writer, 1_000);
+        cycle(&mut plan, &mut bound, &mut writer, 1_000, true);
         let node = *plan.waiting.keys().next().unwrap();
         assert!(plan.pace.seen.contains_key(&(node, None)));
         std::fs::remove_file(file).unwrap();
-        cycle(&mut plan, &mut bound, &mut writer, 1_500);
+        cycle(&mut plan, &mut bound, &mut writer, 1_500, true);
         // A coarse clock can return the very same attributes after
         // the editor puts a renamed file back in its old place.
         assert_eq!(plan.pace.quiet(node, None, original, 3_000), Duration::ZERO);
@@ -239,7 +291,7 @@ mod tests {
             plan.pace.edit(id, 1_000);
             plan.pace.quiet(id, Some([7; 16]), seen, 1_000);
         }
-        cycle(&mut plan, &mut bound, &mut writer, 3_000);
+        cycle(&mut plan, &mut bound, &mut writer, 3_000, true);
         assert!(plan.pace.typing.is_empty());
         assert!(plan.pace.seen.is_empty());
     }

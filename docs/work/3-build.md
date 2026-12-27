@@ -382,3 +382,12 @@ The first test gate on the final Phase 2 pin stopped in `cli_json_catalog`. The 
 Four more assertions failed in the status and concurrent launch tests. All five failures repeated alone. Keep the exact Phase 2 `repo.status` result with and without an attached folder. After success, require the second `folder.status` request, the human summary and a separate JSON page when attached. On refusal of the first request there is still no second call.
 
 Removing the second query failed all five checks. Making the marks subcommand mandatory or dropping the final word of `folder marks clear` failed the catalog. Restored each control byte for byte.
+
+### Exclusions across a restart or a directory move
+
+Two product checks found writes to a file that should have stayed frozen.
+
+- Exclude `c.md` after its first publish and edit the document in the app. Restart with the rules file unreadable. The file received the pending edit while status correctly reported `FolderIo`. The record has the same bytes whether a rule froze it or it remained active. To keep the freeze without changing the record format, wait for a full classification of the bindings in this run before allowing publishes during an outage (D151). A partial name pass can change those bindings. A pass stopped at the initial read of the rules leaves them alone. No wall clock is required for this decision. A previously classified active file can still receive an edit during an outage.
+- While detached, edit `one/c.md` and rename `one` to `two` in the ledger. The rule `two/c.md` applied on reattachment, but one publish had already happened. A child can keep the same parent ID and leaf while the parent's rename changes the full path. Check the current path even for a retained name.
+
+Both cases now keep the file unchanged until the rule goes. Check the document, its author and the saved bytes after restart. A test with a controlled clock reproduced a retry deadline hiding a new exclusion, first at the same path and then during a parent rename. Resolve the child's full path before skipping a retry. A new exclusion also supersedes the old error when recording this pass. Removing the rule takes effect on that scan. Controls allowing the early writes and retaining the earlier error failed all three checks. Keeping the exclusion past its removal or skipping the new status after a parent move also failed. Restored each control byte for byte. Both product scenarios also passed independently in fresh repositories.

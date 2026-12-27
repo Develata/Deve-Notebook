@@ -603,6 +603,93 @@ fn bad_ignore(bytes: &[u8], line: u64, code: &str) {
 }
 
 #[test]
+fn unreadable_ignore_on_a_cold_start_does_not_thaw_a_file() {
+    let f = folder();
+    let dir = notes(&f);
+    let rules = dir.join(".deveignore");
+    let file = dir.join("c.md");
+    let host = root(&f);
+    create(&f, "/c.md");
+    edit(&f, "/c.md", 0, 0, "start");
+    scan(&f);
+    fs::write(&rules, "c.md\n").unwrap();
+    scan(&f);
+    assert!(status(&f).contains("Ignored"));
+    edit(&f, "/c.md", 5, 0, " frozen");
+    scan(&f);
+    assert_eq!(fs::read(&file).unwrap(), b"start");
+    stop(host);
+
+    common::mode(&rules, 0);
+    let host = root(&f);
+    failure(&f, &["folder", "scan"], &["--full"], "FolderIo");
+    let info = status_result(&f);
+    assert_eq!(info["system"], libc::EACCES, "{info}");
+    assert!(info["last_scan"].is_null(), "{info}");
+    assert_eq!(text(&f, "/c.md"), "start frozen");
+    assert_eq!(fs::read(&file).unwrap(), b"start");
+
+    common::mode(&rules, 0o600);
+    scan(&f);
+    assert!(status(&f).contains("Ignored"));
+    assert_eq!(fs::read(&file).unwrap(), b"start");
+    fs::remove_file(rules).unwrap();
+    scan(&f);
+    stop(host);
+    let host = root(&f);
+    scan(&f);
+    both(&f, "c.md", "start frozen");
+    authors(&f, "/c.md", 2, 0);
+    stop(host);
+}
+
+#[test]
+fn a_moved_directory_can_put_an_existing_file_under_an_ignore_rule() {
+    let f = folder();
+    let dir = notes(&f);
+    let rules = dir.join(".deveignore");
+    let host = root(&f);
+    commits(&f, &["dir", "create"], &["--path", "/one"]);
+    let id = create(&f, "/one/c.md");
+    edit(&f, "/one/c.md", 0, 0, "start");
+    fs::write(&rules, "two/c.md\n").unwrap();
+    scan(&f);
+    both(&f, "one/c.md", "start");
+    done(ask(&f, &["folder", "detach"], &[]));
+    edit(&f, "/one/c.md", 5, 0, " frozen");
+    commits(
+        &f,
+        &["tree", "rename"],
+        &["--path", "/one", "--name", "two"],
+    );
+    stop(host);
+
+    // Reattach with both the edit and its parent's rename pending.
+    let host = root(&f);
+    done(ask(
+        &f,
+        &["folder", "attach"],
+        &[dir.to_str().unwrap(), "--yes"],
+    ));
+    scan(&f);
+    assert_eq!(resolve(&f, "/two/c.md"), id);
+    assert!(!dir.join("one").exists());
+    assert!(status(&f).contains("Ignored"));
+    assert_eq!(fs::read(dir.join("two/c.md")).unwrap(), b"start");
+    stop(host);
+
+    let host = root(&f);
+    scan(&f);
+    assert_eq!(fs::read(dir.join("two/c.md")).unwrap(), b"start");
+    fs::remove_file(rules).unwrap();
+    scan(&f);
+    both(&f, "two/c.md", "start frozen");
+    assert_eq!(resolve(&f, "/two/c.md"), id);
+    authors(&f, "/two/c.md", 2, 0);
+    stop(host);
+}
+
+#[test]
 fn unreadable_ignore_waits_for_saves_but_keeps_publishing() {
     let f = folder();
     let dir = notes(&f);

@@ -62,7 +62,14 @@ fn id(e: &Engine, name: &str) -> NodeId {
     assert_eq!(ids.len(), 1, "{name}");
     ids[0]
 }
-fn shift(e: &mut Engine, w: &World, node: NodeId, parent: NodeId, name: &str, n: u64) {
+pub(in crate::folder) fn shift(
+    e: &mut Engine,
+    w: &World,
+    node: NodeId,
+    parent: NodeId,
+    name: &str,
+    n: u64,
+) {
     let mut op = w.get("c0").op.clone();
     op.intent = IntentId::from_u64(n);
     op.parents = tree(e).heads;

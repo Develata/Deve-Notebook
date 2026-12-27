@@ -274,4 +274,4 @@ impl<F: Files> Bound<'_, F> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

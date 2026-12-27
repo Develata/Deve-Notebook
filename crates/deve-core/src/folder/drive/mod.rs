@@ -51,6 +51,9 @@ struct Schedule {
     largest: Option<(Token, u64)>,
     restored: Option<(u64, u64, u64)>,
     last_scan: Option<u64>,
+    // Only a complete pass puts all the exclusions in pace.blocked.
+    // Wall time can be unavailable even when that pass succeeded.
+    exclusions_known: bool,
     paths: BTreeSet<PathBuf>,
     next: u64,
     revisit: bool,
