@@ -61,6 +61,12 @@ pub(super) fn attributes(file: Stat) -> Attributes {
     }
 }
 
+// A document can be on its way to a new public name. Its Old
+// row accounts for the private hop, never a licence to retire it.
+pub(super) fn parked(open: Option<&Publish>, name: Token) -> bool {
+    matches!(open, Some(Publish::Rename { via: Some(n), .. }) if *n == name)
+}
+
 pub(super) fn reserved(open: &Publish) -> [Option<Token>; 2] {
     match open {
         Publish::Write { stage, old, .. } => [Some(*stage), *old],
@@ -94,6 +100,10 @@ impl Inventory {
             })?;
             view.visit::<Old>(&id, |(_, name), old| {
                 if !list.names.insert(name) {
+                    let open = view.get::<Publish>((id, old.doc))?;
+                    if parked(open.as_ref(), name) {
+                        return Ok(true);
+                    }
                     return Err(deve_ledger::store::StoreError::FolderCorrupt(
                         "private name already owned",
                     ));

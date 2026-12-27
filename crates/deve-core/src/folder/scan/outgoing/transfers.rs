@@ -13,7 +13,7 @@ pub(super) fn begin(
     use store::folder::Write;
     let id = binding.id;
     let expected = binding.row.clone();
-    crate::folder::jobs::local(writer, move |_, view, writes, _, _| {
+    crate::folder::jobs::local(writer, move |_, view, writes, _, now| {
         let key = (id, node);
         let record = view.get::<Record>(key)?;
         if record.is_none()
@@ -21,6 +21,18 @@ pub(super) fn begin(
             || view.get::<Folder>(id)?.as_ref() != Some(&expected)
         {
             return Ok(Write::Skip(Err(Error::Stale)));
+        }
+        // A parked document must have its history and expectation
+        // even if the next system call is the last one of this run.
+        if let Publish::Rename {
+            via: Some(name), ..
+        } = &open
+            && let Some(doc) = record.as_ref().and_then(|r| r.doc.as_deref())
+        {
+            if view.get::<Old>((id, *name))?.is_some() {
+                return Ok(Write::Skip(Err(Error::Stale)));
+            }
+            writes.set((id, *name), &restart::old(node, doc, now))?;
         }
         writes.set(key, &open)?;
         Ok(Write::Rows(Ok(Snapshot {
@@ -77,16 +89,69 @@ impl Rename {
             let tmp = private(OLD, name);
             move_out(fs, &self.from, &tmp)?;
             durable(fs, &self.from, &tmp)?;
+            #[cfg(feature = "testkit")]
+            crate::folder::probe::at("Parked")?;
         }
         Ok(())
     }
+    // A failed exclusive rename has not changed either name. Before
+    // each new attempt persist the exact target used by crash recovery.
+    fn alternative(
+        &mut self,
+        binding: &Bound<'_, impl Files>,
+        writer: &mut impl Writer,
+        source: &Path,
+        mut snap: Snapshot,
+    ) -> Result<Snapshot> {
+        let fs = binding.fs;
+        let rules = walk::rules(fs)?;
+        let dir = snap.record.as_ref().ok_or(CORRUPT)?.doc.is_none();
+        let kind = if dir { NodeKind::Dir } else { NodeKind::Doc };
+        let wanted = self.location.chosen_for.name.clone();
+        let mut tried = BTreeSet::from([self.location.at.name.clone()]);
+        for leaf in [false, true]
+            .into_iter()
+            .flat_map(|ascii| proposals(self.node, kind, &wanted, ascii))
+        {
+            if !tried.insert(leaf.clone()) {
+                continue;
+            }
+            let path = self.to.with_file_name(&leaf);
+            if rules.ignored(&path, dir) {
+                continue;
+            }
+            match stat(fs, &path) {
+                Ok(Some(_)) => continue,
+                Err(Error::Io(e)) if invalid_spelling(&e) => continue,
+                Err(e) => return Err(e),
+                Ok(None) if !accepts(fs, &leaf)? => continue,
+                Ok(None) => {}
+            }
+            self.to = path;
+            self.location.at.name = leaf;
+            let mut change = snap.change();
+            change.open = Some(Publish::Rename {
+                to: self.location.clone(),
+                via: self.via,
+            });
+            state::commit(writer, binding.id, &binding.row, vec![change])?;
+            snap = Snapshot::read(writer, binding.id, self.node)?;
+            match fs.rename(source, &self.to, Move::Exclusive) {
+                Ok(()) => return Ok(snap),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Err(BLOCKED)
+    }
+
     pub fn finish(
-        self,
+        mut self,
         binding: &Bound<'_, impl Files>,
         writer: &mut impl Writer,
     ) -> Result<(NodeId, Info)> {
         let fs = binding.fs;
-        let snap = Snapshot::read(writer, binding.id, self.node)?;
+        let mut snap = Snapshot::read(writer, binding.id, self.node)?;
         let Some(Publish::Rename { to, via }) = &snap.open else {
             return Err(Error::Stale);
         };
@@ -96,7 +161,14 @@ impl Rename {
         let source = self
             .via
             .map_or_else(|| self.from.clone(), |n| private(OLD, n));
-        fs.rename(&source, &self.to, Move::Exclusive)?;
+        if let Err(e) = fs.rename(&source, &self.to, Move::Exclusive) {
+            if e.kind() != std::io::ErrorKind::AlreadyExists
+                || (self.via.is_none() && snap.record.as_ref().is_some_and(|r| r.doc.is_none()))
+            {
+                return Err(e.into());
+            }
+            snap = self.alternative(binding, writer, &source, snap)?;
+        }
         #[cfg(feature = "testkit")]
         crate::folder::probe::at("Renamed")?;
         durable(fs, &source, &self.to)?;

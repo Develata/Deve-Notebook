@@ -77,20 +77,30 @@ fn resume<F: Files>(
             if let Some(name) = via {
                 let saved = private(OLD, *name);
                 if stat(fs, &saved)?.is_some() {
-                    // A swap can stop after parking the first file
-                    // while the second still owns its original name.
-                    // Put the first back exclusively in that case and
-                    // let the scan plan the pair together again.
-                    let installed = match fs.rename(&saved, &dest, Move::Exclusive) {
-                        Ok(()) => publish::public(&dest)?,
-                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                            fs.rename(&saved, &original, Move::Exclusive)?;
-                            parent
+                    // An interrupted cycle may still need the original
+                    // slot. Put it back if it is free and replan the
+                    // cycle together. If both are taken, finish with
+                    // an exclusive changed name as on a live pass.
+                    if stat(fs, &dest)?.is_some() && stat(fs, &original)?.is_none() {
+                        match fs.rename(&saved, &original, Move::Exclusive) {
+                            Ok(()) => {
+                                fs.sync(Path::new(OLD), true)?;
+                                fs.sync(parent, true)?;
+                                return Ok(false);
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                            Err(e) => return Err(e.into()),
                         }
-                        Err(e) => return Err(e.into()),
-                    };
-                    fs.sync(Path::new(OLD), true)?;
-                    fs.sync(installed, true)?;
+                    }
+                    super::outgoing::transfers::Rename {
+                        node: id,
+                        from: original,
+                        to: dest,
+                        location: to.clone(),
+                        via: Some(*name),
+                    }
+                    .finish(binding, writer)?;
+                    return Ok(true);
                 }
             }
             Ok(false)
@@ -125,20 +135,23 @@ fn resume<F: Files>(
     }
 }
 
+pub(super) fn old(node: NodeId, doc: &Document, now: Option<u64>) -> Old {
+    Old {
+        doc: node,
+        history: doc.history.clone(),
+        expected: doc.observed,
+        also: None,
+        since: now,
+    }
+}
+
 pub(super) fn removed(snapshot: Snapshot, name: Token, now: Option<u64>) -> Result<Change> {
     let mut change = snapshot.change();
     let record = change.record.as_mut().ok_or(CORRUPT)?;
     let doc = record.doc.as_ref().ok_or(CORRUPT)?;
-    change.displaced.push((
-        name,
-        Old {
-            doc: change.before.node,
-            history: doc.history.clone(),
-            expected: doc.observed,
-            also: None,
-            since: now,
-        },
-    ));
+    change
+        .displaced
+        .push((name, old(change.before.node, doc, now)));
     // No public name survives the app deletion. A new file at the
     // same place is a new document even while an old descriptor lives.
     change.record = None;

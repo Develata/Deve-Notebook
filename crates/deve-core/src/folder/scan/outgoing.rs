@@ -227,11 +227,70 @@ impl<F: Files, W: Writer> Project<'_, '_, F, W> {
         Ok(())
     }
 
+    // While all the sources are still in place, ask the volume which
+    // proposed names identify the same entry. Once the first file has
+    // been parked, a lookup alone would say its name is free. A change
+    // of case keeps that slot. Otherwise the lowest ID has first claim.
+    fn conflicts(&mut self, ids: impl Iterator<Item = NodeId>) -> Result<BTreeSet<NodeId>> {
+        let mut claims = BTreeMap::new();
+        let mut taken = BTreeSet::new();
+        for id in ids {
+            let Some(row) = self.catalog.rows.get(&id) else {
+                continue;
+            };
+            if !self.moving.contains(&(row.file.inode, row.file.birth))
+                || self.report.stopped(id)
+                || self.catalog.opens.contains_key(&id)
+            {
+                continue;
+            }
+            let node = &self.tree.nodes[&id];
+            let Some(name) = proposals(id, node.kind, &node.at.name, false).next() else {
+                continue;
+            };
+            let at = Place {
+                parent: node.at.parent,
+                name,
+            };
+            let Ok(path) = self.catalog.path(&at) else {
+                continue;
+            };
+            if self.rules.ignored(&path, node.kind == NodeKind::Dir) {
+                continue;
+            }
+            let file = match stat(self.binding.fs, &path) {
+                Ok(Some(found)) => found,
+                Ok(None) => continue,
+                Err(Error::Io(e)) if invalid_spelling(&e) => continue,
+                Err(e) => {
+                    self.fault(id, e)?;
+                    continue;
+                }
+            };
+            let key = (file.id.inode, file.id.birth);
+            if !self.moving.contains(&key) || (node.kind == NodeKind::Doc && file.links != 1) {
+                continue;
+            }
+            let rank = (row.file != file.id, id);
+            let best = claims.entry(key).or_insert(rank);
+            if *best != rank {
+                taken.insert((*best).max(rank).1);
+                *best = (*best).min(rank);
+            }
+        }
+        Ok(taken)
+    }
+
     fn place(&mut self) -> Result<Vec<publish::Target>> {
         let children = self.tree.children();
         let mut queue = vec![NodeId::ROOT];
         let mut texts = Vec::new();
         while !queue.is_empty() {
+            let taken = self.conflicts(
+                queue
+                    .iter()
+                    .flat_map(|p| children.get(p).into_iter().flatten().copied()),
+            )?;
             let mut pending = Vec::new();
             let mut files = Vec::new();
             for parent in queue.drain(..) {
@@ -258,7 +317,7 @@ impl<F: Files, W: Writer> Project<'_, '_, F, W> {
                     {
                         continue;
                     }
-                    match self.choose(id) {
+                    match self.choose(id, taken.contains(&id)) {
                         Ok(Some(target)) => files.push(target),
                         Ok(None) => {}
                         Err(e) => self.fault(id, e)?,
@@ -274,17 +333,27 @@ impl<F: Files, W: Writer> Project<'_, '_, F, W> {
                     Err(e) => self.fault(id, e)?,
                 }
             }
-            texts.extend(
-                files
-                    .into_iter()
-                    .filter(|target| !self.report.stopped(target.node)),
-            );
+            for mut target in files {
+                if self.report.stopped(target.node) {
+                    continue;
+                }
+                // An exclusive rename can encounter a new occupant
+                // after planning. Use the actual landing place.
+                if !target.missing
+                    && let Some(row) = self.catalog.rows.get(&target.node)
+                    && row.at != target.to.at
+                {
+                    target.path = self.catalog.path(&row.at)?;
+                    target.to.at = row.at.clone();
+                }
+                texts.push(target);
+            }
             queue = pending;
         }
         Ok(texts)
     }
 
-    fn choose(&mut self, id: NodeId) -> Result<Option<publish::Target>> {
+    fn choose(&mut self, id: NodeId, taken: bool) -> Result<Option<publish::Target>> {
         let fs = self.binding.fs;
         let node = &self.tree.nodes[&id];
         let current = self.catalog.rows.get(&id);
@@ -314,6 +383,9 @@ impl<F: Files, W: Writer> Project<'_, '_, F, W> {
                 .flat_map(|ascii| proposals(id, node.kind, &node.at.name, ascii))
             {
                 if (ascii_only && !name.is_ascii()) || !tried.insert(name.clone()) {
+                    continue;
+                }
+                if taken && tried.len() == 1 {
                     continue;
                 }
                 let at = Place {
@@ -385,6 +457,9 @@ impl<F: Files, W: Writer> Project<'_, '_, F, W> {
                 via: hop,
             };
             transfer.start(self.binding, self.writer)?;
+            // Do not park a later arrival over this file at its new name.
+            let moved = current.ok_or(CORRUPT)?.file;
+            self.moving.remove(&(moved.inode, moved.birth));
             if split {
                 occupied::split(self.binding, self.writer, transfer, self.report)?;
                 self.catalog = Catalog::load(self.writer.reader(), self.binding.id)?;

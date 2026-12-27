@@ -65,7 +65,9 @@ impl Catalog {
                 Ok(true)
             })?;
             view.visit::<Old>(&id, |(_, name), old| {
-                out.old.entry(old.doc).or_default().push(name);
+                if !publish::parked(out.opens.get(&old.doc), name) {
+                    out.old.entry(old.doc).or_default().push(name);
+                }
                 Ok(true)
             })?;
             Ok(out)

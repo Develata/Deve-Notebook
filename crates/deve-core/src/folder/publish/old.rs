@@ -28,7 +28,15 @@ impl Displaced {
     pub fn read(writer: &impl Writer, id: Token, name: Token) -> Result<Self> {
         let row = writer
             .reader()
-            .folder(|rows| rows.get((id, name)))?
+            .folder(|rows| {
+                let row = rows.get::<Old>((id, name))?;
+                if let Some(old) = &row
+                    && parked(rows.get::<Publish>((id, old.doc))?.as_ref(), name)
+                {
+                    return Ok(None);
+                }
+                Ok(row)
+            })?
             .ok_or(Error::Stale)?;
         Ok(Self { name, row })
     }

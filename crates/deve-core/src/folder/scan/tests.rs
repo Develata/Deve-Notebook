@@ -206,6 +206,7 @@ fn first_miss_replacement_and_return_from_trash() {
 }
 
 mod more;
+mod parked;
 mod random;
 mod timing;
 

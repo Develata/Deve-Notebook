@@ -354,3 +354,122 @@ fn a_move_between_the_two_looks_is_decided_only_on_the_next_consistent_pair() {
     authors(&f, "/renamed.md", 1, 0);
     stop(host);
 }
+
+#[test]
+fn a_case_change_in_a_chain_keeps_the_file_and_the_next_edit() {
+    let f = folder();
+    let host = root(&f);
+    let a = create(&f, "/a.md");
+    let b = create(&f, "/b.md");
+    edit(&f, "/a.md", 0, 0, "first");
+    edit(&f, "/b.md", 0, 0, "second");
+    scan(&f);
+    let dir = notes(&f);
+    let folds = dir.join("A.md").exists();
+    // Make both ledger moves visible to the same pass.
+    done(ask(&f, &["folder", "detach"], &[]));
+    commits(&f, &["tree", "rename"], &["--id", &a, "--name", "A.md"]);
+    commits(&f, &["tree", "rename"], &["--id", &b, "--name", "a.md"]);
+    fs::write(dir.join("a.md"), "first outside").unwrap();
+    super::attach::attach(&f, &dir);
+    scan(&f);
+    let second = outside(&f, "").into_iter().find(|s| s != "A.md").unwrap();
+    if folds {
+        assert!(second.starts_with("a ("), "{second}");
+    } else {
+        assert_eq!(second, "a.md");
+    }
+    assert_eq!(resolve(&f, "/A.md"), a);
+    assert_eq!(resolve(&f, "/a.md"), b);
+    both(&f, "A.md", "first outside");
+    assert_eq!(text(&f, "/a.md"), "second");
+    assert_eq!(fs::read(dir.join(&second)).unwrap(), b"second");
+    assert!(!status(&f).contains("FolderIo"));
+    stop(host);
+    let host = root(&f);
+    edit(&f, "/A.md", 13, 0, " after restart");
+    edit(&f, "/a.md", 6, 0, " too");
+    scan(&f);
+    both(&f, "A.md", "first outside after restart");
+    assert_eq!(fs::read(dir.join(&second)).unwrap(), b"second too");
+    assert_eq!(text(&f, "/a.md"), "second too");
+    authors(&f, "/A.md", 2, 1);
+    authors(&f, "/a.md", 2, 0);
+    stop(host);
+}
+
+#[test]
+fn a_kill_while_parked_cannot_strand_a_late_write_behind_two_occupied_names() {
+    use std::io::Write;
+    let f = folder();
+    let dir = notes(&f);
+    fs::write(dir.join("a.md"), "one").unwrap();
+    fs::write(dir.join("b.md"), "two").unwrap();
+    let host = root(&f);
+    scan(&f);
+    let a = resolve(&f, "/a.md");
+    let b = resolve(&f, "/b.md");
+    done(ask(&f, &["folder", "detach"], &[]));
+    for (id, name) in [(&a, "temporary.md"), (&b, "a.md"), (&a, "b.md")] {
+        commits(&f, &["tree", "rename"], &["--id", id, "--name", name]);
+    }
+    stop(host);
+    let mut handles = ["a.md", "b.md"].map(|name| {
+        fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join(name))
+            .unwrap()
+    });
+    let worker = Child::start(&f, "fast");
+    worker.arm(&f, "Parked", false);
+    let attach = Running::spawn(ask(
+        &f,
+        &["folder", "attach"],
+        &[dir.to_str().unwrap(), "--yes"],
+    ));
+    worker.hear("Parked");
+    let (at, slot) = if !dir.join("a.md").exists() {
+        (0, "a.md")
+    } else {
+        (1, "b.md")
+    };
+    let gone = dir.join(slot);
+    assert!(!gone.exists());
+    handles[at].write_all(b" late").unwrap();
+    handles[at].sync_all().unwrap();
+    drop(handles);
+    fs::write(&gone, "new occupant").unwrap();
+    drop(attach);
+    drop(worker);
+    let store = f.open();
+    assert_eq!(store.table_rows("folder_old").unwrap().len(), 1);
+    assert_eq!(store.table_rows("folder_publish").unwrap().len(), 1);
+    store.close().unwrap();
+    for _ in 0..2 {
+        let host = root(&f);
+        scan(&f);
+        assert_eq!(fs::read(&gone).unwrap(), b"new occupant");
+        let state = status(&f);
+        assert!(!state.contains("FolderIo"), "{state}");
+        let public = outside(&f, "")
+            .into_iter()
+            .map(|file| fs::read_to_string(dir.join(file)).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(public.len(), 3, "{public:?}");
+        for (i, (id, body)) in [(&a, "one"), (&b, "two")].into_iter().enumerate() {
+            let value = format!("{body}{}", if i == at { " late" } else { "" });
+            assert_eq!(done(ask(&f, &["checkout"], &["--id", id])), value);
+            assert_eq!(
+                public.iter().filter(|s| *s == &value).count(),
+                1,
+                "{public:?}"
+            );
+        }
+        assert_eq!(fs::read_dir(dir.join(".deve/old")).unwrap().count(), 0);
+        stop(host);
+        let store = f.open();
+        assert!(store.table_rows("folder_publish").unwrap().is_empty());
+        assert!(store.table_rows("folder_old").unwrap().is_empty());
+        store.close().unwrap();
+    }
+}

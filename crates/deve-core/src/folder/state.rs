@@ -60,6 +60,24 @@ impl Change {
             }
         }
         if self.open != self.before.open {
+            // Closing either a completed or an interrupted rename also
+            // releases the reservation. A retarget keeps the same hop.
+            if self.open.is_none()
+                && let Some(Publish::Rename {
+                    via: Some(name), ..
+                }) = self.before.open
+                && let Some(old) = view.get::<Old>((id, name))?
+            {
+                let source = self.before.record.as_ref().and_then(|r| r.doc.as_ref());
+                if old.doc != self.before.node
+                    || source.is_none_or(|d| {
+                        d.observed != old.expected || d.history != old.history || old.also.is_some()
+                    })
+                {
+                    return Err(store::StoreError::FolderCorrupt("inconsistent parked file"));
+                }
+                writes.remove::<Old>((id, name));
+            }
             match &self.open {
                 Some(value) => writes.set(key, value)?,
                 None => writes.remove::<Publish>(key),

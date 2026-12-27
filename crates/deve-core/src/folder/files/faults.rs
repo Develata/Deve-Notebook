@@ -28,6 +28,7 @@ type BeforeRename = (PathBuf, Box<dyn FnOnce(&Disk)>);
 pub(in crate::folder) struct Faults {
     pub cannot_ask: bool,
     before_rename: RefCell<Option<BeforeRename>>,
+    pub at_transfer: RefCell<Option<Box<dyn FnMut()>>>,
     pub opened: Cell<Option<bool>>,
     pub space: Cell<Option<(bool, u64)>>,
     pub draws: RefCell<Vec<[u8; 16]>>,
@@ -78,6 +79,7 @@ impl Faults {
             locks_both: false,
             cannot_ask: false,
             before_rename: Default::default(),
+            at_transfer: Default::default(),
             opened: Default::default(),
             space: Default::default(),
             draws: Default::default(),
@@ -104,6 +106,11 @@ impl Faults {
         let n = Some(self.calls.borrow().len());
         if self.fail.get() == n {
             return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+        if matches!(what, "rename" | "sync dir")
+            && let Some(save) = self.at_transfer.borrow_mut().as_mut()
+        {
+            save();
         }
         let result = run();
         if result.is_ok()
