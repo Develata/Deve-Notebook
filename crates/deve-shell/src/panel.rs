@@ -149,6 +149,11 @@ pub(super) struct Panel {
     right: Option<Page>,
     pub layers: [LayerInfo; 4],
     pub selection: Option<Selection>,
+    pub pointer_down: bool,
+    pub in_right: bool,
+    // An inactive insertion point is a painted place, never a second
+    // editable selection. Map it from the last source stamp.
+    source_head: Option<Pos>,
     pub caret: Option<Rect>,
     pub writable: bool,
     body: Option<Page>,
@@ -214,6 +219,9 @@ impl Panel {
             ]
             .map(LayerInfo::new),
             selection: None,
+            pointer_down: false,
+            in_right: false,
+            source_head: None,
             caret: None,
             writable: false,
             body: None,
@@ -307,7 +315,20 @@ impl Panel {
             ModeChoice::Source | ModeChoice::Split => Mode::Source,
             ModeChoice::Preview => Mode::Preview,
         };
-        let mut show = |slot: &mut Option<Page>, mode, scroll| {
+        self.source_head = if self.in_right {
+            self.body
+                .as_ref()
+                .and_then(|p| doc.map(p.report.stamp.revision(), self.source_head?))
+        } else {
+            self.selection.map(|s| s.head)
+        };
+        let source = if self.in_right {
+            self.source_head
+                .map(|head| Selection { anchor: head, head })
+        } else {
+            self.selection
+        };
+        let mut show = |slot: &mut Option<Page>, mode, scroll, right: bool| {
             let mut view = match slot.take() {
                 Some(page) if page.report.stamp.document() == doc.id() => {
                     let mut view = page.view;
@@ -325,11 +346,21 @@ impl Panel {
                 &mut self.resources,
                 &style(mode, false),
                 size,
-                (now, scroll, self.selection, false),
+                (
+                    now,
+                    scroll,
+                    if right { self.selection } else { source },
+                    self.pointer_down && self.in_right == right,
+                ),
             );
             *slot = Some(Page { view, report });
         };
-        show(&mut self.body, mode, scroll);
+        show(
+            &mut self.body,
+            mode,
+            if self.in_right { Scroll::Keep } else { scroll },
+            false,
+        );
         if self.mode == ModeChoice::Split {
             // The public correspondence is a source place, even when
             // two blocks have different heights or hide their markers.
@@ -344,12 +375,17 @@ impl Panel {
                     },
                     align: Align::Start,
                 });
-            show(&mut self.right, Mode::Preview, follow);
+            show(
+                &mut self.right,
+                Mode::Preview,
+                if self.in_right { scroll } else { follow },
+                true,
+            );
             self.layers[1].mark();
         } else {
             self.right = None;
         }
-        if let (Some(p), Some(sel)) = (&self.body, self.selection)
+        if let (Some(p), Some(sel)) = (&self.body, source)
             && let Ok(c) = p.layout(doc).caret(sel.head)
         {
             let r = c.rect;
@@ -382,7 +418,12 @@ impl Panel {
         let mut stale = None;
         // Word motion may cross several blocks without a stop.
         for _ in 0..256 {
-            let page = self.body.as_mut().ok_or(QueryError::NoSuchPlace)?;
+            let page = if self.in_right {
+                self.right.as_mut()
+            } else {
+                self.body.as_mut()
+            }
+            .ok_or(QueryError::NoSuchPlace)?;
             match command(editor, &page.view, &page.report.stamp) {
                 Err(VisualError::Query(QueryError::NotLaidOut(need))) => {
                     let f = editor.frame().map_err(|_| QueryError::NoSuchPlace)?;
@@ -545,7 +586,12 @@ impl Panel {
             layout.paint(&mut list);
             for layer in [Layer::Background, Layer::Content] {
                 if layer == Layer::Content
-                    && id != PanelId::Status
+                    && id
+                        == if self.in_right {
+                            PanelId::Right
+                        } else {
+                            PanelId::Body
+                        }
                     && let Some(sel) = self.selection
                 {
                     let (a, b) = (sel.anchor.offset, sel.head.offset);

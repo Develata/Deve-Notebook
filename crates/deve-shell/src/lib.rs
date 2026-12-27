@@ -5,6 +5,7 @@ pub use commands::Command;
 use commands::send;
 pub use deve_editor::{Direction, Motion, Unit};
 mod panel;
+mod pointer;
 mod status;
 
 pub use accesskit::{Role, TreeUpdate};
@@ -27,6 +28,12 @@ pub enum Event {
     Scroll(f32, f32),
     /// Change the presentation of this opening.
     Mode(Mode),
+    /// Press at a window point with click count and shift state.
+    Press(f32, f32, u8, bool),
+    /// Continue in the original pane, including outside the window.
+    Drag(f32, f32),
+    /// Release or cancel, including another button.
+    Release,
     /// Plain text committed at the current selection.
     Insert(String),
     /// Keyboard or menu action.
@@ -71,6 +78,7 @@ pub struct Shell {
     stopped: bool,
     failed: bool,
     notice: Option<&'static str>,
+    edge: Option<(u64, f32, f32)>,
     front: bool,
     blink_at: Option<u64>,
     lit: bool,
@@ -113,6 +121,7 @@ impl Shell {
             stopped: false,
             failed: false,
             notice: None,
+            edge: None,
             front: false,
             blink_at: None,
             lit: true,
@@ -172,6 +181,7 @@ impl Shell {
             self.idle_at,
             self.panel.due(self.now),
             self.blink_at,
+            self.edge.map(|e| e.0),
             self.editor.as_ref().and_then(Editor::next_call),
         ]
         .into_iter()
@@ -185,6 +195,10 @@ impl Shell {
 
     fn refresh(&mut self, scroll: Scroll, advance: bool) {
         let f = self.editor.as_mut().and_then(|e| e.frame().ok());
+        self.panel.pointer_down = f.as_ref().is_some_and(|f| f.pointer_down);
+        if !self.panel.pointer_down {
+            self.edge = None;
+        }
         self.panel.selection = f.as_ref().map(|f| f.selection);
         self.panel
             .refresh(f.map(|f| f.document), self.now, scroll, advance);
@@ -209,7 +223,22 @@ impl Shell {
                 };
                 Scroll::By(delta)
             }
+            Event::Press(x, y, count, shift) => {
+                self.release();
+                self.press(x, y, count, shift);
+                Scroll::Keep
+            }
+            Event::Drag(x, y) => {
+                self.drag(x, y);
+                Scroll::Keep
+            }
+            Event::Release => {
+                self.release();
+                Scroll::Keep
+            }
             Event::Mode(mode) => {
+                self.release();
+                self.panel.in_right = false;
                 self.panel.mode = mode;
                 Scroll::Keep
             }
@@ -217,17 +246,21 @@ impl Shell {
                 if !self.enabled(c) {
                     return;
                 }
+                self.release();
                 let result = self.command(c);
                 self.finish(result)
             }
             Event::Insert(text) => {
+                self.release();
                 let result = self.insert(&text);
                 self.finish(result)
             }
             Event::Front(front) => {
                 self.front = front;
+                if !front {
+                    self.release();
+                }
                 if !front && let Some(e) = &mut self.editor {
-                    e.release_pointer();
                     e.end_step(now);
                     self.flush();
                 }
@@ -235,6 +268,7 @@ impl Shell {
             }
             Event::Wake => return,
             Event::Close => {
+                self.release();
                 let Some(mut document) = self.document.take() else {
                     return;
                 };
@@ -268,6 +302,7 @@ impl Shell {
             self.blink_at = self.idle_at.map(|_| now.saturating_add(500));
             self.panel.blink(self.lit && self.front);
         }
+        self.scroll_edge();
         if let Some(closing) = &mut self.closing {
             let Poll::Ready((document, result)) = closing.as_mut().poll(cx) else {
                 return None;
@@ -326,6 +361,9 @@ impl Shell {
             }
         });
         if changed {
+            if editor.closed().is_some() {
+                self.release();
+            }
             self.refresh(Scroll::Keep, false);
         } else if self.panel.due(now).is_some_and(|t| t <= now) {
             self.refresh(Scroll::Keep, true);

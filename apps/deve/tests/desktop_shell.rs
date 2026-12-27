@@ -488,3 +488,63 @@ fn writing_deferred_formula_paints_the_last_edit() {
         close(&mut s, task).await;
     })
 }
+#[test]
+fn pointer_lost_front_releases_held_text() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, last) = make_doc(&f, &mut author, "body").await;
+        let (mut s, task) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Press(41., 50., 1, false));
+        s.handle(1, Event::Drag(81., 50.));
+        assert_eq!(s.next_wake(), Some(10001));
+        splice(&f, &mut author, 3, node(doc), last, (0, 0), "new ").await;
+        poll_fn(|cx| {
+            s.poll(1, cx);
+            if s.next_wake() == Some(10000) {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        assert_eq!(read(&mut s).0, "body");
+        s.handle(2, Event::Front(false));
+        assert!(s.next_wake().unwrap() <= 2);
+        s.poll(2, &mut Context::from_waker(Waker::noop()));
+        assert_eq!(read(&mut s).0, "new body");
+        close(&mut s, task).await;
+    })
+}
+#[test]
+fn pointer_preview_focus_and_edge_timer() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, long_text()).await;
+        let (mut s, task) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Mode(Mode::Split));
+        let caret = s.caret().unwrap();
+        s.handle(0, Event::Press(600., 55., 2, false));
+        refused(&mut s, "Preview");
+        assert_eq!(s.caret(), Some(caret));
+        s.handle(0, Event::Press(43., 51., 1, false));
+        s.handle(0, Event::Drag(88., 800.));
+        assert!(s.next_wake().unwrap() <= 32);
+        s.poll(32, &mut Context::from_waker(Waker::noop()));
+        assert!(s.offset().unwrap().0 > 0.);
+        s.handle(32, Event::Release);
+        for _ in 0..200 {
+            if s.next_wake() != Some(32) {
+                break;
+            }
+            s.poll(32, &mut Context::from_waker(Waker::noop()));
+        }
+        assert_eq!(s.next_wake(), Some(10032));
+        close(&mut s, task).await;
+    })
+}

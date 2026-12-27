@@ -44,6 +44,7 @@ impl Shell {
         !self.stopped
             && !self.failed
             && self.closing.is_none()
+            && !self.panel.in_right
             && self.panel.mode != Mode::Preview
             && self.editor.as_ref().is_some_and(|e| e.may_change().is_ok())
             && self.panel.selection.is_some()
@@ -62,7 +63,7 @@ impl Shell {
             status::LONG.into()
         } else if e.may_change().is_err() {
             status::reading(e)
-        } else if self.panel.mode == Mode::Preview {
+        } else if self.panel.in_right || self.panel.mode == Mode::Preview {
             status::PREVIEW.into()
         } else if self
             .document
