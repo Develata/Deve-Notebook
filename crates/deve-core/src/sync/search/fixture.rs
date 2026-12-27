@@ -132,7 +132,7 @@ fn typing(w: &World, schedule: &str, writers: usize, export: bool) -> Value {
         &Covers::from([([0; 33], heads)]),
         &Covers::from([([0; 33], admitted.clone())]),
         256,
-        &mut Budget(64 << 20),
+        Budget::new(64 << 20),
         |id, _| {
             let v = &graph[&id];
             Ok((

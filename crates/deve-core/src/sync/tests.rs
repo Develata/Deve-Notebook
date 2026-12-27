@@ -184,6 +184,43 @@ fn eviction_and_store_failure_are_not_absence() {
 mod exchange;
 
 #[test]
+fn one_budget_until_the_result_drops() {
+    let w = World::build();
+    let (_da, mut a) = create(Default::default());
+    let (_db, mut b) = create(Default::default());
+    put(&mut a, &w, &["g1"]);
+    put(&mut b, &w, &["g2"]);
+    // One repository head per side, one residual, one unrelated hint ID.
+    let cuts = 2 * (4096 + 384);
+    let discovery = 8192 + 1280 + 512;
+    let hint = 512 + 2;
+    let plan = 4096 + 640;
+    let exact = cuts + discovery + hint + plan;
+    let capture_at = |store: &Store, scratch| {
+        Cut::capture(
+            &store.reader(),
+            Limits {
+                scratch,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let ca = capture_at(&a, exact);
+    let cb = capture_at(&b, exact);
+    let short = capture_at(&a, exact - 1);
+    assert!(matches!(short.plan(&cb), Err(Error::Limit)));
+    assert!(matches!(cb.plan(&short), Err(Error::Limit)));
+    let search = ca.compare(&cb).unwrap();
+    assert!(matches!(ca.plan(&cb), Err(Error::Limit)));
+    drop(search);
+    let held = ca.plan(&cb).unwrap();
+    assert!(matches!(ca.compare(&cb), Err(Error::Limit)));
+    drop(held);
+    assert_eq!(ca.plan(&cb).unwrap().totals().0, 1);
+}
+
+#[test]
 fn unequal_page_profiles_cannot_start() {
     let (_da, a) = create(Default::default());
     let (_db, b) = create(Default::default());

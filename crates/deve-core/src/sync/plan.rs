@@ -28,13 +28,12 @@ impl Bloom<'_> {
 }
 
 impl Cut {
-    fn hint(&self, common: &Frontier) -> Result<Option<Bloom<'_>>> {
+    fn hint(&self, common: &Frontier, budget: &mut Budget) -> Result<Option<Bloom<'_>>> {
         let Some(pending) = self.pending.as_deref() else {
             return Ok(None);
         };
-        let mut budget = self.limits.budget()?;
         let cap = self.limits.bitmap * 8 / 10;
-        let Some(outside) = self.outside(common, &mut budget, cap - pending.len())? else {
+        let Some(outside) = self.outside(common, budget, cap - pending.len())? else {
             return Ok(None);
         };
         let size = ((pending.len() + outside.len()) * 10).div_ceil(8);
@@ -60,11 +59,11 @@ impl Cut {
 
     /// Freeze the whole initial plan, including the empty end.
     pub fn plan<'a>(&'a self, receiver: &'a Cut) -> Result<Plan<'a>> {
-        let search = self.compare(receiver)?;
+        let mut search = self.compare(receiver)?;
         let hint = if search.residual.is_empty() {
             None
         } else {
-            receiver.hint(&search.common)?
+            receiver.hint(&search.common, &mut search.budget)?
         };
         self.ordered(
             receiver,
@@ -81,10 +80,10 @@ impl Cut {
         exceptions: Option<&[OpId]>,
         hit: impl Fn(OpId) -> Option<bool>,
     ) -> Result<Plan<'a>> {
-        let mut plan = Plan::new(self, receiver, self.position);
-        let mut budget = self.limits.budget()?;
+        let mut budget = search.budget;
         budget.charge(4096)?;
         budget.charge(search.residual.len().saturating_mul(640))?;
+        let mut plan = Plan::new(self, receiver, self.position, budget);
         let mut marked = BTreeSet::new();
         for chunk in search.residual.chunks(self.limits.slots) {
             let fits = self.reader.at_cut(|view| {
@@ -165,6 +164,7 @@ pub struct Plan<'a> {
     pub(super) source: &'a Cut,
     pub(super) receiver: &'a Cut,
     pub(super) position: DeliveryPosition,
+    _budget: Budget,
     pages: Vec<Page>,
     skipped: BTreeSet<u16>,
     slots: usize,
@@ -172,11 +172,12 @@ pub struct Plan<'a> {
 }
 
 impl<'a> Plan<'a> {
-    fn new(source: &'a Cut, receiver: &'a Cut, position: DeliveryPosition) -> Self {
+    fn new(source: &'a Cut, receiver: &'a Cut, position: DeliveryPosition, budget: Budget) -> Self {
         Self {
             source,
             receiver,
             position,
+            _budget: budget,
             pages: Vec::new(),
             skipped: BTreeSet::new(),
             slots: 0,

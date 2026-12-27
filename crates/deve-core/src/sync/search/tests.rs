@@ -38,7 +38,7 @@ fn run(graph: &Graph, heads: Ids, admitted: &Ids) -> Search {
             Covers::from([([0; 33], admitted.clone())])
         },
         2,
-        &mut Budget(64 << 20),
+        Budget::new(64 << 20),
         |id, _| {
             let deps = graph[&id].clone();
             Ok((
@@ -193,7 +193,7 @@ fn directory_threshold_and_short_answers() {
             &source,
             &source,
             4,
-            &mut Budget(1 << 20),
+            Budget::new(1 << 20),
             |_, _| unreachable!(),
             |page| Ok(vec![true; page.len()]),
         )

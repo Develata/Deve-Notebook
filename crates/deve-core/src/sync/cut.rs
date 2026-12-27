@@ -8,6 +8,7 @@ pub struct Cut {
     pub(super) heads: Frontier,
     pub(super) pending: Option<Vec<OpId>>,
     pub(super) limits: Limits,
+    pub(super) budget: Budget,
 }
 
 impl Cut {
@@ -46,7 +47,7 @@ impl Cut {
                     for d in op.parents.iter().chain(op.auth_deps.iter()) {
                         // Only repository dependencies can be in this set.
                         if repo.remove(d) {
-                            budget.0 += 384;
+                            budget.release(384);
                         }
                     }
                     if budget.charge(384).is_err() {
@@ -84,6 +85,7 @@ impl Cut {
             heads,
             pending: (pending.len() <= cap).then_some(pending),
             limits,
+            budget,
         })
     }
 

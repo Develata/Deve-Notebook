@@ -1,8 +1,26 @@
 //! In-process history comparison (Phase 5 §§1–6). No persistent peer cursor.
+//!
+//! Scratch is in memory. Each direction charges both cuts and all stages
+//! against the smaller allowance. Searches and plans keep their conservative
+//! reservations until dropped. Ledger membership has its own 32 MiB pool per
+//! read transaction (reach/map.rs). Original frames have a separate page cap.
+//!
+//! At 64 MiB, capture alone fits at most 34,950 single-head documents
+//! ((2^26 - 4096) / (1536 + 384)). Plan storage alone fits at most 104,851
+//! missing operations ((2^26 - 4096) / 640). The joint limit is lower. Even
+//! one repository chain to an empty peer needs two cuts, one head, discovery
+//! and 512 + 640 bytes per missing op, at most 58,235. These are arithmetic
+//! ceilings, not measured capacity. The entire plan precedes page one.
+//! Retrying Limit cannot advance an unchanged comparison. Implement disk
+//! spilling before using this on repositories that exceed the allowance.
 
 use deve_ledger::store::{self, DeliveryPosition, Reader, StoreError};
 use deve_model::{Frontier, OpId, Target};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering::Relaxed},
+};
 
 mod cut;
 mod plan;
@@ -76,19 +94,62 @@ impl Limits {
         {
             return Err(Error::Limit);
         }
-        Ok(Budget(self.scratch))
+        Ok(Budget::new(self.scratch))
     }
 }
 
 /// Conservative reservations before growth. A B-tree node can have
 /// eleven keys and twelve edges. Charge a whole root per new collection,
 /// then allow splits, spare vector capacity and temporary copies.
-#[derive(Clone, Copy)]
-struct Budget(usize);
+struct Budget {
+    used: Arc<AtomicUsize>,
+    limit: usize,
+    held: usize,
+}
+
 impl Budget {
+    fn new(limit: usize) -> Self {
+        Self {
+            used: Arc::default(),
+            limit,
+            held: 0,
+        }
+    }
+
+    // One source can have multiple outstanding results. The other cut
+    // was captured independently, so account for its live storage here.
+    fn comparison(&self, other: &Self) -> Result<Self> {
+        let mut budget = Self {
+            used: self.used.clone(),
+            limit: self.limit.min(other.limit),
+            held: 0,
+        };
+        if !Arc::ptr_eq(&self.used, &other.used) {
+            budget.charge(other.held)?;
+        }
+        Ok(budget)
+    }
+
     fn charge(&mut self, bytes: usize) -> Result<()> {
-        self.0 = self.0.checked_sub(bytes).ok_or(Error::Limit)?;
+        // Only the byte count is shared, no data is published through it.
+        self.used
+            .fetch_update(Relaxed, Relaxed, |used| {
+                used.checked_add(bytes).filter(|&n| n <= self.limit)
+            })
+            .map_err(|_| Error::Limit)?;
+        self.held += bytes;
         Ok(())
+    }
+
+    fn release(&mut self, bytes: usize) {
+        self.held -= bytes;
+        self.used.fetch_sub(bytes, Relaxed);
+    }
+}
+
+impl Drop for Budget {
+    fn drop(&mut self) {
+        self.release(self.held);
     }
 }
 

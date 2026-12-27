@@ -8,6 +8,7 @@ type Ids = BTreeSet<OpId>;
 
 /// The common boundary K and the residual in full L order.
 pub struct Search {
+    pub(super) budget: Budget,
     /// Confirmed admissions, before closing downwards.
     pub common: Frontier,
     /// (Height, ID), including unsupported versions.
@@ -52,12 +53,12 @@ impl Cut {
         {
             return Err(Error::Invalid);
         }
-        let mut budget = self.limits.budget()?;
+        let budget = self.budget.comparison(&receiver.budget)?;
         let mut result = search(
             &self.covers,
             &receiver.covers,
             self.limits.slots,
-            &mut budget,
+            budget,
             |id, changed| {
                 Ok(self.reader.at_cut(|v| {
                     let op = required(v.op(id)?)?;
@@ -89,7 +90,7 @@ impl Cut {
             || !self.heads.iter().all(|id| result.common.contains(id))
         {
             result.residual = self
-                .outside(&result.common, &mut budget, usize::MAX)?
+                .outside(&result.common, &mut result.budget, usize::MAX)?
                 .ok_or(Error::Limit)?;
         }
         Ok(result)
@@ -178,7 +179,7 @@ fn search(
     source: &Covers,
     receiver: &Covers,
     slots: usize,
-    budget: &mut Budget,
+    mut budget: Budget,
     mut read: impl FnMut(OpId, &BTreeSet<Key>) -> Result<(Vertex, usize)>,
     mut answer: impl FnMut(&[OpId]) -> Result<Vec<bool>>,
 ) -> Result<Search> {
@@ -277,6 +278,7 @@ fn search(
         }
     }
     Ok(Search {
+        budget,
         common: known.into_iter().collect(),
         residual: Vec::new(),
         sent_heads,

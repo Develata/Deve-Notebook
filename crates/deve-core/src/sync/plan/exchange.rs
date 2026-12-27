@@ -43,7 +43,7 @@ impl<'a> Done<'a> {
         else {
             return Ok(None);
         };
-        let mut plan = Plan::new(self.source, self.receiver, batch.position);
+        let mut plan = Plan::new(self.source, self.receiver, batch.position, batch.budget);
         plan.skipped = batch.skipped;
         for offer in batch.slots {
             if !plan.push(Mode::Exact, offer) {

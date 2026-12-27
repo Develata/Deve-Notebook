@@ -5,6 +5,7 @@ use super::*;
 pub(super) struct Suffix {
     /// End of the final included row.
     pub position: DeliveryPosition,
+    pub budget: Budget,
     /// Supported admissions in delivery order.
     pub slots: Vec<Slot>,
     /// Unsupported versions anywhere in these rows.
@@ -32,6 +33,7 @@ impl Cut {
         budget.charge(4096)?;
         let mut batch = Suffix {
             position: at,
+            budget,
             slots: Vec::new(),
             skipped: BTreeSet::new(),
         };
@@ -56,7 +58,7 @@ impl Cut {
                     let rules = required(v.header(a.id)?)?.rules;
                     if receiver.supported_versions().binary_search(&rules).is_err() {
                         if !batch.skipped.contains(&rules) && !skipped.contains(&rules) {
-                            if budget.charge(128).is_err() {
+                            if batch.budget.charge(128).is_err() {
                                 limit = true;
                                 break;
                             }
@@ -70,7 +72,7 @@ impl Cut {
                     if !fits && batch.position != at {
                         break;
                     }
-                    if offer.bytes > self.limits.bytes || budget.charge(512).is_err() {
+                    if offer.bytes > self.limits.bytes || batch.budget.charge(512).is_err() {
                         limit = true;
                         break;
                     }

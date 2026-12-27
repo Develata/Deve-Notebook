@@ -17,7 +17,9 @@ fn inclusive_hint_limits() {
             },
         )
         .unwrap();
-        let hint = cut.hint(&Frontier::root()).unwrap();
+        let hint = cut
+            .hint(&Frontier::root(), &mut Budget::new(64 << 20))
+            .unwrap();
         if bitmap == 2 {
             assert!(cut.pending.is_none() && hint.is_none());
         } else {
@@ -56,14 +58,23 @@ fn map_sizes_salt_and_fallback() {
     let w = World::build();
     let (_dir, mut s) = create(Default::default());
     let zero = capture(&s, 2);
-    let empty = zero.hint(&Frontier::root()).unwrap().unwrap();
+    let empty = zero
+        .hint(&Frontier::root(), &mut Budget::new(64 << 20))
+        .unwrap()
+        .unwrap();
     assert!(empty.bits.is_empty() && !empty.contains(w.id("g1")));
     put(&mut s, &w, &["g1", "tX", "n3"]);
     let cut = capture(&s, 2);
-    let bloom = cut.hint(&Frontier::root()).unwrap().unwrap();
+    let bloom = cut
+        .hint(&Frontier::root(), &mut Budget::new(64 << 20))
+        .unwrap()
+        .unwrap();
     assert_ne!(
         bloom.salt,
-        cut.hint(&Frontier::root()).unwrap().unwrap().salt
+        cut.hint(&Frontier::root(), &mut Budget::new(64 << 20))
+            .unwrap()
+            .unwrap()
+            .salt
     );
     assert_eq!(bloom.bits.len(), 4);
     assert_eq!(bloom.exceptions.unwrap().len(), 2);
@@ -78,7 +89,9 @@ fn map_sizes_salt_and_fallback() {
     for bytes in [4, 3, 1] {
         limits.bitmap = bytes;
         let c = Cut::capture(&s.reader(), limits).unwrap();
-        let hint = c.hint(&Frontier::root()).unwrap();
+        let hint = c
+            .hint(&Frontier::root(), &mut Budget::new(64 << 20))
+            .unwrap();
         if bytes == 4 {
             assert!(hint.unwrap().exceptions.is_none());
         } else {
