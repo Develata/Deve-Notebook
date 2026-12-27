@@ -1,13 +1,14 @@
 //! Compare the shell's last taken tree to a separate read of the host.
 mod abandon;
 mod actions;
+mod follows;
 mod kill;
 mod namespace;
 mod recovery;
 use super::*;
 use common::{
     relay::{self, Fate, behind, method},
-    streams::read_tree,
+    streams::{HeldTree, read_tree},
 };
 use deve_client::{ClientError, Tree, TreeCommand as Action, TreeEntry, TreeEvent, TreeState};
 use std::{
@@ -33,14 +34,44 @@ async fn open(shell: &Shell) -> Tree {
 }
 
 async fn agrees(t: &Tree, p: &mut Peer) {
-    let expected = read_tree(p).await;
+    compare(t, &read_tree(p).await);
+}
+
+async fn converge(t: &mut Tree, expected: &HeldTree) {
+    take_until(t, |t| {
+        t.nodes().len() == expected.nodes.len()
+            && t.nodes().all(|n| {
+                expected
+                    .nodes
+                    .get(&n.id)
+                    .is_some_and(|(kind, parent, name)| {
+                        (*kind, *parent, name.as_str()) == (n.kind, n.parent, n.name.as_ref())
+                    })
+            })
+    })
+    .await;
+    compare(t, expected);
+}
+
+fn compare(t: &Tree, expected: &HeldTree) {
     let actual: BTreeMap<_, _> = t
         .nodes()
         .map(|n| (n.id, (n.kind, n.parent, n.name.to_string())))
         .collect();
     assert_eq!(actual, expected.nodes);
-    for (id, (_, parent, _)) in expected.nodes {
-        assert_eq!(t.children(parent).filter(|n| n.id == id).count(), 1);
+    use std::collections::BTreeSet;
+    for parent in [NodeId::ROOT, NodeId::TRASH]
+        .into_iter()
+        .chain(expected.nodes.keys().copied())
+    {
+        let ids = expected
+            .nodes
+            .iter()
+            .filter_map(|(id, (_, p, _))| (*p == parent).then_some(*id));
+        assert_eq!(
+            t.children(parent).map(|n| n.id).collect::<BTreeSet<_>>(),
+            ids.collect()
+        );
     }
 }
 

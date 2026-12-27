@@ -106,13 +106,7 @@ fn every_loss_checks_status_before_resend_and_resume() {
                     assert_eq!(relevant[0]["params"], relevant[2]["params"]);
                 }
                 let expected = read_tree(&mut p).await;
-                take_until(&mut t, |t| {
-                    t.nodes().len() == expected.nodes.len()
-                        && t.nodes().all(|n| {
-                            expected.nodes[&n.id] == (n.kind, n.parent, n.name.to_string())
-                        })
-                })
-                .await;
+                converge(&mut t, &expected).await;
             }
             agrees(&t, &mut p).await;
             assert_eq!(app.attempts(), 6);

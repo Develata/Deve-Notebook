@@ -8629,6 +8629,30 @@ mode = "automated"
 lane = "macos"
 
 [[flows]]
+id = "client_tree_follows"
+outcome = "Two clients and the CLI change the tree at the same time, and at rest each client's tree is that of view.get, the trash included."
+surface = "ipc"
+due = "6b-4"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "Two clients and the CLI change the tree at the same time, and at rest each client's tree is that of view.get, the trash included."
+covers = ["client_tree_follows", "stream.open", "view.get"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve::ipc_flows", test = "client::tree::follows::client_tree_follows" }]
+
+[[flows]]
+id = "client_tree_command_once"
+outcome = "A command of the tree whose answer was lost, because the host or the client was killed, has one effect, and the client tells its end after it is back."
+surface = "ipc"
+due = "6b-4"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "A command of the tree whose answer was lost, because the host or the client was killed, has one effect, and the client tells its end after it is back."
+covers = ["client_tree_command_once", "request.status", "view.get"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve::ipc_flows", test = "client::tree::kill::client_tree_command_once" }]
+
+[[flows]]
 id = "desktop_tree"
 outcome = "Create, rename, move, delete and put back work from the tree, and changes by others appear in it."
 surface = "desktop"

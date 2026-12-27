@@ -91,6 +91,8 @@ client_dependency_boundary required
 client_host_restart required
 client_portable_builds required
 client_slow_answer required
+client_tree_command_once required
+client_tree_follows required
 clippy_bench_engine required
 clippy_bench_wire required
 commands_step1_tests required
