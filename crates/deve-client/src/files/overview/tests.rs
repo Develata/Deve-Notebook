@@ -396,3 +396,33 @@ fn a_file_added_after_listing_is_included() {
     assert_eq!(page.documents[0].texts.len(), 2);
     sizes(&page, &files);
 }
+
+#[test]
+fn a_file_gone_between_equal_lists_is_retried() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    let [backup, refusal, command] = trio(&files, 1);
+    let names = Names::list(files.path()).unwrap();
+    let paths = [backup, refusal, command];
+    let bytes = paths.each_ref().map(|p| fs::read(p).unwrap());
+    for path in &paths {
+        fs::remove_file(path).unwrap();
+    }
+    let mut passes = 0;
+    let page = files
+        .recheck(names, || {
+            passes += 1;
+            if passes == 1 {
+                for (path, data) in paths.iter().zip(&bytes) {
+                    fs::write(path, data)?;
+                }
+            }
+            Names::list(files.path())
+        })
+        .unwrap();
+    assert_eq!(passes, 2);
+    assert!(page.unreadable.is_empty());
+    assert_eq!(page.documents.len(), 1);
+    assert_eq!(page.commands.len(), 1);
+    assert_eq!(page.rejected.len(), 1);
+}

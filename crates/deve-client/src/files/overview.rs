@@ -194,13 +194,27 @@ impl Files {
         self.overview_from(Names::list(self.path())?)
     }
 
-    fn overview_from(&self, mut names: Names) -> Result<Overview, FileError> {
+    fn overview_from(&self, names: Names) -> Result<Overview, FileError> {
+        self.recheck(names, || Names::list(self.path()))
+    }
+
+    fn recheck(
+        &self,
+        mut names: Names,
+        mut list: impl FnMut() -> io::Result<Names>,
+    ) -> Result<Overview, FileError> {
         // A takeover can retire several old names and then remove their
         // IDs from its successor while we read. Never mix the two scans.
         for _ in 0..4 {
             let overview = self.inspect(&names);
-            let now = Names::list(self.path())?;
-            if now == names {
+            let now = list()?;
+            // A file can disappear and come back under exactly the same name.
+            if now == names
+                && !overview
+                    .unreadable
+                    .iter()
+                    .any(|(_, e)| *e == io::ErrorKind::NotFound)
+            {
                 return Ok(overview);
             }
             names = now;

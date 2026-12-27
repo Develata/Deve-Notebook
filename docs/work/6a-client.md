@@ -262,7 +262,9 @@ and size information. It decodes one file at a time. The same rule as
 `saved` omits covered files, even when their intact successor is empty.
 The scan checks the names again after reading, so a concurrent takeover
 cannot offer both the retired files and a successor that has shed their
-IDs. Four changes in a row return `WouldBlock`. A later read can of course
+IDs. A file missing during the read counts as a change even if its name
+has returned at the next listing. Four changes in a row return `WouldBlock`.
+A later read can of course
 see a new version of a file.
 
 **Rejected records** (O3): one file per refused request, on the disk before `Refused` goes out, also with backups off (S2 §1.7). It holds the request's bytes and digest, the key, and the receipt with its whole detail, whose pages are written as they come. It stays until the user disposes of it: the crate lists the records and deletes one when the shell says so.
