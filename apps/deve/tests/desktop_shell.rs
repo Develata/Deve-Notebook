@@ -599,6 +599,7 @@ fn composition_survives_empty_mark_in_pause() {
         drop(host);
         until(&mut s, |_, m| m.contains("paused")).await;
         ime(&mut s, Call::Mark(String::new(), 0..0, None));
+        ime(&mut s, Call::Unmark);
         commit(&mut s, "你");
         commit(&mut s, "ignored");
         assert_eq!(s.refused().collect::<Vec<_>>(), ["你"]);
@@ -624,6 +625,33 @@ fn composition_survives_empty_mark_in_pause() {
         close(&mut s, t).await;
     })
 }
+#[test]
+fn empty_callbacks_leave_the_commit_open() {
+    run(async {
+        for call in [
+            Call::Insert(String::new(), None),
+            Call::Command("cancelOperation:".into()),
+            Call::Command("moveLeft:".into()),
+        ] {
+            let f = Fixture::initialized();
+            let host = f.start();
+            let (mut a, _) = host.client().await;
+            let (doc, _) = make_doc(&f, &mut a, "body").await;
+            let (mut s, t) = window(&f, doc);
+            until(&mut s, |_, m| m == "Saved").await;
+            mark(&mut s, "ni");
+            drop(a);
+            drop(host);
+            until(&mut s, |_, m| m.contains("paused")).await;
+            ime(&mut s, Call::Mark(String::new(), 0..0, None));
+            ime(&mut s, call.clone());
+            commit(&mut s, "你");
+            assert_eq!(s.refused().collect::<Vec<_>>(), ["你"], "{call:?}");
+            close(&mut s, t).await;
+        }
+    });
+}
+
 #[test]
 fn composition_too_large_to_put_stays_available() {
     run(async {

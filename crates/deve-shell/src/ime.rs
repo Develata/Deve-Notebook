@@ -226,6 +226,17 @@ impl Shell {
                     (self.input.composing.as_ref().unwrap().text != word).then_some(word);
             }
             Call::Insert(word, r) => {
+                // A cleared mark can precede the real commit in the same key.
+                // No empty callback should turn that commit into plain typing.
+                if word.is_empty()
+                    && self
+                        .input
+                        .composing
+                        .as_ref()
+                        .is_some_and(|f| f.marked().is_none())
+                {
+                    return Answer::Done;
+                }
                 if let Some(f) = self.input.composing.take() {
                     self.input.exact = None;
                     let valid = r.is_none_or(|r| f.query(&Call::Marked) == Answer::Range(r));
@@ -241,7 +252,7 @@ impl Shell {
                 }
             }
             Call::Unmark => {
-                if let Some(f) = self.input.composing.take() {
+                if let Some(f) = self.input.composing.take_if(|f| f.marked().is_some()) {
                     self.finish_mark(f);
                 }
             }
@@ -254,9 +265,10 @@ impl Shell {
                 {
                     return Answer::None;
                 }
-                self.input.composing = None;
                 if let Some(c) = selector(&name) {
+                    let cleared = self.input.composing.take();
                     self.handle(now, Event::Command(c));
+                    self.input.composing = cleared;
                 }
                 self.say();
                 return Answer::Done;
