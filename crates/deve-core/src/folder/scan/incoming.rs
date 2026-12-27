@@ -56,6 +56,25 @@ impl<F: Files> Pass<'_, F> {
         let necessary = self.walk.necessary(self.pairs);
         let mut owner = BTreeMap::new();
         for (i, entry) in self.walk.listing.entries.iter().enumerate() {
+            if self.walk.changing.contains(&i) {
+                // A first encounter may be at an unbound node's home.
+                // Do not publish an alias before we can compare the file.
+                let parent = match entry.parent {
+                    None => Some(Parent::Existing(NodeId::ROOT)),
+                    Some(index) => owner.get(&index).copied(),
+                };
+                if let Some(Parent::Existing(parent)) = parent
+                    && let Some(&id) = homes.get(&(parent, entry.name.clone(), entry.kind))
+                {
+                    self.report.busy.insert(id, self.walk.stats[i]);
+                }
+                continue;
+            }
+            if self.pairs.owner[i]
+                .is_some_and(|r| self.report.busy.contains_key(&self.recs[r].node))
+            {
+                continue;
+            }
             if !necessary.contains(&i) {
                 if let Some(code) = self.walk.unfit.get(&i) {
                     self.report
@@ -163,13 +182,7 @@ impl<F: Files> Pass<'_, F> {
     }
 
     pub(super) fn change(&self, node: NodeId, path: Option<&Path>) -> Result<Change> {
-        let snapshot = self.reader.folder(|v| {
-            Ok(Snapshot {
-                node,
-                record: v.get((self.id, node))?,
-                open: v.get((self.id, node))?,
-            })
-        })?;
+        let snapshot = Snapshot::at(self.reader, self.id, node)?;
         if matches!(snapshot.open, Some(Publish::Write { .. })) {
             return publish::restart::end_open(self.fs, snapshot, path, self.now);
         }
@@ -284,8 +297,19 @@ impl<F: Files> Pass<'_, F> {
         let mut pending: BTreeSet<_> = self.tree.live.clone();
         for (r, record) in self.recs.iter().enumerate() {
             let id = record.node;
+            let busy = self.report.busy.contains_key(&id);
+            // Carry the decision, not an observation, across a restart.
+            // In particular do not settle an open publish here.
+            if busy && self.folder.answer != Answer::None {
+                let mut change = Snapshot::at(self.reader, self.id, id)?.change();
+                if let Some(row) = &mut change.record {
+                    row.answer = self.folder.answer;
+                    self.plan.update(change, None, None);
+                }
+            }
             let path = self.catalog.path(&record.at).ok();
-            let missing = self.pairs.at[r].is_none();
+            // A busy file is still present in the ten-minute cohort.
+            let missing = !busy && self.pairs.at[r].is_none();
             if missing
                 && let Some(p) = &path
                 && self.walk.blocked(p)

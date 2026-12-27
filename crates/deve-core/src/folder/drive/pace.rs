@@ -119,6 +119,11 @@ impl Pace {
         Duration::from_millis(now.saturating_sub(seen.at))
     }
 
+    // A hash mismatch breaks quiet even within one timestamp tick.
+    pub fn disturbed(&mut self, doc: NodeId, stat: Stat, now: u64) {
+        self.seen.insert((doc, None), Seen { stat, at: now });
+    }
+
     pub fn settled(&mut self, doc: NodeId, old: Option<Token>) {
         self.seen.remove(&(doc, old));
     }
@@ -141,6 +146,22 @@ mod tests {
         clock.edit(id, 31_000);
         assert!(!clock.can_publish(id, 32_999));
         assert!(clock.can_publish(id, 33_000));
+    }
+
+    #[test]
+    fn a_hash_change_inside_one_tick_restarts_the_quiet_interval() {
+        use crate::folder::files::{Files, faults::Faults};
+        let fs = Faults::new();
+        let stat = fs.create(Path::new("a.md"), b"test", 0o600, None).unwrap();
+        let node = NodeId::from_u64(1);
+        let mut pace = Pace::default();
+        assert_eq!(pace.quiet(node, None, stat, 0), Duration::ZERO);
+        pace.disturbed(node, stat, 1_500);
+        assert_eq!(
+            pace.quiet(node, None, stat, 2_000),
+            Duration::from_millis(500)
+        );
+        assert_eq!(pace.quiet(node, None, stat, 3_500), Duration::from_secs(2));
     }
 
     #[test]

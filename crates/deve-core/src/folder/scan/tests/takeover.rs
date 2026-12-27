@@ -518,3 +518,61 @@ fn removing_the_directory_of_an_ignored_file_does_not_thaw_its_record() {
     assert!(!root.join("top").exists());
     assert_eq!(read(&e, ignored), "ignored");
 }
+
+#[test]
+fn a_busy_first_publish_still_has_its_answer_after_a_second_crash() {
+    use crate::folder::jobs;
+    let (_store, mut e, _) = fixture();
+    let first = disk();
+    let mut active = Bound::attach(&first, &mut e, |_| {}).unwrap();
+    put(&first, "a.md", "main");
+    names(&mut active, &mut e, NOW);
+    let a = id(&e, "a.md");
+    take(&mut active, &mut e, a);
+    drop(active);
+    jobs::detach(&mut e).unwrap();
+    let fs = disk();
+    let root = fs.location().unwrap();
+    let mut active = Bound::attach(&fs, &mut e, |_| {}).unwrap();
+    // A busy file at the place chosen for an unbound node must
+    // not produce an alias. No observations for the new node yet.
+    put(&fs, "a.md", "unknown");
+    let path = root.join("a.md");
+    fs.before_read(Path::new("a.md"), move |_| fs::write(path, "main").unwrap());
+    let mut report = names(&mut active, &mut e, NOW + 1);
+    assert!(
+        active
+            .project_names(&mut e, &mut report, Some(NOW + 1))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(catalog(&active, &e).rows.is_empty());
+    fs::remove_file(root.join("a.md")).unwrap();
+    let mut report = names(&mut active, &mut e, NOW + 2);
+    let target = active
+        .project_names(&mut e, &mut report, Some(NOW + 2))
+        .unwrap()
+        .pop()
+        .unwrap();
+    super::renames::interrupt(&fs, 3, || install(&mut active, &mut e, target, NOW + 2));
+    assert_eq!(fs::read(root.join("a.md")).unwrap(), b"main");
+    drop(active);
+    let mut active = Bound::start(&fs, &mut e, |_| {}).unwrap();
+    answer(&mut active, &mut e, Answer::Notebook);
+    let path = root.join("a.md");
+    fs.before_read(Path::new("a.md"), move |_| {
+        fs::write(path, "local change").unwrap()
+    });
+    let report = names(&mut active, &mut e, NOW + 3);
+    assert!(report.busy.contains_key(&a));
+    assert!(catalog(&active, &e).opens.contains_key(&a));
+    assert_eq!(active.row.answer, Answer::Notebook);
+    drop(active);
+    let mut active = Bound::start(&fs, &mut e, |_| {}).unwrap();
+    names(&mut active, &mut e, NOW + 4_000);
+    assert_eq!(record(&active, &e, a).answer, Answer::Notebook);
+    assert_eq!(active.row.answer, Answer::None);
+    take(&mut active, &mut e, a);
+    assert_eq!(read(&e, a), "main");
+    assert_eq!(e.store.table_rows("folder_candidates").unwrap().len(), 1);
+}

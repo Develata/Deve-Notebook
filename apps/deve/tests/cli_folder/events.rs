@@ -339,3 +339,47 @@ fn without_a_wall_clock_only_an_unlimited_editor_grant_can_take_in_a_save() {
         stop(host);
     }
 }
+
+#[test]
+fn a_changing_new_file_waits_while_a_stable_import_and_an_edit_finish() {
+    let f = folder();
+    let host = root(&f);
+    create(&f, "/b.md");
+    scan(&f);
+    stop(host);
+    let mut worker = Child::start(&f, "miss");
+    worker.hear("scan 0");
+    let busy = f.base.path().join("busy");
+    fs::write(notes(&f).join("a.md"), "busy").unwrap();
+    fs::write(notes(&f).join("c.md"), "quiet").unwrap();
+    fs::write(&busy, []).unwrap();
+    edit(&f, "/b.md", 0, 0, "safe");
+    let pending = request(&f, true);
+    worker.hear("scan 0");
+    worker.tick(2_000);
+    worker.hear("scan 2000");
+    both(&f, "b.md", "safe");
+    both(&f, "c.md", "quiet");
+    let (exit, out, err) = said(ask(&f, &["tree", "resolve"], &["--path", "/a.md"]));
+    assert_eq!(exit, 1, "unstable name already admitted: {out} {err}");
+    assert!(err.contains("PathNotFound"), "{err}");
+    fs::remove_file(busy).unwrap();
+    let saved = fs::read_to_string(notes(&f).join("a.md")).unwrap();
+    assert!(saved.starts_with("busyxx"));
+    worker.tick(5_000);
+    worker.hear("scan 5000");
+    // If an intervening commit prompted the first quiet look
+    // early, the scan may finish before the last tick.
+    worker.tick(7_000);
+    complete(pending);
+    drop(worker);
+    let host = root(&f);
+    scan(&f);
+    both(&f, "a.md", &saved);
+    both(&f, "b.md", "safe");
+    both(&f, "c.md", "quiet");
+    authors(&f, "/a.md", 0, 1);
+    authors(&f, "/b.md", 1, 0);
+    authors(&f, "/c.md", 0, 1);
+    stop(host);
+}

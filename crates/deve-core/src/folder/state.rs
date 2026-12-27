@@ -15,7 +15,11 @@ pub(super) struct Snapshot {
 
 impl Snapshot {
     pub fn read(writer: &impl Writer, id: Token, node: NodeId) -> Result<Self> {
-        Ok(writer.reader().folder(|view| {
+        Self::at(writer.reader(), id, node)
+    }
+
+    pub fn at(reader: &store::Reader, id: Token, node: NodeId) -> Result<Self> {
+        Ok(reader.folder(|view| {
             Ok(Self {
                 node,
                 record: view.get((id, node))?,

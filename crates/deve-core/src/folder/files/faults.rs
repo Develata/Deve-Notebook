@@ -23,11 +23,12 @@ pub(in crate::folder) struct Power {
     pub bytes: Bytes,
 }
 
-type BeforeRename = (PathBuf, Box<dyn FnOnce(&Disk)>);
+type Before = RefCell<Option<(PathBuf, Box<dyn FnOnce(&Disk)>)>>;
 
 pub(in crate::folder) struct Faults {
     pub cannot_ask: bool,
-    before_rename: RefCell<Option<BeforeRename>>,
+    before_rename: Before,
+    before_read: Before,
     pub at_transfer: RefCell<Option<Box<dyn FnMut()>>>,
     pub opened: Cell<Option<bool>>,
     pub space: Cell<Option<(bool, u64)>>,
@@ -79,6 +80,7 @@ impl Faults {
             locks_both: false,
             cannot_ask: false,
             before_rename: Default::default(),
+            before_read: Default::default(),
             at_transfer: Default::default(),
             opened: Default::default(),
             space: Default::default(),
@@ -131,6 +133,18 @@ impl Faults {
     pub fn before_rename(&self, path: &Path, work: impl FnOnce(&Disk) + 'static) {
         self.before_rename
             .replace(Some((path.to_owned(), Box::new(work))));
+    }
+
+    pub fn before_read(&self, path: &Path, work: impl FnOnce(&Disk) + 'static) {
+        self.before_read
+            .replace(Some((path.to_owned(), Box::new(work))));
+    }
+
+    fn before(&self, hook: &Before, path: &Path) {
+        if hook.borrow().as_ref().is_some_and(|(at, _)| at == path) {
+            let (_, run) = hook.take().unwrap();
+            run(&self.disk);
+        }
     }
 
     fn undo(&self, paths: &[&Path], action: Undo) {
@@ -284,7 +298,10 @@ impl Files for Faults {
         self.call("fingerprint", p, || self.disk.fingerprint(p))
     }
     fn read(&self, p: &Path, limit: usize) -> io::Result<(Stat, Vec<u8>)> {
-        self.call("read", p, || self.disk.read(p, limit))
+        self.call("read", p, || {
+            self.before(&self.before_read, p);
+            self.disk.read(p, limit)
+        })
     }
     fn mkdir(&self, p: &Path, mode: u32) -> io::Result<()> {
         self.call("mkdir", p, || {
@@ -316,15 +333,7 @@ impl Files for Faults {
             },
             b,
             || {
-                if self
-                    .before_rename
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|(at, _)| at == b)
-                {
-                    let (_, run) = self.before_rename.take().unwrap();
-                    run(&self.disk);
-                }
+                self.before(&self.before_rename, b);
                 let saved = if how == Move::Run {
                     self.copy(b).ok()
                 } else {

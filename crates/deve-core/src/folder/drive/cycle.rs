@@ -58,7 +58,15 @@ impl<F: Files, W: Writer> Cycle<'_, '_, F, W> {
         self.plan.pace.wake = None;
         let waiting = std::mem::take(&mut self.plan.waiting);
         let now = self.time.now;
-        self.plan.revisit = report.deferred;
+        self.plan.revisit = report.deferred || report.revisit;
+        if report.revisit {
+            self.plan.pace.wait(now.saturating_add(1_000));
+        }
+        for (&node, &seen) in &report.busy {
+            self.plan.waiting.insert(node, self.time.wall);
+            self.plan.recent.insert(node);
+            self.plan.pace.disturbed(node, seen, now);
+        }
         if report.deferred {
             self.plan.pace.wait(now);
             return Ok(());
@@ -83,7 +91,7 @@ impl<F: Files, W: Writer> Cycle<'_, '_, F, W> {
             }
         }
         for (&node, names) in inventory.documents() {
-            if report.problems.contains_key(&node) {
+            if report.stopped(node) {
                 continue;
             }
             for &name in names {
@@ -124,9 +132,8 @@ impl<F: Files, W: Writer> Cycle<'_, '_, F, W> {
             }
         }
         for &id in &report.missing {
-            let remaining = files
-                .rows
-                .get(&id)
+            let row = files.rows.get(&id);
+            let remaining = row
                 .and_then(|r| r.missing)
                 .zip(self.time.wall)
                 .map_or(10_000, |(at, wall)| {
@@ -134,12 +141,7 @@ impl<F: Files, W: Writer> Cycle<'_, '_, F, W> {
                 });
             // Once a directory's own interval has elapsed its live
             // children decide. An ignored child can stay forever.
-            if remaining == 0
-                && files
-                    .rows
-                    .get(&id)
-                    .is_some_and(|row| row.kind == deve_model::NodeKind::Dir)
-            {
+            if remaining == 0 && row.is_some_and(|r| r.kind == deve_model::NodeKind::Dir) {
                 continue;
             }
             self.plan.waiting.insert(id, self.time.wall);

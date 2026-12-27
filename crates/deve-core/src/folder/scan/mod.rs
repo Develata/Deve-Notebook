@@ -56,6 +56,8 @@ pub(super) struct Report {
     pub system: BTreeMap<NodeId, i32>,
     pub blocked: BTreeMap<PathBuf, Code>,
     pub recent: BTreeSet<NodeId>,
+    pub busy: BTreeMap<NodeId, Stat>,
+    pub revisit: bool,
     pub missing: BTreeSet<NodeId>,
     pub fill: BTreeSet<NodeId>,
     pub deferred: bool,
@@ -90,8 +92,8 @@ impl Report {
         self.problems.insert(node, error.code());
         Ok(())
     }
-    fn stopped(&self, node: NodeId) -> bool {
-        self.problems.contains_key(&node)
+    pub(super) fn stopped(&self, node: NodeId) -> bool {
+        self.problems.contains_key(&node) || self.busy.contains_key(&node)
     }
 }
 
@@ -115,40 +117,50 @@ impl<F: Files> Bound<'_, F> {
         let mut first = input.walk(self.fs)?;
         #[cfg(feature = "testkit")]
         crate::folder::probe::at("BetweenLooks")?;
-        let second = input.walk(self.fs)?;
+        let mut second = input.walk(self.fs)?;
         if first.blocked != second.blocked || first.paths != second.paths {
             return Err(Error::Stale);
         }
-        // Both passes must agree on names and directory times. A
-        // write in place is not a name change. Only use the later
-        // hash when the same single-link file is at its recorded
-        // home throughout, with no open transfer. Intake still
-        // requires two quiet seconds and a fresh look before use.
+        // A write in place is not a name change. Reserve the slot but
+        // use neither observation for a decision by text. A different
+        // entry, identity or directory time still invalidates the pair.
         for (i, (a, b)) in first.stats.iter().zip(&second.stats).enumerate() {
             let entry = &mut first.listing.entries[i];
-            let next = &second.listing.entries[i];
-            if a == b && entry.hash == next.hash {
+            let next = &mut second.listing.entries[i];
+            if a == b
+                && entry.hash == next.hash
+                && !first.changing.contains(&i)
+                && !second.changing.contains(&i)
+            {
                 continue;
             }
-            let id = input.at.get(&second.paths[i]).ok_or(Error::Stale)?;
-            let info = &catalog.rows[id];
-            if entry.kind != NodeKind::Doc
-                || info.kind != NodeKind::Doc
-                || info.file != a.id
-                || info.file != b.id
-                || a.links != 1
-                || b.links != 1
-                || catalog.opens.contains_key(id)
-            {
+            if entry.kind != NodeKind::Doc || next.kind != NodeKind::Doc || a.id != b.id {
                 return Err(Error::Stale);
             }
-            entry.hash = next.hash;
+            entry.hash = None;
+            next.hash = None;
+            second.changing.insert(i);
+            second.unfit.insert(i, Code::FolderIo);
         }
         let recs = catalog.records(&input.frozen);
         let pairs = first
             .listing
             .pair(&second.listing, &recs, self.row.identity)
             .ok_or(Error::Stale)?;
+        report.revisit = !second.changing.is_empty();
+        for &i in &second.changing {
+            if let Some(r) = pairs.owner[i] {
+                report.busy.insert(recs[r].node, second.stats[i]);
+            }
+            // Without reliable identities a second file with the
+            // previous text could otherwise steal this record while
+            // the evidence at its home is incomplete.
+            if !self.row.identity
+                && let Some(&node) = input.at.get(&second.paths[i])
+            {
+                report.busy.insert(node, second.stats[i]);
+            }
+        }
         Ok((second, recs, pairs))
     }
 
@@ -205,7 +217,14 @@ impl<F: Files> Bound<'_, F> {
                     && !tree.live.contains(&r.node)
                     && pairs.at[i].is_some()
             });
+        // A first publish can have a public file but no record yet.
+        // Only the folder can remember its answer through that gap.
+        let unrecorded = report
+            .busy
+            .keys()
+            .any(|id| catalog.opens.contains_key(id) && !catalog.rows.contains_key(id));
         let answer = if portion.keep_answer
+            || unrecorded
             || retiring
             || (self.row.answer != Answer::None
                 && catalog.awaiting_answer(self, writer, options.now)?)

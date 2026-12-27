@@ -231,3 +231,193 @@ fn preview_after_restore_is_read_only_and_counts_only_recorded_files() {
     )));
     assert_eq!(active.row.halt, Some(Halt::Restored));
 }
+
+#[test]
+fn a_change_during_a_read_defers_only_that_file_in_both_pairing_modes() {
+    for identity in [false, true] {
+        for tracked in [false, true] {
+            let (_dir, mut e, _) = fixture();
+            let fs = disk();
+            let root = fs.location().unwrap();
+            let mut active = Bound::attach(&fs, &mut e, |_| {}).unwrap();
+            let mut row = active.row.clone();
+            row.identity = identity;
+            active.set(&mut e, row).unwrap();
+            put(&fs, "a.md", "first");
+            let original = tracked.then(|| {
+                names(&mut active, &mut e, NOW);
+                let doc = id(&e, "a.md");
+                take(&mut active, &mut e, doc);
+                doc
+            });
+            put(&fs, "c.md", "another save");
+            fs.before_read(Path::new("a.md"), move |_| {
+                fs::write(root.join("a.md"), "second").unwrap();
+            });
+            let mut report = scan(&mut active, &mut e, NOW + 1, 100).unwrap();
+            assert!(report.problems.is_empty(), "{:?}", report.problems);
+            let c = id(&e, "c.md");
+            take(&mut active, &mut e, c);
+            assert_eq!(read(&e, c), "another save");
+            let targets = active
+                .project_names(&mut e, &mut report, Some(NOW + 1))
+                .unwrap();
+            assert_eq!(targets.len(), 1);
+            assert_eq!(targets[0].node, c);
+            if let Some(a) = original {
+                assert_eq!(read(&e, a), "first");
+                assert_eq!(
+                    record(&active, &e, a).doc.unwrap().observed,
+                    Fingerprint::of(b"first")
+                );
+            } else {
+                assert_eq!(tree(&e).live, BTreeSet::from([c]));
+            }
+            names(&mut active, &mut e, NOW + 3_000);
+            let a = id(&e, "a.md");
+            assert!(original.is_none_or(|o| o == a));
+            take(&mut active, &mut e, a);
+            assert_eq!(read(&e, a), "second");
+            assert_eq!(tree(&e).live.len(), 2);
+        }
+    }
+}
+
+#[test]
+fn an_unstable_home_without_identity_cannot_be_reassigned_by_a_matching_text() {
+    let (_dir, mut e, _) = fixture();
+    let fs = disk();
+    let root = fs.location().unwrap();
+    let mut active = Bound::attach(&fs, &mut e, |_| {}).unwrap();
+    let mut row = active.row.clone();
+    row.identity = false;
+    active.set(&mut e, row).unwrap();
+    put(&fs, "a.md", "same");
+    names(&mut active, &mut e, NOW);
+    let a = id(&e, "a.md");
+    take(&mut active, &mut e, a);
+    put(&fs, "copy.md", "same");
+    put(&fs, "free.md", "independent");
+    fs.before_read(Path::new("a.md"), move |_| {
+        fs::write(root.join("a.md"), "changing").unwrap();
+    });
+    let before = record(&active, &e, a);
+    let report = scan(&mut active, &mut e, NOW + 1, 100).unwrap();
+    assert!(report.problems.is_empty());
+    assert_eq!(record(&active, &e, a), before);
+    assert_eq!(tree(&e).nodes[&a].at.name, "a.md");
+    assert_eq!(tree(&e).live, BTreeSet::from([a, id(&e, "free.md")]));
+    put(&fs, "a.md", "same");
+    names(&mut active, &mut e, NOW + 3000);
+    assert_eq!(id(&e, "a.md"), a);
+    assert_ne!(id(&e, "copy.md"), a);
+    assert_eq!(tree(&e).live.len(), 3);
+}
+
+#[test]
+fn a_busy_file_cannot_turn_two_absences_out_of_three_into_a_missing_folder() {
+    let (_dir, mut e, _) = fixture();
+    let fs = disk();
+    let mut active = Bound::attach(&fs, &mut e, |_| {}).unwrap();
+    let root = fs.location().unwrap();
+    for path in ["a.md", "b.md", "c.md"] {
+        put(&fs, path, path);
+    }
+    names(&mut active, &mut e, NOW);
+    for path in ["a.md", "b.md", "c.md"] {
+        let node = id(&e, path);
+        take(&mut active, &mut e, node);
+    }
+    for name in ["b.md", "c.md"] {
+        fs::remove_file(root.join(name)).unwrap();
+    }
+    let a = id(&e, "a.md");
+    for n in [0, 11_000] {
+        let path = root.join("a.md");
+        fs.before_read(Path::new("a.md"), move |_| {
+            fs::write(path, format!("changed at {n}")).unwrap()
+        });
+        let report = names(&mut active, &mut e, NOW + WINDOW + n);
+        assert!(report.busy.contains_key(&a));
+        assert!(active.row.halt.is_none());
+    }
+    assert_eq!(tree(&e).live, BTreeSet::from([a]));
+    names(&mut active, &mut e, NOW + WINDOW + 15_000);
+    take(&mut active, &mut e, a);
+    assert_eq!(read(&e, a), "changed at 11000");
+}
+
+#[test]
+fn a_busy_file_does_not_lose_the_restore_decision_over_a_restart() {
+    use deve_ledger::store::folder::{Candidate, Reason};
+    let (_dir, mut e, _) = fixture();
+    let fs = disk();
+    let root = fs.location().unwrap();
+    let mut active = Bound::attach(&fs, &mut e, |_| {}).unwrap();
+    put(&fs, "a.md", "main");
+    names(&mut active, &mut e, NOW);
+    let a = id(&e, "a.md");
+    take(&mut active, &mut e, a);
+    answer(&mut active, &mut e, Answer::Notebook);
+    let path = root.join("a.md");
+    fs.before_read(Path::new("a.md"), move |_| {
+        fs::write(path, "restored file").unwrap()
+    });
+    let report = names(&mut active, &mut e, NOW + 1);
+    assert!(report.busy.contains_key(&a));
+    drop(active);
+    let mut active = Bound::start(&fs, &mut e, |_| {}).unwrap();
+    names(&mut active, &mut e, NOW + 3_000);
+    assert_eq!(record(&active, &e, a).answer, Answer::Notebook);
+    let saved = intake::Saved {
+        node: a,
+        old: None,
+        path: "a.md".into(),
+        seen: fs.stat(Path::new("a.md")).unwrap(),
+        quiet: Duration::from_secs(3),
+    };
+    let result = active
+        .take_save(&mut e, &root, &saved, intake::Limits::default())
+        .unwrap();
+    let intake::Taken::Asked(branch) = result else {
+        panic!("{result:?}")
+    };
+    let candidate = e
+        .reader()
+        .folder(|v| v.get::<Candidate>(branch))
+        .unwrap()
+        .unwrap();
+    assert_eq!(candidate.reason, Reason::Restored);
+    assert_eq!(read(&e, a), "main");
+    assert_eq!(record(&active, &e, a).answer, Answer::None);
+}
+
+#[test]
+fn the_other_199_files_can_enter_before_the_last_file_settles() {
+    let (_dir, mut e, _) = fixture();
+    let fs = disk();
+    let mut active = Bound::attach(&fs, &mut e, |_| {}).unwrap();
+    for i in 0..200 {
+        put(&fs, &format!("{i}.md"), "unchanged");
+    }
+    for i in 1..=3 {
+        let path = fs.location().unwrap().join("0.md");
+        fs.before_read(Path::new("0.md"), move |_| {
+            fs::write(path, "changing".repeat(i as usize)).unwrap()
+        });
+        let report = names(&mut active, &mut e, NOW + i);
+        assert!(report.revisit);
+        assert_eq!(tree(&e).live.len(), 199);
+    }
+    let still = id(&e, "199.md");
+    take(&mut active, &mut e, still);
+    assert_eq!(read(&e, still), "unchanged");
+    drop(active);
+    let mut active = Bound::start(&fs, &mut e, |_| {}).unwrap();
+    names(&mut active, &mut e, NOW + 5_000);
+    let last = id(&e, "0.md");
+    assert_eq!(tree(&e).live.len(), 200);
+    take(&mut active, &mut e, last);
+    assert_eq!(read(&e, last), "changingchangingchanging");
+    assert_eq!(id(&e, "199.md"), still);
+}

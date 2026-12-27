@@ -27,6 +27,7 @@ pub(super) struct Walk {
     pub stats: Vec<Stat>,
     pub blocked: BTreeMap<PathBuf, Code>,
     pub unfit: BTreeMap<usize, Code>,
+    pub changing: BTreeSet<usize>,
     pub recent: BTreeSet<NodeId>,
 }
 
@@ -120,9 +121,23 @@ impl Input<'_> {
                                     }
                                     Some(Fingerprint::of(&bytes).hash)
                                 }
+                                Err(e)
+                                    if !matches!(
+                                        e.kind(),
+                                        std::io::ErrorKind::WouldBlock
+                                            | std::io::ErrorKind::NotFound
+                                            | std::io::ErrorKind::FileTooLarge
+                                    ) =>
+                                {
+                                    out.unfit.insert(index, Code::FolderIo);
+                                    None
+                                }
                                 _ => {
-                                    out.blocked.insert(path, Code::FolderIo);
-                                    continue;
+                                    // Preserve the name and identity. A writer
+                                    // can change the attributes before or
+                                    // during the bounded read.
+                                    out.changing.insert(index);
+                                    None
                                 }
                             }
                         };
@@ -159,6 +174,9 @@ impl Walk {
     pub fn necessary(&self, pairs: &names::Pairs) -> BTreeSet<usize> {
         let mut keep = BTreeSet::new();
         for (i, entry) in self.listing.entries.iter().enumerate().rev() {
+            if self.changing.contains(&i) {
+                continue;
+            }
             if pairs.owner[i].is_some()
                 || keep.contains(&i)
                 || (entry.kind == NodeKind::Doc && !self.unfit.contains_key(&i))
