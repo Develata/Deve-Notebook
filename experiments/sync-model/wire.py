@@ -4,13 +4,14 @@ import json
 
 from turns import MESSAGE, PAGE, PART, max_payload, base64_size
 from live import Window
+from exchange import Stop
 
 
 def blob(n):
     return base64.b64encode(bytes(n)).decode()
 
 
-def emit(method, **fields):
+def encode(method, **fields):
     params = dict(binding="01" * 32)
     if method not in ("Stop", "Abort"):
         params.update(lane="dialler")
@@ -19,17 +20,29 @@ def emit(method, **fields):
     params.update(fields)
     text = json.dumps(dict(jsonrpc="2.0", method=method, params=params), separators=(",", ":"))
     assert len(text) <= max_payload() == 108632 <= MESSAGE
-    print(text)
+    return text.encode('ascii')
+
+
+def emit(method, **fields):
+    print(encode(method, **fields).decode('ascii'))
 
 
 def course():
     # Reference the same byte rule for a W-byte page expanded by base64.
     window = Window(PAGE)
+    delayed = Window(PAGE)
     for i in range(PAGE // PART):
-        m = window.send(bytes(base64_size(PART) + 220))
+        data = encode("Part", m=str(i + 1), page="0", index=str(i), bytes=blob(PART))
+        assert base64_size(PART) < len(data) <= base64_size(PART) + 4096
+        try:
+            delayed.send(data)
+        except Stop:
+            assert i >= 23
+        m = window.send(data)
         window.consume(m)
         window.consume(m)
         assert window.used == 0 and i + 1 == m
+    assert window.sent == 32 and delayed.sent == 23
 
 
 if __name__ == "__main__":

@@ -341,6 +341,14 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
         let b = 1 - a;
         if !lanes[a][k].send(by, push).unwrap() {
             assert!(fill);
+            // The independent turns.py/live.py course in wire.py fits 23 full parts.
+            assert!(matches!(
+                push,
+                Push::Data {
+                    body: Part { index: 23, .. },
+                    ..
+                }
+            ));
             blocked[k] = true;
             stalled[k] = true;
             // With credit delayed until Recorded, neither W-byte page can finish.
