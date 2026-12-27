@@ -433,6 +433,20 @@ struct Cut {
     sizes: Vec<(u32, f32)>,
 }
 
+/// The distance of the tab stops: four blanks.
+pub(crate) fn tab(fonts: &Fonts, wanted: WantedId, font: &Type) -> f32 {
+    4.0 * fonts.blank(wanted).max(0.1) * font.size
+}
+
+/// The baseline of a line of text alone, from the upper edge of the line, and how
+/// far the text reaches above and below it. The text stands in the middle.
+pub(crate) fn baseline(fonts: &Fonts, wanted: WantedId, font: &Type) -> (Units, [f32; 2]) {
+    let (ascent, descent) = fonts.extent(wanted);
+    let (ascent, descent) = (ascent * font.size, descent * font.size);
+    let above = units(ascent + (font.line - ascent - descent) / 2.0);
+    (above, [ascent, descent])
+}
+
 struct Setter<'a> {
     fonts: &'a mut Fonts,
     area: &'a Area<'a>,
@@ -664,11 +678,10 @@ impl Setter<'_> {
         }
     }
 
-    /// The distance of the tab stops: four blanks.
     fn tab(&mut self) -> f32 {
         let base = self.base.clone();
         let wanted = self.wanted(&base, Style::default());
-        4.0 * self.fonts.blank(wanted).max(0.1) * base.size
+        tab(self.fonts, wanted, &base)
     }
 
     /// Sets the text of a unit.
@@ -806,12 +819,8 @@ impl Setter<'_> {
     fn line(&mut self, formulas: (f32, f32)) {
         let base = self.base.clone();
         let wanted = self.wanted(&base, Style::default());
-        let (ascent, descent) = self.fonts.extent(wanted);
-        let (ascent, descent) = (ascent * base.size, descent * base.size);
-        // The text stands in the middle of its line.
-        let line = units(base.line);
-        let above = units(ascent + (base.line - ascent - descent) / 2.0);
-        let below = line - above;
+        let (above, [ascent, descent]) = baseline(self.fonts, wanted, &base);
+        let below = units(base.line) - above;
         let space = self.area.metrics().space.get();
         let reach = |formula: f32| match formula > 0.0 {
             true => units(formula + space),

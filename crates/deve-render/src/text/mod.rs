@@ -233,4 +233,52 @@ impl Shaped {
         let rows = rows::fill(shaped, room.width, beside, room.tab);
         rows::place(shaped, &rows, beside, room, out);
     }
+
+    /// Adds the unit to `out` as one row that begins at 0, and gives the width of
+    /// all of it and the width of the row, both without the blanks at the end.
+    ///
+    /// What is wider than `width` is cut between two clusters, and `mark` stands
+    /// behind it, as a row of its own in `out`. If there is no room for the mark
+    /// either, there is no row. O(clusters), as for [`Shaped::place`].
+    pub fn place_in_one(
+        mut self,
+        width: f32,
+        tab: f32,
+        mark: impl FnOnce() -> Self,
+        out: &mut Sheet,
+    ) -> [f32; 2] {
+        let from = |left| Space {
+            at: 0,
+            left,
+            width: f32::INFINITY,
+            align: Align::Left,
+            tab,
+            hang: 0,
+            beside: 0.0,
+            behind: 0.0,
+        };
+        let shaped = &mut self.0;
+        let all = rows::fill(shaped, f32::INFINITY, 0.0, tab);
+        let whole = all[0].width;
+        if whole <= width {
+            rows::place(shaped, &all, 0.0, &from(0.0), out);
+            return [whole, whole];
+        }
+        let mark = mark();
+        let end = rows::up_to(&mark.0, u32::MAX, tab);
+        if end > width {
+            return [whole, 0.0];
+        }
+        let part = rows::before(shaped, end, width);
+        let drawn = part.width + end;
+        // The mark has the direction of the unit, and nothing has a lower level.
+        // So it stands at the outer end, whatever is before it.
+        let (left, behind) = match shaped.rtl {
+            true => (end, 0.0),
+            false => (0.0, part.width),
+        };
+        rows::place(shaped, &[part], 0.0, &from(left), out);
+        mark.place(&from(behind), out);
+        [whole, drawn]
+    }
 }

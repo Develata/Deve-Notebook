@@ -484,6 +484,12 @@ impl Fonts {
     pub(crate) fn work(&self) -> Work {
         self.work
     }
+
+    /// How many kinds of text are known.
+    #[cfg(test)]
+    pub(crate) fn kinds(&self) -> usize {
+        self.wanted.len()
+    }
 }
 
 /// The glyph that a font has for `c`, if it has one.

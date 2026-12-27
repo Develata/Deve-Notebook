@@ -1,7 +1,7 @@
 # Phase 6a: `deve-render`
 
 - **Phase:** 6a, the library half that D112 starts beside the main line. The other half is `deve-editor` (`6a-editor.md`).
-- **Status:** R1 through R8 are built on the integration branch. At `39e691bb9` all 13 heavy library checks passed in release on Linux arm64. The [R1 record](#tests-of-r1) gives the workload and memory conditions. Two other ignored functions write tables and pictures for review. The app checks and phase acceptance remain open. D127 accepts the interface. The final code review covers the interface and subsequent repairs together. The first two reviews took place on 2026-12-25.
+- **Status:** R1 through R8 are built on the integration branch. At `39e691bb9` all 13 heavy library checks passed in release on Linux arm64. The [R1 record](#tests-of-r1) gives the workload and memory conditions. Two other ignored functions write tables and pictures for review. The app checks and phase acceptance remain open. [L1](#l1-a-line-outside-of-a-document) was added on 2026-12-27 and has had no review yet. D127 accepts the interface. The final code review covers the interface and subsequent repairs together. The first two reviews took place on 2026-12-25.
   - Codex on `ecb8b36c9`: 18 blockers, eight of them in the interface.
   - Two fresh Opus agents on `03e086ce5`, one for the interface and one for the code. The one for the interface found two blockers, the one for the code four (a panic, the end of a comment, `\providecommand`, unfinished definitions). Each of the four failed a new test first. All findings are taken in below, but for one that is a known limit now. **This was no cross-model review:** the agents are of the same model family as the author. Codex's safety filter had stopped its run after nine minutes, without a report.
 - **Decided before this spec,** and cited here, not restated: ADR 0020 (the stack), ADR 0021 with D82 to D84 (live rendering, tables, previews, partial math), ADR 0022 §4 to §6 (dialect, activation, edits), ADR 0023 (platform conventions), ADR 0026 (the boundary, one layout, batched calls), D21 (math delimiters), D60 (pages), D66 (clicks and Backspace on a formula, late results), D68 (no measurement before 6a's acceptance), D87 (LaTeX is the reference), D127 (what this crate draws, and with what).
@@ -25,6 +25,7 @@ Markdown and math become a laid-out, drawable, queryable page of text. The crate
 | R6 | Pages: breaking, reflow, the arrangement of pages | R3 |
 | R7 | Syntax commands that need the parse: delimiter conversion, `set_checked`, list continuation | R1; built after R3 |
 | R8 | Equation numbers through the document, `\label`, `\ref` and `\eqref` (D127) | R2, R3; built after R3 and before R5 |
+| L1 | A line of text outside of a document, for the desktop shell ([6b-4](6b.md#what-other-crates-lack), D152) | R3, R4 |
 
 R7 is in none of the parts of the brief. ADR 0022 puts it here ("Syntax-aware commands compute their edits in `deve-render` with comrak"), so it is named. It adds one output shape to the interface, an edit list against a revision. The Enter *primitive* of ADR 0022 §2 needs no parse and belongs to `deve-editor`.
 
@@ -461,6 +462,30 @@ What the host adds between the layers needs no clip, since `rects` are inside of
 
 `raster::draw(&DisplayList, &mut Resources, Target)` paints a layer with tiny-skia into the host's `&mut [u8]`. A host with its own painter reads the arrays instead.
 
+### A line outside of a document
+
+```rust
+impl Label {                                                             // Clone, Send
+    pub fn new(text: &str, font: &Type, width: Length, res: &mut Resources) -> Self;
+    pub fn natural_width(&self) -> f32;       // if nothing were cut
+    pub fn width(&self) -> f32;               // never more than was asked
+    pub fn baseline(&self) -> f32;            // down from the upper edge of the line
+    pub fn height(&self) -> f32;              // the line of its Type
+    pub fn is_cut(&self) -> bool;
+}
+pub fn raster::label(label: &Label, at: Point, color: Color, res: &mut Resources, target: Target<'_>) -> Result<(), raster::Error>;
+```
+
+A `Label` is a name in a tree, a title or the text of a button: one text in one type on one line. It is set like a paragraph of a document, by the same code: faces, order of characters, tabs, boxes for what no font has, baseline.
+
+- **What is wider than asked is cut** between two clusters and ends with `…`. So a ligature or a letter with its marks is there or not. The ellipsis stands where the text goes on: at the right, or at the left in a text from right to left. If it has no room either, nothing is drawn, the width is 0, and `is_cut` says so.
+- **Blanks at the end take no width,** as at the end of a row. Laid out in its natural width, a label is whole.
+- **A line break is shown as `↩`,** `\r\n` as one. It never makes a second line. `…` and `↩` are both in the built-in fonts, so they are there whatever the host has.
+- **`at` is the upper left corner of the line.** Where a label stands in a wider space, also one from right to left, is for the host to say.
+- **The colour comes with the drawing,** so a chosen row is not laid out again. The scale is that of the target, as for a document. The target's layer has no meaning for a label.
+- **Only the surface clips it.** A letter with many marks can reach the line above, as in a document. What lies over a label is drawn after it.
+- **The host keeps the labels it shows.** There is no store of them. Drawing one again lays nothing out. `new` takes O(n) for n bytes, also if little of them is shown, since it measures all.
+
 ### Fonts
 
 `Resources::new(fonts, limits)`. A font is `Arc<dyn AsRef<[u8]> + Send + Sync>` with a face index, so a host can hand over a mapped file: a system CJK font of 100 MB must not be copied to the heap. The order of the list is the order of fallback. A face with unusable metrics is refused by index; the spike met one with infinite advances. The fonts of formulas are built in.
@@ -637,7 +662,7 @@ Outside of this section three names depend on it: `Place` in `caret`, `Hit::at` 
 ### Reserved, not built
 
 - **Damaged regions** for repainting only what changed.
-- **A line of text with formulas outside a document,** for titles in the file tree and the outline.
+- **Formulas in a line outside of a document,** for titles in the file tree and the outline. `Label` shows their source.
 
 ## R1: source to blocks
 
@@ -1953,6 +1978,30 @@ prefix. It checks the original author's runs, the eight receipt operations,
 undo, redo and the reopened heads. It uses explicit splices. Editor backup
 and restoring a selection after process death remain open. The renderer
 change adds no UI policy or acceptance row (D86).
+
+## L1: a line outside of a document
+
+Built 2026-12-27 on `3a6e00d99`. The interface is [above](#a-line-outside-of-a-document).
+
+**Why not a `Document`.** A document of one line in source mode, with its view, holds about ten times as much, and cannot do it. It breaks a line that is too wide and has no ellipsis, shows a line break as a second line, and takes its type and colour from a whole `Settings`.
+
+| Text | `Document` and `View` | `Label` |
+|---|---:|---:|
+| 5 letters | 5,033 bytes | 168 bytes |
+| 22 letters | 6,024 bytes | 576 bytes |
+| 48 letters | 7,356 bytes | 1,200 bytes |
+
+The left column is what an allocator counted for each of 100 of them with shared `Resources`, together with the 2,800 bytes of the two values. The right one is 48 bytes and 24 for each sign, on a 64-bit machine. Neither has the outlines, which are in the store of `Resources` once for all. So the 40 names on screen hold about 23 KB. That was all that was measured (D68).
+
+**How it is cut.** All of the text is shaped once, and the levels of direction are those of all of it, as when a paragraph is broken into rows (UAX 9). As many clusters are kept from its start as have room with the ellipsis behind them. The ellipsis has the level of the paragraph. No cluster has a lower one, so it stands at the outer end, and the two parts need no common order. The rest is not shaped a second time: an Arabic letter at the cut keeps the form that joins the next one, and the widths that were compared are those that are drawn.
+
+**No ellipsis in the middle.** The inventory asks for one at the end, with the full text on hover ("侧栏、标签、菜单超长时省略并悬停显示全文", and `DW-english-windows.png`: "External change candi…"), and the spec of the shell names no other.
+
+### Tests of L1
+
+- `tests/label.rs`: against a document, 300 random names (Latin, Chinese, Hebrew, marks, ligatures, pictures, signs for the direction, tabs, characters that no font has) have the glyphs of the paragraph with the same text, each within 0.01 of its place, in preview and in source. Four texts have the same pixels at two scales. By hand: sizes, cuts, both directions, each kind of line break, family and weight, both signs with the built-in fonts alone, targets that are refused, places as far as `f32::MAX`, bytes. For 300 random texts and widths: never wider than asked, the start of the whole with the ellipsis behind it, whole in its natural width.
+- `text/tests.rs`: for 600 random texts the row ends between two clusters, as late as the ellipsis allows, by a second way to find that place.
+- **Record, 2026-12-27.** 25 planted defects in the cut, the text, the type and the painter are all caught. The two properties of the cut also passed with four seeds of 20,000 cases each. The first of these runs failed, by one assertion of the test and not by the code: a mark that its font lacks is a box, and stands out to the left of the blank before it, as in a document. A picture with the fonts of macOS (SF, PingFang SC, Menlo, Apple Color Emoji, SF Hebrew and Arabic) was looked at by the author, for ten names in three widths. It is not kept.
 
 ## Boundaries
 

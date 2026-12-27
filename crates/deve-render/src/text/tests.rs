@@ -444,6 +444,69 @@ proptest! {
         );
     }
 
+    /// A row alone ends between two clusters, as late as its mark allows. What is
+    /// kept has the glyphs and the levels that it has in all of the text.
+    #[test]
+    fn one_row_is_cut_as_late_as_the_mark_allows(
+        text in "[ab \t\u{5d0}\u{5d1}中，!.\u{301}fi]{0,24}",
+        width in 0u16..300,
+    ) {
+        let mut fonts = fonts();
+        let width = f32::from(width) / 4.0;
+        let runs = [run(0, text_type(&mut fonts))];
+        let mut shaped = |text| shape(&mut fonts, &Unit { text, runs: &runs, objects: &[] });
+        let mut all = shaped(&text);
+        let whole = fill(&mut all, f32::INFINITY, 0.0, 10.0).remove(0);
+        // 3 wide.
+        let mark = Shaped(shaped("-"));
+        let sign = mark.0.glyphs[0].id;
+        let mut out = Sheet::default();
+        let [natural, drawn] =
+            Shaped(all.clone()).place_in_one(width, 10.0, || mark, &mut out);
+        prop_assert_eq!(natural, whole.width);
+        let widths: Vec<_> = all.clusters.iter().map(|c| c.width).collect();
+        let sum = |n: usize| widths[..n].iter().sum::<f32>();
+        let (kept, end) = match natural <= width {
+            true => (widths.len(), 0.0),
+            false if width < 3.0 => {
+                prop_assert_eq!((out, drawn), (Sheet::default(), 0.0));
+                return Ok(());
+            }
+            false => ((0..widths.len()).rfind(|n| sum(*n) + 3.0 <= width).unwrap(), 3.0),
+        };
+        let row = &out.rows[0];
+        prop_assert_eq!(drawn, if end == 0.0 { natural } else { sum(kept) + end });
+        prop_assert!(drawn <= width);
+        prop_assert_eq!(row.text.end, all.clusters.get(kept).map_or(all.len, |c| c.start));
+        prop_assert!(text.is_char_boundary(row.text.end as usize));
+        let glyphs: Vec<_> = out.glyphs.iter().map(|g| g.id).collect();
+        let mut want: Vec<_> = all.clusters[..kept]
+            .iter()
+            .flat_map(|c| &all.glyphs[c.glyphs.start as usize..c.glyphs.end as usize])
+            .map(|g| g.id)
+            .collect();
+        if end > 0.0 {
+            want.push(sign);
+            let at = if all.rtl { 0.0 } else { sum(kept) };
+            prop_assert_eq!(out.glyphs.last().unwrap().x, at);
+            // Each cluster in its place among those that are kept.
+            let levels: Vec<_> = all.clusters[..kept].iter().map(|c| c.level).collect();
+            let mut order = Vec::new();
+            nested(&levels, 0, 0, &mut order);
+            let mut x = if all.rtl { end } else { 0.0 };
+            for i in order {
+                let cluster = &all.clusters[i];
+                let cells = &out.cells[..row.cells.end as usize];
+                let ends = all.clusters.get(i + 1).map_or(all.len, |c| c.start);
+                let own = cells.iter().filter(|c| (cluster.start..ends).contains(&c.start));
+                let left = own.map(|c| c.left).fold(f32::INFINITY, f32::min);
+                prop_assert!((left - x).abs() < 0.01, "{} {}", left, x);
+                x += cluster.width;
+            }
+        }
+        prop_assert_eq!(glyphs, want);
+    }
+
     #[test]
     fn the_order_follows_the_levels(levels in prop::collection::vec(0u8..5, 0..12)) {
         let (mut order, mut want) = (Vec::new(), Vec::new());

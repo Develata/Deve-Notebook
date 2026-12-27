@@ -115,6 +115,27 @@ pub(super) fn needs(shaped: &Shaped, hang: u32, tab: f32) -> Needs {
     needs
 }
 
+/// The clusters from the start of the text on that have room in `width`, if `end`
+/// follows them. The tabs have their widths. O(clusters).
+pub(super) fn before(shaped: &Shaped, end: f32, width: f32) -> Filled {
+    let mut row = Filled {
+        clusters: 0..0,
+        blanks: 0,
+        width: 0.0,
+    };
+    for cluster in &shaped.clusters {
+        let next = row.width + cluster.width;
+        if next + end > width {
+            break;
+        }
+        row.width = next;
+        row.clusters.end += 1;
+    }
+    // Something follows, so no blank of it is at the end.
+    row.blanks = row.clusters.end;
+    row
+}
+
 /// How wide the clusters are that start in the first `bytes`, if they are in one
 /// row. O(clusters).
 pub(super) fn up_to(shaped: &Shaped, bytes: u32, tab: f32) -> f32 {
