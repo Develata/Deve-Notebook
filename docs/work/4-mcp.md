@@ -54,7 +54,7 @@ A commit returns `intent`, `request_id`, the receipt's `already_achieved` or `vi
 1. `deve agent create NAME` (new) makes the key in `<device-dir>/agents/NAME/` (0700, 0600, the device key's format) and prints the public key. `NAME` is `[a-z0-9-]{1,32}`.
 2. The owner grants it:
    `deve grant --root FILE --device KEY --author new:agent:NAME --caps text,tree,undo_own --proposals none --lease 7776000 --label NAME`
-   That is 90 days as a duration, as its help promises. Part 6 still signs the number as the absolute term (D46), which is long past; P7 is correcting it.
+   That is 90 days from now, as its help says. The CLI signs the moment at which the lease ends, now plus these seconds (D46).
 3. `deve mcp` proves the key with `session.bind`, and stops if it is the host's own key.
 4. **New host rule.** A bound key other than the host's has an author only if the host holds it under `agents/` and the key's default author (S2 §1.2) is **of kind agent in every grant of the ledger that names that actor,** to any key, revoked or not. The host applies this at the bind and again before each write, at the writer's cut (`AuthorNotBound`), by a scan of all grants (no new table). It signs the session's commands with that key, their creating key. Alias commands stay with the host key's session (`CommandNeedsHostSession`).
 
