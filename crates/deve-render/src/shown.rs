@@ -91,6 +91,12 @@ impl Thing {
             _ => None,
         }
     }
+
+    /// Whether it is a diagram that stands there as its source: text with places in
+    /// it, and not one piece as every other object is.
+    pub fn is_source(&self) -> bool {
+        matches!(self, Self::Diagram(seen) if matches!(seen.look, State::Failed | State::Blocked))
+    }
 }
 
 /// A link of the text. Those inside of a formula are in the formula.

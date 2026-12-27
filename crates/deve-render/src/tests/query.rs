@@ -4,7 +4,10 @@ use std::{cell::RefCell, collections::BTreeSet, ops::Range, rc::Rc};
 
 use proptest::prelude::*;
 
-use super::pane::{Pane, after, any_page, any_state, any_touches, before, point, resources};
+use super::{
+    pane::{Pane, after, any_page, any_state, any_touches, before, point, resources},
+    shown::is_text,
+};
 use crate::{
     changes::Affinity,
     changes::Pos,
@@ -13,6 +16,7 @@ use crate::{
     geometry::{Rect, Size},
     query::{Layout, ObjectKind, Passage, QueryError, Step},
     settings::Mode::{self, Live, Preview, Source},
+    shown::Thing,
     source::tests::runner,
     target::TargetClass,
     view::View,
@@ -703,13 +707,18 @@ fn check(pane: &Pane, is_exact: bool) {
                 assert!(is_other, "{by:?} from {edge:?} in {text:?}");
             }
         }
-        // The sign for an object leads to it. The text can have that sign itself, and
-        // so can the source of a diagram that cannot be drawn.
+        // The sign for an object leads to it, and so does one in the text in place of
+        // an image. The text can have that sign itself, and so can the source of a
+        // diagram that cannot be drawn.
         for (i, sign) in passage.text.match_indices('\u{fffc}') {
             let [_, end] = passage.places(i..i + sign.len());
             let found = layout.beside(end, Affinity::Before).unwrap();
             let shown = (from + i) as u32..(from + i + sign.len()) as u32;
-            let own = laid.shown.objects.iter().find(|o| o.shown == shown);
+            let own = laid.shown.objects.iter().find(|o| {
+                let is_source = matches!(o.thing, Thing::Diagram(_)) && is_text(&o.thing);
+                let is_in = o.shown.start <= shown.start && shown.end <= o.shown.end;
+                is_in && !is_source
+            });
             let start = view.slots()[spot.block].at as usize;
             let own = own.map(|o| start + o.source.start as usize);
             assert_eq!(found.map(|o| o.range.start), own, "{i} in {text:?}");
@@ -838,6 +847,55 @@ fn visual_step_returns_past_a_zero_width_cell_at_a_bidi_boundary() {
     assert!(rect(left).x < rect(at).x);
     assert_eq!(rect(back), rect(at));
     check(&pane, false);
+}
+
+/// A diagram that cannot be drawn is the text of its source, so a sign for an object
+/// in it is a character.
+#[test]
+fn the_source_of_a_diagram_has_no_object_beside_it() {
+    for (sign, state) in [
+        ("\u{fffc}", ExternalState::Failed),
+        ("\u{fffc}", ExternalState::Blocked),
+        ("\u{2069}", ExternalState::Failed),
+    ] {
+        for text in [
+            format!("\n~~~ mermaid\na{sign}"),
+            format!("~~~ mermaid\n{sign}\n~~~"),
+            format!("> ~~~ mermaid\n> {sign}a\n> {sign}\n> ~~~\n\nb"),
+        ] {
+            let mut pane = pane(&text, Preview, 300.0);
+            assert_eq!(pane.answer(&[state]), 1);
+            pane.update(Scroll::Keep);
+            let layout = pane.show();
+            for (at, _) in text.match_indices(sign) {
+                let passage = layout.passage(after(at)).unwrap();
+                let part = passage.at..passage.at + sign.len();
+                assert_eq!(&passage.text[part.clone()], sign);
+                let [start, end] = passage.places(part);
+                assert_eq!([start.offset, end.offset], [at, at + sign.len()]);
+                let beside = |at, side| layout.beside(at, side).unwrap();
+                assert_eq!(beside(end, Affinity::Before), None, "{text:?}");
+                assert_eq!(beside(start, Affinity::After), None, "{text:?}");
+            }
+        }
+    }
+}
+
+/// The first text is from `heavy_answers`, 2026-12-27.
+#[test]
+fn answers_agree_on_a_sign_in_what_cannot_be_drawn() {
+    for text in [
+        "\n~~~ mermaid\na\u{fffc}",
+        "~~~ mermaid\n\u{fffc}\n~~~",
+        "a ![\u{fffc} b\u{fffc}](a.png)\u{fffc}",
+    ] {
+        for state in [ExternalState::Failed, ExternalState::Blocked] {
+            let mut pane = pane(text, Live, 0.0);
+            assert_eq!(pane.answer(&[state]), 1);
+            pane.update(Scroll::Keep);
+            check(&pane, true);
+        }
+    }
 }
 
 #[test]

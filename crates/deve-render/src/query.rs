@@ -613,7 +613,8 @@ impl<'a> Layout<'a> {
     }
 
     /// The object that ends or begins at a place, if there is one: before it, or
-    /// after it.
+    /// after it. A diagram that is shown as its source is text and none, and only
+    /// [`Self::hit`] names it.
     ///
     /// # Errors
     ///
@@ -626,6 +627,7 @@ impl<'a> Layout<'a> {
             Affinity::After => objects.partition_point(|o| o.shown.start < stop.at),
         });
         let object = object.filter(|object| match side {
+            _ if object.thing.is_source() => false,
             Affinity::Before => object.shown.end == stop.at,
             Affinity::After => object.shown.start == stop.at,
         });

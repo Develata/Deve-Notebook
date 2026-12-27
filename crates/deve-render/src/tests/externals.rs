@@ -197,7 +197,11 @@ fn what_cannot_be_drawn_is_text() {
         assert_eq!(texts(&pane), ["x"]);
         assert_eq!(styles(&pane, 0)[0].1, style);
         assert_eq!(pane.view.laid(0).unwrap().frames.len(), 1);
-        let object = pane.show().beside(after(11), Affinity::After).unwrap();
+        // It has places in it, so it is no object beside one. A click finds it.
+        let layout = pane.show();
+        assert_eq!(layout.beside(after(11), Affinity::After), Ok(None));
+        let caret = layout.caret(after(11)).unwrap().rect;
+        let object = layout.hit(point(caret.x + 1.0, caret.y + 1.0)).object;
         assert_eq!(object.unwrap().kind, ObjectKind::Diagram(id));
     }
 }
