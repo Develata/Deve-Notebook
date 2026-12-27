@@ -323,6 +323,17 @@ fn disk_and_text_waits_cancel_and_backup_survives_a_refused_close() {
         splice(&f, &mut peer, 3, node(doc), last, (4, 0), "!").await;
         until(&mut shell, |text, _| text == "body!").await;
         assert!(read(&mut shell).1.contains("close again"));
+        drop(peer);
+        drop(host);
+        tokio::time::timeout(
+            common::WAIT,
+            until(&mut shell, |_, msg| {
+                msg.contains("Text may be stale (Offline)")
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(read(&mut shell).1.contains("close again"));
         close(&mut shell, task).await;
         drop(shell);
         let saved = Files::open(home).unwrap().saved(f.repo, at(doc)).unwrap();

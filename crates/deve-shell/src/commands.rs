@@ -70,6 +70,7 @@ fn session_explains_a_lock_even_without_a_picture() {
         e.take(0, event);
         assert!(editing(&e, false, false).unwrap_err().contains(code));
     }
+    assert!(status::retry(&e).contains("Updates stopped (StoreCorrupt)"));
 }
 
 impl Shell {
@@ -98,7 +99,7 @@ impl Shell {
         if self.closing.is_some() || self.leave_by.is_some() || self.stopped {
             Err(status::CLOSING.into())
         } else if self.retry {
-            Err(status::RETRY.into())
+            Err(status::retry(e))
         } else if self.failed {
             Err(status::SEND.into())
         } else {

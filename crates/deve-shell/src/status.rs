@@ -3,10 +3,25 @@ use deve_client::{ClientError, Waiting};
 use deve_editor::{Access, Editor, Reason};
 
 pub const CLOSING: &str = "Closing…";
-pub const RETRY: &str = "Could not save the backup. Check the disk and close again.";
 pub const INVALID: &str = "Could not open this document.";
 pub const LONG: &str = "This document is too long to display.";
 pub const BACKUP: &str = "Some previous backups could not be read.";
+
+pub fn retry(editor: &Editor) -> String {
+    let problem = match editor.closed() {
+        Some(Reason::Closed(code)) => {
+            format!("Updates stopped ({}). Backup failed.", code.as_str())
+        }
+        Some(_) => "Updates stopped. Backup failed.".into(),
+        None => match editor.access() {
+            Access::Paused(code) => {
+                format!("Text may be stale ({}). Backup failed.", code.as_str())
+            }
+            _ => "Could not save the backup.".into(),
+        },
+    };
+    format!("{problem} Check the disk and close again.")
+}
 
 pub fn opening(wait: Waiting) -> String {
     match wait {

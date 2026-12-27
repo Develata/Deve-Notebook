@@ -380,7 +380,7 @@ impl Shell {
             }
             self.document = Some(document);
             self.retry = true;
-            self.panel.say(status::RETRY.into());
+            self.say();
             return Some(Effect::Stay);
         }
         if self.stopped {

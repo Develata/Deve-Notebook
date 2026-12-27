@@ -67,3 +67,4 @@
 | Could not open this document. / This document is closed. / Cannot continue (代码). | 本次打开或阅读已结束。核对文档 ID、仓库和提示中的代码。 |
 | Closing… | 正在完成本地保存和关闭。 |
 | Could not save the backup. Check the disk and close again. | 保存失败，窗口会保留。检查磁盘后再次关闭。 |
+| Text may be stale / Updates stopped … Backup failed. | 副本保存失败，正文可能已经过时或已停止更新。先复制需要的文字，检查磁盘后再次关闭。 |
