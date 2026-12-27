@@ -335,8 +335,10 @@ whose characters it hides, known only once the delete is placed. A pass over the
 **What stays an error.** The pass does not replace the checks that keep a replica sound. A `Revert` of an undo outside
 its past would pass it unseen [C]. So a load still refuses: an ID twice, a missing parent, a move of a reserved node
 or of one not created earlier; a `Revert` with no targets, targets out of order, a target that is absent, no control,
-not older, or outside its past (one index question for each target, `g` in all); an undo that covers nothing. Only the
-last is found later than today: by the pass, at the end of the load, with the undo's name.
+not older, or outside its past (one index question for each target, `g` in all); an undo that covers nothing. The last
+is found later than today: at the end of the load, with the undo's name. Two errors of a damaged store depend on
+questions about covers. One can be kept by a lookup for each op, the other is given up (Q1 and
+[signed-text.md](signed-text.md)).
 
 ## 5. Policies
 
@@ -421,35 +423,35 @@ against B. It turns a slow target into a closed one, for everybody and for good,
 
 ### 5.3 The owner's questions
 
-**Q1. May a load find what each old undo covers by a pass over the stored graph, in place of index questions?** This
-is more than asking the index less. P2c offered two ways, the index or a walk that counts as materialization, and the
-owner signed the index (item 1, 2026-12-07). D114 (2) then allowed one pass over the replica's own graph, but only to
-find a stored cover *again*. Q1 asks for the way not taken then, for loads alone. The state after a load
-stays what it is, and so do the errors of §4.4. Counts and stored covers are back at the end of the same load, before
-anyone can read the tree. These sentences would change. They are quoted from the baseline,
-`1852f6e3d`:
+**Q1. When index questions about covers have cost a tree's load as much as one pass over its graph would, may it find
+the remaining covers by that pass?**
 
-| Signed text | Today | With the pass |
-|---|---|---|
-| [`2.md`](../../work/2.md), the A3 counters | re-validation is "every op an exact past walk visits", except a cover "found again" (D114) | a load's pass over the stored graph is materialization, also for a cover found for the first time. It has its own counter |
-| [`2-p2c.md`](../../work/2-p2c.md), "Where each check goes" | "no past is ever walked in the entry" | nor in a load, except by that pass |
-| tree table, `EmptyUndo` | cover "placed by `past` (no `past_from`)"; empty fails "where the `ControlOp` is built" | placed by the pass; fails at the end of the load |
-| "Membership", its D114 amendment, and signed item 1 | covers and targets by the index | targets by the index, covers by the pass |
-| "The zero re-validation argument", steps 5, 6 and "What it does not run" | a probe per candidate, a walk per long cover | a probe per target, the pass |
-| Tests, group B, and the stop rule | questions equal the candidates and targets; "never a walk" | questions equal the targets |
-| *Texts only:* the text table's `EmptyUndo`; the postcondition's `stats()`, `internal_records`, `internal_base` and "after each step"; a load type like `TreeLoad` in the public API | the entry works event by event and equals `apply` after each | equal in text, undo state and continuation at the end of the load |
+*Now.* A load asks the store's index what each old undo covers. With `M` moves of one intent and `U` sibling undos
+that is order `M·U` questions. The owner chose the index in P2c (item 1, 2026-12-07), against a walk that counts as
+materialization. D114 (2) then allowed one pass over the replica's own graph, but only to find a stored cover *again*.
 
-`main` (read at `d96b49a67`) has D114 in its decision log, but not yet its wording in these two files: there the
-exception "found again", the amendment to "Membership", step 6 and its counter are missing, and rows 1, 4 and 5 change
-the older sentences of 2026-12-07. The question is the same on both.
+*What a pass changes.* No way here is below quadratic at worst. The pass takes order `(n+E)·U/64`: it serves 64 undos
+at once, and its step works on a word in memory where a question reads rows of the index. On a plain line of edits
+today's way is the cheaper one, of order `n` (§4.4). So the load would start as today and change over only when the
+pass has become the cheaper way. Loads that never get there stay as they were signed.
 
-S1 §9 stays: it lets the entry "maintain undo state". A wrong index answer could then no longer widen a stored cover
-in a load (D121, 3), and a load would no longer notice a damaged index row that only a cover would have met.
-*Options:* (a) no change: loads stay as §2 says. (b) Trees only. (c) Trees and texts. *Recommended:* (b) now: the
-first six amendments, a numbering and one function in `TreeLoad`, no public change. (c) needs §4.2 as well and a spec
-of its own. *Cost of (b):* a signed choice is reversed for loads; the kernel then has two ways to find a cover, the
-index for a live op and the pass for a load, which a differential test must keep equal; 8 bytes per event and 4 per
-link of scratch memory during a load. Until the owner has decided, nothing of §4 is built.
+*What would be noticed less.* A covered move whose `ops` record is missing or not admitted, or whose own index row is
+missing, would still stop the load with today's error, by one lookup for each op. Given up, in loads that change over:
+the error when the index falsely says yes about a concurrent move with the same or a higher Lamport number, and the
+error for a damaged row deeper in the index. No index answer enters a cover that the pass finds, so that cover is
+right, also where today's would be wrong unseen, which D121 (3) accepts. But the bad row stays unnoticed until a live
+op asks about it.
+
+*Options.* (a) No change: loads stay as §2 says. (b) Trees, with the change-over and the lookup. Texts are no option
+now: no pass is known that gives back what a text stores (§4.4).
+
+*Recommended:* (b).
+
+*Cost of (b).* A signed choice is reversed for such loads. S1 §9 gets an erratum, P2c, P2d, P5 and the plan's A3
+definition get exceptions, and the public description of `TreeLoad` changes, though no signature does. The full list
+is in [signed-text.md](signed-text.md). The kernel has two ways to find a cover, which a differential test must keep
+equal. A load that changes over needs 8 bytes for each event, and 4 for each event, link and target. No result, stored
+row or op format changes. Until the owner has decided, nothing of §4 is built.
 
 **Q2. Which least service must survive a load under way?** Today none: `open` loads the judging tree before it
 returns. *Options:* (a) none, with progress shown. (b) What needs no replica: raw export and sending admitted frames
@@ -511,12 +513,13 @@ From this folder, each within a minute:
   the formula without rounds, a first scan that is not charged, a `Revert` over two intents, a measure that falls when
   the graph grows.
 
-**Refuted on the way [R].** An exact ceiling for Theorem 12 that left out the reading of the column sums: 30 chained
-moves of one intent and 64 sibling undos pass it (second review). The `low` of a text from the graph alone: insert
-`a`, append `b`, delete `b`, undo the delete (second review). A quadratic bound for policy A on texts with deletes
-(§4.2). "No admission limit can bound a load" without the premise of symmetry (§5.1). One bit per op as enough for
-what a load must leave (§4.4). A meter for each cascade. Sizes added over parents: a diamond. A stack in the cascade,
-though every control ends with the right bit.
+**Refuted on the way [R].** "The pass changes seven signed sentences and S1 §9 stays": it misses the erratum, the
+strict probe of P2d and more (second review). An exact ceiling for Theorem 12 that left out the reading of the column
+sums: 30 chained moves of one intent and 64 sibling undos pass it (second review). The `low` of a text from the graph
+alone: insert `a`, append `b`, delete `b`, undo the delete (second review). A quadratic bound for policy A on texts
+with deletes (§4.2). "No admission limit can bound a load" without the premise of symmetry (§5.1). One bit per op as
+enough for what a load must leave (§4.4). A meter for each cascade. Sizes added over parents: a diamond. A stack in
+the cascade, though every control ends with the right bit.
 
 **Debt.** *Serious:* no other model family has read the repaired Theorems 4 and 6 to 11 or the new 12 to 14. *Minor:*
 the algorithms of §4 exist in Python only, and in the kernel the bits need a new precondition in `Walker::shift`; the
