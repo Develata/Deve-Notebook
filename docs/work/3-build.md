@@ -275,3 +275,9 @@ To reproduce the `old` control, in `Displaced::inspect` prevent both the length 
 A preview that ends without consent and a one-off review of a detached store need a worker only for that call. A detach ends the ongoing run. The worker hands its single engine connection back to the engine queue. The queue alone can submit a new command. It returns the connection only for a pending request or an unfinished block sequence whose reader is still connected. A disconnected caller cannot cancel a request already sent to the folder. Neither the command nor this handoff makes the engine wait.
 
 Two product tests timed out waiting for the thread to exit, then failed again separately. They now observe the thread actually starting and ending, a new attach, reading all three blocks of an export, disconnect after one block, and the bytes after restart. Ending the thread between blocks caused a second start and failed the IPC barrier. The control was restored byte for byte. Twelve product tests of the lifecycle and detached requests passed.
+
+### Signer and builder errors on a scan
+
+A rejection unknown to the builder kept its name inside core, but reached a waiting scan as `FolderIo`. The peer also rejected a signer's actual refusal for that call. The command now carries the same code as a write that fails for this reason. As with other builder defects, the name from the ledger stays in the core error and the existing wire detail is empty. Only writes through the host can report a builder defect. Among folder calls, only the scan can directly report an error signing an op. The grant check at attach can also report a missing clock.
+
+Both boundary tests failed first. Confusing the two signing failures and allowing the client to accept a signing error for a read broke the two tests again. After restoring both files, the twenty related checks passed.

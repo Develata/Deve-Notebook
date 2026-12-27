@@ -326,7 +326,7 @@ impl Expected {
             Error::RepositoryMismatch(_)
             | Error::NotInitialized(_)
             | Error::InitLedgerNotEmpty(_) => method.class() == Class::Settling,
-            Error::CommandNeedsHostSession(_) => {
+            Error::CommandNeedsHostSession(_) | Error::BuilderDefect(_) => {
                 matches!(
                     self.original,
                     Method::Command(_)
@@ -342,11 +342,10 @@ impl Expected {
                 )
             }
             Error::ClockUnavailable(_) if method == Method::FolderAttach => true,
-            Error::AuthorNotBound(_)
-            | Error::ClockUnavailable(_)
-            | Error::SignRefused(_)
-            | Error::DeviceKeyUnavailable(_)
-            | Error::BuilderDefect(_) => matches!(self.original, Method::Command(_)),
+            Error::ClockUnavailable(_) | Error::SignRefused(_) | Error::DeviceKeyUnavailable(_) => {
+                matches!(self.original, Method::Command(_) | Method::FolderScan)
+            }
+            Error::AuthorNotBound(_) => matches!(self.original, Method::Command(_)),
             Error::NeedsConfirmation(_) => method == Method::FolderForget,
             Error::FolderBoundElsewhere(_)
             | Error::FolderUnsupported(_)
@@ -447,6 +446,36 @@ mod folder_tests {
             limits: crate::limits::HostLimits::default().wire,
         };
         Expected::from_call(&call, call.method()).reply(&reply, RepoId([4; 32]), &peer)
+    }
+
+    #[test]
+    fn folder_rejections_are_scoped_to_the_operation() {
+        let valid = |call: Call<'_>, error: &Error<'_>| {
+            let method = call.method();
+            Expected::from_call(&call, method).error(error, method)
+        };
+        for e in [
+            Error::SignRefused(Empty {}),
+            Error::DeviceKeyUnavailable(Empty {}),
+            Error::ClockUnavailable(Empty {}),
+            Error::BuilderDefect(Empty {}),
+        ] {
+            assert!(
+                valid(Call::FolderScan(FolderScan { full: true }), &e),
+                "{}",
+                e.code().name()
+            );
+            assert!(!valid(Call::FolderStatus(Empty {}), &e));
+            assert!(!valid(Call::RepoStatus(Empty {}), &e));
+            assert_eq!(
+                valid(Call::FolderDetach(Empty {}), &e),
+                e.code() == ErrorCode::BuilderDefect
+            );
+        }
+        assert!(!valid(
+            Call::FolderScan(FolderScan { full: false }),
+            &Error::AuthorNotBound(Empty {})
+        ));
     }
 
     #[test]

@@ -176,8 +176,44 @@ fn refusal(code: Code) -> Error<'static> {
         }),
         Code::ClockUnavailable => Error::ClockUnavailable(Empty {}),
         Code::NoFolder => Error::NoFolder(Empty {}),
-        _ => Error::FolderIo(FolderIssue {
+        Code::FolderIo => Error::FolderIo(FolderIssue {
             deveignore_line: None,
         }),
+        Code::SignRefused => Error::SignRefused(Empty {}),
+        Code::DeviceKeyUnavailable => Error::DeviceKeyUnavailable(Empty {}),
+        // The ledger can also reject a plan for a reason this builder
+        // did not anticipate. The original reason stays in the core
+        // error. As for doc.edit, the wire detail is empty.
+        _ => Error::BuilderDefect(Empty {}),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_rejections_are_not_disk_failures() {
+        let later = Fault::Rejected("LaterReason".into());
+        assert!(later.to_string().contains("LaterReason"));
+        for (error, expected) in [
+            (later, ErrorCode::BuilderDefect),
+            (Fault::Code(Code::BuilderDefect), ErrorCode::BuilderDefect),
+            (Fault::Code(Code::SignRefused), ErrorCode::SignRefused),
+            (
+                Fault::Code(Code::DeviceKeyUnavailable),
+                ErrorCode::DeviceKeyUnavailable,
+            ),
+            (
+                Fault::Code(Code::ClockUnavailable),
+                ErrorCode::ClockUnavailable,
+            ),
+            (
+                Fault::Io(std::io::Error::other("drive")),
+                ErrorCode::FolderIo,
+            ),
+        ] {
+            assert_eq!(describe(error).code(), expected);
+        }
     }
 }
