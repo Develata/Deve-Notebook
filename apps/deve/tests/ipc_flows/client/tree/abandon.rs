@@ -355,3 +355,63 @@ fn an_abandoned_partial_upload_releases_the_connection_for_the_next_request() {
         );
     });
 }
+
+#[test]
+fn a_late_rejection_keeps_its_record_turn_after_the_last_tree_closes() {
+    run(async {
+        let mut f = Fixture::initialized();
+        // Hold the create until the tree has gone. A matched refusal still
+        // needs the next turn, even though no stream needs the connection.
+        let (sent, held) = oneshot::channel();
+        let (close, closing) = oneshot::channel();
+        let (release, wait) = mpsc::channel();
+        let sent = Mutex::new(Some(sent));
+        let close = Mutex::new(Some(close));
+        let wait = Mutex::new(wait);
+        let (front, traffic) = behind(&mut f, move |s| {
+            let signal = match method(s).as_str() {
+                "doc.create" => sent.lock().unwrap().take(),
+                "stream.close" => close.lock().unwrap().take(),
+                _ => None,
+            };
+            if let Some(tx) = signal {
+                tx.send(()).unwrap();
+                wait.lock().unwrap().recv_timeout(common::WAIT).unwrap();
+            }
+            Fate::Pass
+        });
+        let host = f.start();
+        make_doc(&f, &mut peer(&host).await, "").await;
+        let app = Shell::new(&front);
+        let mut t = open(&app).await;
+        let id = t
+            .submit(create(NodeId::ROOT, NodeKind::Doc, "one.md"))
+            .unwrap();
+        given(&mut t, id).await;
+        held.await.unwrap();
+        abandon(&mut t, id).await;
+        t.close().await.unwrap();
+        release.send(()).unwrap();
+        time::timeout(common::WAIT, closing)
+            .await
+            .expect("socket dropped before record turn")
+            .unwrap();
+        let mut again = app.client.tree(BranchId::MAIN).unwrap();
+        release.send(()).unwrap();
+        for _ in 0..16 {
+            match event(&mut again).await {
+                TreeEvent::Access(_) => (),
+                TreeEvent::Abandoned(row) if row.id == id => break,
+                e => panic!("before continued record {e:?}"),
+            }
+        }
+        let end = ended(&mut again, id).await;
+        assert_eq!(end.state, TreeState::Refused("NameExists".into()));
+        assert_eq!(app.files.rejected().unwrap().len(), 1);
+        again.shown(id).unwrap();
+        again.close().await.unwrap();
+        assert_eq!(app.attempts(), 1);
+        assert!(!traffic.methods().iter().any(|m| m == "request.status"));
+        app.stop().await;
+    });
+}

@@ -205,6 +205,7 @@ impl Deck {
         self.lanes
             .retain(|l| l.live.is_some() || l.retired.is_some() || !l.writes.is_empty());
         self.lanes.iter().any(Lane::busy)
+            || self.tree.recording()
             || hub.commands.get().is_some_and(crate::tree::Commands::busy)
     }
 

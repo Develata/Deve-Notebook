@@ -183,3 +183,16 @@ fn a_synchronous_waker_can_reenter_the_command_queue() {
         assert!(matches!(t.try_next(), Some(TreeEvent::Waiting { .. })));
     });
 }
+
+/// A real, durable first action for the socket scheduler's unit checks.
+pub(crate) fn with_given(f: impl FnOnce(&Hub, Box<TreeEntry>)) {
+    check(|t| {
+        ready(t);
+        let id = t.submit(create(NodeId::ROOT)).unwrap();
+        let Some(TreeEvent::Given(row)) = complete(t.next()) else {
+            panic!("no publication");
+        };
+        assert_eq!(row.id, id);
+        f(&t.hub, row);
+    });
+}

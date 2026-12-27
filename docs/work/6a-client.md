@@ -191,8 +191,10 @@ ahead of sends, so a missing author cannot hide the last answer. Preserve the
 order of sends. Keep pending commands observable so the user can give one up
 even when it would otherwise prevent the first snapshot.
 Edits and commands share the reservation, status, upload and rejected record
-paths. One socket turn is still one call. At shutdown finish local publications
-and leave unresolved files for the next opening.
+paths. One socket turn is still one call. A matched late refusal still gets
+its record turns after the last stream closes. Waiting for an author releases
+the current tree bytes and need not keep an idle connection alive. At shutdown
+finish local publications and leave unresolved files for the next opening.
 
 ### Crash points
 

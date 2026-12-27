@@ -53,6 +53,12 @@ enum Step {
 }
 
 impl TreeWork {
+    // A late refusal can outlive both its stream and the open row.
+    // Give it the turns needed for its record before becoming idle.
+    pub fn recording(&self) -> bool {
+        self.active.as_ref().is_some_and(Current::recording)
+    }
+
     pub fn until(&self) -> Option<Instant> {
         self.active.as_ref()?.retry
     }
@@ -83,14 +89,8 @@ impl TreeWork {
     }
 
     fn release(&mut self, hub: &Hub) {
-        if let Some(w) = self.active.take() {
-            let charged = if w.loading.is_some() || w.work.is_some() {
-                w.row.size
-            } else {
-                0
-            };
-            hub.orders.lock().unwrap().release_tree(charged);
-            hub.wake.notify_one();
+        if let Some(mut w) = self.active.take() {
+            w.release(hub);
         }
     }
 
@@ -165,6 +165,10 @@ impl TreeWork {
 }
 
 impl Current {
+    fn recording(&self) -> bool {
+        matches!(self.phase, Phase::Record(_) | Phase::Detail(..))
+    }
+
     fn later(&mut self, commands: &Commands, phase: Phase, why: &str) -> Step {
         self.phase = phase;
         self.retry = Some(Instant::now() + self.delay.next());
@@ -181,7 +185,18 @@ impl Current {
         }
     }
 
-    fn author(&mut self, commands: &Commands) -> Step {
+    fn release(&mut self, hub: &Hub) {
+        let charged = match (self.loading.take(), self.work.take()) {
+            (None, None) => 0,
+            _ => self.row.size,
+        };
+        hub.orders.lock().unwrap().release_tree(charged);
+        hub.wake.notify_one();
+    }
+
+    fn author(&mut self, commands: &Commands, hub: &Hub) -> Step {
+        // A new hello will read the original bytes from the file again.
+        self.release(hub);
         commands.waiting(self.row.id, "AuthorNotBound".into());
         self.phase = Phase::Author;
         Step::Waiting
@@ -228,9 +243,7 @@ impl Current {
         let id = self.row.id;
         // A receipt already matched to this command still wins, even
         // when the user has since stopped waiting.
-        if !matches!(self.phase, Phase::Record(_) | Phase::Detail(..))
-            && !commands.current(&self.row)
-        {
+        if !self.recording() && !commands.current(&self.row) {
             return Ok(Step::Retire);
         }
         if self.retry.is_some_and(|t| t > Instant::now()) || matches!(self.phase, Phase::Author) {
@@ -240,7 +253,7 @@ impl Current {
         if matches!(self.phase, Phase::Send | Phase::Parts)
             && socket.peer.author != Some(self.row.author)
         {
-            return Ok(self.author(commands));
+            return Ok(self.author(commands, &driver.hub));
         }
         if matches!(self.phase, Phase::Send | Phase::Parts | Phase::Record(_))
             && let Some(step) = self.prepare(commands, &driver.hub)
@@ -307,7 +320,7 @@ impl Current {
             },
             Next::Status => Step::Again,
             Next::Retry(code) => self.later(commands, Phase::Send, code.name()),
-            Next::Hold(ErrorCode::AuthorNotBound) => self.author(commands),
+            Next::Hold(ErrorCode::AuthorNotBound) => self.author(commands, &driver.hub),
             Next::Hold(code) => self.hold(commands, code.name()),
             Next::Invalid => return Err(Lost::Contradiction),
             Next::Unknown => unreachable!("only a namespace change"),
@@ -352,4 +365,34 @@ fn committed(row: &TreeEntry, r: &Receipt) -> Round<NodeId> {
         }
         _ => Err(Lost::Contradiction),
     }
+}
+
+#[test]
+fn waiting_for_an_author_does_not_tie_up_the_allowance_or_an_idle_socket() {
+    crate::tree::with_given(|hub, row| {
+        let commands = hub.commands.get().unwrap();
+        assert!(commands.busy());
+        assert!(hub.orders.lock().unwrap().tree(row.size));
+        let work = crate::shell::tests::complete(commands.load(row.id).unwrap())
+            .unwrap()
+            .unwrap();
+        let mut w = Current {
+            row,
+            phase: Phase::Send,
+            loading: None,
+            work: Some(work),
+            delay: Pause::default(),
+            retry: None,
+        };
+        assert!(matches!(w.author(commands, hub), Step::Waiting));
+        assert_eq!(hub.orders.lock().unwrap().charged(), 0);
+        assert!(w.work.is_none());
+        assert!(!commands.busy());
+        commands.connected();
+        assert!(commands.busy());
+        assert!(matches!(
+            commands.first(w.row.key, &hub.store),
+            Due::Ready(_, Route::Status)
+        ));
+    });
 }

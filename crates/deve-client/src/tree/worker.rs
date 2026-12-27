@@ -248,21 +248,37 @@ impl Commands {
     }
 
     pub fn connected(&self) {
-        self.state.lock().unwrap().generation += 1;
+        let mut book = self.state.lock().unwrap();
+        book.generation += 1;
+        let Book { active, slots, .. } = &mut *book;
+        for (_, id) in active.iter() {
+            slots.get_mut(id).unwrap().waiting = None;
+        }
     }
 
     pub fn busy(&self) -> bool {
         let book = self.state.lock().unwrap();
-        !book.pending.is_empty()
-            || !book.loaded
-            || book.active.iter().any(|(_, id)| {
-                let s = &book.slots[id];
-                !s.failed
-                    && (s.changing != 0
-                        || s.row.state == TreeState::Open
-                        || s.row.state == TreeState::Abandoned
-                            && s.generation != Some(book.generation))
-            })
+        if !book.pending.is_empty() || !book.loaded {
+            return true;
+        }
+        let mut first = None;
+        for (_, id) in &book.active {
+            let s = &book.slots[id];
+            if s.failed {
+                continue;
+            }
+            if s.changing != 0
+                || s.row.state == TreeState::Abandoned && s.generation != Some(book.generation)
+            {
+                return true;
+            }
+            if s.row.state == TreeState::Open {
+                first.get_or_insert(s);
+            }
+        }
+        // A later send cannot overtake the first one. If only a new
+        // author could help, let the last stream close the idle socket.
+        first.is_some_and(|s| s.waiting.as_ref().map(Code::as_str) != Some("AuthorNotBound"))
     }
 
     pub fn first(&self, peer: SignerKey, store: &Bytes) -> Due {

@@ -316,3 +316,5 @@ impl Drop for Tree {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::admission::with_given;

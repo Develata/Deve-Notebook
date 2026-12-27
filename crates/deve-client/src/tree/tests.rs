@@ -197,4 +197,4 @@ fn latest_waker_and_one_terminal_event() {
     });
 }
 
-mod admission;
+pub(super) mod admission;
