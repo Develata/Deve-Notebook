@@ -251,3 +251,594 @@ fn moved_path_and_cancel_while_reading() {
         assert_eq!(m.call("list", json!({}))["children"][0]["name"], "new");
     });
 }
+
+use common::{
+    host::{
+        Host,
+        grant::{grant_op, signed},
+    },
+    reads::committed,
+    relay::{Fate, behind, method},
+};
+use deve_app::device::{DeviceKey, Domain, KeyStore};
+use deve_model::{ActorId, ActorKind, IntentId, Payload, wire::Call};
+
+async fn grant(f: &Fixture, host: &Host<'_>, n: u8, lease: u64) {
+    let key = DeviceKey::open(&f.device.join("agents/bot")).unwrap();
+    let mut op = grant_op(f.repo, key.public_key(), n, [f.genesis()].into());
+    let Payload::Grant(g) = &mut op.payload else {
+        unreachable!()
+    };
+    g.authors[0].actor = ActorId([6; 32]);
+    g.authors[0].kind = ActorKind::Agent;
+    g.lease_term = lease;
+    let frame = signed(&op);
+    committed(
+        host.client()
+            .await
+            .0
+            .call(&Call::EntrySubmit(f.entry(n, &frame)))
+            .await
+            .unwrap(),
+    );
+}
+
+fn create(version: &Value, path: &str) -> Value {
+    json!({"path":path,"kind":"document","version":version})
+}
+
+fn replay(m: &mut Mcp, tool: &str, args: Value) -> Value {
+    let first = m.call(tool, args.clone());
+    assert!(
+        first["intent"].is_string() && first["version"].is_string(),
+        "{tool} {first}"
+    );
+    assert_eq!(first, m.call(tool, args));
+    first
+}
+
+#[test]
+fn mcp_all_writes_replay_at_the_original_cut() {
+    deve();
+    run(async {
+        let f = Fixture::initialized();
+        agent(&f);
+        let host = f.start();
+        grant(&f, &host, 6, 0).await;
+        let mut m = Mcp::open(&f);
+        let root = m.call("list", json!({}));
+        let new = create(&root["version"], "/note");
+        let doc = replay(&mut m, "create", new.clone());
+        let write = json!({"id":doc["id"],"version":doc["version"],"text":"\u{feff}a文\r\n🙂"});
+        let written = replay(&mut m, "write", write);
+        let edit = json!({"path":"/note","version":written["version"],"edits":[{"old":"🙂","new":"!"},{"old":"a文","new":"xyz"}]});
+        let edited = replay(&mut m, "edit", edit.clone());
+        assert_eq!(
+            m.call("read", json!({"path":"/note"}))["text"],
+            "\u{feff}xyz\r\n!"
+        );
+        let same = replay(
+            &mut m,
+            "write",
+            json!({"path":"/note","text":"\u{feff}xyz\r\n!","version":edited["version"]}),
+        );
+        assert_eq!(same["already_achieved"], true);
+        let undo = replay(
+            &mut m,
+            "undo",
+            json!({"version":edited["version"],"intent":edited["intent"]}),
+        );
+        assert!(undo["visible_changed"].is_array());
+        assert_eq!(m.call("edit", edit), edited);
+        assert_eq!(
+            m.call("read", json!({"id":doc["id"]}))["text"],
+            "\u{feff}a文\r\n🙂"
+        );
+        let dir = replay(
+            &mut m,
+            "create",
+            json!({"parent":deve_app::session::spelled(&NodeId::ROOT),"name":"d","kind":"directory","version":undo["version"]}),
+        );
+        let moved = replay(
+            &mut m,
+            "move",
+            json!({"id":doc["id"],"version":dir["version"],"to_path":"/d"}),
+        );
+        let named = replay(
+            &mut m,
+            "move",
+            json!({"path":"/d/note","version":moved["version"],"name":"next"}),
+        );
+        let trash = json!({"path":"/d/next","version":named["version"]});
+        let deleted = replay(&mut m, "delete", trash.clone());
+        assert_eq!(
+            m.call("list", json!({"id":dir["id"]}))["children"],
+            json!([])
+        );
+        drop((m, host));
+        let _host = f.start();
+        let mut m = Mcp::open(&f);
+        assert_eq!(m.call("create", new), doc);
+        assert_eq!(m.call("delete", trash), deleted);
+        assert_eq!(m.call("list", json!({"path":"/d"}))["children"], json!([]));
+    });
+}
+
+#[test]
+fn mcp_refusals_and_conflict_snippets() {
+    deve();
+    run(async {
+        let f = Fixture::initialized();
+        agent(&f);
+        let host = f.start();
+        grant(&f, &host, 6, 0).await;
+        let mut m = Mcp::open(&f);
+        let doc = m.call("create", create(&json!("heads:"), "/note"));
+        assert_eq!(
+            m.call("create", create(&doc["version"], "/note"))["code"],
+            "NameExists"
+        );
+        let base = "文".repeat(240);
+        let original = m.call(
+            "write",
+            json!({"id":doc["id"],"version":doc["version"],"text":base}),
+        );
+        let old = m.call("read", json!({"path":"/note"}));
+        assert_eq!(old["version"], original["version"]);
+        let file = f.base.path().join("splices");
+        std::fs::write(
+            &file,
+            serde_json::to_vec(&json!([{"pos":0,"len":240,"text":"person"}])).unwrap(),
+        )
+        .unwrap();
+        commits(
+            &f,
+            &["doc", "edit"],
+            &[
+                "--path",
+                "/note",
+                "--base",
+                "tip",
+                "--splices",
+                file.to_str().unwrap(),
+            ],
+        );
+        let args =
+            json!({"path":"/note","version":old["version"],"edits":[{"old":base,"new":"mine"}]});
+        let conflict = m.call("edit", args.clone());
+        assert_eq!(conflict["code"], "BaseConflict:RunBroken", "{conflict}");
+        assert_eq!(conflict["hunks"][0]["reason"], "RunBroken");
+        assert_eq!(conflict["hunks"][0]["range"], json!([0, 240]));
+        assert_eq!(conflict["hunks"][0]["text"], "文".repeat(200));
+        let after = m.call("read", json!({"path":"/note"}));
+        assert_eq!(after["text"], "person");
+        assert_eq!(after["version"], conflict["version"]);
+        replay(
+            &mut m,
+            "edit",
+            json!({"path":"/note","version":after["version"],"edits":[{"old":"person","new":"redo"}]}),
+        );
+        assert_eq!(m.call("edit", args), conflict);
+        let unknown = format!("heads:{}", "ff".repeat(32));
+        assert_eq!(
+            m.call(
+                "write",
+                json!({"id":doc["id"],"version":unknown,"text":"unsafe"})
+            )["code"],
+            "UnknownBase"
+        );
+    });
+}
+
+#[test]
+fn mcp_renew_after_signing_refusal() {
+    deve();
+    run(async {
+        let f = Fixture::initialized();
+        agent(&f);
+        let host = f.start_with(|_, env| env.clock = Box::new(|| Some(1_000)));
+        let mut m = Mcp::open(&f);
+        let new = create(&json!("heads:"), "/one");
+        assert_eq!(m.call("create", new.clone())["code"], "AuthorNotBound");
+        grant(&f, &host, 6, 1).await;
+        let refused = m.call("create", new.clone());
+        assert_eq!(refused["code"], "SigningRefused:LeaseExpired", "{refused}");
+        grant(&f, &host, 7, 0).await;
+        let done = replay(&mut m, "create", new);
+        assert_ne!(done["request_id"], refused["request_id"]);
+        assert_eq!(
+            m.call("list", json!({}))["children"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    });
+}
+
+#[test]
+fn mcp_lost_commit_recovers_in_one_call() {
+    deve();
+    run(async {
+        let mut f = Fixture::initialized();
+        agent(&f);
+        let first = std::sync::atomic::AtomicBool::new(true);
+        let (front, seen) = behind(&mut f, move |text| {
+            if method(text) == "doc.create"
+                && first.swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                Fate::Lose
+            } else {
+                Fate::Pass
+            }
+        });
+        let host = f.start();
+        grant(&f, &host, 6, 0).await;
+        let mut m = Mcp::open(&front);
+        let new = create(&json!("heads:"), "/lost");
+        let done = m.call("create", new.clone());
+        assert!(done["id"].is_string(), "{done}");
+        let calls = seen.calls();
+        let writes: Vec<_> = calls
+            .iter()
+            .filter(|c| c["method"] == "doc.create")
+            .collect();
+        assert_eq!(writes.len(), 2);
+        assert_eq!(writes[0]["params"], writes[1]["params"]);
+        assert_eq!(
+            seen.methods()
+                .iter()
+                .filter(|s| *s == "request.status")
+                .count(),
+            2
+        );
+        assert_eq!(m.call("create", new), done);
+        assert_eq!(
+            m.call("list", json!({}))["children"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    });
+}
+
+#[test]
+fn mcp_stops_after_three_reconnections() {
+    deve();
+    run(async {
+        let mut f = Fixture::initialized();
+        agent(&f);
+        let (front, seen) = behind(&mut f, |s| {
+            if method(s) == "doc.create" {
+                Fate::Cut
+            } else {
+                Fate::Pass
+            }
+        });
+        let host = f.start();
+        grant(&f, &host, 6, 0).await;
+        let mut m = Mcp::open(&front);
+        let answer = m.call("create", create(&json!("heads:"), "/cut"));
+        assert_eq!(answer["code"], "unsettled", "{answer}");
+        assert!(answer["request_id"].is_string());
+        let attempts: Vec<_> = seen
+            .calls()
+            .into_iter()
+            .filter(|v| v["method"] == "doc.create")
+            .collect();
+        assert_eq!(attempts.len(), 4);
+        assert!(
+            attempts
+                .iter()
+                .all(|v| v["params"] == attempts[0]["params"])
+        );
+        assert_eq!(m.call("list", json!({}))["children"], json!([]));
+    });
+}
+
+#[test]
+fn mcp_multipart_when_one_message_cannot_hold_the_command() {
+    deve();
+    run(async {
+        let mut f = Fixture::initialized();
+        agent(&f);
+        let (front, seen) = behind(&mut f, |_| Fate::Pass);
+        let host = f.start_with(|cfg, _| common::upload::short_messages(&mut cfg.limits.wire));
+        grant(&f, &host, 6, 0).await;
+        let mut m = Mcp::open(&front);
+        let doc = m.call("create", create(&json!("heads:"), "/long"));
+        let text = "\u{0001}".repeat(48 << 10);
+        let written = m.call(
+            "write",
+            json!({"id":doc["id"],"version":doc["version"],"text":text}),
+        );
+        assert!(written["intent"].is_string(), "{written}");
+        assert!(seen.methods().contains(&"write.begin".to_owned()));
+        let read = m.call("read", json!({"path":"/long","limit":64}));
+        assert_eq!(read["text"].as_str().map(str::len), Some(text.len()));
+    });
+}
+
+#[test]
+fn mcp_65_heads_read_write_and_restart() {
+    deve();
+    run(async {
+        let f = Fixture::initialized();
+        agent(&f);
+        let host = f.start();
+        grant(&f, &host, 6, 0).await;
+        let mut peer = host.client().await.0;
+        let doc = make(&f, &mut peer, 3, NodeKind::Doc, NodeId::ROOT, "wide", &[]).await;
+        let typed = splice(&f, &mut peer, 4, node(doc), doc, (0, 0), "x").await;
+        drop((peer, host));
+        let store = f.open();
+        let op = store.test_read().unwrap().op(&typed).unwrap().unwrap();
+        store.close().unwrap();
+        let key = DeviceKey::open(&f.device).unwrap();
+        let host = f.start();
+        let mut peer = host.client().await.0;
+        for n in 10..74 {
+            let body = deve_ledger::encode(&deve_model::Op {
+                intent: IntentId([n; 16]),
+                ..op.clone()
+            });
+            let frame = deve_ledger::encode_frame(&body, &key.sign(Domain::OpSig, &body).unwrap());
+            committed(
+                peer.call(&Call::EntrySubmit(f.entry(n, &frame)))
+                    .await
+                    .unwrap(),
+            );
+        }
+        let mut m = Mcp::open(&f);
+        let read = m.call("read", json!({"path":"/wide"}));
+        assert_eq!(read["text"], "x".repeat(65), "{read}");
+        assert!(read["version"].as_str().unwrap().starts_with("held:"));
+        let args = json!({"path":"/wide","version":read["version"],"text":"done"});
+        let answer = m.call("write", args.clone());
+        assert!(answer["intent"].is_string(), "{answer}");
+        drop(m);
+        let mut m = Mcp::open(&f);
+        assert_eq!(m.call("write", args)["code"], "FrontierRefExpired");
+        assert_eq!(m.call("read", json!({"path":"/wide"}))["text"], "done");
+    });
+}
+
+#[test]
+fn mcp_recovers_large_conflict_detail() {
+    deve();
+    run(async {
+        let mut f = Fixture::initialized();
+        agent(&f);
+        let lost = std::sync::atomic::AtomicBool::new(false);
+        let (front, seen) = behind(&mut f, move |s| {
+            if method(s) == "request.detail"
+                && !lost.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                Fate::Lose
+            } else {
+                Fate::Pass
+            }
+        });
+        let host = f.start();
+        grant(&f, &host, 6, 0).await;
+        let mut peer = host.client().await.0;
+        let doc = make(&f, &mut peer, 3, NodeKind::Doc, NodeId::ROOT, "cuts", &[]).await;
+        let words: Vec<String> = (0..1400).map(|i| format!("w{i:04}")).collect();
+        let full = words.join(" ");
+        let length = full.len() as u32;
+        let old = splice(&f, &mut peer, 4, node(doc), doc, (0, 0), full.leak()).await;
+        splice(&f, &mut peer, 5, node(doc), old, (0, length), "gone").await;
+        let edits: Vec<Value> = words.iter().map(|s| json!({"old":s,"new":"!"})).collect();
+        let args = json!({"path":"/cuts","version":format!("heads:{}",deve_app::session::spelled(&old)),"edits":edits});
+        let result = Mcp::open(&front).call("edit", args);
+        assert_eq!(result["code"], "BaseConflict:RunBroken");
+        let hunks = result["hunks"].as_array().unwrap();
+        // Preserve even a zero-width hunk with the reason given by the host.
+        assert!(hunks.len() >= words.len());
+        let runs: Vec<_> = hunks
+            .iter()
+            .filter(|h| h["text"] != "")
+            .map(|h| h["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(runs, words);
+        assert!(hunks.iter().all(|h| h["reason"] == "RunBroken"));
+        assert!(
+            hunks
+                .iter()
+                .filter(|h| h["text"] == "")
+                .all(|h| h["range"][0] == h["range"][1])
+        );
+        assert!(
+            seen.methods()
+                .iter()
+                .filter(|s| s.as_str() == "request.detail")
+                .count()
+                >= 3
+        );
+        assert_eq!(
+            seen.methods()
+                .iter()
+                .filter(|s| s.as_str() == "doc.edit")
+                .count(),
+            1
+        );
+    });
+}
+
+#[test]
+fn mcp_signing_retry_limit_and_lost_refusal() {
+    deve();
+    run(async {
+        let mut f = Fixture::initialized();
+        agent(&f);
+        let lost = std::sync::atomic::AtomicBool::new(false);
+        let (front, seen) = behind(&mut f, move |s| {
+            if method(s) == "doc.create" && !lost.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                Fate::Lose
+            } else {
+                Fate::Pass
+            }
+        });
+        let host = f.start_with(|_, env| env.clock = Box::new(|| Some(1_000)));
+        grant(&f, &host, 6, 1).await;
+        let mut m = Mcp::open(&front);
+        let args = create(&json!("heads:"), "/cut");
+        let mut last = Value::Null;
+        for n in 0..32 {
+            let refusal = m.call("create", args.clone());
+            assert_eq!(refusal["code"], "SigningRefused:LeaseExpired");
+            assert_ne!(last["request_id"], refusal["request_id"]);
+            last = refusal;
+            if n == 0 {
+                assert_eq!(
+                    seen.methods()
+                        .iter()
+                        .filter(|s| s.as_str() == "doc.create")
+                        .count(),
+                    1
+                );
+            }
+        }
+        grant(&f, &host, 7, 0).await;
+        assert_eq!(m.call("create", args), last);
+        assert_eq!(
+            seen.methods()
+                .iter()
+                .filter(|s| s.as_str() == "doc.create")
+                .count(),
+            32
+        );
+    });
+}
+
+#[test]
+fn mcp_clock_and_signer_errors_keep_the_first_id() {
+    deve();
+    run(async {
+        use common::relay::answered;
+        use deve_model::wire::{Empty, Error};
+        let mut f = Fixture::initialized();
+        agent(&f);
+        let step = std::sync::atomic::AtomicUsize::new(0);
+        let (front, seen) = behind(&mut f, move |s| {
+            if method(s) != "doc.create" {
+                return Fate::Pass;
+            }
+            match step.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => answered(s, &Error::ClockUnavailable(Empty {})),
+                1 => answered(s, &Error::SignRefused(Empty {})),
+                2 => answered(s, &Error::CommandNeedsHostSession(Empty {})),
+                3 => answered(s, &Error::RequestConflict(Empty {})),
+                _ => Fate::Pass,
+            }
+        });
+        let host = f.start();
+        grant(&f, &host, 6, 0).await;
+        let mut m = Mcp::open(&front);
+        let args = create(&json!("heads:"), "/clock");
+        let a = m.call("create", args.clone());
+        assert_eq!(a["code"], "unsettled", "{a}");
+        assert_eq!(m.call("create", args.clone())["code"], "SignRefused");
+        let error = m.call("create", args.clone());
+        assert_eq!(error["code"], "CommandNeedsHostSession");
+        assert!(error["message"].as_str().unwrap().contains("agents/"));
+        assert_eq!(m.call("create", args.clone())["code"], "RequestConflict");
+        let done = m.call("create", args);
+        assert_eq!(a["request_id"], done["request_id"]);
+        let calls = seen.calls();
+        let writes: Vec<_> = calls
+            .iter()
+            .filter(|v| v["method"] == "doc.create")
+            .collect();
+        assert_eq!(writes.len(), 5);
+        assert!(writes.iter().all(|v| v["params"] == writes[0]["params"]));
+    });
+}
+
+#[test]
+fn mcp_large_requests_are_not_split() {
+    deve();
+    run(async {
+        let f = Fixture::initialized();
+        agent(&f);
+        let host = f.start();
+        grant(&f, &host, 6, 0).await;
+        let mut m = Mcp::open(&f);
+        let doc = m.call("create", create(&json!("heads:"), "/large"));
+        let over = m.call(
+            "write",
+            json!({"id":doc["id"],"version":doc["version"],"text":"x".repeat(16<<20)}),
+        );
+        assert_eq!(over["code"], "RequestTooLarge");
+        assert!(over["message"].as_str().unwrap().contains("Never split"));
+        let words: Vec<_> = (0..5001)
+            .map(|n| char::from_u32(0x4e00 + n).unwrap().to_string())
+            .collect();
+        let wrote = m.call(
+            "write",
+            json!({"id":doc["id"],"version":doc["version"],"text":words.join(".")}),
+        );
+        let edits: Vec<_> = words.iter().map(|s| json!({"old":s,"new":"x"})).collect();
+        let over = m.call(
+            "edit",
+            json!({"id":doc["id"],"version":wrote["version"],"edits":edits}),
+        );
+        assert_eq!(over["code"], "TooManyChanges", "{over}");
+        assert_eq!(
+            m.call("read", json!({"path":"/large","limit":64}))["text"],
+            words.join(".")
+        );
+    });
+}
+
+#[test]
+fn mcp_unknown_store_outcomes_recheck_the_same_request() {
+    deve();
+    run(async {
+        use common::relay::answered;
+        use deve_model::wire::{Error, FatalDetail, FatalOutcome};
+        let mut f = Fixture::initialized();
+        agent(&f);
+        let step = std::sync::atomic::AtomicUsize::new(0);
+        let (front, seen) = behind(&mut f, move |s| {
+            if method(s) != "doc.create" {
+                return Fate::Pass;
+            }
+            let unknown = FatalDetail {
+                outcome: Some(FatalOutcome::Unknown),
+            };
+            match step.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0..=3 => answered(s, &Error::CounterOverflow(unknown)),
+                4..=5 => answered(s, &Error::StoreCorrupt(unknown)),
+                _ => Fate::Pass,
+            }
+        });
+        let host = f.start();
+        grant(&f, &host, 6, 0).await;
+        let mut m = Mcp::open(&front);
+        let args = create(&json!("heads:"), "/unknown");
+        let a = m.call("create", args.clone());
+        assert_eq!(a["code"], "unsettled", "{a}");
+        let stop = m.call("create", args.clone());
+        assert_eq!(stop["code"], "StoreCorrupt");
+        assert!(stop["message"].as_str().unwrap().contains("backup"));
+        let done = m.call("create", args);
+        assert!(done["id"].is_string(), "{done}");
+        assert_eq!(a["request_id"], done["request_id"]);
+        let calls = seen.calls();
+        let writes: Vec<_> = calls
+            .iter()
+            .filter(|v| v["method"] == "doc.create")
+            .collect();
+        assert_eq!(writes.len(), 7);
+        assert!(writes.iter().all(|v| v["params"] == writes[0]["params"]));
+        assert_eq!(
+            seen.methods()
+                .iter()
+                .filter(|m| *m == "request.status")
+                .count(),
+            7
+        );
+    });
+}

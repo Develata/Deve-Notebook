@@ -612,7 +612,7 @@ fn status(heard: &Heard) -> Status {
     }
 }
 
-fn heard(response: Response<'_>) -> Result<Heard, Refusal> {
+pub(crate) fn heard(response: Response<'_>) -> Result<Heard, Refusal> {
     use wire::{Reply, StatusOutcome, WriteOutcome};
     let answer = match response {
         Response::Error(wire::Error::RequestConflict(_)) => return Ok(Heard::Conflict),

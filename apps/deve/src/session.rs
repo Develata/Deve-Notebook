@@ -4,6 +4,7 @@
 mod link;
 mod pages;
 
+pub(crate) use link::heard;
 pub use link::{Heard, Link, Stopped, Worked, within};
 pub use pages::{Start, ask, pages};
 

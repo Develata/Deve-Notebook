@@ -1,7 +1,9 @@
 //! One MCP process owns one branch, a temporary cache and at most one bound connection.
 mod reads;
 mod rpc;
+mod settle;
 mod tools;
+mod writes;
 
 use super::{args, entry::hex, path, read};
 use crate::{
@@ -33,9 +35,9 @@ impl Fault {
                 "Stop and tell the owner. Check the agent key and grants, and restart an older host."
             }
             "IncompatibleClient" => "Stop and tell the owner to restart the older host.",
+            "StoreCorrupt" => "Stop and tell the owner. Check the store and its backup.",
             "DeviceKeyUnavailable"
             | "SignRefused"
-            | "StoreCorrupt"
             | "CapacityExceeded"
             | "BaseNotRepresentable" => "Stop and tell the owner.",
             c if c.starts_with("SigningRefused:") => "Stop and tell the owner.",
@@ -61,12 +63,22 @@ impl From<CallError> for Fault {
     fn from(error: CallError) -> Self {
         match error {
             CallError::Refused(r) => {
-                let mut fault = Self::new(r.code.name());
+                let mut fault = Self::new(if r.cause == Some(wire::ErrorCode::StoreCorrupt) {
+                    "StoreCorrupt"
+                } else {
+                    r.code.name()
+                });
                 fault.0["detail"] = serde_json::from_str(&r.detail).unwrap_or(Value::Null);
                 if fault.code() == "AmbiguousPath" {
                     fault.0["message"] = json!(r.text);
                 }
                 fault
+            }
+            CallError::Connection(deve_protocol::client::Failure::Transport(
+                deve_protocol::transport::Error::PeerClosed { reason, .. },
+            )) if reason == "StoreCorrupt" => Self::new("StoreCorrupt"),
+            CallError::Connection(deve_protocol::client::Failure::Size) => {
+                Self::new("RequestTooLarge")
             }
             CallError::Connection(_) => Self::new("ConnectionLost"),
             _ => Self::new("UnexpectedResponse"),
@@ -90,6 +102,8 @@ struct Host {
 impl Host {
     async fn connect(&mut self, until: Instant) -> Result<&mut Client> {
         if self.client.is_none() {
+            crate::state::present(&self.place.store, self.place.real())
+                .map_err(|e| Fault::new(&super::Failure::from(e).code))?;
             let proof = agent::open(&self.place.device_dir, &self.name)
                 .map_err(|_| Fault::new("DeviceKeyUnavailable"))?;
             let key = proof.public_key();
@@ -135,6 +149,13 @@ struct Server {
 impl Server {
     async fn call(&mut self, tool: tools::Tool) -> Result<Value> {
         let until = Instant::now() + self.limit;
+        if let tools::Tool::Change(change) = &tool {
+            let answer = settle::write(self, change, until).await;
+            if answer.is_err() {
+                self.host.client = None;
+            }
+            return answer;
+        }
         let work = async {
             for attempt in 0..=1 {
                 let client = self.host.connect(until).await?;

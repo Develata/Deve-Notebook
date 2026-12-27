@@ -83,7 +83,7 @@ fn range(lo: u32, hi: u32) -> Vec<u32> {
     vec![lo, hi]
 }
 
-fn reason(reason: RangeReason) -> &'static str {
+pub(super) fn reason(reason: RangeReason) -> &'static str {
     match reason {
         RangeReason::RunBroken => "RunBroken",
         RangeReason::GapBroken => "GapBroken",

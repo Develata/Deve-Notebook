@@ -143,6 +143,7 @@ impl Cache {
         tool: &tools::Tool,
     ) -> Result<Value> {
         let (q, list) = match tool {
+            tools::Tool::Change(_) => unreachable!("handled by settle"),
             tools::Tool::Read(q) => (q, false),
             tools::Tool::List(q) => (q, true),
         };
