@@ -12,6 +12,7 @@ testkit = []
 probe = ["dep:serde"]
 
 [dependencies]
+deve-i18n = { path = "../deve-i18n" }
 serde = { workspace = true, optional = true }
 deve-client = { path = "../deve-client" }
 deve-editor = { path = "../deve-editor", features = ["layout"] }

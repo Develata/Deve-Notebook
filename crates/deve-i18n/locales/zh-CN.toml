@@ -186,3 +186,13 @@
 "problem.name" = "无法使用这个名称，请换一个。"
 "problem.undo" = "已没有可撤销的内容。"
 "problem.waiting" = "Deve 还在等待先前的修改。"
+
+"composition.preview" = "未写入文档（{count}）  {text}"
+"composition.kept" = "尚未保存。请通过“编辑”插入、复制或丢弃第一段文字。"
+"composition.composing" = "正在组字…"
+"composition.fixture" = "无法录制。请打开输入法测试文档。"
+"composition.put" = "插入被拒绝的文字"
+"composition.copy" = "复制被拒绝的文字"
+"composition.remove" = "丢弃被拒绝的文字"
+"status.document" = "文档"
+"status.position" = "行 {line}，列 {column}"

@@ -874,6 +874,7 @@ dependencies = [
  "accesskit",
  "deve-client",
  "deve-editor",
+ "deve-i18n",
  "deve-render",
  "serde",
  "thiserror 2.0.21",

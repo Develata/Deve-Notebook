@@ -184,8 +184,11 @@ pub(super) struct Panel {
     pub caret: Option<Rect>,
     pub writable: bool,
     body: Option<Page>,
-    status: Document,
-    bar: Page,
+    pub(super) lang: super::Lang,
+    status: String,
+    pub(super) path: String,
+    position: String,
+    location: Option<(u64, deve_editor::Pos)>,
 }
 
 fn update(
@@ -214,6 +217,16 @@ fn update(
     .expect("current document revision and finite sizes")
 }
 
+fn caption(text: &str, width: f32, res: &mut Resources) -> Label {
+    let font = Type::new("System", 13., 18., 400).unwrap();
+    Label::new(
+        &text[..text.floor_char_boundary(8192.min(text.len()))],
+        &font,
+        Length::new(width).unwrap(),
+        res,
+    )
+    .expect("bounded label")
+}
 fn label(text: String, width: f32, res: &mut Resources) -> (Document, Page) {
     let doc = Document::new(text, TextRevision(0)).expect("short status");
     let mut view = View::new(&doc);
@@ -241,9 +254,9 @@ fn label(text: String, width: f32, res: &mut Resources) -> (Document, Page) {
 }
 
 impl Panel {
-    pub fn new(mut resources: Resources, initial: String) -> Self {
+    pub fn new(resources: Resources, initial: String) -> Self {
         let size = Size::new(960., 640.).unwrap();
-        let (status, bar) = label(initial, size.width(), &mut resources);
+
         let mut panel = Self {
             resources,
             size,
@@ -269,8 +282,11 @@ impl Panel {
             caret: None,
             writable: false,
             body: None,
-            status,
-            bar,
+            status: initial,
+            lang: super::EN,
+            path: String::new(),
+            position: String::new(),
+            location: None,
         };
         panel.place();
         panel
@@ -283,7 +299,6 @@ impl Panel {
             self.size = size;
             self.scale = scale;
             self.refusal_line(None);
-            self.resources.forget(self.status.id());
             // The platform also resizes on return from occlusion, after
             // dropping the surfaces, even when no point has moved.
             for p in &mut self.layers {
@@ -291,11 +306,6 @@ impl Panel {
                     p.mark();
                 }
             }
-            (self.status, self.bar) = label(
-                self.status.text().to_owned(),
-                size.width(),
-                &mut self.resources,
-            );
             self.place();
         }
     }
@@ -327,11 +337,28 @@ impl Panel {
         }
     }
     pub fn say(&mut self, s: String) {
-        if self.status.text() != s {
-            self.resources.forget(self.status.id());
-            (self.status, self.bar) = label(s, self.size.width(), &mut self.resources);
-            self.layers[2].mark();
+        if self.status != s {
+            self.status = s;
+            self.layers[2].mark()
         }
+    }
+    pub fn position(&mut self, e: &deve_editor::Editor) {
+        let at = e.selection().head;
+        if self.location == Some((e.version(), at)) {
+            return;
+        }
+        self.location = Some((e.version(), at));
+        let (mut line, mut col) = (1usize, 1usize);
+        for chunk in e.view().chunks(deve_editor::Pos(0)..at).unwrap() {
+            line += chunk.matches('\n').count();
+            col = chunk.rsplit_once('\n').map_or_else(
+                || col + chunk.chars().count(),
+                |(_, tail)| 1 + tail.chars().count(),
+            );
+        }
+        self.position =
+            super::msg::status::position(self.lang, &col.to_string(), &line.to_string());
+        self.layers[2].mark()
     }
     pub fn offset(&self) -> Option<(f32, f32)> {
         let scroll = &self.body.as_ref()?.report.scroll;
@@ -559,12 +586,12 @@ impl Panel {
         let mut window = Node::new(Role::Window);
         window.set_children(vec![NodeId(1), NodeId(2)]);
         let mut area = Node::new(Role::MultilineTextInput);
-        area.set_label("Document");
+        area.set_label(super::msg::status::document(self.lang));
         if !self.writable {
             area.set_read_only();
         }
         let mut status = Node::new(Role::Status);
-        status.set_label(self.status.text());
+        status.set_label(self.status.as_str());
         let mut nodes = vec![(NodeId(0), window), (NodeId(2), status)];
         if let (Some(doc), Some(page)) = (doc, &self.body) {
             let layout = page.layout(doc);
@@ -636,6 +663,11 @@ impl Panel {
             .filter_map(move |page| doc.map(|d| (d, page)))
             .flat_map(|(doc, page)| page.layout(doc).lines().map(|line| line.text))
             .chain(self.line.iter().map(|l| l.doc.text()))
+            .chain([
+                self.status.as_str(),
+                self.path.as_str(),
+                self.position.as_str(),
+            ])
             .chain(self.refusal.iter().map(|(d, _)| d.text()))
     }
 
@@ -647,11 +679,6 @@ impl Panel {
         }
         self.resources = Resources::new(fonts, Limits::default())?;
         self.refusal_line(None);
-        (self.status, self.bar) = label(
-            self.status.text().to_owned(),
-            self.size.width(),
-            &mut self.resources,
-        );
         Ok(())
     }
 
@@ -735,7 +762,46 @@ impl Panel {
                 }
             }
             PanelId::Refusal => paint(&self.refusal.as_ref().unwrap().1, pixels)?,
-            PanelId::Status => paint(&self.bar, pixels)?,
+            PanelId::Status => {
+                let mut right = frame.width - 12.;
+                for text in [&self.status, &self.position, "main"] {
+                    if right <= 24. {
+                        break;
+                    }
+                    let label = caption(text, right - 12., &mut self.resources);
+                    right -= label.width();
+                    raster::label(
+                        &label,
+                        Point::new(right, 6.).unwrap(),
+                        SECONDARY,
+                        &mut self.resources,
+                        Target {
+                            width,
+                            height,
+                            scale,
+                            pixels,
+                            layer: Layer::Content,
+                        },
+                    )?;
+                    right -= 18.;
+                }
+                if right > 24. {
+                    let path = caption(&self.path, right - 12., &mut self.resources);
+                    raster::label(
+                        &path,
+                        Point::new(12., 6.).unwrap(),
+                        SECONDARY,
+                        &mut self.resources,
+                        Target {
+                            width,
+                            height,
+                            scale,
+                            pixels,
+                            layer: Layer::Content,
+                        },
+                    )?;
+                }
+            }
             _ => {
                 let page = if id == PanelId::Body {
                     &self.body

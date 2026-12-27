@@ -12,6 +12,13 @@ pub use field::{Answer, Call, Control, TargetId};
 mod panel;
 mod pointer;
 mod status;
+use deve_i18n::msg;
+pub use deve_i18n::{Context as Lang, Locale, Platform};
+pub use status::printable;
+const EN: Lang = Lang {
+    locale: Locale::En,
+    platform: Platform::Macos,
+};
 
 pub use accesskit::{Role, TreeUpdate};
 use deve_client::{Address, Client, ClientError, Document};
@@ -98,6 +105,7 @@ pub struct Shell {
 }
 
 struct Opening {
+    lang: Lang,
     input: ime::Input,
     document: Option<Document>,
     closing: Option<Closing>,
@@ -154,7 +162,7 @@ impl Shell {
         let document = client.open(address, true)?;
         Ok(Self {
             client,
-            active: Opening::new(document, resources),
+            active: Opening::new(document, resources, EN),
         })
     }
     /// Apply window input.
@@ -173,6 +181,10 @@ impl Shell {
     #[cfg(feature = "testkit")]
     pub fn observe_handoff(&mut self, f: impl Fn(&Request) + 'static) {
         self.active.observe_handoff(f)
+    }
+    /// Menu locale.
+    pub fn language(&self) -> Lang {
+        self.active.lang
     }
     /// Availability for both the menu and execution.
     pub fn enabled(&self, c: Command) -> bool {
@@ -284,12 +296,14 @@ impl Shell {
     }
 }
 impl Opening {
-    fn new(document: Document, resources: Resources) -> Self {
-        let panel = Panel::new(
+    fn new(document: Document, resources: Resources, lang: Lang) -> Self {
+        let mut panel = Panel::new(
             resources,
-            status::opening(deve_client::Waiting::Host("Connecting".into())),
+            status::opening(lang, deve_client::Waiting::Host("Connecting".into())),
         );
+        panel.lang = lang;
         Self {
+            lang,
             input: ime::Input::default(),
             document: Some(document),
             panel,
@@ -389,7 +403,7 @@ impl Opening {
             self.input
                 .refused
                 .front()
-                .map(|s| status::refused(s, self.input.refused.len())),
+                .map(|s| status::refused(self.lang, s, self.input.refused.len())),
         );
         self.panel.selection = f.as_ref().map(|f| f.selection);
         self.panel
@@ -646,20 +660,20 @@ impl Opening {
             match document.poll_start(cx) {
                 Poll::Pending => {
                     if let Some(reason) = document.waiting() {
-                        self.panel.say(status::opening(reason));
+                        self.panel.say(status::opening(self.lang, reason));
                     }
                     return None;
                 }
                 Poll::Ready(Err(error)) => {
                     self.stopped = true;
-                    self.panel.say(status::failed(&error));
+                    self.panel.say(status::failed(self.lang, &error));
                     return None;
                 }
                 Poll::Ready(Ok(start)) => {
                     self.input.limit = start.max_edit;
                     let Ok(editor) = Editor::open(start, now) else {
                         self.stopped = true;
-                        self.panel.say(status::INVALID.into());
+                        self.panel.say(msg::status::invalid(self.lang).into());
                         return None;
                     };
                     self.editor = Some(editor);

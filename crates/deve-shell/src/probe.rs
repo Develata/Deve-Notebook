@@ -13,7 +13,7 @@ impl Opening {
     }
     /// Stop recording on the wrong document.
     pub fn wrong_fixture(&mut self) {
-        self.panel.say(status::WRONG_FIXTURE.into());
+        self.panel.say(msg::composition::fixture(self.lang).into());
     }
     /// Begin beside the emoji or over the following two grapheme clusters.
     pub fn prepare_probe(

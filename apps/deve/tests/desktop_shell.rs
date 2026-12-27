@@ -420,7 +420,10 @@ fn each_mode_finishes_and_the_last_frame_wins() {
             shell.presented(old[id as usize]);
             assert!(shell.panels()[id as usize].dirty);
         }
-        assert_eq!(shell.lines().collect::<Vec<_>>(), ["**body**!", "body!"]);
+        assert_eq!(
+            shell.lines().take(2).collect::<Vec<_>>(),
+            ["**body**!", "body!"]
+        );
         let body = shell.panels()[0];
         shell.draw(PanelId::Body, &mut pixels, 480).unwrap();
         for (i, m) in [Preview, Live, Source, Split].into_iter().enumerate() {
@@ -1912,4 +1915,45 @@ fn stale_presentation_cannot_cancel_removing_the_preview() {
         assert!(!s.marked());
         close(&mut s, task).await;
     })
+}
+
+// The CLI's output module is private. Compile just its pure conversion
+// functions so the test exercises both implementations without exporting CLI internals.
+#[test]
+fn every_scalar_agrees_with_terminal_except_line_and_tab() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("terminal");
+    let source = include_str!("../src/cli/output.rs");
+    let functions =
+        &source[source.find("pub fn printable(").unwrap()..source.find("#[cfg(test)]").unwrap()];
+    let mut compiler = Command::new("rustc")
+        .args(["--edition=2024", "-Adead_code", "-", "-o"])
+        .arg(&exe)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        compiler.stdin.take().unwrap(),
+        "{functions}\n{}",
+        r#"
+        fn main(){
+            let all:String=(char::MIN..=char::MAX).collect();
+            print!("{}",printable(&all));
+        }
+    "#
+    )
+    .unwrap();
+    assert!(compiler.wait().unwrap().success());
+    let result = Command::new(exe).output().unwrap();
+    assert!(result.status.success());
+    let expected = String::from_utf8(result.stdout)
+        .unwrap()
+        .replace('\n', r"\u{a}")
+        .replace('\t', r"\u{9}");
+    let all: String = (char::MIN..=char::MAX).collect();
+    assert!(deve_shell::printable(&all) == expected);
 }

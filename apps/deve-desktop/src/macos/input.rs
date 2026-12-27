@@ -4,7 +4,9 @@ pub(super) fn menu(view: &View) -> Retained<NSMenu> {
     let bar = NSMenu::new(mtm);
     let mut menu = NSMenu::new(mtm);
     let mut last = "";
+    let lang = view.ivars().borrow().as_ref().unwrap().shell.language();
     for (i, &(group, title, key, _)) in MENU.iter().enumerate() {
+        let (group, title) = (group(lang), title(lang));
         if group != last {
             menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(group));
             let item = NSMenuItem::new(mtm);
