@@ -11,14 +11,14 @@ use common::{
     cli::{ask, asked, said},
     deve,
     host::{Host, Raw, run_within},
-    relay::{Fate, behind},
+    relay::{Fate, behind, typed},
     writes::copy_store,
 };
 use deve_app::host::{Config, Env};
 use deve_ledger::{Descriptor, Response, State, public_key, store::Options};
 use deve_model::{
     OpId,
-    json::{self, Encode, Scratch},
+    json::Encode,
     request::{CommandMethod, RequestForm, RequestV1},
     testkit::{Example, Examples, examples},
     wire::{Bytes, Call, Method},
@@ -287,18 +287,6 @@ async fn prepare<'t>(
 async fn exchange(raw: &mut Raw, call: &Value) -> Value {
     raw.send(&call.to_string()).await;
     serde_json::from_str(&raw.text().await).unwrap()
-}
-
-/// A message as the typed call that it is, if it is one.
-fn typed<R>(message: &str, see: impl FnOnce(&Call<'_>) -> R) -> Option<R> {
-    let mut scratch = Scratch::default();
-    let options = json::Options {
-        whole_text: true,
-        ..Default::default()
-    };
-    let method = json::parse_call(message).unwrap().unwrap().method(true);
-    let call = method.unwrap().decode(options, &mut scratch);
-    call.ok().as_ref().map(see)
 }
 
 /// The digest of a write by its rule (S2 §1.2), whatever its message claims.

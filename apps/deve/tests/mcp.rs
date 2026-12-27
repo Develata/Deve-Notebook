@@ -33,6 +33,9 @@ fn agent(f: &Fixture) {
 }
 
 #[cfg(feature = "owner")]
+#[path = "mcp/parity.rs"]
+mod parity;
+#[cfg(feature = "owner")]
 #[path = "mcp/recovery.rs"]
 mod recovery;
 #[cfg(feature = "owner")]

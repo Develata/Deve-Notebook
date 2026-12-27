@@ -246,3 +246,16 @@ fn frame_of(client: &mut UnixStream) -> std::io::Result<(Vec<u8>, Option<String>
     });
     Ok((raw, text))
 }
+
+/// A message as the typed call that it is, if it is one.
+pub fn typed<R>(message: &str, see: impl FnOnce(&deve_model::wire::Call<'_>) -> R) -> Option<R> {
+    use deve_model::json::{self, Scratch};
+    let mut scratch = Scratch::default();
+    let options = json::Options {
+        whole_text: true,
+        ..Default::default()
+    };
+    let method = json::parse_call(message).unwrap().unwrap().method(true);
+    let call = method.unwrap().decode(options, &mut scratch);
+    call.ok().as_ref().map(see)
+}
