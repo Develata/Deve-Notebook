@@ -438,7 +438,7 @@ While an edit is in flight, other people's changes wait. So the time must be bou
 
 A pointer that is held down is not in the table: it delays others' changes for 10 seconds at most, and no answer.
 
-Under `Paused` the held changes stay held, and the document is read-only, with a banner. `H` is one composed change set, and its size is that of the text it inserts.
+Under `Paused` the held changes stay held, and the document is read-only, with a banner. `H` is one composed change set, so it does not grow with the number of reports. **It is not bounded by the text that it inserts.** It has that text, one record for each run of names in it, and one for each hunk. There are at most as many runs as inserted characters. Between two hunks at least one character stays, so there is at most one hunk more than characters that stay. Others who delete every second character of a document of `2n` insert nothing and leave `n` hunks. So the bound is linear in the text that the editor has and the text that the host has.
 
 On a slow link, other people's changes show once per round trip while the user types without pause.
 
@@ -470,7 +470,7 @@ The two numbers are a start (D126 (4)). 500 ms is CodeMirror's default for the s
 
 The editor sends it
 
-- one interval after the content first differed from the last backup. If it is the same again by then, there is nothing to send. That can spare an edit that is answered soon, and is no promise for it: a backup takes everything that has no answer yet. So an edit that is answered within the interval is still in the file if the interval was already running, or if one of the next three reasons asked for a write in that time;
+- one interval after the content first differed from the last backup. If it is the same again by then, there is nothing to send. A backup takes what has no answer at the moment when the editor makes it, and nothing else. So an edit that is answered soon may be in a backup or may not. It is in one if the interval of an earlier edit ends before the answer, or if one of the next three reasons asks for a write before it. Otherwise it is in none, also if an interval was running all the time. And it is on the disk only when the host has written that backup (duty 6);
 - at once when a draft is made, put back or discarded, and when an edit with text is refused. An undo or redo that is refused has none, and what else waits keeps its time.
 - before a later submission could pass an unsent deletion that was in the file and that others did in full. Both requests could otherwise be `unknown` after a crash and only the deletion would have the mark. The editor asks for this write whenever it skips such an edit, also in the rare case that the file did not have it. Duty 6 orders the write before the submission.
 - on closing, if one is waiting for its time. A closed editor asks for no timer, so the last write also clears edits that cancelled without leaving a draft.
@@ -836,6 +836,22 @@ The random sessions now press, drag, release and hold on past the 10 seconds, an
 A press ends a jump that has not arrived yet (D146 (3)). That is the renderer's and the shell's. Nothing in this crate, its tests or this document relies on a jump that goes on after a press.
 
 The crate has 216 tests with layout and 167 without. Host clippy with warnings denied passed both ways. **Not run on this version:** the portable builds, the host tests and the workspace gates.
+
+**Codex's joint review of the editor and the renderer, 2026-12-27.** It read `c5f1abab4` and ran nothing. All six findings about this crate were right. Two of them were sentences here: what a backup promises to an edit that is answered soon, and what bounds `H`. The other rows failed on that version, but for the last, which was a gap in the tests of code that was right.
+
+| Finding | Before | Test |
+|---|---|---|
+| The second part of a draft went in front of its first part, if that had come and waited for the pointer | `ab`, `hel` without an answer, `lo` behind it: `ablohel` on screen, and `lo` submitted at 2. Now `abhello`, and at 5. | `a_text_goes_back_behind_its_first_part_that_waits` |
+| The same without a pointer, found here: something waits for an edit in flight, or for a snapshot, or the user discards the first part before they put the second one back | `xablohel` | `it_is_the_same_to_put_the_rest_back_now_or_later` does it with 7,695 small cases, `the_rest_goes_behind_a_first_part_that_does_not_show_yet` with an edit in flight. `the_rest_goes_behind_a_first_part_from_a_snapshot`, `the_rest_of_two_drafts_goes_behind_the_first_part_of_both`, `a_text_behind_a_replaced_first_part_stays_behind_what_came`. The rule ends when all shows: `the_rest_lets_others_in_front_of_it_only_until_all_shows`, `a_draft_lets_others_in_front_of_it_only_until_all_shows` |
+| Another press during a flight began the 10 seconds again | Pressed at 0 and at 9 s, shown at 19 s | `another_press_during_a_flight_does_not_make_it_wait_longer` |
+| A selection that is turned round had a hidden half of an entity | A preview of `&eacute; x`: from 3 forward and back selected `&ea` | `a_selection_that_is_turned_round_selects_nothing_hidden`, `two_keys_with_shift_select_nothing_that_looks_like_nothing`, `a_far_anchor_does_not_stop_the_key` |
+| The clock of the press had no test | | `a_press_counts_from_the_time_of_the_editor` |
+
+The random sessions now compare the order of the two parts whenever they get apart, and they know the rule for another press. On the version before, `any_order_of_events`, `any_order_of_commands`, `any_order_during_a_press` and `the_cases_are_not_empty` failed. While the fix was made, they also found that a text that had to wait for two first parts forgot one of them.
+
+**Controls.** 23 faults were planted one at a time. In the first run four were found by no test: a mark that forgets the text it had waited for, a mark without anything that waits, a mark that stays in a draft, and another way to follow the beginning of the first part. The first three have a test now. The fourth was better than the code, which let others' text come between two texts of the user's, `byeQ!` for `bye!Q`. The code now does it that way. Then a test found each of the 23. A mark for only the edits that touch the first part was tried too. The random sessions refused it: if others delete the letters between, `lo` is in front of `hel` again.
+
+The crate has 231 tests with layout and 176 without. Host clippy with warnings denied passed both ways. **Not run on this version:** the portable builds, the host tests and the workspace gates.
 
 ## What the editor needs from `deve-render`
 
