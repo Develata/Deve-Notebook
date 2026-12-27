@@ -242,10 +242,11 @@ It needs neither a host nor a layout. An `Overview` has four lists, up to
   IDs). Its `texts` gives one `TextSize` per text in `Files::saved` order,
   with UTF-8 bytes removed and inserted over all swaps and the modification
   time of that file. Every text is marked as possibly in the document.
-  Leave an `open` document to its window. This includes a window that has
-  yet to publish a backup of its own for that address. Otherwise call
-  `Files::saved(row.repo, row.address)` to read and copy the current texts.
-  The list never claims a file.
+  A text is `open` only if a living window holds its file, either as its
+  own or by takeover. Leave that text to the window. The row is `open`
+  when all its texts are. Another window at the same address can leave a
+  text behind. Call `Files::saved(row.repo, row.address)` to read and copy
+  the current texts. Both reads include held texts and claim nothing.
 - Each `Refusal` gives repository, method, node if known, code and a `Record`
   to read or explicitly dispose of.
 - Tree entries have the same states and order within each repository as

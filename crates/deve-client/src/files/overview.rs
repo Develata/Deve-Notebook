@@ -39,7 +39,7 @@ pub struct SavedDocument {
     pub repo: RepoId,
     /// The branch and document. No path lookup.
     pub address: Address,
-    /// A window has this document open, even if a different window saved these texts.
+    /// Every listed text is held by a living window. For mixed rows see [TextSize::open].
     pub open: bool,
     /// One size per kept text, in the order returned by [Files::saved]
     /// if the files have not changed since this read.
@@ -49,6 +49,8 @@ pub struct SavedDocument {
 /// Counts are UTF-8 bytes across all swaps of one kept edit or draft.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TextSize {
+    /// A window of this process holds the file, directly or by takeover.
+    pub open: bool,
     /// Bytes removed.
     pub gone: usize,
     /// Bytes inserted.
@@ -121,6 +123,7 @@ impl Names {
 }
 
 struct Summary {
+    id: FileId,
     takes: BTreeSet<FileId>,
     texts: Vec<TextSize>,
 }
@@ -140,13 +143,14 @@ fn summarize(path: &Path, repo: RepoId, at: Address, id: FileId) -> io::Result<S
     let texts = backup
         .offline()
         .map(|k| TextSize {
+            open: false,
             gone: k.words.iter().map(|w| w.gone.len()).sum(),
             come: k.words.iter().map(|w| w.come.len()).sum(),
             perhaps: k.perhaps,
             modified,
         })
         .collect();
-    Ok(Summary { takes, texts })
+    Ok(Summary { id, takes, texts })
 }
 
 impl Overview {
@@ -194,21 +198,9 @@ impl Files {
         // A takeover can retire several old names and then remove their
         // IDs from its successor while we read. Never mix the two scans.
         for _ in 0..4 {
-            let mut overview = self.inspect(&names);
+            let overview = self.inspect(&names);
             let now = Names::list(self.path())?;
             if now == names {
-                let open: BTreeSet<Document> = self
-                    .0
-                    .active
-                    .lock()
-                    .unwrap()
-                    .windows
-                    .values()
-                    .map(|(repo, at)| (*repo, at.branch, at.doc))
-                    .collect();
-                for row in &mut overview.documents {
-                    row.open = open.contains(&(row.repo, row.address.branch, row.address.doc));
-                }
                 return Ok(overview);
             }
             names = now;
@@ -249,7 +241,20 @@ impl Files {
                 }
                 out.unreadable.push((file, io::ErrorKind::InvalidData));
             }
-            let texts: Vec<_> = inventory.roots.into_iter().flat_map(|b| b.texts).collect();
+            let mut texts = Vec::new();
+            let registry = self.0.active.lock().unwrap();
+            for mut root in inventory.roots {
+                if registry
+                    .get(&stem)
+                    .is_some_and(|ids| ids.contains(&root.id))
+                {
+                    for text in &mut root.texts {
+                        text.open = true;
+                    }
+                }
+                texts.extend(root.texts);
+            }
+            drop(registry);
             if !texts.is_empty() {
                 if !out.room() {
                     return out;
@@ -257,7 +262,7 @@ impl Files {
                 out.documents.push(SavedDocument {
                     repo,
                     address,
-                    open: false,
+                    open: texts.iter().all(|t| t.open),
                     texts,
                 });
             }

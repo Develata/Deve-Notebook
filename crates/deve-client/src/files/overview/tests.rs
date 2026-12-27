@@ -364,3 +364,22 @@ fn an_unreadable_file_of_each_kind_leaves_the_others_available() {
         2 - usize::from(denied.contains(&bad[2]))
     );
 }
+
+#[test]
+fn a_claim_is_scoped_to_a_file_at_its_address() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    let a = example();
+    let mut b = example();
+    b.address.branch = BranchId([9; 16]);
+    write(&files, 7, &a);
+    write(&files, 7, &b);
+    let (_first, _) = files.claim(a.repo, a.address).unwrap();
+    let page = files.overview().unwrap();
+    assert_eq!(page.documents.len(), 2);
+    for row in &page.documents {
+        assert_eq!(row.texts[0].open, row.address == a.address);
+    }
+    let (_other, roots) = files.claim(b.repo, b.address).unwrap();
+    assert_eq!(roots, [b]);
+}

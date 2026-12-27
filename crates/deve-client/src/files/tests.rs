@@ -101,20 +101,39 @@ fn one_claim_per_window_even_while_the_first_is_taking_over() {
 }
 
 #[test]
-fn another_window_still_has_the_document_open_without_a_backup_of_its_own() {
+fn only_texts_held_by_a_window_are_open() {
     let tmp = Scratch::new();
     let files = Files::open(&tmp.0).unwrap();
     let b = example();
     let (mut first, _) = files.claim(b.repo, b.address).unwrap();
-    let (second, _) = files.claim(b.repo, b.address).unwrap();
-    first.save(&text("a")).unwrap();
+    let (mut second, _) = files.claim(b.repo, b.address).unwrap();
+    first.save(&text("left")).unwrap();
     drop(first);
-    // The remaining window has not published anything. The start page
-    // must still defer to it when it finds the first window's text.
+
+    // The remaining window never took the first one's file.
     let page = files.overview().unwrap();
     assert_eq!(page.documents.len(), 1);
     assert_eq!(page.documents[0].texts.len(), 1);
-    assert!(page.documents[0].open);
+    assert!(!page.documents[0].open);
+    assert_eq!(
+        words(&files.saved(b.repo, b.address).unwrap().texts),
+        ["left"]
+    );
+
+    second.save(&text("living")).unwrap();
+    let page = files.overview().unwrap();
+    let row = &page.documents[0];
+    assert!(!row.open);
+    assert_eq!(row.texts.len(), 2);
+    for t in &row.texts {
+        assert_eq!(t.open, t.come == "living".len());
+    }
+    let (_third, roots) = files.claim(b.repo, b.address).unwrap();
+    assert_eq!(
+        words(&joined(roots).offline().collect::<Vec<_>>()),
+        ["left"]
+    );
+    assert!(files.overview().unwrap().documents[0].open);
     drop(second);
     assert!(!files.overview().unwrap().documents[0].open);
 }

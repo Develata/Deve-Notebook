@@ -58,28 +58,17 @@ pub struct Files(Arc<Directory>);
 struct Directory {
     home: PathBuf,
     _lock: File,
-    active: Mutex<Claims>,
+    // The canonical repository, branch and document prefix scopes file IDs.
+    active: Mutex<BTreeMap<String, Claims>>,
     trees: Mutex<BTreeSet<RepoId>>,
 }
 
-// A window can be live before its first publication or after removing
-// an empty backup. Keep its address until drop, independently of which
-// predecessors are still waiting to be retired.
-#[derive(Default)]
-struct Claims {
-    windows: BTreeMap<FileId, (RepoId, Address)>,
-    predecessors: BTreeSet<FileId>,
-}
+// A living window holds its own ID and every unfinished predecessor.
+type Claims = BTreeSet<FileId>;
 
-impl Claims {
-    fn contains(&self, id: &FileId) -> bool {
-        self.windows.contains_key(id) || self.predecessors.contains(id)
-    }
-
-    fn retire(&mut self, found: &mut Vec<FileId>) {
-        for old in found.drain(..) {
-            self.predecessors.remove(&old);
-        }
+fn retire(active: &mut Claims, found: &mut Vec<FileId>) {
+    for old in found.drain(..) {
+        active.remove(&old);
     }
 }
 
@@ -348,8 +337,11 @@ impl Files {
         at: Address,
         load: impl FnMut(&Path) -> io::Result<Vec<u8>>,
     ) -> Result<(Window, Vec<Backup>), FileError> {
-        let mut active = self.0.active.lock().unwrap();
-        let mut files = self.read_with(repo, at, Some(&active), load)?;
+        let prefix = prefix(repo, at);
+        let mut registry = self.0.active.lock().unwrap();
+        let empty = Claims::new();
+        let active = registry.get(&prefix).unwrap_or(&empty);
+        let mut files = self.read_with(repo, at, Some(active), load)?;
         if !files.unreadable.is_empty() {
             // An unreadable successor may have submitted even a draft
             // which had no request ID in an older generation.
@@ -363,13 +355,14 @@ impl Files {
         if files.takes.contains(&id) || active.contains(&id) {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
         }
-        active.windows.insert(id, (repo, at));
-        active.predecessors.extend(&files.found);
+        let active = registry.entry(prefix.clone()).or_default();
+        active.insert(id);
+        active.extend(&files.found);
         Ok((
             Window {
                 files: self.clone(),
                 id,
-                prefix: prefix(repo, at),
+                prefix,
                 unreadable: files.unreadable,
                 found: files.found,
                 takes: files.takes,
@@ -463,7 +456,8 @@ impl Window {
 
     fn retire(&mut self) {
         if !self.found.is_empty() {
-            self.files.0.active.lock().unwrap().retire(&mut self.found);
+            let mut registry = self.files.0.active.lock().unwrap();
+            retire(registry.get_mut(&self.prefix).unwrap(), &mut self.found);
             self.takes.clear();
         }
     }
@@ -473,13 +467,17 @@ impl Drop for Window {
     fn drop(&mut self) {
         // An interrupted takeover may still have both generations on disk.
         // An opener must never see a predecessor alone while we close.
-        let mut active = self.files.0.active.lock().unwrap();
-        active.retire(&mut self.found);
+        let mut registry = self.files.0.active.lock().unwrap();
+        let active = registry.get_mut(&self.prefix).unwrap();
+        retire(active, &mut self.found);
         #[cfg(test)]
         if let Some(open) = tests::MID_CLOSE.take() {
             open(&self.files);
         }
-        active.windows.remove(&self.id);
+        active.remove(&self.id);
+        if active.is_empty() {
+            registry.remove(&self.prefix);
+        }
     }
 }
 
