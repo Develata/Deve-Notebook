@@ -113,7 +113,7 @@ fn a_read_error_blocks_takeover_but_not_listing() {
     );
     assert!(result.is_err());
     drop(window);
-    let before = [old.clone(), new.clone()].map(|p| fs::read(p).unwrap());
+    let before = [&old, &new].map(|p| fs::read(p).unwrap());
     for blocked in [&old, &new] {
         let load = |path: &Path| {
             if path == blocked {
@@ -123,7 +123,7 @@ fn a_read_error_blocks_takeover_but_not_listing() {
             }
         };
         let saved = files.saved_with(b.repo, b.address, load).unwrap();
-        assert_eq!(saved.unreadable, [blocked.clone()]);
+        assert_eq!(saved.unreadable, std::slice::from_ref(blocked));
         assert_eq!(words(&saved.texts), ["draft"]);
         assert!(saved.texts[0].perhaps);
         assert!(matches!(
