@@ -151,7 +151,7 @@ deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；c
 ## 9. 平台与部署
 
 - **服务器**：`deve serve` 单二进制（同时是 host）；Docker Compose 一个服务、一个数据卷（账本、归档、投影目录）。TLS 交给反向代理。备份是数据卷之外的一致快照（含归档）。【定 D14】
-- **桌面**：自绘壳，输入法经 winit `Ime` 进入组字协议；已知缺口：Windows 只有 IMM32（无 TSF），X11 只有 XIM。【定 ADR 0020】
+- **桌面**：自绘壳。macOS 直接用 AppKit 与 `IOSurface`，输入法经 `NSTextInputClient`；Windows 与 Linux 经 winit `Ime` 进入组字协议；已知缺口：Windows 只有 IMM32（无 TSF），X11 只有 XIM。【定 ADR 0020、D152】
 - **Android**：NativeActivity + Rust 构建步骤生成的小 dex 输入法桥，`InMemoryDexClassLoader`（API 26+）加载；dex 版本 039 要求 Android 9+，最低 API 与 dex 版本由真机 spike 定。尽量不用 Gradle 打包。真机行为未验证。【定方向 D16】
 - **iOS/iPadOS**：Phase 8 与 Android 同期交付，首版就在本机运行完整引擎，不需要服务器；远程模式按仓库可选。iOS 不允许常驻 host 进程，所以引擎在 App 进程内运行，App 自己就是这个仓库的 host；也不能下载执行本地原生插件。App 被挂起、被杀或设备锁定时，已打开的账本会怎样、占多少内存、重新打开要多久，要先在 iPad 真机上试过，才能依赖它【开】。这项试验和输入探针一起做，在 6a 固定组字接口之前完成。设备密钥：CryptoKit 的 Secure Enclave 接口没有 Ed25519 密钥，而 Op v1 用 Ed25519；密钥存在哪里、备份恢复后怎样，由 iOS 真机 spike 定【开】。【定 D58、D111】
 - **浏览器**：外网浏览器访问是硬需求；客户端形态【开 O2】，见 roadmap。

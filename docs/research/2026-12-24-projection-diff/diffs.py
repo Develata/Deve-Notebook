@@ -44,6 +44,7 @@ spec.loader.exec_module(v1)
 class Budget:
     def __init__(self, w=W_MAX, d=D_MAX):
         self.w, self.d, self.used, self.fell, self.breaks = w, d, 0, 0, 0
+        self.spent = False  # a search gave up for its work, and not for the distance
 
 
 class TooManyChanges(Exception):
@@ -70,7 +71,7 @@ def myers(a, b, budget):
         row = array("i")
         for k in range(lo, hi + 1, 2):
             if w >= budget.w:
-                budget.used = w
+                budget.used, budget.spent = w, True
                 return None
             w += 1
             if d == 0:
@@ -94,7 +95,7 @@ def myers(a, b, budget):
                 y += 1
             w += x - start
             if w > budget.w:
-                budget.used = budget.w
+                budget.used, budget.spent = budget.w, True
                 return None
             v[off + k] = x
             row.append(x)

@@ -1,8 +1,8 @@
 # Phase 3 spec: the folder's state, and how a file is published
 
-- **Status:** written on 2026-12-24, revised on 2026-12-25 after three reviews. The owner approved its questions (D125). The plan is [3.md](3.md). Nothing of it is built.
+- **Status:** written on 2026-12-24, revised on 2026-12-25 after three reviews. The owner approved its questions (D125), and on 2026-12-27 how macOS is asked for open files (D151). The plan is [3.md](3.md). Nothing of it is built.
 - **Evidence:** the trials of file systems and editors ([RESULTS](../../experiments/projection-trials/RESULTS.md)); the model of a publish ([README](../research/2026-12-24-projection-publish/README.md)).
-- **Decided:** [D120 and D125](3.md#decided).
+- **Decided:** [D120, D125 and D151](3.md#decided).
 
 `P` is a document's file, `S` the staged file that takes its place, and an **old file** is what lay under `P` before. A **version** is a Frontier of the document's text on one branch. `MAIN` is the document's main version now.
 
@@ -101,7 +101,7 @@ notes/                 the folder
 2. The host **tries whether a lock holds**, here and at each start: it makes a file and locks it in the same call, and tries with a second handle after a second. If the second gets the lock too: `FolderUnsupported` ([why](#one-host-in-the-folder)). Then it takes its own lock.
 3. It **tries** the file system, with files of its own in `.deve/new/`: the rename that does not replace, and the exchange. Without the first: `FolderUnsupported`, which names the operation and the file system. Without the second, files are replaced by two renames. The name of the file system decides nothing. Every folder needs the first, since names in `.deve/old/` and [names of documents](3-names.md#what-the-ledger-does-to-the-folder) are taken by it too. Each file system in the trials that has the exchange has it as well.
 4. It tries whether a file keeps its inode and birth time through these, and says "no identity" if not ([3-names.md](3-names.md#what-a-scan-finds)).
-5. It tries whether it can ask if a file is open elsewhere: it holds one open, then only maps one, and asks each time. The answers must be yes, yes, and afterwards no.
+5. It tries whether it can ask if a file is open elsewhere: it holds one open, then only maps one, and asks each time. The answers must be yes, yes, and afterwards no. On macOS it asks [as for an old file](#how-an-old-file-goes). macOS 15 does not know that question and answers `EINVAL` (read), so there it cannot be asked.
 6. It makes files durable once (`F_FULLFSYNC` on macOS, else `fsync`) and stops with `FolderUnsupported` if that is refused.
 7. `.deve/`, `new/` and `old/` are made durable, each in the directory above it, up to the folder. **That holds for every directory that the host makes,** also one for a document: nothing goes into it before. Otherwise a loss of power can take the directory, with the save that was moved into it.
 8. One transaction writes the `folder` row. Then the first scan runs ([3-names.md](3-names.md#the-first-scan)).
@@ -216,19 +216,21 @@ What `P` holds then (the states that ADR 0022 §3 asks for), with or without a s
 Everything in `old/` leaves the disk by this procedure and by no other. In this order:
 
 1. **The file has one name.** Otherwise somebody can still open it by the other, and it stays.
-2. **Nobody has it open.** Linux says so with a write lease, macOS with a list of the processes. After "one name" and "nobody" none can come back: the name is random, and nothing else touches `.deve/`.
+2. **Nobody has it open.** Linux says so with a write lease. **On macOS the kernel is asked** (D151): the host gives the file a second name in `new/` and deletes that name with the flag `AT_NODELETEBUSY`. If anybody has the file open, root included, that is refused, and the second name goes without the flag ([tried](../../experiments/projection-trials/RESULTS.md#a-file-that-is-open-while-it-is-replaced) on APFS and HFS+). After "one name" and "nobody" none can come back: the name is random, and nothing else touches `.deve/`.
 3. **Its bytes, read now, are a text that the row expects, whole.** If they are not, the text is [taken in](3-intake.md) as an edit of the version in the row, and the row then expects these bytes. That goes also for an empty file, and for one that has only the beginning of an expected text: it was whole when it left `new/`, so somebody wrote that.
-4. **It is deleted,** `old/` is made durable, and then the row goes.
+4. **It is deleted,** `old/` is made durable, and then the row goes. Right before, the host looks at the file's size and times once more, and begins again if they have changed: where it cannot be asked, that shows most writes that came after step 3. Where macOS knows the flag, this deletion has it too. If it is refused, the file and its row stay.
 
 **A row whose file is not there** is the same procedure from step 4 on: `old/` is made durable, and the row goes. A crash between the deletion and the last transaction leaves this, and a restore of the store.
 
 | Folder | An old file with an expected text goes |
 |---|---|
-| "Is it open elsewhere?" can be asked (APFS, ext4, tmpfs) | as soon as nobody has it open, usually at once. As long as somebody has, it stays |
-| It cannot be asked, or the answer was wrong at `attach` (overlayfs) | **10 minutes** after it was displaced |
+| "Is it open elsewhere?" can be asked (macOS from version 26 on; ext4 and tmpfs on Linux) | as soon as nobody has it open, usually at once. As long as somebody has, it stays |
+| It cannot be asked, or the answer was wrong at `attach` (macOS 15, overlayfs) | **10 minutes** after it was displaced |
 | The host may not ask for this file, because it belongs to another user | the same 10 minutes |
 
 - **The ten minutes protect** a save that was under way at the swap, and a program that keeps the file open and writes again within them. **They do not protect** one that writes later than that: its text is lost, without a sign. The model reproduces this limit. Each editor that was tried opens the file for the save and closes it. A program that appends to a log does not, and one that maps the file may not.
+- **On macOS a list of the processes would not do here.** It leaves out those of other users, without an error, and once it missed one of the same user ([tried](../../experiments/projection-trials/RESULTS.md#a-file-that-is-open-while-it-is-replaced)). It stays for two uses where a wrong answer loses no text: whether [`P` is quiet](3-intake.md#when-a-text-is-taken), since a second name would change that file's ctime and its number of names, and who has a file open, for `status`.
+- **A crash while macOS is asked** leaves the second name in `new/`, which is emptied at the start. The file keeps its name in `old/`, which is durable before the row exists.
 
 ### The disk it costs
 

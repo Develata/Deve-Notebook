@@ -1,20 +1,88 @@
-# Phase 5 draft · Catch-up between two peers
+# Catching up between devices
 
-**Unsigned proposal under D112.** Follow admissions while connected.
-On reconnect, compare heads once, find a common past and reconcile the
-remainder. A single chain missing only its supported, unrecorded tip
-takes one head, at most one probe and one original. In the 20,000-edit
-model with 10,000 missing, two writers seeing each other two edits
-late take **13 probe rounds, 28 probes and 16,131 candidates**.
-With five writers and delay five the counts are **10, 86 and 13,091**.
+## What you see
 
-The [model](../../experiments/sync-model/README.md) compares both exchanges.
-Proofs are **candidates**. The other model family checked §2 to §4 by
-hand and stressed the bounds of §3 on 60,000 small graphs, with no open
-blocker (2026-12-26). Nothing is checked formally. D142 settles the
-direction. Signed text, gates, interfaces and storage stay unchanged.
-Product work waits for owner sign-off of the whole draft. Acceptance
-follows Phases 2, 3 and 4.
+You change the title of a note on your phone while your laptop is
+offline. On the laptop you add a paragraph to the same note on the
+same branch. When the devices meet, either directly or through your
+server, each finds what the other lacks. Once both edits are accepted,
+both devices show the new title and the paragraph. Each keeps the
+original author. A proposal on another branch stays a proposal.
+While connected, the devices keep sharing new changes.
+
+They compare short descriptions of the history and ask about individual
+changes. They send original signed changes, including changes to folders
+and permissions, across all branches. Earlier versions can contain
+text you have since deleted. Local typing drafts and the answers the
+host saved for your commands stay on your device.
+
+If the link breaks, progress already saved survives an ordinary
+disconnect. The devices compare again when they meet. They may repeat
+questions or send a copy twice. They check what each actually kept
+before claiming a transfer is complete. A device can save a change
+that depends on an earlier one and wait to show it. It skips versions
+it cannot read and looks again after an upgrade. You see when a
+transfer is queued, a change is waiting or a version was skipped.
+When space for waiting changes runs out, the receiver still takes
+repairs. New edits can still arrive while earlier changes wait.
+The sender keeps deferred changes for the next comparison.
+
+## One person with four devices
+
+The server keeps all four connected. Small transfers go
+straight through. For larger transfers two devices can upload at a
+time. Other senders see that they are waiting and take turns after
+each page. The estimated sync buffers for four devices take fourteen
+and a quarter mebibytes while caught up, eighteen and a quarter with
+both places in use. Network and security costs come on top. Temporary
+files and permanent history also need disk space.
+
+The full server still has to prove it fits its memory budget and
+answers typing promptly. There is no deadline for catching up. A
+missing change, short contacts or too little space can prevent it.
+A transfer confirmation is no promise of a backup. Recovery can lose
+a confirmed change.
+
+## Decided
+
+The owner signed this file and [Who may sync](5-sync-authority.md) as a
+whole (D153), with this answer and the four given there.
+
+| Question | Answer | Cost and alternative |
+|---|---|---|
+| How many devices can stay connected, and what happens to the next one? | Six. For a seventh, retire the longest idle connection. If all six are working, the newcomer sees Busy and retries later. | An idle device may need to compare again. Seven would fit the same buffer allowance with only one large receiving place, so a single stalled upload could block all other large transfers, and a large exchange of grants would need 2 MiB of its own. |
+
+### Settled without a question
+
+- A large exchange of grants and revocations borrows both receive
+  places for at most 30 s (§7). This came after the reviews and is in
+  no model. The owner signed it knowing that. It is checked with the code.
+- Use one duplex connection. A long catch-up can run alongside edits
+  going the other way.
+- In the ordinary writer slice, report no room only for excess pending growth.
+  Keep taking repairs. A later comparison may repeat work.
+- Read the committed cut on another thread through bounded ledger
+  reads (§5). Wide histories may still require full scans.
+- Divide temporary disk space equally among follower slots. A large
+  comparison may have to stop even while another share is unused.
+
+## Status and evidence
+
+**Signed by D153.** The code may start on a branch of its own (D149).
+Keep the signed rules, gates, formats and interfaces of the other phases
+unchanged. Acceptance follows Phases 2, 3 and 4.
+The [model](../../experiments/sync-model/README.md) gives the commands
+for all experimental counts. Resource sizes and deadlines proposed for
+trials are estimates. Format widths, decision references and acceptance
+thresholds are inputs from the cited specifications. Proofs remain
+**candidates**. The earlier review of §§2–4 does not cover this revision.
+
+**Settled by D142.** Compare heads by group on reconnect. Keep no peer
+cursor. Use Bloom only as a hint and repair in order. Name at most 256
+recorded, unadmitted IDs only to an authenticated peer of the same
+repository. Use existing membership probes and bounded scratch. A
+derived index needs measured scan costs first. The gap question stays
+in the B5 fixture. A5 is unchanged.
 
 ## Cuts and assumptions
 
@@ -46,7 +114,8 @@ rounds, manifests and archive receipts for [epochs v2](epochs-v2.md).
 
 In **one committed source read**, take the covers of §2 and the local
 delivery position `(generation, n₀, fpₙ₀)`. Freeze S by its covers.
-Finish §§2–5 for this cut before advancing to that position. A concurrent
+Check the end of §§2–5 for this cut before scanning from that position.
+Only Done certifies the recorded prefix (§7). A concurrent
 append belongs to the suffix even if its height is smaller than every
 height just sent.
 
@@ -63,13 +132,20 @@ alone, rejection alone, alias changes and zero-op successes add nothing.
    previous fingerprint, boundary and **all** ordered first admissions,
    including unsupported ones. The generation seed covers no rebuilt
    history. A rebuild can have nonempty S at number zero.
-2. Take that row's IDs in admission order, then restrict to V. Use exact
-   paged offers (§5), even for echoes. A peer that supplied an original
-   already has its record and requests no body. Keep no extra per-peer
-   origin set. A filtered-empty commit still requires a checked end.
-3. Advance only on completion (§7). By induction on contiguous rows,
-   every supported predecessor was covered by the initial cut, an
-   earlier row or an earlier position of this row. The prefix belongs
+2. Fix the current tip as the scan limit. Validate each successive row
+   as in step 1. In admission order, restrict to V and take the longest
+   contiguous prefix of whole rows fitting one page by both slots and
+   offered bytes. If the first row alone exceeds either limit, page it
+   alone. Include filtered-empty rows, even in a zero-page plan. Name
+   the last included position with its full fingerprint. Use exact
+   offers (§5), even for echoes. A peer that supplied an original
+   already has its record and requests no body.
+3. Check the end of the entire plan (§7). Induct over its rows, then
+   over admissions within each row. Every supported predecessor occurs
+   in the cut, a previous plan, an earlier row of this plan or earlier
+   in the same row. Thus, starting with a covered prefix, recording
+   every offered slot extends coverage through the named position.
+   Never infer coverage from the position alone. The prefix belongs
    to this source alone. A receiver cannot recompute it from filtered
    replies, and peers never compare their commit numbers.
 
@@ -182,6 +258,13 @@ Probes are distinct nonheads. Each further round needs a fresh negative
 probe. With b IDs per page even serial replies cost at most `P/b + r`
 pairs. H can equal N. Here d includes parked and opaque gaps.
 
+**Counts.** A [chain](../../experiments/sync-model/probe.py) missing
+only its supported, unrecorded tip takes one head, at most one probe
+and one original. In the 20,000-edit typing model with 10,000 missing,
+two writers seeing each other two edits late take **13 probe rounds,
+28 probes and 16,131 candidates**. With five writers and delay five
+the counts are **10, 86 and 13,091**.
+
 **Growth.** After step 1 write `a = 2|M| − 1 − |X|`. If step 2 expands
 s ≤ a more, step 3 proves q of them missing and f ≥ 1 probes are
 negative, next round has `a′ = a − s + 2q + f`. If `q ≥ 3a/4` in each
@@ -279,20 +362,20 @@ that inequality. Independent per-document sends or a merge by local
    have no policy cap. Direct pages carry originals. Exact pages offer
    all their IDs. The receiver requests just those missing from durable
    records. The sender checks an ordered subset. An empty answer is legal.
-2. Bind the repository, both participants, epochs and version sets,
-   direction, cut or commit position, limits, page, mode, ordered IDs
-   and fresh attempt. Verify sequence, lengths, order, completeness
-   and end. Retire failed attempts. A late reply cannot satisfy a new
-   request. A reply sent before a source restart can arrive before the
-   receiver learns of the restart. Retry uncertain pages in a still-live
-   cut exactly. After loss of the connection use §1.
+2. Bind the authenticated pair and repository through §7's binding,
+   both version sets, direction, cut or commit position, limits, page,
+   mode, ordered IDs and fresh attempt. Verify sequence, lengths, order,
+   completeness and end. Retire failed attempts. A late reply cannot
+   satisfy a new request. A reply sent before a source restart can
+   arrive before the receiver learns of the restart. On uncertainty
+   retire the connection and use §1.
 3. Pass originals only through the ledger, preserving author and first
    verified signature (G10). Advance the contiguous recorded prefix
    only after every slot is durably present. A copy refusal or an
    unrecorded failure cannot fill a slot. Recheck heads for admission
    separately. Report unresolved versions, holds or other admission
    gaps. A completed record transfer promises neither admission nor an
-   archive receipt.
+   archive receipt. A pass with a deferral (§7) is incomplete.
 
 **Candidate proof.** C is already recorded. In each exact page the
 records already present and the checked requested originals cover the
@@ -304,20 +387,28 @@ applies to all eligible predecessors still needed.
 **Missing dependencies.** Drop the separate gap question from this
 protocol. For any missing ID that a source could answer positively,
 `x ∈ T \ R`, so `x ∉ C` and its DAG cannot be skipped. It is already
-served by this transfer. An unavailable ID stays open. Keep the explicit
-question in the signed [B5 §F rules-version fixture](1b-b5.md) and the
+offered by this transfer. An unavailable or deferred ID stays open.
+Keep the explicit question in the signed [B5 §F rules-version fixture](1b-b5.md) and the
 baseline model (see the [fixture study](../research/2026-11-24-b5-fixture-model.md)).
 Test `n2/n3`, isolated `n5` and the negative peer on
 upgrade. A peer's answer cannot stand for all peers.
 
 ### Local work and memory
 
-- At capture, copy the target covers and delivery position together.
+- Run capture on a bounded reader worker off the engine thread. Use
+  one [Reader::at_cut](../../crates/deve-ledger/src/store/reader.rs)
+  snapshot for the target covers and delivery position. Return store
+  errors through the closure so the store can stop. Budget the full
+  scan and pinned pages even on a worker.
   At the receiver freeze A likewise and take the IDs in `pending_frames`
   up to the summary limit plus one (overflow forces exact mode).
   Later short reads test membership against the frozen covers even
   after appends. Use current records to avoid redundant requests.
   Release every read transaction before waiting on a peer or credit.
+  The proposed bounded ledger reads need all raw `heads` rows across
+  branches, repository history, position, ordered admissions, frozen
+  membership, current record states, original signed frames by ID and
+  the bounded pending ID list. Keep storage types inside the ledger.
 - [S1 §7](2-s1.md) gives inclusive L membership. For a chain the
   largest position among the **full** tries of K, including each
   member's own position, describes the covered prefix. There is no
@@ -384,57 +475,445 @@ Hence admissions, L maxima and original authors agree. Kept signatures
 can differ. A relay supporting {1, 3} may park a rules-3 child of a
 rules-2 parent forever, even when the far end has the parent.
 
-## 7. Credit is independent of completion
+## 7. One disposable session
 
-Apply [S2 §5.4](2-s2.md)'s accounting per direction. Charge **all**
-encoded data bytes, including envelopes, IDs, summaries and part
-metadata. Require `in_flight + message_bytes ≤ W` before sending.
-Permit multiple pages within credit and bounded staging, with ordered
-delivery. Split oversized messages into checked parts or refuse
-incompatible limits. Keep a small independent bounded channel for
-credit, stop and reset.
+This specializes §5. All peer limits, timers, admission and
+scheduling choices below are provisional, even where borrowed unchanged.
+Use the ordered duplex connection supplied by authority. A lane is one source
+and its receiver, named by the source's connection end (dialler or acceptor).
+Each end captures S and the reverse lane's A together. No second comparison.
 
-A cumulative consumed-message acknowledgement after validation and
-staging returns credit by the sender's actual sizes. Old or duplicate
-acks return nothing, ahead-of-send acks fail. Only a separate matching
-completion after all pages and the checked end moves the source position.
-A commit larger than W would deadlock if credit waited for completion.
-Losing that completion can repeat work safely.
+### Wire and authority boundary
 
-## Owner decisions
+Use [P6](2-p6-wire.md) WebSocket framing, one JSON-RPC push per text
+message both ways, its strict scalar types, hex IDs and canonical base64.
+Select `deve.sync.v1` at upgrade. P6's `deve.v1` fixes the roles, call
+catalogue, local binding and branch views. Keep that endpoint unchanged.
+The host can supply framing to sync without a ledger dependency in protocol.
+Use [transport::config](../../crates/deve-protocol/src/transport.rs) unchanged.
+The upgrade has a fixed name and local URI today and needs parameters.
 
-**Settled by D142 (2026-12-26).** Compare on reconnect and keep no cursor
-for a peer. Compare heads by group. Keep the Bloom summary as a hint, over
-recorded originals, with exact repair in order. Name at most 256 recorded,
-unadmitted IDs, only to an authenticated peer of the same repository. Use
-existing membership probes and bounded scratch: a derived index needs
-measured scan costs first. The gap question stays only in the B5 fixture,
-and A5 is unchanged.
+[Who may sync](5-sync-authority.md) owns admission, including when
+places are assigned after proof, replacement and simultaneous dials.
+Enter Open only on its approval. This section consumes a fresh binding
+(encoded as a P6 Digest),
+a yes or no for each use, and notice of change. Check the binding at
+Hello and capture, on input, on every output including hints, credit
+and replies, and at engine dispatch after any queue. The last check
+and handoff must be atomic with respect to withdrawal. A no, an
+unavailable answer or a change retires both lanes, even at idle or
+mid-part. Drop queued work and unsent bytes. A slice or bytes already
+handed off may finish. Send nothing further under the old binding.
 
-**Open, before product work:**
+For this peer profile estimate B = 64 KiB per raw part and M = 128 KiB
+per encoded message. Keep W = 2 MiB per page and per data window,
+b = 256 frames. These are **sync** parameters. They change no P6 limit.
+Require profile equality. Use compact ASCII, literal keys, no escapes,
+extras or duplicates. Allow at most 4 KiB for envelope and metadata
+outside arrays and blobs, including delimiters. A full part needs
+87,384 base64 bytes. The largest budgeted message is the hint at
+108,632 bytes including a full bitmap, 256 quoted hex IDs with commas
+and envelope. A directory vector, the version set and b ID/length pairs
+each fit separately. A [v1 frame](1b-b5.md) fits W at
+`4 + 2²⁰ + 64` bytes. [The sizing calculation](../../experiments/sync-model/turns.py)
+assumes compact headers, including minimal decimal counts.
 
-1. The read boundary with the ledger and host: the cut over all targets
-   and the original frames. A branch subscription alone cannot supply it.
-2. Framing, authority renewal, parking, fair scheduling, cancellation,
-   resource budgets and the D114(3) loading bound, before serving other
-   peers. Start with byte credit and disposable session state. Retain
-   D50's admitted-revocation rule for local signing pending a separate
-   decision on a root-signed revocation missing dependencies.
-   Multi-repository serving and display time remain open.
+All data carry binding, lane and consecutive per-sender per-lane number m
+from one. Replies cite the triggering m. Use P6 u64 counts and offsets,
+indices from zero, u32 frame lengths. Abort on overflow. Masks use one bit
+per item in order, low bit first, zero padding. Versions index all u16s
+(8 KiB, bit zero clear). Position is 16 generation bytes, number and Digest.
+Use Bytes for binary fields including S1's 33-byte target. The connection
+binds both Hellos, both cuts and the current plan without repeating them.
+
+### Transitions
+
+Only the following messages in order, plus controls at any time. Arrows
+point from source to receiver (→) and back (←). Await each indicated reply.
+Wrong state, binding, number, reference, size, order or end aborts both.
+No in-session retries. Zero counts close empty sequences explicitly.
+
+1. **Open.** Each sends → `Hello(repo, versions, M, B, W, b)` first.
+   Check both. Subscribe to the local tip watch, then capture §1 and §5
+   together and release the read. Each sends → `Cut(position,H,digests?)`.
+   Wait for both. H is total heads, so H = 0 supplies the empty bit.
+2. **Compare.** For H > 256 require §2's 256 Digests in group order
+   (tag `deve.sync.heads\0`, big-endian count) and ← `Diff(mask)` of
+   unequal groups. Otherwise omit both and list all.
+   → `Dir(targets,heads)` counts the transmitted subset, then for each
+   nonempty target in S1 byte order → `Heads(target,total,offset,ids)`
+   in consecutive pages of 1..b strictly increasing IDs, each answered
+   ← `Have(mask)` against frozen A. Check totals including inferred heads
+   against H and recompute advertised digests. Retain source heads for
+   the final admission check. Both derive the same initial K.
+3. **Search.** Zero or more §3 rounds, each → `Probe(round,total,offset,ids)`
+   paged as above with fresh IDs, each ← `Have(mask)`. Add positives to K.
+   → `Boundary(rounds,probes)` checks both counts even at zero. Drop search
+   queues. ← `Hint(exact | bloom(salt,count,bitmap,exceptions))` uses §4's
+   model sizes, exact also when no work. Take the first seven big-endian
+   u32 words of SHA-256(salt ‖ raw ID) modulo bit count on nonempty maps.
+   Exceptions are sorted E or overflow. Drop receiver K after Hint and
+   source K, marks and Hint after freezing the ordered plan.
+4. **Transfer.** → `Plan(position,pages,slots,bytes,skippedVersions)` for the cut,
+   thereafter through §1's last included row (same generation, strictly
+   increasing number).
+   Report the mask of filtered rules even if none are common.
+   Count all offered frame lengths before Want, including echoes.
+   Check the running sum against bytes before staging and equality at End.
+   * Zero pages go straight to End. Otherwise, up to and including
+     64 KiB in the **whole plan**, send Page
+     immediately after Plan, then after each page reply while pages
+     remain. Use the follower's private buffer. No Queued or Ready.
+   * Above that threshold the receiver requests a local place for
+     exactly the next page. If it waits, send ← `Queued(index)` once.
+     Send ← `Ready(index)` on allocation, immediately if possible. Both
+     cite Plan and use normal reply credit. Each Ready permits one Page.
+     The first grant costs a round trip. A later
+     one can follow the previous page's reply in the same flush.
+   * In either case send → `Page(index,mode,[(OpId,length)])` with 1..b
+     slots, IDs unique within the plan, lengths ≥ 4+2+64 and sum ≤ W
+     even if all wanted. Abort Limit on an unrepresentable original.
+   * Exact gets ← `Want(mask)` for absences from **current** R. Direct
+     selects all without Want. No ID outside this page can be requested.
+   * Concatenate selected B5 frames in slot order. For z selected bytes
+     send → `Part(page,index,bytes)`, exactly ceil(z/B) ≤ W/B = 32 parts,
+     full except possibly the last. Zero means none. Reserve first. Check
+     lengths, part order and ledger-computed IDs against selected slots
+     before dispatch. Apply the staged page in slices below.
+   * ← `Recorded(page)` citing Page only after every slot is durable, also
+     on empty Want. If a slot could not be stored under
+     [the pending rule](#a-full-pool-must-still-accept-repairs), send
+     ← `Deferred(page,mask)` instead. Set bits only for withheld selected
+     slots and at least one. Require every other slot durable. This
+     reply advances the page scan only. Remember any deferral through
+     End even if a later page succeeds. Release page storage in either
+     case. For larger plans await Ready before each further page.
+5. **Finish.** → `End(pages,slots)` must match Plan and actual counts,
+   including zeros. Recheck source heads locally for the cut. Release
+   the plan and, after the last lane using it, comparison scratch.
+   * If all plans on this lane through this End have no deferrals,
+     return ← `Done(position,states,headGap?)` citing End. Only a
+     matching Done advances the contiguous recorded prefix.
+   * Otherwise return ← `Incomplete(position)` citing End, including
+     after later clean plans. Remember one bit per lane until a new
+     comparison. Keep the last covered position, if any. Report the
+     pending limit. A Recorded for a later page cannot fill the gap.
+   * Both replies move the **scan** through the named position. Follow
+     from there even after an incomplete initial cut. Leave the other
+     lane running, including any queue ticket, grant or unfinished cut.
+     Do not retain a list of holes. Schedule a fresh comparison on a
+     later connection with capped backoff, even if no more edits arrive.
+     Keep following meanwhile. For a planned retry let both current
+     units finish, including queued pages, before closing. Keep backoff
+     across repeated gaps. A support change still requires §1 recovery.
+6. **Follow.** Read §1's next batch of rows and go straight to Transfer,
+   exact only. At tip, wait on the already registered watch, rechecking
+   the latest value before sleeping. Coalesce wakes. Wake on
+   teardown too. Keep no snapshot or per-peer backlog. Any §1 invalidation
+   ends the session. A later connection starts at Open from both ledgers.
+
+### What survives
+
+Use [B5 §A.7](1b-b5.md) and [S1 §§2, 5–6](2-s1.md) delivery only.
+No settlement, journal, waiting claims or `rejected_seen` (D51). Return a
+mask of states seen at page checks (admitted, parked, held, rejected) and,
+for the cut only, a boolean for any source head unadmitted at its check.
+Report these possibly stale observations locally with skipped versions.
+Forget remote reports after this unit. Only §4's E volunteers pending IDs.
+
+- Keep the first verified signature. Offer only admissions. A recorded
+  rejection (stages 7–11) is terminal. Never request any recorded body
+  again while it remains, whatever its state.
+- Parked and held fill slots too. Restore recorded states on open. Re-run
+  from stage 7 on dependency changes, also held ops on a limit raise.
+  Seek missing dependencies in each peer's ordinary plans and later
+  admissions. D50 checks only admitted revocations before local signing,
+  including while a root-signed revocation waits for dependencies.
+- Unknown versions are filtered only after discovery. If delivered they
+  are copy-refused, never kept or forwarded. Any copy refusal or unrecorded
+  rejection (stages 2–4) aborts the page and session even on a duplicate.
+  Retry missing IDs with another peer or on fresh comparison after repair.
+  On support change reconnect to **all** peers, even with unchanged heads.
+
+**Candidate proof.** Under the cut assumptions and sound scratch, in
+every interleaving each lane's matched Done implies §5's record cover.
+Concurrent writes can only grow R. Each first admission is in the cut
+or one later numbered commit. By §1 induction no Done skips a row, even
+an all-filtered one. After a hole the scan can pass it but that lane
+cannot issue Done again on this connection. A commit between finding
+tip and sleeping changes
+the watched value and stays observable. Registering afterwards could
+miss the last wake forever. Progress needs fair service, sufficient
+resources, timely delivery and a suffix retained until read.
+
+### Credit, writer turns and cancellation
+
+Use [S2 §5.4](2-s2.md)'s byte rule per sender per lane. Before sending
+require `in_flight + encoded_bytes ≤ W`, including replies, envelopes
+and parts. Keep at most 64 sizes (P6 part count), waiting also at that
+count. On validation and bounded staging send `Credit(lane,through)`
+cumulatively by m even mid-page, independent of writer progress.
+Free only the sender's actual sent sizes once, ignore old credit, abort
+if ahead. Waiting for Recorded instead can deadlock on W raw bytes
+expanded by base64.
+
+Reuse P6's part arithmetic, Bytes codec, assembly clock, charge through
+last owner and consecutive staging checks. Extract byte accounting from
+`server/streams`. Its branch cursors and `client/stage` install whole views.
+[UploadPlan](../../crates/deve-protocol/src/parts.rs) and `Assembler` bind
+writes or Frontiers. Peers commit prefixes of originals. Repeated parts abort.
+
+Keep reading while writing or waiting. Reserve one coalesced Credit per
+lane and one terminal `Stop()` or `Abort(code)` per end outside data credit,
+each bound to the connection and ≤ 4 KiB. Prioritize terminal then credit.
+Rotate ready lanes by message. Stop is voluntary. Abort reports Protocol,
+Limit, Copy, Busy, Timeout, Reset, Authority or Store. Send a terminal
+at most once if allowed. Never wait for an answer.
+
+Give all sync **one** place in [P6's engine rotation](2-p6.md).
+Rotate ready peers there, then ready lanes. A visit does one bounded read job
+or one writer slice. Queue only the next job. Dispatch §5 capture
+separately, including the repository scan. Never wait on the engine
+thread for that worker. Release reads and hot state before network or
+credit waits. Yield scratch walks between pages. No competing writer.
+
+- **Proposed rotation.** Observe arrivals and cancellations during the
+  visit before returning the sync place to the tail. All runnable locals
+  at that check go ahead of it, including a newly registered connection.
+  Preserve local order. This ordering must be tested in the
+  [host](../../apps/deve/src/host/engine.rs) when adding sync.
+- **Candidate count bound.** A local edit is runnable when the engine
+  has its job at the front of its connection with reply space. If it
+  stays runnable, at most one sync visit, including one in progress,
+  can precede it. Once served, the single sync place rejoins behind
+  that edit. Hence at most **one peer write transaction** can precede
+  it. With q earlier jobs on that connection and continuous readiness,
+  apply the argument to each front in turn to get at most q+1. Time
+  before readiness and work on other local connections are extra.
+- **No time bound.** Use one
+  [product slice](../../crates/deve-core/src/engine.rs) per write visit
+  at most. Advance by consumed only. Trial estimates use the
+  [default limits](../../crates/deve-ledger/src/store/mod.rs) of
+  256 frames and 4 MiB (here at most W), with a soft 4 ms check
+  [between frames](../../crates/deve-ledger/src/store/engine.rs).
+  Even the first frame runs its entire fixpoint. There is no interruption
+  of a frame, its wake-ups, the Immediate commit, view updates or
+  publication. All can keep the next edit waiting past that check.
+- **D137 (3) remains open.** R3 missed its gate. The actual server must
+  meet the [Phase 5 gate](../roadmap.md) from planned keystroke to
+  answer during large imports, or the owner must revise it, before
+  Phase 5 puts a server into use. Record A6 separately under continuous
+  edits with peers catching up, including cold start, long opens, both
+  latency percentiles and peak memory. This model times nothing.
+- On stop, abort, timeout or loss cancel both lanes, discard partial parts,
+  queued slices, replies, credit, watches and positions. A dispatched
+  transaction may commit, including later good frames beside a bad copy.
+  Committed prefixes stand. A store failure triggers P6 fatal stop.
+  No further publication or completion. Resolve unknown outcomes only
+  from recovered ledgers (D119, D138).
+
+### Followers and receive places
+
+**Estimates for a trial.** Charge every connection its high-water codec
+cost even at the tip. U = 64 KiB. Use P6's
+[buffer arithmetic](../../crates/deve-protocol/src/limits.rs) with M
+above, on the same I/O thread and within the once-only growth and decode
+reservation. Keep one bounded parse, one encoded output, one outgoing
+part and a fixed allowance per lane for descriptors, hints, controls,
+timers and bookkeeping. Count spare capacity. Spill larger sets.
+
+~~~text
+codec = (4M + 1 MiB) + 2(M + U) = 1,920 KiB
+follower = codec + U upgrade + M parse + M output + B part + 2M metadata
+         + 64 KiB small plan = 2.5625 MiB
+G(p, a) = 4 MiB shared engine scratch (assumed) + p × follower + a × W
+~~~
+
+Within the provisional 24 MiB **buffer** allowance reserve six
+followers and two shared incoming pages. The 4 MiB scratch assumption
+needs measurement, including capture and writer overlap.
+[The model](../../experiments/sync-model/probe.py) gives 14.25 MiB for
+four followers without shared pages, 18.25 MiB with both places in use,
+23.375 MiB at six with both places (including 384 KiB for small plans),
+25.9375 MiB at seven. Reserve for both
+places even if free. Retain the follower charge until the last
+owner releases it, including jobs left after disconnect. A failed
+second endpoint releases the first. Release by attempt, so a delayed
+close cannot cancel its successor.
+At capacity offer the place occupied by the longest idle connection
+to the authority procedure. Retire it before reuse. Idle starts when
+both lanes wait at the tip with no queued work, outstanding credit,
+grant or pending wake. Recheck at handoff. Polling does not reset idle
+time. If all six are working there is no spare place. The displaced
+peer sees Stop if possible and backs off before comparing again.
+There is no fairness promise for an excluded connection.
+
+Each **receiver** runs one FIFO for plans above 64 KiB. Give each
+connection attempt at most one ticket, held or waiting. At the tip,
+during comparison and between units it has none. Release the page
+after its last owner, including the writer, before waiting for further
+network progress. Grant a free place to the oldest waiter. Rejoin at
+the tail even with a long plan. Remove a cancelled waiter immediately.
+A new attempt inherits no place. A connection with work in both
+directions can hold a place at each receiver. Sending streams from
+the frozen plan one part at a time without acquiring a local receive
+place. Serve output and credit even when waiting for a reverse grant.
+
+Before Open, step 3 of [Who may sync](5-sync-authority.md) can need up
+to 4 MiB for grants and revocations. Above 64 KiB it takes one ticket
+in the same FIFO and waits at the front until both places are free.
+Each op is checked as it comes, so only what the root signed can hold
+them. Large transfers wait meanwhile, for at most 30 s (provisional). Then
+the exchange ends and nothing of it is stored. The allowance stays
+as it is. Neither the model nor a review covers this paragraph.
+
+**Candidate fairness argument.** Leave out such an exchange,
+which comes at most once per connection. Once queued, at most three other
+waiters are ahead. New arrivals and returning holders cannot pass.
+Every release serves the front or finds it gone. Thus the fourth
+release at latest serves a continuing waiter. This assumes a live
+link, fair engine and I/O polling, finite jobs and eventual completion
+or cancellation of granted pages. A stopped writer gives no elapsed
+time guarantee.
+
+**Whole server still open.** [P6 part 9 §4](2-p6-9.md)'s local
+reservations alone are estimated at `9,437,184 + 12 × 25,798,397`
+bytes. With redb, assemblies, replicas and views their worst-case sum
+already exceeds the host limit. Keep D104 and D137. Require a joint
+run with peers under D104's CPU and memory limits without swap.
+Enforce run A's high-water gate through final reads before serving.
+G excludes the following costs. Estimate them separately and measure
+them together under the container limit.
+
+- Charge kernel socket buffers to the container. A trial allowance
+  of 2 MiB per lane would add 24 MiB at six duplex connections.
+  Verify actual socket accounting, including connections in proof.
+- Allow one original at the sender per active upload, up to
+  1,048,644 bytes each in v1, in addition to the streaming part.
+- Count the four provisional proof places of [Who may sync](5-sync-authority.md), including
+  upgrade, proof messages and verification scratch. Count TLS handshake
+  and live record buffers for every protected connection. These sizes
+  depend on the transport and remain unmeasured.
+- Include allocator overhead, caches, fixpoints, views and D119 checks.
+  Measure RSS and container usage separately. Reduce budgets on a miss.
+
+### Temporary space and deadlines
+
+- Divide a separate temporary disk quota Z equally between **follower**
+  slots. Keep §5 sets, plans, runs and merge passes within Z/6 per
+  follower, including indexes and simultaneous copies. Charge before
+  growth through deletion. Sweep abandoned files under exclusive
+  ownership before accepting connections. Abort Limit on exhaustion.
+  No transfer total cap. Measure reads, pinned pages and spill traffic.
+- For trials estimate the D137 clocks (handshake 5 s, Hello 10 s,
+  message read/write 30 s, drain 5 s), 30 s per required
+  message or blocked credit and 60 s for assembly from Direct or sending
+  Want. Drips never extend these. While Queued, display **waiting for
+  a transfer place** and suspend only the wait for Ready. Keep normal
+  transport liveness checks and cancellation. After sending Ready,
+  require Page on the ordinary deadline. Recorded or Deferred is
+  due only after the writer finishes the page. The sender cannot see
+  writer scheduling, so apply no required-reply clock while waiting
+  for that result. Keep credit, transport liveness, cancellation and
+  deadlines on actual writes. Back off after Busy.
+  A fresh comparison can repeat full scans.
+
+### Load interface
+
+Before a server takes another peer's history, require the engine's
+go-ahead for the proposed delivery, including the resulting cold loads
+and wake-ups. Obtain it before any irreversible effect. If unavailable,
+abort with Limit. Keep earlier commits, acknowledge no unrecorded slot
+and advance no position for the interrupted unit. D114 (3) owns how the
+engine can give that answer.
+
+### A full pool must still accept repairs
+
+Estimate an ordinary repository limit of 1,024 records and 32 MiB of
+original frame bytes in `pending_frames`. Count **all** rows, including
+held and terminal rejections. Recount on open, update from committed
+deltas on every path, and preserve pre-existing excess. The rules in S1
+§§2, 5–6 require the original, its first verified signature and its state
+to survive. Do not evict it, expire it or roll back a delivery.
+
+Use the ordinary bounded writer slice. Inside its one transaction,
+judge each frame against the effects of earlier frames and their
+wake-ups, including space they freed. Charge every consumed frame
+against the slice limits. Keep the usual copy checks, Stop and Guard.
+
+1. Admit a usable original directly to `dag_log` even at either cap.
+   This includes an ancestor absent from `waiting`. Its fixpoint can
+   only reduce pending occupancy. A duplicate adds nothing. Copy
+   refusals and early rejections take their usual failure path.
+2. Only a new original that would stay unadmitted needs room. If it
+   fits both quotas, keep it as usual. Otherwise report **no room**
+   for that slot and write nothing for it. Count it as never arrived.
+   Continue within the same slice and through later pages. Report the
+   holes after commit. Their source keeps the originals for reoffer.
+   No finite pool can keep every unresolved body of an arbitrarily
+   long chain on its first arrival in reverse order.
+
+This is a proposed slice report, outside B5 outcomes. No separate
+ledger operation, transaction per frame or change to S1. Verify in
+[the writer](../../crates/deve-ledger/src/store/engine.rs) that a
+deferred frame leaves no change flag, row, dependency, publication or
+replica edit. In particular `judge` currently marks a document held
+on capacity failure. Install neither the disk nor in-memory hold for
+a deferral, and preserve any prior hold. Test after restart as well.
+A refused tree operation can discard the resident tree. Measure the
+reload on the next use, including repeated refusals.
+
+**Candidate progress argument.** Fix a finite dependency-closed set of
+valid originals within support and replica limits. Assume a settled
+fixpoint, no losses, adequate resources and repeated fair offers of every
+missing original. Consider any complete pass in any order. A minimal
+member outside A at the start has all dependencies admitted. It cannot
+already be recorded, since the fixpoint would admit it. It therefore
+admits on its turn or has admitted earlier. This holds simultaneously
+for all such minima even with unrelated permanent rejections filling
+the pool. Hence a nonempty difference shrinks per pass and clears in
+at most the initial number missing. In §5 order each predecessor is
+already admitted on arrival, so one pass suffices under those assumptions.
+Version holes, holds, unavailable history and interrupted passes are
+outside this argument. An incomplete attempt makes no cover claim.
 
 ## Future acceptance
 
 Run the [model checks](../../experiments/sync-model/README.md) now.
-Register these proposed rows with real surfaces under D61 and D86
+Register these rows with real surfaces under D61 and D86
 when implementing the [Phase 5 gates](../roadmap.md).
 
-| Proposed row | Required evidence |
+| Row | Required evidence |
 |---|---|
 | `sync_resume` | One real source above both 16,384 ops and 16 MiB. Interrupt pages and answers, kill and reopen, check persisted originals and missing hashes. Include live eviction, rollback and a commit larger than credit. |
 | `sync_hint` | Force §4's minimal false positive and an all-positive page. Check exact repair, causal order, a fresh salt and bounded fallback. |
 | `sync_upgrade` | Reopen parked gaps, contact every peer and exercise all three B5 cases in §5. |
 | `sync_agreement` | Static LAN and relay-only deployments, competing and reordered copies. Compare admissions, L heads and authors. |
 | `sync_adoption` | Partial adoption and cross-device undo over real sync. Compare text, author and approver at each step. |
+
+For `sync_resume`, also require these real cases.
+
+- Connect six followers, keep two busy, stall or drop a holder and a
+  waiter. Try a seventh with everyone busy, then with several idle.
+  Check Busy, longest-idle retirement, retry, page handoff, bounded
+  use under full duplex, the reverse lane and local edits becoming
+  runnable during a writer visit. Withdraw permission at idle, after
+  queueing and during a transaction. Check disk and publications.
+- Hold a staged page behind other writer jobs longer than the message
+  deadline. Require the link to survive and Recorded to follow commit.
+  Withhold an actual required Page as a timeout control. Stall both
+  large receiving places and check small plans at the threshold and
+  one byte over, including a false byte declaration.
+- Append during worker capture. Include unaliased branches, repository
+  history, a pending list just over the limit and an original signature.
+  Check frozen membership, error propagation and engine progress while
+  the worker is paused. As a control, read the position after the append
+  with the old heads and detect the skipped admission.
+- Saturate each pending limit. Keep held and rejected originals, deliver
+  an unnamed ancestor and a parent, and defer only excess growth on a
+  mixed page. Keep following across a version gap, with the reverse
+  lane queued. Check later pages, both ends after a kill, zero durable
+  effects of deferral, no false completion and progress on reoffer.
 
 These checks leave deployment, authentication, G4 export, remote mode,
 A6 under continuous edits and all five product obligations open.
