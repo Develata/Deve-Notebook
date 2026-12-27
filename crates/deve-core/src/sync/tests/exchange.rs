@@ -279,6 +279,10 @@ fn sync_large_originals() {
     let w = World::build();
     let (_da, mut a) = create(Default::default());
     let (db, mut b) = create(Default::default());
+    // The testkit shadow oracle replays the full past for each admission.
+    // Check the resumed transfer against the source ledger instead.
+    a.set_shadow_oracle(false);
+    b.set_shadow_oracle(false);
     let ids = chain(&mut a, &w, 16_386, 1024);
     let ca = capture(&a, 256);
     let cb = capture(&b, 256);
@@ -292,12 +296,14 @@ fn sync_large_originals() {
     );
     b.close().unwrap();
     let mut b = open(&db, &[]);
+    b.set_shadow_oracle(false);
     assert_eq!(b.ops().unwrap().len(), 8192);
     let resumed = capture(&b, 256);
     let done = send(ca.plan(&resumed).unwrap(), &mut b);
     assert_eq!(done.head_gap, Some(false));
     b.close().unwrap();
-    let b = open(&db, &[]);
+    let mut b = open(&db, &[]);
+    b.set_shadow_oracle(false);
     assert_eq!(a.ops().unwrap(), b.ops().unwrap());
     assert_eq!(maxima(&a), maxima(&b));
 }
