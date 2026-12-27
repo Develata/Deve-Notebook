@@ -23,8 +23,9 @@ hypothesis it starts from is not.
 5. **That is reachable** [P]. One backward pass over the graph per 64 undone intents tells which moves are undone,
    without covers, counts or index questions. The tree then loads in `O((n+E)·⌈s/64⌉ + g)`, sorting and placement
    apart. With one kept walker the text needs order `n·((n+E)·⌈s/64⌉ + g)`.
-6. **No admission limit can bound a load** [P], if it must give the same answer in every arrival order and never
-   retract one.
+6. **No admission limit of the natural kind can bound a load** [P]: one that never retracts, gives the same answer in
+   every arrival order, and treats alike ops that differ only in ID and own intent. A rule outside that class can,
+   such as a fixed list of IDs, or a budget that depends on arrival (§5.1).
 7. **Recommended:** no limit, a cheaper load, and a load that can pause (§5, policy A). Both owner questions are
    answered there.
 
@@ -385,17 +386,34 @@ last is found later than today: by the pass, at the end of the load, with the un
 
 ### 5.1 Limits
 
-**Theorem 11 [P, C].** Let a rule accept or refuse each op when it arrives, never change a verdict, and leave the same
-accepted set in every order that delivers parents first. Then the verdict on `x` depends only on `x` and `past(x)`. If
-it also ignores IDs, it takes all of `k` sibling ops that agree but for their ID and their own intent, or none.
+*Admitted* is meant as in `5-sync.md`: the op enters the log and the load. Recorded, parked or held is less. The
+*ledger past* of an op is everything reached over its parents and `auth_deps`. Take the class of rules that
 
-*Proof.* One order delivers `past(x)`, then `x`, then the rest. The verdict on `x` is given when only those are known,
-it stays, and it is the verdict in every other order. Siblings have the same past. ∎
+1. decide each op when all its dependencies are decided, from the ops seen so far and a state fixed beforehand,
+   without chance or clock;
+2. never change a verdict, and refuse an op if a dependency was refused;
+3. admit the same set in every order that delivers dependencies first;
+4. are symmetric: swapping the IDs and own intents of two ops that are else equal and have the same dependencies, in
+   the whole input, swaps their verdicts and changes no other.
 
-So any such limit either refuses a single plain undo of `m` ops or admits any number of them, with `m` pairs each. It
-bounds one op and never a load. A budget on the running total does bound it, and picks the winners by arrival [C]. The
-way out is a limit on the **stored set** that may retract: "a target whose graph is over `f` is not loaded". That is a
-function of the graph alone. Exact `c` is a poor `f`, by Theorem 6. `n`, `E`, `g` and `Σ M_K U_K` are cheap.
+**Theorem 11 [P, C].** For a rule with 1 to 3 the verdict on `x` depends on `x` and its ledger past alone. If it also
+has 4, then of any number of ops that differ only in ID and own intent it admits all or none.
+
+*Proof.* One order delivers the ledger past of `x`, then `x`, then the rest. The verdict on `x` is given when only
+those are seen, it stays, and by 3 it is the verdict in every order. Let `x, y` be two such ops. They have the same
+ledger past, which contains neither. In the order "past, `x`" the rule sees the image under the swap of the order
+"past, `y`", so by 4 the verdicts agree. ∎
+
+So a rule of this class that admits one plain undo of `m` ops admits any number `k` of siblings of it by the same
+author, with `km` pairs. It bounds one op and never a load. Every premise is needed. A list of 100 IDs fixed
+beforehand has 1 to 3, not 4, and bounds every load [C, control]. A budget on the running total has 1, 2 and 4, not 3:
+it bounds a load and picks the winners by arrival [C, control]. A limit on who may write bounds the authors, not what
+one of them forks. A limit on the past of an op is in the class: it bounds a line, not a fork.
+
+A limit on the **stored set** leaves the class, since it may retract: "a target whose graph is over `f` is not
+loaded". That is a function of the graph alone. Exact `c` is a poor `f`, by Theorem 6. `n`, `E`, `g` and `Σ M_K U_K`
+are cheap, and they never fall when a graph grows. An `f` without that property can open a closed target again: three
+roots have `2n − E = 6`, and with their join 5.
 
 ### 5.2 Three policies
 
@@ -413,8 +431,10 @@ part:
 A pause bounds how long one step holds the thread. It frees no memory. So A also needs a stop when a load passes its
 memory budget. That stop is local, says "not loaded here" and is no verdict on any op.
 
-**B. A limit on the stored graph.** Everything is admitted and synced. A target over `f(n, E, g, Σ M_K U_K)` is not
-materialized.
+**B. A limit on the stored graph.** Everything is admitted and synced. A target over `f(n, E, g, Σ M_K U_K)`, with `f`
+monotone, is not materialized. This does not fit together as it stands: to judge a later op of that target needs the
+replica that B refuses to build. So its later ops stay recorded without a verdict, or judgment has to do without a
+replica.
 
 **C. Refusal at the door.** Before a server takes a delivery it asks the engine whether the target would still load
 within its budget. This is the *Load interface* of the signed `docs/work/5-sync.md` (on `main`, read at `020fa674a`).

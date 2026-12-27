@@ -6,6 +6,7 @@ check to fail, and runs the sound version again.
 """
 import random
 from collections import Counter
+from dataclasses import replace
 from itertools import product
 from math import log
 
@@ -266,7 +267,16 @@ def limits():
     need(a != b and len(a) == len(b), "limit: a budget picks winners by order")
     pairs = m*sum(h[i].kind == "U" for i in admitted(h, own, forward))
     need(pairs > bound, "limit: the union passes the bound of its members")
-    return a == b
+
+    # Outside the class: a list of IDs fixed in advance treats siblings apart.
+    def named(h, i, taken):
+        return h[i].oid < m+2
+
+    c, d = admitted(h, named, forward), admitted(h, named, backward)
+    need(c == d == set(range(m+2)), "limit: a fixed list bounds in every order")
+    renamed = H.History(replace(e, oid=m+u-1-(e.oid-m)) if e.kind == "U" else e for e in h)
+    fair = admitted(renamed, named, forward) == c
+    return a == b, fair
 
 
 # -------------------------------------------------------------------- growth
@@ -365,7 +375,10 @@ def controls():
         need(x["visits"] == closed(k, 65, 0, rounds), "closed form: text V")
 
     def budget(equal):
-        need(limits() == equal, "limit: a budget is the same in every order")
+        need(limits()[0] == equal, "limit: a budget is the same in every order")
+
+    def allowlist(fair):
+        need(limits()[1] == fair, "limit: a fixed list treats siblings alike")
 
     table = [
         ("a cover with a hole is taken for a prefix", "tree settle: undone_by",
@@ -395,6 +408,8 @@ def controls():
          lambda: many(lambda: ov_text(*zero, rng, "short padding"))),
         ("a running total is called a function of the graph", "limit: a budget is the same in every order",
          lambda: budget(False), lambda: budget(True)),
+        ("a list of IDs fixed in advance is called symmetric", "limit: a fixed list treats siblings alike",
+         lambda: allowlist(False), lambda: allowlist(True)),
     ]
     for name, check, sound, broken in table:
         sound()
