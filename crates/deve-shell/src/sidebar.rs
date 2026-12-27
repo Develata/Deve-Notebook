@@ -112,6 +112,35 @@ impl Sidebar {
         }
         self.first = self.first.filter(|&id| self.depth(id).is_some());
     }
+    pub fn live(&self, id: Id) -> bool {
+        self.allows(Id::TRASH, id)
+    }
+    pub fn allows(&self, node: Id, mut dst: Id) -> bool {
+        for _ in 0..=self.rows.len() {
+            if node == dst {
+                return false;
+            }
+            if dst == Id::ROOT {
+                return true;
+            }
+            let Some(k) = self.rows.get(&dst) else {
+                return false;
+            };
+            dst = k.parent
+        }
+        false
+    }
+    pub fn folder(&self, id: Id) -> bool {
+        self.rows.get(&id).is_some_and(|k| k.folder)
+    }
+    pub fn collapsed(&self, id: Id) -> bool {
+        self.folder(id) && !self.expanded.contains(&id)
+    }
+    pub fn expand(&mut self, id: Id) {
+        if self.folder(id) {
+            self.expanded.insert(id);
+        }
+    }
     fn root(&self) -> Option<Id> {
         self.child(Id::ROOT)
     }

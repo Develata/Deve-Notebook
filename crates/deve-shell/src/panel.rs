@@ -371,6 +371,13 @@ impl Panel {
             height: BAR,
         }));
     }
+    pub fn damage(&mut self, id: PanelId) {
+        self.layers[id as usize].mark()
+    }
+    pub fn accepted(&self, picture: LayerInfo) -> bool {
+        let current = self.layers[picture.id as usize];
+        current.drawn && picture.generation == current.generation
+    }
     pub fn presented(&mut self, picture: LayerInfo) {
         let layer = &mut self.layers[picture.id as usize];
         if picture.generation == layer.generation && (layer.drawn || layer.frame.is_none()) {
@@ -789,6 +796,19 @@ impl Panel {
             Ok::<_, raster::Error>(())
         };
         match id {
+            PanelId::Status if self.widgets.iter().any(|w| w.status) => controls::paint(
+                &self.widgets,
+                id,
+                frame,
+                &mut self.resources.borrow_mut(),
+                Target {
+                    width,
+                    height,
+                    scale,
+                    pixels,
+                    layer: Layer::Content,
+                },
+            )?,
             PanelId::Tabs | PanelId::Sidebar => controls::paint(
                 &self.widgets,
                 id,

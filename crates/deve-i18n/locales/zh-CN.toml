@@ -198,3 +198,9 @@
 "status.position" = "行 {line}，列 {column}"
 
 "tree.sidebar" = "显示或隐藏侧栏"
+
+"tree.dismiss" = "知道了"
+"tree.field" = "名称"
+"tree.root" = "仓库根目录"
+"tree.issue" = "请检查本地命令文件（{code}），操作结果可能尚未确定。"
+"tree.wait_name" = "{name} · {state}"

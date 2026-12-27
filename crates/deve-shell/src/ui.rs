@@ -26,6 +26,8 @@ pub enum KeyPress {
     Close,
     /// Open the chosen document, in a new tab if true.
     Open(bool),
+    /// Move selected item to trash.
+    Delete,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
@@ -35,6 +37,13 @@ pub(super) enum Action {
     Tab(Id),
     Close,
     Cancel,
+    New(NodeKind),
+    Dismiss,
+    Clear,
+    Restore,
+    Root,
+    Abandon([u8; 16]),
+    Field,
 }
 #[derive(Clone, PartialEq)]
 pub(super) struct Widget {
@@ -47,6 +56,7 @@ pub(super) struct Widget {
     pub selected: bool,
     pub expanded: Option<bool>,
     pub focus: bool,
+    pub status: bool,
 }
 impl Widget {
     pub fn new(
@@ -70,6 +80,7 @@ impl Widget {
             selected: false,
             expanded: None,
             focus: false,
+            status: false,
         }
     }
     pub fn hit(&self, x: f32, y: f32) -> bool {
@@ -77,7 +88,9 @@ impl Widget {
         x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
     }
     pub fn layer(&self) -> PanelId {
-        if self.rect.y < 38. {
+        if self.status {
+            PanelId::Status
+        } else if self.rect.y < 38. {
             PanelId::Tabs
         } else {
             PanelId::Sidebar
@@ -106,6 +119,7 @@ impl Shell {
             ));
             list.extend(self.side.widgets(self.rows()));
         }
+        self.tree_widgets(&mut list);
         for w in &mut list {
             w.focus = self.focus == Some(w.action)
         }
@@ -121,11 +135,13 @@ impl Shell {
     }
     pub(super) fn news(&mut self, event: deve_client::TreeEvent) {
         use deve_client::TreeEvent::*;
+        let snapshot = matches!(event, Snapshot);
         match event {
             Snapshot => self.side.update(self.tree.as_ref().unwrap(), None),
             Changed(ids) => self.side.update(self.tree.as_ref().unwrap(), Some(&ids)),
-            _ => return,
+            other => return self.command_news(other),
         }
+        self.reconcile(snapshot);
         if matches!(self.focus, Some(Action::Row(_))) {
             self.focus = self.side.chosen.map(Action::Row).or(Some(Action::Sidebar));
         }
@@ -150,6 +166,10 @@ impl Shell {
                 self.focus_control(None);
             }
             Action::Row(id) if self.tree.as_ref().and_then(|t| t.node(id)).is_some() => {
+                if self.restoring() && self.side.folder(id) {
+                    self.restore_at(id);
+                    return;
+                }
                 self.side.choose(id);
                 if self.tree.as_ref().unwrap().node(id).unwrap().kind == NodeKind::Doc {
                     self.open_tab(id, self.tabs.command_click);
@@ -157,7 +177,7 @@ impl Shell {
                 }
                 self.focus_control(Some(a));
             }
-            _ => {}
+            other => self.action(other),
         }
     }
     fn key(&mut self, k: KeyPress) {
@@ -228,7 +248,13 @@ impl Shell {
             Event::Wheel(_, y, dy) if y < 38. => self.scroll_tabs(dy < 0.),
             Event::Press(x, y, ..) | Event::CommandPress(x, y) => {
                 self.tabs.command_click = matches!(event, Event::CommandPress(..));
-                if let Some(w) = self.active.panel.widgets.iter().find(|w| w.hit(x, y)) {
+                if let Some(w) = self
+                    .active
+                    .panel
+                    .widgets
+                    .iter()
+                    .find(|w| w.hit(x, y) && w.action != Action::Label)
+                {
                     self.held = Some(w.action);
                     self.focus_control(Some(w.action));
                 } else if y >= 38. && (!self.side.visible || x >= 264.) {

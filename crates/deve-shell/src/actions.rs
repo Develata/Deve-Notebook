@@ -1,0 +1,667 @@
+//! The client owns durability. Only presentation and user intent live here.
+use super::*;
+use deve_client::{TreeCommand as Cmd, TreeEvent, TreeState};
+use deve_model::wire::RequestId;
+use msg::tree as m;
+use std::collections::{BTreeMap, VecDeque};
+
+struct Pending {
+    cmd: Cmd,
+    since: u64,
+    durable: bool,
+    parent: Option<Id>,
+    abandoning: bool,
+}
+struct Notice {
+    id: Option<RequestId>,
+    text: String,
+    presented: bool,
+}
+pub(super) struct Edit {
+    pub field: Control,
+    node: Id,
+    create: Option<NodeKind>,
+    original: String,
+}
+struct Drag {
+    node: Id,
+    x: f32,
+    y: f32,
+    over: Option<Id>,
+    expand: Option<u64>,
+    edge: Option<u64>,
+}
+#[derive(Default)]
+pub(super) struct Actions {
+    pub edit: Option<Edit>,
+    drag: Option<Drag>,
+    pending: VecDeque<(RequestId, Pending)>,
+    notices: VecDeque<Notice>,
+    done: BTreeMap<RequestId, (Id, Cmd)>,
+    ready: Vec<RequestId>,
+    pub discard: Option<TargetId>,
+    trash: Option<(Id, Id)>,
+    destination: Option<Id>,
+    pub local: Option<String>,
+    offline: bool,
+    loaded: bool,
+    created: VecDeque<Id>,
+}
+fn valid(s: &str) -> bool {
+    (1..=255).contains(&s.len()) && !s.contains(['/', '\0']) && !matches!(s, "." | "..")
+}
+impl Actions {
+    fn busy(&self, node: Id) -> bool {
+        self.pending
+            .iter()
+            .any(|(_, p)| p.cmd.target() == Some(node))
+    }
+    pub fn wake(&self, now: u64) -> Option<u64> {
+        let abandon = self
+            .pending
+            .iter()
+            .filter(|(_, p)| p.durable && !self.offline && !p.abandoning)
+            .map(|(_, p)| p.since.saturating_add(10000))
+            .filter(|t| *t > now)
+            .min();
+        let drag = self.drag.as_ref();
+        [
+            abandon,
+            drag.and_then(|d| d.expand),
+            drag.and_then(|d| d.edge),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+    fn notice(&mut self, id: Option<RequestId>, text: String) {
+        self.notices.push_back(Notice {
+            id,
+            text,
+            presented: false,
+        })
+    }
+    fn take(&mut self, id: RequestId) -> Option<Pending> {
+        let index = self.pending.iter().position(|(key, _)| *key == id)?;
+        Some(self.pending.remove(index)?.1)
+    }
+    fn message(&self, l: Lang, now: u64) -> Option<(String, Action, &'static str)> {
+        if let Some(n) = self.notices.front() {
+            return Some((n.text.clone(), Action::Dismiss, m::dismiss(l)));
+        }
+        if let Some(text) = &self.local {
+            return Some((text.clone(), Action::Clear, m::dismiss(l)));
+        }
+        if let Some(id) = self.destination {
+            return Some((
+                m::destination(l, &sidebar::short(id)),
+                Action::Root,
+                m::root(l),
+            ));
+        }
+        for (id, p) in &self.pending {
+            if p.durable && !p.abandoning && (self.offline || now.saturating_sub(p.since) >= 10000)
+            {
+                return Some((m::warning(l).into(), Action::Abandon(*id), m::abandon(l)));
+            }
+        }
+        if let Some((_, p)) = self.pending.front() {
+            let state = if !p.durable {
+                m::saving(l)
+            } else if self.offline {
+                m::waiting(l)
+            } else {
+                m::sending(l)
+            };
+            let name = match &p.cmd {
+                Cmd::Create { name, .. } | Cmd::Rename { name, .. } => printable(name),
+                c => sidebar::short(c.target().unwrap()),
+            };
+            return Some((m::wait_name(l, &name, state), Action::Label, ""));
+        }
+        None
+    }
+}
+fn refusal(l: Lang, code: &str) -> String {
+    deve_i18n::error(code, l).map_or_else(|| m::refused(l, code), str::to_owned)
+}
+impl Shell {
+    pub(super) fn command_news(&mut self, event: TreeEvent) {
+        let l = self.language();
+        let now = self.active.now;
+        let a = &mut self.actions;
+        match event {
+            TreeEvent::Access(access) => {
+                a.offline = matches!(access, deve_editor::Access::Paused(_))
+            }
+            TreeEvent::Given(row) => {
+                if let Some((_, p)) = a.pending.iter_mut().find(|(id, _)| *id == row.id) {
+                    p.durable = true
+                } else {
+                    a.pending.push_back((
+                        row.id,
+                        Pending {
+                            cmd: row.command,
+                            since: now,
+                            durable: true,
+                            parent: None,
+                            abandoning: false,
+                        },
+                    ))
+                }
+            }
+            TreeEvent::Abandoned(row) => {
+                a.take(row.id);
+                a.notice(None, m::stopped(l).into());
+            }
+            TreeEvent::Ended(row) => {
+                let pending = a.take(row.id);
+                let id = Some(row.id);
+                match row.state {
+                    TreeState::Done(node) => {
+                        match row.command {
+                            Cmd::Delete { .. } => {
+                                a.trash =
+                                    Some((node, pending.and_then(|p| p.parent).unwrap_or(Id::ROOT)))
+                            }
+                            Cmd::Restore { .. } => {
+                                a.trash.take_if(|(x, _)| *x == node);
+                                a.destination = None;
+                            }
+                            _ => {}
+                        }
+                        a.done.insert(row.id, (node, row.command));
+                        self.reconcile(false)
+                    }
+                    TreeState::Refused(code) => {
+                        if let Cmd::Restore { node, .. } = row.command {
+                            a.destination = Some(node)
+                        }
+                        a.notice(id, refusal(l, code.as_str()));
+                    }
+                    TreeState::Unknown => a.notice(id, m::key_changed(l).into()),
+                    TreeState::NotCarriedOut => a.notice(id, m::unknown(l).into()),
+                    _ => {}
+                }
+            }
+            TreeEvent::Failed { id, code } => {
+                if let Some(id) = id {
+                    a.take(id);
+                }
+                a.notice(None, m::issue(l, code.as_str()))
+            }
+            TreeEvent::Closed(c) => {
+                a.offline = true;
+                a.notice(None, refusal(l, c.as_str()))
+            }
+            TreeEvent::Unreadable(_) => a.notice(None, msg::problem::local_io(l).into()),
+            TreeEvent::Waiting { code, .. } => a.local = Some(refusal(l, code.as_str())),
+            _ => {}
+        }
+    }
+    // A receipt can beat the stream. Never draw its arguments as facts.
+    pub(super) fn reconcile(&mut self, snapshot: bool) {
+        let a = &mut self.actions;
+        a.loaded |= snapshot;
+        let Some(t) = &self.tree else { return };
+
+        a.done.retain(|&id, (node, cmd)| {
+            let n = t.node(*node);
+            let seen = a.loaded
+                && (snapshot
+                    || n.is_some_and(|n| match cmd {
+                        Cmd::Create { .. } => true,
+                        Cmd::Rename { name, .. } => n.name.as_ref() == name,
+                        Cmd::Delete { .. } => n.parent == Id::TRASH,
+                        Cmd::Move { dst, .. } | Cmd::Restore { dst, .. } => n.parent == *dst,
+                    }));
+            if seen {
+                if matches!(
+                    cmd,
+                    Cmd::Create {
+                        kind: NodeKind::Doc,
+                        ..
+                    }
+                ) && n.is_some_and(|n| n.parent != Id::TRASH)
+                {
+                    a.created.push_back(*node)
+                }
+                a.ready.push(id);
+                self.active.panel.damage(PanelId::Sidebar);
+            }
+            !seen
+        });
+    }
+    pub(super) fn open_created(&mut self) {
+        if self.actions.edit.is_none()
+            && self.tabs.available()
+            && !self.active.leaving()
+            && let Some(id) = self.actions.created.pop_front()
+        {
+            self.open_tab(id, true)
+        }
+    }
+    pub(super) fn acknowledge(&mut self, layer: PanelId) {
+        let Some(tree) = &mut self.tree else { return };
+        let a = &mut self.actions;
+        if layer == PanelId::Status
+            && let Some(n) = a.notices.front_mut()
+        {
+            n.presented = true
+        }
+        if layer == PanelId::Sidebar && self.side.visible {
+            a.ready.retain(|&id| tree.shown(id).is_err())
+        }
+    }
+    pub(super) fn drain_tree(&mut self) -> bool {
+        for _ in 0..256 {
+            let Some(e) = self.tree.as_mut().and_then(|t| t.try_next()) else {
+                return true;
+            };
+            self.news(e)
+        }
+        self.actions.local = Some(msg::problem::busy(self.language()).into());
+        false
+    }
+    fn send_tree(&mut self, cmd: Cmd) -> bool {
+        let l = self.language();
+        if !self.drain_tree() {
+            return false;
+        }
+        let Some(t) = &mut self.tree else {
+            return false;
+        };
+        if let Cmd::Move { node, dst } = cmd
+            && !self.side.allows(node, dst)
+        {
+            self.actions.local = Some(msg::problem::cycle(l).into());
+            return false;
+        }
+        if let Cmd::Create { parent, .. } = cmd
+            && !self.side.live(parent)
+        {
+            self.actions.local = Some(msg::problem::item_missing(l).into());
+            return false;
+        }
+        let mut parent = None;
+        if let Some(node) = cmd.target() {
+            if self.actions.busy(node) {
+                return false;
+            }
+            parent = t.node(node).map(|n| n.parent);
+            if !matches!(cmd, Cmd::Restore { .. }) && !self.side.live(node) {
+                self.actions.local = Some(msg::problem::item_missing(l).into());
+                return false;
+            }
+        }
+        match t.submit(cmd.clone()) {
+            Ok(id) => {
+                self.actions.local = None;
+                self.actions.pending.push_back((
+                    id,
+                    Pending {
+                        cmd,
+                        since: self.active.now,
+                        parent,
+                        durable: false,
+                        abandoning: false,
+                    },
+                ));
+                true
+            }
+            Err(c) => {
+                self.actions.local = Some(refusal(l, c.as_str()));
+                false
+            }
+        }
+    }
+    fn begin_name(&mut self, kind: Option<NodeKind>) {
+        let chosen = self.side.chosen.unwrap_or(Id::ROOT);
+        let Some(t) = &self.tree else { return };
+        let n = t.node(chosen);
+        let (node, original) = if kind.is_some() {
+            let parent = n.map_or(Id::ROOT, |n| {
+                if n.kind == NodeKind::Dir {
+                    n.id
+                } else {
+                    n.parent
+                }
+            });
+            if self
+                .actions
+                .pending
+                .iter()
+                .any(|(_, p)| matches!(p.cmd,Cmd::Create{parent:x,..} if x==parent))
+            {
+                return;
+            }
+            self.side.expand(parent);
+            (parent, String::new())
+        } else {
+            let Some(n) = n else { return };
+            if self.actions.busy(n.id) {
+                return;
+            }
+            (chosen, n.name.to_string())
+        };
+        self.focus_control(Some(Action::Field));
+        let mut field = Control::new(&original);
+        field.field.anchor = 0;
+        let original = field.text().to_owned();
+        self.actions.edit = Some(Edit {
+            field,
+            node,
+            create: kind,
+            original,
+        });
+    }
+    fn finish_name(&mut self, cancel: bool) -> bool {
+        let Some(edit) = &self.actions.edit else {
+            return true;
+        };
+        let name = edit.field.text().to_owned();
+        if !cancel && !self.side.live(edit.node) {
+            self.actions.local = Some(msg::problem::item_missing(self.language()).into());
+            return false;
+        }
+        if !cancel && (edit.create.is_some() || edit.original != name) {
+            if !valid(&name) {
+                self.actions.local = Some(msg::problem::name(self.language()).into());
+                return false;
+            }
+            let cmd = match edit.create {
+                Some(kind) => Cmd::Create {
+                    parent: edit.node,
+                    kind,
+                    name,
+                },
+                None => Cmd::Rename {
+                    node: edit.node,
+                    name,
+                },
+            };
+            if !self.send_tree(cmd) {
+                return false;
+            }
+        }
+        let edit = self.actions.edit.take().unwrap();
+        if edit.field.pending {
+            self.actions.discard = Some(edit.field.id())
+        }
+        self.actions.local = None;
+        self.focus_control(self.side.chosen.map(Action::Row));
+        true
+    }
+    pub(super) fn name_input(&mut self, call: Call) -> Answer {
+        let Some(edit) = self.actions.edit.as_mut() else {
+            return Answer::None;
+        };
+        if let Some(a) = self.active.panel.geometry(&edit.field.field, &call) {
+            return a;
+        }
+        let result = edit.field.input(call, 65536);
+        if result == Answer::Done {
+            self.sync_ui()
+        }
+        result
+    }
+    pub(super) fn action(&mut self, action: Action) {
+        match action {
+            Action::New(kind) => self.begin_name(Some(kind)),
+            Action::Dismiss => {
+                if let Some(n) = self.actions.notices.front()
+                    && n.presented
+                    && n.id
+                        .is_none_or(|id| self.tree.as_mut().is_some_and(|t| t.shown(id).is_ok()))
+                {
+                    self.actions.notices.pop_front();
+                    self.active.panel.damage(PanelId::Status)
+                }
+            }
+            Action::Clear => self.actions.local = None,
+            Action::Abandon(id) => {
+                if let Some(tree) = &mut self.tree
+                    && tree.abandon(id).is_ok()
+                    && let Some((_, p)) = self.actions.pending.iter_mut().find(|(x, _)| *x == id)
+                {
+                    p.abandoning = true
+                }
+            }
+            Action::Restore => {
+                if let Some((node, dst)) = self.actions.trash {
+                    self.send_tree(Cmd::Restore { node, dst });
+                }
+            }
+            Action::Root => self.restore_at(Id::ROOT),
+            _ => {}
+        }
+    }
+    pub(super) fn restore_at(&mut self, dst: Id) {
+        if let Some(node) = self.actions.destination
+            && self.send_tree(Cmd::Restore { node, dst })
+        {
+            self.actions.destination = None
+        }
+    }
+    pub(super) fn restoring(&self) -> bool {
+        self.actions.destination.is_some()
+    }
+    pub(super) fn tree_input(&mut self, event: &Event) -> bool {
+        match event {
+            Event::Key(KeyPress::Escape) => {
+                self.held = None;
+                self.actions.drag = None;
+                self.actions.local = None;
+                self.actions.destination = None;
+                self.finish_name(true);
+                return false;
+            }
+            Event::Drag(x, y) if let Some(Action::Row(node)) = self.held => {
+                self.drag_tree(node, *x, *y);
+                return true;
+            }
+            Event::Release if let Some(d) = self.actions.drag.take() => {
+                self.held = None;
+                if let Some(dst) = d.over
+                    && self.side.allows(d.node, dst)
+                {
+                    self.send_tree(Cmd::Move { node: d.node, dst });
+                }
+                return true;
+            }
+            Event::Key(KeyPress::Delete) if self.actions.edit.is_none() => {
+                if let Some(node) = self.side.chosen {
+                    self.send_tree(Cmd::Delete { node });
+                }
+                return true;
+            }
+            Event::Key(KeyPress::Enter)
+                if self.actions.edit.is_none() && matches!(self.focus, Some(Action::Row(_))) =>
+            {
+                self.begin_name(None);
+                return true;
+            }
+            _ => {}
+        }
+        let Some(edit) = &mut self.actions.edit else {
+            return false;
+        };
+        match event {
+            Event::Key(KeyPress::Enter) | Event::Command(Command::Enter) => {
+                self.finish_name(false);
+            }
+            Event::Press(x, y, ..) | Event::CommandPress(x, y) => {
+                if self.active.panel.inside(*x, *y) {
+                    return true;
+                }
+                return !self.finish_name(false);
+            }
+            Event::Insert(s) => {
+                self.name_input(Call::Insert(s.clone(), None));
+            }
+            Event::Command(c) => edit.field.field.command(*c),
+            Event::Resize(..) | Event::Wake | Event::Front(_) => return false,
+            _ => {}
+        }
+        true
+    }
+    pub(super) fn tree_widgets(&mut self, list: &mut Vec<Widget>) {
+        let l = self.language();
+        let a = &self.actions;
+        let panel = &mut self.active.panel;
+        if self.side.visible {
+            for (i, (kind, title)) in [
+                (NodeKind::Doc, m::menu::create_doc(l)),
+                (NodeKind::Dir, m::menu::create_folder(l)),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                list.push(Widget::new(
+                    Action::New(kind),
+                    Role::Button,
+                    title,
+                    [174. + 40. * i as f32, 44., 36., 30.],
+                ))
+            }
+            for w in list.iter_mut() {
+                if let Action::Row(id) = w.action {
+                    if a.busy(id) {
+                        w.name = format!("… {}", w.name)
+                    }
+                    if let Some(d) = &a.drag {
+                        w.selected = d.over == Some(id)
+                    }
+                }
+            }
+            if let Some(edit) = &a.edit {
+                let mut y = 82.;
+                if let Some(w) = list.iter().find(|w| w.action == Action::Row(edit.node)) {
+                    y = w.rect.y + if edit.create.is_some() { 26. } else { 0. }
+                }
+                y = y.min(panel.height() - 32.);
+                if edit.create.is_some() {
+                    for w in list.iter_mut().filter(|w| w.rect.y >= y) {
+                        w.rect.y += 26.;
+                    }
+                }
+                list.retain(|w| w.rect.y + w.rect.height <= panel.height() && w.rect.y != y);
+                let w = Widget::new(
+                    Action::Field,
+                    Role::TextInput,
+                    m::field(l),
+                    [10., y, 244., 26.],
+                );
+                panel.place_line(Some(&edit.field.field), Some(w.rect), true);
+                list.push(w);
+            }
+        }
+        let message = a.message(l, self.active.now).or_else(|| {
+            let (node, _) = a.trash?;
+            let name = self
+                .tree
+                .as_ref()?
+                .node(node)
+                .map(|n| printable(&n.name))
+                .unwrap_or_else(|| sidebar::short(node));
+            Some((m::trashed(l, &name), Action::Restore, m::menu::put_back(l)))
+        });
+        if let Some((text, action, title)) = message {
+            let x = if self.side.visible { 264. } else { 0. };
+            let y = panel.height() - 30.;
+            let button = if title.is_empty() { 0. } else { 132. };
+            let mut label = Widget::new(
+                Action::Label,
+                Role::Label,
+                text,
+                [x, y, panel.width() - x - button, 30.],
+            );
+            label.status = true;
+            list.push(label);
+            if button > 0. {
+                let mut w = Widget::new(
+                    action,
+                    Role::Button,
+                    title,
+                    [panel.width() - button, y, button, 30.],
+                );
+                w.status = true;
+                list.push(w)
+            }
+        }
+    }
+    fn drag_tree(&mut self, node: Id, x: f32, y: f32) {
+        if self.actions.busy(node) {
+            self.held = None;
+            return;
+        }
+        let now = self.active.now;
+        let old = self.actions.drag.take();
+        let panel = &self.active.panel;
+        let row = panel.widgets.iter().find(|w| w.hit(x, y));
+        let target = if (0.0..264.).contains(&x) && y >= 82. && y < panel.height() {
+            match row.map(|w| w.action) {
+                Some(Action::Row(id)) if self.side.folder(id) => Some(id),
+                None if y
+                    >= panel
+                        .widgets
+                        .iter()
+                        .filter(|w| w.role == Role::TreeItem)
+                        .map(|w| w.rect.y + w.rect.height)
+                        .fold(82., f32::max) =>
+                {
+                    Some(Id::ROOT)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let over = target.filter(|&id| self.side.allows(node, id));
+        self.actions.local = (target != over).then(|| msg::problem::cycle(self.language()).into());
+        let expand = over.filter(|&id| self.side.collapsed(id)).map(|_| {
+            old.as_ref()
+                .filter(|d| d.over == over)
+                .and_then(|d| d.expand)
+                .unwrap_or(now.saturating_add(600))
+        });
+        let edge = ((0.0..264.).contains(&x) && (y < 104. || y > panel.height() - 26.))
+            .then(|| now.saturating_add(40));
+        self.actions.drag = Some(Drag {
+            node,
+            x,
+            y,
+            over,
+            expand,
+            edge,
+        });
+    }
+    pub(super) fn drag_tick(&mut self, now: u64) {
+        let Some(d) = &self.actions.drag else { return };
+        let mut changed = false;
+        if d.expand.is_some_and(|t| t <= now)
+            && let Some(id) = d.over
+        {
+            self.side.expand(id);
+            changed = true
+        }
+        if d.edge.is_some_and(|t| t <= now) {
+            self.side.scroll(if d.y < 104. { -26. } else { 26. }, 1);
+            changed = true
+        }
+        if changed {
+            let (node, x, y) = (d.node, d.x, d.y);
+            self.sync_ui();
+            self.drag_tree(node, x, y)
+        }
+    }
+}
+#[test]
+fn invalid_names() {
+    for name in ["", "/", "a/b", "a\0", ".", "..", &"a".repeat(256)] {
+        assert!(!valid(name))
+    }
+    for name in [" ", "...", "汉字", &"a".repeat(255)] {
+        assert!(valid(name))
+    }
+}

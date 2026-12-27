@@ -18,8 +18,12 @@ fn pos(offset: usize) -> Pos {
 
 impl Panel {
     pub(crate) fn overlay(&mut self, field: Option<&Field>, origin: Option<Rect>) {
+        self.place_line(field, origin, false)
+    }
+    pub(crate) fn place_line(&mut self, field: Option<&Field>, origin: Option<Rect>, tree: bool) {
         let pane = self.layers[0].frame.unwrap();
-        let width = pane.width;
+
+        let width = if tree { 244. } else { pane.width };
         if let Some(old) = self.line.take() {
             self.resources.borrow_mut().forget(old.doc.id());
         }
@@ -79,9 +83,17 @@ impl Panel {
                     ink,
                 });
                 self.layers[4].place(Some(Rect {
-                    x: at.x.clamp(pane.x, pane.x + width - w),
-                    y: at.y.clamp(TOP, TOP + pane.height - BAR),
-                    width: w,
+                    x: if tree {
+                        at.x
+                    } else {
+                        at.x.clamp(pane.x, pane.x + width - w)
+                    },
+                    y: if tree {
+                        at.y
+                    } else {
+                        at.y.clamp(TOP, TOP + pane.height - BAR)
+                    },
+                    width: if tree { width } else { w },
                     height: BAR,
                 }));
                 self.layers[4].mark();

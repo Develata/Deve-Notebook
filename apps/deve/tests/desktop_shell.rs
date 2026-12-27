@@ -2157,3 +2157,6 @@ fn refused_text_pins_a_place_and_wait_can_be_cancelled() {
         close(&mut s, task).await;
     })
 }
+
+#[path = "desktop_shell/tree.rs"]
+mod tree;

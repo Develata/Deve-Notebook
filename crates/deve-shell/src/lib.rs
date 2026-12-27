@@ -9,6 +9,7 @@ mod ime;
 #[cfg(feature = "probe")]
 mod probe;
 pub use field::{Answer, Call, Control, TargetId};
+mod actions;
 mod panel;
 mod place;
 mod pointer;
@@ -121,6 +122,7 @@ pub struct Shell {
     doc: Id,
     branch: deve_model::BranchId,
     tabs: tabs::Tabs,
+    actions: actions::Actions,
     tree: Option<deve_client::Tree>,
     side: sidebar::Sidebar,
     focus: Option<Action>,
@@ -200,6 +202,7 @@ impl Shell {
             tree: Some(tree),
             doc: address.doc,
             branch: address.branch,
+            actions: Default::default(),
             tabs: tabs::Tabs::new(address.doc),
             side: sidebar::Sidebar::new(compare),
             focus: None,
@@ -239,7 +242,7 @@ impl Shell {
                 return;
             }
         }
-        if !self.route(&event) {
+        if !self.tree_input(&event) && !self.route(&event) {
             self.active.handle(now, event)
         } else {
             self.active.active()
@@ -258,6 +261,8 @@ impl Shell {
                 cx.waker().wake_by_ref();
             }
         }
+        self.drag_tick(now);
+        self.open_created();
         let effect = self.poll_tabs(now, cx);
         self.sync_ui();
         if effect == Some(Effect::Quit) {
@@ -285,11 +290,18 @@ impl Shell {
     }
     /// Identity for this document opening.
     pub fn target(&self) -> TargetId {
-        self.active.target()
+        self.actions
+            .edit
+            .as_ref()
+            .map_or_else(|| self.active.target(), |e| e.field.id())
     }
     /// Take the outstanding instruction to forget preedit.
     pub fn take_discard(&mut self) -> Option<TargetId> {
-        self.tabs.discard().or_else(|| self.active.take_discard())
+        self.actions
+            .discard
+            .take()
+            .or_else(|| self.tabs.discard())
+            .or_else(|| self.active.take_discard())
     }
     /// Texts outside the document, oldest first.
     pub fn refused(&self) -> impl ExactSizeIterator<Item = &str> {
@@ -297,6 +309,10 @@ impl Shell {
     }
     /// Route an input method call to its original target.
     pub fn input(&mut self, now: u64, id: TargetId, call: Call) -> Answer {
+        if self.actions.edit.is_some() && id == self.target() {
+            self.active.now = now;
+            return self.name_input(call);
+        }
         if self.focus.is_some() {
             return Answer::None;
         }
@@ -342,6 +358,9 @@ impl Shell {
     }
     /// Acknowledge exactly the placement drawn or removed by the platform.
     pub fn presented(&mut self, picture: LayerInfo) {
+        if self.active.panel.accepted(picture) {
+            self.acknowledge(picture.id)
+        }
         self.active.presented(picture)
     }
     /// The vertical position and its upper bound, in points.
@@ -380,6 +399,7 @@ impl Shell {
             .next_wake()
             .into_iter()
             .chain(self.tabs.wake())
+            .chain(self.actions.wake(self.active.now))
             .min()
     }
     /// Drop any spare surface when idle.

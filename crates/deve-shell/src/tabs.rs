@@ -24,6 +24,9 @@ impl Tabs {
         }
         t
     }
+    pub fn available(&self) -> bool {
+        !self.quitting && self.pending.is_none()
+    }
     pub fn wake(&self) -> Option<u64> {
         self.background
             .iter()
@@ -50,7 +53,7 @@ impl Opening {
                     || e.waits_for_snapshot()
             })
     }
-    fn leaving(&self) -> bool {
+    pub(super) fn leaving(&self) -> bool {
         self.closing.is_some()
             || self.leave_by.is_some()
             || matches!(self.effect, Some(Effect::Quit | Effect::Stay))

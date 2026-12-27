@@ -20,7 +20,7 @@ impl Panel {
             self.layers[2].mark()
         }
         if self.widgets != list {
-            for id in [PanelId::Sidebar, PanelId::Tabs] {
+            for id in [PanelId::Sidebar, PanelId::Tabs, PanelId::Status] {
                 let in_layer = |w: &&Widget| w.layer() == id;
                 if self
                     .widgets
@@ -39,6 +39,11 @@ impl Panel {
         for w in &self.widgets {
             let mut n = Node::new(w.role);
             n.set_label(w.name.as_str());
+            if w.action == Action::Field
+                && let Some(line) = &self.line
+            {
+                n.set_value(line.doc.text())
+            }
             let r = w.rect;
             n.set_bounds(accesskit::Rect::new(
                 px(r.x),
@@ -149,6 +154,9 @@ pub(super) fn paint(
             write(&w.hint, end, 68., SECONDARY)?;
         }
         let text = match w.action {
+            Action::New(crate::NodeKind::Doc) => "+",
+            Action::New(crate::NodeKind::Dir) => "⊞",
+            Action::Field => "",
             Action::Close => "×",
             Action::Sidebar => "◫",
             _ => &w.name,

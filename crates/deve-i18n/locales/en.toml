@@ -198,3 +198,9 @@
 "status.position" = "Ln {line}, Col {column}"
 
 "tree.sidebar" = "Toggle Sidebar"
+
+"tree.dismiss" = "Dismiss"
+"tree.field" = "Name"
+"tree.root" = "Repository root"
+"tree.issue" = "Check local command files ({code}). The result may be uncertain."
+"tree.wait_name" = "{name} · {state}"
