@@ -1,6 +1,6 @@
 # Deve-Notebook — agent guide
 
-Deve-Notebook is being rebuilt from scratch: a self-hosted collaborative Markdown notebook where humans and AI agents edit the same documents concurrently, with full history and peer-to-peer sync. Phases 0, 1a and 1b are done. Op v1 is frozen as rules version 1 (ADR 0025, D42). Phase 2, the ledger, engine and host process, is in its last part: its plan, `docs/work/2.md`, is accepted (D43). The code of the next phases has started on branches of its own, and none of it enters `main` before Phase 2 is accepted (D149).
+Deve-Notebook is being rebuilt from scratch: a self-hosted collaborative Markdown notebook where humans and AI agents edit the same documents concurrently, with full history and peer-to-peer sync. Phases 0, 1a and 1b are done. Op v1 is frozen as rules version 1 (ADR 0025, D42). Phase 2, the ledger, engine and host process, is written and merged. Its measurements run when there is need for them (D157), and the rest of its exit is still owed (`docs/work/2-p8.md`). The code of the next phases is on branches of its own, and none of it enters `main` before Phase 2 is accepted (D149).
 
 ## Read first
 
