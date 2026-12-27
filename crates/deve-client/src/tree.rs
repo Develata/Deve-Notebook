@@ -1,6 +1,8 @@
 //! One branch's tree on the shared connection. The shell owns its only
 //! index. The driver hands off complete, ordered versions through a queue.
+mod command;
 mod view;
+pub use command::{TreeCommand, TreeEntry, TreeState};
 pub(crate) use view::Frame;
 
 use crate::{

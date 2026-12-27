@@ -12,13 +12,13 @@ mod seal;
 mod shell;
 mod submission;
 mod tree;
-pub use tree::{Tree, TreeEvent};
+pub use tree::{Tree, TreeCommand, TreeEntry, TreeEvent, TreeState};
 
 pub use connection::{Attempt, ConnectError};
 pub use shell::{Client, Document, Driver, Waiting, client};
 
 use deve_model::{BranchId, DocId};
-pub use files::{FileError, Files, Record, Saved};
+pub use files::{FileError, Files, Record, Saved, TreeCommands};
 
 /// Which document to open. Opening this address twice creates two sessions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

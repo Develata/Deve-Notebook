@@ -1,7 +1,9 @@
 //! The private directory is shared by the application's windows. Its
 //! advisory lock is held through the last write, even during shutdown.
+mod commands;
 mod rejected;
 mod replace;
+pub use commands::TreeCommands;
 pub use rejected::Record;
 pub(crate) use rejected::Writing;
 
@@ -54,6 +56,7 @@ struct Directory {
     home: PathBuf,
     _lock: File,
     active: Mutex<BTreeSet<FileId>>,
+    trees: Mutex<BTreeSet<RepoId>>,
 }
 
 fn sync_file(file: &File) -> io::Result<()> {
@@ -195,6 +198,7 @@ impl Files {
             home,
             _lock: lock,
             active: Mutex::default(),
+            trees: Mutex::default(),
         })))
     }
 
