@@ -8510,7 +8510,7 @@ tests = [{ binary = "deve::desktop_app", test = "desktop_open_document" }]
 
 [[flows]]
 id = "desktop_opening"
-outcome = "An opening says what it waits for and can be cancelled, and a host that cannot start is not tried without end."
+outcome = "Opening names the wait and can be cancelled even on a refusing disk. A moved store is not joined. Terminal startup errors and repeated damage stop retries."
 surface = "desktop"
 due = "6b-1"
 spec = "docs/work/6b-platform.md#Rows"

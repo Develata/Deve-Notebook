@@ -471,7 +471,41 @@ mod cases {
         }
     }
 
+    fn store_checks() {
+        let (f, spawner, doc, _) = page();
+        cli(&f, &spawner);
+        fs::rename(&f.store, f.base.path().join("moved")).unwrap();
+        let app = Application::new(options(&f, &spawner, doc), false, || 0).unwrap();
+        until(&app, || {
+            status(&app).contains("StoreMissing") || !body(&app).is_empty()
+        });
+        assert!(status(&app).contains("StoreMissing"));
+        close(app);
+        assert_eq!(spawner.pids().len(), 1);
+    }
+
+    fn repeated_damage() {
+        // Each hello reports damage, then the missing executable ends
+        // that attempt. The second report must stop retries.
+        let (mut f, spawner, doc, _) = page();
+        let (front, seen) =
+            common::relay::behind(&mut f, |_| common::relay::Fate::Close(1011, "StoreCorrupt"));
+        cli(&f, &spawner);
+        let mut opts = options(&f, &spawner, doc);
+        opts.runtime = Some(front.run.clone());
+        opts.program = f.base.path().join("absent");
+        let app = Application::new(opts, false, || 0).unwrap();
+        until(&app, || {
+            status(&app).contains("StoreCorrupt") || seen.methods().len() > 2
+        });
+        assert!(status(&app).contains("StoreCorrupt"));
+        close(app);
+        assert_eq!(seen.methods(), ["hello", "hello"]);
+    }
+
     fn opening() {
+        store_checks();
+        repeated_damage();
         let (mut f, spawner, doc, _) = page();
         let mut opts = options(&f, &spawner, doc);
         opts.program = f.base.path().join("absent");
@@ -514,8 +548,8 @@ mod cases {
         common::mode(&home, 0o500);
         let app = Application::new(options(&f, &spawner, doc), false, || 0).unwrap();
         wait(&app, Role::Status, "Reading or saving local backups…");
-        common::mode(&home, 0o700);
         close(app);
+        common::mode(&home, 0o700);
         assert_eq!(spawner.pids().len(), 1);
 
         let (f, spawner, doc, _) = page();

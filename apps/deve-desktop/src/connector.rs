@@ -44,6 +44,21 @@ fn refused(error: StartError) -> ConnectError {
     }
 }
 
+#[test]
+fn terminal_refusals_are_not_retried() {
+    for (error, expected) in [
+        (FinalError::Repository, "ClientWrongHost"),
+        (FinalError::Version, "Incompatible"),
+        (FinalError::Capability, "Incompatible"),
+    ] {
+        assert!(
+            matches!(refused(StartError::Final(error)),
+            ConnectError::Final(code) if code.as_str() == expected),
+            "{error:?}"
+        );
+    }
+}
+
 impl Local {
     async fn connect(self: Arc<Self>, repo: RepoId, instance: Bytes) -> Attempt<UnixStream> {
         let mut damaged = false;
