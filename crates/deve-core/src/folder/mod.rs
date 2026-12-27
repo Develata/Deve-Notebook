@@ -20,6 +20,8 @@ mod intake;
 mod names;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod publish;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod scan;
 mod state;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod trials;

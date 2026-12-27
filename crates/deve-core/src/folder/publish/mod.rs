@@ -243,7 +243,11 @@ impl<F: Files> Batch<'_, F> {
         }
         let doc = if let Some(record) = snapshot.record.as_ref() {
             let doc = record.doc.as_deref().ok_or(BLOCKED)?;
-            if record.gone || record.at != target.to.at || doc.pause.is_some() {
+            let displaced = target.missing
+                && record.present.is_none()
+                && record.missing.is_none()
+                && doc.read.is_none();
+            if record.gone || record.at != target.to.at && !displaced || doc.pause.is_some() {
                 return Err(Error::Stale);
             }
             Some(doc)
@@ -256,6 +260,11 @@ impl<F: Files> Batch<'_, F> {
             }
             return Ok((snapshot, None, false));
         };
+        // Filling a known gap is create-only. Even the same text
+        // can belong to another node which has just taken the name.
+        if target.missing {
+            return Err(Error::Stale);
+        }
         if file.kind != Kind::File {
             return Err(BLOCKED);
         }
@@ -378,6 +387,16 @@ impl<F: Files> Batch<'_, F> {
         };
         self.fs.sync(&path, false)?;
         self.fs.sync(Path::new(NEW), true)?;
+        // If the previous name is occupied, record the new choice
+        // together with Open. A crash must not make that alias a move
+        // by an external editor.
+        change.record = previous.cloned();
+        if target.missing
+            && let Some(record) = &mut change.record
+        {
+            record.at = target.to.at.clone();
+            record.chosen_for = Some(target.to.chosen_for.clone());
+        }
         change.open = Some(Publish::Write {
             to: target.to,
             stage,
@@ -389,13 +408,12 @@ impl<F: Files> Batch<'_, F> {
         self.work.push(Staged {
             snapshot: Snapshot {
                 node: target.node,
-                record: previous.cloned(),
+                record: change.record.clone(),
                 open: change.open.clone(),
             },
             path: target.path,
             replacing: file.is_some(),
         });
-        change.record = change.before.record.clone();
         self.opening.push(change);
         Ok(())
     }

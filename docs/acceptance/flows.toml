@@ -1,5 +1,5 @@
 # Source of flow-to-verification bindings. See README.md for the schema.
-due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8", "M1", "M2", "M3"]
+due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8", "M1", "M2", "M3", "M4"]
 closed = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5"]
 obligations = [
   { spec = "docs/work/2-p6-wire.md", kind = "headings", prefix = "Method", surface = "ipc" },
@@ -7689,6 +7689,162 @@ due = "M3"
 spec = "docs/work/3-intake.md#A text that cannot be entered"
 quote = "the file stays as saved and no part of the edit enters the ledger."
 covers = ["TooManyChanges","BaseNotRepresentable","CapacityExceeded","LowSpace","folder.kept"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_two_sources"
+outcome = "Two devices can create the same name in either order. Both documents retain their texts and distinct paths."
+surface = "ipc"
+due = "M4"
+spec = "docs/work/3-names.md#Two nodes for one name"
+quote = "Both texts are there on each, and the ledger is the same."
+covers = ["TreeMove","doc.text"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_path_taken"
+outcome = "First publish binds equal content, keeps an unrelated text as a second document, and leaves invalid bytes untouched."
+surface = "cli"
+due = "M4"
+spec = "docs/work/3-publish.md#A path that is taken before the first publish"
+quote = "It keeps its name and becomes a new document"
+covers = ["PathBlocked","NotUtf8"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_lost_candidacy"
+outcome = "A replacement belongs to the first document until its absence is confirmed twice. The original can return from trash."
+surface = "cli"
+due = "M4"
+spec = "docs/work/3-names.md#Which files are documents"
+quote = "An edit of the old document, if the host has not entered its deletion yet"
+covers = ["folder.scan","doc.text"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_names"
+outcome = "Aliases survive case, normalization, extensions and rejected names. A manual rename changes the node."
+surface = "cli"
+due = "M4"
+spec = "docs/work/3-names.md#From a node to a file"
+quote = "If somebody renames `计划 (a1b2c3d4).md` to `b.md`, that is a rename of the node to `b.md`."
+covers = ["folder.scan","TreeMove"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_inside"
+outcome = "Links never lead outside the folder. Status reports PathBlocked for affected descendants."
+surface = "cli"
+due = "M4"
+spec = "docs/work/3-names.md#A path stays inside the folder"
+quote = "Nothing is written there, others go on, and it is tried again at each scan."
+covers = ["PathBlocked"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_renamed_outside"
+outcome = "Movement, a name swap or an interrupted rename preserves identity, handles unread changes and marks uncertain matches."
+surface = "cli"
+due = "M4"
+spec = "docs/work/3-names.md#What a scan finds"
+quote = "Each rule goes over the **whole** set of files and documents before the next begins"
+covers = ["OtherFile","TreeMove","folder.scan"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_deleted_outside"
+outcome = "Confirmed external deletions trash related documents together. Pending edits return and app deletions stay put."
+surface = "cli"
+due = "M4"
+spec = "docs/work/3-names.md#A file is gone"
+quote = "All deletions of one scan have one intent, so one undo brings them back."
+covers = ["TreeMove","folder.scan"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_halted"
+outcome = "Loss of the folder or a majority of its files halts changes. Many names resume in bounded transactions and survive restarts."
+surface = "cli"
+due = "M4"
+spec = "docs/work/3-names.md#A file is gone"
+quote = "A folder that is halted takes nothing in and publishes nothing (`FolderHalted`)."
+covers = ["FolderHalted","folder.restore","folder.resume"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_other_folder"
+outcome = "Independent folders keep their own history when switching. New paths are published and each save enters once."
+surface = "cli"
+due = "M4"
+spec = "docs/work/3-names.md#The first scan"
+quote = "a new folder begins without records, and no document looks deleted in it."
+covers = ["folder.attach","folder.detach"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_names_random"
+outcome = "An independent names model checks document identity under randomized filesystem and ledger changes."
+surface = "engine"
+due = "M4"
+spec = "docs/work/3-names.md#What a scan finds"
+quote = "A listing is not a snapshot"
+covers = ["TreeMove","folder.scan"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_deleted_unread"
+outcome = "An unread save survives deletion or creation undo without making the document live or allowing an ordinary edit."
+surface = "cli"
+due = "M4"
+spec = "docs/work/3-names.md#What the ledger does to the folder"
+quote = "A text that differs is then in the [history of the document](3-intake.md#what-is-written), which stays where it is"
+covers = ["TargetTrashed","TargetUnplaced"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_moved_by_ledger"
+outcome = "Restarted directory moves and deletions preserve images and never duplicate or lose documents."
+surface = "cli"
+due = "M4"
+spec = "docs/work/3-names.md#What the ledger does to the folder"
+quote = "One rename of the whole directory, so files that are not ours go along."
+covers = ["TreeMove","folder.scan"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_ignore"
+outcome = "Dot files and ignored files stay out. Covered documents resume when the rule ceases to apply."
+surface = "cli"
+due = "M4"
+spec = "docs/work/3-names.md#Which files are documents"
+quote = "nothing is read and nothing is published."
+covers = ["Ignored","folder.scan"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"

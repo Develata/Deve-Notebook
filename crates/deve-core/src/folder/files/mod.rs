@@ -66,6 +66,8 @@ pub(super) trait Files {
     -> io::Result<Stat>;
     fn rename(&self, from: &Path, to: &Path, how: Move) -> io::Result<()>;
     fn sync(&self, path: &Path, dir: bool) -> io::Result<()>;
+    /// Only an empty directory, never a document or a link.
+    fn remove_empty(&self, path: &Path) -> io::Result<()>;
     fn remove(&self, path: &Path, dir: bool) -> io::Result<()>;
     fn hold(&self, path: &Path, how: Hold) -> io::Result<Self::Guard>;
     fn open_elsewhere(&self, path: &Path) -> io::Result<bool>;

@@ -1,0 +1,211 @@
+use super::*;
+
+#[test]
+fn app_delete_followed_by_a_scan_never_revives_or_loses_the_final_save() {
+    let (_dir, mut e, w) = fixture();
+    let fs = disk();
+    let root = fs.location().unwrap();
+    let mut active = Bound::attach(&fs, &mut e, |_| {}).unwrap();
+    put(&fs, "a.md", "before");
+    names(&mut active, &mut e, NOW);
+    let one = id(&e, "a.md");
+    take(&mut active, &mut e, one);
+    put(&fs, "a.md", "last save");
+    shift(&mut e, &w, one, NodeId::TRASH, "a.md", 9000);
+    fs::rename(root.join("a.md"), root.join("new.md")).unwrap();
+    let mut report = names(&mut active, &mut e, NOW + 1);
+    assert!(!tree(&e).live.contains(&one));
+    assert_eq!(record(&active, &e, one).at.name, "new.md");
+    assert!(
+        active
+            .project_names(&mut e, &mut report, Some(NOW))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    assert!(!root.join("new.md").exists());
+    assert!(Snapshot::read(&e, active.id, one).unwrap().record.is_none());
+    drop(active);
+    let mut active = Bound::start(&fs, &mut e, |_| {}).unwrap();
+    let old = publish::Inventory::load(&fs, &e, active.id).unwrap();
+    let saved = publish::Displaced::read(&e, active.id, old.old(one)[0]).unwrap();
+    let path = saved.path();
+    assert_eq!(fs.read(&path, 1024).unwrap().1, b"last save");
+    let source = intake::Saved {
+        node: one,
+        old: Some(saved.name),
+        seen: fs.stat(&path).unwrap(),
+        path,
+        quiet: Duration::from_secs(3),
+    };
+    let taken = active
+        .take_save(&mut e, &root, &source, intake::Limits::default())
+        .unwrap();
+    assert!(matches!(taken, intake::Taken::Edited), "{taken:?}");
+    assert_eq!(read(&e, one), "last save");
+    assert_eq!(tree(&e).nodes[&one].at.parent, NodeId::TRASH);
+    put(&fs, "new.md", "another");
+    names(&mut active, &mut e, NOW + 2);
+    assert_ne!(id(&e, "new.md"), one);
+    assert!(!tree(&e).live.contains(&one));
+}
+
+#[test]
+fn stable_missing_majority_halts_before_the_deletion_and_restore_revives_the_cohort() {
+    let (_dir, mut e, _) = fixture();
+    let fs = disk();
+    let root = fs.location().unwrap();
+    let mut active = Bound::attach(&fs, &mut e, |_| {}).unwrap();
+    for n in 0..20 {
+        put(&fs, &format!("{n}.md"), "");
+    }
+    names(&mut active, &mut e, NOW);
+    let ids = tree(&e).live;
+    assert_eq!(ids.len(), 20);
+    let now = NOW + WINDOW + 1;
+    for n in 0..10 {
+        fs::remove_file(root.join(format!("{n}.md"))).unwrap();
+        names(&mut active, &mut e, now + n * 11_000);
+        names(&mut active, &mut e, now + n * 11_000 + 10_000);
+    }
+    assert_eq!(tree(&e).live.len(), 10);
+    fs::remove_file(root.join("10.md")).unwrap();
+    let outcome = scan(&mut active, &mut e, now + 111_000, 100);
+    assert!(matches!(outcome, Err(Error::Code(Code::FolderHalted))));
+    assert_eq!(tree(&e).live.len(), 10);
+    assert_eq!(active.row.halt, Some(Halt::ManyMissing));
+    drop(active);
+    let mut active = Bound::start(&fs, &mut e, |_| {}).unwrap();
+    assert_eq!(active.row.halt, Some(Halt::ManyMissing));
+    answer(&mut active, &mut e, Answer::Notebook);
+    let report = names(&mut active, &mut e, now + 120_000);
+    assert_eq!(report.fill.len(), 11);
+    assert_eq!(tree(&e).live, ids);
+    assert_eq!(active.row.answer, Answer::None);
+}
+
+#[test]
+fn an_answer_survives_portions_and_a_restart() {
+    let (_dir, mut e, _) = fixture();
+    let fs = disk();
+    let root = fs.location().unwrap();
+    let mut active = Bound::attach(&fs, &mut e, |_| {}).unwrap();
+    for i in 0..5 {
+        put(&fs, &format!("a{i}.md"), &format!("file{i}"));
+    }
+    for pass in 1..=3 {
+        let report = scan(&mut active, &mut e, NOW, 2).unwrap();
+        assert_eq!(tree(&e).live.len(), (pass * 2).min(5));
+        assert_eq!(report.deferred, pass < 3);
+    }
+    let ids = tree(&e).live;
+    for i in 0..5 {
+        fs::rename(root.join(format!("a{i}.md")), root.join(format!("b{i}.md"))).unwrap();
+    }
+    let before = tree(&e).heads;
+    assert!(matches!(
+        scan(&mut active, &mut e, NOW + 1, 2),
+        Err(Error::Code(Code::FolderHalted))
+    ));
+    assert_eq!(active.row.halt, Some(Halt::ManyNames));
+    assert_eq!(tree(&e).heads, before);
+    answer(&mut active, &mut e, Answer::Files);
+    for pass in 1..=3 {
+        let report = scan(&mut active, &mut e, NOW + 1, 2).unwrap();
+        assert_eq!(tree(&e).live, ids);
+        assert_eq!(report.deferred, pass < 3);
+        assert_eq!(
+            active.row.answer,
+            if pass < 3 {
+                Answer::Files
+            } else {
+                Answer::None
+            }
+        );
+        drop(active);
+        active = Bound::start(&fs, &mut e, |_| {}).unwrap();
+    }
+    for i in 0..5 {
+        assert!(ids.contains(&id(&e, &format!("b{i}.md"))));
+    }
+}
+
+#[test]
+fn ignored_and_symlinked_directories_never_supply_a_deletion_or_a_save() {
+    let (_dir, mut e, _) = fixture();
+    let fs = disk();
+    let root = fs.location().unwrap();
+    let mut active = Bound::attach(&fs, &mut e, |_| {}).unwrap();
+    put(&fs, "dir/a.md", "tracked");
+    names(&mut active, &mut e, NOW);
+    let a = id(&e, "a.md");
+    take(&mut active, &mut e, a);
+    put(&fs, ".deveignore", "dir/\n");
+    put(&fs, "dir/a.md", "secret");
+    let report = scan(&mut active, &mut e, NOW + 1, 100).unwrap();
+    assert_eq!(report.problems[&a], Code::Ignored);
+    fs::remove_file(root.join(".deveignore")).unwrap();
+    fs::rename(root.join("dir"), root.join(".backup")).unwrap();
+    let other = tempfile::tempdir().unwrap();
+    fs::write(other.path().join("a.md"), "outside").unwrap();
+    std::os::unix::fs::symlink(other.path(), root.join("dir")).unwrap();
+    for time in [NOW + 2, NOW + 30_000] {
+        let mut report = scan(&mut active, &mut e, time, 100).unwrap();
+        assert_eq!(report.problems.get(&a), Some(&Code::PathBlocked));
+        assert!(
+            active
+                .project_names(&mut e, &mut report, Some(time))
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert_eq!(read(&e, a), "tracked");
+    assert_eq!(fs::read(other.path().join("a.md")).unwrap(), b"outside");
+    assert!(record(&active, &e, a).missing.is_none());
+    fs::remove_file(root.join("dir")).unwrap();
+    fs::rename(root.join(".backup"), root.join("dir")).unwrap();
+    names(&mut active, &mut e, NOW + 31_000);
+    take(&mut active, &mut e, a);
+    assert_eq!(read(&e, a), "secret");
+}
+
+#[test]
+fn a_directory_rename_into_an_occupied_name_moves_just_our_documents() {
+    let (_dir, mut e, w) = fixture();
+    let fs = disk();
+    let root = fs.location().unwrap();
+    let mut active = Bound::attach(&fs, &mut e, |_| {}).unwrap();
+    put(&fs, "a/photo.jpg", "ours?");
+    put(&fs, "a/sub/photo.jpg", "sub");
+    put(&fs, "a/sub/a.md", "one");
+    put(&fs, "a/b.md", "two");
+    put(&fs, "b/photo.jpg", "other");
+    names(&mut active, &mut e, NOW);
+    let dir = id(&e, "a");
+    let a = id(&e, "a.md");
+    let b = id(&e, "b.md");
+    take(&mut active, &mut e, a);
+    take(&mut active, &mut e, b);
+    shift(&mut e, &w, dir, NodeId::ROOT, "b", 9001);
+    let mut report = names(&mut active, &mut e, NOW + 1);
+    assert_eq!(
+        active
+            .project_names(&mut e, &mut report, Some(NOW))
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    assert_eq!(fs::read(root.join("a/photo.jpg")).unwrap(), b"ours?");
+    assert_eq!(fs::read(root.join("a/sub/photo.jpg")).unwrap(), b"sub");
+    assert_eq!(fs::read(root.join("b/photo.jpg")).unwrap(), b"other");
+    assert_eq!(fs::read(root.join("b/sub/a.md")).unwrap(), b"one");
+    assert_eq!(fs::read(root.join("b/b.md")).unwrap(), b"two");
+    assert!(!root.join("a/b.md").exists());
+    drop(active);
+    let mut active = Bound::start(&fs, &mut e, |_| {}).unwrap();
+    names(&mut active, &mut e, NOW + 2);
+    assert_eq!(tree(&e).live.len(), 4);
+    assert_eq!(id(&e, "a.md"), a);
+    assert_eq!(id(&e, "b.md"), b);
+}

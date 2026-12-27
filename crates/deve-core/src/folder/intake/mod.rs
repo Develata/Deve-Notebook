@@ -24,7 +24,6 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-#[cfg(test)]
 pub(super) use versions::text;
 
 const CORRUPT: Error = Error::Code(Code::FolderCorrupt);

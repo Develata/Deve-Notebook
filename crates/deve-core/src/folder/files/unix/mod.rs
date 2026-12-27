@@ -364,6 +364,13 @@ impl Files for Disk {
         file.sync_all()
     }
 
+    fn remove_empty(&self, path: &Path) -> io::Result<()> {
+        let (parent, name) = self.parent(path)?;
+        // SAFETY: parent and name are live. AT_REMOVEDIR cannot
+        // unlink a regular file or follow a last-component symlink.
+        check(unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) })
+    }
+
     fn remove(&self, path: &Path, dir: bool) -> io::Result<()> {
         let mut components = path.components();
         let Some(Component::Normal(first)) = components.next() else {

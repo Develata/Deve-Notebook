@@ -9,6 +9,8 @@ mod control;
 mod document;
 mod edit;
 pub(crate) use edit::{Save as FolderSave, folder_overlaps};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod folder;
 mod graph;
 mod tree;
 

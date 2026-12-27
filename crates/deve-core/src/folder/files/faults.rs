@@ -32,6 +32,8 @@ pub(in crate::folder) struct Faults {
     pub space: Cell<Option<(bool, u64)>>,
     pub draws: RefCell<Vec<[u8; 16]>>,
     pub fail_after: Cell<Option<usize>>,
+    /// Stop this many calls after the next successful rename.
+    pub after_move: Cell<Option<usize>>,
     pub locks_both: bool,
     pub misses_mapping: bool,
     mapped: Cell<bool>,
@@ -80,6 +82,7 @@ impl Faults {
             space: Default::default(),
             draws: Default::default(),
             fail_after: Cell::new(None),
+            after_move: Cell::new(None),
             misses_mapping: false,
             mapped: Cell::new(false),
             _root: dir,
@@ -103,6 +106,12 @@ impl Faults {
             return Err(io::Error::from_raw_os_error(libc::EIO));
         }
         let result = run();
+        if result.is_ok()
+            && matches!(what, "rename" | "exchange")
+            && let Some(delay) = self.after_move.take()
+        {
+            self.stop.set(n.map(|n| n + delay));
+        }
         if self.fail_after.get() == n {
             return Err(io::Error::from_raw_os_error(libc::EIO));
         }
@@ -348,6 +357,14 @@ impl Files for Faults {
                 let id = self.disk.stat(p)?.id;
                 self.loose.borrow_mut().retain(|&f| f != id);
             }
+            Ok(())
+        })
+    }
+    fn remove_empty(&self, p: &Path) -> io::Result<()> {
+        self.call("rmdir", p, || {
+            let id = self.disk.stat(p)?.id;
+            self.disk.remove_empty(p)?;
+            self.undo(&[p], Undo::Remove(p.to_owned(), id, None));
             Ok(())
         })
     }
