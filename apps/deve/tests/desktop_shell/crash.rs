@@ -120,17 +120,21 @@ fn crash_during_put_and_ordinary_backup() {
             let mut copies = 0;
             for k in start.earlier {
                 for w in k.words {
-                    if w.come.contains('汉') {
-                        copies += 1;
+                    let n = w.come.matches('汉').count();
+                    if n != 0 {
+                        copies += n;
                         assert!(in_text == 0 || k.perhaps);
                     }
                 }
             }
-            assert_eq!(
-                (in_text, copies),
-                if stage == "sent" { (1, 0) } else { (0, 1) },
-                "{stage}"
-            );
+            if stage == "sent" {
+                // The host published the edit. Its receipt may not yet have
+                // retired the one uncertain backup checked above.
+                assert_eq!(in_text, 1);
+                assert!(copies <= 1);
+            } else {
+                assert_eq!((in_text, copies), (0, 1), "{stage}");
+            }
             drop(d);
             app.shutdown();
             t.await.unwrap();

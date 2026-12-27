@@ -282,6 +282,7 @@ impl Panel {
         {
             self.size = size;
             self.scale = scale;
+            self.refusal_line(None);
             self.resources.forget(self.status.id());
             // The platform also resizes on return from occlusion, after
             // dropping the surfaces, even when no point has moved.
@@ -347,7 +348,13 @@ impl Panel {
                 } else {
                     1.
                 },
-            self.size.height() - TOP - BAR,
+            self.size.height()
+                - TOP
+                - if self.refusal.is_some() {
+                    2. * BAR
+                } else {
+                    BAR
+                },
         )
         .unwrap()
     }
@@ -639,6 +646,7 @@ impl Panel {
             }
         }
         self.resources = Resources::new(fonts, Limits::default())?;
+        self.refusal_line(None);
         (self.status, self.bar) = label(
             self.status.text().to_owned(),
             self.size.width(),

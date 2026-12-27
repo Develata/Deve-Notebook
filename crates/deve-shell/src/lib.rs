@@ -249,6 +249,12 @@ impl Shell {
         if !self.panel.pointer_down {
             self.edge = None;
         }
+        self.panel.refusal_line(
+            self.input
+                .refused
+                .front()
+                .map(|s| status::refused(s, self.input.refused.len())),
+        );
         self.panel.selection = f.as_ref().map(|f| f.selection);
         self.panel
             .refresh(f.map(|f| f.document), self.now, scroll, advance);
@@ -280,14 +286,7 @@ impl Shell {
             (field, origin)
         };
         self.panel.blink(field.is_none() && self.front && self.lit);
-        self.panel.overlay(
-            field,
-            origin,
-            self.input
-                .refused
-                .front()
-                .map(|s| status::refused(s, self.input.refused.len())),
-        );
+        self.panel.overlay(field, origin);
         self.say();
     }
     /// Insertion point in window coordinates, also during a blink.
@@ -535,7 +534,7 @@ impl Shell {
             now,
             self.leave_by.is_some(),
             |requests, yield_now| {
-                self.failed |= !send(document, requests, &self.input);
+                send(document, requests, &self.input, &mut self.failed);
                 if yield_now {
                     cx.waker().wake_by_ref();
                     return None;

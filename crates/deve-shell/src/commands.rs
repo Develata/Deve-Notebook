@@ -181,11 +181,7 @@ impl Shell {
 
     pub(super) fn flush(&mut self) {
         if let (Some(e), Some(d)) = (&mut self.editor, &mut self.document) {
-            let mut requests = e.requests();
-            if self.failed {
-                requests.retain(|r| matches!(r, Request::Backup(_)));
-            }
-            self.failed |= !send(d, requests, &self.input);
+            send(d, e.requests(), &self.input, &mut self.failed);
         }
     }
 
@@ -342,21 +338,24 @@ pub(super) fn bring(e: &mut Editor) -> Result<Scroll, VisualError> {
 
 // The editor retains pending edits and drafts independently of the
 // drained request list. Continue to hand off backups even on failure.
-pub(super) fn send(d: &mut Document, requests: Vec<Request>, input: &ime::Input) -> bool {
-    let mut ok = true;
+pub(super) fn send(
+    d: &mut Document,
+    requests: Vec<Request>,
+    input: &ime::Input,
+    failed: &mut bool,
+) {
     for mut r in requests {
         if let Request::Backup(b) = &mut r {
             input.include(b);
+        } else if *failed {
+            continue;
         }
         #[cfg(feature = "testkit")]
         if let Some(f) = &input.observer {
             f(&r);
         }
-        if ok || matches!(r, Request::Backup(_)) {
-            ok &= d.send(r).is_ok();
-        }
+        *failed |= d.send(r).is_err();
     }
-    ok
 }
 
 /// Actions addressed by a stable index in MENU.

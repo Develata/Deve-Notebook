@@ -17,12 +17,7 @@ fn pos(offset: usize) -> Pos {
 }
 
 impl Panel {
-    pub(crate) fn overlay(
-        &mut self,
-        field: Option<&Field>,
-        origin: Option<Rect>,
-        refused: Option<String>,
-    ) {
+    pub(crate) fn overlay(&mut self, field: Option<&Field>, origin: Option<Rect>) {
         let pane = self.layers[0].frame.unwrap();
         let width = pane.width;
         if let Some(old) = self.line.take() {
@@ -90,6 +85,8 @@ impl Panel {
                 break;
             }
         }
+    }
+    pub(crate) fn refusal_line(&mut self, refused: Option<String>) {
         if self.refusal.as_ref().map(|(d, _)| d.text()) != refused.as_deref() {
             if let Some((d, _)) = self.refusal.take() {
                 self.resources.forget(d.id());
@@ -113,7 +110,14 @@ impl Panel {
             s.head
         };
         let mut r = self.body.as_ref()?.layout(doc).caret(at).ok()?.rect;
-        r.y += TOP;
+        // Leave the selected source visible. Flip above on the last row.
+        let pane = self.layers[0].frame?;
+        r.y += TOP
+            + if r.y + r.height + BAR <= pane.height {
+                r.height
+            } else {
+                -BAR
+            };
         Some(r)
     }
     pub(crate) fn hit(&self, doc: &Document, x: f32, y: f32) -> Option<(usize, bool)> {

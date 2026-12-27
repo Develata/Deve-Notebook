@@ -565,8 +565,24 @@ fn composition_focus_and_late_calls() {
         mark(&mut s, "丙");
         s.handle(0, Event::Mode(Mode::Source));
         late(&mut s);
+        let old = s.target();
         close(&mut s, t).await;
         late(&mut s);
+        drop(s);
+        let (mut s, t) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        for call in [
+            Call::Key,
+            Call::Insert("late".into(), None),
+            Call::Unmark,
+            Call::Mark("x".into(), 0..1, None),
+        ] {
+            assert_eq!(s.input(0, old, call), Answer::None);
+        }
+        mark(&mut s, "字");
+        s.poll(10_000, &mut Context::from_waker(Waker::noop()));
+        assert_eq!(s.next_wake(), None);
+        close(&mut s, t).await;
     });
 }
 #[test]
@@ -586,6 +602,9 @@ fn composition_survives_empty_mark_in_pause() {
         commit(&mut s, "你");
         commit(&mut s, "ignored");
         assert_eq!(s.refused().collect::<Vec<_>>(), ["你"]);
+        let body = s.panels()[PanelId::Body as usize].frame.unwrap();
+        let line = s.panels()[PanelId::Refusal as usize].frame.unwrap();
+        assert!(body.y + body.height <= line.y);
         assert!(!s.enabled(PutRefused));
         assert_eq!(
             ime(&mut s, Call::Mark("拒".into(), 0..0, None)),
@@ -605,6 +624,59 @@ fn composition_survives_empty_mark_in_pause() {
         close(&mut s, t).await;
     })
 }
+#[test]
+fn composition_too_large_to_put_stays_available() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut a, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut a, "body").await;
+        let (mut s, t) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        mark(&mut s, "a");
+        let long = "x".repeat((1 << 20) + 1);
+        assert_eq!(
+            ime(&mut s, Call::Mark(long.clone(), 0..0, None)),
+            Answer::None
+        );
+        assert_eq!(ime(&mut s, Call::Marked), Answer::Range(0..1));
+        commit(&mut s, &long);
+        s.handle(0, Event::Command(PutRefused));
+        assert_eq!(s.refused().next(), Some(long.as_str()));
+        assert_eq!(read(&mut s).0, "body");
+        s.handle(0, Event::Command(DiscardRefused));
+        close(&mut s, t).await;
+    })
+}
+
+#[test]
+fn putting_back_supersedes_a_due_backup() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut a, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut a, "body").await;
+        let (mut s, t) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        refuse(&mut s, "汉");
+        s.handle(0, Event::Insert("a".into()));
+        let snapshots = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = snapshots.clone();
+        s.observe_handoff(move |request| {
+            if let deve_editor::Request::Backup(kept) = request {
+                log.borrow_mut().push(
+                    kept.iter()
+                        .flat_map(|k| &k.words)
+                        .any(|w| w.come.contains('汉')),
+                );
+            }
+        });
+        s.handle(1500, Event::Command(PutRefused));
+        assert_eq!(*snapshots.borrow(), [true]);
+        close(&mut s, t).await;
+    })
+}
+
 #[test]
 fn refused_survives_close_and_disk_failure() {
     run(async {

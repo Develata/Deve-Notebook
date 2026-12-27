@@ -98,7 +98,12 @@ impl Shell {
     }
     fn save_list(&mut self) {
         if let (Some(e), Some(d)) = (&mut self.editor, &mut self.document) {
-            self.failed |= !send(d, vec![Request::Backup(e.backup())], &self.input);
+            // Advancing the clock in end_step may already have queued
+            // a snapshot from before insert. Never publish that one later.
+            let mut requests = e.requests();
+            requests.retain(|r| !matches!(r, Request::Backup(_)));
+            requests.insert(0, Request::Backup(e.backup()));
+            send(d, requests, &self.input, &mut self.failed);
         }
     }
     pub(super) fn put(&mut self) -> Result<Scroll, deve_editor::VisualError> {
