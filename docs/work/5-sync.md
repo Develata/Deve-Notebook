@@ -29,7 +29,7 @@ The sender keeps deferred changes for the next comparison.
 
 ## One person with four devices
 
-The proposal lets the server keep all four connected. Small transfers go
+The server keeps all four connected. Small transfers go
 straight through. For larger transfers two devices can upload at a
 time. Other senders see that they are waiting and take turns after
 each page. The estimated sync buffers for four devices take fourteen
@@ -43,17 +43,20 @@ missing change, short contacts or too little space can prevent it.
 A transfer confirmation is no promise of a backup. Recovery can lose
 a confirmed change.
 
-## Decision for the owner
+## Decided
 
-| Question | Recommendation | Cost and alternative |
+The owner signed this file and [Who may sync](5-sync-authority.md) as a
+whole (D153), with this answer and the four given there.
+
+| Question | Answer | Cost and alternative |
 |---|---|---|
 | How many devices can stay connected, and what happens to the next one? | Six. For a seventh, retire the longest idle connection. If all six are working, the newcomer sees Busy and retries later. | An idle device may need to compare again. Seven would fit the same buffer allowance with only one large receiving place, so a single stalled upload could block all other large transfers, and a large exchange of grants would need 2 MiB of its own. |
 
-### Decided by the integration session for this draft
+### Settled without a question
 
 - A large exchange of grants and revocations borrows both receive
   places for at most 30 s (§7). This came after the reviews and is in
-  no model.
+  no model. The owner signed it knowing that. It is checked with the code.
 - Use one duplex connection. A long catch-up can run alongside edits
   going the other way.
 - In the ordinary writer slice, report no room only for excess pending growth.
@@ -65,9 +68,9 @@ a confirmed change.
 
 ## Status and evidence
 
-**Unsigned under D112 (4) and D149.** Product work waits for the owner's
-signature on the whole draft. Keep the signed rules, gates, formats and
-interfaces unchanged here. Acceptance follows Phases 2, 3 and 4.
+**Signed by D153.** The code may start on a branch of its own (D149).
+Keep the signed rules, gates, formats and interfaces of the other phases
+unchanged. Acceptance follows Phases 2, 3 and 4.
 The [model](../../experiments/sync-model/README.md) gives the commands
 for all experimental counts. Resource sizes and deadlines proposed for
 trials are estimates. Format widths, decision references and acceptance
@@ -474,7 +477,7 @@ rules-2 parent forever, even when the far end has the parent.
 
 ## 7. One disposable session
 
-**Unsigned.** This specializes §5. All peer limits, timers, admission and
+This specializes §5. All peer limits, timers, admission and
 scheduling choices below are provisional, even where borrowed unchanged.
 Use the ordered duplex connection supplied by authority. A lane is one source
 and its receiver, named by the source's connection end (dialler or acceptor).
@@ -787,7 +790,7 @@ them together under the container limit.
   Verify actual socket accounting, including connections in proof.
 - Allow one original at the sender per active upload, up to
   1,048,644 bytes each in v1, in addition to the streaming part.
-- Count the authority draft's four provisional proof places, including
+- Count the four provisional proof places of [Who may sync](5-sync-authority.md), including
   upgrade, proof messages and verification scratch. Count TLS handshake
   and live record buffers for every protected connection. These sizes
   depend on the transport and remain unmeasured.
@@ -877,10 +880,10 @@ outside this argument. An incomplete attempt makes no cover claim.
 ## Future acceptance
 
 Run the [model checks](../../experiments/sync-model/README.md) now.
-Register these proposed rows with real surfaces under D61 and D86
+Register these rows with real surfaces under D61 and D86
 when implementing the [Phase 5 gates](../roadmap.md).
 
-| Proposed row | Required evidence |
+| Row | Required evidence |
 |---|---|
 | `sync_resume` | One real source above both 16,384 ops and 16 MiB. Interrupt pages and answers, kill and reopen, check persisted originals and missing hashes. Include live eviction, rollback and a commit larger than credit. |
 | `sync_hint` | Force §4's minimal false positive and an all-positive page. Check exact repair, causal order, a fresh salt and bounded fallback. |

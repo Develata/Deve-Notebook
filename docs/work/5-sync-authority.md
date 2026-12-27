@@ -1,11 +1,11 @@
-# Phase 5 draft: who may sync
+# Phase 5: who may sync
 
-- **Status:** 2026-12-27, revised after two reviews by Codex. Unsigned, with [four questions](#questions-for-the-owner). Nothing is built.
+- **Status:** 2026-12-27, revised after two reviews by Codex, and signed with [four answers](#decided) (D153). Nothing is built.
 - **For** [5-sync.md](5-sync.md) §7, in the same directory. **From** [B5](1b-b5.md) §B, [ADR 0024](../adr/0024-remote-client-mode.md), [S2](2-s2.md) §2.6.
 
 ## Who is a member
 
-**A device key with at least one live grant for `MAIN`** (question 4): admitted, without an end or `now < end`, and named by no revocation.
+**A device key with at least one live grant for `MAIN`** ([point 4](#decided)): admitted, without an end or `now < end`, and named by no revocation.
 
 - **Here a revocation signed by the root counts as soon as the host has it,** also while it waits for its past. One that the ledger rejected does not count. Signing stays with S2 §2.6.
 - **Each end judges by its own ledger and clock.** Without a clock only grants without an end count. A clock set back lets an ended one in again.
@@ -15,7 +15,7 @@
 
 **1. Proof of the keys,** after ADR 0024. The listener sends its key and a challenge. If the dialler expects this key there, it sends `RepoId`, its key, a challenge and its signature. The listener checks them and signs too.
 
-Both sign purpose, `RepoId`, keys, roles, challenges and **the channel:** the server's origin (HTTPS through the user's own proxy), or 32 bytes that TLS 1.3 derives for one direct connection ([RFC 9266](https://www.rfc-editor.org/rfc/rfc9266), question 2).
+Both sign purpose, `RepoId`, keys, roles, challenges and **the channel:** the server's origin (HTTPS through the user's own proxy), or 32 bytes that TLS 1.3 derives for one direct connection ([RFC 9266](https://www.rfc-editor.org/rfc/rfc9266), [point 2](#decided)).
 
 **2. Its own live grants,** all of them, first the dialler's: at most 64 KiB, those that end last first. (A device with more can still be refused, if the other end lacks the rest.) The listener shows its own only to a key that it **trusts.** That is a member, or one with a grant that would be live, but still waits for its past or was just shown, signed by the root.
 
@@ -56,7 +56,7 @@ The new device shows its key, a server by `deve join` (to be built), the only wa
 - **The session ends** when no live grant is left, for either end: at the grant's end, or when the commit that stores the revocation is published. Both directions close, even inside a page.
 - **Until then messages may go out.** A slice that the writer has begun finishes, and its ops stay. Queued ones are dropped, without an acknowledgement (§7).
 - **A new grant** that reaches both ends in time keeps the session open.
-- **A revoked device** can read its copy. Its earlier edits stay valid (B5 §B.4), and other members can pass them on. Hosts that know do not take them from the device (question 3).
+- **A revoked device** can read its copy. Its earlier edits stay valid (B5 §B.4), and other members can pass them on. Hosts that know do not take them from the device ([point 3](#decided)).
 
 ## What others learn, store and cost
 
@@ -73,9 +73,11 @@ The new device shows its key, a server by `deve join` (to be built), the only wa
 
 It gets a **binding** (SHA-256 of the signed message), **yes or no before each use** (a revocation that waits is in no index today, so this needs one), under one lock with the publication of a revocation, and **a notice** when the answer becomes no.
 
-## Questions for the owner
+## Decided
 
-| # | Recommendation | Cost | Alternative |
+By the owner, D153.
+
+| # | Answer | Cost | Not taken |
 |---|---|---|---|
 | 1 | **The server's grant lets it add nothing:** only `UNDO_OWN`, for an author that no other grant ever names (read, not tried). It can still change its own branch aliases, which are never sent | With a folder of files it needs a grant that writes | A device's grant. Whoever breaks in can then write |
 | 2 | **Without a proxy, hosts encrypt by themselves,** with TLS | A TLS server, and trials. Both ways need a new purpose for the device key | HTTPS only. Devices at home then need a certificate or a tunnel |

@@ -1,6 +1,6 @@
 # Checking the two-peer exchange
 
-This experiment exercises the [unsigned Phase 5 draft](../../docs/work/5-sync.md).
+This experiment exercises the [Phase 5 spec](../../docs/work/5-sync.md).
 Run from this directory with the Python standard library. The recorded
 run used Python 3.13. No workspace crate, service or trace is needed.
 
