@@ -283,6 +283,16 @@ and the target for a rename, move, delete or restore. Undo and redo name
 intents or operations. Their files have no document ID to show offline.
 A read never resends the command or authorizes disposal.
 
+**Offline read budget.** Before allocating a whole file for a backup
+summary or a refusal, check its open length against the S2 §4.3 aggregate
+assembly budget (64 MiB). Report `FileTooLarge` by path and leave the file
+in place. The overview borrows the request and detail from that one buffer.
+Only `Record::read` makes owned copies. This local read limit can also
+exclude a valid large file. S2 limits the request to 16 MiB and each detail
+page to 64 KiB. It gives no matching bound for the sum. A backup can inherit
+many drafts and their deletions ([6a editor](6a-editor.md#what-a-crash-can-lose)).
+Neither publication nor document takeover nor `Files::saved` changes.
+
 **A slow rejected record.** The socket waits for each write, including each detail page. After 10 seconds all started windows see `Paused(SlowAnswer)`. Their backups and close still work. “Try now” cannot interrupt a disk write. When it finishes the pause clears. Shutdown waits for the current local write until it finishes or reaches its original 10-second deadline. It leaves an overdue write immediately and never waits for another page from the host. A detached worker retains the directory lock until its I/O returns and may finish publication. An application exit can interrupt that work. No `Refused` is promised at shutdown.
 
 **What 6a shows of durability.** The directory is created when first needed, and its parent is fsynced before a file in it is relied on. The steps of taking over and replacing are one function. A model test runs it with a kill at each step and with the loss of any subset of what was not fsynced. On Linux and macOS a process is also killed at each step. Windows (replacing, flushing a directory), Android (the lock) and iOS are open until their shells.

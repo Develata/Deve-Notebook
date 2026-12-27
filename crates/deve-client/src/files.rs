@@ -87,6 +87,39 @@ fn sync(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+// A request is limited to 16 MiB, but a backup can inherit many drafts
+// (including unbounded deletions), and S2 §1.5 caps detail pages, not
+// their sum. Use S2 §4.3's entire assembly budget (64 MiB) for one offline
+// buffer. This is a local read limit. Neither writer may truncate to it.
+fn read_offline(path: &Path) -> io::Result<(fs::Metadata, Vec<u8>)> {
+    use std::io::Read;
+
+    if !path.symlink_metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut file = File::open(path)?;
+    let info = file.metadata()?;
+    if !info.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let bound = deve_protocol::limits::HostLimits::default()
+        .wire
+        .assemblies_bytes;
+    if info.len() > bound {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    let len = info.len() as usize;
+    let mut data = Vec::new();
+    data.try_reserve_exact(len)
+        .map_err(|_| io::ErrorKind::OutOfMemory)?;
+    data.resize(len, 0);
+    file.read_exact(&mut data)?;
+    if file.read(&mut [0])? != 0 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok((info, data))
+}
+
 fn options() -> OpenOptions {
     let mut opts = File::options();
     opts.read(true).write(true);

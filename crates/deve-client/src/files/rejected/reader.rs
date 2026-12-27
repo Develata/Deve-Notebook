@@ -11,7 +11,7 @@ use deve_model::{
     request::{Command, CommandMethod, RequestForm, RequestV1, request_digest},
     wire::{Bytes, Digest, FailingOp, Receipt, ReceiptState, Rejection, RequestId},
 };
-use std::{fs, io};
+use std::io;
 
 /// The original material, for inspection or copying only.
 #[derive(Debug)]
@@ -37,17 +37,56 @@ pub struct RejectedRequest {
     pub receipt: Option<Receipt>,
 }
 
+// Keep both large fields borrowed until a caller explicitly asks to own them.
+pub(super) struct Parts<'a> {
+    repo: RepoId,
+    key: SignerKey,
+    id: RequestId,
+    digest: Digest,
+    method: CommandMethod,
+    node: Option<NodeId>,
+    request: &'a [u8],
+    code: Code,
+    receipt: Option<(Receipt, &'a [u8])>,
+}
+
 impl Record {
+    pub(in crate::files) fn summarize(self) -> io::Result<crate::files::Refusal> {
+        let (_, data) = crate::files::read_offline(self.path())?;
+        let r = self.decode(&data)?;
+        Ok(crate::files::Refusal {
+            record: self,
+            repo: r.repo,
+            method: r.method,
+            node: r.node,
+            code: r.code,
+        })
+    }
+
     /// Reopen and check the entire rejection, even after the inventory
     /// has been taken. Never read a link in place of a published record.
     pub fn read(&self) -> io::Result<RejectedRequest> {
-        if !self.path().symlink_metadata()?.is_file() {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        self.decode(&fs::read(self.path())?)
+        let (_, data) = crate::files::read_offline(self.path())?;
+        let r = self.decode(&data)?;
+        #[cfg(test)]
+        super::tests::OWNED.with(|n| n.set(n.get() + 1));
+        Ok(RejectedRequest {
+            repo: r.repo,
+            key: r.key,
+            id: r.id,
+            digest: r.digest,
+            method: r.method,
+            node: r.node,
+            request: r.request.to_vec(),
+            code: r.code,
+            receipt: r.receipt.map(|(mut receipt, detail)| {
+                receipt.detail = Some(Bytes(detail.to_vec()));
+                receipt
+            }),
+        })
     }
 
-    pub(super) fn decode(&self, data: &[u8]) -> io::Result<RejectedRequest> {
+    pub(super) fn decode<'a>(&self, data: &'a [u8]) -> io::Result<Parts<'a>> {
         let bad = || io::Error::from(io::ErrorKind::InvalidData);
         let body = checked(data).ok_or_else(bad)?;
         let mut input = Input(
@@ -100,19 +139,22 @@ impl Record {
                 let detail = input.blob().ok_or_else(bad)?;
                 (
                     rejection.code,
-                    Some(Receipt {
-                        repo,
-                        creating_key: key,
-                        request_id: id,
-                        digest,
-                        state: ReceiptState::Rejected(rejection),
-                        op_count: 0,
-                        ops: Vec::new(),
-                        detail_tag,
-                        detail_bytes: detail.len() as u64,
-                        detail: Some(Bytes(detail.to_vec())),
-                        fingerprint,
-                    }),
+                    Some((
+                        Receipt {
+                            repo,
+                            creating_key: key,
+                            request_id: id,
+                            digest,
+                            state: ReceiptState::Rejected(rejection),
+                            op_count: 0,
+                            ops: Vec::new(),
+                            detail_tag,
+                            detail_bytes: detail.len() as u64,
+                            detail: None,
+                            fingerprint,
+                        },
+                        detail,
+                    )),
                 )
             }
             [2] => (Code::RequestConflict, None),
@@ -121,14 +163,14 @@ impl Record {
         if !input.0.is_empty() {
             return Err(bad());
         }
-        Ok(RejectedRequest {
+        Ok(Parts {
             repo,
             key,
             id,
             digest,
             method,
             node,
-            request: request.to_vec(),
+            request,
             code,
             receipt,
         })

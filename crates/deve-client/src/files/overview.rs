@@ -8,8 +8,7 @@ use crate::{Address, TreeEntry};
 use deve_model::{BranchId, NodeId, RepoId, code::Code, request::CommandMethod};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, File},
-    io::{self, Read},
+    fs, io,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -144,14 +143,9 @@ struct Summary {
 }
 
 fn summarize(path: &Path, repo: RepoId, at: Address, id: FileId) -> io::Result<Summary> {
-    if !path.symlink_metadata()?.is_file() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
     // Take time and bytes from the same open generation across a rename.
-    let mut file = File::open(path)?;
-    let modified = file.metadata()?.modified()?;
-    let mut data = Vec::new();
-    file.read_to_end(&mut data)?;
+    let (info, data) = super::read_offline(path)?;
+    let modified = info.modified()?;
     let mut backup = checked_backup(&data, repo, at, id)?;
     drop(data);
     let takes = std::mem::take(&mut backup.takes);
@@ -247,14 +241,7 @@ fn command_name(path: &Path) -> Option<(RepoId, &str)> {
 
 fn other(path: &Path) -> io::Result<Other> {
     if let Some(record) = Record::from_path(path) {
-        let r = record.read()?;
-        Ok(Other::Refused(Refusal {
-            record,
-            repo: r.repo,
-            method: r.method,
-            node: r.node,
-            code: r.code,
-        }))
+        record.summarize().map(Other::Refused)
     } else {
         let (repo, suffix) = command_name(path).ok_or(io::ErrorKind::InvalidInput)?;
         commands::read_entry(path, repo, suffix).map(Other::Command)

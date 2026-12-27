@@ -218,7 +218,7 @@ fn every_reopen_checks_the_checksum_filename_version_and_request() {
         let r = Record(files.path().join(filename(KEY, [1; 16], &sum)));
         let mut data = body.to_vec();
         data.extend(sum);
-        r.decode(&data)
+        r.decode(&data).map(|_| ())
     };
     for n in 0..body.len() {
         assert!(decode(&body[..n]).is_err(), "prefix {n}");
@@ -282,4 +282,23 @@ fn a_valid_digest_cannot_raise_the_request_limit() {
         }
         files.dispose(&record).unwrap();
     }
+}
+
+#[test]
+fn the_overview_does_not_copy_the_request_or_its_pages() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    let (record, _, receipt) = published(
+        &files,
+        1,
+        edit(1),
+        Code::BaseConflictRunBroken,
+        PAGE as usize + 1,
+    );
+    OWNED.set(0);
+    let page = files.overview().unwrap();
+    assert_eq!(page.rejected[0].code, Code::BaseConflictRunBroken);
+    assert_eq!(OWNED.get(), 0);
+    assert_eq!(record.read().unwrap().receipt, receipt);
+    assert_eq!(OWNED.get(), 1);
 }

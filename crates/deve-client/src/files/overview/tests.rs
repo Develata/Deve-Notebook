@@ -6,6 +6,7 @@ use crate::{
 };
 use deve_editor::Swap;
 use deve_model::{NodeKind, request::record_checksum};
+use std::fs::File;
 
 fn write(files: &Files, id: u8, backup: &Backup) -> PathBuf {
     let path = files.path().join(format!(
@@ -639,4 +640,49 @@ fn reads_leave_names_bytes_and_times_untouched() {
     files.commands(b.repo).unwrap();
     assert_eq!(image(&files), before);
     assert_eq!(times(), timestamps);
+}
+
+#[test]
+fn oversized_files_are_named_without_loading_them() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    let [backup, rejected, _] = trio(&files, 1);
+    let record = Record::from_path(&rejected).unwrap();
+    let bound = deve_protocol::limits::HostLimits::default()
+        .wire
+        .assemblies_bytes;
+    // Exactly the budget gets as far as the checksum. One byte over
+    // is declined at the open file's metadata, even for a sparse file.
+    File::options()
+        .write(true)
+        .open(&rejected)
+        .unwrap()
+        .set_len(bound)
+        .unwrap();
+    assert_eq!(
+        record.read().unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    for path in [&backup, &rejected] {
+        File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_len(bound + 1)
+            .unwrap();
+    }
+    assert_eq!(
+        record.read().unwrap_err().kind(),
+        io::ErrorKind::FileTooLarge
+    );
+    let page = files.overview().unwrap();
+    assert_eq!(page.commands.len(), 1);
+    assert_eq!(page.unreadable.len(), 2);
+    for path in [backup, rejected] {
+        assert_eq!(path.metadata().unwrap().len(), bound + 1);
+        assert!(
+            page.unreadable
+                .contains(&(path, io::ErrorKind::FileTooLarge))
+        );
+    }
 }
