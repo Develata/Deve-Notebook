@@ -44,7 +44,7 @@ struct State {
     shell: Shell,
     fonts: fonts::Faces,
     events: Events,
-    surfaces: [Surfaces; 3],
+    surfaces: [Surfaces; 4],
     clock: Box<dyn Fn() -> u64>,
     shown: bool,
     visible: bool,

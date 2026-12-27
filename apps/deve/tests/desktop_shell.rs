@@ -13,7 +13,9 @@ use common::{
 use deve_client::{Address, Attempt, ConnectError, Files, client};
 use deve_model::{BranchId, NodeId, NodeKind, OpId, wire::Reply};
 use deve_protocol::{client::Response, limits::HostLimits};
-use deve_shell::{Effect, Event, Role, Shell};
+use deve_shell::{
+    Command::*, Direction::*, Effect, Event, Mode, Motion, PanelId, Role, Shell, Unit,
+};
 use std::{
     future::poll_fn,
     sync::{
@@ -75,16 +77,19 @@ fn read(s: &mut Shell) -> (String, String) {
 }
 
 async fn until(s: &mut Shell, done: impl Fn(&str, &str) -> bool) {
+    until_time(s, 0, done).await
+}
+async fn until_time(s: &mut Shell, now: u64, done: impl Fn(&str, &str) -> bool) {
     let mut calls = 0;
     poll_fn(|cx| {
         calls += 1;
         assert!(calls <= 512);
-        s.poll(0, cx);
+        s.poll(now, cx);
         let (text, msg) = read(s);
         if done(&text, &msg) {
             return Poll::Ready(());
         }
-        if s.next_wake() == Some(0) {
+        if s.next_wake() == Some(now) {
             cx.waker().wake_by_ref();
         }
         Poll::Pending
@@ -126,8 +131,9 @@ fn live_changes_reconnect_read_only_and_idle() {
         drop(host);
         until(&mut shell, |_, status| status.contains("Offline")).await;
         assert_eq!(read(&mut shell).0, "first\nsecond!");
+        refused(&mut shell, "Offline");
         let restarted = f.start();
-        until(&mut shell, |_, status| status == "Read only").await;
+        until(&mut shell, |_, status| status == "Saved").await;
         let mut cx = Context::from_waker(Waker::noop());
         shell.handle(0, Event::Resize(640., 400., 1.));
         assert_eq!(shell.next_wake(), Some(10_000));
@@ -147,6 +153,7 @@ fn live_changes_reconnect_read_only_and_idle() {
             !text.is_empty() && msg.contains("AuthorNotBound")
         })
         .await;
+        refused(&mut shell, "AuthorNotBound");
         assert_eq!(read(&mut shell).0, "first\nsecond!");
         close(&mut shell, task).await;
     });
@@ -162,7 +169,7 @@ fn a_remote_edit_does_not_reset_a_scrolled_view() {
         let text = TEXT.get_or_init(|| (0..80).map(|i| format!("line {i:02}\n\n")).collect());
         let (doc, last) = make_doc(&f, &mut author, text).await;
         let (mut shell, task) = window(&f, doc);
-        until(&mut shell, |_, msg| msg == "Read only").await;
+        until(&mut shell, |_, msg| msg == "Saved").await;
         shell.handle(0, Event::Scroll(0., 680.));
         let visible = read(&mut shell).0;
         let mut lines = visible.lines();
@@ -192,7 +199,7 @@ fn resize_scroll_and_finish_layout() {
             let (mut author, _) = host.client().await;
             let (doc, _) = make_doc(&f, &mut author, text).await;
             let (mut shell, task) = window(&f, doc);
-            until(&mut shell, |_, msg| msg == "Read only").await;
+            until(&mut shell, |_, msg| msg == "Saved").await;
             let mut cx = Context::from_waker(Waker::noop());
             for _ in 0..256 {
                 if shell.next_wake() != Some(0) {
@@ -344,4 +351,140 @@ fn each_mode_finishes_and_the_last_frame_wins() {
         }
         close(&mut shell, task).await;
     });
+}
+
+fn refused(s: &mut Shell, reason: &str) {
+    let original = read(s).0;
+    s.handle(0, Event::Command(SelectAll));
+    for event in [
+        Event::Insert("wrong".into()),
+        Event::Command(Delete(Unit::Cluster, Back)),
+        Event::Command(Delete(Unit::Word, Forward)),
+        Event::Command(Enter),
+        Event::Command(Undo),
+        Event::Command(Redo),
+    ] {
+        s.handle(0, event);
+        let (t, msg) = read(s);
+        assert_eq!(t, original);
+        assert!(msg.contains(reason), "{msg}");
+    }
+}
+#[test]
+fn writing_saves_deletions_and_undo_only_on_receipt() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, "tail").await;
+        let (mut s, task) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Mode(Mode::Preview));
+        refused(&mut s, "Preview");
+        s.handle(0, Event::Mode(Mode::Source));
+        s.handle(0, Event::Command(Move(Motion::Left, false)));
+        s.handle(0, Event::Insert("字".into()));
+        assert_eq!(read(&mut s), ("字tail".into(), "Saving…".into()));
+        s.handle(0, Event::Front(false));
+        until(&mut s, |_, m| m == "Saved").await;
+        for (c, expected) in [
+            (Delete(Unit::Cluster, Back), "tail"),
+            (Undo, "字tail"),
+            (Redo, "tail"),
+        ] {
+            assert!(s.enabled(c));
+            s.handle(0, Event::Command(c));
+            assert_eq!(read(&mut s).1, "Saving…");
+            s.handle(0, Event::Front(false));
+            until(&mut s, |_, m| m == "Saved").await;
+            assert_eq!(read(&mut s).0, expected);
+        }
+        close(&mut s, task).await;
+    })
+}
+#[test]
+fn writing_brings_caret_but_remote_insert_keeps_its_line() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, last) = make_doc(&f, &mut author, {
+            static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            TEXT.get_or_init(|| "top\n\n".repeat(80))
+        })
+        .await;
+        let (mut s, task) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Front(true));
+        s.handle(0, Event::Command(Edge(Forward, false)));
+        assert!(s.offset().unwrap().0 > 0.);
+        for _ in 0..4 {
+            s.handle(0, Event::Command(Move(Motion::Up, false)));
+        }
+        for _ in 0..10 {
+            if s.next_wake() != Some(0) {
+                break;
+            }
+            s.poll(0, &mut Context::from_waker(Waker::noop()));
+        }
+        let caret = s.caret().unwrap();
+        display(&mut s);
+        assert_eq!(s.next_wake(), Some(500));
+        splice(&f, &mut author, 3, node(doc), last, (0, 0), "before\n\n").await;
+        let old = s.offset().unwrap().0;
+        poll_fn(|cx| {
+            s.poll(0, cx);
+            if s.offset().unwrap().0 > old {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        for _ in 0..10 {
+            if s.next_wake() != Some(0) {
+                break;
+            }
+            s.poll(0, &mut Context::from_waker(Waker::noop()));
+        }
+        assert_eq!(s.next_wake(), Some(500));
+        assert_eq!(s.caret(), Some(caret));
+        display(&mut s);
+        s.poll(500, &mut Context::from_waker(Waker::noop()));
+        assert_eq!(
+            s.panels()
+                .iter()
+                .filter(|p| p.dirty)
+                .map(|p| p.id)
+                .collect::<Vec<_>>(),
+            [PanelId::Caret]
+        );
+        s.handle(500, Event::Front(false));
+        assert!(s.panels()[3].frame.is_none());
+        close(&mut s, task).await;
+    })
+}
+#[test]
+fn writing_deferred_formula_paints_the_last_edit() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, "$x$").await;
+        let (mut s, task) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Command(Move(Motion::Right, false)));
+        s.handle(10, Event::Insert("a".into()));
+        s.handle(30, Event::Insert("b".into()));
+        assert_eq!(read(&mut s).0, "$abx$");
+        let due = s.next_wake().unwrap();
+        assert!(due > 30 && due <= 130, "{due}");
+        display(&mut s);
+        s.poll(due, &mut Context::from_waker(Waker::noop()));
+        assert!(s.panels()[0].dirty);
+        assert!(s.next_wake().is_none_or(|t| t > due));
+        s.handle(due, Event::Front(false));
+        until_time(&mut s, due, |_, m| m == "Saved").await;
+        close(&mut s, task).await;
+    })
 }

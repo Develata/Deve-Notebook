@@ -47,6 +47,11 @@ pub fn failed(error: &ClientError) -> String {
     }
 }
 
+pub const PREVIEW: &str = "Preview is read only.";
+pub const SEND: &str = "Not saved. Copy your changes or close to keep a local backup.";
+pub const LARGE: &str = "Text too large. Nothing inserted.";
+pub const REFUSED: &str = "Command refused. Nothing changed.";
+
 pub fn reading(editor: &Editor) -> String {
     if let Some(reason) = editor.closed() {
         return match reason {
@@ -55,7 +60,14 @@ pub fn reading(editor: &Editor) -> String {
         };
     }
     match editor.access() {
-        Access::ReadWrite => "Read only".into(),
+        Access::ReadWrite if !editor.drafts().is_empty() => {
+            "Not saved. A draft is waiting for backup.".into()
+        }
+        Access::ReadWrite if !editor.earlier().is_empty() => {
+            "Not saved. A copy is kept on this device.".into()
+        }
+        Access::ReadWrite if editor.pending().next().is_some() => "Saving…".into(),
+        Access::ReadWrite => "Saved".into(),
         Access::ReadOnly(c) if c.as_str() == "AuthorNotBound" => {
             "Read only. No author is assigned to this device (AuthorNotBound).".into()
         }

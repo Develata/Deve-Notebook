@@ -1,5 +1,9 @@
-//! One read-only live document. The application owns time and presentation.
+//! One editable document. The application owns time and presentation.
 #![forbid(unsafe_code)]
+mod commands;
+pub use commands::Command;
+use commands::send;
+pub use deve_editor::{Direction, Motion, Unit};
 mod panel;
 mod status;
 
@@ -23,6 +27,12 @@ pub enum Event {
     Scroll(f32, f32),
     /// Change the presentation of this opening.
     Mode(Mode),
+    /// Plain text committed at the current selection.
+    Insert(String),
+    /// Keyboard or menu action.
+    Command(Command),
+    /// Window gained or lost key status.
+    Front(bool),
     /// The next scheduled call.
     Wake,
     /// Cancel an opening, close, or retry a failed close.
@@ -59,6 +69,11 @@ pub struct Shell {
     editor: Option<Editor>,
     panel: Panel,
     stopped: bool,
+    failed: bool,
+    notice: Option<&'static str>,
+    front: bool,
+    blink_at: Option<u64>,
+    lit: bool,
     now: u64,
     idle_at: Option<u64>,
 }
@@ -96,6 +111,11 @@ impl Shell {
             editor: None,
             closing: None,
             stopped: false,
+            failed: false,
+            notice: None,
+            front: false,
+            blink_at: None,
+            lit: true,
             now: 0,
             idle_at: None,
         })
@@ -151,6 +171,7 @@ impl Shell {
         [
             self.idle_at,
             self.panel.due(self.now),
+            self.blink_at,
             self.editor.as_ref().and_then(Editor::next_call),
         ]
         .into_iter()
@@ -163,11 +184,16 @@ impl Shell {
     }
 
     fn refresh(&mut self, scroll: Scroll, advance: bool) {
-        let doc = frame(&mut self.editor);
-        self.panel.refresh(doc, self.now, scroll, advance);
-        if doc.is_none() && self.editor.is_some() {
-            self.panel.say(status::LONG.into());
-        }
+        let f = self.editor.as_mut().and_then(|e| e.frame().ok());
+        self.panel.selection = f.as_ref().map(|f| f.selection);
+        self.panel
+            .refresh(f.map(|f| f.document), self.now, scroll, advance);
+        self.panel.blink(self.front && self.lit);
+        self.say();
+    }
+    /// Insertion point in window coordinates, also during a blink.
+    pub fn caret(&self) -> Option<deve_render::Rect> {
+        self.panel.caret
     }
     /// Apply input. Poll afterwards to perform pending client work.
     pub fn handle(&mut self, now: u64, event: Event) {
@@ -187,6 +213,26 @@ impl Shell {
                 self.panel.mode = mode;
                 Scroll::Keep
             }
+            Event::Command(c) => {
+                if !self.enabled(c) {
+                    return;
+                }
+                let result = self.command(c);
+                self.finish(result)
+            }
+            Event::Insert(text) => {
+                let result = self.insert(&text);
+                self.finish(result)
+            }
+            Event::Front(front) => {
+                self.front = front;
+                if !front && let Some(e) = &mut self.editor {
+                    e.release_pointer();
+                    e.end_step(now);
+                    self.flush();
+                }
+                Scroll::Keep
+            }
             Event::Wake => return,
             Event::Close => {
                 let Some(mut document) = self.document.take() else {
@@ -194,9 +240,7 @@ impl Shell {
                 };
                 let backup = if let Some(editor) = &mut self.editor {
                     editor.end_step(now);
-                    for request in editor.requests() {
-                        document.send(request).expect("valid read-only request");
-                    }
+                    self.failed |= !send(&mut document, editor.requests());
                     editor.backup()
                 } else {
                     vec![]
@@ -209,6 +253,8 @@ impl Shell {
                 return;
             }
         };
+        self.lit = true;
+        self.blink_at = self.front.then(|| now.saturating_add(500));
         self.idle_at = Some(now.saturating_add(10_000));
         self.refresh(scroll, false);
     }
@@ -217,6 +263,11 @@ impl Shell {
     pub fn poll(&mut self, now: u64, cx: &mut Context<'_>) -> Option<Effect> {
         self.now = now;
         self.idle_at.take_if(|t| *t <= now);
+        if self.blink_at.is_some_and(|t| t <= now) {
+            self.lit = self.idle() || !self.lit;
+            self.blink_at = self.idle_at.map(|_| now.saturating_add(500));
+            self.panel.blink(self.lit && self.front);
+        }
         if let Some(closing) = &mut self.closing {
             let Poll::Ready((document, result)) = closing.as_mut().poll(cx) else {
                 return None;
@@ -264,9 +315,7 @@ impl Shell {
             changed = true;
         }
         changed |= drain(editor, now, |requests, yield_now| {
-            for request in requests {
-                document.send(request).expect("valid read-only request");
-            }
+            self.failed |= !send(document, requests);
             if yield_now {
                 cx.waker().wake_by_ref();
                 return None;
@@ -277,12 +326,6 @@ impl Shell {
             }
         });
         if changed {
-            let message = if !document.unreadable_backups().is_empty() {
-                status::BACKUP.into()
-            } else {
-                status::reading(editor)
-            };
-            self.panel.say(message);
             self.refresh(Scroll::Keep, false);
         } else if self.panel.due(now).is_some_and(|t| t <= now) {
             self.refresh(Scroll::Keep, true);

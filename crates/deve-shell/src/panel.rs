@@ -90,6 +90,8 @@ pub enum PanelId {
     Right,
     /// Status.
     Status,
+    /// Insertion point.
+    Caret,
 }
 /// Placement in window points and outstanding damage.
 #[derive(Clone, Copy)]
@@ -145,7 +147,10 @@ pub(super) struct Panel {
     scale: f32,
     pub mode: ModeChoice,
     right: Option<Page>,
-    pub layers: [LayerInfo; 3],
+    pub layers: [LayerInfo; 4],
+    pub selection: Option<Selection>,
+    pub caret: Option<Rect>,
+    pub writable: bool,
     body: Option<Page>,
     status: Document,
     bar: Page,
@@ -157,9 +162,9 @@ fn update(
     res: &mut Resources,
     settings: &Settings,
     viewport: Size,
-    now: u64,
-    scroll: Scroll,
+    input: (u64, Scroll, Option<Selection>, bool),
 ) -> Report {
+    let (now, scroll, selection, pointer_down) = input;
     view.update(
         doc,
         res,
@@ -169,8 +174,8 @@ fn update(
             settings,
             viewport,
             scroll,
-            selections: &[],
-            pointer_down: false,
+            selections: selection.as_slice(),
+            pointer_down,
             reveal: &[],
         },
     )
@@ -186,8 +191,7 @@ fn label(text: String, width: f32, res: &mut Resources) -> (Document, Page) {
         res,
         &style(Mode::Source, true),
         Size::new(width, BAR).unwrap(),
-        0,
-        Scroll::Keep,
+        (0, Scroll::Keep, None, false),
     );
     (doc, Page { view, report })
 }
@@ -202,7 +206,16 @@ impl Panel {
             scale: 1.,
             mode: ModeChoice::Live,
             right: None,
-            layers: [PanelId::Body, PanelId::Right, PanelId::Status].map(LayerInfo::new),
+            layers: [
+                PanelId::Body,
+                PanelId::Right,
+                PanelId::Status,
+                PanelId::Caret,
+            ]
+            .map(LayerInfo::new),
+            selection: None,
+            caret: None,
+            writable: false,
             body: None,
             status,
             bar,
@@ -282,6 +295,7 @@ impl Panel {
     pub fn refresh(&mut self, doc: Option<&Document>, now: u64, scroll: Scroll, advance: bool) {
         self.place();
         self.layers[0].mark();
+        self.caret = None;
         let Some(doc) = doc else {
             self.body = None;
             self.right = None;
@@ -311,8 +325,7 @@ impl Panel {
                 &mut self.resources,
                 &style(mode, false),
                 size,
-                now,
-                scroll,
+                (now, scroll, self.selection, false),
             );
             *slot = Some(Page { view, report });
         };
@@ -336,6 +349,55 @@ impl Panel {
         } else {
             self.right = None;
         }
+        if let (Some(p), Some(sel)) = (&self.body, self.selection)
+            && let Ok(c) = p.layout(doc).caret(sel.head)
+        {
+            let r = c.rect;
+            let y = r.y.max(0.);
+            let height = (r.y + r.height).min(size.height()) - y;
+            if height >= 1. && r.x >= 0. && r.x < size.width() {
+                self.caret = Some(Rect {
+                    x: r.x.min(size.width() - 1.),
+                    y: y + TOP,
+                    width: 1.,
+                    height,
+                });
+            }
+        }
+    }
+    pub fn blink(&mut self, on: bool) {
+        self.layers[3].place(self.caret.filter(|_| on));
+    }
+    pub fn visual(
+        &mut self,
+        editor: &mut deve_editor::Editor,
+        now: u64,
+        mut command: impl FnMut(
+            &mut deve_editor::Editor,
+            &View,
+            &Stamp,
+        ) -> Result<(), deve_editor::VisualError>,
+    ) -> Result<(), deve_editor::VisualError> {
+        use deve_editor::VisualError;
+        let mut stale = None;
+        // Word motion may cross several blocks without a stop.
+        for _ in 0..256 {
+            let page = self.body.as_mut().ok_or(QueryError::NoSuchPlace)?;
+            match command(editor, &page.view, &page.report.stamp) {
+                Err(VisualError::Query(QueryError::NotLaidOut(need))) => {
+                    let f = editor.frame().map_err(|_| QueryError::NoSuchPlace)?;
+                    page.view.prepare(f.document, &mut self.resources, &need)?;
+                }
+                Err(VisualError::Stale(_)) if stale.as_ref() != Some(&page.report.stamp) => {
+                    stale = Some(page.report.stamp.clone());
+                    let f = editor.frame().map_err(|_| QueryError::NoSuchPlace)?;
+                    self.selection = Some(f.selection);
+                    self.refresh(Some(f.document), now, Scroll::Keep, false);
+                }
+                result => return result,
+            }
+        }
+        Err(QueryError::NoSuchPlace.into())
     }
     pub fn due(&self, now: u64) -> Option<u64> {
         self.body
@@ -356,7 +418,9 @@ impl Panel {
         window.set_children(vec![NodeId(1), NodeId(2)]);
         let mut area = Node::new(Role::MultilineTextInput);
         area.set_label("Document");
-        area.set_read_only();
+        if !self.writable {
+            area.set_read_only();
+        }
         let mut status = Node::new(Role::Status);
         status.set_label(self.status.text());
         let mut nodes = vec![(NodeId(0), window), (NodeId(2), status)];
@@ -465,17 +529,43 @@ impl Panel {
         let stride = width as usize * 4;
         if width < (frame.width * scale).round() as u32
             || stride.checked_mul(height as usize) != Some(pixels.len())
-            || height < 3
+            || height == 0
         {
             return Err(raster::Error::Surface);
         }
         for pixel in pixels.chunks_exact_mut(4) {
-            pixel.copy_from_slice(&PAPER);
+            pixel.copy_from_slice(if id == PanelId::Caret {
+                &[45, 91, 122, 255]
+            } else {
+                &PAPER
+            });
         }
         let mut paint = |layout: Layout<'_>, pixels: &mut [u8]| {
             let mut list = DisplayList::default();
             layout.paint(&mut list);
             for layer in [Layer::Background, Layer::Content] {
+                if layer == Layer::Content
+                    && id != PanelId::Status
+                    && let Some(sel) = self.selection
+                {
+                    let (a, b) = (sel.anchor.offset, sel.head.offset);
+                    let mut rects = vec![];
+                    if a != b && layout.rects(a.min(b)..a.max(b), &mut rects).is_ok() {
+                        for r in rects {
+                            let x = |v: f32| ((v * scale).round() as usize).min(width as usize);
+                            let y = |v: f32| ((v * scale).round() as usize).min(height as usize);
+                            for row in y(r.y)..y(r.y + r.height) {
+                                let start = row * stride;
+                                for pixel in pixels
+                                    [start + x(r.x) * 4..start + x(r.x + r.width) * 4]
+                                    .chunks_exact_mut(4)
+                                {
+                                    pixel.copy_from_slice(&[188, 218, 240, 255]);
+                                }
+                            }
+                        }
+                    }
+                }
                 raster::draw(
                     &list,
                     &mut self.resources,
@@ -491,6 +581,7 @@ impl Panel {
             Ok::<_, raster::Error>(())
         };
         match id {
+            PanelId::Caret => {}
             PanelId::Status => paint(self.bar.layout(&self.status), pixels)?,
             _ => {
                 if let (Some(doc), Some(page)) = (
