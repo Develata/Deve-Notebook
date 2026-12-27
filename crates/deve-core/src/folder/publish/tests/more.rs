@@ -547,3 +547,62 @@ fn every_directory_acknowledgement_precedes_its_dependent_step() {
         jobs::detach(&mut writer).unwrap();
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_negative_process_list_cannot_authorize_unlinking_an_open_file() {
+    use crate::folder::files::Hold;
+    for how in [Hold::Descriptor, Hold::Mapping] {
+        let (_store, mut writer, _) = fixture();
+        let fs = files();
+        let mut active = initial(&fs, &mut writer, Strategy::Exchange);
+        let mut row = active.row.clone();
+        row.can_ask = true;
+        active.set(&mut writer, row).unwrap();
+        // Another descriptor can close while libproc is walking
+        // the list. Reproduce the observed false negative.
+        fs.opened.set(Some(false));
+        let handle = fs.hold(Path::new(P), how).unwrap();
+        stage(&mut active, &mut writer)
+            .publish(&mut writer, || Some(NOW))
+            .unwrap();
+        let file = old(&active, &writer).pop().unwrap();
+        let seen = file.retire(&active, &mut writer, Some(LATER));
+        assert!(
+            matches!(seen, Ok(Inspection::Waiting { .. })),
+            "{how:?} {seen:?}"
+        );
+        assert_eq!(text(&fs, &file.path()), BEFORE);
+        assert_eq!(old(&active, &writer).len(), 1);
+        drop(handle);
+        assert!(matches!(
+            file.retire(&active, &mut writer, Some(LATER)).unwrap(),
+            Inspection::Retire(_)
+        ));
+        assert!(old(&active, &writer).is_empty());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_busy_file_is_not_removed_on_hfs_plus() {
+    use crate::folder::files::Hold;
+    crate::folder::trials::tests::image::image("HFS+", |disk| {
+        let path = private(OLD, [3; 16]);
+        disk.mkdir(Path::new(".deve"), 0o700).unwrap();
+        disk.mkdir(Path::new(OLD), 0o700).unwrap();
+        disk.create(&path, b"held", 0o600, None).unwrap();
+        for how in [Hold::Descriptor, Hold::Mapping] {
+            let held = disk.hold(&path, how).unwrap();
+            let result = disk.remove(&path, false);
+            assert_eq!(
+                result.unwrap_err().raw_os_error(),
+                Some(libc::EBUSY),
+                "{how:?}"
+            );
+            assert_eq!(text(disk, &path), "held");
+            drop(held);
+        }
+        disk.remove(&path, false).unwrap();
+    });
+}

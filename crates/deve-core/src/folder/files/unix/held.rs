@@ -216,23 +216,46 @@ pub(super) fn open(disk: &Disk, path: &Path) -> io::Result<bool> {
     full.extend_from_slice(name.to_bytes());
     let whole = CString::new(full).map_err(|_| blocked())?;
     let mut pids = [0i32; 64];
-    // SAFETY: PROC_ALL_PIDS (1), a terminated path, and a writable
-    // buffer of the indicated size. We only need to know if it is empty.
-    let size = unsafe {
-        proc_listpidspath(
-            1,
-            0,
-            whole.as_ptr(),
-            0,
-            pids.as_mut_ptr().cast(),
-            std::mem::size_of_val(&pids) as i32,
-        )
-    };
-    check(size)?;
+    let any = occupied(|| {
+        // SAFETY: PROC_ALL_PIDS (1), a terminated path, and a writable
+        // buffer of the indicated size. We only need to know if it is empty.
+        let size = unsafe {
+            proc_listpidspath(
+                1,
+                0,
+                whole.as_ptr(),
+                0,
+                pids.as_mut_ptr().cast(),
+                std::mem::size_of_val(&pids) as i32,
+            )
+        };
+        check(size)?;
+        Ok(size > 0)
+    })?;
     if before != disk.stat(path)? {
         return Err(blocked());
     }
-    Ok(size > 0)
+    Ok(any)
+}
+
+#[cfg(target_os = "macos")]
+fn occupied(mut query: impl FnMut() -> io::Result<bool>) -> io::Result<bool> {
+    // Closing an unrelated descriptor can make libproc skip a process.
+    // Confirm an empty result for the quiet period. This still cannot
+    // authorize unlink by itself. Darwin checks again at removal.
+    Ok(query()? || query()?)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn one_empty_process_list_is_not_a_release() {
+    for steps in [[false, true], [false, false], [true, false]] {
+        let mut it = steps.into_iter();
+        let held = occupied(|| Ok(it.next().expect("unbounded process scans"))).unwrap();
+        assert_eq!(held, steps.contains(&true));
+        assert_eq!(it.len(), usize::from(steps[0]));
+    }
+    assert!(occupied(|| Err(blocked())).is_err());
 }
 
 #[cfg(test)]

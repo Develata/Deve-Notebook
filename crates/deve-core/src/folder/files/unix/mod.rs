@@ -380,6 +380,15 @@ impl Files for Disk {
         }
         let (parent, name) = self.parent(path)?;
         let flags = if dir { libc::AT_REMOVEDIR } else { 0 };
+        // Darwin's process walk can miss a descriptor when another
+        // one closes. Ask the kernel again, atomically with unlink.
+        #[cfg(target_os = "macos")]
+        let flags = if !dir && path.starts_with(".deve/old") {
+            const AT_NODELETEBUSY: libc::c_int = 0x4000;
+            AT_NODELETEBUSY
+        } else {
+            flags
+        };
         // SAFETY: parent and the single name are live through the call.
         check(unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), flags) })
     }

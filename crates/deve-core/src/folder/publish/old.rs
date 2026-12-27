@@ -94,7 +94,12 @@ impl Displaced {
                     return Err(Error::Stale);
                 }
                 if file.is_some() {
-                    fs.remove(&path, false)?;
+                    match fs.remove(&path, false) {
+                        Err(e) if e.raw_os_error() == Some(libc::EBUSY) => {
+                            return Ok(Inspection::Waiting { timed: false });
+                        }
+                        result => result?,
+                    }
                 }
                 fs.sync(Path::new(OLD), true)?;
             }
