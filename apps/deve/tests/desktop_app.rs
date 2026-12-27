@@ -396,8 +396,12 @@ mod cases {
             let (mut f, p, doc, _) = page();
             let hold = std::sync::Arc::new(AtomicBool::new(false));
             let slow = hold.clone();
-            let (front, _) = common::relay::behind(&mut f, move |raw| {
-                if common::relay::method(raw) == "doc.edit" && slow.load(Ordering::SeqCst) {
+            let (front, seen) = common::relay::behind(&mut f, move |raw| {
+                if matches!(
+                    common::relay::method(raw).as_str(),
+                    "undo.intent" | "redo.ops"
+                ) && slow.load(Ordering::SeqCst)
+                {
                     common::relay::Fate::Hold
                 } else {
                     common::relay::Fate::Pass
@@ -413,6 +417,7 @@ mod cases {
             wait(&app, Role::Status, "Saved");
             hold.store(true, Ordering::SeqCst);
             menu(&app, Edit(Undo));
+            until(&app, || seen.methods().iter().any(|m| m == "undo.intent"));
             menu(&app, Quit);
             now.set(1000);
             app.tick();

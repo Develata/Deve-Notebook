@@ -122,7 +122,9 @@ impl Shell {
         let Some(e) = &mut self.editor else { return };
         if let Some(reason) = e.lost_undos().pop() {
             self.lost = Some(reason);
-            if self.leave_by.take().is_some() {
+            let leaving = self.leave_by.take().is_some();
+            self.lost_on_close = e.closed().is_some() && !leaving;
+            if leaving {
                 self.effect = Some(Effect::Stay);
             }
         }
@@ -135,9 +137,14 @@ impl Shell {
             && self.closing.is_none()
         {
             match gate {
-                Err(reason) => format!("{} {reason}", status::UNCONFIRMED),
+                Err(reason) => status::ended(&reason),
                 Ok(()) => status::UNCONFIRMED.into(),
             }
+        } else if e.closed().is_some()
+            && self.lost.is_some()
+            && let Err(reason) = &gate
+        {
+            status::ended(reason)
         } else if let Err(reason) = gate {
             reason
         } else if let Some(reason) = &self.lost {
@@ -266,7 +273,9 @@ impl Shell {
     pub(super) fn finish(&mut self, result: Result<Scroll, VisualError>) -> Scroll {
         self.flush();
         self.notice = None;
-        self.lost.take_if(|why| !status::trashed(why));
+        if !self.lost_on_close {
+            self.lost.take_if(|why| !status::trashed(why));
+        }
         result.unwrap_or_else(|err| {
             self.notice = Some(refusal(err));
             Scroll::Keep

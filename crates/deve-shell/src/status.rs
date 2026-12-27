@@ -85,7 +85,11 @@ fn reason(why: &Reason) -> &str {
 }
 
 pub fn trashed(why: &Reason) -> bool {
-    matches!(why, Reason::Refused(code) if code.as_str() == "BaseConflict:MovedToTrash")
+    matches!(why, Reason::Refused(code) if matches!(code.as_str(), "TargetTrashed" | "BaseConflict:MovedToTrash"))
+}
+
+pub fn ended(reason: &str) -> String {
+    format!("Undo or redo unconfirmed. Close again to leave without confirmation. {reason}")
 }
 
 pub fn lost(why: &Reason) -> String {
@@ -114,5 +118,12 @@ pub fn reading(editor: &Editor, unreadable: bool) -> String {
         }
         Access::ReadOnly(c) => format!("Read only ({}).", c.as_str()),
         Access::Paused(c) => connection(c.as_str()),
+    }
+}
+
+#[test]
+fn trash_before_and_after_the_client_learns_of_it() {
+    for code in ["BaseConflict:MovedToTrash", "TargetTrashed"] {
+        assert!(trashed(&Reason::Refused(code.into())), "{code}");
     }
 }

@@ -5,12 +5,12 @@ use objc2_core_text::*;
 use std::{collections::HashSet, ptr::NonNull};
 use std::{fs::File, os::unix::fs::MetadataExt, sync::Arc};
 
-fn load(font: &CTFont) -> Option<Font> {
+fn load(files: &mut Files, font: &CTFont) -> Option<Font> {
     // SAFETY: Core Text constants are immutable. Check the returned CF type.
     let url = unsafe { font.attribute(kCTFontURLAttribute)? };
     let url = url.downcast_ref::<CFURL>()?;
     let path = url.to_file_path()?.canonicalize().ok()?;
-    let data = font_data(&path)?;
+    let data = files.read(&path)?;
     let index = if data.as_ref().as_ref().starts_with(b"ttcf") {
         // SAFETY: this API returns an array of CTFontDescriptor objects.
         let (name, all) = unsafe {
@@ -36,41 +36,59 @@ fn load(font: &CTFont) -> Option<Font> {
 
 type FontData = Arc<dyn AsRef<[u8]> + Send + Sync>;
 
-fn font_data(path: &std::path::Path) -> Option<FontData> {
-    // PingFang may live in a versioned system asset, off the sealed volume.
-    let asset = path
-        .strip_prefix("/System/Library/AssetsV2")
-        .ok()
-        .and_then(|p| p.iter().next()?.to_str())
-        .is_some_and(|name| name.starts_with("com_apple_MobileAsset_Font"));
-    let mut file = File::open(path).ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() {
-        return None;
+const LIMIT: u64 = 32 * 1024 * 1024;
+#[derive(Default)]
+struct Files {
+    private: u64,
+    snapshots: std::collections::HashMap<std::path::PathBuf, FontData>,
+}
+
+impl Files {
+    fn read(&mut self, path: &std::path::Path) -> Option<FontData> {
+        if let Some(data) = self.snapshots.get(path) {
+            return Some(data.clone());
+        }
+        let data = self.open(path)?;
+        self.snapshots.insert(path.to_owned(), data.clone());
+        Some(data)
     }
-    let managed = (asset && meta.uid() != deve_local::key_file::uid())
-        || (path.starts_with("/System/Library/Fonts") && meta.uid() == 0);
-    if !managed || meta.mode() & 0o022 != 0 {
-        use std::io::Read;
-        // A user can replace or truncate this file at any time. Read
-        // exactly the advertised size and reject growth and short reads.
-        if meta.len() > 32 * 1024 * 1024 {
+    fn open(&mut self, path: &std::path::Path) -> Option<FontData> {
+        // PingFang may live in a versioned system asset, off the sealed volume.
+        let asset = path
+            .strip_prefix("/System/Library/AssetsV2")
+            .ok()
+            .and_then(|p| p.iter().next()?.to_str())
+            .is_some_and(|name| name.starts_with("com_apple_MobileAsset_Font"));
+        let mut file = File::open(path).ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() {
             return None;
         }
-        let len = usize::try_from(meta.len()).ok()?;
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(len).ok()?;
-        bytes.resize(len, 0);
-        file.read_exact(&mut bytes).ok()?;
-        if file.read(&mut [0]).ok()? != 0 {
-            return None;
+        let managed = (asset && meta.uid() != deve_local::key_file::uid())
+            || (path.starts_with("/System/Library/Fonts") && meta.uid() == 0);
+        if !managed || meta.mode() & 0o022 != 0 {
+            use std::io::Read;
+            // A user can replace or truncate this file at any time. Read
+            // exactly the advertised size and reject growth and short reads.
+            if meta.len() > LIMIT - self.private {
+                return None;
+            }
+            let len = usize::try_from(meta.len()).ok()?;
+            let mut bytes = Vec::new();
+            bytes.try_reserve_exact(len).ok()?;
+            bytes.resize(len, 0);
+            file.read_exact(&mut bytes).ok()?;
+            if file.read(&mut [0]).ok()? != 0 {
+                return None;
+            }
+            self.private += meta.len();
+            return Some(Arc::new(bytes));
         }
-        return Some(Arc::new(bytes));
+        // SAFETY: sealed system files and versioned, system-managed font assets
+        // are replaced, not edited in place. No user-writable font is mapped.
+        let data = unsafe { memmap2::Mmap::map(&file).ok()? };
+        Some(Arc::new(data))
     }
-    // SAFETY: sealed system files and versioned, system-managed font assets
-    // are replaced, not edited in place. No user-writable font is mapped.
-    let data = unsafe { memmap2::Mmap::map(&file).ok()? };
-    Some(Arc::new(data))
 }
 
 #[test]
@@ -79,22 +97,31 @@ fn private_font_is_a_bounded_snapshot() {
     let path = std::env::temp_dir().join(format!("deve-font-{}", std::process::id()));
     let mut file = File::create_new(&path).unwrap();
     file.write_all(b"font").unwrap();
-    let snapshot = font_data(&path);
+    let mut files = Files::default();
+    let snapshot = files.read(&path).unwrap();
     use std::io::Seek;
     file.rewind().unwrap();
     file.write_all(b"edit").unwrap();
-    const LIMIT: u64 = 32 * 1024 * 1024;
+    assert!(Arc::ptr_eq(&snapshot, &files.read(&path).unwrap()));
     file.set_len(LIMIT).unwrap();
-    let exact = font_data(&path).map(|bytes| bytes.as_ref().as_ref().len());
+    let other = path.with_extension("other");
+    std::fs::hard_link(&path, &other).unwrap();
+    let over_budget = files.read(&other);
+    std::fs::remove_file(other).unwrap();
+    assert!(over_budget.is_none());
+    let exact = Files::default()
+        .read(&path)
+        .map(|bytes| bytes.as_ref().as_ref().len());
     file.set_len(LIMIT + 1).unwrap();
-    let large = font_data(&path);
+    let large = Files::default().read(&path);
     std::fs::remove_file(path).unwrap();
-    assert_eq!(snapshot.unwrap().as_ref().as_ref(), b"font");
+    assert_eq!(snapshot.as_ref().as_ref(), b"font");
     assert_eq!(exact, Some(LIMIT as usize));
     assert!(large.is_none());
 }
 
 pub(super) struct Faces {
+    files: Files,
     faces: Vec<(CFRetained<CTFont>, Font)>,
     tried: HashSet<char>,
 }
@@ -107,12 +134,14 @@ impl Faces {
         };
         // SAFETY: valid UI font type, using the default language.
         let ui = unsafe { CTFont::new_ui_font_for_language(CTFontUIFontType::System, 16., None) };
+        let mut files = Files::default();
         let faces = ui
             .into_iter()
             .chain(["PingFangSC-Regular", "Menlo-Regular", "AppleColorEmoji"].map(named))
-            .filter_map(|font| load(&font).map(|file| (font, file)))
+            .filter_map(|font| load(&mut files, &font).map(|file| (font, file)))
             .collect();
         Self {
+            files,
             faces,
             tried: HashSet::new(),
         }
@@ -148,7 +177,7 @@ impl Faces {
             let text = CFString::from_str(&c.to_string());
             // SAFETY: the range covers precisely this CFString in UTF-16.
             let face = unsafe { self.faces[0].0.for_string(&text, CFRange::new(0, len)) };
-            if let Some(file) = load(&face) {
+            if let Some(file) = load(&mut self.files, &face) {
                 let candidate = (face, file);
                 if covers(&candidate) {
                     self.faces.push(candidate);

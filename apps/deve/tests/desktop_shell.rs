@@ -464,7 +464,7 @@ fn writing_to_trash_reports_the_draft_or_lost_undo() {
         wire::Call,
     };
     run(async {
-        for undo in [false, true] {
+        for (undo, leaving) in [(false, false), (true, false), (true, true)] {
             let f = Fixture::initialized();
             let host = f.start();
             let (mut author, _) = host.client().await;
@@ -488,13 +488,20 @@ fn writing_to_trash_reports_the_draft_or_lost_undo() {
             common::reads::committed(author.call(&call).await.unwrap());
             if undo {
                 s.handle(0, Event::Command(Undo));
+                if leaving {
+                    s.handle(0, Event::Close);
+                    assert_eq!(decision(&mut s, 1).await, Effect::Stay);
+                }
             } else {
                 s.handle(0, Event::Insert("draft".into()));
                 s.handle(0, Event::Front(false));
             }
             until(&mut s, |_, m| m != "Saving…").await;
             let (text, msg) = read(&mut s);
-            assert!(msg.contains("MovedToTrash"), "{msg}");
+            assert!(
+                msg.contains("MovedToTrash") || msg.contains("TargetTrashed"),
+                "{msg}"
+            );
             if undo {
                 assert!(msg.contains("Undo"), "{msg}");
                 assert_eq!(text, "wordtail");
@@ -860,12 +867,17 @@ fn leave_after_a_failed_send_skips_the_wait_but_keeps_the_text() {
 fn leave_warns_before_abandoning_an_undo_or_queued_redo() {
     use common::relay::*;
     run(async {
-        for redo in [false, true] {
+        for (redo, end) in [(false, false), (true, false), (false, true)] {
             let mut f = Fixture::initialized();
             let hold = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let slow = hold.clone();
+            let arrived = Arc::new(tokio::sync::Notify::new());
+            let notify = arrived.clone();
             let (front, _) = behind(&mut f, move |text| {
-                if method(text) == "doc.edit" && slow.load(Ordering::SeqCst) {
+                if matches!(method(text).as_str(), "undo.intent" | "redo.ops")
+                    && slow.load(Ordering::SeqCst)
+                {
+                    notify.notify_one();
                     Fate::Hold
                 } else {
                     Fate::Pass
@@ -874,7 +886,8 @@ fn leave_warns_before_abandoning_an_undo_or_queued_redo() {
             let host = f.start();
             let (mut author, _) = host.client().await;
             let (doc, _) = make_doc(&f, &mut author, "body").await;
-            let (mut s, task) = window(&front, doc);
+            let (app, task) = connected(&front);
+            let mut s = Shell::new(app.clone(), at(doc), vec![]).unwrap();
             until(&mut s, |_, m| m == "Saved").await;
             s.handle(0, Event::Insert("word".into()));
             s.handle(0, Event::Front(false));
@@ -891,7 +904,14 @@ fn leave_warns_before_abandoning_an_undo_or_queued_redo() {
                 assert!(s.enabled(Redo));
                 s.handle(0, Event::Command(Redo));
             }
-            assert_eq!(read(&mut s).1, "Saving…");
+            arrived.notified().await;
+            if end {
+                app.shutdown();
+                until(&mut s, |_, m| m.contains("ClientShutdown")).await;
+                assert!(read(&mut s).1.contains("Undo"), "{}", read(&mut s).1);
+            } else {
+                assert_eq!(read(&mut s).1, "Saving…");
+            }
             s.handle(0, Event::Close);
             assert_eq!(decision(&mut s, 1000).await, Effect::Stay);
             assert!(read(&mut s).1.contains("Close again"));

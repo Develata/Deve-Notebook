@@ -93,6 +93,7 @@ pub struct Shell {
     closing: Option<Closing>,
     leave_by: Option<u64>,
     warned: Option<deve_editor::EditId>,
+    lost_on_close: bool,
     lost: Option<deve_editor::Reason>,
     clipboard: Option<(Ticket, Command, u64, deve_editor::Selection)>,
     effect: Option<Effect>,
@@ -153,6 +154,7 @@ impl Shell {
             closing: None,
             leave_by: None,
             warned: None,
+            lost_on_close: false,
             lost: None,
             clipboard: None,
             effect: None,
@@ -363,6 +365,11 @@ impl Shell {
         };
         // Text backups cannot represent history commands. Require a second
         // close for the same outstanding command, never replay it blindly.
+        if std::mem::take(&mut self.lost_on_close) {
+            self.say();
+            self.effect = Some(Effect::Stay);
+            return;
+        }
         if let Some(id) = outstanding(editor)
             && self.warned != Some(id)
         {
