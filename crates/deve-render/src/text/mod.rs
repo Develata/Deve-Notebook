@@ -7,6 +7,7 @@
 
 mod rows;
 mod shape;
+pub(crate) use shape::is_blank;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -80,7 +81,7 @@ pub(crate) struct Unit<'a> {
 pub(crate) struct Space {
     /// What is added to every offset in the result.
     pub at: u32,
-    pub left: f32,
+    pub left: f64,
     pub width: f32,
     pub align: Align,
     /// The distance of the tab stops. Greater than 0.
@@ -228,18 +229,19 @@ impl Shaped {
         let shaped = &mut self.0;
         let beside = match shaped.rtl {
             true => 0.0,
-            false => rows::up_to(shaped, room.hang, room.tab).min(room.beside),
+            false => (rows::up_to(shaped, room.hang, room.tab) as f32).min(room.beside),
         };
         let rows = rows::fill(shaped, room.width, beside, room.tab);
         rows::place(shaped, &rows, beside, room, out);
     }
 
     /// Adds the unit to `out` as one row that begins at 0, and gives the width of
-    /// all of it and the width of the row, both without the blanks at the end.
+    /// all of it and the width of the row, both rounded up. Blanks at the end count.
     ///
     /// What is wider than `width` is cut between two clusters, and `mark` stands
     /// behind it, as a row of its own in `out`. If there is no room for the mark
-    /// either, there is no row. O(clusters), as for [`Shaped::place`].
+    /// either, there is no row. No cell stands out of `width`. O(clusters), as for
+    /// [`Shaped::place`].
     pub fn place_in_one(
         mut self,
         width: f32,
@@ -257,11 +259,17 @@ impl Shaped {
             beside: 0.0,
             behind: 0.0,
         };
+        // Not less, so that all of it has room in the width that is given here.
+        let up = |sum: f64| match sum as f32 {
+            near if f64::from(near) < sum => near.next_up(),
+            near => near,
+        };
+        let width = f64::from(width);
         let shaped = &mut self.0;
-        let all = rows::fill(shaped, f32::INFINITY, 0.0, tab);
-        let whole = all[0].width;
-        if whole <= width {
-            rows::place(shaped, &all, 0.0, &from(0.0), out);
+        let all = rows::before(shaped, 0.0, f64::INFINITY, tab);
+        let whole = up(all.width);
+        if all.width <= width {
+            rows::place(shaped, &[all], 0.0, &from(0.0), out);
             return [whole, whole];
         }
         let mark = mark();
@@ -269,8 +277,8 @@ impl Shaped {
         if end > width {
             return [whole, 0.0];
         }
-        let part = rows::before(shaped, end, width);
-        let drawn = part.width + end;
+        let part = rows::before(shaped, end, width, tab);
+        let drawn = up(part.width + end);
         // The mark has the direction of the unit, and nothing has a lower level.
         // So it stands at the outer end, whatever is before it.
         let (left, behind) = match shaped.rtl {

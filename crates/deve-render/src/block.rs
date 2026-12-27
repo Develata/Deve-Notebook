@@ -704,7 +704,7 @@ impl Setter<'_> {
         let first = self.laid.sheet.rows.len();
         let room = Space {
             at: unit.shown.start,
-            left: self.left,
+            left: f64::from(self.left),
             width: self.width,
             align,
             tab: self.tab(),

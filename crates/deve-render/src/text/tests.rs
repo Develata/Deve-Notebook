@@ -5,7 +5,7 @@ use proptest::{prelude::*, test_runner::RngSeed};
 
 use super::{
     rows::{Filled, fill, in_sight, needs},
-    shape::{Kind, plain_text, shape},
+    shape::{Kind, LONGEST, plain_text, shape},
     *,
 };
 use crate::{fonts::Wanted, tests::font};
@@ -251,6 +251,12 @@ fn a_tab_goes_to_the_next_stop() {
     let sheet = super::tests::sheet(&mut fonts(), "abcdef a\tb", 31.0);
     let last = sheet.cells.last().unwrap();
     assert_eq!((sheet.rows.len(), last.left), (2, 10.0));
+    // No row ends before a comma or a mark, but a tab is a tab there too.
+    let sheet = super::tests::sheet(&mut fonts(), "a\t,b\t\u{301}", 200.0);
+    let lefts: Vec<_> = sheet.cells.iter().map(|c| c.left).collect();
+    assert_eq!(lefts, [0.0, 5.0, 10.0, 13.0, 18.0, 20.0]);
+    assert_eq!(rows("ab\t,c", 22.0), ["ab\t", ",c"]);
+    assert_eq!(rows("ab c\t,", 13.0), ["ab ", "c\t,"]);
 }
 
 #[test]
@@ -332,11 +338,11 @@ fn nested(levels: &[u8], from: usize, level: u8, out: &mut Vec<usize>) {
 
 /// The rows by trying every end, longest first.
 fn plainly(
-    widths: &[f32],
+    widths: &[f64],
     ends: &[usize],
     blanks: &[bool],
-    width: f32,
-    beside: f32,
+    width: f64,
+    beside: f64,
 ) -> Vec<Filled> {
     if widths.is_empty() {
         let (clusters, blanks) = (0..0, 0);
@@ -409,7 +415,7 @@ proptest! {
         let unit = Unit { text: &text, runs: &runs, objects: &objects, };
         let mut shaped = shape(&mut fonts, &unit);
         let filled = fill(&mut shaped, width, beside, 10.0);
-        let widths: Vec<_> = shaped.clusters.iter().map(|c| c.width).collect();
+        let widths: Vec<_> = shaped.clusters.iter().map(|c| f64::from(c.width)).collect();
         let mut blanks = vec![false; widths.len()];
         let mut ends = Vec::new();
         let mut from = 0;
@@ -421,23 +427,24 @@ proptest! {
             from = word.end as usize;
         }
         ends.push(widths.len());
-        prop_assert_eq!(&filled, &plainly(&widths, &ends, &blanks, width, beside));
+        prop_assert_eq!(&filled, &plainly(&widths, &ends, &blanks, width.into(), beside.into()));
 
         // What it needs is enough, and hardly less is not.
         let needs = needs(&shaped, 0, 10.0);
-        let rows = |width: f32| plainly(&widths, &ends, &blanks, width, 0.0);
+        let rows = |width: f64| plainly(&widths, &ends, &blanks, width, 0.0);
+        let (least, most) = (f64::from(needs.least), f64::from(needs.most));
         // Blanks alone take no width. A tab depends on what is before it.
-        let most = rows(f32::INFINITY)[0].width;
-        prop_assert!((most..=most + 1.0 / 32.0).contains(&needs.most), "{:?}", needs);
-        prop_assert!(needs.least <= needs.most);
-        prop_assert_eq!(rows(needs.most).len(), 1);
+        let one = rows(f64::INFINITY)[0].width;
+        prop_assert!((one..=one + 1.0 / 32.0).contains(&most), "{:?}", needs);
+        prop_assert!(least <= most);
+        prop_assert_eq!(rows(most).len(), 1);
         let is_cut = |width| {
             let rows = rows(width);
             let mut rows = rows.iter();
             rows.any(|row| !ends.contains(&row.clusters.end) || row.width > width)
         };
-        prop_assert!(!is_cut(needs.least));
-        prop_assert!(needs.least < 1.0 || is_cut(needs.least - 1.0 / 16.0));
+        prop_assert!(!is_cut(least));
+        prop_assert!(least < 1.0 || is_cut(least - 1.0 / 16.0));
         prop_assert_eq!(
             shaped.clusters.iter().filter(|c| matches!(c.kind, Kind::Object(_))).count(),
             objects.len()
@@ -456,16 +463,17 @@ proptest! {
         let runs = [run(0, text_type(&mut fonts))];
         let mut shaped = |text| shape(&mut fonts, &Unit { text, runs: &runs, objects: &[] });
         let mut all = shaped(&text);
-        let whole = fill(&mut all, f32::INFINITY, 0.0, 10.0).remove(0);
+        // Gives the tabs their widths.
+        fill(&mut all, f32::INFINITY, 0.0, 10.0);
         // 3 wide.
         let mark = Shaped(shaped("-"));
         let sign = mark.0.glyphs[0].id;
         let mut out = Sheet::default();
         let [natural, drawn] =
             Shaped(all.clone()).place_in_one(width, 10.0, || mark, &mut out);
-        prop_assert_eq!(natural, whole.width);
         let widths: Vec<_> = all.clusters.iter().map(|c| c.width).collect();
         let sum = |n: usize| widths[..n].iter().sum::<f32>();
+        prop_assert_eq!(natural, sum(widths.len()));
         let (kept, end) = match natural <= width {
             true => (widths.len(), 0.0),
             false if width < 3.0 => {
@@ -475,6 +483,7 @@ proptest! {
             false => ((0..widths.len()).rfind(|n| sum(*n) + 3.0 <= width).unwrap(), 3.0),
         };
         let row = &out.rows[0];
+        prop_assert!(out.cells.iter().all(|c| 0.0 <= c.left && c.right <= drawn));
         prop_assert_eq!(drawn, if end == 0.0 { natural } else { sum(kept) + end });
         prop_assert!(drawn <= width);
         prop_assert_eq!(row.text.end, all.clusters.get(kept).map_or(all.len, |c| c.start));
@@ -581,6 +590,141 @@ fn the_work_grows_with_the_text() {
     // ab, cd and three blanks.
     assert_eq!(work(100), (500, 700));
     assert_eq!(work(400), (2000, 2800));
+}
+
+/// Also if no face has a mark of any letter, and cosmic-text looks for them all:
+/// in one word, in many graphemes or in one alone.
+#[test]
+fn the_search_for_missing_marks_grows_with_the_text() {
+    let mut list = font::fonts();
+    // They have the first character of a grapheme and lack the others.
+    for (name, c) in [("Arabic", '\u{600}'), ("Hangul", '\u{1100}')] {
+        list.push(font::Made::new(name, [(c, 500)]).font());
+    }
+    let steps = |first: &str, piece: &str, n: usize| {
+        let mut fonts = Fonts::new(list.clone()).unwrap();
+        let runs = [run(0, text_type(&mut fonts))];
+        let text = first.to_owned() + &piece.repeat(n);
+        let unit = Unit {
+            text: &text,
+            runs: &runs,
+            objects: &[],
+        };
+        let mut out = Sheet::default();
+        lay_out(&mut fonts, &unit, 100.0, &mut out);
+        // What is shaped at once is no longer than two times the limit.
+        let most = 2 * LONGEST as u64 * text.len() as u64;
+        assert!(fonts.work().steps <= most, "{first:?} {piece:?} {n}");
+        (fonts.work().steps, out)
+    };
+    let (once, sheet) = steps("", "a\u{1ab0}", LONGEST);
+    assert_eq!(steps("", "a\u{1ab0}", 4 * LONGEST).0, 4 * once);
+    // Letters with a box for each mark.
+    assert_eq!(sheet.cells.len(), LONGEST);
+    assert_eq!(sheet.glyphs.iter().filter(|g| g.id == 0).count(), LONGEST);
+    for (first, piece) in [
+        ("\u{600}", "\u{605}"),
+        ("\u{1100}", "\u{a960}"),
+        ("a", "\u{1ab0}"),
+        ("", "a"),
+    ] {
+        let grapheme = |n: usize| steps(first, piece, n).1;
+        let few = grapheme(10);
+        assert!(few.glyphs.len() > 1, "{first:?} {piece:?}");
+        // One box for all of it, but for letters alone.
+        let many = grapheme(4 * LONGEST);
+        assert!(many.glyphs.len() == 1 || piece == "a");
+        assert_eq!(many.cells.len() == 1, piece != "a");
+    }
+}
+
+/// A word that is longer than what is shaped at once: each letter is where it
+/// would be, and a ligature on the border is two letters.
+#[test]
+fn a_very_long_word_is_shaped_in_parts() {
+    let text = "a".repeat(LONGEST - 1) + "fifi";
+    let sheet = sheet(&mut fonts(), &text, f32::INFINITY);
+    // `fi` is 8 wide, and `f` and `i` are 5 each.
+    let at = 5.0 * (LONGEST - 1) as f32;
+    let last = &sheet.cells[LONGEST - 1..];
+    let places: Vec<_> = last.iter().map(|c| (c.left - at, c.right - at)).collect();
+    let want = [(0.0, 5.0), (5.0, 10.0), (10.0, 14.0), (14.0, 18.0)];
+    assert_eq!(places, want);
+}
+
+/// Added in another order, `f32` would put the last letter 12 further right.
+#[test]
+fn a_long_row_of_two_directions_keeps_to_its_width() {
+    let mut fonts = fonts();
+    let runs = [Run {
+        size: 6.0,
+        ..run(0, text_type(&mut fonts))
+    }];
+    let text = "\u{5d0}".repeat(9_000) + &"a".repeat(11_000);
+    let mut shaped = |text: &str| {
+        let (runs, objects) = (&runs[..], &[][..]);
+        let unit = Unit {
+            text,
+            runs,
+            objects,
+        };
+        super::shape(&mut fonts, &unit)
+    };
+    let (all, mark) = (shaped(&text), shaped("-"));
+    let mut out = Sheet::default();
+    let [natural, drawn] = all.clone().place_in_one(64_000.0, 10.0, || mark, &mut out);
+    let right = |out: &Sheet| out.cells.iter().map(|c| c.right).fold(0.0, f32::max);
+    assert!(natural > 64_000.0 && (63_997.0..=64_000.0).contains(&drawn));
+    assert!((drawn - 0.01..=drawn).contains(&right(&out)));
+    // The rows of a document keep to theirs too.
+    let mut out = Sheet::default();
+    all.place(&room(64_000.0), &mut out);
+    assert_eq!(out.rows.len(), 2);
+    assert!((63_997.0..=64_000.0).contains(&right(&out)));
+}
+
+/// Whatever the size, no tab is without a width.
+#[test]
+fn every_tab_goes_on() {
+    let mut fonts = fonts();
+    let wanted = text_type(&mut fonts);
+    for size in (10..400).map(|n| n as f32 / 10.0) {
+        let runs = [Run {
+            size,
+            ..run(0, wanted)
+        }];
+        let unit = Unit {
+            text: "a\t\t\t\t\t\t\t\t\t\t\t\tb",
+            runs: &runs,
+            objects: &[],
+        };
+        let mut out = Sheet::default();
+        let room = Space {
+            tab: size,
+            ..room(f32::INFINITY)
+        };
+        super::shape(&mut fonts, &unit).place(&room, &mut out);
+        // `a` is half of the distance wide.
+        for (n, cell) in out.cells[1..].iter().enumerate() {
+            let stop = size * n.max(1) as f32;
+            let want = if n == 0 { 0.5 * size } else { stop };
+            assert!((cell.left - want).abs() < 0.001 * size, "{size} {n}");
+        }
+    }
+}
+
+/// A box says that something is not shown. A blank shows nothing.
+#[test]
+fn a_blank_that_no_font_has_is_no_box() {
+    // The built-in fonts have the others.
+    for blank in ['\u{3000}', '\u{1680}', '\u{2028}'] {
+        let sheet = sheet(&mut fonts(), &format!("a{blank}b"), 100.0);
+        assert_eq!(sheet.glyphs.len(), 2, "{blank:?}");
+        assert_eq!(sheet.glyphs[1].x, 11.0);
+    }
+    // One with a mark does.
+    let sheet = sheet(&mut fonts(), "a\u{3000}\u{1ab0}b", 100.0);
+    assert_eq!((sheet.glyphs.len(), sheet.glyphs[1].id), (3, 0));
 }
 
 /// What hangs stands beside the text as far as there is room, and the first row

@@ -10,7 +10,9 @@ use super::{
     pane::{Pane, point},
 };
 use crate::{
-    Color, DisplayList, Label, Layer, Length, Limits, Mode, Resources, Scroll, Type,
+    Color, DisplayList, Label, Layer, Length, Limits, Mode, Resources, Scroll, Segment, Type,
+    drawing::Ink as Sign,
+    label::in_one_line,
     raster::{self, Error, Target},
     text::Glyph,
 };
@@ -45,21 +47,26 @@ fn length(n: f32) -> Length {
 }
 
 fn label(res: &mut Resources, text: &str, width: f32) -> Label {
-    Label::new(text, &text_type(), length(width), res)
+    Label::new(text, &text_type(), length(width), res).unwrap()
 }
 
 const WIDE: f32 = 60_000.0;
 
-/// What is drawn from left to right, each sign with its left edge.
+/// What is drawn from left to right, each sign with its left edge. A character
+/// without a width has the glyph of a blank, which is left out.
 fn signs(res: &mut Resources, label: &Label) -> Vec<(char, f32)> {
-    let known = "abcdefi \u{5d0}\u{5d1}\u{5d2}中\u{2026}\u{21a9}🙂";
+    let known = "abcdefi\u{5d0}\u{5d1}\u{5d2}中\u{2026}\u{21a9}🙂";
     let mut names = Vec::new();
     for c in known.chars() {
-        let glyph = Label::new(&c.to_string(), &text_type(), length(WIDE), res).glyphs[0];
+        let font = text_type();
+        let one = Label::new(&c.to_string(), &font, length(WIDE), res);
+        let glyph = one.unwrap().glyphs[0];
         names.push((c, (glyph.face, glyph.id)));
     }
     let name = |g: &Glyph| names.iter().find(|n| n.1 == (g.face, g.id)).map(|n| n.0);
-    let glyphs = label.glyphs.iter();
+    let blank = self::label(res, " a", WIDE).glyphs[0];
+    let is_blank = |g: &Glyph| (g.face, g.id) == (blank.face, blank.id);
+    let glyphs = label.glyphs.iter().filter(|g| !is_blank(g));
     let mut all: Vec<_> = glyphs.map(|g| (name(g).unwrap_or('?'), g.x)).collect();
     all.sort_by(|a, b| a.1.total_cmp(&b.1));
     all
@@ -81,7 +88,7 @@ fn a_label_has_the_sizes_of_its_type_and_text() {
     assert_eq!((one.baseline(), one.height()), (13.0, 20.0));
     assert!(!one.is_cut());
     let large = Type::new("Code", 20.0, 40.0, 400).unwrap();
-    let large = Label::new("ab", &large, length(WIDE), &mut res);
+    let large = Label::new("ab", &large, length(WIDE), &mut res).unwrap();
     // `Code` reaches 18 up and 6 down.
     assert_eq!((large.width(), large.baseline()), (24.0, 26.0));
     // Blanks at the end take no width, and a text without a sign has none.
@@ -160,17 +167,74 @@ fn the_ellipsis_stands_where_the_text_goes_on() {
 #[test]
 fn a_line_break_is_shown_and_makes_no_line() {
     let mut res = resources();
-    let glyphs = |text: &str, res: &mut Resources| label(res, text, WIDE).glyphs;
-    let want = glyphs("a\u{21a9}b", &mut res);
-    assert_eq!(want.len(), 3);
+    let mut order = |text: &str| {
+        let label = label(&mut res, text, WIDE);
+        signs(&mut res, &label)
+    };
+    let want = [('a', 0.0), ('\u{21a9}', 5.0), ('b', 12.0)];
     for end in [
         "\n", "\r", "\r\n", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}",
     ] {
-        assert_eq!(glyphs(&format!("a{end}b"), &mut res), want, "{end:?}");
+        assert_eq!(order(&format!("a{end}b")), want, "{end:?}");
     }
     assert_eq!(seen("a\n\n", WIDE), ("a\u{21a9}\u{21a9}".into(), 19.0));
     // It counts for the width, and is cut like any other sign.
     assert_eq!(seen("\nabc", 17.0), ("\u{21a9}a\u{2026}".into(), 17.0));
+    // It ends what is before it, and what follows is no part of it.
+    assert_eq!(seen("🙂\u{200d}\n", WIDE), ("🙂\u{21a9}".into(), 17.0));
+    let mut res = resources();
+    for mark in ["\u{301}", "\u{fe0f}", "\u{200d}🙂"] {
+        let label = label(&mut res, &format!("\n{mark}"), WIDE);
+        assert_eq!(signs(&mut res, &label)[0], ('\u{21a9}', 0.0), "{mark:?}");
+    }
+}
+
+/// A break is one byte, and its sign has more. The text is measured with the
+/// signs, and before it is made.
+#[test]
+fn a_text_that_is_too_long_is_refused() {
+    let sign = "\u{200b}\u{21a9}\u{200b}";
+    let want = format!("a{sign}{sign}b{sign}");
+    assert_eq!(in_one_line("a\r\n\rb\u{2028}", 29).as_ref(), Some(&want));
+    assert_eq!(in_one_line("a\r\n\rb\u{2028}", 28), None);
+    assert_eq!(in_one_line("abc", 3).as_deref(), Some("abc"));
+    assert_eq!(in_one_line("abc", 2), None);
+    assert_eq!(in_one_line("", 0).as_deref(), Some(""));
+}
+
+/// What stands behind the last sign is not kept, and neither is it drawn.
+#[test]
+fn blanks_at_the_end_leave_nothing() {
+    let mut alone = Resources::new(Vec::new(), Limits::default()).unwrap();
+    for blanks in [" ", "\t", "\u{3000}", " \u{2003}\u{1c}"] {
+        let blanks = blanks.repeat(1000);
+        for res in [&mut resources(), &mut alone] {
+            let none = label(res, &blanks, 0.0);
+            assert_eq!((none.glyphs.len(), none.is_cut()), (0, false));
+            let one = label(res, &format!("a{blanks}"), WIDE);
+            assert_eq!(one.glyphs.len(), 1);
+            assert_eq!(one.width(), label(res, "a", WIDE).width());
+        }
+    }
+    let mut res = resources();
+    // One that holds is a part of its word, and one with a mark can be seen.
+    assert_eq!(label(&mut res, "a\u{a0}", WIDE).width(), 7.5);
+    let marks = " \u{301}".repeat(1000);
+    let marks = label(&mut res, &marks, 0.0);
+    assert_eq!((marks.is_cut(), marks.natural_width()), (true, 2500.0));
+    assert!(marks.glyphs.is_empty());
+}
+
+/// A label of 33 letters of the largest type. No width is so large that it would
+/// not be cut.
+#[test]
+fn a_text_can_be_wider_than_any_length() {
+    let mut res = resources();
+    let large = Type::new("Text", 4096.0, 4096.0, 400).unwrap();
+    let text = "a".repeat(33);
+    let label = Label::new(&text, &large, length(65_536.0), &mut res).unwrap();
+    assert_eq!(label.natural_width(), 67_584.0);
+    assert!(label.is_cut() && Length::new(label.natural_width()).is_none());
 }
 
 /// Both signs that a label adds are drawn without any font of the host.
@@ -179,21 +243,24 @@ fn the_built_in_fonts_have_the_signs_of_a_label() {
     let mut res = Resources::new(Vec::new(), Limits::default()).unwrap();
     for weight in [400, 700] {
         let font = Type::new("", 20.0, 30.0, weight).unwrap();
-        let broken = Label::new("Notes\n", &font, length(WIDE), &mut res);
-        let cut = Label::new("Notes", &font, length(40.0), &mut res);
+        let broken = Label::new("Notes\n", &font, length(WIDE), &mut res).unwrap();
+        let cut = Label::new("Notes", &font, length(40.0), &mut res).unwrap();
         assert!(cut.is_cut() && cut.width() > 20.0);
         for label in [broken, cut] {
             assert!(label.glyphs.iter().all(|g| g.id != 0));
             let ink = Ink::of(&mut res, &label, 1.0);
             // The last sign has ink of its own.
-            let last = label.glyphs.last().unwrap().x as usize;
-            let end = label.width().ceil() as usize;
+            let places = label.glyphs.iter().map(|g| g.x);
+            let last = places
+                .filter(|x| *x < label.width() - 1.0)
+                .fold(0.0, f32::max);
+            let (last, end) = (last as usize, label.width().ceil() as usize);
             assert!(ink.columns().iter().any(|x| (last..end).contains(x)));
         }
     }
     // The three dots.
     let font = Type::new("", 20.0, 30.0, 400).unwrap();
-    let dots = Label::new("NNNN", &font, length(24.0), &mut res);
+    let dots = Label::new("NNNN", &font, length(24.0), &mut res).unwrap();
     assert_eq!(dots.glyphs.len(), 1);
     let columns = Ink::of(&mut res, &dots, 4.0).columns();
     assert_eq!(columns.chunk_by(|a, b| a + 1 == *b).count(), 3);
@@ -204,7 +271,9 @@ fn a_label_has_the_family_and_the_weight_of_its_type() {
     let mut res = resources();
     let mut look = |family: &str, weight| {
         let font = Type::new(family, 10.0, 20.0, weight).unwrap();
-        let glyph = Label::new("a中", &font, length(WIDE), &mut res).glyphs;
+        let glyph = Label::new("a中", &font, length(WIDE), &mut res)
+            .unwrap()
+            .glyphs;
         [&glyph[0], &glyph[1]].map(|g| (g.face.0, g.weight, g.embolden))
     };
     // The bold face of `Text`, and `Han` made bolder.
@@ -384,7 +453,7 @@ fn kinds_of_text_are_forgotten() {
     let mut res = resources();
     for i in 0..1000 {
         let font = Type::new(&i.to_string(), 10.0, 20.0, 400).unwrap();
-        let label = Label::new("a", &font, length(WIDE), &mut res);
+        let label = Label::new("a", &font, length(WIDE), &mut res).unwrap();
         assert_eq!(label.width(), 5.0);
     }
     assert!(res.fonts.kinds() < 300);
@@ -432,17 +501,18 @@ fn config() -> ProptestConfig {
 proptest! {
     #![proptest_config(config())]
 
-    /// The glyphs of a paragraph with the same text, each in the same place.
+    /// The glyphs and boxes of a paragraph with the same text, each in the same
+    /// place. The first letter gives the direction.
     #[test]
-    fn a_label_is_set_like_a_document(name in any_name()) {
+    fn a_label_is_set_like_a_document(name in any_name(), first in "[x\u{5d0}]") {
         // A paragraph does not begin or end with blanks.
-        let name = format!("x{}x", name);
+        let name = format!("{first}{name}x");
         let res = Rc::new(RefCell::new(resources()));
         for mode in [Mode::Source, Mode::Preview] {
             let (pane, out, left) = page(&res, &name, mode);
             let metrics = &pane.settings.metrics;
             let font = if mode == Mode::Source { &metrics.code } else { &metrics.text };
-            let label = Label::new(&name, font, length(WIDE), &mut pane.res.borrow_mut());
+            let label = Label::new(&name, font, length(WIDE), &mut pane.res.borrow_mut()).unwrap();
             let baseline = label.baseline();
             let own = label.glyphs.iter().filter(|g| g.id != 0);
             let own: Vec<_> = own
@@ -459,7 +529,26 @@ proptest! {
                 let near = |i: usize| (a.1[i] - b.1[i]).abs() < 0.01;
                 prop_assert!(near(0) && near(1), "{:?} {:?}", a, b);
             }
-            prop_assert_eq!(out.paths().len(), label.glyphs.len() - own.len());
+            let boxes = label.glyphs.iter().filter_map(|g| match g.ink([left, baseline]) {
+                Sign::Missing(outline, _) => Some(outline),
+                Sign::Glyph(_) => None,
+            });
+            let boxes: Vec<_> = boxes.collect();
+            prop_assert_eq!(out.paths().len(), boxes.len());
+            for (path, own) in out.paths().iter().zip(&boxes) {
+                let document = &out.segments()[path.segments.clone()];
+                prop_assert_eq!(document.len(), own.len());
+                for pair in document.iter().zip(own) {
+                    let near = match pair {
+                        (Segment::Move(a), Segment::Move(b))
+                        | (Segment::Line(a), Segment::Line(b)) => {
+                            (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01
+                        }
+                        (a, b) => a == b,
+                    };
+                    prop_assert!(near, "{:?}", pair);
+                }
+            }
         }
     }
 

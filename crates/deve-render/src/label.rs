@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::{
     block::{baseline, length, tab},
+    document::{self, DocumentError},
     fonts::{Book, Wanted},
     geometry::Length,
     resources::Resources,
@@ -15,8 +16,9 @@ use crate::{
 const MORE: &str = "\u{2026}";
 
 /// Stands for a line break. Like [`MORE`] it is in the built-in fonts, so it is
-/// never a box.
-const RETURN: &str = "\u{21a9}";
+/// never a box. The two characters without a width keep it a grapheme of its own,
+/// as the line break was. An emoji before it or a mark behind it would take it in.
+const RETURN: &str = "\u{200b}\u{21a9}\u{200b}";
 
 /// One line of plain text in one type, laid out. [`crate::raster::label`] draws it.
 ///
@@ -44,13 +46,23 @@ impl Label {
     /// - What is wider is cut and ends with an ellipsis: at the right, or at the
     ///   left if the text begins with a right-to-left letter. If that has no room
     ///   either, nothing is drawn.
-    /// - Blanks at the end take no width.
+    /// - Blanks at the end are left away.
     /// - A line break is shown as `\u{21a9}`.
     ///
     /// All of the text is measured, so this takes O(n) for n bytes, also if little
     /// of it is shown.
-    #[must_use]
-    pub fn new(text: &str, font: &Type, width: Length, res: &mut Resources) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// [`DocumentError::TooLong`], also if only the signs for the line breaks make
+    /// it too long.
+    pub fn new(
+        text: &str,
+        font: &Type,
+        width: Length,
+        res: &mut Resources,
+    ) -> Result<Self, DocumentError> {
+        let line = in_one_line(text, document::LONGEST).ok_or(DocumentError::TooLong)?;
         let fonts = &mut res.fonts;
         fonts.trim();
         let wanted = fonts.wanted(&Wanted {
@@ -76,9 +88,9 @@ impl Label {
             text::shape(fonts, &unit)
         };
         let mut sheet = Sheet::default();
-        let shaped = shape(&in_one_line(text));
+        let shaped = shape(line.trim_end_matches(text::is_blank));
         let [natural, drawn] = shaped.place_in_one(width.get(), tab, || shape(MORE), &mut sheet);
-        Self {
+        Ok(Self {
             book: Arc::clone(&res.fonts.book),
             glyphs: sheet.glyphs.into(),
             natural,
@@ -86,10 +98,11 @@ impl Label {
             baseline: length(above),
             height: font.line,
             is_cut: natural > width.get(),
-        }
+        })
     }
 
     /// How wide it is if nothing is cut. Laid out again in this width, it has room.
+    /// A long text can be wider than any [`Length`].
     #[must_use]
     pub fn natural_width(&self) -> f32 {
         self.natural
@@ -121,8 +134,14 @@ impl Label {
     }
 }
 
-/// The text with a sign for each line break (those of UAX 14).
-fn in_one_line(text: &str) -> String {
-    let ends = |c| matches!(c, '\n'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}');
-    text.replace("\r\n", "\n").replace(ends, RETURN)
+/// The text with a sign for each line break (those of UAX 14). `None` if that has
+/// more than `most` bytes. It is counted before anything is allocated.
+pub(crate) fn in_one_line(text: &str, most: usize) -> Option<String> {
+    let is_end = |c| matches!(c, '\n'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}');
+    let lines = text.split("\r\n").flat_map(|part| part.split(is_end));
+    let parts = lines.flat_map(|line| [RETURN, line]).skip(1);
+    let bytes = document::length(parts.clone().map(str::len), most)?;
+    let mut line = String::with_capacity(bytes);
+    line.extend(parts);
+    Some(line)
 }
