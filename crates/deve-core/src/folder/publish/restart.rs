@@ -154,37 +154,84 @@ pub(in crate::folder) fn tidy(binding: &Bound<'_, impl Files>, writer: &impl Wri
     writer.reader().folder(|rows| {
         rows.visit::<Publish>(&binding.id, |_, open| {
             if let Publish::Write { stage, .. } = open {
-                keep.insert(hex(&stage));
+                keep.insert(stage);
             }
             Ok(true)
         })
     })?;
     let dir = Path::new(NEW);
     for name in binding.fs.list(dir)? {
-        if !name.to_str().is_some_and(|n| keep.contains(n)) {
-            let path = dir.join(&name);
-            // A killed re-attach can leave a trial here. The only
-            // directory made under new/ contains these three test names.
-            if name
-                .as_encoded_bytes()
-                .strip_prefix(b"trial-")
-                .and_then(binding::token)
-                .is_some()
-                && binding.fs.stat(&path)?.kind == Kind::Directory
-            {
-                for item in ["one", "two", "moved"] {
-                    match binding.fs.remove(&path.join(item), false) {
-                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                        result => result?,
-                    }
-                }
-                binding.fs.sync(&path, true)?;
-                binding.fs.remove(&path, true)?;
-            } else {
+        let bytes = name.as_encoded_bytes();
+        let path = dir.join(&name);
+        if let Some(token) = binding::token(bytes) {
+            if !keep.contains(&token) && stat(binding.fs, &path)?.is_some_and(single) {
                 binding.fs.remove(&path, false)?;
             }
+        } else if let Some(number) = bytes.strip_prefix(b"run-")
+            && binding::token(number).is_some()
+            && let Some(s) = stat(binding.fs, &path)?
+            && single(s)
+            && s.size <= 32
+        {
+            let (file, data) = binding.fs.read(&path, 32)?;
+            if file == s && number.starts_with(&data) {
+                binding.fs.remove(&path, false)?;
+            }
+        } else if bytes
+            .strip_prefix(b"trial-")
+            .and_then(binding::token)
+            .is_some()
+        {
+            tidy_probe(binding.fs, &path, false)?;
+        } else if bytes
+            .strip_prefix(b"spell-")
+            .and_then(binding::token)
+            .is_some()
+        {
+            tidy_probe(binding.fs, &path, true)?;
         }
     }
     binding.fs.sync(dir, true)?;
     Ok(())
+}
+
+fn single(file: Stat) -> bool {
+    file.kind == Kind::File && file.ours && file.links == 1
+}
+
+// A killed attach or spelling check can leave its own scratch
+// directory. Recognise the whole set before removing any member.
+fn tidy_probe(fs: &impl Files, dir: &Path, spelling: bool) -> Result<()> {
+    if !stat(fs, dir)?.is_some_and(|s| s.kind == Kind::Directory && s.ours) {
+        return Ok(());
+    }
+    let names = fs.list(dir)?;
+    let limit = if spelling { 1 } else { 2 };
+    if names.len() > limit {
+        return Ok(());
+    }
+    for name in &names {
+        let path = dir.join(name);
+        let Some(entry) = stat(fs, &path)?.filter(|&s| single(s)) else {
+            return Ok(());
+        };
+        if spelling {
+            if entry.size != 0 {
+                return Ok(());
+            }
+        } else if !matches!(name.as_encoded_bytes(), b"one" | b"two" | b"moved")
+            || entry.size > 1
+            || !matches!(fs.read(&path, 1)?.1.as_slice(), b"" | b"A" | b"B")
+        {
+            return Ok(());
+        }
+    }
+    for name in names {
+        fs.remove(&dir.join(name), false)?;
+    }
+    fs.sync(dir, true)?;
+    match fs.remove(dir, true) {
+        Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(()),
+        result => Ok(result?),
+    }
 }

@@ -651,3 +651,109 @@ fn neither_file_time_can_be_a_nanosecond_too_young_to_reuse() {
         assert_eq!(reusable(fresh, Some(12_124)), Some(attributes(fresh)));
     }
 }
+
+#[test]
+fn tidy_preserves_unknown_directories_including_reserved_looking_names() {
+    let (_dir, mut writer, _) = fixture();
+    let fs = files();
+    let active = attach(&fs, &mut writer, Strategy::Exchange);
+    let root = fs.location().unwrap().join(NEW);
+    let mixed = format!("trial-{}", hex(&[3; 16]));
+    let stage = hex(&[4; 16]);
+    let spelling = format!("spell-{}", hex(&[5; 16]));
+    for name in ["extra", mixed.as_str(), &stage, &spelling] {
+        let dir = root.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("one"), b"A").unwrap();
+        std::fs::create_dir(dir.join("nested")).unwrap();
+        std::fs::write(dir.join("nested/save"), b"only copy").unwrap();
+    }
+    let stale = private(NEW, [6; 16]);
+    fs.create(&stale, b"unfinished", 0o600, None).unwrap();
+    tidy(&active, &writer).unwrap();
+    for name in ["extra", &mixed, &stage, &spelling] {
+        let dir = root.join(name);
+        assert_eq!(std::fs::read(dir.join("one")).unwrap(), b"A");
+        assert_eq!(
+            std::fs::read(dir.join("nested/save")).unwrap(),
+            b"only copy"
+        );
+    }
+    assert!(stat(&fs, &stale).unwrap().is_none());
+}
+
+#[test]
+fn tidy_does_not_take_an_unrecognised_file_or_a_name_of_an_open_write() {
+    let (_dir, mut writer, _) = fixture();
+    let fs = files();
+    let mut active = initial(&fs, &mut writer, Strategy::TwoRenames);
+    let staged = opened(&mut active, &mut writer);
+    let Some(Publish::Write { stage, .. }) = staged.snapshot.open else {
+        panic!()
+    };
+    let root = fs.location().unwrap().join(NEW);
+    let foreign = root.join("other.txt");
+    let extra = root.join(hex(&[0xaa; 16]).to_ascii_uppercase());
+    std::fs::write(&foreign, b"only copy").unwrap();
+    std::fs::write(&extra, b"lower case only").unwrap();
+    let run = root.join(format!("run-{}", hex(&[18; 16])));
+    std::fs::write(&run, &hex(&[18; 16])[..10]).unwrap();
+    let foreign_run = root.join(format!("run-{}", hex(&[21; 16])));
+    std::fs::write(&foreign_run, b"not a run").unwrap();
+    tidy(&active, &writer).unwrap();
+    assert_eq!(std::fs::read(&foreign_run).unwrap(), b"not a run");
+    assert_eq!(text(&fs, &private(NEW, stage)), AFTER);
+    assert_eq!(std::fs::read(&foreign).unwrap(), b"only copy");
+    assert_eq!(std::fs::read(&extra).unwrap(), b"lower case only");
+    assert!(!run.try_exists().unwrap());
+}
+
+#[test]
+fn tidy_leaves_links_and_unexpected_trial_bytes_untouched() {
+    let (_dir, mut writer, _) = fixture();
+    let fs = files();
+    let active = attach(&fs, &mut writer, Strategy::Exchange);
+    let root = fs.location().unwrap().join(NEW);
+    let other = fs.location().unwrap().join("other");
+    std::fs::write(&other, b"text").unwrap();
+    let alias = root.join(hex(&[11; 16]));
+    let hard = root.join(hex(&[12; 16]));
+    std::os::unix::fs::symlink(&other, &alias).unwrap();
+    std::fs::hard_link(&other, &hard).unwrap();
+    let dir = root.join(format!("trial-{}", hex(&[14; 16])));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("one"), b"not trial data").unwrap();
+    tidy(&active, &writer).unwrap();
+    assert_eq!(std::fs::read_link(alias).unwrap(), other);
+    assert_eq!(std::fs::read(hard).unwrap(), b"text");
+    assert_eq!(std::fs::read(dir.join("one")).unwrap(), b"not trial data");
+}
+
+#[test]
+fn tidy_leaves_foreign_content_alone_even_in_probe_directories() {
+    let (_dir, mut writer, _) = fixture();
+    let fs = files();
+    let active = attach(&fs, &mut writer, Strategy::Exchange);
+    let root = fs.location().unwrap().join(NEW);
+    let spelling = root.join(format!("spell-{}", hex(&[22; 16])));
+    let trial = root.join(format!("trial-{}", hex(&[23; 16])));
+    let filling = root.join(format!("trial-{}", hex(&[24; 16])));
+    for d in [&spelling, &trial, &filling] {
+        std::fs::create_dir(d).unwrap();
+    }
+    std::fs::write(spelling.join("目.md"), b"save").unwrap();
+    std::fs::write(trial.join("two"), b"X").unwrap();
+    std::fs::write(filling.join("moved"), b"B").unwrap();
+    let late = filling.join("late");
+    fs.at_transfer.replace(Some(Box::new(move || {
+        if !late.try_exists().unwrap() {
+            std::fs::write(&late, b"mine").unwrap();
+        }
+    })));
+    tidy(&active, &writer).unwrap();
+    fs.at_transfer.take();
+    assert_eq!(std::fs::read(spelling.join("目.md")).unwrap(), b"save");
+    assert_eq!(std::fs::read(trial.join("two")).unwrap(), b"X");
+    assert_eq!(std::fs::read(filling.join("late")).unwrap(), b"mine");
+    assert!(!filling.join("moved").try_exists().unwrap());
+}

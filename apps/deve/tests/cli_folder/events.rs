@@ -429,3 +429,41 @@ fn unreadable_markers_retry_without_a_choice_and_block_the_pending_publish() {
         stop(host);
     }
 }
+
+#[test]
+fn unknown_staging_names_survive_restart_and_do_not_block_a_publish() {
+    let f = prepared();
+    let host = root(&f);
+    scan(&f);
+    stop(host);
+    let staging = notes(&f).join(".deve/new");
+    let extra = staging.join("extra");
+    fs::create_dir(&extra).unwrap();
+    fs::write(extra.join("memo.md"), b"file of unknown origin").unwrap();
+    fs::write(staging.join("stray"), b"unrecognised file").unwrap();
+    let stray_link = staging.join("link");
+    std::os::unix::fs::symlink(&extra, &stray_link).unwrap();
+    let stage = staging.join("33221100332211003322110033221100");
+    fs::write(&stage, b"incomplete").unwrap();
+    let host = root(&f);
+    edit(&f, "/a.md", 0, 0, "change ");
+    scan(&f);
+    both(&f, "a.md", "change begin\nend\n");
+    assert!(!stage.try_exists().unwrap());
+    stop(host);
+    let host = root(&f);
+    ordinary_scan(&f);
+    both(&f, "a.md", "change begin\nend\n");
+    assert_eq!(
+        fs::read(extra.join("memo.md")).unwrap(),
+        b"file of unknown origin"
+    );
+    assert_eq!(
+        fs::read(staging.join("stray")).unwrap(),
+        b"unrecognised file"
+    );
+    assert_eq!(fs::read_link(stray_link).unwrap(), extra);
+    assert!(!status(&f).contains("FolderIo"));
+    authors(&f, "/a.md", 2, 0);
+    stop(host);
+}
