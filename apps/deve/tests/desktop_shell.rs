@@ -639,9 +639,56 @@ fn discard_after_backup_failure() {
         let home = f.base.path().join("client");
         common::mode(&home, 0o500);
         refuse(&mut s, "你好");
-        until(&mut s, |_, m| m.contains("Retrying the local backup")).await;
+        until(&mut s, |_, m| {
+            m.contains("Retrying the local backup") || m == "Saved"
+        })
+        .await;
+        assert!(read(&mut s).1.contains("Retrying the local backup"));
         assert!(!s.enabled(DiscardRefused));
         common::mode(&home, 0o700);
+        close(&mut s, t).await;
+    });
+}
+
+#[test]
+fn composition_exact_commit() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut a, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut a, "body").await;
+        let (mut s, t) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Mode(Mode::Split));
+        mark(&mut s, "字");
+        ime(&mut s, Call::Unmark);
+        assert_eq!(read(&mut s).0, "字body");
+        mark(&mut s, "a\nb");
+        s.handle(0, Event::Press(600., 55., 1, false));
+        assert_eq!(read(&mut s).0, "字a\nbbody");
+        assert!(read(&mut s).1.contains("Preview"));
+        assert!(!s.enabled(Paste));
+        close(&mut s, t).await;
+    });
+}
+
+#[test]
+fn put_has_own_undo() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut a, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut a, "body").await;
+        let (mut s, t) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        refuse(&mut s, "b");
+        s.handle(0, Event::Insert("a".into()));
+        s.handle(0, Event::Command(PutRefused));
+        assert_eq!(read(&mut s).0, "abbody");
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Command(Undo));
+        until(&mut s, |_, m| m == "Saved").await;
+        assert_eq!(read(&mut s).0, "abody");
         close(&mut s, t).await;
     });
 }
@@ -1384,10 +1431,13 @@ fn leave_after_a_failed_send_skips_the_wait_but_keeps_the_text() {
         s.handle(0, Event::Insert("word".into()));
         // The client now rejects Submit but accepts Backup. End the batch
         // before polling the terminal notification.
+        mark(&mut s, "ni");
         app.shutdown();
         s.handle(0, Event::Front(false));
         assert!(read(&mut s).1.contains("Not saved"));
         assert!(!s.enabled(Paste));
+        commit(&mut s, "你");
+        assert_eq!(s.refused().next(), Some("你"));
         s.handle(0, Event::Close);
         assert_eq!(s.next_wake(), Some(10000));
         assert_eq!(decision(&mut s, 0).await, Effect::Quit);
@@ -1445,6 +1495,7 @@ fn leave_warns_before_abandoning_an_undo_or_queued_redo() {
             }
             arrived.notified().await;
             if end {
+                refuse(&mut s, "留");
                 app.shutdown();
                 until(&mut s, |_, m| m.contains("ClientShutdown")).await;
                 assert!(read(&mut s).1.contains("Undo"), "{}", read(&mut s).1);
@@ -1452,6 +1503,11 @@ fn leave_warns_before_abandoning_an_undo_or_queued_redo() {
                 assert_eq!(read(&mut s).1, "Saving…");
             }
             s.handle(0, Event::Close);
+            if end {
+                // The delegate requested quit. Stay is synchronous here,
+                // but the application has not polled for its answer yet.
+                s.handle(0, Event::Command(CopyRefused));
+            }
             assert_eq!(decision(&mut s, 1000).await, Effect::Stay);
             assert!(read(&mut s).1.contains("Close again"));
             s.handle(1001, Event::Close);

@@ -83,6 +83,16 @@ impl Shell {
     /// Availability for both the menu and execution.
     pub fn enabled(&self, c: Command) -> bool {
         let Some(e) = &self.editor else { return false };
+        // Until the delegate gets its answer, no clipboard request may
+        // take the pending effect slot.
+        if matches!(self.effect, Some(Effect::Stay | Effect::Quit))
+            && matches!(
+                c,
+                Command::CopyRefused | Command::Copy | Command::Cut | Command::Paste
+            )
+        {
+            return false;
+        }
         match c {
             Command::CopyRefused => !self.input.refused.is_empty(),
             Command::DiscardRefused => {
