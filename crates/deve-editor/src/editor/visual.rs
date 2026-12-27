@@ -398,11 +398,14 @@ impl Editor {
             self.view.floor_grapheme(at)
         };
         let mut to = (head, place.affinity);
-        if extend && head != self.selection.head {
+        if extend {
             let offset = self.view.byte_of(head).expect("a place in this text").0;
+            let place = Place { offset, ..place };
             // The selection changes only by what is seen to change.
-            if looks_the_same(&layout, Place { offset, ..place }, from)? {
+            if looks_the_same(&layout, place, from)? {
                 to = (self.selection.head, from.affinity);
+            } else if is_at_anchor(&layout, place, selection.anchor)? {
+                to = (self.selection.anchor, selection.anchor.affinity);
             }
         }
         let (head, side) = to;
@@ -449,16 +452,14 @@ impl Editor {
         let (to, affinities) = match drag {
             Drag::Plain => {
                 let head = self.view.floor_grapheme(at);
+                let anchor = self.selection.anchor;
+                let side = selection.anchor.affinity;
                 if action == Pointer::Press {
                     (Selection::caret(head), (hit.affinity, hit.affinity))
+                } else if is_at_anchor(&layout, hit, selection.anchor)? {
+                    (Selection::caret(anchor), (side, side))
                 } else {
-                    (
-                        Selection {
-                            anchor: self.selection.anchor,
-                            head,
-                        },
-                        (selection.anchor.affinity, hit.affinity),
-                    )
+                    (Selection { anchor, head }, (side, hit.affinity))
                 }
             }
             Drag::Word(start) => {
@@ -631,6 +632,15 @@ fn looks_the_same(layout: &Layout<'_>, one: Place, other: Place) -> Result<bool,
         Ok((passage.places(end..end)[1], passage.at, caret.rect))
     };
     Ok(stop(one)? == stop(other)?)
+}
+
+/// Whether a head there would select nothing that is seen. If the anchor is not
+/// laid out, it is somewhere else.
+fn is_at_anchor(layout: &Layout<'_>, head: Place, anchor: Place) -> Result<bool, QueryError> {
+    match looks_the_same(layout, head, anchor) {
+        Err(QueryError::NotLaidOut(_)) => Ok(false),
+        result => result,
+    }
 }
 
 #[cfg(test)]
