@@ -383,3 +383,16 @@ fn a_claim_is_scoped_to_a_file_at_its_address() {
     let (_other, roots) = files.claim(b.repo, b.address).unwrap();
     assert_eq!(roots, [b]);
 }
+
+#[test]
+fn a_file_added_after_listing_is_included() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    let b = example();
+    write(&files, 1, &b);
+    let old = Names::list(files.path()).unwrap();
+    write(&files, 2, &b);
+    let page = files.overview_from(old).unwrap();
+    assert_eq!(page.documents[0].texts.len(), 2);
+    sizes(&page, &files);
+}
