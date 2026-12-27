@@ -46,7 +46,10 @@ impl Cut {
     /// Compare two complete in-process directories. Both reads are local:
     /// each receiver answer ends its transaction before the next expansion.
     pub fn compare(&self, receiver: &Cut) -> Result<Search> {
-        if self.reader.repo() != receiver.reader.repo() {
+        if self.reader.repo() != receiver.reader.repo()
+            || self.limits.slots != receiver.limits.slots
+            || self.limits.bytes != receiver.limits.bytes
+        {
             return Err(Error::Invalid);
         }
         let mut budget = self.limits.budget()?;
@@ -184,6 +187,9 @@ fn search(
     // height run and transient page subsets (not all live together).
     const ENTRY: usize = 1280;
     budget.charge(8192)?;
+    if heads > 256 {
+        budget.charge(65536)?;
+    }
     budget.charge(heads.saturating_mul(ENTRY))?;
     let masks = (heads > 256).then(|| (digests(source), digests(receiver)));
     let mut seen = Ids::new();

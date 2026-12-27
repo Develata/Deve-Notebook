@@ -84,9 +84,9 @@ fn byte_and_slot_bounds_charge_even_echoes() {
         .map(|s| s.bytes)
         .max()
         .unwrap();
-    let bound = |bytes| {
+    let bound = |store: &store::Store, bytes| {
         Cut::capture(
-            &s.reader(),
+            &store.reader(),
             Limits {
                 bytes,
                 ..Default::default()
@@ -95,10 +95,11 @@ fn byte_and_slot_bounds_charge_even_echoes() {
         .unwrap()
     };
     assert!(matches!(
-        bound(biggest - 1).plan(&receiver),
+        bound(&s, biggest - 1).plan(&bound(&r, biggest - 1)),
         Err(Error::Limit)
     ));
-    let source = bound(biggest);
+    let source = bound(&s, biggest);
+    let receiver = bound(&r, biggest);
     let exact = source
         .ordered(
             &receiver,
@@ -115,5 +116,5 @@ fn byte_and_slot_bounds_charge_even_echoes() {
         assert!(page.bytes <= biggest && !page.slots.is_empty());
         assert!(exact.requests(i).unwrap().is_empty());
     }
-    assert_eq!(source.plan(&capture(&r, 2)).unwrap().totals(), (0, 0));
+    assert_eq!(source.plan(&bound(&r, biggest)).unwrap().totals(), (0, 0));
 }

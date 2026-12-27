@@ -29,6 +29,7 @@ impl Cut {
         }
         let tip = source.at_cut(|v| v.delivery_position())?;
         let mut budget = self.limits.budget()?;
+        budget.charge(4096)?;
         let mut batch = Suffix {
             position: at,
             slots: Vec::new(),
@@ -69,7 +70,7 @@ impl Cut {
                     if !fits && batch.position != at {
                         break;
                     }
-                    if offer.bytes > self.limits.bytes || budget.charge(160).is_err() {
+                    if offer.bytes > self.limits.bytes || budget.charge(512).is_err() {
                         limit = true;
                         break;
                     }

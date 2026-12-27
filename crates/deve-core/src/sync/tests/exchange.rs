@@ -335,3 +335,57 @@ fn isolated_supported_head_and_local_hold() {
             .all(|(i, _)| retry.requests(i).unwrap().is_empty())
     );
 }
+
+#[test]
+fn rebuilt_cut_at_zero_and_overflowing_exceptions() {
+    let w = World::build();
+    let (dir, mut a) = create(Default::default());
+    put(&mut a, &w, &["g1", "c0", "t0"]);
+    let old = capture(&a, 256);
+    a.close().unwrap();
+    Store::recover_derived(dir.path(), repo("R1"), Default::default()).unwrap();
+    let a = open(&dir, &[]);
+    let fresh = capture(&a, 256);
+    assert_eq!(fresh.position.number, 0);
+    assert_ne!(old.position.generation, fresh.position.generation);
+    assert_eq!(old.heads, fresh.heads);
+    assert!(matches!(
+        old.suffix(&fresh.reader, old.position, &fresh.reader),
+        Err(Error::Reset)
+    ));
+
+    let (_other, mut b) = create(Default::default());
+    let mut ids = Vec::new();
+    for i in 0..257 {
+        let mut op = w.get("tX").op.clone();
+        op.intent = IntentId::from_u64(50_000 + i);
+        let (id, frame) = wire(&op);
+        ids.push((id, frame));
+    }
+    for chunk in ids.chunks(256) {
+        let responses = b
+            .deliver_batch(
+                &chunk.iter().map(|(_, f)| f.as_slice()).collect::<Vec<_>>(),
+                &|| None,
+            )
+            .unwrap();
+        assert!(responses.iter().all(|r| *r == Response::New(State::Parked)));
+    }
+    let pending = capture(&b, 256);
+    assert_eq!(pending.pending.as_ref().unwrap().len(), 257);
+    assert!(pending.heads.is_empty());
+    assert_eq!(
+        send(fresh.plan(&pending).unwrap(), &mut b).head_gap,
+        Some(false)
+    );
+    let wide = capture(&b, 256);
+    assert_eq!(wide.heads.len(), 259);
+    assert_eq!(wide.compare(&wide).unwrap().sent_heads, 0);
+    let search = wide.compare(&fresh).unwrap();
+    assert_eq!(search.sent_heads, 257);
+    // The FIFO can expand t0 outright. Its dependency is an equal tree
+    // head, so t0 itself remains an unprobed extra in D.
+    assert_eq!(search.residual.len(), 258);
+    assert_eq!(search.residual[0].1, w.id("t0"));
+    assert_eq!(search.probes, 0);
+}

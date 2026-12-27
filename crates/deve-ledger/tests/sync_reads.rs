@@ -10,7 +10,7 @@ mod group_f;
 
 use deve_ledger::{
     State,
-    store::{Limits, Options, Store},
+    store::{Limits, Options, Reader, Store},
 };
 use deve_model::{Frontier, IntentId, Target};
 use harness::{Rng, descriptor, frame, signed};
@@ -104,13 +104,16 @@ fn raw_rows_and_prefix_match_scan() {
         );
         reader
             .at_cut(|cut| {
+                Reader::take_sync_row_reads();
                 assert_eq!(cut.delivery_position()?, tip.position());
+                assert_eq!(Reader::take_sync_row_reads(), 4);
                 let mut actual = Vec::new();
                 cut.visit_raw_heads(|t, b, id| {
                     actual.push((t, b, id));
                     Ok(true)
                 })?;
                 assert_eq!(actual.len(), raw.len());
+                assert_eq!(Reader::take_sync_row_reads(), raw.len());
                 for r in &raw {
                     assert!(actual.contains(r));
                 }
@@ -120,6 +123,7 @@ fn raw_rows_and_prefix_match_scan() {
                     Ok(false)
                 })?;
                 assert_eq!(visited, 1);
+                assert_eq!(Reader::take_sync_row_reads(), 1);
                 let mut order = Vec::new();
                 cut.visit_history(Target::Repository, None, |h, id| {
                     order.push((h, id));
@@ -132,6 +136,7 @@ fn raw_rows_and_prefix_match_scan() {
                         ids.push(id);
                         true
                     })?;
+                    assert_eq!(Reader::take_sync_row_reads(), ids.len());
                     assert_eq!(ids, &pending[..pending.len().min(cap + 1)]);
                 }
                 let cover: Frontier = raw
@@ -145,6 +150,10 @@ fn raw_rows_and_prefix_match_scan() {
                     assert_eq!(cut.record_state(s.id)?, state);
                     assert_eq!(cut.admitted_height(s.id)?, heights.get(&s.id).copied());
                     assert_eq!(cut.original(s.id, |raw| raw == f)?, state.map(|_| true));
+                    assert_eq!(
+                        Reader::take_sync_row_reads(),
+                        3 + usize::from(state.is_some()) + usize::from(admitted(s.id))
+                    );
                     assert_eq!(query.contains(s.id)?, admitted(s.id).then_some(true));
                 }
                 let work = query.work();

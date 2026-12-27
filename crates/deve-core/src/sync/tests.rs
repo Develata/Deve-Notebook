@@ -65,15 +65,27 @@ fn append_between_heads_and_position() {
     let (_other, r) = create(Default::default());
     put(&mut s, &w, &["g1", "c0"]);
     let reader = s.reader();
-    let cut = Cut::capture_with(
-        &reader,
-        Limits {
-            slots: 1,
-            ..Default::default()
-        },
-        || put(&mut s, &w, &["tX", "t0"]),
-    )
-    .unwrap();
+    let cut = std::thread::scope(|scope| {
+        let (ready, paused) = std::sync::mpsc::sync_channel(0);
+        let (resume, wait) = std::sync::mpsc::sync_channel(0);
+        let worker = scope.spawn(|| {
+            Cut::capture_with(
+                &reader,
+                Limits {
+                    slots: 1,
+                    ..Default::default()
+                },
+                move || {
+                    ready.send(()).unwrap();
+                    wait.recv().unwrap();
+                },
+            )
+        });
+        paused.recv().unwrap();
+        put(&mut s, &w, &["tX", "t0"]);
+        resume.send(()).unwrap();
+        worker.join().unwrap().unwrap()
+    });
     assert!(cut.contains(w.id("c0")).unwrap());
     assert!(!cut.contains(w.id("t0")).unwrap());
     assert_eq!(cut.position.number, 1);
@@ -170,3 +182,13 @@ fn eviction_and_store_failure_are_not_absence() {
 }
 
 mod exchange;
+
+#[test]
+fn unequal_page_profiles_cannot_start() {
+    let (_da, a) = create(Default::default());
+    let (_db, b) = create(Default::default());
+    assert!(matches!(
+        capture(&a, 2).plan(&capture(&b, 1)),
+        Err(Error::Invalid)
+    ));
+}

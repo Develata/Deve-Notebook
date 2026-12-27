@@ -118,7 +118,7 @@ impl Cut {
     }
 }
 
-fn choose<'a>(
+pub(super) fn choose<'a>(
     hit: Option<bool>,
     exceptions: Option<&[OpId]>,
     marked: &mut BTreeSet<OpId>,

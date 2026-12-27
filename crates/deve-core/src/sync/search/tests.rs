@@ -96,7 +96,33 @@ fn all_four_vertex_dags_and_record_subsets() {
                     a.insert(id);
                 }
             }
-            run(&graph, heads.clone(), &a);
+            let s = run(&graph, heads.clone(), &a);
+            let records: Ids = graph
+                .keys()
+                .rev()
+                .enumerate()
+                .filter_map(|(i, id)| (mask & (1 << i) != 0).then_some(*id))
+                .collect();
+            let exceptions = records.difference(&a).copied().collect::<Vec<_>>();
+            for hits in 0..16 {
+                let mut marked = Ids::new();
+                let mut end = records.clone();
+                for (_, id) in s.residual.iter().rev() {
+                    let bit = u64::from_be_bytes(id.0[24..].try_into().unwrap()) - 1;
+                    let mode = plan::choose(
+                        Some(hits & (1 << bit) != 0),
+                        Some(&exceptions),
+                        &mut marked,
+                        *id,
+                        graph[id].iter(),
+                    );
+                    if mode == Mode::Direct || !end.contains(id) {
+                        assert!(graph[id].iter().all(|d| end.contains(d)));
+                        end.insert(*id);
+                    }
+                }
+                assert_eq!(end.len(), 4);
+            }
         }
     }
 }
