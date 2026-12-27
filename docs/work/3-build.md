@@ -281,3 +281,9 @@ Two product tests timed out waiting for the thread to exit, then failed again se
 A rejection unknown to the builder kept its name inside core, but reached a waiting scan as `FolderIo`. The peer also rejected a signer's actual refusal for that call. The command now carries the same code as a write that fails for this reason. As with other builder defects, the name from the ledger stays in the core error and the existing wire detail is empty. Only writes through the host can report a builder defect. Among folder calls, only the scan can directly report an error signing an op. The grant check at attach can also report a missing clock.
 
 Both boundary tests failed first. Confusing the two signing failures and allowing the client to accept a signing error for a read broke the two tests again. After restoring both files, the twenty related checks passed.
+
+### A scan breaks quiet when the file disappears
+
+A missing file could reappear with the previous inode, length and coarse timestamps. An earlier observation still supplied two seconds of quiet. The folder also kept typing clocks after a document left the live tree. At the end of a complete scan, retain clocks only for live edits and observed files. A retry skipped by backoff keeps its evidence of quiet unless the public path was missing. A displaced file and the public file have independent intervals.
+
+Both cases failed before the change. The six pace tests passed. Retaining stale timers broke three cases. Resetting quiet during backoff broke one. The sources were restored and compared. Thirty ordinary core checks and 18 product cases passed. One long walk was left ignored.

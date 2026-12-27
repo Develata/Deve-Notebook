@@ -56,6 +56,7 @@ impl<F: Files, W: Writer> Cycle<'_, '_, F, W> {
             })
             .collect();
         self.plan.pace.wake = None;
+        self.plan.pace.begin_pass();
         let waiting = std::mem::take(&mut self.plan.waiting);
         let now = self.time.now;
         self.plan.revisit = report.deferred || report.revisit;
@@ -189,6 +190,9 @@ impl<F: Files, W: Writer> Cycle<'_, '_, F, W> {
             }
             !report.problems.contains_key(id)
         });
+        self.plan
+            .pace
+            .finish_pass(&live, &retrying, &report.missing);
         self.plan.last_scan = self.time.wall;
         Ok(())
     }

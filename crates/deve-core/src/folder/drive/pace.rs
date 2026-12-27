@@ -1,7 +1,6 @@
 //! Monotone milliseconds for deadlines. The wall clock is used only
 //! for facts which must survive a restart, such as an old file's age.
 use super::*;
-use std::collections::btree_map::Entry;
 
 const QUIET: u64 = 2_000;
 const MAX_DELAY: u64 = 30_000;
@@ -15,6 +14,7 @@ struct Changed {
 struct Seen {
     stat: Stat,
     at: u64,
+    observed: bool,
 }
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Blocked {
@@ -108,20 +108,51 @@ impl Pace {
         self.blocked.remove(&doc);
     }
 
+    pub fn begin_pass(&mut self) {
+        for seen in self.seen.values_mut() {
+            seen.observed = false;
+        }
+    }
+
+    pub fn finish_pass(
+        &mut self,
+        live: &BTreeSet<NodeId>,
+        retrying: &BTreeSet<NodeId>,
+        missing: &BTreeSet<NodeId>,
+    ) {
+        self.typing.retain(|id, _| live.contains(id));
+        // A document in backoff was deliberately skipped. Otherwise
+        // quiet cannot extend across an absence or an intervening
+        // scan that found the expected contents again.
+        self.seen.retain(|(id, old), seen| {
+            seen.observed || (retrying.contains(id) && (old.is_some() || !missing.contains(id)))
+        });
+    }
+
     pub fn quiet(&mut self, doc: NodeId, old: Option<Token>, stat: Stat, now: u64) -> Duration {
-        let seen = match self.seen.entry((doc, old)) {
-            Entry::Vacant(new) => new.insert(Seen { stat, at: now }),
-            Entry::Occupied(entry) => entry.into_mut(),
-        };
+        let seen = self.seen.entry((doc, old)).or_insert(Seen {
+            stat,
+            at: now,
+            observed: true,
+        });
+        seen.observed = true;
         if seen.stat != stat {
-            *seen = Seen { stat, at: now };
+            seen.stat = stat;
+            seen.at = now;
         }
         Duration::from_millis(now.saturating_sub(seen.at))
     }
 
     // A hash mismatch breaks quiet even within one timestamp tick.
     pub fn disturbed(&mut self, doc: NodeId, stat: Stat, now: u64) {
-        self.seen.insert((doc, None), Seen { stat, at: now });
+        self.seen.insert(
+            (doc, None),
+            Seen {
+                stat,
+                at: now,
+                observed: true,
+            },
+        );
     }
 
     pub fn settled(&mut self, doc: NodeId, old: Option<Token>) {
@@ -132,6 +163,94 @@ impl Pace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn cycle(
+        plan: &mut Schedule,
+        bound: &mut Bound<'_, impl Files>,
+        writer: &mut impl Writer,
+        now: u64,
+    ) {
+        let store = bound.fs.location().unwrap();
+        cycle::Cycle {
+            bound,
+            writer,
+            store: &store,
+            time: Clock {
+                now,
+                wall: Some(now),
+            },
+            plan,
+            full: true,
+            force: true,
+            paths: &BTreeSet::new(),
+        }
+        .run()
+        .unwrap();
+    }
+
+    #[test]
+    fn a_missing_file_cannot_keep_its_previous_quiet_interval() {
+        use crate::folder::{files::faults::Faults, tests::fixture};
+        let (_dir, mut writer, _) = fixture();
+        let folder = Faults::new();
+        let mut bound = Bound::attach(&folder, &mut writer, |_| {}).unwrap();
+        let mut plan = Schedule::default();
+        let path = Path::new("outside.md");
+        let file = folder.location().unwrap().join(path);
+        std::fs::write(&file, b"first save").unwrap();
+        let original = folder.stat(path).unwrap();
+        cycle(&mut plan, &mut bound, &mut writer, 1_000);
+        let node = *plan.waiting.keys().next().unwrap();
+        assert!(plan.pace.seen.contains_key(&(node, None)));
+        std::fs::remove_file(file).unwrap();
+        cycle(&mut plan, &mut bound, &mut writer, 1_500);
+        // A coarse clock can return the very same attributes after
+        // the editor puts a renamed file back in its old place.
+        assert_eq!(plan.pace.quiet(node, None, original, 3_000), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_finished_scan_releases_the_clocks_of_departed_notes() {
+        use crate::folder::{files::faults::Faults, tests::fixture};
+        let (_dir, mut writer, _) = fixture();
+        let folder = Faults::new();
+        let mut bound = Bound::attach(&folder, &mut writer, |_| {}).unwrap();
+        let mut plan = Schedule::default();
+        let seen = folder.stat(Path::new("")).unwrap();
+        for x in 1..=100 {
+            let id = NodeId::from_u64(x);
+            plan.pace.edit(id, 1_000);
+            plan.pace.quiet(id, Some([7; 16]), seen, 1_000);
+        }
+        cycle(&mut plan, &mut bound, &mut writer, 3_000);
+        assert!(plan.pace.typing.is_empty());
+        assert!(plan.pace.seen.is_empty());
+    }
+
+    #[test]
+    fn a_skipped_retry_preserves_quiet_but_a_missing_path_does_not() {
+        use crate::folder::files::faults::Faults;
+        let seen = Faults::new().stat(Path::new("")).unwrap();
+        let id = NodeId::from_u64(1);
+        let mut pace = Pace::default();
+        let notes = BTreeSet::from([id]);
+        let old = Some([1; 16]);
+        for file in [None, old] {
+            pace.quiet(id, file, seen, 0);
+        }
+        let empty = BTreeSet::new();
+        for (missing, expected) in [(&empty, Duration::from_secs(2)), (&notes, Duration::ZERO)] {
+            pace.begin_pass();
+            pace.finish_pass(&notes, &notes, missing);
+            assert_eq!(pace.quiet(id, None, seen, 2_000), expected);
+            assert_eq!(pace.quiet(id, old, seen, 2_000), Duration::from_secs(2));
+        }
+        pace.begin_pass();
+        pace.disturbed(id, seen, 3_000);
+        pace.finish_pass(&notes, &empty, &empty);
+        assert_eq!(pace.quiet(id, None, seen, 4_000), Duration::from_secs(1));
+        assert_eq!(pace.quiet(id, old, seen, 4_000), Duration::ZERO);
+    }
+
     #[test]
     fn one_continuous_edit_cannot_postpone_publication_past_thirty_seconds() {
         let mut clock = Pace::default();
