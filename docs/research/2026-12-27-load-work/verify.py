@@ -91,8 +91,11 @@ def candidates(ev, defect=None):
     """The sweep on the whole graph, and on each version a text load needs."""
     n = len(ev)
     _, on, times = L.definition(ev)
-    effective, undone, _ = L.sweep(ev, range(n), defect)
+    effective, undone, units = L.sweep(ev, range(n), defect)
     need(effective == {c for c in on if on[c]} and undone == set(times), "sweep: tree")
+    keys = len({ev[u][3] for u in effective if ev[u][1] == "U"})
+    links, listed = sum(len(e[2]) for e in ev), sum(len(ev[r][4]) for r in effective)
+    need(units == n + listed + keys + (n+links)*-(-keys//64) or defect, "sweep: units")
     if n < 40:
         swept_text(ev, check=True)
 
@@ -124,7 +127,8 @@ def swept_text(ev, check=False, defect=None):
     n, edges = len(ev), sum(len(e[2]) for e in ev)
     listed = sum(len(e[4]) for e in ev)
     batches = -(-len({e[3] for e in ev if e[1] == "U"})//64)
-    need(work["units"] <= 2*n*((n+edges)*batches + listed), "bound: swept text")
+    price = n + listed + len({e[3] for e in ev if e[1] == "U"}) + (n+edges)*batches
+    need(work["units"] <= 2*n*price, "bound: swept text")
     need(work["shifts"] <= n*(n-1)//2, "bound: one walker")
     return work
 
@@ -303,7 +307,11 @@ def closed(k, b, d, rounds=True):
 
 
 def costs(k):
-    """(name, proved degree in k, value) at one size, limits 3, covers of 4."""
+    """(name, proved degree in k, value) at one size.
+
+    Covers of 4 with a list limit of 3, not the product's 64: small sizes show
+    the degree. With the product's limit such a cover costs no link at all.
+    """
     def text(h):
         return M.Text(M.Covers(M.Graph(h), True, 3)).cost
 
@@ -343,6 +351,12 @@ def fit(sample, sizes):
 def growth():
     fit(costs, (8, 16, 32))
     fit(kept_nested, (6, 12, 24))
+    print("covers of 65 ops, the product's limit of 64: links today, units by sweeps")
+    for k in (8, 16, 32):
+        h = H.nested(k)
+        x = M.Text(M.Covers(M.Graph(h), True)).cost
+        need(x["visits"] == closed(k, 65, 0), "closed form: text V")
+        print(f"  k={k}: n {len(h)}, {x['visits']} links, {swept_text(L.plain(h))['units']} units")
     print("local slope of the exact text V from k to 2k, covers of 65:")
     for name, dense in (("sparse, limit 5", 0), ("dense, limit 6", 1)):
         slope = lambda k: log(closed(2*k, 65, dense*(4*k*k+4*k-1)) /
@@ -373,6 +387,11 @@ def controls():
     def form(k, rounds):
         x = M.Text(M.Covers(M.Graph(H.nested(k)), True)).cost
         need(x["visits"] == closed(k, 65, 0, rounds), "closed form: text V")
+
+    def plain_form(k, extra):
+        x = M.Text(M.Covers(M.Graph(H.nested(k, 65, 0, 0)), True)).cost
+        s = k + k*(k+1)//2
+        need(x["visits"] == (65+k)*((k+2)*s + extra), "closed form: text V, no rounds")
 
     def budget(equal):
         need(limits()[0] == equal, "limit: a budget is the same in every order")
@@ -410,6 +429,8 @@ def controls():
          lambda: budget(False), lambda: budget(True)),
         ("a list of IDs fixed in advance is called symmetric", "limit: a fixed list treats siblings alike",
          lambda: allowlist(False), lambda: allowlist(True)),
+        ("the formula without rounds keeps the reads of the rounds", "closed form: text V, no rounds",
+         lambda: plain_form(2, 0), lambda: plain_form(2, 8)),
     ]
     for name, check, sound, broken in table:
         sound()

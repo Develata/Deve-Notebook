@@ -47,10 +47,11 @@ def sweep(events, inside, defect=None):
     `inside` is a version in ascending order. Effective controls first, listers
     before targets. Then one pass per 64 keys of effective undos, children
     before parents: a mark on v says that an effective undo of that key has v
-    in its past. Returns both sets and the units spent, one for each event,
-    parent edge and target handled.
+    in its past. Returns both sets and the units spent: one for each event of
+    the first scan, target and key, and in each pass for each event and link.
+    The key of an op or undo is a number at hand, and so is each target list.
     """
-    effective, off, undone, units = set(), set(), set(), 0
+    effective, off, undone, units = set(), set(), set(), len(inside)
     for v in reversed(inside):
         if events[v][1] in "UR" and v not in off:
             effective.add(v)
@@ -61,6 +62,7 @@ def sweep(events, inside, defect=None):
              and (v in effective or defect == "every undo counts")]
     keys = list(dict.fromkeys(events[u][3] for u in undos))
     undos = set(undos)
+    units += len(keys)
     for at in range(0, len(keys), 64):
         bit = {key: 1 << j for j, key in enumerate(keys[at:at+64])}
         mark = dict.fromkeys(inside, 0)
@@ -379,9 +381,9 @@ class Text:
         self.n["moves"] += 1
         self.n["retreats"] += len(retreat)
         self.n["advances"] += len(advance)
+        self.n["deletes_moved"] += sum(self.ev[i][1] == "D" for i in retreat + advance)
         w.prepare = list(to)
 
-        self.n["deletes_moved"] += sum(self.ev[i][1] == "D" for i in retreat + advance)
     def shift(self, w, i, forward):
         need(w.pc[i-w.base] == 0, "walker shift: moving op is not free")
         if self.ev[i][1] in "UR":

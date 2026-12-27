@@ -12,17 +12,19 @@ hypothesis it starts from is not.
 1. **The earlier counts are right** [C, M]. A second model that shares no code with the first, and the Rust kernels
    themselves, give the same counters on all 918 loads: 5,427 covers, 17,532 pairs.
 2. **Today's worst case** [P]. A text load follows up to order `n⁴E` stored parent links, and a family reaches that
-   order with covers of 65 ops, for every `E` from `n` to `n²`. Measured by the size of the signed input this is
-   degree 5. A tree load is at most quadratic in the input.
+   order with covers of 65 ops, for `E` of every order from `n` to `n²`. Measured by the size of the signed input this
+   is degree 5. A tree load is at most quadratic in the input.
 3. **Undo is not the only cause** [P, M]. A text without any undo already costs order `n³` walker moves and, with
    sibling deletes, order `n⁴` visits to ranges. `m` concurrent deletes of `m` separate characters can hold about
    `12.8 m²` bytes. A limit on undo misses all three.
 4. **No load can be near linear in general** [P, conditional]. The final text alone needs `(n+E)^(2−o(1))` steps under
    the orthogonal vectors conjecture, without any undo. So the aim is a load near quadratic at worst, not a linear
    one.
-5. **That is reachable** [P]. One backward pass over the graph per 64 undone intents tells which moves are undone,
-   without covers, counts or index questions. The tree then loads in `O((n+E)·⌈s/64⌉ + g)`, sorting and placement
-   apart. With one kept walker the text needs order `n·((n+E)·⌈s/64⌉ + g)`.
+5. **For undo that is reachable** [P]. One backward pass over the graph per 64 undone intents tells which ops are
+   undone, without covers, counts or index questions about covers. One more per 64 undos gives back all that a load
+   stores today. So a tree loads in order `n + g + (n+E)·⌈U/64⌉`, sorting and placement apart. With one kept walker
+   the undo part of a text needs order `n` times the first pass. The deletes of a text are not covered by this: they
+   can still need cubic work (§4.2).
 6. **No admission limit of the natural kind can bound a load** [P]: one that never retracts, gives the same answer in
    every arrival order, and treats alike ops that differ only in ID and own intent. A rule outside that class can,
    such as a fixed list of IDs, or a budget that depends on arrival (§5.1).
@@ -115,9 +117,9 @@ as parents; `k` inserts in turn on the tips of `z` and `r_k`; `k` rounds of an i
 with parent `a`, which are the next two tips. Put `d = w² + 2w − 1`, or 0 for `w = 0`. Then `n = b + 6k + 1 + 2w`, `E
 = b + 8k − 2 + d`, `c = bk`.
 
-**Theorem 4 [P].** `V ≥ (b+k+d)·k⁴/2`. For `b = 65` and `w` from 0 to `k` this is of order `n⁴E` for every `E` from
-`n` to `n²`: degree 5 in `n` for `E = Θ(n)`, degree 6 for `E = Θ(n²)`. In `σ` the case `w = 0` has degree 5 and `w =
-k` only 3.
+**Theorem 4 [P].** `V ≥ (b+k+d)·k⁴/2`. For `b = 65` and `w = ⌊k^(α/2)⌋` with `1 ≤ α ≤ 2` the history has `n = Θ(k)`,
+`E = Θ(n^α)` and `V = Θ(n⁴E)`: degree 5 in `n` for `α = 1`, degree 6 for `α = 2`. In `σ` the case `w = 0` has degree 5
+and `w = k` only 3.
 
 *Proof.* (i) *Each read costs `b+k+d` links.* Every cover is the `b` inserts of the chain. The key's first op is `z`,
 so no cover is a prefix and each read walks. From `p` down to `a` it pops one link per chain event, so `b + k`. The
@@ -140,8 +142,14 @@ The exact counts [P, C]: with `δ = k mod 2` and `B = k(2k+1+δ)`,
 
     reads R = (k+2+B)·S + 2k²,  V = (b+k+d)·R,  L = b(R+2k) + k²(k+2+B).
 
-Without the rounds, `B = 0` and one power is lost. With `b` of order `k`, `L` has degree 5 as well. The Rust kernels
-give these numbers [M].
+Without the rounds there is no rebuild: `R = (k+2)·S`, so 20 reads at `k = 2`, and one power is lost. With `b` of
+order `k`, `L` has degree 5 as well. The Rust kernels give these numbers [M]. They are integers without a bound; the
+kernel's counters saturate and came nowhere near that.
+
+*Range.* The layers need a fan-in of `w`. Bodies stop at 32,768 parents, so for `n → ∞` in the real format `E = O(n)`
+and the degree is 5. The degree 6 describes sizes up to `w = 32,768`. A cover needs more than 64 ops to be walked in a
+text, more than 8 in a tree. Rows below with `b = 4` lower both limits to 3, so that small sizes show the degree. In
+the product such a cover costs no link at all.
 
 **The 15.9 s of the study** [P, C for the counts]. The text fork of 12,000 inserts and 12,000 sibling undos has `V =
 0` and `Q = 11,999`. Its cost is `L = (3u−1)m = 431,988,000` and `(2u−1)m = 287,988,000` flips in the prepare version.
@@ -152,7 +160,8 @@ No time was attributed to a loop.
 **Theorem 5 [P, M].** Drop all controls from the family. The rebuilds alone shift at least `k³` events, so the bound
 of order `n³` on shifts is reached.
 
-*Proof.* As (iii), with a chain of `k` inserts on one side. Each alternation retreats or advances that chain. ∎
+*Proof.* The inserts that hung on `r_k` now hang on `p`, the tip of the chain of `k` inserts. Then as (iii): each
+alternation retreats or advances that chain. ∎
 Measured on the kernel: 18,281, 141,265, 1,110,945 and 8,812,353 shifts at 66, 130, 258 and 514 events.
 
 **Theorem 13 [P, C, M].** Let `ρ` be the number of character ranges stored for all deletes. Today a text visits order
@@ -264,12 +273,19 @@ For 64 keys at a time keep one word per event. Go through the events backwards. 
 in the batch and its word has that key's bit, `v` is undone. If `v` is an effective undo, set the bit of its key. Then
 OR the word into each parent's. Before this, find the effective controls by one pass backwards over the target lists.
 
-**Theorem 9 [P, C].** This finds the undone ops in `(n+E)·⌈s/64⌉ + g` units and `8n` bytes beside one bit per event,
-with no index question and no cover.
+**Theorem 9 [P, C].** This finds the undone ops in `n + g + s + (n+E)·⌈s/64⌉` units, with no index question and no
+cover. Its scratch space is `8n` bytes for the words, which each batch clears, and two bits per event.
 
 *Proof.* When `v` is read all its children are done. By induction its word has bit `K` iff some effective undo of `K`
 has `v` in its past: such an undo is a child of `v` or lies above one. For a primary of `K` this is the definition of
-undone. Each batch reads each event and each link once. ∎
+undone. The first scan reads each event and each listed target once and collects the `s` keys; it runs also when there
+is no undo. Each batch reads each event and each link once. ∎
+
+*Assumed:* events are numbered in order of arrival, with parents and targets as numbers, and each primary and undo has
+the number of its key at hand. Neither store has all of this. The text store numbers events, but keeps no key for a
+stored undo: read it off the newest op of its cover, one step each. The tree names events by ID in ordered maps, so a
+load would number them as they come: `n + E + g` map lookups in place of units, and 4 bytes for each of them until the
+load ends. The same holds for Theorem 12.
 
 An OR may count a path twice without harm. A sum may not, which is where Theorem 6 bites.
 
@@ -279,7 +295,8 @@ Three changes, each proved apart.
 
 1. **Keep the walker.** Once more events have been replayed than have arrived, rebuild once more from the empty
    version and do not drop the walker until the load ends. Replay was at most `2n` by then and grows by `n` at most,
-   so shifts are of order `n²` [P, C]. I expect no ordinary load to get there [J].
+   so shifts are of order `n²` [P, C]. The fast path for an op on top of everything is off from then on, since it
+   would leave the walker behind. I expect no ordinary load to get there [J].
 2. **Sweep in place of the cascade.** When a move shifts a control, or a control arrives, find the undone ops of the
    wanted version by §4.1. Then *show* what is undone now and not there, *shift* the ops, and *hide* what is undone
    there and not now, in this order.
@@ -289,7 +306,7 @@ Three changes, each proved apart.
    the allowance, stop, drop all counts, and sweep from there on (Theorem 14).
 
 **Theorem 10 [P, C].** With one walker from the empty version and change 2, a text load takes at most
-`2n·((n+E)·⌈s/64⌉ + g)` units, `2n²` flips and `n²/2` shifts. With change 1 in its place all keep their order.
+`2n·(n + g + s + (n+E)·⌈s/64⌉)` units, `2n²` flips and `n²/2` shifts. With change 1 in its place all keep their order.
 
 *Proof.* First the order. Let the walker stand at the version `P` and be wanted at `W`, both closed under parents,
 with undone sets `U_P ⊆ P` and `U_W ⊆ W`. The walker cannot shift an undone op, retreat a character that a live delete
@@ -328,8 +345,10 @@ before the shift, on the way back, hides an `x` that is absent [C, controls]. Th
 of both versions after every event, on 150 histories with deletes and reverts.
 
 For few keys and `E = O(n)` Theorem 10 is quadratic, which Theorem 7 says is right up to `n^(o(1))`. On the family of
-§2.3 the units fall from degree 5 to 2 for `w = 0` and from 6 to 3 for `w = k`. At `k = 32`, `b = 4`: 42,691,968 links
-today against 34,635 units, and 1,331,752,224 against 234,909 [C].
+§2.3 the units fall from degree 5 to 2 for `w = 0` and from 6 to 3 for `w = k`. With the product's limit of 64 and
+covers of 65 ops, `w = 0`: 478,296, 6,763,824 and 115,031,136 links today at `k` = 8, 16, 32, against 11,234, 28,754
+and 81,650 units [C]. A unit there is an event, a link, a key or a target, so the two columns are not the same
+operation.
 
 **What this leaves: the ranges of deletes.** Theorem 10 counts shifts, not the ranges that a shifted delete visits.
 With a kept walker those are at most order `nρ`, and the family of Theorem 13 still needs `m³`. If deletes with the
