@@ -28,8 +28,9 @@ hypothesis it starts from is not.
 6. **No admission limit of the natural kind can bound a load** [P]: one that never retracts, gives the same answer in
    every arrival order, and treats alike ops that differ only in ID and own intent. A rule outside that class can,
    such as a fixed list of IDs, or a budget that depends on arrival (§5.1).
-7. **Recommended:** no limit on ops, a cheaper load, trees first, that can pause, and a local stop at a memory budget
-   (§5, policy A). The three questions for the owner are in §5.3.
+7. **Recommended:** no limit on ops, a cheaper load of trees that can pause, a local stop at a memory budget, and a
+   metered trial before a server takes others' ops (§5, policies A and C). No sizes tell beforehand that a target will
+   load. The questions for the owner are in §5.3.
 
 ## 1. Definitions, cost model, hypotheses
 
@@ -82,8 +83,13 @@ In `σ` both are at most quadratic. Siblings reach it for `Q` (`m` moves, `u` si
 144,011,999 for the study's 12,000 by 12,000). The family of §2.3 reaches it for `V`: `(b+k+d)·⌊k/2⌋`. With `E` of
 order `n²` that is degree 3 in `n`.
 
-Work outside these units: a creation chain of depth `n` makes placement quadratic without any undo (`is_ancestor`
-climbs), and inserting listers by ID shifts up to `g` times the number of `Revert`s, `k²(k−1)/2` in a family of `k`
+**Placement is outside these units, and alone it can be quadratic** [P, from the code]. Let each of `n` events in a
+chain create a node. If each node is created under the one before, `is_ancestor` climbs `i` steps for the `i`-th:
+order `n²`. If all are created under the root it climbs one each: order `n`. Both histories have the same `n`, `E`, `g
+= 0` and `U = 0`. So the sizes give the worst case and no more: two trees of the same sizes can differ by a factor of
+order `n`. Nor need a tree fit: the IDs of 17 million nodes, at 32 bytes each, already pass 512 MB.
+
+Also outside: inserting listers by ID shifts up to `g` times the number of `Revert`s, `k²(k−1)/2` in a family of `k`
 undos and `k` full `Revert`s [C]. A start loads the tree twice (the judging tree in `open`, the view on first need),
 and a refused trial once more [P, from the code].
 
@@ -375,23 +381,25 @@ three roots have `2n − E = 6`, and with their join 5.
 
 ### 5.2 Three policies
 
-**A. No limit, a cheaper load that can pause.** §4, first the tree. The load runs in steps of one event and its links,
-holds one cut, and publishes nothing until done. Pausing without §4 does not work: in §2.3 the last single
-`apply_admitted` call alone follows order `k⁴` links at `w = 0` [P, by (i) to (iii) for one round]. What A bounds, by
-part:
+**A. No limit, a cheaper load that can pause.** §4, for trees. The load runs in steps of one event and its links,
+holds one cut, and publishes nothing until done. What is known, by part:
 
-| Part | Time | Memory | Needs shared ranges (Q3)? |
-|---|---|---|---|
-| Tree | `(6n+E)·⌈U/64⌉ + n + 2g`, beside placement | order `n + E + g` | no, it has none |
-| Text, undo | order `n` times Theorem 9 | order `n + E + g` | no |
-| Text, deletes | order `nρ`, cubic at worst; `nρ' + n²` if shared | `ρ`, or `ρ'` if shared: quadratic at worst either way | yes, for siblings that delete the same text. It is not enough for all |
+| Part | Time | Memory |
+|---|---|---|
+| A tree's undo state | with the pass, Theorem 12: quadratic at worst, over 64 | order `n + E + g` |
+| A tree's placement | quadratic at worst, whatever the sizes say (§2.1) | order `n`, which can exceed a server |
+| A text | nothing below §2.2 to §2.4 is claimed (§7) | quadratic at worst: the ranges of deletes |
 
-A pause bounds how long one step holds the thread. It frees no memory. So A also needs a stop when a load passes its
-memory budget, and **where it strikes, A has the fault of B**: that device cannot show, edit or export the text as
-Markdown, and cannot judge later ops of it. They stay recorded without a verdict there. It can still export the raw
-log, send what it admitted, and use every other document. Two things differ from B. The stop is local: a device with
-more memory still loads the text. And it is no rule about the graph: a larger budget or a better loader ends it. Only
-texts with many deletes should meet it, since a tree's load needs linear memory.
+So A does not promise that a target always loads. A pause lets other work run between two steps. It frees no memory,
+and one step can be long: placing a move climbs up to `n` ancestors, and in §2.3 the last `apply_admitted` of a text
+alone follows order `k⁴` links at `w = 0` [P, by (i) to (iii) for one round].
+
+A therefore needs a stop at a memory budget, for trees as for texts, and **where it strikes, A has the fault of B**. A
+stopped text cannot be shown, edited or exported as Markdown on that device, and later ops of it stay recorded without
+a verdict. A stopped tree is worse. There is one for the repository, without it no document has a path and no op of
+the tree can be judged, and today `open` loads it first, so the repository would not open at all. What should be left
+then is Q2. Two things differ from B. The stop is local: a device with more memory still loads the target. And it is
+no rule about the graph: a larger budget or a better loader ends it.
 
 **B. A limit on the stored graph.** Everything is admitted and synced. A target over `f(n, E, g, Σ M_K U_K)`, with `f`
 monotone, is not materialized. This does not fit together as it stands: to judge a later op of that target needs the
@@ -405,21 +413,25 @@ It is local, comes before anything is stored, and is no verdict on the op.
 | | A | B | C |
 |---|---|---|---|
 | **A start** | open returns, the tree loads in steps, twice as today or once if shared | fast, or the target is closed | as today for what was taken before |
-| **512 MB server, others' ops** | bounded steps; tree quadratic at worst, text cubic through deletes; memory linear but for the ranges, so it needs the stop, or C | bounded, and any member can close a document, or the one tree, for all and for good, since a graph only grows | bounded; which siblings get in depends on order; the sender keeps the rest |
-| **A user whose tree is over** | no such state: it loads, slowly | no paths, no moves, no writes; no op can shrink the graph; only raw export | own store loads; the server lags behind |
+| **512 MB server, others' ops** | no bound: placement, texts and memory can pass any budget, so it needs the stop, and C before it takes ops | bounded, and any member can close a document, or the one tree, for all and for good, since a graph only grows | bounded; which siblings get in depends on order; the sender keeps the rest |
+| **A user whose tree is over** | over the memory budget: what Q2 leaves, until the budget or the loader is better | no paths, no moves, no writes; no op can shrink the graph; only raw export | own store loads; the server lags behind |
 | **Interrupted load** | pause keeps the words, the position and the walker in memory; a crash keeps the stored log and starts again | as today | as today |
 | **Meanwhile: read, write, export** | see Q2 | other targets as usual | reads as usual |
-| **Changes** | A3 and P2c wording | an owner decision on a new, permanent state | nothing signed |
+| **Changes** | Q1's list for trees | an owner decision on a new, permanent state | nothing signed |
 
-**Recommendation: A**, tree first, and C as `5-sync.md` already asks for it. For a tree the engine can answer C from
-`n`, `E`, `g` and `U` at once (Theorem 12). For a text Theorem 10 alone cannot certify an answer. The budget has to
-count the ranges visited, the peak memory of the walker, and the cold loads and wake-ups that the delivery sets off,
-as `5-sync.md` says. If a bound is over the budget, a trial load with a meter for these decides before anything
-irreversible. If that is over too, the answer is Limit. **Until A is built** the engine can only try: apply the
-delivery to a scratch replica, count the units of §1, and answer Limit at the budget. A refusal then costs up to the
-budget, again at each retry, and the memory of a second replica. The meter has to sit inside `propagate` and
-`rebuild`, since one call can take order `k⁴`. The static bound `n⁴E/8` would refuse ordinary histories. I advise
-against B. It turns a slow target into a closed one, for everybody and for good, by the act of one member.
+**Recommendation: A** for trees, with the stop, and C as `5-sync.md` already asks for it. C cannot be answered well
+from `n`, `E`, `g` and `U`. They give only the worst case, order `n²` steps to place a tree and `n⁴E/8` links for a
+text, which would refuse ordinary histories. The answer comes from a trial load on a scratch replica with a meter,
+before anything irreversible, and is Limit at the budget. The meter has to charge
+
+- index questions, links followed, entries read, shifts, and the ranges that shifts and flips visit;
+- the ancestors climbed in placement;
+- the peak memory of the replica and the walker, and of the trial itself beside the replica in use;
+- the cold loads that the delivery sets off, and every op that it wakes, as `5-sync.md` says.
+
+It has to sit inside `propagate`, `rebuild` and `is_ancestor`, since one call can be the whole cost. A refusal costs
+up to the budget, again at each retry. I advise against B. It turns a slow target into a closed one, for everybody and
+for good, by the act of one member.
 
 ### 5.3 The owner's questions
 
@@ -513,13 +525,14 @@ From this folder, each within a minute:
   the formula without rounds, a first scan that is not charged, a `Revert` over two intents, a measure that falls when
   the graph grows.
 
-**Refuted on the way [R].** "The pass changes seven signed sentences and S1 §9 stays": it misses the erratum, the
-strict probe of P2d and more (second review). An exact ceiling for Theorem 12 that left out the reading of the column
-sums: 30 chained moves of one intent and 64 sibling undos pass it (second review). The `low` of a text from the graph
-alone: insert `a`, append `b`, delete `b`, undo the delete (second review). A quadratic bound for policy A on texts
-with deletes (§4.2). "No admission limit can bound a load" without the premise of symmetry (§5.1). One bit per op as
-enough for what a load must leave (§4.4). A meter for each cascade. Sizes added over parents: a diamond. A stack in
-the cascade, though every control ends with the right bit.
+**Refuted on the way [R].** "The sizes certify a tree's load, and a tree always loads": two trees of the same sizes
+place in linear and in quadratic time (second review). "The pass changes seven signed sentences and S1 §9 stays": it
+misses the erratum, the strict probe of P2d and more (second review). An exact ceiling for Theorem 12 that left out
+the reading of the column sums: 30 chained moves of one intent and 64 sibling undos pass it (second review). The `low`
+of a text from the graph alone: insert `a`, append `b`, delete `b`, undo the delete (second review). A quadratic bound
+for policy A on texts with deletes (§4.2). "No admission limit can bound a load" without the premise of symmetry
+(§5.1). One bit per op as enough for what a load must leave (§4.4). A meter for each cascade. Sizes added over
+parents: a diamond. A stack in the cascade, though every control ends with the right bit.
 
 **Debt.** *Serious:* no other model family has read the repaired Theorems 4 and 6 to 11 or the new 12 to 14. *Minor:*
 the algorithms of §4 exist in Python only, and in the kernel the bits need a new precondition in `Walker::shift`; the
