@@ -49,7 +49,7 @@ name = "desktop_app"
 harness = false
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-deve-desktop = { path = "../deve-desktop" }
+deve-desktop = { path = "../deve-desktop", features = ["testkit"] }
 
 [dev-dependencies]
 libtest-mimic.workspace = true

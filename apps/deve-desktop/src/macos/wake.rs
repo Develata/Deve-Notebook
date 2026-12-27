@@ -71,6 +71,7 @@ impl Events {
             timer: None,
         }
     }
+    #[cfg(feature = "testkit")]
     pub fn deadline(&self) -> Option<u64> {
         self.timer.as_ref().map(|p| p.0)
     }

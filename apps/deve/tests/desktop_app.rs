@@ -460,10 +460,15 @@ mod cases {
             assert_eq!(&pixels[..4], &[252, 250, 246, 255]);
             assert_eq!(&app.status_pixels().unwrap()[..4], &[244, 241, 235, 255]);
             assert_eq!(app.glyphs(), 2);
+            assert!(Application::excluded(&root(&f).join("desktop/client")));
             common::async_test(async {
                 splice(&f, &mut peer(&f).await, 3, doc, rev, (0, 0), "!").await;
             });
-            wait(&app, Role::TextRun, "!中文");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while body(&app) != "!中文" {
+                assert!(Instant::now() < deadline, "no update during tracking");
+                app.track(Duration::from_millis(50));
+            }
             app.display();
             assert!(app.pixels().unwrap() != pixels);
             assert_eq!(spawner.pids().len(), 1);

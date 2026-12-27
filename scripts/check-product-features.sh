@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Also check the desktop and its shared libraries in the default run.
 # Fails closed unless the product build of `deve` has `deve-local`, `deve-core`, `deve-model` and
 # `deve-protocol` without `testkit`, and `deve` itself without its own `testkit`
 # (the test seams of `host::Env`). `deve`'s `--all-features` selection is not
@@ -125,6 +126,11 @@ else
     # `--all-features` turns `deve`'s own `testkit` on.
     [ "$crate" = deve ] || check -p deve --all-features
   done
+  if [ -z "${CRATE:-}" ]; then
+    for crate in deve-desktop deve-shell deve-local deve-model deve-protocol; do
+      check -p deve-desktop
+    done
+  fi
 fi
 
 joined_selections=""

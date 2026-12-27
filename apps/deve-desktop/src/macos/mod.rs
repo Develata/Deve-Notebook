@@ -6,7 +6,9 @@ use input::{missing, plain, selector};
 mod surface;
 mod wake;
 use crate::{Options, connector::Connection};
-use deve_shell::{Effect, Event, Shell, TreeUpdate};
+#[cfg(feature = "testkit")]
+use deve_shell::TreeUpdate;
+use deve_shell::{Effect, Event, Shell};
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
@@ -14,38 +16,49 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::*;
+#[cfg(feature = "testkit")]
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
 use objc2_foundation::*;
 use std::{
     cell::RefCell, ffi::CString, os::unix::ffi::OsStrExt, path::Path, ptr::NonNull, task::Context,
-    thread::JoinHandle, time::Duration,
+    thread::JoinHandle,
 };
 use surface::Surfaces;
 use wake::Events;
 
-pub(super) fn exclude(path: &Path) -> Result<(), ()> {
+fn directory_url(path: &Path) -> Result<Retained<NSURL>, ()> {
     let mut bytes = CString::new(path.as_os_str().as_bytes())
         .map_err(|_| ())?
         .into_bytes_with_nul();
     // SAFETY: NSURL copies the terminated native path. The resource key
     // takes an NSNumber boolean. No file name is converted through Unicode.
     unsafe {
-        let url = NSURL::fileURLWithFileSystemRepresentation_isDirectory_relativeToURL(
-            NonNull::new(bytes.as_mut_ptr().cast()).unwrap(),
-            true,
-            None,
-        );
-        url.setResourceValue_forKey_error(
-            Some(&NSNumber::numberWithBool(true)),
-            NSURLIsExcludedFromBackupKey,
+        Ok(
+            NSURL::fileURLWithFileSystemRepresentation_isDirectory_relativeToURL(
+                NonNull::new(bytes.as_mut_ptr().cast()).unwrap(),
+                true,
+                None,
+            ),
         )
-        .map_err(|_| ())
+    }
+}
+
+pub(super) fn exclude(path: &Path) -> Result<(), ()> {
+    // SAFETY: the resource key takes an NSNumber boolean.
+    unsafe {
+        directory_url(path)?
+            .setResourceValue_forKey_error(
+                Some(&NSNumber::numberWithBool(true)),
+                NSURLIsExcludedFromBackupKey,
+            )
+            .map_err(|_| ())
     }
 }
 
 struct State {
     shell: Shell,
     board: Retained<NSPasteboard>,
+    #[cfg(feature = "testkit")]
     before_write: Option<Box<dyn FnOnce(TreeUpdate)>>,
     fonts: fonts::Faces,
     events: Events,
@@ -56,6 +69,7 @@ struct State {
     scale: f64,
     quitting: bool,
     done: bool,
+    #[cfg(feature = "testkit")]
     calls: usize,
     worker: Option<JoinHandle<()>>,
 }
@@ -272,7 +286,10 @@ impl View {
             if s.done {
                 return;
             }
-            s.calls += 1;
+            #[cfg(feature = "testkit")]
+            {
+                s.calls += 1;
+            }
             let now = (s.clock)();
             if let Some(event) = event {
                 s.shell.handle(now, event);
@@ -316,11 +333,13 @@ impl View {
             let board = self.ivars().borrow().as_ref().unwrap().board.clone();
             let answer = match effect {
                 Effect::Write(id, text) => {
+                    #[cfg(feature = "testkit")]
                     let observation = self.ivars().borrow_mut().as_mut().and_then(|s| {
                         s.before_write
                             .take()
                             .map(|observe| (observe, s.shell.accessibility()))
                     });
+                    #[cfg(feature = "testkit")]
                     if let Some((observe, tree)) = observation {
                         observe(tree);
                     }
@@ -348,7 +367,10 @@ impl View {
         if !s.visible || s.done || !s.shell.marked() {
             return;
         }
-        s.calls += 1;
+        #[cfg(feature = "testkit")]
+        {
+            s.calls += 1;
+        }
         let now = (s.clock)();
         s.fonts.resolve(&mut s.shell);
         // Never-shown windows have no display whose refresh rate we can use.
@@ -372,6 +394,7 @@ impl View {
 
 /// The only window and its connection. Create and drop on the main thread.
 pub struct Application {
+    #[cfg(feature = "testkit")]
     bar: Retained<NSMenu>,
     app: Retained<NSApplication>,
     window: Retained<NSWindow>,
@@ -433,6 +456,7 @@ impl Application {
         let worker = connection.start()?;
         view.ivars().replace(Some(State {
             shell,
+            #[cfg(feature = "testkit")]
             before_write: None,
             board: if shown {
                 NSPasteboard::generalPasteboard()
@@ -448,6 +472,7 @@ impl Application {
             scale: 1.,
             quitting: false,
             done: false,
+            #[cfg(feature = "testkit")]
             calls: 0,
             worker: Some(worker),
         }));
@@ -463,6 +488,7 @@ impl Application {
         }
         view.drive(None);
         Ok(Self {
+            #[cfg(feature = "testkit")]
             bar,
             app,
             window,
@@ -476,6 +502,33 @@ impl Application {
         assert!(self.view.ivars().borrow().as_ref().unwrap().shown);
         self.app.run();
     }
+}
+
+#[cfg(feature = "testkit")]
+impl Application {
+    /// Query a fresh URL, independent of the one used during startup.
+    pub fn excluded(path: &Path) -> bool {
+        let url = directory_url(path).unwrap();
+        let mut value = None;
+        // SAFETY: a retained object slot accepts the boolean resource value.
+        unsafe {
+            url.getResourceValue_forKey_error(&mut value, NSURLIsExcludedFromBackupKey)
+                .unwrap();
+        }
+        value
+            .and_then(|v| v.downcast::<NSNumber>().ok())
+            .is_some_and(|v| v.boolValue())
+    }
+
+    /// Process only events delivered during menu or resize tracking.
+    pub fn track(&self, duration: std::time::Duration) {
+        objc2::rc::autoreleasepool(|_| {
+            // SAFETY: the system mode is a static NSString.
+            let mode = unsafe { NSEventTrackingRunLoopMode };
+            CFRunLoop::run_in_mode(Some(mode.as_ref()), duration.as_secs_f64(), true);
+        });
+    }
+
     /// Drive the same visibility transition as the delegate without showing the window.
     pub fn visibility(&self, visible: bool, front: bool, scale: f64) {
         self.view.visibility(visible, front, scale);
@@ -485,7 +538,7 @@ impl Application {
         self.view.display_panel();
     }
     /// Run one bounded iteration. No events are posted.
-    pub fn turn(&self, duration: Duration) {
+    pub fn turn(&self, duration: std::time::Duration) {
         objc2::rc::autoreleasepool(|_| {
             // SAFETY: immutable system mode, main thread by construction.
             CFRunLoop::run_in_mode(

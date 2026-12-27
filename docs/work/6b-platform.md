@@ -1,6 +1,6 @@
 # Phase 6b, macOS: libraries, the platform layer and the tests
 
-- **Status:** accepted on 2026-12-27 with [`6b.md`](6b.md) (D152). No code yet. Where the two differ, `6b.md` counts.
+- **Status:** accepted on 2026-12-27 with [`6b.md`](6b.md) (D152). See its status for the implementation. Where the two differ, `6b.md` counts.
 - **How a claim is marked.** **[read]**: in the source or the registry data of the version named. **[tried]**: seen in the [probe](../../experiments/desktop-shell-probe/README.md) on macOS 27.3. **[inferred]**: a conclusion that nothing here shows.
 
 ## Libraries
@@ -193,6 +193,8 @@ They enter `flows.toml` and `row-ids.txt` as `planned` in the first part (D146),
 **Level 1 has the cases behind these rows,** each with a control: a key and a close at once; a host that answers after two seconds, where a close and a quit with four documents end after one; a connection lost inside that second, which ends the wait at once; a key inside it, which changes nothing; a commit in a pause and then a crash, after which the text is there once; a disk that refuses; a broken layout, no host and a late commit together; a crash before and after a tree command is sent; `😀ab` with a composition over `a` while others type before it and the tab changes; two edits of a formula within 40 ms.
 
 ### Only a person can check
+
+Level 3 in the virtual machine also checks that ⌘Q and logout in a shown window get the deferred termination reply, including refusal on a failed backup.
 
 1. The look and the feel of composition with an input method that is not Apple's.
 2. What VoiceOver says, and whether it helps.

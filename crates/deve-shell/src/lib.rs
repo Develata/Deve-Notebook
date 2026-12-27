@@ -190,6 +190,7 @@ impl Shell {
         Ok(())
     }
     /// Number of displayed body glyphs.
+    #[cfg(feature = "testkit")]
     pub fn glyphs(&mut self) -> usize {
         self.panel.glyphs()
     }

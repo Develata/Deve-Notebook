@@ -8498,7 +8498,7 @@ awk '{ print $1 } NR == 1 && $1 == "deve-shell" { root = 1 } $1 ~ /^(objc2|winit
 
 [[flows]]
 id = "desktop_open_document"
-outcome = "The application starts the deve program if no host runs, joins a host that the CLI started, and shows the document."
+outcome = "The application starts deve or joins the CLI host, excludes local backups from system backup, and follows changes even during event tracking."
 surface = "desktop"
 due = "6b-1"
 spec = "docs/work/6b-platform.md#Rows"

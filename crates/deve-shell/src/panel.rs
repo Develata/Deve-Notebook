@@ -634,6 +634,7 @@ impl Panel {
         Ok(())
     }
 
+    #[cfg(feature = "testkit")]
     pub fn glyphs(&self) -> usize {
         // Missing characters are drawn as rectangles.
         self.body.as_ref().map_or(0, |p| p.picture.glyphs().len())

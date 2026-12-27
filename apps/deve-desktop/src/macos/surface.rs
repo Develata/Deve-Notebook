@@ -37,6 +37,19 @@ fn allocate(width: usize, height: usize) -> Option<Buffer> {
     Some(surface)
 }
 
+#[test]
+fn allocated_surface_carries_srgb() {
+    let surface = allocate(64, 64).unwrap();
+    // SAFETY: both are immutable system keys.
+    unsafe {
+        let expected = CGColorSpace::with_name(Some(kCGColorSpaceSRGB))
+            .unwrap()
+            .property_list()
+            .unwrap();
+        assert_eq!(surface.value(kIOSurfaceColorSpace).unwrap(), expected);
+    }
+}
+
 struct Lock<'a>(&'a IOSurfaceRef);
 impl Drop for Lock<'_> {
     fn drop(&mut self) {
@@ -173,6 +186,7 @@ impl Surfaces {
         shell.presented(panel);
     }
 
+    #[cfg(feature = "testkit")]
     pub fn sample(&self) -> Option<Vec<u8>> {
         let s = self.front.as_ref()?;
         // SAFETY: the main thread owns this surface. No mutable slice exists

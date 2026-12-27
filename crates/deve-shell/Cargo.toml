@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+testkit = []
+
 [dependencies]
 deve-client = { path = "../deve-client" }
 deve-editor = { path = "../deve-editor", features = ["layout"] }
