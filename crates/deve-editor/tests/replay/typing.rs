@@ -1,5 +1,6 @@
 //! Batches, steps, limits and the clock: what the editor does by itself.
 
+use crate::life::snapshot;
 use crate::session::{
     AGE, BACKUP_AFTER, Life, PAUSE, SNAPSHOT_WITHIN, Session, paused, read_only, read_write, start,
 };
@@ -10,17 +11,17 @@ use deve_editor::{
 };
 
 /// An editor and a host that answers when it is told to.
-struct Pair {
-    session: Session,
-    host: Memory,
+pub struct Pair {
+    pub session: Session,
+    pub host: Memory,
 }
 
 impl Pair {
-    fn new(text: &str) -> Self {
+    pub fn new(text: &str) -> Self {
         Self::with(text, |_| {})
     }
 
-    fn with(text: &str, change: impl FnOnce(&mut Start)) -> Self {
+    pub fn with(text: &str, change: impl FnOnce(&mut Start)) -> Self {
         let host = Memory::new(text, None);
         let mut start = start(&host.file, 0);
         change(&mut start);
@@ -28,7 +29,7 @@ impl Pair {
         Self { session, host }
     }
 
-    fn type_at(&mut self, now: u64, text: &str) {
+    pub fn type_at(&mut self, now: u64, text: &str) {
         self.session.tick(now);
         self.session.replace(text, true);
         self.session.check();
@@ -55,7 +56,7 @@ impl Pair {
     }
 
     /// Until nothing leaves any more: the step of each edit, and what it does.
-    fn answer(&mut self) -> Vec<(StepId, String)> {
+    pub fn answer(&mut self) -> Vec<(StepId, String)> {
         std::iter::from_fn(|| self.answer_one()).collect()
     }
 }
@@ -355,8 +356,8 @@ fn a_batch_that_others_have_done_ends_its_step() {
 fn a_put_back_of_what_is_on_its_way_does_nothing() {
     let mut pair = Pair::new("ab");
     let delete = |editor: &mut Editor, now| editor.delete(now, Pos(1), Pos(2));
-    pair.session.take(paused());
     pair.session.call(delete).unwrap();
+    pair.session.take(paused());
     pair.session.give_up();
     pair.session.take(read_write());
     assert_eq!(pair.session.view(), "ab");
@@ -391,11 +392,8 @@ fn a_batch_ends_when_nothing_can_be_typed() {
     pair.type_at(0, "a");
     pair.session.take(paused());
     assert_eq!(pair.session.editor.next_call(), Some(BACKUP_AFTER));
-    pair.type_at(1, "b");
-    let closed = pair.session.editor.pending().count();
-    assert_eq!(closed, 2, "the pause closed the batch");
     pair.session.take(read_write());
-    assert_eq!(pair.session.life(), Life::InFlight);
+    assert_eq!(pair.session.life(), Life::InFlight, "the pause closed it");
 }
 
 // Limits.
@@ -585,7 +583,7 @@ fn the_next_call_is_enough() {
 // Backups.
 
 /// How many texts each backup since the last call has.
-fn backups(session: &mut Session) -> Vec<usize> {
+pub fn backups(session: &mut Session) -> Vec<usize> {
     let requests = std::mem::take(&mut session.requests).into_iter();
     let backups = requests.filter_map(|request| match request {
         Request::Backup(kept) => Some(kept.len()),
@@ -626,9 +624,9 @@ fn a_backup_goes_when_its_text_is_done() {
 #[test]
 fn a_backup_has_only_what_is_left_to_delete() {
     let mut pair = Pair::new("abcd");
-    pair.session.take(paused());
     let delete = |editor: &mut Editor, now| editor.delete(now, Pos(1), Pos(3));
     pair.session.call(delete).unwrap();
+    pair.session.take(paused());
     pair.session.tick(BACKUP_AFTER);
     let others = pair.host.file("acd");
     pair.session.take(others);
@@ -907,17 +905,23 @@ fn a_redo_does_not_outlive_its_undo() {
 #[test]
 fn an_undo_does_not_outlive_its_step() {
     let mut pair = Pair::new("ab");
-    pair.session.take(paused());
+    // Nothing leaves inside a gap.
+    pair.session.take(HostEvent::Changed {
+        from: Revision(7),
+        to: Revision(8),
+        changes: Changes::identity(2),
+        answer: None,
+    });
     let delete = |editor: &mut Editor, now| editor.delete(now, Pos(0), Pos(1));
     pair.session.call(delete).unwrap();
     assert!(pair.session.undo() && pair.session.redo() && pair.session.undo());
-    let others = pair.host.file("b");
+    pair.host.file("b");
+    let others = snapshot(pair.host.revision, &pair.host.file, None);
     pair.session.take(others);
     pair.session.check();
     assert_eq!(pair.session.life(), Life::Idle);
     let lost = pair.session.editor.lost_undos();
     assert_eq!(lost, vec![Reason::NothingLeft; 3]);
-    pair.session.take(read_write());
     assert_eq!(pair.answer(), []);
     assert!(!pair.session.editor.can_undo() && !pair.session.editor.can_redo());
 }

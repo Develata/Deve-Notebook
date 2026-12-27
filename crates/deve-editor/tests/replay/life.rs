@@ -124,7 +124,7 @@ fn drafts(session: &Session) -> Vec<(String, String)> {
 
 /// `ab` is in the document. The user has typed `hel`, and then `lo`. If nothing
 /// is in flight, both are one batch that can still grow.
-fn state(life: Life) -> Session {
+pub fn state(life: Life) -> Session {
     let mut session = Session::open(&text(&[(1, "ab")]), 0);
     if life == Life::Idle {
         return session;

@@ -175,7 +175,7 @@ impl Editor {
     /// stays a draft.
     pub fn put_back(&mut self, now: u64, id: DraftId, half: Half) -> Result<Changes, InputError> {
         self.pass(now);
-        self.can_write()?;
+        self.may_change()?;
         let (index, mut part) = self.take_part(id, half)?;
         let from = &self.drafts[index];
         let (under, mut way) = self.above(from.on);
@@ -245,7 +245,7 @@ impl Editor {
     /// deleted something has nothing to type, and stays until it is discarded.
     pub fn put_in(&mut self, now: u64, earlier: usize) -> Result<Changes, InputError> {
         self.pass(now);
-        self.can_write()?;
+        self.may_change()?;
         let kept = self.take_earlier(earlier)?;
         let come: String = kept.words.iter().map(|swap| swap.come.as_str()).collect();
         if come.is_empty() {

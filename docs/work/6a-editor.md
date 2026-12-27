@@ -174,6 +174,7 @@ pub enum Action {
 | Call | What it does |
 |---|---|
 | `take(event)`, `requests()`, `tick()`, `next_call()` | The host's side: an event in, the requests out after every call, and the clock. `tick` can move the view too: what waited for the pointer shows there. |
+| `may_change()` | Whether the user may change the text now, and if not, why (["One gate"](#one-gate)) |
 | `select`, `insert`, `delete` | Typing: one splice that can go on in the open batch |
 | `edit(splices, selection)` | One command: an edit and a step of its own |
 | `end_step()` | The window loses the focus |
@@ -182,7 +183,7 @@ pub enum Action {
 | `drafts`, `put_back`, `discard`, `earlier`, `put_in`, `discard_earlier` | ["Drafts"](#drafts) |
 | `view`, `version`, `selection`, `pending_text`, `access`, `closed`, `backup` | What to show, and what to ask before a window closes |
 
-Input that cannot be taken is refused with a reason (`InputError`) and changes nothing: the host cannot write, the session is over, the text is too long for one edit, too much text is pending, a place is not in the text, or a text of an earlier session only deleted. A command that was computed for another version is refused too (["Commands"](#commands-e2)).
+Input that cannot be taken is refused with a reason (`InputError`) and changes nothing: the host cannot write, for now or for good, the session is over, the text is too long for one edit, too much text is pending, a place is not in the text, or a text of an earlier session only deleted. A command that was computed for another version is refused too (["Commands"](#commands-e2)).
 
 **What a host must do:**
 
@@ -284,7 +285,20 @@ An edit is **done** when an answer includes it, or when others have already done
 - **The conditions.** Access is `ReadWrite` and there is no gap, unless the row says something else. A refusal under `ReadOnly` ends in a draft, whatever `then` says, and the draft of the queue joins it. The times are the defaults. "Time for a backup" is one second after the content first differed from the last one, so the batch is over by then too, and leaves behind the backup. An edit that is refused with `Again` is in flight again at once, under a new number.
 - **What a call brings counts before what is due.** If the shell comes back late, one call can bring both the end of a batch and a word of the host. The word counts first, and so does a user who gives up. So a batch that has not left does not leave after `Closed`, `ReadOnly` or `Paused`, or inside a gap, and it does not get the mark of a text that was sent. Input of the user is the other way round: a batch that is over takes no more keys.
 - **An event about an edit that is not in flight** changes nothing but the text. So a late answer after `Unknown` is anyone's change, and a second end is no end.
-- **Typing goes on in every state** except under `ReadOnly` and after `Closed`. Under `Paused` the shell takes no input either (ADR 0024). The editor's queue would allow it.
+- **Typing goes on in every state** except under `Paused` and `ReadOnly` and after `Closed`: also behind an edit in flight, and inside a gap.
+
+### One gate
+
+**`Editor::may_change()` answers "may the user change the text now?".** It gives nothing, or a reason: `Locked::Paused(code)`, `Locked::ReadOnly(code)`, or `Locked::Closed(reason)`. A session that is over comes before what the host said of access.
+
+**The editor also refuses by itself, and by this one function.** Every call that changes the text asks it before it changes anything: typing, deletion, a command, a plan of the renderer, paste, undo and redo, a draft put back, a text of an earlier session put in. The `InputError` has the same reason without the code. So the answer that a shell gets before it acts and what the editor then does cannot differ. The other way was that the editor takes input under `Paused` and only the shell refuses it. Then the rule would stand in two places: `ReadOnly` and `Closed` here, `Paused` there. One way in that forgets to ask would let the user type into a document that says it is read-only (ADR 0024).
+
+- **What changes no text goes on in a pause:** to select and move, to end a step, to give up an edit, and to discard a draft or an earlier text. `give_up` has to: it is how the user ends a pause that does not end by itself.
+- **What was typed before a pause is held, not refused.** The pause closes the open batch. It stays on screen and in the backup, and leaves once and whole when the host can write again.
+- **It does not know the shell's own reasons:** a pane in preview ([below](#layout-commands-e3)), or a document that is being left. The shell asks for those beside this.
+- **A composition that is open when the pause begins** may still commit or be cancelled once. That is not something new, so its commit will not go by this gate ([below](#composition-open)).
+
+`every_state_against_every_input` holds the answer against every call, `a_pause_refuses_nothing_that_changes_no_text` the calls that go on, and `a_held_batch_leaves_after_the_pause` and `an_answer_in_a_pause_lets_nothing_leave` what is held.
 
 ### Two ends, two owners
 
@@ -507,7 +521,7 @@ They are ledger operations (D30): an undo is an op by its author, and takes back
 | **A gap:** `from` is not the head, a length does not match, a position or the caret's place is out of range, names contradict each other | `Resync`, and waits for the snapshot. Typing goes on into the queue. | Nothing, or a short delay for others' changes |
 | **A snapshot after a gap, a reset or a reconnect** | A report like any other, held like one while an edit is in flight. It keeps every character that stays. | Others' changes at once |
 | **No snapshot in time, or one that does not fit** | The session ends: everything pending becomes a draft. | The last screen, the draft, the reason, and a way to open the document again |
-| **The connection is lost, or the host refuses without a record:** `Paused` | The open batch closes. What is pending stays in the view, marked. Nothing is submitted. | Read-only, with the text in place (ADR 0024) |
+| **The connection is lost, or the host refuses without a record:** `Paused` | The open batch closes. What is pending stays in the view, marked. Nothing is submitted, and [no new change is taken](#one-gate). | Read-only, with the text in place (ADR 0024) |
 | **It comes back:** `ReadWrite` | The host settles the edit in flight first. Then the queue goes on. | The mark disappears |
 | **Permission revoked, document in the trash, an old version:** `ReadOnly` | The queue becomes a draft. An edit in flight waits for its own end. If that is a refusal of any kind, both are one draft. | Read-only, with the draft |
 | **The document is gone or the host stopped for good:** `Closed` | Everything pending becomes a draft. The last screen stays readable. No more requests but backups, of that draft and of what the user then discards. | The text, the draft, the reason |
@@ -759,6 +773,8 @@ Nothing here is decided, and nothing above depends on it. The interface to input
 - how surrounding text is handed out;
 - the one commit that ADR 0024 lets an open composition make after the connection is lost. Its place is in the text at the start of the composition, so that text may have to be kept until it ends;
 - whether a composition closes the open batch when it starts, or joins it when it commits.
+
+**What is left room for.** [`may_change()`](#one-gate) is the answer for what begins. The commit of an open composition gets a call of its own, which goes by the composition: once, at its place, also under `Paused`, but not under `ReadOnly` or `Closed`, where its text becomes a draft. Until that call exists, a text that a shell composes in a field of its own comes in through `insert`, and a pause refuses it like any other. What becomes of that text in a pause, and when the document is left in one, is for the item 6b to say. It may not be lost.
 
 ## Layout commands (E3)
 

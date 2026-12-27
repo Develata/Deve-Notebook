@@ -2,9 +2,31 @@
 
 use super::{Draft, Editor, Reason};
 use crate::edit::{Edit, FITS, Work};
-use crate::host::{Access, StepId};
+use crate::host::{Access, Code, StepId};
 use crate::{ChangeError, Changes, Pos, Selection, Splice, Text, TextError};
 use std::iter::once;
+
+/// Why the user cannot change the text now ([`Editor::may_change`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Locked<'a> {
+    /// The session is over.
+    Closed(&'a Reason),
+    /// The host cannot write any more.
+    ReadOnly(&'a Code),
+    /// The host cannot write now. What was typed before waits for it.
+    Paused(&'a Code),
+}
+
+impl From<Locked<'_>> for InputError {
+    fn from(locked: Locked<'_>) -> Self {
+        match locked {
+            Locked::Closed(_) => Self::Closed,
+            Locked::ReadOnly(_) => Self::ReadOnly,
+            Locked::Paused(_) => Self::Paused,
+        }
+    }
+}
 
 /// Why the editor does not take an input. Nothing has changed then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -13,6 +35,9 @@ pub enum InputError {
     /// The host cannot write any more.
     #[error("the document cannot be written")]
     ReadOnly,
+    /// The host cannot write now.
+    #[error("the document cannot be written now")]
+    Paused,
     /// The session is over.
     #[error("the session is over")]
     Closed,
@@ -74,6 +99,21 @@ pub(super) struct Typing {
 }
 
 impl Editor {
+    /// Whether the user may change the text now, and if not, why. Typing,
+    /// commands, undo, redo and putting back a kept text ask here too, so they
+    /// refuse for the same reason. To select, to end a step, to give an edit up
+    /// and to discard a kept text is always possible.
+    pub fn may_change(&self) -> Result<(), Locked<'_>> {
+        if let Some(reason) = &self.closed {
+            return Err(Locked::Closed(reason));
+        }
+        match &self.access {
+            Access::ReadWrite => Ok(()),
+            Access::ReadOnly(code) => Err(Locked::ReadOnly(code)),
+            Access::Paused(code) => Err(Locked::Paused(code)),
+        }
+    }
+
     /// Sets the selection. Ends that are not allowed move: a caret inside a
     /// grapheme cluster goes behind it, but one between a CR and its LF before
     /// both (ADR 0022 §2). A selection grows to whole clusters, and what is
@@ -148,19 +188,19 @@ impl Editor {
 
     /// Whether [`undo`](Self::undo) would do something now.
     pub fn can_undo(&self) -> bool {
-        self.can_write().is_ok() && self.steps.to_undo().is_some()
+        self.may_change().is_ok() && self.steps.to_undo().is_some()
     }
 
     /// Whether [`redo`](Self::redo) would do something now.
     pub fn can_redo(&self) -> bool {
-        self.can_write().is_ok() && self.steps.to_redo().is_some()
+        self.may_change().is_ok() && self.steps.to_redo().is_some()
     }
 
     /// Undoes the last step that is not undone. Nothing shows before the host
     /// has done it. Returns false if there is no such step.
     pub fn undo(&mut self, now: u64) -> Result<bool, InputError> {
         self.pass(now);
-        self.can_write()?;
+        self.may_change()?;
         let Some(step) = self.steps.to_undo() else {
             return Ok(false);
         };
@@ -172,7 +212,7 @@ impl Editor {
     /// there is none.
     pub fn redo(&mut self, now: u64) -> Result<bool, InputError> {
         self.pass(now);
-        self.can_write()?;
+        self.may_change()?;
         let Some((step, undo)) = self.steps.to_redo() else {
             return Ok(false);
         };
@@ -196,16 +236,6 @@ impl Editor {
         self.settle_down();
     }
 
-    pub(super) fn can_write(&self) -> Result<(), InputError> {
-        if self.closed.is_some() {
-            return Err(InputError::Closed);
-        }
-        match self.access {
-            Access::ReadOnly(_) => Err(InputError::ReadOnly),
-            Access::ReadWrite | Access::Paused(_) => Ok(()),
-        }
-    }
-
     pub(super) fn write_over_selection(
         &mut self,
         how: How,
@@ -224,7 +254,7 @@ impl Editor {
         splices: impl Iterator<Item = (Pos, u32, &'a str)> + Clone,
         then: impl FnOnce(&Changes, &Text) -> Selection,
     ) -> Result<Changes, InputError> {
-        self.can_write()?;
+        self.may_change()?;
         // Clone just the iterator. A plan can borrow the same text many times.
         let bytes = splices
             .clone()
