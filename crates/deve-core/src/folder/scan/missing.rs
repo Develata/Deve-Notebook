@@ -42,7 +42,14 @@ impl<F: Files> incoming::Pass<'_, F> {
             self.plan.update(change, None, None);
             return Ok(true);
         }
-        let interrupted = change.before.open.is_some();
+        // Only the second name reserved by this open row proves 5a.
+        // The stage alone can still be in old/ before the swap.
+        let interrupted = match &change.before.open {
+            Some(Publish::Write { old, .. }) => {
+                old.is_some_and(|token| change.displaced.iter().any(|(name, _)| *name == token))
+            }
+            other => other.is_some(),
+        };
         if (live && (restore || interrupted || record.gone || requested || needed)) || revive {
             let movement =
                 revive.then(|| (Parent::Existing(record.at.parent), record.at.name.clone()));

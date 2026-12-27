@@ -95,6 +95,7 @@ What stays without a partner is gone, or new. **The names come first, then the t
 - **A directory** is found by the first two rules. Then one `Move` of the directory is entered, and none for what is below it.
 - **If the ledger has renamed the node too,** and the folder does not have that yet, the ledger's name wins. The file gets it, and the document a mark.
 - **The record says for which place in the ledger the file's name was chosen.** A name that somebody else gave the file was chosen for none, until it is the ledger's. Without that, a node that is renamed in the ledger and back keeps the wrong file name for good (the model found it).
+- **If the file moves away before the swap,** the host ends the attempt and scans for its new name before writing. Only the backup of this publish proves that step 5a took it away.
 - **One case goes wrong without a loss:** a program renames `b.md` over `a.md` between the host's look and its swap. The swap then takes the other document's file. Its text becomes an edit of the first document, and the second goes to the trash with its history.
 
 **A folder without identity** has no birth time, or its files do not keep these through a rename, as `attach` found. No number counts there, also not when the host writes: a file is the document's own only at the path of its record, with the text of its record. In place of the first and the third rule:

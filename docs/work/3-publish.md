@@ -170,7 +170,7 @@ It starts when the text of `MAIN` is not what the record says is in the file, at
 | 2 Stage | Create `S` in `new/` under a random name that is not taken, and write the text of `MAIN` to it, with the mode of `P` and an mtime of now, or 2 seconds after the one that step 1 saw at `P`, if that is later. `fsync` `S` and `new/` | the same |
 | 3 Open | One transaction: the open publish, with this version | the same |
 | 4 Move | Rename `S` into `old/`, without replacing. `fsync` both | the same |
-| 5 Swap | Exchange `S` and `P`. If `P` is missing, only 5c | a. Rename `P` to a second name in `old/`, without replacing. b. `fsync` `old/` and the directory of `P`. c. Rename `S` to `P`, without replacing |
+| 5 Swap | Exchange `S` and `P`. If replacing a recorded file and it disappears (also during exchange or 5a), end the attempt and scan. For creation or a known gap, only 5c | a. Rename `P` to a second name in `old/`, without replacing. b. `fsync` `old/` and the directory of `P`. c. Rename `S` to `P`, without replacing |
 | 6 Durable | `fsync` `old/` and the directory of `P` | the same |
 | 7 Close | One transaction: the record names the version of step 3; the old file gets a row that expects the bytes that the record named before; the open publish goes | the same |
 | 8 Old file | It [goes](#how-an-old-file-goes), or is taken in first | the same |
@@ -205,7 +205,7 @@ What `P` holds then (the states that ADR 0022 §3 asks for), with or without a s
 | The text of the record | No op. The document is published again |
 | Another text | An [intake](3-intake.md#which-version-it-is-an-edit-of), once |
 | Bytes that are no text | They are kept, and the document [pauses](#bytes-that-are-not-a-text) |
-| Nothing | The document is published again. The host cannot tell its own gap from a deletion |
+| Nothing | Scan for a move first. Only a file under the second name reserved by this open row proves a gap after 5a. Refill that gap by 5c alone. Otherwise a missing recorded file follows the usual absence rules. A first publish or an already requested refill remains pending |
 
 - **`P` can be missing** from step 5a until the next publish of the document, which is the first thing that the host does for it. If the folder can no longer be written, that lasts as long as the fault, and `status` names the document.
 - **After a loss of power the list can lack a version that was in the file.** If the power fails between steps 5 and 6, the swap can be undone, and nobody knows whether a program had read the new text. The next publish puts that version on the list, unless `MAIN` has gone on by then. An editor may keep its unsaved text in a backup of its own and save it after the start. Then the text is compared with the versions before, and brings along what the app wrote: as a rule it is [asked](3-intake.md#the-rule), and where the diff cuts it another way a passage can stand twice. No text is lost.

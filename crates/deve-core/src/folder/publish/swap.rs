@@ -53,9 +53,10 @@ impl Staged {
         let path = &self.path;
         let staged = private(OLD, stage);
         let mut displaced = None;
-        if self.replacing
-            && let Some(now) = stat(fs, path)?
-        {
+        if self.replacing {
+            // The file may have moved since Look. Re-pair before
+            // creating anything at its former name.
+            let now = stat(fs, path)?.ok_or(Error::Stale)?;
             if now.kind != Kind::File {
                 return Err(BLOCKED);
             }
@@ -110,7 +111,10 @@ impl Staged {
         self.move_stage(fs, stage)?;
         #[cfg(feature = "testkit")]
         crate::folder::probe::at("Move")?;
-        let displaced = self.swap(fs, strategy, stage, old)?;
+        let displaced = match self.swap(fs, strategy, stage, old) {
+            Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Err(Error::Stale),
+            result => result?,
+        };
         #[cfg(feature = "testkit")]
         crate::folder::probe::at("Swap")?;
         // 6 Durable. The record advances only on this side of both syncs.

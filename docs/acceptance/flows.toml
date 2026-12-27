@@ -9320,7 +9320,7 @@ tests = [{ binary = "deve::cli_folder", test = "product::names::folder_inside" }
 
 [[flows]]
 id = "folder_renamed_outside"
-outcome = "Movement, a name swap or an interrupted rename preserves identity, handles unread changes and marks uncertain matches."
+outcome = "Moves including those during publish, swaps and interrupted renames preserve identity, handle unread changes and mark uncertain matches."
 surface = "cli"
 due = "M4"
 spec = "docs/work/3-names.md#What a scan finds"
