@@ -25,9 +25,9 @@ Both sign purpose, `RepoId`, keys, roles, challenges and **the channel:** the se
 - **To another that an admitted grant names:** the revocations of that key's grants, with what the root signed of their past.
 - **To a stranger:** nothing. It closes.
 
-**What comes is stored whole or not at all:** collected in memory, then one transaction, at most 256 ops and 4 MiB (`deliver_batch`). Above that, several, with all revocations first. So a break never leaves a member with a grant whose revocation the other end had.
+**What comes is stored whole or not at all:** collected in memory, then one transaction, at most 256 ops and 4 MiB (`deliver_batch`). Above that, several, with all revocations first. So a break never leaves a member with a grant whose revocation the other end had. It can leave a device with its own revocation and not yet the past, and that device signs on until the next exchange.
 
-**4. The judgement.** Each asks its ledger whether the other is a member, and whether it has a live grant itself. If all say yes, §7's `Hello` follows. Else both close, and a known key hears why.
+**4. The judgement.** Each asks its ledger whether the other is a member, and whether it has a live grant itself, which may still wait for its past. If all say yes, §7's `Hello` follows. Else both close, and a known key hears why.
 
 ### Why the grants go first
 
@@ -37,7 +37,7 @@ Both sign purpose, `RepoId`, keys, roles, challenges and **the channel:** the se
 
 **Computed** on a small model, not in the repository (three devices, five to seven ops, one restore, breaks between the two directions). Two honest devices were never refused if they had a live grant for both between them, except where one waited for a text. With one grant shown, with admitted revocations only, or stored in parts, it fails.
 
-**Worse than without the exchange in two cases,** both until the thief's last grant ends by a right clock. So devices get grants with an end.
+**Worse than without the exchange in two cases,** both until the thief's last grant ends by a right clock. So devices get grants with an end. The owner's first one has none.
 
 - **A thief shows a grant that the host did not have,** and hides its revocation. A restored host that has the grant lets it in either way, so it syncs with the owner's device first.
 - **The owner's device missed a grant when it revoked,** after a restore, or because another copy of the root key made it. Syncing first lowers the risk and does not exclude it. `revoke device` lists those it sees afterwards (S2 §6.2), and `status` warns of later ones. An owner's device without a live grant makes itself one.
@@ -67,7 +67,7 @@ The new device shows its key, a server by `deve join` (to be built), the only wa
 
 ## What §7 has to provide
 
-1. **Places and memory for steps 1 to 3:** four places of 64 KiB, and one buffer of 4 MiB, which one exchange at a time uses.
+1. **Places and memory for steps 1 to 3:** four places of 64 KiB, and one buffer of 4 MiB, which one exchange at a time uses (provisional numbers).
 2. **Its own place after step 4,** else `Busy`. An older connection of the same key is retired first, and its place passes on when its last slice is through. If both dial at once, the smaller key's stays.
 3. **The cut after step 4,** with `Hello` and the watch before it, as now.
 
