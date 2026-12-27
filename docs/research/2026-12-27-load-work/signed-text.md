@@ -1,12 +1,13 @@
 # What the first question would change in signed text
 
-Belongs to Q1 of the [record](README.md), §5.3. Nothing here is decided and nothing is changed. Line numbers are
-those of the baseline `1852f6e3d`.
+Belongs to Q1 of the [record](README.md), §5.3. Nothing here is decided and nothing is changed. Line numbers are those
+of the baseline `1852f6e3d`.
 
-**What Q1 proposes.** While a tree loads it finds covers as today, until the questions about them, and the links
-followed to read stored covers again, have cost as much as the pass of Theorem 12 would for the log so far. From
-then on the undos that still need a cover get it from the pass, at the end of the load. A load that never gets there
-is exactly the signed one. A live op, a judgment, a `Revert`'s targets and every text keep the index.
+**What Q1 recommends,** its option (b). No such list exists for option (c). While a tree loads it finds covers as
+today, until the questions about them, and the links followed to read stored covers again, have cost as much as the
+pass of Theorem 12 would for the log so far. From then on the undos that still need a cover get it from the pass, at
+the end of the load. A load that never gets there is exactly the signed one. A live op, a judgment, a `Revert`'s
+targets and every text keep the index.
 
 ## Would change
 
@@ -33,7 +34,7 @@ is exactly the signed one. A live op, a judgment, a `Revert`'s targets and every
 | `2-p2c.md` 314 | no errata under item 1; otherwise a row for S1 §9 and the plan's A3 | both rows are written |
 | [`2-p2d.md`](../../work/2-p2d.md) 168, 216 (I3) | a candidate whose `ops` record is missing or not admitted ends in `StoreCorrupt("replay candidate")`; tested on a document | kept, as below; a case on a tree in that load is added |
 | [`2-p5.md`](../../work/2-p5.md) 1490 | view loads record D114's visits apart | and the pass's |
-| Public docs, `crates/deve-crdt/src/tree/moveop.rs` 1064–1066 and 1089–1093 | `TreeLoad::apply_admitted` has "the preconditions, the answers and the questions to `past`" of `MoveTree::apply_admitted`; `finish` names a move, or an undo whose cover does not hold | past the allowance the answer about an empty or wrong cover comes from `finish`, and fewer questions are asked. No signature changes |
+| Public docs, `crates/deve-crdt/src/tree/moveop.rs` 1041–1043 and 1064–1067 (on this branch 1064–1066 and 1090–1093) | `TreeLoad::apply_admitted` has "the preconditions, the answers and the questions to `past`" of `MoveTree::apply_admitted`; `finish` names a move, or an undo whose cover does not hold | past the allowance the answer about an empty or wrong cover comes from `finish`, and fewer questions are asked. No signature changes |
 
 A new entry in the decision log would carry the decision itself. D114 (2) and D121 (3) stay as they are.
 

@@ -26,10 +26,11 @@ ledger past, which contains neither. In the order "past, `x`" the rule sees the 
 that differ from it only in ID and own intent. The rule admits them all, with `km` pairs. So it bounds one op and not
 a load.
 
-**Each premise is needed.** A rule that refuses every undo has 1 to 4 and bounds the pairs. A list of 100 IDs fixed
-beforehand has 1 to 3, not 4, and bounds every load [C, control]. A budget on the running total has 1, 2 and 4, not 3:
-it bounds a load and picks the winners by arrival [C, control]. A limit on the stored set gives up 2, since it may
-retract: "a target whose graph is over `f` is not loaded".
+**Without 3, 4 or the admitted undo the consequence fails.** A rule that refuses every undo has 1 to 4 and bounds the
+pairs. A list of 100 IDs fixed beforehand has 1 to 3, not 4, and bounds every load [C, control]. A budget on the
+running total has 1, 2 and 4, not 3: it bounds a load and picks the winners by arrival [C, control]. Whether 1 and 2
+are needed is not shown. A limit on the stored set, "a target whose graph is over `f` is not loaded", is no rule of
+this class, since it may retract.
 
 A limit on who may write bounds the authors, not what one of them forks. A limit on the past of an op is in the class:
 it bounds a line, not a fork.

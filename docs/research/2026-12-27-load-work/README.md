@@ -25,9 +25,9 @@ others. **[J]** conjectured. **[R]** refuted.
    undo state that a load of a tree leaves today, in order `(n+E)·⌈U/64⌉ + (n+E+g)·log n`, placement apart. That is
    still quadratic for many undos, and on a plain line of edits today's index questions are fewer (§4.4). For a text
    only one move of the walker without cascades is proved, and no better load (§4.2).
-6. **No admission limit of the natural kind can bound a load** [P]: one that admits at least one undo of many ops,
-   never retracts, gives the same answer in every arrival order, and treats alike ops that differ only in ID and own
-   intent. A rule outside that class can, such as a fixed list of IDs, or a budget that depends on arrival (§5.1).
+6. **No admission limit of the natural kind can bound a load** [P]: one of the class of §5.1 that admits at least one
+   undo of many ops. Such a rule never retracts, answers alike in every arrival order, and treats alike ops that
+   differ only in ID and own intent. A fixed list of IDs can, or a budget that depends on arrival.
 7. **Recommended:** no limit on ops, a cheaper load of trees that can pause, a local stop at a memory budget, and a
    metered trial before a server takes others' ops (§5, policies A and C). No sizes tell beforehand that a target will
    load. The questions for the owner are in §5.3.
@@ -209,8 +209,9 @@ treat alike two ops that differ only in their ID and own intent. Exact wording a
 also has 4, then of any number of ops that differ only in ID and own intent it admits all or none.
 
 So a rule of this class that admits one undo of `m` admitted ops admits any number `k` of its siblings, with `km`
-pairs: it bounds one op and not a load. Each premise is needed. A fixed list of IDs gives up 4, a budget on the
-running total gives up 3 and lets arrival pick the winners [C, controls], and a limit on what is stored gives up 2.
+pairs: it bounds one op and not a load. Without 3 or 4 this fails: a fixed list of IDs gives up 4, and a budget on the
+running total gives up 3 and lets arrival pick the winners [C, controls]. A limit on what is stored is no such rule,
+since it retracts.
 
 ### 5.2 Three policies
 
@@ -287,8 +288,8 @@ op asks about it.
 
 *Options.* (a) No change: loads stay as §2 says. (b) Trees, with the change-over and the lookup. Texts are no option
 now: no pass is known that gives back what a text stores (§4.4). (c) Less than (b): only siblings with the same intent
-and the same parents share one selection by the index (§4.3). No walk enters a load, only P2c's rule of one question
-for each candidate and its tests change. But an author defeats it by giving each undo its own parent.
+and the same parents share one selection by the index (§4.3). No walk enters a load. An author defeats it by giving
+each undo its own parent. Which signed passages it touches, and what it would no longer notice, is not listed.
 
 *Recommended:* (b), since a server has to load what others wrote. (c) is enough if only the ordinary fork matters:
 many undos of one thing from the same version.
