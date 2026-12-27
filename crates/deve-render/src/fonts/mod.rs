@@ -136,6 +136,9 @@ pub(crate) struct Work {
     pub shaped: u64,
     /// Bytes of these.
     pub bytes: u64,
+    /// The squares of these bytes: so many steps cosmic-text can take in its
+    /// search for characters that no face has.
+    pub steps: u64,
 }
 
 /// The faces, and the state of cosmic-text.
@@ -447,7 +450,9 @@ impl Fonts {
     }
 
     /// The glyphs of `text[range]` in one face, from left to right. It lies in
-    /// `span`, and the face has every character of it.
+    /// `span`, and the face has every character of it, but for the marks that no
+    /// face has together with their character. If all have such a mark, this takes
+    /// O(n²).
     pub(crate) fn shape(
         &mut self,
         text: &str,
@@ -457,6 +462,7 @@ impl Fonts {
     ) -> Vec<ShapeGlyph> {
         self.work.shaped += 1;
         self.work.bytes += range.len() as u64;
+        self.work.steps += (range.len() as u64).pow(2);
         let face = &self.book.faces[choice.face.0 as usize];
         let attrs = Attrs::new()
             .family(Name::Name(&face.name))
@@ -483,6 +489,12 @@ impl Fonts {
     #[cfg(test)]
     pub(crate) fn work(&self) -> Work {
         self.work
+    }
+
+    /// How many kinds of text are known.
+    #[cfg(test)]
+    pub(crate) fn kinds(&self) -> usize {
+        self.wanted.len()
     }
 }
 

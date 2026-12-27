@@ -14,6 +14,7 @@ mod fonts;
 mod frame;
 mod geometry;
 mod heights;
+mod label;
 mod math;
 mod numbers;
 mod pages;
@@ -44,6 +45,7 @@ pub use frame::{
     UpdateError,
 };
 pub use geometry::{Delta, Length, Point, Rect, Size};
+pub use label::Label;
 pub use math::Segment;
 pub use pages::{Flow, Jump, JumpState, Margins, Page, Pages, Paper};
 pub use preview::PreviewState;

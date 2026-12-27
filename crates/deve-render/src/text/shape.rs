@@ -16,6 +16,11 @@ const LETTER: char = '\u{2217}';
 /// The width of the box for a character that no face has, in em.
 const MISSING: f32 = 0.6;
 
+/// A stretch of so many bytes takes nothing more in, and a grapheme that is longer
+/// is a box. cosmic-text looks for marks that no face has in O(n²), so this keeps
+/// a long text at O(n). A longer word loses the kerning between two letters.
+pub(super) const LONGEST: usize = 4096;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Kind {
     Text,
@@ -81,6 +86,11 @@ fn holds(c: char) -> bool {
     matches!(c, '\u{a0}' | '\u{2007}' | '\u{202f}')
 }
 
+/// Whether `c` takes no width at the end of a row.
+pub(crate) fn is_blank(c: char) -> bool {
+    plain(c).is_whitespace() && !holds(c)
+}
+
 pub(super) fn shape(fonts: &mut Fonts, unit: &Unit<'_>) -> Shaped {
     let text: String = unit.text.chars().map(plain).collect();
     let mut shaped = Shaped {
@@ -95,9 +105,8 @@ pub(super) fn shape(fonts: &mut Fonts, unit: &Unit<'_>) -> Shaped {
     for (at, grapheme) in text.grapheme_indices(true) {
         let at = at as u32;
         shaped.graphemes.push(at);
-        let end = at + LETTER.len_utf8() as u32;
         if objects.next_if_eq(&at).is_some() && grapheme.len() > LETTER.len_utf8() {
-            shaped.graphemes.push(end);
+            shaped.graphemes.push(at + LETTER.len_utf8() as u32);
         }
     }
     let line = fonts.words(&text);
@@ -152,6 +161,16 @@ pub(super) fn shape(fonts: &mut Fonts, unit: &Unit<'_>) -> Shaped {
     shaper.shaped
 }
 
+/// What is shaped together.
+struct Piece {
+    range: Range<usize>,
+    choice: Choice,
+    /// The number of its run.
+    run: usize,
+    /// The number of its first grapheme.
+    grapheme: usize,
+}
+
 struct Shaper<'a> {
     fonts: &'a mut Fonts,
     unit: &'a Unit<'a>,
@@ -167,8 +186,7 @@ struct Shaper<'a> {
 impl Shaper<'_> {
     /// Adds the clusters of the word `range` in `span`.
     fn word(&mut self, range: Range<usize>, span: &ShapeSpan) {
-        // What is shaped together, and in which face and run.
-        let mut piece: Option<(Range<usize>, Choice, usize)> = None;
+        let mut piece: Option<Piece> = None;
         let level = span.level.number();
         while let Some(&start) = self.shaped.graphemes.get(self.grapheme)
             && (start as usize) < range.end
@@ -198,17 +216,35 @@ impl Shaper<'_> {
             }
             // The sign for an object that somebody typed is no object.
             let is_typed = self.unit.text[at..].starts_with(super::OBJECT);
-            let choice = self.fonts.choose(grapheme, run.wanted);
-            let Some(choice) = choice.filter(|_| !is_typed) else {
+            let choice = match is_typed || grapheme.len() > LONGEST {
+                true => None,
+                false => self.fonts.choose(grapheme, run.wanted),
+            };
+            let Some(choice) = choice else {
                 self.flush(&mut piece, span);
-                self.missing(start, level, &run);
+                self.push(start, Kind::Text, level, MISSING * run.size);
+                // A blank has a width and shows nothing.
+                if !grapheme.chars().all(char::is_whitespace) {
+                    self.missing(&run);
+                }
                 continue;
             };
             match &mut piece {
-                Some((range, face, at)) if *face == choice && *at == self.run => range.end = end,
+                Some(piece)
+                    if piece.choice == choice
+                        && piece.run == self.run
+                        && piece.range.len() < LONGEST =>
+                {
+                    piece.range.end = end;
+                }
                 _ => {
                     self.flush(&mut piece, span);
-                    piece = Some((at..end, choice, self.run));
+                    piece = Some(Piece {
+                        range: at..end,
+                        choice,
+                        run: self.run,
+                        grapheme: self.grapheme - 1,
+                    });
                 }
             }
         }
@@ -226,9 +262,8 @@ impl Shaper<'_> {
         });
     }
 
-    fn missing(&mut self, start: u32, level: u8, run: &Run) {
-        let width = MISSING * run.size;
-        self.push(start, Kind::Text, level, width);
+    /// Puts a box in the last cluster.
+    fn missing(&mut self, run: &Run) {
         self.shaped.glyphs.push(Glyph {
             face: FaceId(0),
             id: 0,
@@ -249,10 +284,13 @@ impl Shaper<'_> {
     }
 
     /// Shapes a stretch of one face and adds its clusters.
-    fn flush(&mut self, piece: &mut Option<(Range<usize>, Choice, usize)>, span: &ShapeSpan) {
-        let Some((range, choice, run)) = piece.take() else {
+    fn flush(&mut self, piece: &mut Option<Piece>, span: &ShapeSpan) {
+        let Some(piece) = piece.take() else {
             return;
         };
+        let Piece {
+            range, choice, run, ..
+        } = piece;
         let run = self.unit.runs[run];
         let found = self.fonts.shape(self.text, range.clone(), choice, span);
         let rtl = span.level.is_rtl();
@@ -289,11 +327,12 @@ impl Shaper<'_> {
             });
         }
         clusters[first].start = range.start as u32;
-        let graphemes = &self.shaped.graphemes;
+        let mut graphemes = self.shaped.graphemes[piece.grapheme..].iter().peekable();
         let mut last = first;
         for next in first + 1..clusters.len() {
             let start = clusters[next].start;
-            if start > clusters[last].start && graphemes.binary_search(&start).is_ok() {
+            while graphemes.next_if(|at| **at < start).is_some() {}
+            if start > clusters[last].start && graphemes.peek() == Some(&&start) {
                 last += 1;
                 clusters.swap(last, next);
             } else {

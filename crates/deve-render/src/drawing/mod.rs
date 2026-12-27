@@ -3,6 +3,8 @@
 mod blocks;
 mod formulas;
 
+pub(crate) use blocks::Ink;
+
 use std::{ops::Range, sync::Arc};
 
 use crate::{

@@ -55,8 +55,9 @@ whole (D153), with this answer and the four given there.
 ### Settled without a question
 
 - A large exchange of grants and revocations borrows both receive
-  places for at most 30 s (§7). This came after the reviews and is in
-  no model. The owner signed it knowing that. It is checked with the code.
+  places for at most 30 s and the batch begun by then (§7, D154). This
+  came after the reviews and is in no model. The owner signed it knowing
+  that. It is checked with the code.
 - Use one duplex connection. A long catch-up can run alongside edits
   going the other way.
 - In the ordinary writer slice, report no room only for excess pending growth.
@@ -572,9 +573,14 @@ No in-session retries. Zero counts close empty sequences explicitly.
      cite Plan and use normal reply credit. Each Ready permits one Page.
      The first grant costs a round trip. A later
      one can follow the previous page's reply in the same flush.
-   * In either case send → `Page(index,mode,[(OpId,length)])` with 1..b
+   * In either case send → `Page(index,mode,[(OpId,length,received?)])` with 1..b
      slots, IDs unique within the plan, lengths ≥ 4+2+64 and sum ≤ W
      even if all wanted. Abort Limit on an unrepresentable original.
+     `received` is the u64 of the sender's own record ([S1 §3](2-s1.md)),
+     left out where that has none (D154). The receiver writes it, or its
+     absence, into the record that it makes for this op, in place of its
+     own clock. A record that exists keeps its time. Accept every value.
+     No digest covers it, and no judgment, order or limit reads it.
    * Exact gets ← `Want(mask)` for absences from **current** R. Direct
      selects all without Want. No ID outside this page can be requested.
    * Concatenate selected B5 frames in slot order. For z selected bytes
@@ -765,9 +771,10 @@ Before Open, step 3 of [Who may sync](5-sync-authority.md) can need up
 to 4 MiB for grants and revocations. Above 64 KiB it takes one ticket
 in the same FIFO and waits at the front until both places are free.
 Each op is checked as it comes, so only what the root signed can hold
-them. Large transfers wait meanwhile, for at most 30 s (provisional). Then
-the exchange ends and nothing of it is stored. The allowance stays
-as it is. Neither the model nor a review covers this paragraph.
+them. Large transfers wait meanwhile, for at most 30 s (provisional) and
+the batch that the writer has begun by then. That one is finished and
+stays, and no further one begins (D154). The allowance stays as it is.
+Neither the model nor a review covers this paragraph.
 
 **Candidate fairness argument.** Leave out such an exchange,
 which comes at most once per connection. Once queued, at most three other

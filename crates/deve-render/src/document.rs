@@ -427,7 +427,7 @@ impl Document {
 
 /// The longest text. `u32::MAX` itself stays free, so that every offset fits,
 /// and no allocation is longer than `isize::MAX`.
-const LONGEST: usize = longest(isize::MAX as usize);
+pub(crate) const LONGEST: usize = longest(isize::MAX as usize);
 
 const fn longest(allocation: usize) -> usize {
     let offsets = u32::MAX as usize - 1;
@@ -439,7 +439,7 @@ const fn longest(allocation: usize) -> usize {
 }
 
 /// The sum of `parts`; `None` if it is over `limit`.
-fn length(parts: impl IntoIterator<Item = usize>, limit: usize) -> Option<usize> {
+pub(crate) fn length(parts: impl IntoIterator<Item = usize>, limit: usize) -> Option<usize> {
     let mut parts = parts.into_iter();
     let sum = parts.try_fold(0usize, |sum, part| sum.checked_add(part));
     sum.filter(|sum| *sum <= limit)

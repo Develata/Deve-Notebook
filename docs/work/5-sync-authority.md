@@ -1,6 +1,6 @@
 # Phase 5: who may sync
 
-- **Status:** 2026-12-27, revised after two reviews by Codex, and signed with [four answers](#decided) (D153). Nothing is built.
+- **Status:** 2026-12-27, revised after two reviews by Codex, and signed with [four answers](#decided) (D153). D154 amends step 3's time and settles the direct connection. Nothing is built.
 - **For** [5-sync.md](5-sync.md) §7, in the same directory. **From** [B5](1b-b5.md) §B, [ADR 0024](../adr/0024-remote-client-mode.md), [S2](2-s2.md) §2.6.
 
 ## Who is a member
@@ -16,6 +16,8 @@
 **1. Proof of the keys,** after ADR 0024. The listener sends its key and a challenge. If the dialler expects this key there, it sends `RepoId`, its key, a challenge and its signature. The listener checks them and signs too.
 
 Both sign purpose, `RepoId`, keys, roles, challenges and **the channel:** the server's origin (HTTPS through the user's own proxy), or 32 bytes that TLS 1.3 derives for one direct connection ([RFC 9266](https://www.rfc-editor.org/rfc/rfc9266), [point 2](#decided)).
+
+**On a direct connection the listener makes the key of the connection itself** (D154), apart from the device key, and the dialler accepts any. Who the listener is, the proof says. This holds only with TLS 1.3 alone, without early data and without resumption, if the dialler checks the handshake's signature with the key that it was shown, and if both ends derive the 32 bytes from this connection. An end refuses a peer that shows its own device key.
 
 **2. Its own live grants,** all of them, first the dialler's: at most 64 KiB, those that end last first. (A device with more can still be refused, if the other end lacks the rest.) The listener shows its own only to a key that it **trusts.** That is a member, or one with a grant that would be live, but still waits for its past or was just shown, signed by the root.
 
@@ -61,9 +63,10 @@ The new device shows its key, a server by `deve join` (to be built), the only wa
 ## What others learn, store and cost
 
 - **A stranger learns** the listener's key, and whether it has the repository asked for. It can store nothing.
+- **Whoever poses as the listener on a direct connection** learns `RepoId` and the dialler's key, and keeps its signature: this device wanted to reach this listener for this repository. The proof fails there, and nothing else is sent (D154).
 - **A former member** learns the revocations of its grants, with names, keys and rights in the grants before them. If a member dials it, it also sees that member's live grants, which can be newer. It can store only what the root signed.
 - **Members** can store anything, down to 256 MB of free space (A5).
-- **Steps 1 and 2** cost 5 seconds, one signature and two checks at most. The first grant that the root did not sign ends them. Step 3 ends after 30 seconds, and then nothing of it is stored (provisional numbers).
+- **Steps 1 and 2** cost 5 seconds, one signature and two checks at most. The first grant that the root did not sign ends them. Step 3 has 30 seconds. After them no further batch goes to the writer. One that the writer has begun is finished and stays, and so do those before it (D154; provisional numbers).
 
 ## What §7 has to provide
 
