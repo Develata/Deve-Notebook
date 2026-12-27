@@ -23,7 +23,7 @@ pub enum Work {
     CreateHeld,
     Create,
     Batch(Frames),
-    Peer(Frames),
+    Peer(Frames, deve_ledger::store::Pending),
     Folder(Vec<crate::support::Signed>),
     Queued(Frames),
     Request(RequestKey, Frames),
@@ -128,8 +128,8 @@ impl Scenario {
                     ));
                 }
                 Work::Folder(ops) => crate::folder::run(store.as_mut().unwrap(), ops, &clock),
-                Work::Peer(frames) => {
-                    use deve_ledger::store::{DeliverySliceLimits, PeerFrame, Pending};
+                Work::Peer(frames, caps) => {
+                    use deve_ledger::store::{DeliverySliceLimits, PeerFrame};
                     let inputs = frames
                         .iter()
                         .map(|wire| PeerFrame {
@@ -142,7 +142,7 @@ impl Scenario {
                         .unwrap()
                         .deliver_peer_slice(
                             &inputs,
-                            Pending::default(),
+                            *caps,
                             DeliverySliceLimits {
                                 time: std::time::Duration::MAX,
                                 ..Default::default()
@@ -150,7 +150,7 @@ impl Scenario {
                             &clock,
                         )
                         .unwrap();
-                    assert!(matches!(report.slots.as_slice(), [None, Some(_)]));
+                    assert_eq!(report.consumed, frames.len());
                 }
                 Work::Batch(frames) => {
                     store
@@ -316,7 +316,10 @@ pub fn scenario(name: &str, input: &str) -> Scenario {
         }
         "peer" => {
             setup.push(write(&["c0", "m1", "t0", "tm"]));
-            steps.push(step(Work::Peer(wires(&world, &["rv1", "g1"])), timed));
+            steps.push(step(
+                Work::Peer(wires(&world, &["rv1", "g1"]), Default::default()),
+                timed,
+            ));
         }
         "delivery" => {
             setup.push(write(&["c0", "m1", "t0", "tm"]));

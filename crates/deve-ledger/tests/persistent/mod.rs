@@ -17,6 +17,32 @@ use super::reference_crate::Ledger as Reference;
 pub const NO_TIME: &dyn Fn() -> Option<u64> = &|| None;
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
+// Recompute from the plain ledger on each offer, independent of the
+// store's delta accounting and its resident revocation index.
+pub fn peer_offer(
+    reference: &mut Reference,
+    frame: &[u8],
+    cap: deve_ledger::store::Pending,
+) -> Option<Response> {
+    let mut trial = reference.clone();
+    let outcome = trial.deliver(frame);
+    if matches!(outcome,Response::New(s) if s!=State::Admitted) {
+        let mut rows = 0;
+        let mut bytes = 0;
+        for (id, state) in trial.ops() {
+            if state != State::Admitted {
+                rows += 1;
+                bytes += trial.kept_body(&id).unwrap().len() as u64 + 68;
+            }
+        }
+        if rows > cap.rows || bytes > cap.bytes {
+            return None;
+        }
+    }
+    *reference = trial;
+    Some(outcome)
+}
+
 pub struct Directory(pub PathBuf);
 
 impl Directory {
@@ -193,25 +219,12 @@ impl<const REPLICA_BUDGET: u64> Pair<REPLICA_BUDGET> {
         assert!((1..=limit.min(frames.len())).contains(&result.consumed));
         assert_eq!(result.slots.len(), result.consumed);
         for (&frame, slot) in frames.iter().zip(result.slots) {
-            let mut trial = self.reference.clone();
-            let outcome = trial.deliver(frame);
-            let waiting = trial
-                .ops()
-                .filter(|(_, state)| *state != State::Admitted)
-                .map(|(id, _)| trial.kept_body(&id).unwrap().len() + 68)
-                .collect::<Vec<_>>();
-            let over =
-                waiting.len() as u64 > cap.rows || waiting.iter().sum::<usize>() as u64 > cap.bytes;
-            if matches!(outcome,Response::New(s) if s!=State::Admitted) && over {
-                assert_eq!(slot, None);
-            } else {
-                assert_eq!(slot, Some(outcome));
-                self.reference = trial;
-                if let Ok(parsed) = deve_ledger::parse_frame(frame)
-                    && let Ok(decoded) = deve_ledger::decode_body_with_rules1_grammar(parsed.body)
-                {
-                    self.branches.insert(decoded.op.branch);
-                }
+            assert_eq!(slot, peer_offer(&mut self.reference, frame, cap));
+            if slot.is_some()
+                && let Ok(parsed) = deve_ledger::parse_frame(frame)
+                && let Ok(decoded) = deve_ledger::decode_body_with_rules1_grammar(parsed.body)
+            {
+                self.branches.insert(decoded.op.branch);
             }
         }
         let ids = &self.admissions()[before.0..];

@@ -31,6 +31,16 @@ pub fn steps(name: &str, seed: &str, world: &World) -> (Vec<Step>, Frames) {
     let at = |work, time| Step { work, time };
     let reopen = |steps: &mut Vec<Step>, limits| steps.push(at(Work::Open(limits), None));
     if name == "random-delivery" {
+        let mut rng = Rng::new(seed.parse().unwrap());
+        let mut offers = vec![frame(world.get("rv1")), frame(world.get("g1"))];
+        for _ in 0..1 + rng.below(8) {
+            offers.push(dependencies[rng.below(dependencies.len())].clone());
+        }
+        rng.shuffle(&mut offers);
+        let cap = deve_ledger::store::Pending {
+            rows: rng.below(5) as u64,
+            bytes: rng.below(1500) as u64,
+        };
         let groups = prop::collection::vec(
             (
                 prop::collection::vec(0usize..FIXTURES.len(), 1..8),
@@ -42,6 +52,7 @@ pub fn steps(name: &str, seed: &str, world: &World) -> (Vec<Step>, Frames) {
         .unwrap()
         .current();
         steps.push(at(Work::Batch(vec![frame(world.get("t0"))]), None));
+        steps.push(at(Work::Peer(offers, cap), Some(99)));
         reopen(&mut steps, Default::default());
         steps.push(at(
             Work::Batch(["c0", "g1"].map(|id| frame(world.get(id))).into()),
