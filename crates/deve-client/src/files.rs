@@ -5,8 +5,8 @@ mod rejected;
 mod replace;
 pub(crate) use commands::CommandStore;
 pub use commands::TreeCommands;
-pub use rejected::Record;
 pub(crate) use rejected::Writing;
+pub use rejected::{Record, RejectedRequest};
 
 use crate::{
     Address,

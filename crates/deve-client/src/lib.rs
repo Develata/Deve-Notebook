@@ -18,7 +18,7 @@ pub use connection::{Attempt, ConnectError};
 pub use shell::{Client, Document, Driver, Waiting, client};
 
 use deve_model::{BranchId, DocId};
-pub use files::{FileError, Files, Record, Saved, TreeCommands};
+pub use files::{FileError, Files, Record, RejectedRequest, Saved, TreeCommands};
 
 /// Which document to open. Opening this address twice creates two sessions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

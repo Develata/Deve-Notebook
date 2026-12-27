@@ -233,6 +233,16 @@ stream limits apply as above.
 
 **Rejected records** (O3): one file per refused request, on the disk before `Refused` goes out, also with backups off (S2 §1.7). It holds the request's bytes and digest, the key, and the receipt with its whole detail, whose pages are written as they come. It stays until the user disposes of it: the crate lists the records and deletes one when the shell says so.
 
+**Reading a rejected record.** `Record::read` checks the existing
+`DEVE-REJECT` v1 header, checksum, file name (key, ID and checksum), request
+length, digest and command, and the entire refusal through the last byte.
+`RejectedRequest` gives back the canonical bytes, identity, method, code
+and the receipt with all detail pages joined locally. A RequestConflict has
+no receipt. The node is the document for an edit, the parent for a create
+and the target for a rename, move, delete or restore. Undo and redo name
+intents or operations. Their files have no document ID to show offline.
+A read never resends the command or authorizes disposal.
+
 **A slow rejected record.** The socket waits for each write, including each detail page. After 10 seconds all started windows see `Paused(SlowAnswer)`. Their backups and close still work. “Try now” cannot interrupt a disk write. When it finishes the pause clears. Shutdown waits for the current local write until it finishes or reaches its original 10-second deadline. It leaves an overdue write immediately and never waits for another page from the host. A detached worker retains the directory lock until its I/O returns and may finish publication. An application exit can interrupt that work. No `Refused` is promised at shutdown.
 
 **What 6a shows of durability.** The directory is created when first needed, and its parent is fsynced before a file in it is relied on. The steps of taking over and replacing are one function. A model test runs it with a kill at each step and with the loss of any subset of what was not fsynced. On Linux and macOS a process is also killed at each step. Windows (replacing, flushing a directory), Android (the lock) and iOS are open until their shells.
