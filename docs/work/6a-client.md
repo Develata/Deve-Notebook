@@ -291,7 +291,10 @@ Under `crates/deve-client/src` the files divide the work as follows.
 The shell passes `Files::open`'s handle to `client`, runs `Driver::run`
 with its connector and calls `Client::open` per window. It gives
 `Document::start`'s result to the editor and sends **all** the editor's
-requests before taking another event. A single-threaded shell can
+requests before taking another event. The shell also has the editor's
+clock. After every call, `release_pointer` included, it asks `next_call`
+and calls `tick` at that time. It shows the step that `tick` returns and
+then sends the requests. A single-threaded shell can
 call `Document::poll_next` and still send after `Pending`. The latest
 waker replaces the previous one. After a wake, drain events and poll
 again to arm the next wake. `next` uses that same poll, and all three
