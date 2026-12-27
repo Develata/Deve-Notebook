@@ -281,7 +281,7 @@ impl Client {
                 self.sent_close = true;
                 Point::Close(self.conn)
             }
-            Completion::Bound(_) => Point::Bound(self.conn),
+            Completion::Bound(..) => Point::Bound(self.conn),
             Completion::Opened(..) => unreachable!("hello is answered on the I/O thread"),
         };
         match self.tx.send(completion) {
@@ -675,13 +675,13 @@ impl Writer {
             }
             Job::Bind(_, t, key) => {
                 if key == self.host {
-                    return Completion::Bound(t);
+                    return Completion::Bound(t, None);
                 }
                 match self.engine.open_session(key) {
                     Ok(session) => {
                         c.session = Some(session);
                         self.hooks.reached(Point::SessionSwitched(c.conn));
-                        return Completion::Bound(t);
+                        return Completion::Bound(t, session.author());
                     }
                     Err(e) => (t, e),
                 }

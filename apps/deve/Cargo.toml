@@ -30,6 +30,8 @@ bip39 = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 clap.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 # The protocol already accounts for codec buffers. One current-thread
 # runtime shares the I/O driver and timers across all connections.
 deve-protocol = { path = "../../crates/deve-protocol" }
@@ -58,6 +60,9 @@ tokio = { workspace = true, features = ["test-util", "io-util"] }
 tempfile.workspace = true
 redb.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+rmcp = { version = "=3.17.0", default-features = false, features = ["client", "transport-child-process"] }
 
 [[example]]
 name = "key_evidence"

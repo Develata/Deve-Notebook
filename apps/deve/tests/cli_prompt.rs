@@ -28,7 +28,10 @@ fn asker() {
     if env::args_os().next().as_deref() != Some(CHILD.as_ref()) {
         return;
     }
-    println!("answer: {:?}", prompt::confirmed(QUESTION).unwrap());
+    println!(
+        "answer: {:?}",
+        prompt::confirmed(&[QUESTION.to_owned()]).unwrap()
+    );
 }
 
 /// Run [asker] in a session of its own, with `terminal` as its controlling terminal. Its

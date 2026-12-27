@@ -5,12 +5,13 @@ mod cuts;
 mod entries;
 pub(crate) mod initialization;
 mod recovery;
+mod rejected;
 mod scale;
 
 use super::{
     device::{DeviceKey, KeyStore},
     identity_store::{Entry, IdentityStore},
-    init::{InitError, Initialized, Locations, Mode, Presented},
+    init::{InitError, Initialized, Locations, Mode, Presented, Progress},
     root_file::{Passphrase, UnlockOptions},
     root_payload::RootPayload,
     root_signer::RootSigner,
@@ -38,6 +39,10 @@ thread_local! {
 
 fn pass() -> Passphrase {
     "public-p4b-test".to_owned().into()
+}
+/// The user who gives the test's passphrase whenever it is asked for.
+fn asked(_new: bool) -> Option<Passphrase> {
+    Some(pass())
 }
 fn root(seed: u8) -> RootPayload {
     RootPayload::from_seed(&[seed; 32], [if seed == 1 { 0 } else { seed }; 16])
@@ -205,9 +210,10 @@ impl Paths {
             store,
             &self.places(),
             mode,
-            pass(),
-            UnlockOptions::Standard,
+            &mut asked,
+            UnlockOptions::STANDARD,
             NOW,
+            &Progress::default(),
         )
     }
     fn create(&self) -> Result<Initialized, InitError> {

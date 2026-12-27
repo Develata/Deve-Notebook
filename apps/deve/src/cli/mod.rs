@@ -6,7 +6,10 @@ mod detail;
 mod entry;
 mod error;
 mod host;
+mod mcp;
 mod output;
+#[cfg(feature = "owner")]
+mod owner;
 pub mod path;
 pub mod prompt;
 mod read;
@@ -23,6 +26,7 @@ use self::{
 };
 use crate::{
     checkout::Target,
+    device::agent,
     drafts, journal, key_file,
     session::{self, Link, within},
     state,
@@ -92,9 +96,46 @@ pub fn run(mut env: Env) -> u8 {
     outcome.code()
 }
 
-fn execute(env: Env, invocation: Invocation, began: Instant) -> Outcome {
+fn execute(mut env: Env, invocation: Invocation, began: Instant) -> Outcome {
     let form = (invocation.json, invocation.words, began);
     match invocation.command {
+        Command::Mcp(common, name, branch) => {
+            let limit = common
+                .deadline
+                .unwrap_or(Duration::from_secs(30))
+                .min(CENTURY);
+            let place = find(*common, env.state_dir, env.exe, env.uid, began);
+            let result = place.map_err(|e| e.text).and_then(|found| {
+                mcp::serve(found.place, name, branch, limit).map_err(|e| e.to_string())
+            });
+            match result {
+                Ok(()) => Outcome::Done,
+                Err(message) => {
+                    let _ = writeln!(env.err, "{message}");
+                    Outcome::Refused
+                }
+            }
+        }
+        Command::AgentCreate {
+            name,
+            state_dir,
+            device_dir,
+        } => {
+            let mut output = Output::new(form.0, form.1, env.terminal, &mut env.out, &mut env.err);
+            let end = (|| -> Answer {
+                let device = match device_dir {
+                    Some(path) => agent::device(&path)?,
+                    None => state::StateRoot::open(&state_root(state_dir, env.state_dir)?)?
+                        .directory("device")?,
+                };
+                let key = agent::create(&device, &name)?;
+                output.people(|paper| writeln!(paper, "{}", entry::hex(&key.0)))?;
+                Ok(Some(Box::new(
+                    output::Object::new().put("key", &key).value(),
+                )))
+            })();
+            output.end(end, |_| unreachable!("no host"))
+        }
         Command::Host(config) => own_texts(env, host::serve(*config)),
         Command::Check { store, repo } => own_texts(env, host::check(&store, repo)),
         Command::Recover { store, repo } => own_texts(env, host::recover(&store, repo)),
@@ -111,6 +152,8 @@ fn execute(env: Env, invocation: Invocation, began: Instant) -> Outcome {
                 request::run(found, link, output, request).await
             })
         }
+        #[cfg(feature = "owner")]
+        Command::Owner(common, owner) => owner::run(env, form, *common, owner),
     }
 }
 
@@ -156,7 +199,59 @@ fn at_host(
     output.end(end, |stopped| found.why(stopped))
 }
 
-/// The places of a command. Nothing was contacted for them, or made.
+/// Where a command works, before it is known in which repository. Nothing was contacted for
+/// these places, or made.
+struct Places {
+    /// The state root.
+    root: PathBuf,
+    /// The store as it was given.
+    store: PathBuf,
+    /// Its real path.
+    instance: PathBuf,
+    /// The directory of this device's key.
+    device_dir: PathBuf,
+    /// The end of the command's time, if it has one.
+    until: Option<Instant>,
+}
+
+impl Places {
+    /// `directories` are those of the root that the command may write to.
+    fn find(
+        common: &Common,
+        default_root: fn() -> io::Result<PathBuf>,
+        began: Instant,
+        directories: impl IntoIterator<Item = &'static str>,
+    ) -> Result<Self, Failure> {
+        let until = common.deadline.map(|limit| began + limit.min(CENTURY));
+        let root = state_root(common.state_dir.clone(), default_root)?;
+        let store = common.store.clone();
+        let instance = state::instance(&store)?;
+        for directory in directories {
+            state::outside(&root.join(directory), &instance)?;
+        }
+        let device_dir = match &common.device_dir {
+            Some(directory) => directory.clone(),
+            None => root.join("device"),
+        };
+        Ok(Self {
+            root,
+            store,
+            instance,
+            device_dir,
+            until,
+        })
+    }
+
+    /// Check the way to the directory of the key, if it is the root's own.
+    fn check_device_dir(&self) -> Result<(), state::StateError> {
+        if self.device_dir == self.root.join("device") {
+            state::below(&self.root, &self.device_dir)?;
+        }
+        Ok(())
+    }
+}
+
+/// The places of a command, with its repository.
 struct Found {
     /// The state root.
     root: PathBuf,
@@ -185,6 +280,17 @@ impl Found {
     }
 }
 
+fn state_root(
+    given: Option<PathBuf>,
+    default_root: fn() -> io::Result<PathBuf>,
+) -> Result<PathBuf, state::StateError> {
+    let root = match given {
+        Some(root) => root,
+        None => default_root().map_err(state::StateError::io(PathBuf::from("~/.deve")))?,
+    };
+    state::root(&root)
+}
+
 fn find(
     common: Common,
     default_root: fn() -> io::Result<PathBuf>,
@@ -192,28 +298,20 @@ fn find(
     uid: u32,
     began: Instant,
 ) -> Result<Found, Failure> {
-    let until = common.deadline.map(|limit| began + limit.min(CENTURY));
-    let root = match common.state_dir {
-        Some(root) => root,
-        None => default_root().map_err(state::StateError::io(PathBuf::from("~/.deve")))?,
-    };
-    let root = state::root(&root)?;
-    let instance = state::instance(&common.store)?;
-    for directory in journal::DIRECTORIES.into_iter().chain([drafts::DIRECTORY]) {
-        state::outside(&root.join(directory), &instance)?;
-    }
-    let repo = state::repository(&root, &instance, common.repo)?;
-    let device_dir = match common.device_dir {
-        Some(directory) => directory,
-        None => {
-            let own = root.join("device");
-            state::below(&root, &own)?;
-            own
-        }
-    };
+    let directories = journal::DIRECTORIES.into_iter().chain([drafts::DIRECTORY]);
+    let places = Places::find(&common, default_root, began, directories)?;
+    let repo = state::repository(&places.root, &places.instance, common.repo)?;
+    places.check_device_dir()?;
+    let Places {
+        root,
+        store,
+        instance,
+        device_dir,
+        until,
+    } = places;
     let place = session::Place {
         exe: exe.map_err(Failure::host_io)?,
-        store: common.store,
+        store,
         instance: Bytes(instance.into_os_string().into_vec()),
         repo,
         device_dir,

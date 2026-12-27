@@ -173,10 +173,9 @@ impl Session {
     pub fn host_key(&self) -> Option<SignerKey> {
         self.peer.as_ref().map(|p| p.host)
     }
-    /// The author of this session's key. The host names its own key's only, at hello.
+    /// The session's current author, named at `hello` or at a later agent bind.
     pub fn author(&self) -> Option<ActorId> {
-        let peer = self.peer.as_ref().filter(|p| p.key == p.host)?;
-        peer.author
+        self.peer.as_ref()?.author
     }
     fn message_limit(&self) -> usize {
         self.limits().map_or(self.local_max, |w| {
@@ -357,15 +356,13 @@ impl Session {
                     }
                     Reply::SessionBind(b) => {
                         let peer = self.peer.as_mut().ok_or(Failure::Protocol)?;
-                        let author = if peer.host == b.key {
-                            peer.author
-                        } else {
-                            None
-                        };
-                        if Some(b.key) != pending.check.key || b.author != author {
+                        if Some(b.key) != pending.check.key
+                            || (b.key == peer.host && b.author != peer.author)
+                        {
                             return Err(Failure::Protocol);
                         }
                         peer.key = b.key;
+                        peer.author = b.author;
                     }
                     Reply::RepoStatus(s) if s.repo != self.repo || s.instance != self.instance => {
                         return Err(Failure::Identity);

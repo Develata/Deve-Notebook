@@ -263,7 +263,8 @@ pub(super) fn request(name: &str, args: &ArgMatches) -> Request {
     }
 }
 
-fn writes(name: &'static str) -> Clap {
+/// A command that makes a request of its own, and so meets the re-run guard.
+pub(super) fn writes(name: &'static str) -> Clap {
     at_host(name).arg(
         flag("new-action")
             .help("Run it although an earlier request of the same action is not settled"),

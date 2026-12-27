@@ -12,7 +12,7 @@ fn bind(key: SignerKey) -> String {
 }
 fn bound(s: &mut S) -> Value {
     let t = s.host_mut().pending.take().unwrap();
-    s.bound(t).unwrap();
+    s.bound(t, None).unwrap();
     assert!(!s.can_read());
     reply(s)
 }

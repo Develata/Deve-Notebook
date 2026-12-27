@@ -435,8 +435,8 @@ impl<H: Host> Session<H> {
         self.success(t, self.hello(author, instance));
         Ok(())
     }
-    /// Complete the suspended bind. Never re-read the author.
-    pub fn bound(&mut self, t: Ticket) -> Result<(), SessionError> {
+    /// A proof for the host key leaves the hello author untouched.
+    pub fn bound(&mut self, t: Ticket, author: Option<ActorId>) -> Result<(), SessionError> {
         let Phase::Binding(key) = self.phase else {
             return Err(SessionError::Unexpected);
         };
@@ -445,7 +445,7 @@ impl<H: Host> Session<H> {
         }
         self.key = key;
         if key != self.context.host_key {
-            self.author = None;
+            self.author = author;
         }
         self.phase = Phase::Ready;
         self.success(

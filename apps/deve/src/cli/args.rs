@@ -1,8 +1,16 @@
 //! The command line to one typed command (P7, "The commands"). It reads no file, and asks
 //! nobody.
 
+#[cfg(feature = "owner")]
+mod govern;
+#[cfg(feature = "owner")]
+mod owner;
 mod write;
 
+#[cfg(feature = "owner")]
+pub use govern::{CAPS, Granted, Sign};
+#[cfg(feature = "owner")]
+pub use owner::{Backup, Key, Owner};
 pub use write::{Act, Change, Input, New, Request, Write};
 
 use super::{
@@ -10,6 +18,7 @@ use super::{
     path::{self, PathError},
 };
 use crate::{
+    device::agent,
     host, launch,
     session::{Branch, Node, Version},
 };
@@ -21,6 +30,14 @@ use std::{ffi::OsString, path::PathBuf, time::Duration};
 
 /// One command with its arguments.
 pub enum Command {
+    /// Serve one MCP client over stdio.
+    Mcp(Box<Common>, agent::Name, BranchId),
+    /// Create a named key on this device, without a store.
+    AgentCreate {
+        name: agent::Name,
+        state_dir: Option<PathBuf>,
+        device_dir: Option<PathBuf>,
+    },
     /// Serve a store.
     Host(Box<host::Config>),
     /// Check a stopped store on a private copy.
@@ -43,6 +60,9 @@ pub enum Command {
     Write(Box<Common>, Box<Write>),
     /// Work on the journal.
     Request(Box<Common>, Request),
+    /// Use the root key.
+    #[cfg(feature = "owner")]
+    Owner(Box<Common>, Owner),
 }
 
 /// What a command asks its host.
@@ -184,6 +204,27 @@ fn words(tree: &Clap, args: &[OsString]) -> String {
 
 fn command(matches: &ArgMatches, store: Option<OsString>) -> Result<Command, Failure> {
     Ok(match matches.subcommand().expect("required") {
+        ("mcp", args) => Command::Mcp(
+            Box::new(common(args, store)?),
+            args.get_one::<agent::Name>("agent")
+                .expect("required")
+                .clone(),
+            args.get_one("branch-id")
+                .copied()
+                .map(BranchId)
+                .unwrap_or(BranchId::MAIN),
+        ),
+        ("agent", args) => {
+            let args = args.subcommand_matches("create").expect("required");
+            Command::AgentCreate {
+                name: args
+                    .get_one::<agent::Name>("name")
+                    .expect("required")
+                    .clone(),
+                state_dir: optional(args, "state-dir"),
+                device_dir: optional(args, "device-dir"),
+            }
+        }
         ("host", args) => {
             let mut config = host::Config::new(
                 required(args, "store"),
@@ -209,6 +250,10 @@ fn command(matches: &ArgMatches, store: Option<OsString>) -> Result<Command, Fai
             if group == "request" {
                 let request = write::request(name, args);
                 return Ok(Command::Request(Box::new(common(args, store)?), request));
+            }
+            #[cfg(feature = "owner")]
+            if let Some(owner) = owner::owner(group, name, args)? {
+                return Ok(Command::Owner(Box::new(common(args, store)?), owner));
             }
             if let Some(write) = write::write(group, name, args)? {
                 return Ok(Command::Write(
@@ -314,7 +359,7 @@ fn scope(args: &ArgMatches) -> Result<Scope, PathError> {
 }
 
 /// `tip`, `heads:ID,ID,…`, `anchor:ID` or `ref:HEX32`.
-fn version(text: &str) -> Result<Version, &'static str> {
+pub(super) fn version(text: &str) -> Result<Version, &'static str> {
     const FORMS: &str = "expected tip, heads:ID,ID,…, anchor:ID or ref:HEX, with 64 hexadecimal digits for each ID and 32 for a ref";
     if text == "tip" {
         return Ok(Version::Tip);
@@ -352,7 +397,8 @@ fn common(args: &ArgMatches, store: Option<OsString>) -> Result<Common, Failure>
         .ok_or_else(|| Failure::usage("no store: give --store DIR, or set DEVE_STORE"))?;
     Ok(Common {
         store,
-        repo: args.get_one("repo").copied(),
+        // `init` has none: it makes one, or is told which with `--adopt`.
+        repo: args.try_get_one("repo").ok().flatten().copied(),
         state_dir: optional(args, "state-dir"),
         device_dir: optional(args, "device-dir"),
         runtime_dir: optional(args, "runtime-dir"),
@@ -479,7 +525,7 @@ fn with_scope(command: Clap) -> Clap {
 }
 
 /// Exactly the digits of `N` bytes.
-fn hex<const N: usize>(text: &str) -> Option<[u8; N]> {
+pub(super) fn hex<const N: usize>(text: &str) -> Option<[u8; N]> {
     let digits = text.as_bytes();
     if digits.len() != 2 * N {
         return None;
@@ -494,9 +540,13 @@ fn hex<const N: usize>(text: &str) -> Option<[u8; N]> {
 
 /// A command that contacts the store's host.
 fn at_host(name: &'static str) -> Clap {
+    placed(name).arg(pin().help("The repository, for a store without a configuration here"))
+}
+
+/// A command of a store, which knows its repository by other means.
+fn placed(name: &'static str) -> Clap {
     Clap::new(name)
         .arg(directory("store").help("The store [env: DEVE_STORE]"))
-        .arg(pin().help("The repository, for a store without a configuration here"))
         .arg(directory("state-dir").help("The state root, ~/.deve by default"))
         .arg(
             directory("device-dir")
@@ -523,11 +573,43 @@ fn group(name: &'static str, about: &'static str) -> Clap {
 
 fn tree() -> Clap {
     let store = || directory("store").required(true);
-    Clap::new("deve")
-        .about("A self-hosted collaborative Markdown notebook")
+    let deve = Clap::new("deve");
+    #[cfg(feature = "owner")]
+    let deve = deve.subcommands(owner::tree()).subcommands(govern::tree());
+    deve.about("A self-hosted collaborative Markdown notebook")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .disable_help_subcommand(true)
+        .subcommand(
+            at_host("mcp")
+                .about("Serve notebook tools to one MCP client over stdio")
+                .arg(
+                    Arg::new("agent")
+                        .long("agent")
+                        .required(true)
+                        .value_parser(agent::Name::parse),
+                )
+                .arg(digits16("branch-id")),
+        )
+        .subcommand(
+            group("agent", "Agent keys on this device").subcommand(
+                Clap::new("create")
+                    .about("Create or reopen an agent key and print its public key")
+                    .arg(
+                        Arg::new("name")
+                            .value_name("NAME")
+                            .required(true)
+                            .value_parser(agent::Name::parse),
+                    )
+                    .arg(directory("state-dir").help("The state root, ~/.deve by default"))
+                    .arg(
+                        directory("device-dir")
+                            .conflicts_with("state-dir")
+                            .help("Use this device directory directly"),
+                    )
+                    .arg(flag("json")),
+            ),
+        )
         .subcommand(
             Clap::new("host")
                 .about("Serve a local store")
@@ -634,7 +716,7 @@ fn tree() -> Clap {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::output::Outcome;
     use super::*;
 
@@ -643,7 +725,20 @@ mod tests {
         parse(&args, store.map(OsString::from))
     }
 
-    fn wrong(line: &str) -> (String, bool, String) {
+    /// The command of a line that uses the root key.
+    #[cfg(feature = "owner")]
+    pub fn owned(line: &str) -> Owner {
+        match parsed(line, Some("/s")) {
+            Ok(Invocation {
+                command: Command::Owner(_, owner),
+                ..
+            }) => owner,
+            Err(Stop::Wrong { failure, .. }) => panic!("{line}: {}", failure.text),
+            _ => panic!("{line}"),
+        }
+    }
+
+    pub fn wrong(line: &str) -> (String, bool, String) {
         match parsed(line, None) {
             Err(Stop::Wrong {
                 words,

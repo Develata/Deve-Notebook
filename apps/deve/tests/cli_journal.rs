@@ -44,7 +44,7 @@ use std::{
     fs,
     io::pipe,
     os::unix::fs::symlink,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Stdio,
     slice::from_ref,
     sync::{
@@ -106,6 +106,11 @@ async fn receipt(f: &Fixture, peer: &mut Peer, request: &Value) -> Value {
 
 /// How often a lost answer is asked for.
 const STATUSES: usize = 3;
+
+/// What a removal says of a request that a host may still carry out (D147).
+fn removed_late(entry: &str) -> Value {
+    json!({"id": entry, "state": "removed", "may_still_commit": true})
+}
 
 /// A create whose reply was lost has its receipt given to the next run, which makes
 /// nothing. The run after that is a new action.
@@ -839,7 +844,7 @@ fn cli_journal_corrupt_entry() {
                 continue;
             }
             assert_eq!(gone.exit, 0, "{damage}: {gone:?}");
-            assert_eq!(gone.last["result"], is(&entry, "removed"));
+            assert_eq!(gone.last["result"], removed_late(&entry));
             assert!(!path.exists() && files(&front, "rejected").is_empty());
             assert_eq!(journal.join("aside").exists(), damage == "link");
         }
@@ -919,8 +924,11 @@ fn an_entry_of_another_key_is_only_sent_under_that_key() {
         assert_eq!(told.earlier()["request"]["creating_key"], entry[..64]);
         let calls = seen.calls().split_off(before);
         let methods: Vec<_> = calls.iter().map(|call| &call["method"]).collect();
+        // Then whether it is revoked now, which any session may ask.
         let way = ["hello", "session.bind", "request.status", "entry.submit"];
-        assert_eq!(methods, way);
+        assert_eq!(methods[..4], way);
+        assert_eq!(methods[4..], ["hello", "identity.grants"]);
+        assert_eq!(told.settled[0]["revoked"], false);
         assert_eq!(calls[1]["params"]["key"], entry[..64]);
         tell(&with_old, &["request", "abandon"], &[&granted]);
 
@@ -932,7 +940,14 @@ fn an_entry_of_another_key_is_only_sent_under_that_key() {
         let gone = tell(&front, &["request", "abandon"], &[&entry]);
         assert_eq!(gone.exit, 0, "{gone:?}");
         assert!(gone.settled.is_empty(), "its result is out of reach");
+        // What the host with that key had ended with it.
+        assert_eq!(gone.last["result"], is(&entry, "removed"));
         assert!(entries(&front).is_empty());
+        // A signed entry can have been sent by any session of its key.
+        let signed = RequestV1::signed_entry(f.repo, &frames).unwrap();
+        let granted = leave_of(&front, old, &action, 8, None, signed.encode());
+        let gone = tell(&front, &["request", "abandon"], &[&granted]);
+        assert_eq!(gone.last["result"], removed_late(&granted), "{gone:?}");
         drop(host);
     });
 }
@@ -982,8 +997,10 @@ fn an_entry_of_another_place_is_never_sent() {
             assert_eq!((other.exit, other.named().len()), (0, 0), "{other:?}");
         }
         assert!(sent(&seen).iter().all(|id| *id != entry[65..]));
+        // The host of that place was not asked, and can have it.
         let gone = tell(&front, &["request", "abandon"], &[&entry]);
         assert_eq!(gone.exit, 0, "{gone:?}");
+        assert_eq!(gone.last["result"], removed_late(&entry));
         assert!(entries(&front).is_empty());
     });
 }
@@ -1307,11 +1324,93 @@ fn cli_journal_abandon_unknown() {
 
 /// The device key of a second host of the store of `f`, which its first host lets write.
 async fn other_key(f: &Fixture, peer: &mut Peer) -> PathBuf {
+    let first = f.genesis();
+    other_key_by(f, peer, |key| grant(f.repo, key, 2, [first].into())).await
+}
+
+/// The same, by the grant that the test makes for the key.
+async fn other_key_by(
+    f: &Fixture,
+    peer: &mut Peer,
+    frame: impl FnOnce(SignerKey) -> Vec<u8>,
+) -> PathBuf {
     let new = f.base.path().join("new");
     let key = DeviceKey::open_or_create(&new).unwrap().public_key();
-    let granted = f.entry(2, &grant(f.repo, key, 2, [f.genesis()].into()));
+    let granted = f.entry(2, &frame(key));
     committed(peer.call(&Call::EntrySubmit(granted)).await.unwrap());
     new
+}
+
+/// A grant of the fixture's author as an agent, signed.
+fn agent_grant(f: &Fixture, key: SignerKey, n: u8, parents: deve_model::Frontier) -> Vec<u8> {
+    let mut op = grant_op(f.repo, key, n, parents);
+    let Payload::Grant(rights) = &mut op.payload else {
+        unreachable!()
+    };
+    rights.authors[0].kind = deve_model::ActorKind::Agent;
+    signed(&op)
+}
+
+/// A store whose host key has an agent as its author, and the ID of the grant that says so.
+/// Only such a key can be held as an agent's later.
+fn agents_host() -> (Fixture, OpId) {
+    let f = Fixture::new();
+    let frame = agent_grant(&f, f.key(), 1, deve_model::Frontier::root());
+    let first = deve_ledger::op_id(deve_ledger::parse_frame(&frame).unwrap().body);
+    let mut store = f.open();
+    assert_eq!(
+        store.deliver(&frame, &|| Some(2)).unwrap(),
+        deve_ledger::Response::New(deve_ledger::State::Admitted)
+    );
+    store.close().unwrap();
+    (f, first)
+}
+
+/// Put the key of `old` where the host of `new` holds its agents' keys.
+fn hold_as_agent(new: &Path, old: &Path) {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = new.join("agents/previous");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .unwrap();
+    fs::hard_link(old.join("device.key"), dir.join("device.key")).unwrap();
+}
+
+/// D116 holds when the host has the old key as an agent's (D150): a resend does not carry
+/// out what was made under it as the host's.
+#[test]
+fn an_old_host_key_held_as_an_agent_cannot_resend_a_journal_command() {
+    with_cli(async {
+        let (mut f, _) = agents_host();
+        let lossy = Lossy::new(&mut f, "doc.create", true);
+        let host = f.start();
+        let (_, command) = lost(&lossy, &["doc", "create"], &["--path", "/a"]);
+        lossy.back();
+        drop(host);
+
+        // This host has a different key. It also holds the original one as an agent.
+        let new = f.base.path().join("new");
+        DeviceKey::open_or_create(&new).unwrap();
+        hold_as_agent(&new, &f.device);
+        f.device = new;
+        let host = f.start();
+        let before = sent(&lossy.seen);
+        let front = &lossy.front;
+        let told = tell(front, &["request", "resend"], &[&command]);
+        let mut peer = host.client().await.0;
+        assert_eq!(
+            names(&listing(&mut peer, NodeId::ROOT).await),
+            Vec::<&str>::new()
+        );
+        assert_eq!((told.exit, told.code()), (3, "CommandNeedsHostSession"));
+        assert_eq!(sent(&lossy.seen), before);
+        assert_eq!(entries(front), from_ref(&command));
+        assert_eq!(tell(front, &["request", "abandon"], &[&command]).exit, 0);
+        assert!(entries(front).is_empty());
+        assert!(listing(&mut peer, NodeId::ROOT).await.is_empty());
+    })
 }
 
 /// D116: the host does not know the request, and signs with another key by now. A command is
@@ -1484,7 +1583,7 @@ fn a_command_of_another_author_can_be_given_up() {
         let told = abandon(&command);
         assert_eq!(told.exit, 0, "{told:?}");
         assert!(told.settled.is_empty());
-        assert_eq!(told.last["result"], is(&command, "removed"));
+        assert_eq!(told.last["result"], removed_late(&command));
         assert_eq!(seen.methods()[before..], ["hello", "request.status"]);
         assert_eq!(entries(front), from_ref(&signed));
 
@@ -1610,37 +1709,61 @@ fn an_answer_counts_under_the_key_of_the_host_that_gave_it() {
 /// the one way that is left, and the entry.
 #[test]
 fn a_command_whose_host_has_another_key_now_names_one_way() {
-    with_cli(async {
-        let mut f = Fixture::initialized();
-        let gate = Gate::new(&mut f, "doc.create");
-        let host = f.start();
-        let mut peer = host.client().await.0;
-        let new = other_key(&f, &mut peer).await;
-        let mut line = ask(&gate.front, &["doc", "create"], &["--path", "/a"]);
-        line.arg("--json");
-        let create = Running::spawn(line);
-        gate.arrived();
-        drop((peer, host));
-        f.device = new;
-        let host = f.start();
-        gate.open();
-        let told = create.output(Instant::now() + WAIT);
-        let told = heard(
-            told.status.code().unwrap(),
-            &String::from_utf8(told.stdout).unwrap(),
-        );
-        assert_eq!((told.exit, told.code()), (3, "CommandNeedsHostSession"));
-        let left = entries(&gate.front);
-        assert_eq!(left.len(), 1);
-        let message = told.last["error"]["message"].as_str().unwrap();
-        let way = format!(
-            "`deve request abandon` clears it, together with its input. The request is in the journal as {}",
-            left[0]
-        );
-        assert!(message.ends_with(&way), "{message}");
-        let mut peer = host.client().await.0;
-        assert_eq!(listing(&mut peer, NodeId::ROOT).await, []);
-    });
+    with_cli(async { host_changes_under_a_command(false).await })
+}
+
+/// The same when the new host holds the old key as an agent's, so that it would take the
+/// command from that key's session (D116, D150).
+#[test]
+fn a_command_is_not_resent_to_a_host_that_holds_its_key_as_an_agent() {
+    with_cli(async { host_changes_under_a_command(true).await })
+}
+
+async fn host_changes_under_a_command(held: bool) {
+    let (mut f, first) = match held {
+        false => {
+            let f = Fixture::initialized();
+            let first = f.genesis();
+            (f, first)
+        }
+        true => agents_host(),
+    };
+    let gate = Gate::new(&mut f, "doc.create");
+    let host = f.start();
+    let mut peer = host.client().await.0;
+    // The new host's key has the same author, and must not make it a person's.
+    let new = other_key_by(&f, &mut peer, |key| match held {
+        false => grant(f.repo, key, 2, [first].into()),
+        true => agent_grant(&f, key, 2, [first].into()),
+    })
+    .await;
+    let mut line = ask(&gate.front, &["doc", "create"], &["--path", "/a"]);
+    line.arg("--json");
+    let create = Running::spawn(line);
+    gate.arrived();
+    drop((peer, host));
+    if held {
+        hold_as_agent(&new, &f.device);
+    }
+    f.device = new;
+    let host = f.start();
+    gate.open();
+    let told = create.output(Instant::now() + WAIT);
+    let told = heard(
+        told.status.code().unwrap(),
+        &String::from_utf8(told.stdout).unwrap(),
+    );
+    assert_eq!((told.exit, told.code()), (3, "CommandNeedsHostSession"));
+    let left = entries(&gate.front);
+    assert_eq!(left.len(), 1);
+    let message = told.last["error"]["message"].as_str().unwrap();
+    let way = format!(
+        "`deve request abandon` clears it, together with its input. The request is in the journal as {}",
+        left[0]
+    );
+    assert!(message.ends_with(&way), "{message}");
+    let mut peer = host.client().await.0;
+    assert_eq!(listing(&mut peer, NodeId::ROOT).await, []);
 }
 
 /// Of two earlier requests one can still be settled, so a resend is a way.
@@ -1684,8 +1807,8 @@ fn cli_journal_abandon_waiting() {
         let (front, seen) = behind(&mut f, |_| Fate::Pass);
         let host = f.start();
         let mut peer = host.client().await.0;
-        let missing = grant(f.repo, f.key(), 2, [f.genesis()].into());
-        let missing = deve_ledger::op_id(deve_ledger::parse_frame(&missing).unwrap().body);
+        let parent = grant(f.repo, f.key(), 2, [f.genesis()].into());
+        let missing = deve_ledger::op_id(deve_ledger::parse_frame(&parent).unwrap().body);
         let frame = grant(f.repo, f.key(), 3, [missing].into());
         let frames = [&frame[..]];
         let signed = RequestV1::signed_entry(f.repo, &frames).unwrap();
@@ -1717,7 +1840,7 @@ fn cli_journal_abandon_waiting() {
         let told = tell(&front, &["request", "abandon"], &[&entry]);
         assert_eq!(told.exit, 0, "{told:?}");
         assert!(told.settled.is_empty());
-        assert_eq!(told.last["result"], is(&entry, "removed"));
+        assert_eq!(told.last["result"], removed_late(&entry));
         assert_eq!(seen.methods()[before..], ["hello", "request.status"]);
         let listed = result(ask(&front, &["request", "list"], &["--all"]));
         assert_eq!(listed, list([]));
@@ -1732,6 +1855,12 @@ fn cli_journal_abandon_waiting() {
             StatusOutcome::Waiting,
             "the claim stays with the host"
         );
+
+        // What it waits for comes, and then a resend that was on its way.
+        let parent = Call::EntrySubmit(f.entry(2, &parent));
+        committed(peer.call(&parent).await.unwrap());
+        let late = Call::EntrySubmit(f.entry(7, &frame));
+        committed(peer.call(&late).await.unwrap());
     });
 }
 

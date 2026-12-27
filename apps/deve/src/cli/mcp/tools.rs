@@ -1,0 +1,173 @@
+use super::*;
+use serde::{Deserialize, Deserializer};
+
+// Omission is allowed. An explicit null must never turn an ID into a path
+// lookup or a pinned read into a read at tip.
+fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Query {
+    #[serde(default, deserialize_with = "present")]
+    pub path: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub id: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub cursor: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub limit: Option<usize>,
+    #[serde(default, deserialize_with = "present")]
+    pub line: Option<usize>,
+    #[serde(default, deserialize_with = "present")]
+    pub version: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
+pub(super) enum Change {
+    Create {
+        version: String,
+        #[serde(default, deserialize_with = "present")]
+        path: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        parent: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        name: Option<String>,
+        kind: String,
+    },
+    Edit {
+        version: String,
+        #[serde(default, deserialize_with = "present")]
+        path: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        id: Option<String>,
+        edits: Vec<writes::Edit>,
+    },
+    Write {
+        version: String,
+        #[serde(default, deserialize_with = "present")]
+        path: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        id: Option<String>,
+        text: String,
+    },
+    Move {
+        version: String,
+        #[serde(default, deserialize_with = "present")]
+        path: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        id: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        to_path: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        to_id: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        name: Option<String>,
+    },
+    Delete {
+        version: String,
+        #[serde(default, deserialize_with = "present")]
+        path: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        id: Option<String>,
+    },
+    Undo {
+        version: String,
+        intent: String,
+    },
+}
+
+impl Change {
+    pub(super) fn version(&self) -> &str {
+        match self {
+            Self::Create { version, .. }
+            | Self::Edit { version, .. }
+            | Self::Write { version, .. }
+            | Self::Move { version, .. }
+            | Self::Delete { version, .. }
+            | Self::Undo { version, .. } => version,
+        }
+    }
+}
+
+pub(super) enum Tool {
+    Change(Change),
+    List(Query),
+    Read(Query),
+}
+
+pub(super) fn parse(name: &str, args: &str) -> Option<serde_json::Result<Tool>> {
+    if !args.starts_with('{') {
+        return None;
+    }
+    Some(match name {
+        "list" => serde_json::from_str(args).map(Tool::List),
+        "read" => serde_json::from_str(args).map(Tool::Read),
+        "edit" | "write" | "create" | "move" | "delete" | "undo" => {
+            // An externally tagged enum rejects unknown and duplicate fields.
+            serde_json::from_str(&format!("{{\"{name}\":{args}}}")).map(Tool::Change)
+        }
+        _ => return None,
+    })
+}
+
+pub(super) fn list() -> Value {
+    let string = json!({"type":"string"});
+    let target = json!({"path":string,"id":string,"cursor":string});
+    let mut read = target.clone();
+    read["version"] = string.clone();
+    read["limit"] =
+        json!({"type":"integer","minimum":1,"maximum":64,"default":16,"description":"KiB"});
+    read["line"] = json!({"type":"integer","minimum":1});
+    let base = json!({"path":string,"id":string,"version":string});
+    let mut edit = base.clone();
+    edit["edits"] = json!({"type":"array","minItems":1,"items":{"type":"object","properties":{"old":{"type":"string","minLength":1},"new":string},"required":["old","new"],"additionalProperties":false}});
+    let mut write = base.clone();
+    write["text"] = string.clone();
+    let mut moving = base.clone();
+    for field in ["to_path", "to_id", "name"] {
+        moving[field] = string.clone();
+    }
+    let create = json!({"path":string,"parent":string,"name":string,"kind":{"type":"string","enum":["document","directory"]},"version":string});
+    json!({"tools":[
+        schema("list","List children by path or id (default /). Repeat the query with cursor for more.",target,&[]),
+        schema("read","Read by path or id at version or latest. Repeat with cursor for more.",read,&[]),
+        schema("edit","Replace unique old strings in a document by path or id. Edits may touch but cannot overlap.",edit,&["version","edits"]),
+        schema("write","Replace the whole document by path or id. Never split a write.",write,&["version","text"]),
+        schema("create","Create at path, or under parent ID with name.",create,&["version","kind"]),
+        schema("move","Move path or id into to_path or to_id, or rename with name. Choose one.",moving,&["version"]),
+        schema("delete","Move a path or id to trash.",base,&["version"]),
+        schema("undo","Undo this agent's intent.",json!({"version":string,"intent":string}),&["intent","version"]),
+    ]})
+}
+
+fn schema(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
+    json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_targets_cannot_fall_back_and_merge_is_not_an_option() {
+        for (name, args) in [
+            ("delete", r#"{"version":"heads:","path":"/doc","id":null}"#),
+            (
+                "move",
+                r#"{"version":"heads:","path":"/doc","name":"x","to_id":null}"#,
+            ),
+            (
+                "write",
+                r#"{"version":"heads:","path":"/doc","merge":true,"text":"x"}"#,
+            ),
+            ("read", r#"{"path":"/doc","version":null}"#),
+        ] {
+            assert!(parse(name, args).unwrap().is_err(), "{name}");
+        }
+    }
+}

@@ -35,16 +35,17 @@ pub trait DeviceSigner {
     fn sign_op_body(&self, body: &[u8]) -> std::result::Result<[u8; 64], DeviceSignError>;
 }
 
-/// One connection's binding to a key and, for the host's own key, to its
-/// author. [`crate::Engine::open_session`] is the only way to make one, so a
-/// host cannot name an author. The author is read once, at open, and stays
-/// for the session's lifetime (S2 §1.2); grants are judged at each command's
+/// One connection's binding to a key and its optional author.
+/// [`crate::Engine::open_session`] is the only way to make one, so the
+/// caller cannot name an author. The binding stays for the session's
+/// lifetime (S2 §1.2). Grants are judged at each command's
 /// cut. It borrows nothing from the engine, and is meaningful only for the
 /// engine that opened it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Session {
     pub(crate) key: SignerKey,
     pub(crate) author: Option<ActorId>,
+    pub(crate) agent: bool,
 }
 
 impl Session {
@@ -53,9 +54,7 @@ impl Session {
         self.key
     }
 
-    /// The bound author. None for another key than the host's, and when the
-    /// host key's unrevoked grants had no default author at open (see
-    /// `deve_ledger::store::identity::AuthorRead`).
+    /// The host key's default author, a held agent's eligible author, or none.
     pub fn author(&self) -> Option<ActorId> {
         self.author
     }

@@ -1189,7 +1189,7 @@ A name so long that this call would pass 2 MiB can still be written by multipart
 | Field | Type | Meaning |
 |---|---|---|
 | `key` | `SignerKey` | The session's key from now on |
-| `author?` | `ActorId` | For the host's own key keep the author read at `hello`, including none, whatever grants came or went. Absent for another key. |
+| `author?` | `ActorId` | For the host's own key keep the author read at `hello`, including none, whatever grants came or went. Absent for another key, but for a held agent's (D150, [erratum](#agent-binding-erratum-d150)). |
 
 **Its own checks:** `BindNotAllowed` (`AlreadySent`, `AfterWrite`, `RootKey`, in this order), then `BadSessionProof`.
 
@@ -1894,3 +1894,7 @@ python3 docs/research/2026-12-19-p6-host-ipc/wire/gen.py --check
 **`--sweep`** samples mutations. It drops members, changes scalars and trims, repeats or reverses arrays under the roots in `EXPECTED` and `GIVEN` of `controls.py`. It descends into the first four and last array items only. It skips example IDs, classes, notes, fixtures and store definitions. A changed host expectation is compared with a saved exchange. Other changes run one example and the page checks, without a new coverage pass. Only a replay that gives the original final reply, pushes, Close and HTTP status counts as the same answer. Other survivors must match `ACCEPTED`.
 
 For tables it drops data rows and changes selected cells as listed in `rewritten`. It skips headers, separators and tables headed by `#` (the choices). These trials include coverage and sizes unless an earlier check stops them. Both counts separate rule reports, model refusals and unexpected exceptions. An exception gives no evidence for a rule.
+
+## Agent binding erratum (D150)
+
+For [`session.bind`](#method-sessionbind), the optional result field `author` can now be present for another key. Give the agent author chosen by the engine at bind under [S2's D150 rule](2-s2.md#agent-sessions-d150), or omit the field when there is none. On proof of the host key, keep the exact `hello` author, including its absence. The client must check the returned key and replace the binding as one pair. The field, the proof bytes and the protocol version are unchanged. Ship the client change first or together with this host.

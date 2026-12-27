@@ -7,16 +7,17 @@ use crate::{CommandAnswer, CommandError, DeviceSigner, Session, command};
 use crate::{Scope, Subscription};
 use deve_ledger::store::codec::RequestKey;
 use deve_ledger::store::{
-    Clock, CommandSettlement, CommitInfo, DeliverySlice, DeliverySliceLimits, Reader, Result,
-    Settlement, Store,
+    Clock, CommandSettlement, CommitInfo, DeliverySlice, DeliverySliceLimits, Prepared, Reader,
+    Result, Settlement, Store,
 };
 #[cfg(feature = "testkit")]
-use deve_ledger::store::{CommandCut, FramePlan, Prepared};
+use deve_ledger::store::{CommandCut, FramePlan};
 #[cfg(feature = "testkit")]
 use deve_model::BranchId;
 use deve_model::RepoId;
 use deve_model::{
     SignerKey,
+    code::Code,
     request::{RequestForm, RequestV1},
 };
 use std::path::{Path, PathBuf};
@@ -35,6 +36,12 @@ pub struct RepoStatus {
     pub readable_versions: Vec<u16>,
 }
 
+type AgentKeys = dyn Fn(SignerKey) -> Option<Box<dyn DeviceSigner>> + Send;
+
+fn held(keys: &AgentKeys, key: SignerKey) -> Option<Box<dyn DeviceSigner>> {
+    keys(key).filter(|signer| signer.public_key() == key)
+}
+
 /// Owns the only writer and its caches.
 pub struct Engine {
     pub(crate) reader: Reader,
@@ -42,6 +49,7 @@ pub struct Engine {
     store: Store,
     edit_limits: command::EditLimits,
     signer: Box<dyn DeviceSigner + Send>,
+    agents: Box<AgentKeys>,
     clock: Box<dyn Fn() -> Option<u64> + Send + Sync>,
     directory: PathBuf,
     #[cfg(feature = "testkit")]
@@ -73,6 +81,7 @@ impl Engine {
             reader,
             store,
             signer,
+            agents: Box::new(|_| None),
             clock,
             views,
             directory,
@@ -191,15 +200,27 @@ impl Engine {
         Ok(settlement)
     }
 
-    /// Opens a session bound to `key`. For the host's own key it derives the
-    /// author from the key's admitted, unrevoked grants, now and only now.
-    /// The caller has already proved possession of any other key.
+    /// How to open one agent key held by this host. The default holds none.
+    /// A lookup must reflect the current device directory, including removals.
+    pub fn set_agent_keys(
+        &mut self,
+        lookup: impl Fn(SignerKey) -> Option<Box<dyn DeviceSigner>> + Send + 'static,
+    ) {
+        self.agents = Box::new(lookup);
+    }
+
+    /// Freeze the author now. The caller has already checked the proof of
+    /// possession for a key other than the host's. Such a key can have an
+    /// author only if the host also holds it as an agent key (D150).
     pub fn open_session(&self, key: SignerKey) -> Result<Session> {
-        let author = self
-            .store
-            .identity_author(key)?
-            .session_author(self.signer.public_key(), key);
-        Ok(Session { key, author })
+        let host = self.signer.public_key();
+        let agent = key != host && held(&self.agents, key).is_some();
+        let author = if agent {
+            self.store.agent_author(key)?
+        } else {
+            self.store.identity_author(key)?.session_author(host, key)
+        };
+        Ok(Session { key, author, agent })
     }
 
     /// Whether `doc.edit` accepts a whole text. It follows the diff limits:
@@ -237,9 +258,28 @@ impl Engine {
         };
         let mut defect = None;
         let mut kept = None;
+        // The plan borrows its signer until settlement ends. Open an agent
+        // key only for a new command, after deduplication and at this cut.
+        let mut agent = None;
         let settlement =
             self.store
                 .settle_command(key, request.repo, request.digest(), &|| now, |cut| {
+                    let signer: &dyn DeviceSigner = if session.agent {
+                        if matches!(builder, command::Builder::Alias { .. }) {
+                            return Ok(Prepared::Unrecorded(Code::CommandNeedsHostSession));
+                        }
+                        if session.author.is_none()
+                            || cut.agent_author(session.key)? != session.author
+                        {
+                            return Ok(Prepared::Unrecorded(Code::AuthorNotBound));
+                        }
+                        let Some(key) = held(&self.agents, session.key) else {
+                            return Ok(Prepared::Unrecorded(Code::AuthorNotBound));
+                        };
+                        &**agent.insert(key)
+                    } else {
+                        self.signer.as_ref()
+                    };
                     let loads = Loads::default();
                     let prepared = builder.prepare(
                         &cut,
@@ -249,7 +289,7 @@ impl Engine {
                             limits: self.edit_limits,
                             #[cfg(feature = "testkit")]
                             fail_next_diff_check: &mut self.fail_next_diff_check,
-                            signer: self.signer.as_ref(),
+                            signer,
                             session: *session,
                             author: method.author(),
                             repo: request.repo,

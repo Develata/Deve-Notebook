@@ -1,5 +1,8 @@
 //! From every error to its one stable code (S2 §8; P7, "Codes of the CLI only").
 
+#[cfg(feature = "owner")]
+mod owner;
+
 use super::{
     output::{Outcome, printable},
     path::PathError,
@@ -95,6 +98,15 @@ impl Failure {
             outcome: Outcome::Usage,
             ..Self::new("Usage", text)
         }
+    }
+
+    /// This machine cannot say what time it is.
+    #[cfg(feature = "owner")]
+    pub fn no_clock() -> Self {
+        Self::new(
+            Code::ClockUnavailable.name(),
+            "--lease needs the time of this machine, whose clock is before 1970",
+        )
     }
 
     /// An error on the way to a host.
@@ -202,6 +214,8 @@ impl Failure {
         Self::new("NeedsConfirmation", text)
     }
 
+    const RECOVERED: &str = "RecoveredPending";
+
     /// A result of an earlier command of this action was given (S2 §1.8). `left`: what
     /// became of the others.
     pub fn recovered(left: &str) -> Self {
@@ -209,7 +223,13 @@ impl Failure {
         if !left.is_empty() {
             text.push_str(&format!(". Not settled: {left}"));
         }
-        Self::new("RecoveredPending", text)
+        Self::new(Self::RECOVERED, text)
+    }
+
+    /// Whether the command ended there.
+    #[cfg(feature = "owner")]
+    pub fn is_recovered(&self) -> bool {
+        self.code == Self::RECOVERED
     }
 
     /// Another process works on the entry.
@@ -345,17 +365,7 @@ impl Failure {
                     ..Start::default()
                 })
             }
-            Stopped::Device(error) => {
-                let code = match &error {
-                    DeviceKeyError::InsecureDirectory => "DeviceKeyInsecureDirectory",
-                    DeviceKeyError::InsecureFile => "DeviceKeyInsecureFile",
-                    DeviceKeyError::InvalidKey => "DeviceKeyInvalid",
-                    DeviceKeyError::Encode => "DeviceKeyEncodeFailed",
-                    DeviceKeyError::Random => "RandomUnavailable",
-                    DeviceKeyError::Io(_) => "KeyFileIo",
-                };
-                Self::new(code, text)
-            }
+            Stopped::Device(error) => error.into(),
         }
     }
 
@@ -435,6 +445,22 @@ impl Failure {
             }
             StartError::Io(error) => Self::host_io(error),
         }
+    }
+}
+
+impl From<DeviceKeyError> for Failure {
+    fn from(error: DeviceKeyError) -> Self {
+        let code = match &error {
+            DeviceKeyError::InsecureDirectory => "DeviceKeyInsecureDirectory",
+            DeviceKeyError::InsecureFile => "DeviceKeyInsecureFile",
+            DeviceKeyError::InvalidKey => "DeviceKeyInvalid",
+            DeviceKeyError::Encode => "DeviceKeyEncodeFailed",
+            DeviceKeyError::Random => "RandomUnavailable",
+            DeviceKeyError::PathRefused(_) => "KeyPathRefused",
+            DeviceKeyError::Deadline => return Self::deadline(),
+            DeviceKeyError::Io(_) => "KeyFileIo",
+        };
+        Self::new(code, error.to_string())
     }
 }
 

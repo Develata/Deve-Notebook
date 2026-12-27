@@ -6,9 +6,11 @@ use super::{CallError, Client, Place, Refusal, Start, Version, pages, start};
 use crate::{
     device::{DeviceKey, DeviceKeyError, Domain, KeyStore},
     drafts::{Cutter, Draft, Rejected},
+    identity_ipc,
+    identity_store::GrantNow,
     journal::{
-        Entry, Form, Rejection, Reply, Status, Want, Work,
-        step::{End, Open, Unsendable},
+        Entry, Form, GRANT, Rejection, Reply, Status, TargetKind, Want, Work,
+        step::{End, Open, Role, Unsendable},
     },
     launch::StartError,
     state::{self, LookupError, StateError},
@@ -26,7 +28,7 @@ use std::{io, path::Path, time::Duration};
 use tokio::time::{Instant, timeout_at};
 
 /// How long a command waits for a host without `--deadline-ms`.
-const HOST_WAIT: Duration = Duration::from_secs(30);
+pub(crate) const HOST_WAIT: Duration = Duration::from_secs(30);
 
 /// What the host said about a request.
 #[derive(Debug)]
@@ -48,6 +50,16 @@ pub enum Heard {
     Conflict,
     /// A refusal that is not recorded.
     Refused(Refusal),
+}
+
+/// What goes with a receipt that is given.
+#[derive(Debug, Default)]
+pub struct Beside {
+    /// Where the input of a rejected edit is. It is durable by now.
+    pub draft: Option<Draft>,
+    /// Of a `grant` that an earlier command made, and that committed: how it stands now, or
+    /// why nobody can say.
+    pub grant: Option<Result<GrantNow, String>>,
 }
 
 /// Why a command has no host any more, or no answer. An entry that was worked on is as a
@@ -132,6 +144,8 @@ pub struct Worked {
     pub heard: Option<Heard>,
     /// Why the last question had no answer.
     pub missed: Option<String>,
+    /// Why nobody can be asked about this entry from here.
+    pub unsendable: Option<Unsendable>,
 }
 
 impl Link {
@@ -292,15 +306,15 @@ impl Link {
     }
 
     /// Do the whole work on an entry. `give` gets its result, once that is due, and says
-    /// whether it was given and flushed. The draft of a rejected edit comes with it, and is
-    /// durable by then. `file` is where the command itself had a whole text from.
+    /// whether it was given and flushed. `file` is where the command itself had a whole text
+    /// from.
     pub async fn work(
         &mut self,
         work: &mut Work<'_>,
         file: Option<&Path>,
-        mut give: impl FnMut(&Work<'_>, &Heard, Option<&Draft>) -> bool,
+        mut give: impl FnMut(&Work<'_>, &Heard, &Beside) -> bool,
     ) -> Result<Worked, Stopped> {
-        let (mut heard, mut missed) = (None, None);
+        let (mut heard, mut missed, mut unsendable) = (None, None, None);
         loop {
             let answer = match work.run()? {
                 Want::Status(entry) => self.status(entry).await.map(Answered::Heard),
@@ -312,8 +326,14 @@ impl Link {
                 } => self.page(entry, rejection, number).await,
                 Want::Give(_) => {
                     let heard = heard.as_ref().expect("it is a result of the host");
-                    let draft = self.draft(work, heard, file).await?;
-                    Ok(Answered::Given(give(work, heard, draft.as_ref())))
+                    let beside = Beside {
+                        draft: self.draft(work, heard, file).await?,
+                        grant: match (work.role(), work.entry()) {
+                            (Role::Same, Some(entry)) => self.grant(entry, heard).await,
+                            _ => None,
+                        },
+                    };
+                    Ok(Answered::Given(give(work, heard, &beside)))
                 }
                 Want::End(End::Open(Open::Unanswered)) if self.damaged.is_some() => {
                     let known = self.damaged.take().expect("just seen");
@@ -323,7 +343,12 @@ impl Link {
                     if heard.is_some() {
                         self.damaged = None;
                     }
-                    return Ok(Worked { end, heard, missed });
+                    return Ok(Worked {
+                        end,
+                        heard,
+                        missed,
+                        unsendable,
+                    });
                 }
             };
             let reply = match answer {
@@ -335,7 +360,10 @@ impl Link {
                 Ok(Answered::Page(page)) => Reply::Page(page),
                 Ok(Answered::Given(true)) => Reply::Given,
                 Ok(Answered::Given(false)) => Reply::NotGiven,
-                Err(Missed::Unsendable(why)) => Reply::Unsendable(why),
+                Err(Missed::Unsendable(why)) => {
+                    unsendable = Some(why);
+                    Reply::Unsendable(why)
+                }
                 Err(Missed::Stopped(stopped)) => return Err(stopped),
                 Err(Missed::Lost(why)) => {
                     (heard, missed) = (None, Some(why));
@@ -344,6 +372,39 @@ impl Link {
             };
             work.reply(reply)?;
         }
+    }
+
+    /// How the grant that this entry made stands now: its receipt is true for its own moment
+    /// only (S2 §1.8), and nobody was told yet what it takes from its device. `None` if the
+    /// entry made none. The receipt is given whatever becomes of this.
+    pub async fn grant(
+        &mut self,
+        entry: &Entry,
+        heard: &Heard,
+    ) -> Option<Result<GrantNow, String>> {
+        let Heard::Receipt(receipt, _) = heard else {
+            return None;
+        };
+        let committed = matches!(receipt.state, wire::ReceiptState::Committed);
+        let target = entry.head.target.as_ref()?;
+        if entry.head.method != GRANT || !committed || target.kind != TargetKind::Grantee {
+            return None;
+        }
+        let grantee = SignerKey(target.id.as_slice().try_into().ok()?);
+        let grant = receipt.ops.first()?.op;
+        let until = self.until;
+        let read = async {
+            let client = self.client().await.map_err(|why| why.to_string())?;
+            let read = identity_ipc::standing(client, grantee, grant).await;
+            read.map_err(|why| why.to_string())
+        };
+        let read = within(until, read).await;
+        let read = read.unwrap_or_else(|why| Err(why.to_string()));
+        if read.is_err() {
+            // It may be lost, so nobody uses it again.
+            self.connected = None;
+        }
+        Some(read)
     }
 
     /// Keep the input of an edit that was rejected.
@@ -482,6 +543,13 @@ impl Link {
         };
         let until = self.until;
         let client = self.session(creating_key).await?;
+        // A command of the journal leaves only on a session of the host's key (D116). The
+        // host takes a command from an agent's session too (D150), so it refuses no longer
+        // for every other key.
+        if matches!(entry.form(), Form::Command(_)) && client.host_key() != Some(creating_key) {
+            let refusal = wire::Error::CommandNeedsHostSession(wire::Empty {});
+            return Ok(Heard::Refused(refusal.into()));
+        }
         let mut answer = within(until, client.call(&call)).await?.map(heard);
         drop(call);
         if matches!(answer, Err(Failure::Size)) {
@@ -587,7 +655,7 @@ fn status(heard: &Heard) -> Status {
     }
 }
 
-fn heard(response: Response<'_>) -> Result<Heard, Refusal> {
+pub(crate) fn heard(response: Response<'_>) -> Result<Heard, Refusal> {
     use wire::{Reply, StatusOutcome, WriteOutcome};
     let answer = match response {
         Response::Error(wire::Error::RequestConflict(_)) => return Ok(Heard::Conflict),
