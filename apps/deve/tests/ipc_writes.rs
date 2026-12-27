@@ -6,7 +6,7 @@ mod agents;
 #[allow(dead_code)]
 mod common;
 use common::{
-    Fixture, WAIT, async_test, check_status, descriptor, deve,
+    Fixture, WAIT, async_test, check_status, descriptor,
     host::{
         Raw, command, command_as, create, entry,
         grant::{AUTHOR, grant, grant_op, signed},
@@ -316,8 +316,7 @@ async fn assert_busy(mut stream: UnixStream) {
     );
 }
 
-/// The shipped defaults (D137) with nothing of a test in the host: the product
-/// binary, started as `deve host`.
+/// Pin the D137 baseline even when the product detects a larger machine.
 #[test]
 fn ipc_default_connections() {
     use deve_protocol::{client::Failure, limits::HostLimits, transport::Error as TransportError};
@@ -326,7 +325,8 @@ fn ipc_default_connections() {
         let limits = HostLimits::default();
         assert_eq!(limits.connections, 12);
         let f = Fixture::initialized();
-        let mut host = ready(&f, deve());
+        let mut host =
+            common::ready_command(&f, f.command(&["host", "--spawned", "--memory", "512MB"]));
         let stream = || async { UnixStream::connect(f.socket()).await.unwrap() };
         let connect = |io| Client::connect(io, &limits, f.repo, f.instance());
         let greet = async |peer: &mut Peer| {
