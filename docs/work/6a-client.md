@@ -185,8 +185,10 @@ If an upload was cut short, discard the connection before another upload.
 D51's conflict record retains the bytes. Only D156 permits retiring an
 unanswered, abandoned request on the strength of an unknown status.
 
-All other events leave the file alone. Recovery precedes the tree subscription.
-Keep pending commands observable during recovery so the user can give one up
+All other events leave the file alone. Wait for pending publications before
+opening or resuming the tree. Resolve namespace changes and final questions
+ahead of sends, so a missing author cannot hide the last answer. Preserve the
+order of sends. Keep pending commands observable so the user can give one up
 even when it would otherwise prevent the first snapshot.
 Edits and commands share the reservation, status, upload and rejected record
 paths. One socket turn is still one call. At shutdown finish local publications

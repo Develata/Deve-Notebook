@@ -40,7 +40,7 @@ fn a_different_store_or_key_gets_neither_question_nor_command() {
             assert!(app.files.commands(other.repo).unwrap().entries.is_empty());
             assert_eq!(
                 app.files.commands(f.repo).unwrap().entries,
-                [open_entry.clone()]
+                std::slice::from_ref(&open_entry)
             );
             t.close().await.unwrap();
             drop(t);

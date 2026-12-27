@@ -81,6 +81,15 @@ struct Book {
     error: Option<io::ErrorKind>,
 }
 
+// Queue in publication order under the lock, but never invoke a shell
+// waker under it. A synchronous waker may immediately act on the event.
+fn wake_notices(state: &Mutex<Book>) {
+    let port = state.lock().unwrap().port.upgrade();
+    if let Some(port) = port {
+        port.wake_notices();
+    }
+}
+
 impl Book {
     fn tell(&self, event: TreeEvent) {
         if let Some(port) = self.port.upgrade() {
@@ -233,6 +242,11 @@ impl Commands {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(super) fn unlocked(&self) -> bool {
+        self.state.try_lock().is_ok()
+    }
+
     pub fn connected(&self) {
         self.state.lock().unwrap().generation += 1;
     }
@@ -256,6 +270,9 @@ impl Commands {
         if !book.loaded {
             return Due::Loading;
         }
+        // A final status and a namespace change need no send. An older
+        // request waiting for its author could otherwise hide them forever.
+        let mut first = None;
         for (_, id) in &book.active {
             let slot = &book.slots[id];
             if slot.failed {
@@ -270,9 +287,16 @@ impl Commands {
             if slot.changing != 0 {
                 return Due::Loading;
             }
-            return Due::Ready(Box::new(slot.row.clone()), route);
+            if slot.row.state == TreeState::Abandoned || matches!(route, Route::End(_)) {
+                return Due::Ready(Box::new(slot.row.clone()), route);
+            }
+            first.get_or_insert((&slot.row, route));
         }
-        Due::Idle
+        match first {
+            Some((row, route)) => Due::Ready(Box::new(row.clone()), route),
+            None if !book.pending.is_empty() => Due::Loading,
+            None => Due::Idle,
+        }
     }
 
     /// Last check before starting a call. Giving up can be underway
@@ -322,6 +346,8 @@ impl Commands {
         {
             slot.waiting = Some(code.clone());
             book.tell(TreeEvent::Waiting { id, code });
+            drop(book);
+            wake_notices(&self.state);
         }
     }
 
@@ -354,4 +380,21 @@ impl Commands {
     async fn join(&self) {
         let _ = self.stopped.clone().changed().await;
     }
+}
+
+#[test]
+fn a_reconnect_waits_for_a_publication_in_progress() {
+    let mut book = Book {
+        loaded: true,
+        ..Book::default()
+    };
+    book.pending.insert([1; 16], None);
+    let commands = Commands {
+        state: Arc::new(Mutex::new(book)),
+        jobs: Mutex::new(None),
+        stopped: watch::channel(()).1,
+    };
+    commands.connected();
+    let b = crate::backup::example();
+    assert!(matches!(commands.first(b.key, &b.store), Due::Loading));
 }

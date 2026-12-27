@@ -25,7 +25,7 @@ impl New {
     }
 }
 
-pub(in crate::tree) fn frozen(row: &TreeEntry, bytes: &[u8]) -> io::Result<Frozen> {
+fn frozen(row: &TreeEntry, bytes: &[u8]) -> io::Result<Frozen> {
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
     let req = RequestV1::decode_command(bytes).map_err(|_| invalid())?;
     let RequestForm::Command(cmd) = &req.form else {
@@ -80,6 +80,7 @@ pub(super) fn run(
         }
         book.loaded = true;
     }
+    wake_notices(&state);
     wake.notify_one();
     for job in jobs {
         match job {
@@ -170,8 +171,10 @@ pub(super) fn run(
             Job::Flush(done) => {
                 let err = state.lock().unwrap().error;
                 let _ = done.send(err.map_or(Ok(()), |kind| Err(kind.into())));
+                continue;
             }
         }
+        wake_notices(&state);
         wake.notify_one();
     }
 }

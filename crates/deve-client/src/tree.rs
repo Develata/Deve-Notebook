@@ -163,8 +163,12 @@ impl Port {
                 .retain(|e| !matches!(e,TreeEvent::Waiting{id:other,..} if other==id));
         }
         mail.notices.push_back(event);
-        drop(mail);
-        self.ready.notify_one();
+    }
+
+    fn wake_notices(&self) {
+        if !self.mail.lock().unwrap().notices.is_empty() {
+            self.ready.notify_one();
+        }
     }
 
     pub fn push(&self, frame: Frame) {

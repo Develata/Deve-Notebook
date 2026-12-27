@@ -37,11 +37,17 @@ fn lost_final_status_keeps_abandonment_and_unknown_never_resends() {
         given(&mut t, id).await;
         app.attempting(2).await;
         let entry = abandon(&mut t, id).await;
-        assert_eq!(app.files.commands(f.repo).unwrap().entries, [entry.clone()]);
+        assert_eq!(
+            app.files.commands(f.repo).unwrap().entries,
+            std::slice::from_ref(&entry)
+        );
         app.allow(1);
         app.attempting(3).await;
         t.close().await.unwrap();
-        assert_eq!(app.files.commands(f.repo).unwrap().entries, [entry.clone()]);
+        assert_eq!(
+            app.files.commands(f.repo).unwrap().entries,
+            std::slice::from_ref(&entry)
+        );
         drop(t);
         app.stop().await;
 
@@ -212,5 +218,58 @@ fn an_unknown_already_on_the_way_is_not_the_final_question() {
         assert_eq!(methods.iter().filter(|m| *m == "doc.create").count(), 1);
         t.close().await.unwrap();
         app.stop().await;
+    });
+}
+
+#[test]
+fn an_older_command_without_an_author_cannot_prevent_the_last_question() {
+    run(async {
+        let mut f = Fixture::initialized();
+        let cut = AtomicBool::new(true);
+        let (front, traffic) = behind(&mut f, move |s| match method(s).as_str() {
+            "doc.create" if cut.swap(false, Ordering::Relaxed) => Fate::Cut,
+            "doc.create" => relay::answered(s, &Error::AuthorNotBound(Empty {})),
+            _ => Fate::Pass,
+        });
+        let _host = f.start();
+        let app = Shell::new(&front);
+        let mut t = open(&app).await;
+        let a = t
+            .submit(create(NodeId::ROOT, NodeKind::Doc, "older"))
+            .unwrap();
+        let b = t
+            .submit(create(NodeId::ROOT, NodeKind::Doc, "later"))
+            .unwrap();
+        given(&mut t, a).await;
+        given(&mut t, b).await;
+        app.attempting(2).await;
+        abandon(&mut t, b).await;
+        app.allow(1);
+        // The first request can wait for a new author indefinitely. The
+        // second one only needs a status, even on a read-only connection.
+        assert_eq!(ended(&mut t, b).await.state, TreeState::NotCarriedOut);
+        let mut waiting = false;
+        for _ in 0..16 {
+            match event(&mut t).await {
+                TreeEvent::Waiting { id, code } => {
+                    assert_eq!(id, a);
+                    assert_eq!(code.as_str(), "AuthorNotBound");
+                    waiting = true;
+                    break;
+                }
+                TreeEvent::Access(_) => (),
+                e => panic!("before author wait {e:?}"),
+            }
+        }
+        assert!(waiting);
+        t.shown(b).unwrap();
+        t.close().await.unwrap();
+        let kept = app.files.commands(f.repo).unwrap().entries;
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id, a);
+        app.stop().await;
+        let methods = traffic.methods();
+        assert_eq!(methods.iter().filter(|m| *m == "request.status").count(), 2);
+        assert_eq!(methods.iter().filter(|m| *m == "doc.create").count(), 2);
     });
 }

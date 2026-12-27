@@ -153,3 +153,33 @@ fn an_unseen_end_cannot_be_acknowledged_even_if_it_is_already_durable() {
         complete(t.commands().stop());
     });
 }
+
+#[test]
+fn a_synchronous_waker_can_reenter_the_command_queue() {
+    struct Probe(Arc<Hub>, AtomicUsize);
+    impl Wake for Probe {
+        fn wake(self: Arc<Self>) {
+            // Inspect instead of trying to take the same lock a second time.
+            if self.0.commands.get().unwrap().unlocked() {
+                self.1.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+    check(|t| {
+        ready(t);
+        let w = Arc::new(Probe(t.hub.clone(), AtomicUsize::new(0)));
+        let mut poll = || t.poll_next(&mut Context::from_waker(&w.clone().into()));
+        assert!(poll().is_pending());
+        let request = t.submit(create(NodeId::ROOT)).unwrap();
+        complete(t.commands().flush()).unwrap();
+        assert_eq!(w.1.load(Ordering::Relaxed), 1);
+        assert!(matches!(t.try_next(), Some(TreeEvent::Given(_))));
+        assert!(
+            t.poll_next(&mut Context::from_waker(&w.clone().into()))
+                .is_pending()
+        );
+        t.commands().waiting(request, "AuthorNotBound".into());
+        assert_eq!(w.1.load(Ordering::Relaxed), 2);
+        assert!(matches!(t.try_next(), Some(TreeEvent::Waiting { .. })));
+    });
+}
