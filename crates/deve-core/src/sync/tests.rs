@@ -6,7 +6,7 @@ use deve_ledger::{
 };
 use tempfile::TempDir;
 
-fn create(options: Options<'_>) -> (TempDir, Store) {
+pub(super) fn create(options: Options<'_>) -> (TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::create(
         dir.path(),
@@ -22,7 +22,7 @@ fn create(options: Options<'_>) -> (TempDir, Store) {
     (dir, store)
 }
 
-fn put(store: &mut Store, w: &World, names: &[&str]) {
+pub(super) fn put(store: &mut Store, w: &World, names: &[&str]) {
     let frames = names
         .iter()
         .map(|name| {
@@ -44,7 +44,7 @@ fn put(store: &mut Store, w: &World, names: &[&str]) {
     );
 }
 
-fn capture(store: &Store, slots: usize) -> Cut {
+pub(super) fn capture(store: &Store, slots: usize) -> Cut {
     Cut::capture(
         &store.reader(),
         Limits {
