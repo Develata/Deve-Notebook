@@ -132,9 +132,8 @@ negative. Only `shown(id)` after presentation acknowledges an end.
 
 ### One file per tree command
 
-The locked directory above holds `<repo hex>-<request ID hex>.tree`. One worker
-per repository owns its files, in creation order across branches. Only summaries
-wait in memory. `Files::commands(repo)` reads one file at a time without a host.
+The [locked directory](#files) holds `<repo hex>-<request ID hex>.tree`. One worker
+per repository owns its files, in creation order across branches. After publication only summaries need wait in memory. `Files::commands(repo)` reads one file at a time without a host.
 It gives the identity, branch, action with its arguments and state, and lists
 unreadable paths. Check the name, fields, version, exact length, request digest
 and checksum. Leave an unreadable or future file alone. The CLI uses other files.
@@ -146,12 +145,12 @@ and checksum. Leave an unreadable or future file alone. The CLI uses other files
 | Repository, store | 32 bytes, then u64 length and the raw instance bytes |
 | Creating key, request ID, digest | 32, 16 and 32 bytes |
 | Request | u64 length, then exactly the canonical RequestV1 including repository, method, author, branch, base, intent and the action's IDs and name where applicable |
-| State | u8. 0 open, 1 abandoned, 2 done plus node ID (32 bytes), 3 refused plus code (u64 length and UTF-8), 4 unknown, 5 not carried out as far as Deve knows |
+| State | u8. 0 open, 1 abandoned, 2 done plus node ID (32 bytes), 3 refused plus code (u64 length and UTF-8), 4 unknown, 5 not carried out as far as Deve knows, 6 shown unknown, 7 held plus code as in 3 |
 | Checksum | SHA-256 of all preceding bytes |
 
 ### Transitions
 
-Only a matching repository, instance and key permit a call. The protocol checks
+Only a matching repository, instance and key permit a call for a command. The protocol checks
 repository, key, request ID and digest on both direct and status receipts.
 A create needs one op and its ID in the detail. The other four return the
 target ID, even on “already achieved”. A receipt never edits the visible tree.
@@ -159,10 +158,10 @@ target ID, even on “already achieved”. A receipt never edits the visible tre
 | State | Event | What follows |
 |---|---|---|
 | Publishing | File and directory synced | Open, report Given. Before that no call |
-| Publishing | Disk error | Report failure. No send |
+| Publishing | Disk error | No send. Distinguish an absent file from uncertain durability after rename |
 | Open | First send on an uninterrupted connection | Send recorded bytes, one command at a time in order |
 | Open | Restart or connection loss | Status first. On unknown send the identical request before the tree stream opens or resumes |
-| Open | No author or connection paused | Wait. Never substitute a new author |
+| Open | Cannot send for this author | Wait for a new session. A status can still supply a receipt. Never substitute a new author |
 | Open | Passing error without a record | Stay open, retry with growing pauses as for edits |
 | Open | Abandon | Stop new sends, publish abandoned, report it. A pending call may still answer |
 | Abandoned | Next connection, same store and key | Ask status once. Loss leaves it abandoned for the next connection. Never send |
@@ -170,11 +169,25 @@ target ID, even on “already achieved”. A receipt never edits the visible tre
 | Open or abandoned | Other store or key | No question or send. End unknown, it may be in the tree |
 | Open or abandoned | Matching commit | Publish done |
 | Open or abandoned | Rejected or RequestConflict | Publish the full rejected record first, then refused with the code. No resend |
-| Open or abandoned | Contradictory evidence or DigestMismatch | Report the problem and keep the material. No inference of success or refusal |
+| Open | Contradictory evidence, waiting or DigestMismatch | Report the problem and hold. No inference of success or refusal |
+| Held | Reopen | Preserve the code. No automatic send. Abandon or a different namespace works as for open |
+| Abandoned | Contradiction or an interrupted detail | Keep the file. The next connection can still settle it |
 | End | Opening or publication | Report it, possibly again after a crash. No more host calls for it |
-| End | Shown | Remove the command and sync the directory. Rejected records still require explicit disposal |
+| End | Shown | Remove and sync the directory, except for unknown. Rejected records still require explicit disposal |
+| Unknown | Shown | Retain bytes as shown unknown under S2 §1.7(2). No repeat notice or resend even if the old key returns |
+
+Until a new state is durable, do not announce it. A failed write after rename
+can leave a complete new file. Warn of this uncertainty and stop sending it.
+A failed abandon or end write cannot turn into permission to resend.
+An interrupted status or missing page never counts as an unknown answer. Neither
+does a status already in flight at abandonment. Finish a matching late receipt.
+If an upload was cut short, discard the connection before another upload.
+D51's conflict record retains the bytes. Only D156 permits retiring an
+unanswered, abandoned request on the strength of an unknown status.
 
 All other events leave the file alone. Recovery precedes the tree subscription.
+Keep pending commands observable during recovery so the user can give one up
+even when it would otherwise prevent the first snapshot.
 Edits and commands share the reservation, status, upload and rejected record
 paths. One socket turn is still one call. At shutdown finish local publications
 and leave unresolved files for the next opening.
@@ -191,7 +204,7 @@ and leave unresolved files for the next opening.
 | Durable abandonment | Only the final status question remains |
 | Durable end before showing or during removal | Tell the same end again if present. Only an acknowledged end can be absent |
 
-At most 64 open or publishing commands per repository. Abandoned and ended
+At most 64 open (including held) or publishing commands per repository. Abandoned and ended
 commands take no such place. Unseen results and abandoned files can accumulate.
 Only the current send consumes the shared allowance. Snapshot, queue, retry and
 stream limits apply as above.
@@ -233,7 +246,7 @@ Worst cases derived from today's `HostLimits`, not measured (D68).
 | Per connection: admitted edits, including those of closed documents, and the current tree request | 16 MiB together. That is the largest request S2 allows, so one that is alone fits. Those that cannot be settled keep their part. |
 | Per document: a `Submit` that waits for that | the edit as the editor gave it, 1 MiB of inserted text |
 | Tree: installed nodes | one name and one ID entry and parent link per node, proportional to the current tree |
-| Tree: commands | 64 submissions with shared bases, one file read or written at a time, plus a summary per surviving file |
+| Tree: commands | 64 submissions sharing a base per taken version until published (under 16 MiB of IDs per distinct pending base), one file at a time plus a summary per surviving file |
 | Per stream: events the shell has not taken | 8 MiB, plus the one that passed it |
 | Per stream: versions | 32 bytes per head, for the last event taken and each in the queue |
 | Per connection: one fingerprint | a copy of the heads and 4 bytes: 16 MiB and 4 bytes for 524,288 heads. The host can name no version over 32 MiB of IDs. |
