@@ -31,8 +31,8 @@ cli_host_refusals required
 cli_init_adopt required
 cli_init_resume required
 cli_init_two_configurations required
-cli_ipc_error_parity planned
-cli_ipc_request_parity planned
+cli_ipc_error_parity required
+cli_ipc_request_parity required
 cli_journal_abandon_unknown required
 cli_journal_abandon_waiting required
 cli_journal_commit_error_resend required
@@ -52,7 +52,7 @@ cli_journal_resend_waiting required
 cli_journal_restored_store required
 cli_journal_result_unprinted required
 cli_journal_result_waits required
-cli_json_catalog planned
+cli_json_catalog required
 cli_key_file_codes required
 cli_key_file_faults required
 cli_local_refusals required
@@ -357,7 +357,7 @@ ipc_fatal_greeting_order required
 ipc_fatal_idle_subscriber required
 ipc_fatal_queued_pushes required
 ipc_first_rejection required
-ipc_frame_errors planned
+ipc_frame_errors required
 ipc_frontier_cache_bound required
 ipc_frontier_exact_limit required
 ipc_frontier_expired required

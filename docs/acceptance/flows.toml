@@ -6356,9 +6356,9 @@ due = "P7"
 spec = "docs/work/2.md#P7 — CLI"
 quote = "every shared command, through the CLI and through raw IPC with equal input and permissions: the same typed request"
 covers = ["A4"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "pr"
+tests = [{ binary = "deve::cli_parity", test = "cli_ipc_request_parity" }]
 
 [[flows]]
 id = "cli_ipc_error_parity"
@@ -6368,9 +6368,9 @@ due = "P7"
 spec = "docs/work/2.md#P7 — CLI"
 quote = "every shared command, through the CLI and through raw IPC with equal input and permissions: the same typed request, and the same error codes"
 covers = ["A4"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "pr"
+tests = [{ binary = "deve::cli_parity", test = "cli_ipc_error_parity" }]
 
 [[flows]]
 id = "cli_argument_errors"
@@ -6392,9 +6392,9 @@ due = "P7"
 spec = "docs/work/2.md#P7 — CLI"
 quote = "CLI argument errors and IPC frame errors, each at its own boundary"
 covers = ["A4"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "pr"
+tests = [{ binary = "deve::cli_parity", test = "ipc_frame_errors" }]
 
 [[flows]]
 id = "cli_json_catalog"
@@ -6404,9 +6404,9 @@ due = "P7"
 spec = "docs/work/2.md#P7 — CLI"
 quote = "**Commands:** the S2 list, with `--json`."
 covers = ["S2", "--json"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "pr"
+tests = [{ binary = "deve::cli_catalog", test = "cli_json_catalog" }]
 
 [[flows]]
 id = "cli_help_has_no_side_effects"
