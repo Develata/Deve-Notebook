@@ -10,7 +10,7 @@ use crate::common::{
     faults::{self, Cut, damage_delivery, faulted, observe, peer, prepare, stopped_by},
     streams::Scene,
 };
-use deve_editor::{Access, Reason};
+use deve_editor::{Access, InputError, Reason};
 use std::{cell::Cell, sync::mpsc, time::Duration};
 use tokio::{sync::oneshot, time};
 pub(super) use window::*;
@@ -206,6 +206,7 @@ fn client_connection_limit() {
         let host = f.start();
         let app = Shell::new(&f);
         let mut w = app.open(doc, 64, true).await;
+        w.type_open(" kept");
         drop(host);
         w.paused().await;
         let host = f.start();
@@ -217,7 +218,7 @@ fn client_connection_limit() {
         app.allow(1);
         w.until(|e| e.access() == &Access::Paused("Busy".into()))
             .await;
-        w.type_step(" kept");
+        assert_eq!(w.editor.insert(w.now, "!"), Err(InputError::Paused));
         assert_eq!(w.view(), "base kept");
         let mut reader = slots.pop().unwrap();
         assert_eq!(document(&mut reader, At::Tip, doc).await.0, "base");
@@ -241,10 +242,10 @@ fn client_damaged_store() {
         let host = f.start();
         let app = Shell::new(&f);
         let mut w = app.open(doc, 64, true).await;
+        w.type_open("ab");
+        w.type_open("字");
         drop(host);
         w.paused().await;
-        w.type_step("ab");
-        w.type_step("字");
         assert_eq!(w.view(), "baseab字");
 
         // A delivery row below the tip is read only on resume. Each
