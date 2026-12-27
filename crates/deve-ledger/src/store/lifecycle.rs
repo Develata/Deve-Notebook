@@ -132,7 +132,7 @@ fn open_locked(
     )?;
     #[cfg(feature = "testkit")]
     let observations = super::testkit::Observations::new(options.a3_counting);
-    let (root_key, old_limits, tree, held, retained_delivery_bytes) = {
+    let (root_key, old_limits, tree, held, retained_delivery_bytes, pool) = {
         let primary = || {
             let txn = db.begin_read()?;
             let (root_key, old) = binding(&txn, pin)?;
@@ -168,12 +168,13 @@ fn open_locked(
             Ok::<_, StoreError>((
                 super::reads::held_docs(&rows)?,
                 commits::retained_bytes(&rows)?,
+                super::pool::Pool::scan(&rows)?,
             ))
         };
         #[cfg(feature = "store-metrics")]
         let scans = || super::metrics_open::timed(|p| &mut p.scans, scans);
-        let (held, retained_bytes) = stopped.checked(scans())?;
-        (root_key, old, tree, held, retained_bytes)
+        let (held, retained_bytes, pool) = stopped.checked(scans())?;
+        (root_key, old, tree, held, retained_bytes, pool)
     };
     let mut store = Store {
         db: super::reader::DatabaseOwner::new(db),
@@ -185,6 +186,7 @@ fn open_locked(
         limits: options.limits,
         budget: options.delivery,
         retained_delivery_bytes,
+        pool,
         entropy: options.entropy,
         tree,
         held,

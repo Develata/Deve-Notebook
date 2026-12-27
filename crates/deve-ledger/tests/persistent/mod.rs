@@ -415,6 +415,13 @@ pub fn compare_ledger(
         }
     }
     assert_eq!(store.table_rows("pending_frames").unwrap(), pending);
+    assert_eq!(
+        persistent.pending_usage().unwrap(),
+        deve_ledger::store::Pending {
+            rows: pending.len() as u64,
+            bytes: pending.iter().map(|(_, v)| v.len() as u64 - 1).sum()
+        }
+    );
     for doc in docs {
         assert_eq!(persistent.is_held(&doc).unwrap(), reference.is_held(&doc));
         assert_eq!(store.text(&doc).unwrap(), reference.text(&doc));

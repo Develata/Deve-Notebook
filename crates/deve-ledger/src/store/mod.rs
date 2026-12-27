@@ -25,8 +25,10 @@ mod metrics;
 mod metrics_open;
 #[cfg(feature = "store-metrics")]
 mod metrics_rebuild;
+mod pool;
 #[cfg(feature = "testkit")]
 mod pre_d78;
+pub use pool::Pending;
 mod probes;
 mod reach;
 mod reader;
@@ -451,6 +453,7 @@ pub struct Store {
     budget: DeliveryBudget,
     retained_delivery_bytes: u64,
     entropy: fn(&mut [u8]) -> io::Result<()>,
+    pool: pool::Pool,
     tree: MoveTree,
     held: BTreeSet<DocId>,
     stopped: Arc<stop::Stop>,
@@ -724,7 +727,9 @@ impl Store {
             #[cfg(feature = "testkit")]
             crash::begin();
             let txn = immediate(&self.db)?;
+            let mut pool = self.pool.clone();
             let settings = engine::Settings {
+                pool: &mut pool,
                 versions: &self.versions,
                 repo: self.repo,
                 root: self.root_key,
@@ -771,6 +776,7 @@ impl Store {
                 if let Some(timing) = timing {
                     timing.commit_end = Some(std::time::Instant::now());
                 }
+                self.publish_pool(pool);
                 self.retained_delivery_bytes = retained_bytes;
             } else {
                 drop(txn);

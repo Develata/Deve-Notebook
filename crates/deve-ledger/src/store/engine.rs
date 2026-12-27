@@ -49,6 +49,7 @@ pub(super) struct TrialEffects {
 }
 
 pub(super) struct Settings<'a> {
+    pub(super) pool: &'a mut super::pool::Pool,
     pub(super) versions: &'a Versions,
     pub(super) repo: RepoId,
     pub(super) root: SignerKey,
@@ -220,6 +221,7 @@ impl<'a, 'db> Engine<'a, 'db> {
         if state == State::Admitted {
             self.admit(id, &op, &mut record, level, &stored_frame)?;
         } else {
+            self.settings.pool.add(wire.len())?;
             self.rows.put(Tab::Pending, &id.0, &stored_frame)?;
             if state.is_pending() {
                 register(&mut self.rows, id, &op)?;
@@ -480,6 +482,7 @@ impl<'a, 'db> Engine<'a, 'db> {
             }
             if state == State::Admitted {
                 self.admit(id, op, &mut record, level, &frame)?;
+                self.settings.pool.remove(bytes::payload(&frame)?.len())?;
                 self.rows.remove(Tab::Pending, &id.0)?;
             }
             self.rows.put(Tab::Ops, &id.0, &record.encode())?;
