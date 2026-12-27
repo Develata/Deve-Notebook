@@ -131,6 +131,9 @@ pub(super) async fn observe<T>(
     let mut slow = false;
     let mut clicks = hub.clicks();
     let tell = |slow| {
+        if let Some(tree) = hub.tree() {
+            tree.slow(slow);
+        }
         for p in hub.live() {
             p.slow(slow);
         }

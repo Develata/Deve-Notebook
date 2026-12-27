@@ -11,6 +11,8 @@ mod proof;
 mod seal;
 mod shell;
 mod submission;
+mod tree;
+pub use tree::{Tree, TreeEvent};
 
 pub use connection::{Attempt, ConnectError};
 pub use shell::{Client, Document, Driver, Waiting, client};
@@ -31,7 +33,7 @@ pub struct Address {
 /// go through its event queue, including a permanent loss of access.
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
-    /// The four windows share the connection's 8 MiB of stream credit.
+    /// The four streams share the connection's 8 MiB of stream credit.
     #[error("ClientDocumentLimit")]
     Limit,
     /// A request did not belong to this session or its last event.

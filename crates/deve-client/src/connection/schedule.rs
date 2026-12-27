@@ -2,7 +2,7 @@
 //! Empty windows release all stream state. Frozen requests stay charged.
 use super::{
     socket::{Lost, Round, Socket},
-    stream::Stream,
+    stream::{Endpoint, Stream},
     write::Open,
 };
 use crate::{
@@ -44,7 +44,7 @@ impl Lane {
             write.retry.take_if(|at| *at <= now);
         }
         let Some(doc) = &mut self.live else { return };
-        let current = doc.port.request();
+        let current = doc.port.document().and_then(crate::shell::Port::request);
         let reason = self
             .writes
             .iter()
@@ -139,6 +139,13 @@ impl Deck {
                     .get_or_insert_with(|| Box::new(Stream::new(port)));
             }
         }
+        if let Some(port) = hub.tree()
+            && !port.ended()
+        {
+            self.lane(port.id)
+                .live
+                .get_or_insert_with(|| Box::new(Stream::open(Endpoint::Tree(port))));
+        }
         let mut ready = std::mem::take(&mut hub.orders.lock().unwrap().ready);
         // At most one waiter per window. Encode outside the queue lock.
         for _ in 0..crate::shell::WINDOWS {
@@ -147,7 +154,10 @@ impl Deck {
             };
             let lane = self.lane(item.owner);
             if let Some(doc) = &lane.live {
-                doc.port.admitted(item.work.edit);
+                doc.port
+                    .document()
+                    .expect("only document edits wait here")
+                    .admitted(item.work.edit);
             }
             ready.push_back(item);
         }
@@ -302,6 +312,9 @@ impl Deck {
 }
 
 pub(super) fn pause(hub: &Hub, code: deve_editor::Code) {
+    if let Some(port) = hub.tree() {
+        port.access(None, Access::Paused(code.clone()));
+    }
     for port in hub.live() {
         port.access(None, Access::Paused(code.clone()));
     }

@@ -2,6 +2,7 @@
 mod crash;
 mod editing;
 mod plain;
+mod tree;
 mod window;
 
 use super::*;

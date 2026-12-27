@@ -4,14 +4,15 @@
 mod events;
 
 use crate::{
-    Address, ClientError, FileError, Files,
+    Address, ClientError, FileError, Files, Tree,
     disk::{Batch, Disk, Records},
     identity::{Ids, Point},
     submission::{Binding, Item, Orders, Submission},
+    tree,
 };
 use deve_editor::{Access, Code, EditId, HostEvent, Kept, Request, Start};
-use deve_model::{ActorId, RepoId, SignerKey, wire::Bytes};
-pub(crate) use events::{Activity, Inbox, Message, Queue, Waiter};
+use deve_model::{ActorId, BranchId, RepoId, SignerKey, wire::Bytes};
+pub(crate) use events::{Activity, Inbox, Message, Queue, Queued, Waiter};
 use std::{
     collections::BTreeSet,
     io,
@@ -76,10 +77,23 @@ pub(crate) struct Hub {
 struct Lobby {
     next: u64,
     live: Vec<Arc<Port>>,
+    tree: Option<Arc<tree::Port>>,
     ended: Option<Code>,
 }
 
 impl Hub {
+    pub fn tree(&self) -> Option<Arc<tree::Port>> {
+        self.lobby.lock().unwrap().tree.clone()
+    }
+
+    pub fn retire_tree(&self, id: u64) {
+        self.lobby
+            .lock()
+            .unwrap()
+            .tree
+            .take_if(|tree| tree.id == id);
+    }
+
     pub fn live(&self) -> Vec<Arc<Port>> {
         self.lobby.lock().unwrap().live.clone()
     }
@@ -95,6 +109,9 @@ impl Hub {
     pub fn end(&self, why: Code) {
         let mut lobby = self.lobby.lock().unwrap();
         lobby.ended.get_or_insert_with(|| why.clone());
+        if let Some(tree) = &lobby.tree {
+            tree.end(why.clone());
+        }
         for p in &lobby.live {
             p.end(why.clone());
         }
@@ -106,6 +123,39 @@ impl Hub {
 }
 
 impl Client {
+    fn reserve(&self, lobby: &Lobby) -> Result<tokio::sync::OwnedSemaphorePermit, ClientError> {
+        let hub = &self.0;
+        if let Some(code) = &lobby.ended {
+            return Err(ClientError::Closed(code.clone()));
+        }
+        if hub.ending() || lobby.live.len() + usize::from(lobby.tree.is_some()) >= WINDOWS {
+            return Err(ClientError::Limit);
+        }
+        let place = hub
+            .places
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ClientError::Limit)?;
+        Ok(place)
+    }
+
+    /// Open the one repository tree. It spends one of the four stream
+    /// places until close or drop. Take events starting with opening.
+    pub fn tree(&self, branch: BranchId) -> Result<Tree, ClientError> {
+        let hub = &self.0;
+        let mut lobby = hub.lobby.lock().unwrap();
+        let place = self.reserve(&lobby)?;
+        if lobby.tree.is_some() {
+            return Err(ClientError::Limit);
+        }
+        let port = tree::Port::new(lobby.next, branch);
+        lobby.next += 1;
+        lobby.tree = Some(port.clone());
+        drop(lobby);
+        hub.wake.notify_one();
+        Ok(Tree::new(hub.clone(), port, place))
+    }
+
     /// Reserve a window. The disk claim and the first connection proceed
     /// independently. Use [Document::start] to receive the first version.
     /// Turning backups off keeps new text out of backups. Old files are still
@@ -114,17 +164,7 @@ impl Client {
     pub fn open(&self, address: Address, backups: bool) -> Result<Document, ClientError> {
         let hub = &self.0;
         let mut lobby = hub.lobby.lock().unwrap();
-        if let Some(code) = &lobby.ended {
-            return Err(ClientError::Closed(code.clone()));
-        }
-        if hub.ending() || lobby.live.len() >= WINDOWS {
-            return Err(ClientError::Limit);
-        }
-        let place = hub
-            .places
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ClientError::Limit)?;
+        let place = self.reserve(&lobby)?;
         let ready = Arc::new(Notify::new());
         let shell = ready.clone();
         let driver = hub.wake.clone();
