@@ -15,7 +15,7 @@ use common::{
     streams::read_text,
     writes::{
         Told, action, base, commits, created, entries, files, heard, inside, leave, listing,
-        request, status_of, tell, text, with_cli,
+        request, status_of, tell, text, with_cli, with_cli_within,
     },
 };
 use deve_app::{
@@ -562,7 +562,8 @@ async fn tip(peer: &mut Peer, doc: NodeId) -> Frontier {
 /// user made of the draft since then stays.
 #[test]
 fn a_killed_cli_leaves_the_input() {
-    with_cli(async {
+    // Each stop has a host of its own.
+    with_cli_within(Duration::from_secs(300), async {
         let mut steps = Vec::new();
         for stop in 1.. {
             assert!(stop < 50, "{steps:?}");

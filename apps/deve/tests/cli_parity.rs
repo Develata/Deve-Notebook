@@ -523,7 +523,7 @@ const NO_LINE: [(&str, &str); 15] = [
         "each command draws its own request ID",
     ),
     ("doc.edit.conflict", "each command draws its own request ID"),
-    ("redo.ops", "a redo names an undo"),
+    ("redo.ops", "a redo names at least one op"),
     ("row.creating-key", "the key is the one that hello gives"),
     ("row.digest", "the CLI computes the digest"),
     ("row.repository", "the repository is the one that is asked"),
