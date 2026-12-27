@@ -1,4 +1,6 @@
 //! Two independent transcripts per lane over actual WebSocket upgrades.
+#[path = "sync_wire/replay.rs"]
+mod replay;
 use deve_model::{
     OpId, RepoId,
     json::Encode,
@@ -444,6 +446,7 @@ fn sync_credit() {
 #[cfg(unix)]
 #[test]
 fn sync_wire() {
+    replay::replay();
     single_faults();
     run(async {
         use tokio::net::UnixStream;
@@ -568,12 +571,52 @@ fn plan_threshold_applies_to_every_page() {
     for i in [10, 14] {
         let mut bad = v.clone();
         bad.remove(i);
+        renumber(&mut bad);
         assert_eq!(complete(&bad), Err(Abort::Protocol));
     }
     if let Page { slots, .. } = data(&mut v[15]) {
         slots[0].id = OpId([0; 32]);
     }
     assert_eq!(complete(&v), Err(Abort::Protocol));
+}
+
+fn renumber(v: &mut [Action]) {
+    let mut n = [0, 0];
+    let mut refs = std::collections::BTreeMap::new();
+    for (by, p) in v {
+        let Push::Data { m, reply, lane, .. } = p else {
+            unreachable!()
+        };
+        let i = usize::from(by != lane);
+        n[i] += 1;
+        if i == 0 {
+            refs.insert(*m, n[i]);
+        }
+        if let Some(r) = reply {
+            *r = refs.get(r).copied().unwrap_or(1);
+        }
+        *m = n[i];
+    }
+}
+
+#[test]
+fn remote_overrun() {
+    let v = course(Dialler, WINDOW, true, true, false, 0);
+    let mut l = lane(Dialler);
+    for (by, p) in v {
+        if matches!(
+            &p,
+            Push::Data {
+                body: Part { index: 23, .. },
+                ..
+            }
+        ) {
+            assert_eq!(l.receive(&by, &p), Err(Abort::Protocol));
+            return;
+        }
+        l.receive(&by, &p).unwrap();
+    }
+    panic!("no full window");
 }
 
 fn single_faults() {
@@ -590,13 +633,24 @@ fn single_faults() {
             assert_eq!(complete(&bad), Err(Abort::Protocol));
         }
         let mut bad = ok.clone();
+        let optional = matches!(data(&mut bad[i]), Queued { .. });
         bad.remove(i);
-        assert_eq!(complete(&bad), Err(Abort::Protocol));
+        renumber(&mut bad);
+        assert_eq!(
+            complete(&bad),
+            if optional {
+                Ok(())
+            } else {
+                Err(Abort::Protocol)
+            }
+        );
         let mut bad = ok.clone();
         bad.insert(i, ok[i].clone());
+        renumber(&mut bad);
         assert_eq!(complete(&bad), Err(Abort::Protocol));
         let mut bad = ok.clone();
         bad.swap(i, (i + 1) % ok.len());
+        renumber(&mut bad);
         assert_eq!(complete(&bad), Err(Abort::Protocol));
         let mut bad = ok.clone();
         if let Push::Data { body, .. } = &mut bad[i].1 {
@@ -639,13 +693,14 @@ proptest! {
         let i=index%v.len();
         let len=v.len();
         match mutation{
-            0=>{v.remove(i);}
+            0=>{let optional=matches!(data(&mut v[i]),Queued{..});v.remove(i);if optional{renumber(&mut v);prop_assert_eq!(complete(&v),Ok(()));return Ok(());}}
             1=>v.insert(i,v[i].clone()),
             2=>v.swap(i,(i+1)%len),
             _=>if let Push::Data{binding,lane,m,reply,..}=&mut v[i].1{
                 match mutation{3=>*m+=1,4=>binding[0]^=1,5=>*lane=other(lane),_=>*reply=Some(u64::MAX)}
             }
         }
+        if mutation<3 {renumber(&mut v);}
         prop_assert_eq!(complete(&v),Err(Abort::Protocol));
     }
 }
@@ -815,6 +870,11 @@ fn charge_copy_and_fixed_clock() {
     let first = data(&mut v[14]).clone();
     let last = data(&mut v[15]).clone();
     assert_eq!(new().stage(&last, 11), Err(Abort::Protocol));
+    let mut wrong = first.clone();
+    if let Part { page, .. } = &mut wrong {
+        *page += 1;
+    }
+    assert_eq!(new().stage(&wrong, 11), Err(Abort::Protocol));
     a.stage(&first, 60009).unwrap();
     assert_eq!(a.stage(&last, 60010), Err(Abort::Timeout));
     assert!(matches!(a.finish(|_| unreachable!()), Err(Abort::Protocol)));
