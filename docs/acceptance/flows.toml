@@ -1,5 +1,5 @@
 # Source of flow-to-verification bindings. See README.md for the schema.
-due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8"]
+due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8", "MCP"]
 closed = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5"]
 obligations = [
   { spec = "docs/work/2-p6-wire.md", kind = "headings", prefix = "Method", surface = "ipc" },
@@ -8107,3 +8107,136 @@ state = "required"
 lane = "pr"
 control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Accept a skipped upload acknowledgment and `upload_progress` fails." }
 tests = [{ binary = "deve-protocol::client", test = "upload_progress" }]
+
+[[flows]]
+id = "mcp_read_edit_conflict_redo"
+outcome = "An agent reads and edits a note, a person edits the same words through the CLI, the agent's edit on its old version gets BaseConflict, the redo on a new read commits, and after a restart of the server and the host the text reads back with each change under its author."
+surface = "mcp"
+due = "MCP"
+spec = "docs/work/4-mcp.md#Acceptance rows"
+quote = "An agent reads and edits a note, a person edits the same words through the CLI, the agent's edit on its old version gets BaseConflict, the redo on a new read commits, and after a restart of the server and the host the text reads back with each change under its author."
+covers = ["BaseConflict"]
+state = "required"
+lane = "linux+macos"
+tests = [
+  { binary = "deve::mcp", test = "mcp_refusals_and_conflict_snippets" },
+  { binary = "deve::mcp", test = "recovery::conflict_with_a_failed_read" },
+  { binary = "deve::mcp", test = "mcp_recovers_large_conflict_detail" },
+]
+
+[[flows]]
+id = "mcp_repeated_call_once"
+outcome = "Each write tool, on its own target, loses its reply and is called again, twice at once and after a killed server and a restarted host, with one set of ops and one receipt each."
+surface = "mcp"
+due = "MCP"
+spec = "docs/work/4-mcp.md#Acceptance rows"
+quote = "Each write tool, on its own target, loses its reply and is called again, twice at once and after a killed server and a restarted host, with one set of ops and one receipt each."
+covers = ["request.status"]
+state = "required"
+lane = "linux+macos"
+tests = [
+  { binary = "deve::mcp", test = "mcp_all_writes_replay_at_the_original_cut" },
+  { binary = "deve::mcp", test = "mcp_lost_commit_recovers_in_one_call" },
+  { binary = "deve::mcp", test = "replay_after_kill::killed_and_replayed_twice" },
+  { binary = "deve::mcp", test = "recovery::known_commit_after_revocation" },
+  { binary = "deve::mcp", test = "recovery::lost_commit_and_no_new_session" },
+  { binary = "deve::mcp", test = "mcp_unknown_store_outcomes_recheck_the_same_request" },
+]
+
+[[flows]]
+id = "mcp_retry_after_new_grant"
+outcome = "A write refused for an expired lease commits, once, when the identical call follows a new grant."
+surface = "mcp"
+due = "MCP"
+spec = "docs/work/4-mcp.md#Acceptance rows"
+quote = "A write refused for an expired lease commits, once, when the identical call follows a new grant."
+covers = ["SigningRefused:LeaseExpired"]
+state = "required"
+lane = "linux+macos"
+tests = [
+  { binary = "deve::mcp", test = "mcp_renew_after_signing_refusal" },
+  { binary = "deve::mcp", test = "mcp_signing_retry_limit_and_lost_refusal" },
+]
+
+[[flows]]
+id = "mcp_agent_author"
+outcome = "A granted agent writes as its agent; the host's key, a key the host does not hold and an actor that any grant names as a person get no author; a revocation or a person grant that lands before a queued write refuses it; a rotated key writes under the same actor; alias commands are refused; the person's CLI keeps its author."
+surface = "mcp"
+due = "MCP"
+spec = "docs/work/4-mcp.md#Acceptance rows"
+quote = "A granted agent writes as its agent; the host's key, a key the host does not hold and an actor that any grant names as a person get no author; a revocation or a person grant that lands before a queued write refuses it; a rotated key writes under the same actor; alias commands are refused; the person's CLI keeps its author."
+covers = ["session.bind"]
+state = "required"
+lane = "linux+macos"
+tests = [
+  { binary = "deve::mcp", test = "authority::the_owner_changes_authority_during_a_call" },
+  { binary = "deve::mcp", test = "host_key_cannot_be_an_agent" },
+  { binary = "deve::ipc_writes", test = "agents::only_the_matching_private_key_in_a_named_directory_can_sign" },
+  { binary = "deve::ipc_writes", test = "agents::revocation_or_a_person_grant_beats_a_queued_write" },
+  { binary = "deve-core::commands", test = "agent::the_agent_signs_its_own_command_and_never_an_alias" },
+  { binary = "deve-core::commands", test = "agent::every_grant_including_a_revoked_grant_to_another_key_counts_for_kind" },
+  { binary = "deve::mcp", test = "recovery::next_call_rebinds_but_never_under_a_replacement_key" },
+]
+
+[[flows]]
+id = "mcp_wide_version"
+outcome = "A note with 65 heads is read and written through `held:`, and after a restart of `deve mcp` the name is FrontierRefExpired."
+surface = "mcp"
+due = "MCP"
+spec = "docs/work/4-mcp.md#Acceptance rows"
+quote = "A note with 65 heads is read and written through `held:`, and after a restart of `deve mcp` the name is FrontierRefExpired."
+covers = ["FrontierRefExpired"]
+state = "required"
+lane = "linux+macos"
+tests = [
+  { binary = "deve::mcp", test = "mcp_65_heads_read_write_and_restart" },
+  { binary = "deve::mcp", test = "recovery::known_commit_with_an_evicted_next_base" },
+]
+
+[[flows]]
+id = "mcp_codes_match_cli"
+outcome = "BaseConflict, UnknownBase, TooManyChanges, NameExists and SigningRefused carry the same code through MCP as through the CLI."
+surface = "mcp"
+due = "MCP"
+spec = "docs/work/4-mcp.md#Acceptance rows"
+quote = "BaseConflict, UnknownBase, TooManyChanges, NameExists and SigningRefused carry the same code through MCP as through the CLI."
+covers = ["A4"]
+state = "required"
+lane = "linux+macos"
+tests = [
+  { binary = "deve::mcp", test = "mcp_refusals_and_conflict_snippets" },
+  { binary = "deve::mcp", test = "mcp_large_requests_are_not_split" },
+  { binary = "deve::mcp", test = "mcp_renew_after_signing_refusal" },
+  { binary = "deve::mcp", test = "parity::tool_fields_reach_the_catalog" },
+]
+
+[[flows]]
+id = "mcp_both_lifecycles"
+outcome = "A client that opens with initialize and one that opens with server/discover both list and call the eight tools, and standard output holds only MCP messages."
+surface = "mcp"
+due = "MCP"
+spec = "docs/work/4-mcp.md#Acceptance rows"
+quote = "A client that opens with initialize and one that opens with server/discover both list and call the eight tools, and standard output holds only MCP messages."
+covers = ["tools/list"]
+state = "required"
+lane = "linux+macos"
+tests = [
+  { binary = "deve::mcp", test = "sdk_speaks_both_eras" },
+  { binary = "deve::mcp", test = "mcp_all_writes_replay_at_the_original_cut" },
+  { binary = "deve::mcp", test = "recovery::the_process_ends_when_its_reader_is_gone" },
+]
+
+[[flows]]
+id = "mcp_read_pages"
+outcome = "A 3 MiB note read page by page equals the note at that version while a person goes on editing it."
+surface = "mcp"
+due = "MCP"
+spec = "docs/work/4-mcp.md#Acceptance rows"
+quote = "A 3 MiB note read page by page equals the note at that version while a person goes on editing it."
+covers = ["view.get"]
+state = "required"
+lane = "linux+macos"
+tests = [
+  { binary = "deve::mcp", test = "pinned_pages_across_edits" },
+  { binary = "deve::mcp", test = "three_mib_while_the_owner_edits" },
+]

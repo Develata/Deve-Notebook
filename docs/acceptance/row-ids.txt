@@ -482,6 +482,14 @@ ledger_maxima_reference required
 ledger_reserved_child required
 ledger_upgrade_dependency required
 library_hidden_order_runs required
+mcp_agent_author required
+mcp_both_lifecycles required
+mcp_codes_match_cli required
+mcp_read_edit_conflict_redo required
+mcp_read_pages required
+mcp_repeated_call_once required
+mcp_retry_after_new_grant required
+mcp_wide_version required
 model_alias_fingerprint_vectors required
 model_assembled_bytes required
 model_codec_examples required
