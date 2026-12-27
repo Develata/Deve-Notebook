@@ -48,6 +48,9 @@ pub enum Error {
     /// The peer does not speak this protocol.
     #[error("the peer does not take {NAME}")]
     Subprotocol,
+    /// A different WebSocket profile was refused.
+    #[error("the peer does not take {0}")]
+    Profile(&'static str),
     /// Handshake, hello, read or write.
     #[error("{0} deadline expired")]
     Timeout(&'static str),
@@ -173,7 +176,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
             }
         })
         .await
-        .map_err(|_| Error::Timeout("handshake"))??;
+        .map_err(|_| Error::Timeout("handshake"))?
+        .map_err(|e| match Error::from(e) {
+            Error::Subprotocol if name != NAME => Error::Profile(name),
+            e => e,
+        })?;
         ws.get_mut().upgraded().map_err(WsError::Io)?;
         Ok(Self {
             ws,
@@ -258,10 +265,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
     // Only after a successful flush. The sink takes ownership synchronously,
     // even on WouldBlock. No queue between the two session slots and the codec.
     fn send(&mut self, msg: Message) -> Result<(), Error> {
-        debug_assert!(self.write.is_none());
-        self.write = Some(Instant::now() + self.write_time);
+        // Reading a ping can start the pong clock between flush and handoff.
+        self.check()?;
+        self.write
+            .get_or_insert_with(|| Instant::now() + self.write_time);
         Pin::new(&mut self.ws).start_send(msg)?;
         Ok(())
+    }
+    pub fn ping(&mut self) -> Result<(), Error> {
+        self.send(Message::Ping(Default::default()))
     }
     pub fn text(&mut self, text: String) -> Result<(), Error> {
         self.send(Message::text(text))

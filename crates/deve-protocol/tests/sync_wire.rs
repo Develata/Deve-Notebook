@@ -20,6 +20,46 @@ use std::{collections::BTreeSet, future::poll_fn};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 #[test]
+fn ping_then_start() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (a, b) = tokio::io::duplex(4096);
+            let [mut x, mut y] = sockets(a, b).await;
+            x.ping().unwrap();
+            poll_fn(|cx| x.poll_flush(cx)).await.unwrap();
+            poll_fn(|cx| {
+                assert!(y.poll_read(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            let ms = HostLimits::default().write_ms;
+            tokio::time::advance(std::time::Duration::from_millis(1)).await;
+            y.start(&Push::Stop(BIND)).unwrap();
+            tokio::time::advance(std::time::Duration::from_millis(u64::from(ms) - 1)).await;
+            assert!(matches!(
+                poll_fn(|cx| y.poll_flush(cx)).await,
+                Err(deve_protocol::transport::Error::Timeout("write"))
+            ));
+        });
+}
+#[test]
+fn lost_link() {
+    run(async {
+        let (a, b) = tokio::io::duplex(4096);
+        let [x, mut y] = sockets(a, b).await;
+        drop(x);
+        assert!(matches!(
+            poll_fn(|cx| y.poll_read(cx)).await,
+            Err(deve_protocol::sync::ReadError::Transport(_))
+        ));
+    });
+}
+
+#[test]
 fn missing_answers_need_offers() {
     let mut v = course(Dialler, 70, false, true, true, 0);
     // A deferred original counts too.
