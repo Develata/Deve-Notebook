@@ -53,6 +53,18 @@ pub(super) fn public(path: &Path) -> Result<&Path> {
     path.parent().ok_or(BLOCKED)
 }
 
+// The file can have come from another program. Before accepting
+// its observed contents, persist both the file and its name, then
+// check that the observation still applies.
+pub(super) fn sync_observed(fs: &impl Files, path: &Path, seen: Stat) -> Result<()> {
+    fs.sync(path, false)?;
+    fs.sync(path.parent().ok_or(BLOCKED)?, true)?;
+    if stat(fs, path)? != Some(seen) {
+        return Err(Error::Stale);
+    }
+    Ok(())
+}
+
 pub(super) fn attributes(file: Stat) -> Attributes {
     Attributes {
         size: file.size,
@@ -348,11 +360,7 @@ impl<F: Files> Batch<'_, F> {
         if same {
             let file = file.expect("equal file exists");
             // Already there, possibly by the hand of another program.
-            self.fs.sync(&target.path, false)?;
-            self.fs.sync(public(&target.path)?, true)?;
-            if self.fs.stat(&target.path)? != file {
-                return Err(Error::Stale);
-            }
+            sync_observed(self.fs, &target.path, file)?;
             let mut current = observed(
                 previous,
                 &target.to,

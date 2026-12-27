@@ -210,3 +210,108 @@ fn a_directory_rename_into_an_occupied_name_moves_just_our_documents() {
     assert_eq!(id(&e, "a.md"), a);
     assert_eq!(id(&e, "b.md"), b);
 }
+
+// The ledger already knows a.md from another folder. The second
+// binding must confirm it durably before recording the match.
+fn first_equal(inject: impl FnOnce(&Faults), inspect: impl FnOnce(&Report, NodeId)) -> usize {
+    let (_store, mut e, _) = fixture();
+    let first = disk();
+    let mut active = Bound::attach(&first, &mut e, |_| {}).unwrap();
+    put(&first, "a.md", "same");
+    names(&mut active, &mut e, NOW);
+    let a = id(&e, "a.md");
+    take(&mut active, &mut e, a);
+    drop(active);
+    crate::folder::jobs::detach(&mut e).unwrap();
+
+    let second = disk();
+    put(&second, "a.md", "same");
+    put(&second, "b.md", "neighbour");
+    let mut active = Bound::attach(&second, &mut e, |_| {}).unwrap();
+    second.calls.borrow_mut().clear();
+    inject(&second);
+    let mut report = scan(&mut active, &mut e, NOW + 1, 10).unwrap();
+    second.fail.set(None);
+    second.fail_after.set(None);
+    let start = second
+        .calls
+        .borrow()
+        .iter()
+        .position(|(op, path)| *op == "sync file" && path == Path::new("a.md"))
+        .unwrap()
+        + 1;
+    inspect(&report, a);
+    let b = id(&e, "b.md");
+    assert_eq!(tree(&e).live.len(), 2);
+    let stopped = report.stopped(a);
+    assert_eq!(catalog(&active, &e).rows.contains_key(&a), !stopped);
+    let targets = active
+        .project_names(&mut e, &mut report, Some(NOW + 1))
+        .unwrap();
+    assert_eq!(targets.iter().any(|t| t.node == a), !stopped);
+    take(&mut active, &mut e, b);
+    assert_eq!(read(&e, b), "neighbour");
+    assert_eq!(read(&e, a), "same");
+    let path = second.location().unwrap().join("a.md");
+    if report.busy.contains_key(&a) {
+        assert_eq!(fs::read(&path).unwrap(), b"late save");
+        // Never bind the changed bytes to an equal version.
+        names(&mut active, &mut e, NOW + 2);
+        assert_eq!(tree(&e).live.len(), 3);
+        let arrived = *tree(&e).live.iter().find(|&&n| n != a && n != b).unwrap();
+        take(&mut active, &mut e, arrived);
+        assert_eq!(read(&e, arrived), "late save");
+        assert_eq!(read(&e, a), "same");
+        assert_eq!(fs::read(path).unwrap(), b"late save");
+    } else {
+        assert_eq!(fs::read(path).unwrap(), b"same");
+        names(&mut active, &mut e, NOW + 2);
+        assert_eq!(catalog(&active, &e).paths()[&a], Path::new("a.md"));
+        assert_eq!(tree(&e).live.len(), 2);
+    }
+    start
+}
+
+#[test]
+fn a_failed_first_match_does_not_block_its_neighbour_or_publish_an_alias() {
+    let start = first_equal(|_| {}, |r, a| assert!(!r.stopped(a)));
+    for at in start..=start + 2 {
+        for after in [false, true] {
+            let index = first_equal(
+                |fs| {
+                    if after {
+                        fs.fail_after.set(Some(at))
+                    } else {
+                        fs.fail.set(Some(at))
+                    }
+                },
+                |r, a| {
+                    assert_eq!(r.problems.get(&a), Some(&Code::FolderIo));
+                    assert_eq!(r.system.get(&a), Some(&libc::EIO));
+                },
+            );
+            assert_eq!(index, start);
+        }
+    }
+}
+
+#[test]
+fn a_late_save_at_the_first_match_does_not_cancel_a_neighbouring_save() {
+    let start = first_equal(|_| {}, |r, a| assert!(!r.stopped(a)));
+    first_equal(
+        |fs| {
+            let path = fs.disk.location().unwrap().join("a.md");
+            fs.before_call.replace(Some((
+                start + 2,
+                Box::new(move || {
+                    fs::write(path, "late save").unwrap();
+                }),
+            )));
+        },
+        |r, a| {
+            assert!(r.revisit);
+            assert!(r.busy.contains_key(&a));
+            assert!(r.problems.is_empty());
+        },
+    );
+}

@@ -206,17 +206,6 @@ fn limited(code: Code) -> bool {
     )
 }
 
-impl Saved {
-    fn durable(&self, fs: &impl Files) -> Result<()> {
-        fs.sync(&self.path, false)?;
-        fs.sync(self.path.parent().ok_or(Error::Stale)?, true)?;
-        if fs.stat(&self.path)? != self.seen {
-            return Err(Error::Stale);
-        }
-        Ok(())
-    }
-}
-
 impl<F: Files> Bound<'_, F> {
     pub fn take_save(
         &mut self,
@@ -251,7 +240,7 @@ impl<F: Files> Bound<'_, F> {
         let draft = match String::from_utf8(bytes) {
             Ok(draft) => draft,
             Err(e) => {
-                saved.durable(self.fs)?;
+                publish::sync_observed(self.fs, path, saved.seen)?;
                 return Ok(Taken::Keep(Code::NotUtf8, Some(e.into_bytes())));
             }
         };
@@ -285,7 +274,7 @@ impl<F: Files> Bound<'_, F> {
         let decision = match versions::decide(writer.reader(), self.id, &file, &draft, fingerprint)
         {
             Err(Error::Code(code)) if limited(code) => {
-                saved.durable(self.fs)?;
+                publish::sync_observed(self.fs, path, saved.seen)?;
                 return Ok(Taken::Keep(code, Some(draft.into_bytes())));
             }
             result => result?,
@@ -308,7 +297,7 @@ impl<F: Files> Bound<'_, F> {
             limits
         };
         let pending = write::Pending::new(self, file, decision, fingerprint, free, limits)?;
-        saved.durable(self.fs)?;
+        publish::sync_observed(self.fs, path, saved.seen)?;
         pending.apply(writer, draft)
     }
 }

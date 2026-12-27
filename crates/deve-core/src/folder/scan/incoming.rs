@@ -210,11 +210,17 @@ impl<F: Files> Pass<'_, F> {
                         entry.file,
                     ));
                 }
-                let path = &self.walk.paths[i];
-                self.fs.sync(path, false)?;
-                self.fs.sync(path.parent().ok_or(BLOCKED)?, true)?;
-                if self.fs.stat(path)? != self.walk.stats[i] {
-                    return Err(Error::Stale);
+                let seen = self.walk.stats[i];
+                if let Err(error) = publish::sync_observed(self.fs, &self.walk.paths[i], seen) {
+                    // Keep its home reserved without claiming the match.
+                    // A neighbouring file need not wait for this one.
+                    if matches!(error, Error::Stale) {
+                        self.report.busy.insert(id, seen);
+                        self.report.revisit = true;
+                    } else {
+                        self.report.fault(id, error)?;
+                    }
+                    return Ok(Parent::Existing(id));
                 }
                 self.plan.guard(id, heads.clone());
                 doc.history = state::history(
@@ -225,7 +231,7 @@ impl<F: Files> Pass<'_, F> {
                     false,
                 );
                 doc.observed = fingerprint;
-                doc.read = self.report.confirm(id, self.walk.stats[i], self.now);
+                doc.read = self.report.confirm(id, seen, self.now);
             }
             self.plan.update(
                 Change {

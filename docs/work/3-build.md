@@ -256,7 +256,7 @@ Fault tests inject EIO before and after the calls of verification. The product t
 
 ### What can be tidied after a crash
 
-An extra directory under `.deve/new` stopped an ordinary scan with `FolderIo`. A regular file with an unknown name was silently removed. Read “emptied” as removing recognisable private material only. The host reserves the 32 lower-case hex names for stages. An open publish protects its stage. A run temporary must carry a prefix of its number. A regular file needs one link and the host's owner. An outsider who exactly imitates a private stage on this account cannot be identified from its name or contents.
+An extra directory under `.deve/new` stopped an ordinary scan with `FolderIo`. A regular file with an unknown name was silently removed. Read “emptied” as removing recognisable private material only. The host reserves names of 32 lower-case hex digits for stages. An open publish protects its stage. A run temporary must carry a prefix of its number. A regular file needs one link and the host's owner. An outsider who exactly imitates a private stage on this account cannot be identified from its name or contents.
 
 Give a spelling check its own exclusive directory, so an interruption no longer leaves an arbitrary name at the top of `new`. Check the entire shape of a trial or a spelling directory before removing any member. Never recurse into another directory. A new occupant at the final sync stays and prevents just that directory's removal. Leave unknown files, links, directories and the contents of `old` alone.
 
@@ -302,6 +302,12 @@ Remove the provisional dead-code allowances for the diff and the folder. The rea
 
 ### A move can change the volume
 
-Copying an APFS folder to HFS+ with the same marker and run, then using `move` and `restore`, left the host trying to exchange files. An inode and birth time are local to a volume. An explicit move under lock now repeats the probes even if those numbers agree. When the folder is halted it keeps the question. Recheck on a whole-folder answer and commit the results with the answer after the new run is durable. A failed probe cannot release the halt.
+Copying an APFS folder to HFS+ with the same marker and run, then using `move` and `restore`, left the host reporting the old exchange strategy. An inode and birth time are local to a volume. An explicit move under lock now repeats the probes even if those numbers agree. When the folder is halted it keeps the question. Recheck on a whole-folder answer and commit the results with the answer after the new run is durable. A failed probe cannot release the halt.
 
 The HFS+ product test failed first. It checks the original file and run before consent, the candidate with the external save, two renames after restart and a subsequent edit. Core tests failed with stale capabilities for both a restored directory and a matching root, including a move during a missing majority. Reusing the previous results broke two tests. Skipping the probe for a missing majority broke one. Both controls were restored exactly. Eleven binding tests and the product tests of a move, lost acknowledgement and missing majority passed.
+
+### The first equal file can fail independently
+
+A new binding can encounter a file with the name and contents of a known document. A failed sync of the file or its parent, or a change before the last check, aborted the pass and blocked a neighbouring import. Use the same durable observation for this case, intake, publication and restart. On failure reserve the name for this pass, without binding it or publishing a second spelling. The next look can match it or import the new text separately.
+
+Both checks failed before the fix. They inject EIO before and after each of the three calls and a late in-place save before the final check. Failing the whole pass again broke both tests. Comparing only the inode missed the late save. Both edits were restored and compared. The 38 core cases, four product tests and both Clippys passed.

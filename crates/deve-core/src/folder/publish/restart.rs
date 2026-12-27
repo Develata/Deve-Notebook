@@ -2,12 +2,12 @@
 //! return value of a failed rename decides whether the swap happened.
 use super::*;
 
-fn whole(fs: &impl Files, path: &Path, file: Option<Stat>, expected: Fingerprint) -> Result<bool> {
-    if !file.is_some_and(|s| s.kind == Kind::File && s.size == expected.len) {
+fn whole(fs: &impl Files, path: &Path, file: Stat, expected: Fingerprint) -> Result<bool> {
+    if file.kind != Kind::File || file.size != expected.len {
         return Ok(false);
     }
     let (seen, bytes) = fs.fingerprint(path)?;
-    if Some(seen) != file {
+    if seen != file {
         return Err(Error::Stale);
     }
     Ok(bytes == expected)
@@ -80,7 +80,7 @@ pub(in crate::folder) fn end_open(
             return Err(BLOCKED);
         }
         if name == *stage {
-            staged_in_old = whole(fs, &saved, Some(attr), staged)?;
+            staged_in_old = whole(fs, &saved, attr, staged)?;
         }
         let mut row = Old {
             doc: snapshot.node,
@@ -98,15 +98,11 @@ pub(in crate::folder) fn end_open(
     }
     let present = if let Some(path) = path {
         fs.sync(public(path)?, true)?;
-        let at = stat(fs, path)?;
-        if whole(fs, path, at, staged)? {
-            // Another program can have supplied these exact bytes.
-            fs.sync(path, false)?;
-            fs.sync(public(path)?, true)?;
-            if stat(fs, path)? != at {
-                return Err(Error::Stale);
-            }
-            at
+        if let Some(seen) = stat(fs, path)?
+            && whole(fs, path, seen, staged)?
+        {
+            sync_observed(fs, path, seen)?;
+            Some(seen)
         } else {
             None
         }
