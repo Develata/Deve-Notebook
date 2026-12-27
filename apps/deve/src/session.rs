@@ -4,10 +4,10 @@
 mod link;
 mod pages;
 
-pub(crate) use link::{HOST_WAIT, heard};
 #[cfg(feature = "owner")]
 pub(crate) use link::ends;
 pub use link::{Beside, Heard, Link, Stopped, Worked, within};
+pub(crate) use link::{HOST_WAIT, heard};
 pub use pages::{Start, ask, pages};
 
 use crate::{host, launch};

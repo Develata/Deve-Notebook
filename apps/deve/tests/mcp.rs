@@ -295,6 +295,15 @@ fn pinned_pages_across_edits() {
                 "InvalidParams"
             );
         }
+        m.ask(7, "read", json!({"path":"/a%2F","unknown":1}));
+        let invalid = m.receive();
+        assert_eq!(invalid["error"]["code"], -32602);
+        assert!(
+            invalid["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("unknown field")
+        );
         let past = m.call("read", json!({"id":child["id"],"line":99}));
         assert!(past["message"].as_str().unwrap().contains("line"));
         let current = m.call("read", json!({"id":child["id"],"line":2}));
@@ -508,9 +517,18 @@ fn mcp_refusals_and_conflict_snippets() {
             tell(&f, &["doc", "create"], &["--path", "/note"]),
         );
         let base = "文".repeat(240);
-        let original = m.call(
+        let initial = m.call(
             "write",
-            json!({"id":doc["id"],"version":doc["version"],"text":base}),
+            json!({"id":doc["id"],"version":doc["version"],"text":"start"}),
+        );
+        let read = m.call("read", json!({"path":"/note"}));
+        assert_eq!(read["version"], initial["version"]);
+        let original = m.call(
+            "edit",
+            json!({
+                "id":read["id"], "version":read["version"],
+                "edits":[{"old":read["text"],"new":base}]
+            }),
         );
         let old = m.call("read", json!({"path":"/note"}));
         assert_eq!(old["version"], original["version"]);
@@ -520,7 +538,7 @@ fn mcp_refusals_and_conflict_snippets() {
             serde_json::to_vec(&json!([{"pos":0,"len":240,"text":"person"}])).unwrap(),
         )
         .unwrap();
-        commits(
+        let person = commits(
             &f,
             &["doc", "edit"],
             &[
@@ -579,7 +597,7 @@ fn mcp_refusals_and_conflict_snippets() {
         let mut m = Mcp::open(&f);
         assert_eq!(m.call("read", json!({"path":"/note"}))["text"], "redo");
         let history = done(ask(&f, &["history"], &["--path", "/note"]));
-        for receipt in [original, redo.clone()] {
+        for receipt in [&initial, &original, &redo] {
             assert!(
                 history.contains(&format!(
                     "author {} intent {}",
@@ -591,8 +609,9 @@ fn mcp_refusals_and_conflict_snippets() {
         }
         assert!(
             history.contains(&format!(
-                "author {} intent ",
-                id(common::host::grant::AUTHOR)
+                "author {} intent {}",
+                id(common::host::grant::AUTHOR),
+                person["request"]["intent"].as_str().unwrap()
             )),
             "{history}"
         );
@@ -623,7 +642,12 @@ fn mcp_renew_after_signing_refusal() {
     run(async {
         let mut f = Fixture::initialized();
         agent(&f);
-        let future = || Some(4_000_000_000_000);
+        // Keep all three hosts at one instant between the expiries.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let tomorrow = (now.as_secs() + 86_400) * 1_000;
+        let future = move || Some(tomorrow);
         let host = f.start_with(|_, env| env.clock = Box::new(future));
         let mut m = Mcp::open(&f);
         let new = create(&json!("heads:"), "/one");
@@ -643,8 +667,8 @@ fn mcp_renew_after_signing_refusal() {
         );
         drop(host);
         f.device = original;
-        let _host = f.start();
-        bot(&f, "7776000");
+        let host = f.start_with(|_, env| env.clock = Box::new(future));
+        let renewed = bot(&f, "7776000");
         let mut m = Mcp::open(&f);
         let done = replay(&mut m, "create", new);
         assert_ne!(done["request_id"], refused["request_id"]);
@@ -655,6 +679,10 @@ fn mcp_renew_after_signing_refusal() {
                 .len(),
             1
         );
+        drop((m, host));
+        let ops = common::owner::ledger(&f);
+        let created = &ops[&deve_model::OpId(common::writes::node(&done["id"]).0)];
+        assert_eq!(id(created.grant.unwrap()), renewed);
     });
 }
 
@@ -769,12 +797,12 @@ fn mcp_65_heads_read_write_and_restart() {
     run(async {
         let f = Fixture::initialized();
         agent(&f);
-        let _host = f.start();
+        let host = f.start();
         bot(&f, "7776000");
-        let mut peer = _host.client().await.0;
+        let mut peer = host.client().await.0;
         let doc = make(&f, &mut peer, 3, NodeKind::Doc, NodeId::ROOT, "wide", &[]).await;
         let typed = splice(&f, &mut peer, 4, node(doc), doc, (0, 0), "x").await;
-        drop((peer, _host));
+        drop((peer, host));
         let store = f.open();
         let op = store.test_read().unwrap().op(&typed).unwrap().unwrap();
         store.close().unwrap();
