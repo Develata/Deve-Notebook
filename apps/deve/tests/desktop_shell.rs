@@ -26,6 +26,36 @@ use std::{
 };
 use tokio::{net::UnixStream, task::JoinHandle};
 
+#[cfg(feature = "owner")]
+#[test]
+fn guest_init_without_a_terminal() {
+    use common::{cli::at_terminal, owner::*, writes::*};
+    with_cli_within(LONG, async {
+        let mut f = Fixture::empty();
+        f.device = f.base.path().join("new-device");
+        let mut cmd = owner(&f, &["init"], &["--passphrase-fd", "100"]);
+        at_terminal(&mut cmd, None);
+        let mut random = [0u8; 32];
+        getrandom::getrandom(&mut random).unwrap();
+        let pass = format!(
+            "{:032x}{:032x}",
+            u128::from_ne_bytes(random[..16].try_into().unwrap()),
+            u128::from_ne_bytes(random[16..].try_into().unwrap())
+        );
+        inherits(&mut cmd, 100, holding(&format!("{pass}\n")));
+        let card = with_card(&mut cmd);
+        let told = tells(cmd);
+        assert_eq!(told.exit, 0);
+        let repo = told.last["result"]["repo"].as_str().unwrap();
+        f.repo = deve_model::RepoId(std::array::from_fn(|i| {
+            u8::from_str_radix(&repo[2 * i..2 * i + 2], 16).unwrap()
+        }));
+        assert!(!card.recv_timeout(common::WAIT).unwrap().is_empty());
+        assert!(root_path(&f).is_file());
+        end_host(&f).await;
+    });
+}
+
 fn at(doc: OpId) -> Address {
     Address {
         branch: BranchId::MAIN,
