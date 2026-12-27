@@ -1116,7 +1116,7 @@ One pass over the pieces, O(pieces), gives the places for a width. So a new widt
 
 The host's list is grouped into families by the names in the fonts. A character is drawn by the family of its `Type` if that has it, else by the first family of the list that has it, and at last by the formula fonts, which have Latin letters and signs. Then it is a box. Within a family the face nearest in slant and weight counts; a bold or slanted one that is missing is made from the other. A character with its marks is one piece and takes one face. One that asks for a picture (U+FE0F) takes a face with colours first.
 
-**cosmic-text never looks for a font.** Each face has a name of its own there, every text names its face, and only characters that this face has are given to it. Its own fallback cannot follow the order of the list, since it goes by weight and slant first and by lists for each system. And it loads one face after the other for a character that is in none. One case is left where it looks: a mark that no face has together with its character. For n of them its search takes n² steps. So it gets at most 4 KiB at once, and a grapheme that is longer is one box. A word of more than 4 KiB loses the kerning or a ligature where it is divided.
+**cosmic-text never looks for a font.** Each face has a name of its own there, every text names its face, and only characters that this face has are given to it. Its own fallback cannot follow the order of the list, since it goes by weight and slant first and by lists for each system. And it loads one face after the other for a character that is in none. One case is left where it looks: a mark that no face has together with its character. For n of them its search takes n² steps. So it gets less than 8 KiB at once: a stretch that has 4 KiB takes nothing more in, and a grapheme over 4 KiB is one box. A word of more than 4 KiB loses the kerning, a ligature or the joined form of an Arabic letter where it is divided.
 
 A face is refused, with its index, if it cannot be read, has no name, or has no units in an em. All are read once in `new`. The data stays the host's.
 
@@ -2015,7 +2015,7 @@ Codex read the patch on 2026-12-27 without a run, and found five blockers and fo
 
 | Finding | Seen before | Now |
 |---|---|---|
-| **B1.** Marks that no face has take n² steps | Documents too: a line with 160,000 times `a` and U+1AB0 took 25 s, and four times the text took 16 times as long | 0.4 s, and four times the text takes four times as long. At most 4 KiB are shaped at once. The graphemes of a stretch are found with a cursor |
+| **B1.** Marks that no face has take n² steps | Documents too: a line with 160,000 times `a` and U+1AB0 took 25 s, and four times the text took 16 times as long | 0.4 s, and four times the text takes four times as long. Less than 8 KiB are shaped at once. The graphemes of a stretch are found with a cursor |
 | B1, found while testing | The same in one grapheme, such as U+0600 with 40,000 times U+0605, which an Arabic font can lack: 2 s | A grapheme over 4 KiB is one box |
 | **B2.** Blanks at the end | 1,000 boxes for U+3000 in a width of 0. 25 MB for 1 MiB of spaces | They are left away before the text is shaped. A blank that no font has draws no box, in documents too |
 | **B3.** Offsets past `u32` | `at + 3` past the end of `u32`, and then a wrong offset | The text with its signs is counted first, and refused as in a document |
@@ -2027,11 +2027,15 @@ Codex read the patch on 2026-12-27 without a run, and found five blockers and fo
 | The natural width can be no `Length` | 67,584 | The text above says so |
 | `scale.round()` would pass all tests | Only whole scales were drawn | The pixels are compared at 1.25 and 1.5 too. The paragraphs also begin with a Hebrew letter, and boxes are compared by their outline |
 
-**The times are of one Mac with the formula fonts alone.** With seven fonts of macOS the 160,000 marks take 1.3 s, since cosmic-text asks each font for them: O(n) with the number of faces as a factor. A host with many fonts pays more. No test measures time: `the_search_for_missing_marks_grows_with_the_text` counts the bytes that are shaped together.
+**The times are of one Mac with the formula fonts alone.** cosmic-text still asks each face for such a mark, so the number of faces is a factor: 1.3 s with seven fonts of macOS, and 0.12 ms for each mark with all of its 757 faces, which would be 19 s for this line. **What would end that** is to forbid the search. cosmic-text has a trait for it, `Fallback`, but it names a type of `unicode-script` that cosmic-text does not export. That crate is in the tree already, so it would be a line in `Cargo.toml`. It is a new dependency of this crate, so it was not added. The cost would be a letter with an accent of its own that only another font has as one sign, such as é: it would be e with a box. No test measures time: `the_search_for_missing_marks_grows_with_the_text` counts the bytes that are shaped together.
 
-**Record, 2026-12-27, on `2a7e19782`.** 505 library tests and the 32 in `tests/` pass on macOS. Clippy is clean for the host and for Linux, and so are the documentation, the boundary script and a check for wasm32. The 12 heavy tests that lay text out passed in release, once each: numbers, pages (5), pointer, preview, query, reveal, view (2). The other heavy tests read source, formulas or displayed text, and nothing of that changed.
+**Record, 2026-12-27, on `2a7e19782`.** 505 library tests and the 32 in `tests/` pass on macOS. Clippy is clean for the host and for Linux, and so are the documentation, the boundary script, the checks for wasm32 and iOS, and `lint` of the matrix. The 12 heavy tests that lay text out passed in release, once each: numbers, pages (5), pointer, preview, query, reveal, view (2). The other heavy tests read source, formulas or displayed text, and nothing of that changed.
 
 21 defects were planted, one at a time. 20 are caught, two of these properly only after a test was made stricter: no tab had ended beside its stop, and a mark after `↩` was compared by the text of the constant alone. The last one is no defect: the cursor may begin at the second grapheme of a stretch, since the first is never looked for.
+
+The 25 defects of L1 were planted again, since some of its tests have changed, and are still caught. The two properties of the cut passed with two seeds of 20,000 cases each. These results are for the code at that commit, not for each of the three before it.
+
+**Left:** a label that is not cut keeps a glyph for each character without a width, such as U+200B. A text of many of them takes 24 bytes for each and shows nothing. Each line break has two.
 
 Not run: the workspace gates, the tests on Linux, a text of 4 GiB.
 
