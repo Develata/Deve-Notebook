@@ -4,7 +4,7 @@ use common::{
     WAIT,
     host::run_within,
     owner::{device, ledger},
-    relay::answered,
+    relay::{Gate, answered},
 };
 use deve_model::{
     json::Encode,
@@ -186,18 +186,19 @@ fn a_definite_refusal_is_open_only_once() {
         let mut f = Fixture::initialized();
         agent(&f);
         let (here, arrived) = mpsc::channel();
-        let (open, opened) = mpsc::channel::<()>();
-        let opened = Mutex::new(opened);
+        let gate = Gate::default();
+        let opened = gate.clone();
         let step = AtomicUsize::new(0);
         let (front, _) = behind(&mut f, move |s| match method(s).as_str() {
             "doc.create" if step.load(SeqCst) == 0 => {
                 step.store(1, SeqCst);
                 Fate::Cut
             }
-            "hello" if step.load(SeqCst) == 1 => {
-                step.store(2, SeqCst);
-                here.send(()).unwrap();
-                opened.lock().unwrap().recv_timeout(WAIT).unwrap();
+            "hello" if step.load(SeqCst) > 0 => {
+                if step.swap(2, SeqCst) == 1 {
+                    here.send(()).unwrap();
+                }
+                opened.pass();
                 Fate::Pass
             }
             _ => Fate::Pass,
@@ -209,7 +210,7 @@ fn a_definite_refusal_is_open_only_once() {
         m.ask(1, "create", args.clone());
         arrived.recv_timeout(WAIT).unwrap();
         signed_cli(&f, &["revoke", "grant"], &[&given]);
-        open.send(()).unwrap();
+        gate.open();
         let first = m.answer();
         assert_eq!(first["code"], "unsettled", "{first}");
         assert_eq!(first["cause"], "AuthorNotBound", "{first}");
@@ -246,12 +247,14 @@ fn another_author_for_the_key_during_a_call() {
             let mut f = Fixture::initialized();
             agent(&f);
             let (here, arrived) = mpsc::channel();
-            let (open, opened) = mpsc::channel::<()>();
-            let opened = Mutex::new(opened);
+            let gate = Gate::default();
+            let opened = gate.clone();
             let step = AtomicUsize::new(0);
-            let wait = move || {
-                here.send(()).unwrap();
-                opened.lock().unwrap().recv_timeout(WAIT).unwrap();
+            let wait = move |first: bool| {
+                if first {
+                    here.send(()).unwrap();
+                }
+                opened.pass();
                 Fate::Pass
             };
             let (front, seen) = behind(&mut f, move |s| match method(s).as_str() {
@@ -260,13 +263,10 @@ fn another_author_for_the_key_during_a_call() {
                     match case {
                         0 => Fate::Cut,
                         1 => Fate::Lose,
-                        _ => wait(),
+                        _ => wait(true),
                     }
                 }
-                "hello" if step.load(SeqCst) == 1 => {
-                    step.store(2, SeqCst);
-                    wait()
-                }
+                "hello" if step.load(SeqCst) > 0 => wait(step.swap(2, SeqCst) == 1 && case != 2),
                 _ => Fate::Pass,
             });
             let host = f.start();
@@ -285,7 +285,7 @@ fn another_author_for_the_key_during_a_call() {
                 &format!("{}:agent:bot", "07".repeat(32)),
                 "7776000",
             );
-            open.send(()).unwrap();
+            gate.open();
             let answer = m.answer();
             match case {
                 0 => {

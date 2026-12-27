@@ -1,13 +1,17 @@
 //! A missing answer does not turn a commit into a refusal.
 use super::*;
-use common::{WAIT, host::run_within, reads::namesakes, relay::answered};
+use common::{
+    WAIT,
+    host::run_within,
+    reads::namesakes,
+    relay::{Gate, answered},
+};
 use deve_model::{
     BranchId, Frontier,
     wire::{self, At, Empty, Error},
 };
 use std::{
     sync::{
-        Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
         mpsc,
     },
@@ -24,14 +28,16 @@ fn known_commit_after_revocation() {
         let mut f = Fixture::initialized();
         agent(&f);
         let (here, arrived) = mpsc::channel();
-        let (open, opened) = mpsc::channel::<()>();
-        let opened = Mutex::new(opened);
+        let gate = Gate::default();
+        let opened = gate.clone();
         let hellos = AtomicUsize::new(0);
         let lost = AtomicBool::new(false);
         let (front, _) = behind(&mut f, move |s| match method(s).as_str() {
-            "hello" if lost.load(SeqCst) && hellos.fetch_add(1, SeqCst) == 0 => {
-                here.send(()).unwrap();
-                opened.lock().unwrap().recv_timeout(WAIT).unwrap();
+            "hello" if lost.load(SeqCst) => {
+                if hellos.fetch_add(1, SeqCst) == 0 {
+                    here.send(()).unwrap();
+                }
+                opened.pass();
                 Fate::Pass
             }
             "doc.create" if !lost.swap(true, SeqCst) => Fate::Lose,
@@ -43,7 +49,7 @@ fn known_commit_after_revocation() {
         m.ask(1, "create", create(&json!("heads:"), "/kept"));
         arrived.recv_timeout(WAIT).unwrap();
         signed_cli(&f, &["revoke", "grant"], &[&given]);
-        open.send(()).unwrap();
+        gate.open();
         let answer = m.receive();
         let result = &answer["result"]["structuredContent"];
         assert!(
@@ -64,8 +70,8 @@ fn known_commit_with_an_evicted_next_base() {
         let mut f = Fixture::initialized();
         agent(&f);
         let (here, arrived) = mpsc::channel();
-        let (open, opened) = mpsc::channel::<()>();
-        let opened = Mutex::new(opened);
+        let gate = Gate::default();
+        let opened = gate.clone();
         let edited = AtomicUsize::new(0);
         let (front, _) = behind(&mut f, move |s| {
             match method(s).as_str() {
@@ -73,10 +79,11 @@ fn known_commit_with_an_evicted_next_base() {
                 "doc.edit" => {
                     edited.fetch_add(1, SeqCst);
                 }
-                "frontier.heads" if edited.load(SeqCst) == 2 => {
-                    edited.store(9, SeqCst);
-                    here.send(()).unwrap();
-                    opened.lock().unwrap().recv_timeout(WAIT).unwrap();
+                "frontier.heads" if edited.load(SeqCst) > 1 => {
+                    if edited.swap(9, SeqCst) == 2 {
+                        here.send(()).unwrap();
+                    }
+                    opened.pass();
                 }
                 _ => {}
             }
@@ -130,7 +137,7 @@ fn known_commit_with_an_evicted_next_base() {
                 }
             }
         }
-        open.send(()).unwrap();
+        gate.open();
         let answer = m.receive();
         let result = &answer["result"]["structuredContent"];
         assert!(

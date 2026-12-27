@@ -10,11 +10,11 @@ use std::{
     os::unix::net::{UnixListener, UnixStream},
     path::Path,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     },
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// What becomes of one message of the client.
@@ -34,6 +34,25 @@ pub enum Fate {
     Say(String),
     /// The client gets a Close with this code and reason. The host gets nothing.
     Close(u16, &'static str),
+}
+
+/// Holds the client's calls until the test has done its own steps, however slow they are.
+/// All that come before that wait, so a client that connects again does not get past.
+#[derive(Clone, Default)]
+pub struct Gate(Arc<(Mutex<bool>, Condvar)>);
+
+impl Gate {
+    pub fn pass(&self) {
+        let (open, turn) = &*self.0;
+        let limit = Duration::from_secs(120);
+        let shut = turn.wait_timeout_while(open.lock().unwrap(), limit, |open| !*open);
+        assert!(*shut.unwrap().0, "the test never opened its gate");
+    }
+
+    pub fn open(&self) {
+        *self.0.0.lock().unwrap() = true;
+        self.0.1.notify_all();
+    }
 }
 
 pub fn method(text: &str) -> String {
