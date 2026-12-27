@@ -122,7 +122,7 @@ impl Surfaces {
         }
         let Some(rect) = panel.frame else {
             self.hide();
-            shell.presented(id);
+            shell.presented(panel);
             return;
         };
         let origin = CGPoint::new(rect.x.into(), rect.y.into());
@@ -170,7 +170,7 @@ impl Surfaces {
             self.back = None;
         }
         self.retry = None;
-        shell.presented(id);
+        shell.presented(panel);
     }
 
     pub fn sample(&self) -> Option<Vec<u8>> {

@@ -103,6 +103,7 @@ pub struct LayerInfo {
     /// Needs a new presentation.
     pub dirty: bool,
     drawn: bool,
+    generation: u64,
 }
 impl LayerInfo {
     fn new(id: PanelId) -> Self {
@@ -111,9 +112,11 @@ impl LayerInfo {
             frame: None,
             dirty: false,
             drawn: false,
+            generation: 0,
         }
     }
     fn mark(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
         self.dirty = true;
         self.drawn = false;
     }
@@ -128,6 +131,7 @@ impl LayerInfo {
 struct Page {
     view: View,
     report: Report,
+    highlight: Option<Selection>,
 }
 
 impl Page {
@@ -199,7 +203,14 @@ fn label(text: String, width: f32, res: &mut Resources) -> (Document, Page) {
         Size::new(width, BAR).unwrap(),
         (0, Scroll::Keep, None, false),
     );
-    (doc, Page { view, report })
+    (
+        doc,
+        Page {
+            view,
+            report,
+            highlight: None,
+        },
+    )
 }
 
 impl Panel {
@@ -243,14 +254,17 @@ impl Panel {
             self.resources.forget(self.status.id());
             // The platform also resizes on return from occlusion, after
             // dropping the surfaces, even when no point has moved.
-            self.layers[PanelId::Caret as usize].mark();
+            for p in &mut self.layers {
+                if p.frame.is_some() {
+                    p.mark();
+                }
+            }
             (self.status, self.bar) = label(
                 self.status.text().to_owned(),
                 size.width(),
                 &mut self.resources,
             );
             self.place();
-            self.layers[PanelId::Status as usize].mark();
         }
     }
     fn place(&mut self) {
@@ -273,9 +287,9 @@ impl Panel {
             height: BAR,
         }));
     }
-    pub fn presented(&mut self, id: PanelId) {
-        let layer = &mut self.layers[id as usize];
-        if layer.drawn || layer.frame.is_none() {
+    pub fn presented(&mut self, picture: LayerInfo) {
+        let layer = &mut self.layers[picture.id as usize];
+        if picture.generation == layer.generation && (layer.drawn || layer.frame.is_none()) {
             layer.dirty = false;
             layer.drawn = false;
         }
@@ -308,9 +322,12 @@ impl Panel {
     }
     pub fn refresh(&mut self, doc: Option<&Document>, now: u64, scroll: Scroll, advance: bool) {
         self.place();
-        self.layers[0].mark();
         self.caret = None;
         let Some(doc) = doc else {
+            self.layers[0].mark();
+            if self.right.is_some() {
+                self.layers[1].mark();
+            }
             self.body = None;
             self.right = None;
             return;
@@ -335,6 +352,10 @@ impl Panel {
             self.selection
         };
         let mut show = |slot: &mut Option<Page>, mode, scroll, right: bool| {
+            let highlight = self
+                .selection
+                .filter(|s| right == self.in_right && s.anchor.offset != s.head.offset);
+            let old = slot.as_ref().map(|p| (p.report.stamp.clone(), p.highlight));
             let mut view = match slot.take() {
                 Some(page) if page.report.stamp.document() == doc.id() => {
                     let mut view = page.view;
@@ -363,7 +384,17 @@ impl Panel {
                     self.pointer_down && self.in_right == right,
                 ),
             );
-            *slot = Some(Page { view, report });
+            if old
+                .as_ref()
+                .is_none_or(|(stamp, h)| *stamp != report.stamp || *h != highlight)
+            {
+                self.layers[usize::from(right)].mark();
+            }
+            *slot = Some(Page {
+                view,
+                report,
+                highlight,
+            });
         };
         show(
             &mut self.body,
@@ -391,7 +422,6 @@ impl Panel {
                 if self.in_right { scroll } else { follow },
                 true,
             );
-            self.layers[1].mark();
         } else {
             self.right = None;
         }
@@ -547,7 +577,11 @@ impl Panel {
     }
 
     pub fn set_fonts(&mut self, fonts: Vec<Font>) -> Result<(), FontError> {
-        self.layers[2].mark();
+        for p in &mut self.layers {
+            if p.frame.is_some() {
+                p.mark();
+            }
+        }
         self.resources = Resources::new(fonts, Limits::default())?;
         (self.status, self.bar) = label(
             self.status.text().to_owned(),
@@ -591,18 +625,12 @@ impl Panel {
                 &PAPER
             });
         }
-        let mut paint = |layout: Layout<'_>, pixels: &mut [u8]| {
+        let mut paint = |layout: Layout<'_>, pixels: &mut [u8], highlight: Option<Selection>| {
             let mut list = DisplayList::default();
             layout.paint(&mut list);
             for layer in [Layer::Background, Layer::Content] {
                 if layer == Layer::Content
-                    && id
-                        == if self.in_right {
-                            PanelId::Right
-                        } else {
-                            PanelId::Body
-                        }
-                    && let Some(sel) = self.selection
+                    && let Some(sel) = highlight
                 {
                     let (a, b) = (sel.anchor.offset, sel.head.offset);
                     let mut rects = vec![];
@@ -638,7 +666,7 @@ impl Panel {
         };
         match id {
             PanelId::Caret => {}
-            PanelId::Status => paint(self.bar.layout(&self.status), pixels)?,
+            PanelId::Status => paint(self.bar.layout(&self.status), pixels, None)?,
             _ => {
                 if let (Some(doc), Some(page)) = (
                     doc,
@@ -648,7 +676,7 @@ impl Panel {
                         &self.right
                     },
                 ) {
-                    paint(page.layout(doc), pixels)?;
+                    paint(page.layout(doc), pixels, page.highlight)?;
                 }
             }
         }
@@ -686,13 +714,13 @@ mod tests {
         let mut p = panel();
         let mut pixels = vec![0; 960 * 30 * 4];
         p.draw(None, PanelId::Status, &mut pixels, 960).unwrap();
-        p.presented(PanelId::Body);
+        p.presented(p.layers[0]);
         assert!(p.layers[2].dirty);
         p.say("Loading…".into());
-        p.presented(PanelId::Status);
+        p.presented(p.layers[2]);
         assert!(p.layers[2].dirty);
         p.draw(None, PanelId::Status, &mut pixels, 960).unwrap();
-        p.presented(PanelId::Status);
+        p.presented(p.layers[2]);
         assert!(!p.layers[2].dirty);
         assert!(p.layers[0].dirty);
     }

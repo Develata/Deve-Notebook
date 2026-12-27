@@ -167,9 +167,9 @@ impl Shell {
     pub fn panels(&self) -> &[LayerInfo] {
         &self.panel.layers
     }
-    /// Acknowledge the last successful draw.
-    pub fn presented(&mut self, id: PanelId) {
-        self.panel.presented(id)
+    /// Acknowledge exactly the placement drawn or removed by the platform.
+    pub fn presented(&mut self, picture: LayerInfo) {
+        self.panel.presented(picture)
     }
     /// The vertical position and its upper bound, in points.
     pub fn offset(&self) -> Option<(f32, f32)> {
@@ -356,7 +356,7 @@ impl Shell {
     pub fn poll(&mut self, now: u64, cx: &mut Context<'_>) -> Option<Effect> {
         self.now = now;
         self.idle_at.take_if(|t| *t <= now);
-        if self.blink_at.is_some_and(|t| t <= now) {
+        if self.blink_at.is_some_and(|t| self.idle() || t <= now) {
             self.lit = self.idle() || !self.lit;
             self.blink_at = self.idle_at.map(|_| now.saturating_add(500));
             self.panel.blink(self.lit && self.front);

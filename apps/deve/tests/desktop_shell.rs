@@ -313,7 +313,7 @@ fn display(shell: &mut Shell) {
             let mut pixels = vec![0; w as usize * r.height.round() as usize * 4];
             shell.draw(p.id, &mut pixels, w).unwrap();
         }
-        shell.presented(p.id);
+        shell.presented(p);
     }
 }
 #[test]
@@ -327,6 +327,7 @@ fn each_mode_finishes_and_the_last_frame_wins() {
         let (mut shell, task) = window(&f, doc);
         until(&mut shell, |t, _| !t.is_empty()).await;
         shell.handle(0, Event::Mode(Split));
+        let old = shell.panels().to_vec();
         let mut pixels = vec![0; 480 * 572 * 4];
         for id in [PanelId::Body, PanelId::Right] {
             shell.draw(id, &mut pixels, 480).unwrap();
@@ -334,15 +335,16 @@ fn each_mode_finishes_and_the_last_frame_wins() {
         splice(&f, &mut author, 3, node(doc), last, (8, 0), "!").await;
         until(&mut shell, |t, _| t.ends_with('!')).await;
         for id in [PanelId::Body, PanelId::Right] {
-            shell.presented(id);
+            shell.presented(old[id as usize]);
             assert!(shell.panels()[id as usize].dirty);
         }
         assert_eq!(shell.lines().collect::<Vec<_>>(), ["**body**!", "body!"]);
+        let body = shell.panels()[0];
         shell.draw(PanelId::Body, &mut pixels, 480).unwrap();
         for (i, m) in [Preview, Live, Source, Split].into_iter().enumerate() {
             let now = i as u64 * 11000;
             shell.handle(now, Event::Mode(m));
-            shell.presented(PanelId::Body);
+            shell.presented(body);
             assert!(shell.marked());
             shell.poll(now + 10000, &mut Context::from_waker(Waker::noop()));
             display(&mut shell);
@@ -902,6 +904,11 @@ fn caret_survives_surface_eviction_and_scale_change() {
         display(&mut s);
         s.handle(0, Event::Resize(960., 640., 2.));
         assert!(s.panels()[3].dirty);
+        let mut cx = Context::from_waker(Waker::noop());
+        s.poll(9_900, &mut cx);
+        s.poll(10_000, &mut cx);
+        assert_eq!(s.next_wake(), None);
+        assert!(s.panels()[3].frame.is_some());
         close(&mut s, task).await;
     })
 }
@@ -960,5 +967,30 @@ fn leave_late_commit_is_filtered_on_reopen() {
                 .texts
                 .is_empty()
         );
+    })
+}
+#[test]
+fn stale_presentation_cannot_cancel_removing_the_preview() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, "text").await;
+        let (mut s, task) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Mode(Mode::Split));
+        display(&mut s);
+        s.handle(0, Event::Press(550., 50., 1, false));
+        assert!(!s.panels()[0].dirty, "preview click dirtied source");
+        s.handle(0, Event::Command(SelectAll));
+        let mut pixels = vec![0; 480 * 572 * 4];
+        let picture = s.panels()[1];
+        s.draw(PanelId::Right, &mut pixels, 480).unwrap();
+        s.handle(0, Event::Mode(Mode::Live));
+        s.presented(picture);
+        assert!(s.panels()[1].dirty);
+        display(&mut s);
+        assert!(!s.marked());
+        close(&mut s, task).await;
     })
 }
