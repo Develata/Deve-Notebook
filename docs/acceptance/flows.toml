@@ -7000,6 +7000,7 @@ lane = "linux+macos"
 tests = [
   { binary = "deve::cli_revoke", test = "cli_revoke_batch_resume" },
   { binary = "deve::cli_revoke", test = "two_runs_never_continue_one_revocation" },
+  { binary = "deve::cli_revoke", test = "a_later_batch_that_cannot_be_sent_keeps_its_action" },
 ]
 
 [[flows]]

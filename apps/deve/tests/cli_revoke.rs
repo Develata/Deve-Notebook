@@ -512,6 +512,40 @@ fn a_first_batch_that_cannot_be_sent_ends_its_action() {
     });
 }
 
+/// A later batch that the host does not take ends the run and not the action: what was sent
+/// is a part of it, and the next run goes on at the same cut.
+#[test]
+fn a_later_batch_that_cannot_be_sent_keeps_its_action() {
+    with_cli_within(LONG, async {
+        let mut limits = None;
+        let (f, front) = small(|f| {
+            let made = behind(f, |_| Fate::Pass);
+            limits = Some(made.1.clone());
+            made
+        });
+        let limits = limits.unwrap();
+        let (key, target) = device(0x90);
+        let grants = granted(&f, key, 1..4);
+        let host = f.start();
+        let (words, args) = (["revoke", "device"], [&target[..], "--batch"]);
+        killed_signing(&front, &words, &args, "SyncGone(Some(Committed))").unwrap();
+        let (left, cut) = (live(&f, key).await, fs::read(cut_file(&front)).unwrap());
+        assert_eq!(left.len(), 1);
+        limits.limit_requests(39 + 200);
+        let told = revoke(&front, &target, &[]);
+        assert_eq!((told.exit, told.code()), (1, "RevocationTooLarge"));
+        assert!(fs::read(cut_file(&front)).unwrap() == cut, "{told:?}");
+        assert_eq!(live(&f, key).await, left);
+        limits.limit_requests(LIMIT);
+        let told = revoke(&front, &target, &[]);
+        assert_eq!(told.exit, 0, "{told:?}");
+        assert_eq!(batches(&told), pairs(&grants, &COMMITTED[..2]));
+        assert!(records(&front).is_empty());
+        drop(host);
+        is_one_chain(&f, &grants, RevocationReason::Revoked);
+    });
+}
+
 /// Without an answer the run says how far it is, and the next one goes on.
 #[test]
 fn a_batch_without_an_answer() {
