@@ -411,14 +411,6 @@ impl Writer {
         ticket: Ticket,
         request: super::folder::Request,
     ) -> Option<Completion> {
-        if ticket.method().is_some_and(|m| m.class().is_write())
-            && c.session.as_ref().expect("hello before folder call").key() != self.host
-        {
-            return Some(answer(
-                ticket,
-                Err(&Error::CommandNeedsHostSession(Empty {})),
-            ));
-        }
         let failed = Error::FolderIo(FolderIssue {
             deveignore_line: None,
         });
@@ -747,6 +739,12 @@ impl Writer {
         if self.failure.is_none()
             && let Job::Folder(_, t, request) = job
         {
+            // The same rule covers both worker and engine requests.
+            if t.method().is_some_and(|m| m.class().is_write())
+                && c.session.as_ref().expect("hello before folder call").key() != self.host
+            {
+                return Some(answer(t, Err(&Error::CommandNeedsHostSession(Empty {}))));
+            }
             if request.asynchronous() {
                 return self.send_folder(c, t, request);
             }
@@ -895,11 +893,6 @@ impl Writer {
                 }
             }
             Job::Folder(_, t, request) => {
-                if t.method().is_some_and(|m| m.class().is_write())
-                    && c.session.as_ref().expect("hello before folder call").key() != self.host
-                {
-                    return answer(t, Err(&Error::CommandNeedsHostSession(Empty {})));
-                }
                 let snapshot = self.link.as_ref().map(|l| l.snapshot());
                 match super::folder::run(
                     snapshot.as_deref(),

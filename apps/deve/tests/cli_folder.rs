@@ -214,14 +214,24 @@ fn a_rebound_session_cannot_change_the_host_binding() {
             response,
             Response::Result(Reply::SessionBind(SessionBindResult { author: None, .. }))
         ));
-        common::reads::refused(
-            &mut peer,
-            &Call::FolderForget(FolderForget { id: ID, yes: true }),
-            Error::CommandNeedsHostSession(Empty {}),
-        )
-        .await;
-        use deve_model::wire::{FolderCopy, FolderMarkId, FolderPath, FolderScan, FolderTarget};
+        use deve_model::wire::{
+            FolderAttach, FolderCopy, FolderMarkId, FolderPath, FolderScan, FolderTarget,
+        };
         for call in [
+            Call::FolderAttach(FolderAttach {
+                path: deve_model::wire::Bytes(
+                    f.base
+                        .path()
+                        .join("unused")
+                        .as_os_str()
+                        .as_encoded_bytes()
+                        .to_vec(),
+                ),
+                yes: true,
+                expected: None,
+            }),
+            Call::FolderDetach(Empty {}),
+            Call::FolderForget(FolderForget { id: ID, yes: true }),
             Call::FolderScan(FolderScan { full: true }),
             Call::FolderResume(FolderTarget { doc: None }),
             Call::FolderRestore(FolderTarget { doc: None }),

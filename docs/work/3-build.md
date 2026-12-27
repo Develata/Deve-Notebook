@@ -311,3 +311,7 @@ The HFS+ product test failed first. It checks the original file and run before c
 A new binding can encounter a file with the name and contents of a known document. A failed sync of the file or its parent, or a change before the last check, aborted the pass and blocked a neighbouring import. Use the same durable observation for this case, intake, publication and restart. On failure reserve the name for this pass, without binding it or publishing a second spelling. The next look can match it or import the new text separately.
 
 Both checks failed before the fix. They inject EIO before and after each of the three calls and a late in-place save before the final check. Failing the whole pass again broke both tests. Comparing only the inode missed the late save. Both edits were restored and compared. The 38 core cases, four product tests and both Clippys passed.
+
+### One session check
+
+A write to the folder requires the host session. Check once before choosing the engine or the worker. Extend the existing rebound-session test to both attachment commands. The test passed on both sides of the refactor. Returning a different refusal for each new case separately failed the test twice. Both controls were restored and compared. Five product checks and both Clippys passed.
