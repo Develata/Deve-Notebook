@@ -489,7 +489,10 @@ The host can supply framing to sync without a ledger dependency in protocol.
 Use [transport::config](../../crates/deve-protocol/src/transport.rs) unchanged.
 The upgrade has a fixed name and local URI today and needs parameters.
 
-This section consumes only a fresh binding (encoded as a P6 Digest),
+[Who may sync](5-sync-authority.md) owns admission, including when
+places are assigned after proof, replacement and simultaneous dials.
+Enter Open only on its approval. This section consumes a fresh binding
+(encoded as a P6 Digest),
 a yes or no for each use, and notice of change. Check the binding at
 Hello and capture, on input, on every output including hints, credit
 and replies, and at engine dispatch after any queue. The last check
@@ -722,12 +725,10 @@ Within 24 MiB reserve **six followers and two incoming pages**.
 four followers without shared pages, 18.25 MiB with both places in use,
 23.375 MiB at six with both places (including 384 KiB for small plans),
 25.9375 MiB at seven. Reserve for both
-places even if free. Refuse a seventh connection before upgrade with
-the empty P6 HTTP 503. Retain the follower charge until the last
+places even if free. Retain the follower charge until the last
 owner releases it, including jobs left after disconnect. A failed
-second endpoint releases the first. Count a bound peer at most once
-within this repository, even if it dials back. Refuse another attempt
-with Busy. Release by attempt, so a delayed close cannot cancel its
+second endpoint releases the first. Release by attempt, so a delayed
+close cannot cancel its
 successor. Idle connections still count toward six. There is no
 fairness promise for an excluded connection.
 

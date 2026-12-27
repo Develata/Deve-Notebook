@@ -65,14 +65,14 @@ class Places:
             raise ValueError("empty or oversized pool")
         self.followers = followers
         self.places = places
-        self.live = {}  # Attempt -> remote peer, even while at tip.
+        self.live = {}  # Attempt -> session, even while at tip.
         self.active = set()
         self.waiting = deque()
 
-    def join(self, ticket, peer):
-        if ticket in self.live or peer in self.live.values() or len(self.live) >= self.followers:
+    def join(self, ticket, session):
+        if ticket in self.live or len(self.live) >= self.followers:
             raise Stop("busy")
-        self.live[ticket] = peer
+        self.live[ticket] = session
 
     def ask(self, ticket):
         if ticket not in self.live or ticket in self.waiting or ticket in self.active:

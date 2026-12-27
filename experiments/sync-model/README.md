@@ -200,11 +200,10 @@ also repeated with earlier assertions on the first illegal message
 and on place ownership at Recorded. Charging two places in the one-place
 alternative also failed the separate seventh-follower check.
 
-A fresh ticket for the same pair initially took a second slot. Use the
-remote replica object for the peer within this one repository. Each end
-rejects another connection in either direction. A late close cannot
-drop a successor. Broken ticket, peer, endpoint and cleanup checks all
-failed. This assumes identity is supplied and models no authentication.
+Session takes the winning connection from authority after proof. It
+retires the pair's old ticket before allocating even at capacity. Check
+an opposite dial during an upload and a late close. The previous Busy
+rule failed this case. Key ordering, proof and identity are inputs.
 
 ### Waiting for the writer
 

@@ -57,10 +57,14 @@ class Session:
     def __init__(self, left, right, limit, *, part, window, slice_frames):
         if min(part, slice_frames) < 1 or part + 1 > window:
             raise Stop("incompatible bounds")
+        # Input is the winner supplied by authority after proof. Both
+        # endpoints of an older link have the same ticket in this model.
+        for old in left.places.live.keys() & right.places.live.keys():
+            left.places.live[old].close("stop")
         self.ticket = object()
-        left.places.join(self.ticket, right.peer)
+        left.places.join(self.ticket, self)
         try:
-            right.places.join(self.ticket, left.peer)
+            right.places.join(self.ticket, self)
         except Stop:
             left.places.leave(self.ticket)
             raise

@@ -44,8 +44,6 @@ class Capacity(unittest.TestCase):
             pool.join(key, key)
             with self.assertRaises(Stop):
                 pool.join(key, 9)
-            with self.assertRaises(Stop):
-                pool.join(9, key)
         with self.assertRaises(Stop):
             pool.join(3, 3)
         self.assertTrue(pool.ask(0))
@@ -135,18 +133,15 @@ class SharedReceiver(unittest.TestCase):
         reach(large, "queued")
         self.assertNotIn(4, hub.peer.kept)
 
-    def test_one_follower_cannot_take_two_places_by_dialling_back(self):
+    def test_authority_winner_replaces_busy_attempt_before_capacity_check(self):
         leaf, hub = Delivery(peer(Op(1, weight=65537))), Delivery(Replica())
+        hub.places = turns.Places(1, 1)
         first = link(leaf, hub)
         reach(first, "ready")
-        self.assertIs(leaf.places.live[first.ticket], hub.peer)
-        self.assertIs(hub.places.live[first.ticket], leaf.peer)
-        for source, sink in ((leaf, hub), (hub, leaf)):
-            with self.assertRaisesRegex(Stop, "busy"):
-                link(source, sink)
         self.assertEqual(hub.places.active, {first.ticket})
-        first.close()
+        # Authority supplies the winning dial (hub has the smaller key).
         second = link(hub, leaf)
+        self.assertFalse(first.lanes or hub.places.active)
         reach(second, "ready", 1)
         first.close()
         for log in (leaf, hub):
