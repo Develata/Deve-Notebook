@@ -45,7 +45,7 @@ fn mixed_versions_do_not_hide_a_supported_successor() {
 #[test]
 fn deferred_row_restarts_at_its_first_admission() {
     let w = World::build();
-    let (_da, mut a) = create(Default::default());
+    let (da, mut a) = create(Default::default());
     let (_db, mut b) = create(Default::default());
     let start = capture(&a, 2);
     let sink = capture(&b, 2);
@@ -66,7 +66,7 @@ fn deferred_row_restarts_at_its_first_admission() {
     assert!(end.follow().unwrap().is_none());
     equal(&a, &b);
     a.close().unwrap();
-    let reopened = open(&_da, &[]);
+    let reopened = open(&da, &[]);
     assert_eq!(capture(&reopened, 2).position, end.position());
     assert!(matches!(
         end.follow(),

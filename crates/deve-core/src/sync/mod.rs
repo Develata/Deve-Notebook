@@ -8,10 +8,11 @@
 //! At 64 MiB, capture alone fits at most 34,950 single-head documents
 //! ((2^26 - 4096) / (1536 + 384)). Plan storage alone fits at most 104,851
 //! missing operations ((2^26 - 4096) / 640). The joint limit is lower. Even
-//! one repository chain to an empty peer needs two cuts, one head, discovery
-//! and 512 + 640 bytes per missing op, at most 58,235. These are arithmetic
+//! one repository chain to an empty peer fits at most 58,235 operations
+//! ((2^26 - 2×4096 - 384 - 8192 - 1280 - 4096) / (512 + 640)) after both
+//! captures, discovery and the plan header. These are arithmetic
 //! ceilings, not measured capacity. The entire plan precedes page one.
-//! Retrying Limit cannot advance an unchanged comparison. Implement disk
+//! If the job alone exceeds scratch, retrying cannot advance it. Implement disk
 //! spilling before using this on repositories that exceed the allowance.
 
 use deve_ledger::store::{self, DeliveryPosition, Reader, StoreError};

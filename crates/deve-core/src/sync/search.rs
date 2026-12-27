@@ -8,7 +8,6 @@ type Ids = BTreeSet<OpId>;
 
 /// The common boundary K and the residual in full L order.
 pub struct Search {
-    pub(super) budget: Budget,
     /// Confirmed admissions, before closing downwards.
     pub common: Frontier,
     /// (Height, ID), including unsupported versions.
@@ -19,6 +18,8 @@ pub struct Search {
     pub rounds: usize,
     /// Distinct nonhead probes.
     pub probes: usize,
+    // Rust drops fields in declaration order. Return credit after the sets.
+    pub(super) budget: Budget,
 }
 
 fn digests(covers: &Covers) -> [[u8; 32]; 256] {
@@ -234,7 +235,8 @@ fn discover(
     };
     let changed = source
         .iter()
-        .filter_map(|(target, ids)| (!ids.is_disjoint(&work)).then_some(*target))
+        .filter(|(_, ids)| !ids.is_disjoint(&work))
+        .map(|(target, _)| *target)
         .collect();
     let mut walk = Walk {
         seen,
@@ -269,7 +271,6 @@ fn discover(
 const ENTRY: usize = 1280;
 
 struct Walk {
-    budget: Budget,
     seen: Ids,
     changed: BTreeSet<Key>,
     skipped: Vec<(u64, OpId)>,
@@ -277,6 +278,7 @@ struct Walk {
     expanded: usize,
     probes: usize,
     paid: usize,
+    budget: Budget,
 }
 
 impl Walk {

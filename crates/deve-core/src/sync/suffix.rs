@@ -5,11 +5,11 @@ use super::*;
 pub(super) struct Suffix {
     /// End of the final included row.
     pub position: DeliveryPosition,
-    pub budget: Budget,
     /// Supported admissions in delivery order.
     pub slots: Vec<Slot>,
     /// Unsupported versions anywhere in these rows.
     pub skipped: BTreeSet<u16>,
+    pub budget: Budget,
 }
 
 /// Read through at most the tip observed on entry. The caller must

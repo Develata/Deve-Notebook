@@ -173,11 +173,11 @@ pub struct Plan<'a> {
     limits: Limits,
     initial_heads: Option<&'a Frontier>,
     pub(super) position: DeliveryPosition,
-    _budget: Budget,
     pages: Vec<Page>,
     skipped: BTreeSet<u16>,
     slots: usize,
     bytes: u64,
+    _budget: Budget,
 }
 
 impl<'a> Plan<'a> {
