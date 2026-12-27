@@ -9469,6 +9469,7 @@ state = "required"
 lane = "linux+macos"
 tests = [
     { binary = "deve::cli_folder", test = "product::invalid::folder_not_utf8_tracked" },
+    { binary = "deve::cli_folder", test = "product::invalid::a_return_after_confirmed_absence_still_needs_an_answer" },
     { binary = "deve::cli_folder", test = "product::invalid::one_missing_scan_does_not_authorize_writing_over_a_returned_file" },
     { binary = "deve::cli_folder", test = "product::invalid::a_restore_killed_before_publish_needs_an_answer_for_a_later_broken_save" },
 ]

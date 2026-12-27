@@ -96,15 +96,9 @@ impl<F: Files> incoming::Pass<'_, F> {
         let mut movement = None;
         let mut note = None;
         let mut gone = false;
-        // An editor may put the very same bytes back between two
-        // scans. Only a settled absence ends a public-file pause.
-        let absence = names::missing(age, settled, !live, pending);
-        if matches!(absence, Missing::Keep | Missing::Trash)
-            && let Some(doc) = record.doc.as_mut()
-        {
-            doc.pause = None;
-        }
-        match absence {
+        // Trash retains the observation for a return under either name.
+        // A refill alone needs permission to publish into an empty path.
+        match names::missing(age, settled, !live, pending) {
             Missing::First => {
                 self.plan.first_miss = true;
                 record.missing = self.now;
@@ -119,6 +113,7 @@ impl<F: Files> incoming::Pass<'_, F> {
                 record.present = None;
                 if let Some(doc) = record.doc.as_mut() {
                     doc.read = None;
+                    doc.pause = None;
                 }
                 note = incoming::mark(record, Kind::Kept);
                 self.report.fill.insert(id);
