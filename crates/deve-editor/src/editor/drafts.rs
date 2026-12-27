@@ -4,7 +4,7 @@ use super::input::How;
 use super::{Editor, InputError, Reason};
 use crate::edit::{Edit, FITS, Work, carry, joined, words};
 use crate::host::{EditId, Kept, Request, Words};
-use crate::{Changes, First, Text};
+use crate::{Changes, First, Role, Text};
 
 /// The name of a draft. When a draft joins another one, both are a new one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -74,6 +74,11 @@ impl Draft {
         parts.flat_map(|part| &part.edits)
     }
 
+    pub(super) fn edits_mut(&mut self) -> impl Iterator<Item = &mut Edit> {
+        let parts = self.perhaps.iter_mut().chain(&mut self.rest);
+        parts.flat_map(|part| &mut part.edits)
+    }
+
     fn is_empty(&self) -> bool {
         self.perhaps.is_none() && self.rest.is_none()
     }
@@ -82,9 +87,7 @@ impl Draft {
     /// can come in with it, and nobody says so. What was typed behind it stays
     /// behind it, so text that may be in the document goes behind the step's.
     fn ride(&mut self, step: Changes) {
-        let parts = [&mut self.perhaps, &mut self.rest];
-        let parts = parts.into_iter().flatten();
-        carry(parts.flat_map(|part| &mut part.edits), step, First::Step);
+        carry(self.edits_mut(), step, First::Step);
     }
 }
 
@@ -105,6 +108,28 @@ impl Part {
     fn away(&self, under: &Text) -> Changes {
         let all = joined(under.len(), &self.edits);
         all.inverse(under).expect(FITS)
+    }
+
+    /// The `rest` loses this part of a text of `len` scalars from below it. What
+    /// was typed behind the beginning of this part's text stays behind that text
+    /// if it is still to come.
+    fn leaves(&self, len: u32, rest: &mut [Edit]) {
+        let all = joined(len, &self.edits);
+        let Some(first) = all.hunks().find(|hunk| hunk.inserted_len > 0) else {
+            return;
+        };
+        let mut start = all.map(first.at, Role::End);
+        for edit in rest {
+            let Work::Text(changes) = &edit.work else {
+                continue;
+            };
+            let mut ends = changes.hunks().map(|hunk| hunk.at.0 + hunk.deleted);
+            // It can still wait for another text.
+            edit.behind |= ends.any(|end| end > start.0);
+            // Text directly before it stays before it. What replaces it goes
+            // behind, and what was typed behind that needs no mark.
+            start = changes.map(start, Role::Start);
+        }
     }
 }
 
@@ -142,12 +167,15 @@ impl Editor {
     pub fn put_back(&mut self, now: u64, id: DraftId, half: Half) -> Result<Changes, InputError> {
         self.pass(now);
         self.can_write()?;
-        let (index, part) = self.take_part(id, half)?;
+        let (index, mut part) = self.take_part(id, half)?;
         let from = &self.drafts[index];
         let (under, mut way) = self.above(from.on);
         if let Some(first) = &from.perhaps {
             // It was made on the first part, which is not there.
             way = first.away(&under).then(&way).expect(FITS);
+            if self.waits_to_show() {
+                first.leaves(under.len(), &mut part.edits);
+            }
         }
         self.end_typing();
         let step = self.new_step();
@@ -190,8 +218,13 @@ impl Editor {
         self.pass(now);
         let (index, part) = self.take_part(id, half)?;
         if half == Half::Perhaps {
-            let step = part.away(&self.above(self.drafts[index].on).0);
-            self.drafts[index].ride(step);
+            let under = self.above(self.drafts[index].on).0;
+            let waits = self.waits_to_show();
+            let from = &mut self.drafts[index];
+            if let Some(rest) = from.rest.as_mut().filter(|_| waits) {
+                part.leaves(under.len(), &mut rest.edits);
+            }
+            from.ride(part.away(&under));
         }
         self.drafts.retain(|draft| !draft.is_empty());
         self.backups.hurry();

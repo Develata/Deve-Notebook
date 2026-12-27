@@ -410,6 +410,12 @@ impl Editor {
         step
     }
 
+    /// Whether the host has said something that does not show yet. In a gap its
+    /// words are not known, but the snapshot will have them.
+    fn waits_to_show(&self) -> bool {
+        self.gap.is_some() || !self.held.is_identity()
+    }
+
     /// When what is held shows, if nothing else happens. None if nothing is held,
     /// or if it waits for the end of the edit in flight.
     fn shows_at(&self) -> Option<u64> {

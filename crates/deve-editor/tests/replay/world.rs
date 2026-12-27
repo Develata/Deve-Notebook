@@ -87,6 +87,12 @@ struct Typed {
     /// An earlier edit had this text, and the host has not said what became of
     /// that.
     perhaps: bool,
+    /// Its scalars, each with one that is before it. That one was in the first
+    /// part of the draft and is in the document, and this edit went back without
+    /// that part.
+    after: Vec<(Ident, Ident)>,
+    /// What was under the pending edits then.
+    under: BTreeSet<Ident>,
 }
 
 impl Typed {
@@ -96,6 +102,15 @@ impl Typed {
 
     fn may_be_there(&self) -> bool {
         self.sent || self.perhaps
+    }
+
+    /// Nothing is behind a text that others or the user have deleted, also if it
+    /// comes back. `text` is the one with this edit.
+    fn forget(&mut self, told: &[Ident], below: &[Ident], text: &[Ident]) {
+        self.after.retain(|(_, one)| {
+            let is_shown = !below.contains(one) || text.contains(one);
+            told.contains(one) && is_shown
+        });
     }
 
     /// The text after the edit, as the session has it. It deletes exactly what
@@ -623,6 +638,9 @@ impl World {
             return;
         };
         let on = self.session.drafts()[index].on();
+        if !perhaps {
+            self.part(index);
+        }
         self.session.put_back(index, half(perhaps));
         for mut typed in self.take_part(index, perhaps, !perhaps) {
             typed.perhaps |= typed.sent;
@@ -652,12 +670,95 @@ impl World {
         let Some(&(index, perhaps)) = pick(&parts.collect::<Vec<_>>(), draw) else {
             return;
         };
+        if perhaps {
+            self.part(index);
+        }
         self.session.discard(index, half(perhaps));
         for typed in self.take_part(index, perhaps, perhaps) {
             self.given_up.extend(typed.ids);
         }
         self.settle();
         self.note("discarded");
+    }
+
+    /// The parts of a draft are about to be apart. If the host has said that the
+    /// first one is in the document, the second one stays behind it, also if that
+    /// does not show yet.
+    fn part(&mut self, draft: usize) {
+        let on = self.session.drafts()[draft].on();
+        let numbers: Vec<_> = self.session.editor.pending().map(|e| e.edit).collect();
+        let on = on.and_then(|on| numbers.iter().position(|edit| *edit == on));
+        let mut text = self.chain().swap_remove(on.map_or(0, |at| at + 1));
+        let shown: BTreeSet<_> = self.below().into_iter().collect();
+        let told: BTreeSet<_> = self.told().into_iter().collect();
+        let parts = &self.session.drafts()[draft];
+        let parts = [parts.perhaps(), parts.rest()].into_iter().flatten();
+        let edits = parts.flat_map(|part| part.edits());
+        let mut left = self.drafts[draft].clone();
+        for ((_, changes), typed) in edits.zip(left.iter_mut().flatten()) {
+            text = typed.on(&text, changes);
+        }
+        let [first, rest] = &mut self.drafts[draft];
+        let first = first.iter().flat_map(|typed| &typed.ids);
+        let first: BTreeSet<_> = first.filter(|id| told.contains(id)).copied().collect();
+        let mut waits = false;
+        for typed in rest {
+            typed.under = shown.clone();
+            for id in &typed.ids {
+                let Some(at) = text.iter().position(|one| one == id) else {
+                    continue;
+                };
+                // It can be there twice, and the draft has the later one.
+                let is_before = |one: &&Ident| !text[at..].contains(one);
+                let before = text[..at].iter().filter(is_before);
+                let before = before.filter(|one| first.contains(one));
+                for one in before {
+                    waits |= !shown.contains(one);
+                    typed.after.push((*id, *one));
+                }
+            }
+        }
+        if waits {
+            self.note(
+                match self.session.life() != Life::InFlight && self.holds() {
+                    true => "parted when the first part waits for the pointer",
+                    false => "parted when the first part does not show yet",
+                },
+            );
+        }
+    }
+
+    /// The host's text as far as the host has told it. After a gap the snapshot
+    /// tells all of it.
+    fn told(&self) -> Vec<Ident> {
+        self.visible(match self.gap {
+            Some(_) => self.head(),
+            None => self.seen_up_to(),
+        })
+    }
+
+    /// What went back behind a text is behind it, as long as both are here. Two
+    /// things can keep them apart. What the user had typed further behind, if all
+    /// between has gone. And a letter that was there: then the ledger has the text
+    /// at another place among the letters that it replaced.
+    fn check_order(&mut self, chain: &[Vec<Ident>]) {
+        let told = self.told();
+        let first = usize::from(self.flight.is_some());
+        let mut own: BTreeSet<_> = self.flight.iter().flat_map(|typed| &typed.ids).collect();
+        for (typed, text) in self.queue.iter_mut().zip(&chain[first + 1..]) {
+            typed.forget(&told, &chain[0], text);
+            typed.after.retain(|(id, one)| {
+                let place = |id| text.iter().position(|other| other == id);
+                let (Some(at), Some(before)) = (place(id), place(one)) else {
+                    return true;
+                };
+                let mut between = text[at.min(before)..before].iter();
+                let is_kept_off = between.any(|id| own.contains(id) || typed.under.contains(id));
+                assert!(before < at || is_kept_off, "{id} was typed behind {one}");
+                before < at
+            });
+            own.extend(&typed.ids);
+        }
     }
 
     /// Takes one part out of a draft. If the parts are `apart` now, what the
@@ -1238,6 +1339,7 @@ impl World {
     fn check_drafts(&mut self, chain: &[Vec<Ident>]) {
         assert_eq!(self.session.drafts().len(), self.drafts.len());
         let shown: BTreeSet<_> = chain.last().unwrap().iter().collect();
+        let told = self.told();
         for (draft, left) in self.session.drafts().iter().zip(&mut self.drafts) {
             let on = draft.on().map_or(0, |on| {
                 let mut view = self.session.editor.pending();
@@ -1252,6 +1354,7 @@ impl World {
                     let mut lost = typed.gone.iter().filter(|id| !text.contains(id));
                     assert!(lost.all(|id| !shown.contains(id)), "it is on its edit");
                     text = typed.on(&text, changes);
+                    typed.forget(&told, &chain[0], &text);
                 }
                 assert!(left.next().is_none(), "the draft has the edit");
             }
@@ -1634,6 +1737,7 @@ impl World {
             );
         }
         self.check_drafts(&chain);
+        self.check_order(&chain);
         // A step can be undone as long as something of it is in the document.
         let editor = &self.session.editor;
         let can = |step: bool| self.session.can_write() && step;

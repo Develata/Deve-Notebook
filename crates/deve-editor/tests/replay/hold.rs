@@ -7,7 +7,8 @@ use crate::pane::Pane;
 use crate::session::{BACKUP_AFTER, Life, PAUSE, Session, paused, read_only, read_write};
 use crate::world::HOLD;
 use deve_editor::{
-    Answer, Editor, HostEvent, Kept, Pointer, Pos, Request, Revision, Selection, Then, VisualError,
+    Action, Answer, Editor, Half, HostEvent, Kept, Pointer, Pos, Request, Revision, Selection,
+    Splice, Then, VisualError,
 };
 use deve_render::{Mode, Point, Stamp};
 
@@ -381,6 +382,41 @@ fn a_text_that_leaves_the_view_does_not_wait() {
     assert_eq!(desk.session.view(), "ab");
     assert_eq!(desk.session.drafts().len(), 1);
     desk.shows(HOLD, "Xab");
+}
+
+/// The first part of a draft comes after all and waits for the pointer. The user
+/// puts the second one back, which ends the drag, or did not want the first one.
+/// The second goes behind the first, on screen and in the document (joint review
+/// of 6a).
+#[test]
+fn a_text_goes_back_behind_its_first_part_that_waits() {
+    for discards in [false, true] {
+        let mut desk = Desk::open();
+        desk.session.select(Selection::caret(Pos(2)));
+        desk.session.replace("hel", false);
+        desk.session.submit().unwrap();
+        desk.session.replace("lo", false);
+        desk.session.take(unknown());
+        assert_eq!(desk.session.view(), "ab");
+        desk.press(1);
+        desk.hears(changed(0, report(2, 2, 0, "hel", name(3, 0)), None));
+        if discards {
+            desk.session.discard(0, Half::Perhaps);
+        }
+        assert!(!desk.session.put_back(0, Half::Rest).is_identity());
+        assert_eq!(desk.session.view(), "ablo");
+        assert_eq!((desk.next_call(), desk.session.sent.len()), (Some(1), 0));
+        desk.shows(1, "abhello");
+        let sent = desk.session.sent.pop_front().expect("it leaves at once");
+        let lo = Splice {
+            at: Pos(5),
+            len: 0,
+            text: "lo".into(),
+        };
+        assert_eq!(sent.base, Revision(1));
+        assert_eq!(sent.action, Action::Splices(vec![lo]));
+        assert_eq!(desk.session.drafts().len(), usize::from(!discards));
+    }
 }
 
 /// The connection is lost, something is missed, and the snapshot waits like any

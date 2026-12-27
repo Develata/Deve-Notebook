@@ -1,6 +1,6 @@
 //! What the host says, and the step that each word of it makes.
 
-use super::{Editor, Reason};
+use super::{Draft, Editor, Reason};
 use crate::edit::{Edit, FITS, Work, carry, joined};
 use crate::host::{Access, Answer, Code, HostEvent, Request, Revision, Then};
 use crate::{ChangeError, Changes, Confirmed, First, Pos};
@@ -234,6 +234,10 @@ impl Editor {
                 view.apply(changes).expect(FITS);
             }
             Self::ride(&mut self.drafts, Some(edit.id), &over);
+        }
+        let drafts = self.drafts.iter_mut().flat_map(Draft::edits_mut);
+        for edit in self.queue.iter_mut().chain(drafts) {
+            edit.behind = false;
         }
         self.view = view;
         if self.deletions() != before {
