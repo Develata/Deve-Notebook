@@ -231,7 +231,47 @@ stream limits apply as above.
 - **If a backup cannot be read** for an I/O reason other than disappearance, opening fails with `FileError::Unreadable(path)` before taking over any file. Retry after repair. Otherwise a temporarily hidden predecessor could outlive the only file that names it and offer an unmarked draft again.
 - **Without a host,** or when the document cannot be opened, the shell can still list the texts of the files, all marked. `Files::saved` reports read errors by path and continues.
 
+**The offline list (6b F9).** Call `Files::overview` away from the UI thread.
+It needs neither a host nor a layout. An `Overview` has four lists, up to
+10,000 rows in all. Check `more` before treating the list as complete.
+
+- Each `SavedDocument` gives the repository and address (branch and document
+  IDs). Its `texts` gives one `TextSize` per text in `Files::saved` order,
+  with UTF-8 bytes removed and inserted over all swaps and the modification
+  time of that file. Every text is marked as possibly in the document.
+  Leave an `open` document to its window. This includes a window that has
+  yet to publish a backup of its own for that address. Otherwise call
+  `Files::saved(row.repo, row.address)` to read and copy the current texts.
+  The list never claims a file.
+- Each `Refusal` gives repository, method, node if known, code and a `Record`
+  to read or explicitly dispose of.
+- Tree entries have the same states and order within each repository as
+  `Files::commands`. No offline action is available. Look up document names
+  by ID once connected. Show control characters in command names visibly.
+- `unreadable` pairs each bad path with an I/O error kind. This includes
+  foreign names, damaged contents, unsupported versions and read errors.
+  The lock and private temporary names are not published files. No file
+  is repaired, renamed or removed.
+
+The scan keeps directory names, the output and one document's ownership
+and size information. It decodes one file at a time. The same rule as
+`saved` omits covered files, even when their intact successor is empty.
+The scan checks the names again after reading, so a concurrent takeover
+cannot offer both the retired files and a successor that has shed their
+IDs. Four changes in a row return `WouldBlock`. A later read can of course
+see a new version of a file.
+
 **Rejected records** (O3): one file per refused request, on the disk before `Refused` goes out, also with backups off (S2 §1.7). It holds the request's bytes and digest, the key, and the receipt with its whole detail, whose pages are written as they come. It stays until the user disposes of it: the crate lists the records and deletes one when the shell says so.
+
+**Reading a rejected record.** `Record::read` checks the existing
+`DEVE-REJECT` v1 header, checksum, file name (key, ID and checksum), request
+length, digest and command, and the entire refusal through the last byte.
+`RejectedRequest` gives back the canonical bytes, identity, method, code
+and the receipt with all detail pages joined locally. A RequestConflict has
+no receipt. The node is the document for an edit, the parent for a create
+and the target for a rename, move, delete or restore. Undo and redo name
+intents or operations. Their files have no document ID to show offline.
+A read never resends the command or authorizes disposal.
 
 **A slow rejected record.** The socket waits for each write, including each detail page. After 10 seconds all started windows see `Paused(SlowAnswer)`. Their backups and close still work. “Try now” cannot interrupt a disk write. When it finishes the pause clears. Shutdown waits for the current local write until it finishes or reaches its original 10-second deadline. It leaves an overdue write immediately and never waits for another page from the host. A detached worker retains the directory lock until its I/O returns and may finish publication. An application exit can interrupt that work. No `Refused` is promised at shutdown.
 

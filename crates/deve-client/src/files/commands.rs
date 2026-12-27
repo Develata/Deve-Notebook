@@ -69,11 +69,15 @@ fn encode(out: impl Write, row: &TreeEntry, bytes: &[u8]) -> io::Result<()> {
     out.finish().map(drop)
 }
 
-fn decode(data: &[u8]) -> Option<(TreeEntry, &[u8])> {
-    let mut input = Input(checked(data)?);
-    if u16::from_be_bytes(input.fixed()?) != 1 {
-        return None;
+fn decode(data: &[u8]) -> io::Result<(TreeEntry, &[u8])> {
+    let mut input = Input(checked(data).ok_or_else(invalid)?);
+    if u16::from_be_bytes(input.fixed().ok_or_else(invalid)?) != 1 {
+        return Err(io::ErrorKind::Unsupported.into());
     }
+    body(input).ok_or_else(invalid)
+}
+
+fn body(mut input: Input<'_>) -> Option<(TreeEntry, &[u8])> {
     let seq = u64::from_be_bytes(input.fixed()?);
     let repo = RepoId(input.fixed()?);
     let store = input.blob()?;
@@ -166,6 +170,16 @@ fn load(path: &Path) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
+pub(super) fn read_entry(path: &Path, repo: RepoId, suffix: &str) -> io::Result<TreeEntry> {
+    let id = id(suffix).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let data = load(path)?;
+    let (row, _) = decode(&data)?;
+    if row.repo != repo || row.id != id {
+        return Err(invalid());
+    }
+    Ok(row)
+}
+
 impl Files {
     /// Read commands and their last states without connecting to a host.
     /// This performs disk I/O. A concurrent unlink can interrupt a scan.
@@ -192,16 +206,10 @@ impl Files {
                 continue;
             };
             let path = item.path();
-            let row = match load(&path) {
-                Ok(data) => decode(&data).map(|(row, _)| row),
+            match read_entry(&path, repo, suffix) {
+                Ok(row) => result.entries.push(row),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(e),
-                Err(_) => None,
-            };
-            match row {
-                Some(row) if row.repo == repo && Some(row.id) == id(suffix) => {
-                    result.entries.push(row)
-                }
-                _ => result.unreadable.push(path),
+                Err(_) => result.unreadable.push(path),
             }
         }
         result.entries.sort_by_key(|r| (r.seq, r.id));
@@ -251,7 +259,7 @@ impl CommandStore {
         f: impl FnOnce(&[u8]) -> io::Result<T>,
     ) -> io::Result<T> {
         let data = load(&self.path(row.id))?;
-        let (found, bytes) = decode(&data).ok_or_else(invalid)?;
+        let (found, bytes) = decode(&data)?;
         if found != *row || row.repo != self.repo {
             return Err(invalid());
         }
@@ -324,3 +332,5 @@ impl CommandStore {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::sample;

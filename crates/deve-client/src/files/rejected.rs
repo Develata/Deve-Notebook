@@ -12,7 +12,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod reader;
+pub use reader::RejectedRequest;
+
 const PAGE: u64 = 65_536;
+const HEADER: &[u8; 12] = b"DEVE-REJECT\x01";
+
+fn filename(key: SignerKey, id: RequestId, sum: &[u8]) -> String {
+    format!("{}-{}-{}.rej", hex(&key.0), hex(&id), hex(sum))
+}
 
 /// A published record. The file name includes key, request ID and checksum.
 /// Access the file through the recovery screen, never as a source of resends.
@@ -20,6 +28,10 @@ const PAGE: u64 = 65_536;
 pub struct Record(PathBuf);
 
 impl Record {
+    pub(super) fn from_path(path: &Path) -> Option<Self> {
+        named(path.file_name()?.to_str()?).then(|| Self(path.to_owned()))
+    }
+
     /// Location of the record in the private directory.
     pub fn path(&self) -> &Path {
         &self.0
@@ -78,7 +90,7 @@ impl Files {
     ) -> io::Result<Option<Box<Writing>>> {
         let temp = Temp::new(self.path())?;
         let mut out = Sealed::new(temp.file.try_clone()?);
-        out.put(b"DEVE-REJECT\x01")?;
+        out.put(HEADER)?;
         out.put(&key.0)?;
         out.put(&request_id)?;
         out.put(&digest)?;
@@ -176,7 +188,7 @@ fn publish(
 ) -> io::Result<()> {
     let sum = out.finish()?;
     super::sync_file(&temp.file)?;
-    let name = format!("{}-{}-{}.rej", hex(&key.0), hex(&id), hex(&sum));
+    let name = filename(key, id, &sum);
     temp.publish(files.path().join(name))?;
     flush(files.path())
 }

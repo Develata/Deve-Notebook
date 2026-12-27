@@ -182,3 +182,5 @@ fn a_published_name_is_not_yet_a_durable_record() {
         io::ErrorKind::ReadOnlyFilesystem
     );
 }
+
+mod reader;

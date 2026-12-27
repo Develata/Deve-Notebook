@@ -1,12 +1,14 @@
 //! The private directory is shared by the application's windows. Its
 //! advisory lock is held through the last write, even during shutdown.
 mod commands;
+mod overview;
 mod rejected;
 mod replace;
 pub(crate) use commands::CommandStore;
 pub use commands::TreeCommands;
-pub use rejected::Record;
+pub use overview::{Overview, Refusal, SavedDocument, TextSize};
 pub(crate) use rejected::Writing;
+pub use rejected::{Record, RejectedRequest};
 
 use crate::{
     Address,
@@ -56,8 +58,23 @@ pub struct Files(Arc<Directory>);
 struct Directory {
     home: PathBuf,
     _lock: File,
-    active: Mutex<BTreeSet<FileId>>,
+    active: Mutex<Claims>,
     trees: Mutex<BTreeSet<RepoId>>,
+}
+
+// A window can be live before its first publication or after removing
+// an empty backup. Keep its address until drop, independently of which
+// predecessors are still waiting to be retired.
+#[derive(Default)]
+struct Claims {
+    windows: BTreeMap<FileId, (RepoId, Address)>,
+    predecessors: BTreeSet<FileId>,
+}
+
+impl Claims {
+    fn contains(&self, id: &FileId) -> bool {
+        self.windows.contains_key(id) || self.predecessors.contains(id)
+    }
 }
 
 fn sync_file(file: &File) -> io::Result<()> {
@@ -112,14 +129,18 @@ pub(super) fn hex(bytes: &[u8]) -> String {
 }
 
 fn id(hex: &str) -> Option<FileId> {
-    if hex.len() != 32
+    unhex(hex)
+}
+
+fn unhex<const N: usize>(hex: &str) -> Option<[u8; N]> {
+    if hex.len() != N * 2
         || !hex
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     {
         return None;
     }
-    let mut out = [0; 16];
+    let mut out = [0; N];
     for (byte, pair) in out.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
         *byte = u8::from_str_radix(str::from_utf8(pair).ok()?, 16).ok()?;
     }
@@ -128,6 +149,13 @@ fn id(hex: &str) -> Option<FileId> {
 
 pub(crate) fn prefix(repo: RepoId, at: Address) -> String {
     format!("{}-{}-{}-", hex(&repo.0), hex(&at.branch.0), hex(&at.doc.0))
+}
+
+fn temporary(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .and_then(|s| s.strip_prefix(".client-")?.strip_suffix(".tmp"))
+        .and_then(id)
+        .is_some()
 }
 
 pub(super) struct Temp {
@@ -184,13 +212,7 @@ impl Files {
         for entry in fs::read_dir(&home)? {
             let entry = entry?;
             let name = entry.file_name();
-            if name
-                .to_str()
-                .and_then(|s| s.strip_prefix(".client-")?.strip_suffix(".tmp"))
-                .and_then(id)
-                .is_some()
-                && entry.file_type()?.is_file()
-            {
+            if temporary(&name) && entry.file_type()?.is_file() {
                 fs::remove_file(entry.path())?;
             }
         }
@@ -230,7 +252,7 @@ impl Files {
         &self,
         repo: RepoId,
         at: Address,
-        claiming: Option<&BTreeSet<FileId>>,
+        claiming: Option<&Claims>,
         mut load: impl FnMut(&Path) -> io::Result<Vec<u8>>,
     ) -> Result<Inventory, FileError> {
         // A writer may have replaced an entire generation between
@@ -252,7 +274,7 @@ impl Files {
         &self,
         repo: RepoId,
         at: Address,
-        claiming: Option<&BTreeSet<FileId>>,
+        claiming: Option<&Claims>,
         load: &mut impl FnMut(&Path) -> io::Result<Vec<u8>>,
     ) -> Result<Inventory, FileError> {
         let prefix = prefix(repo, at);
@@ -292,8 +314,8 @@ impl Files {
                     continue;
                 }
             };
-            match Backup::decode(&bytes) {
-                Ok(b) if b.repo == repo && b.address == at && !b.takes.contains(&file) => {
+            match checked_backup(&bytes, repo, at, file) {
+                Ok(b) => {
                     valid.insert(file, b);
                 }
                 _ => unreadable.push(path),
@@ -332,10 +354,11 @@ impl Files {
             }
         }
         let id = random().map_err(io::Error::other)?;
-        if files.takes.contains(&id) || !active.insert(id) {
+        if files.takes.contains(&id) || active.contains(&id) {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
         }
-        active.extend(&files.found);
+        active.windows.insert(id, (repo, at));
+        active.predecessors.extend(&files.found);
         Ok((
             Window {
                 files: self.clone(),
@@ -350,8 +373,16 @@ impl Files {
     }
 }
 
-struct Inventory {
-    roots: Vec<Backup>,
+fn checked_backup(data: &[u8], repo: RepoId, at: Address, file: FileId) -> io::Result<Backup> {
+    let b = Backup::decode(data)?;
+    if b.repo != repo || b.address != at || b.takes.contains(&file) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(b)
+}
+
+struct Inventory<T = Backup> {
+    roots: Vec<T>,
     found: Vec<FileId>,
     takes: BTreeSet<FileId>,
     unreadable: Vec<PathBuf>,
@@ -359,13 +390,24 @@ struct Inventory {
 
 fn inventory(
     valid: BTreeMap<FileId, Backup>,
-    mut unreadable: Vec<PathBuf>,
+    unreadable: Vec<PathBuf>,
     path: impl Fn(FileId) -> PathBuf,
 ) -> Inventory {
+    inventory_by(valid, unreadable, path, |b| &b.takes)
+}
+
+// Both whole backups and their summaries must select exactly the same
+// roots, including an empty successor that suppresses older texts.
+fn inventory_by<T>(
+    valid: BTreeMap<FileId, T>,
+    mut unreadable: Vec<PathBuf>,
+    path: impl Fn(FileId) -> PathBuf,
+    predecessors: impl Fn(&T) -> &BTreeSet<FileId>,
+) -> Inventory<T> {
     let mut found: Vec<_> = valid.keys().copied().collect();
     let takes: BTreeSet<_> = valid
         .values()
-        .flat_map(|b| b.takes.iter().copied())
+        .flat_map(|b| predecessors(b).iter().copied())
         .collect();
     let roots: Vec<_> = valid
         .into_iter()
@@ -374,7 +416,10 @@ fn inventory(
     // A cycle could otherwise suppress every copy of a text. Each
     // ignored file must have a live successor naming it directly, since
     // a takeover always keeps the entire ancestry.
-    let covered: BTreeSet<_> = roots.iter().flat_map(|b| b.takes.iter().copied()).collect();
+    let covered: BTreeSet<_> = roots
+        .iter()
+        .flat_map(|b| predecessors(b).iter().copied())
+        .collect();
     found.retain(|&id| {
         if takes.contains(&id) && !covered.contains(&id) {
             unreadable.push(path(id));
@@ -414,7 +459,7 @@ impl Window {
         if !self.found.is_empty() {
             let mut active = self.files.0.active.lock().unwrap();
             for old in self.found.drain(..) {
-                active.remove(&old);
+                active.predecessors.remove(&old);
             }
             self.takes.clear();
         }
@@ -424,7 +469,7 @@ impl Window {
 impl Drop for Window {
     fn drop(&mut self) {
         self.retire();
-        self.files.0.active.lock().unwrap().remove(&self.id);
+        self.files.0.active.lock().unwrap().windows.remove(&self.id);
     }
 }
 

@@ -7,7 +7,7 @@ use deve_model::{
 
 const REPO: RepoId = RepoId([9; 32]);
 
-fn sample(id: u8, repo: RepoId, command: TreeCommand) -> (TreeEntry, Vec<u8>) {
+pub(in crate::files) fn sample(id: u8, repo: RepoId, command: TreeCommand) -> (TreeEntry, Vec<u8>) {
     let author = ActorId([1; 32]);
     let branch = BranchId::MAIN;
     let base = CommandBase {
@@ -94,22 +94,22 @@ fn checksum_version_lengths_digest_and_namespace_are_all_checked() {
     encode(&mut data, &row, &bytes).unwrap();
     for n in 0..data.len() {
         data[n] ^= 1;
-        assert!(decode(&data).is_none(), "byte {n}");
+        assert!(decode(&data).is_err(), "byte {n}");
         data[n] ^= 1;
     }
     data.truncate(data.len() - 32);
     for n in 0..data.len() {
-        assert!(decode(&seal(data[..n].to_vec())).is_none(), "prefix {n}");
+        assert!(decode(&seal(data[..n].to_vec())).is_err(), "prefix {n}");
     }
     // Store length, request length, repository and digest. Bypass the outer
     // checksum so each of the inner checks has to do its own work.
     for at in [1, 10, 42, 100, 132, data.len() - 1] {
         let mut bad = data.clone();
         bad[at] ^= 255;
-        assert!(decode(&seal(bad)).is_none(), "offset {at}");
+        assert!(decode(&seal(bad)).is_err(), "offset {at}");
     }
     data.push(0);
-    assert!(decode(&seal(data)).is_none());
+    assert!(decode(&seal(data)).is_err());
     let node = NodeId::from_u64(3);
     let (mut row, bytes) = sample(2, REPO, TreeCommand::Delete { node });
     for state in [
@@ -120,7 +120,7 @@ fn checksum_version_lengths_digest_and_namespace_are_all_checked() {
         row.state = state;
         let mut data = vec![];
         encode(&mut data, &row, &bytes).unwrap();
-        assert!(decode(&data).is_none());
+        assert!(decode(&data).is_err());
     }
 }
 
