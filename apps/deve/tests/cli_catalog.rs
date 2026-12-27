@@ -138,6 +138,15 @@ fn cli_json_catalog() {
         let (f, first) = founded().await;
         let mut there = BTreeSet::new();
         commands(&f, &[], &mut there);
+        // D150 adds two commands outside P7's table. One owns stdout for
+        // MCP framing. The other has no store and prints a public key.
+        assert!(there.remove("mcp"));
+        assert!(there.remove("agent create"));
+        let mut key = bare(&f, &["agent", "create", "bot", "--json", "--device-dir"]);
+        key.arg(&f.device);
+        let (exit, result) = lines(key, "agent create");
+        assert_eq!(exit, 0);
+        assert_eq!(result[0]["result"]["key"].as_str().unwrap().len(), 64);
         let mut table = signed();
         table.insert("check".to_owned());
         assert_eq!(there, table, "the help, and P7's table with D135's command");
