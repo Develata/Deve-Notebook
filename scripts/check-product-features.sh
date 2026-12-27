@@ -9,7 +9,7 @@
 #
 # Exit codes, so that each negative control can assert its own failure:
 #   0 ok; 2 cargo failed; 3 the crate is missing from a product selection;
-#   4 testkit or desktop trace is enabled; 6 cargo gave no well-formed tree.
+#   4 testkit, desktop trace or shell probe enabled; 6 no well-formed tree.
 #
 # On success, stdout carries exactly one JSON object and nothing else, the
 # acceptance evidence (P5-6): {"selections": [[ARG...], ...], "dependency_trees":
@@ -110,6 +110,10 @@ check() {  # check SELECTION...
     echo "FAIL(4): desktop trace enabled in $*" >&2
     exit 4
   fi
+  if [[ "$crate" == deve-shell && ",$enabled," == *,probe,* ]]; then
+    echo "FAIL(4): shell probe enabled in $*" >&2
+    exit 4
+  fi
   if [[ ",$enabled," == *,testkit,* ]] || line "$feats" "$crate feature \"testkit\""; then
     echo "FAIL(4): $crate's testkit enabled in $*" >&2
     exit 4
@@ -121,6 +125,8 @@ if [ "$#" -gt 0 ]; then
   mode=control
   if [ -z "${CRATE:-}" ] && [ "${1:-}" = -p ] && [ "${2:-}" = deve-desktop ]; then
     crate=deve-desktop
+    check "$@"
+    crate=deve-shell
   fi
   check "$@"
 else
