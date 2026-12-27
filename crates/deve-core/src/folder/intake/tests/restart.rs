@@ -140,3 +140,20 @@ fn a_later_save_between_swap_and_restart_is_judged_once() {
         assert_eq!(e.store.table_rows("ops").unwrap(), before);
     }
 }
+
+#[test]
+fn intake_must_not_certify_a_young_timestamp_for_a_later_scan() {
+    let (store, mut e, w) = fixture();
+    let fs = files();
+    let mut active = start(&mut e, &w, &fs, "one");
+    let mut saved = write_file(&fs, &w, "two", 60);
+    saved.looked = Some(TIME);
+    assert!(matches!(
+        active
+            .take_save(&mut e, store.path(), &saved, Limits::default())
+            .unwrap(),
+        Taken::Edited
+    ));
+    assert_eq!(main(&e, &w), "two");
+    assert!(public(&e, &w, active.id).read.is_none());
+}

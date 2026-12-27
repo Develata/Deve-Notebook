@@ -209,6 +209,7 @@ fn a_restore_covers_the_last_save_even_if_the_record_goes_before_intake() {
         let old = publish::Displaced::read(&e, active.id, files.old(a)[0]).unwrap();
         let path = old.path();
         let source = intake::Saved {
+            looked: None,
             node: a,
             old: Some(old.name),
             seen: fs.stat(&path).unwrap(),

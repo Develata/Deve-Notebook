@@ -88,6 +88,7 @@ fn take(active: &mut Bound<'_, Faults>, e: &mut Engine, node: NodeId) {
             e,
             &fs.location().unwrap(),
             &intake::Saved {
+                looked: None,
                 node,
                 old: None,
                 path,

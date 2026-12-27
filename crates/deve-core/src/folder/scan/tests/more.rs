@@ -32,6 +32,7 @@ fn app_delete_followed_by_a_scan_never_revives_or_loses_the_final_save() {
     let path = saved.path();
     assert_eq!(fs.read(&path, 1024).unwrap().1, b"last save");
     let source = intake::Saved {
+        looked: None,
         node: one,
         old: Some(saved.name),
         seen: fs.stat(&path).unwrap(),

@@ -205,6 +205,7 @@ fn pause_detects_a_different_folder_answer_or_old_row_without_an_op() {
         let item = Displaced::read(&e, id, name).unwrap();
         let path = item.path();
         let saved = Saved {
+            looked: None,
             node,
             old: Some(name),
             seen: fs.stat(&path).unwrap(),
@@ -248,6 +249,7 @@ fn neither_failed_sync_permits_a_pause_or_copy_to_be_reported() {
     let bytes = [255, 1];
     std::fs::write(root.join(P), bytes).unwrap();
     let saved = Saved {
+        looked: None,
         node,
         old: None,
         path: P.into(),

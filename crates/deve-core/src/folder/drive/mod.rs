@@ -45,7 +45,7 @@ pub struct Run<'a> {
 struct Schedule {
     pace: pace::Pace,
     waiting: BTreeMap<NodeId, Option<u64>>,
-    recent: BTreeSet<NodeId>,
+    reread: BTreeSet<NodeId>,
     blocked: BTreeMap<PathBuf, (Code, Option<u64>)>,
     largest: Option<(Token, u64)>,
     restored: Option<(u64, u64, u64)>,

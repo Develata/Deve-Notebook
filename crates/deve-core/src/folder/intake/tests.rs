@@ -55,6 +55,7 @@ fn write_file(fs: &Faults, w: &World, s: &str, quiet: u64) -> Saved {
     let root = fs.location().unwrap();
     std::fs::write(root.join(PATH), s.as_bytes()).unwrap();
     Saved {
+        looked: Some(u64::MAX),
         node: doc(w),
         old: None,
         path: PATH.into(),
@@ -271,6 +272,7 @@ fn a_late_file_write_uses_its_own_version_even_if_the_document_advanced() {
         .unwrap();
     let file = Displaced::read(&e, active.id, name.unwrap()).unwrap();
     let saved = Saved {
+        looked: Some(u64::MAX),
         node: doc(&w),
         old: name,
         path: file.path(),

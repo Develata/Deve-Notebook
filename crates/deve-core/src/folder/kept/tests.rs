@@ -52,6 +52,7 @@ fn observe(
 ) -> Result<Taken> {
     let root = active.fs.location()?;
     let saved = Saved {
+        looked: None,
         node,
         seen: active.fs.stat(&path)?,
         old,
@@ -402,6 +403,7 @@ fn an_over_limit_text_is_kept_and_stays_paused_until_an_explicit_answer() {
         std::fs::write(root.join(P), draft).unwrap();
         let before = e.store.table_rows("ops").unwrap();
         let source = Saved {
+            looked: None,
             node,
             old: None,
             path: P.into(),
@@ -487,6 +489,7 @@ fn a_new_version_does_not_replace_an_observation_queued_on_an_earlier_record() {
     let p = fs.location().unwrap().join(P);
     std::fs::write(&p, [0xff, 10]).unwrap();
     let source = Saved {
+        looked: None,
         node,
         old: None,
         path: P.into(),

@@ -107,6 +107,16 @@ pub(super) fn homes(tree: &Tree, catalog: &Catalog) -> Homes {
     homes
 }
 
+impl Report {
+    fn confirm(&mut self, node: NodeId, file: Stat, now: Option<u64>) -> Option<Attributes> {
+        let reusable = publish::reusable(file, now);
+        if reusable.is_none() {
+            self.checked.insert(node, publish::attributes(file));
+        }
+        reusable
+    }
+}
+
 impl<F: Files> Pass<'_, F> {
     pub fn prepare(&mut self) -> Result<names::Scan> {
         let mut homes = homes(self.tree, self.catalog);
@@ -215,7 +225,7 @@ impl<F: Files> Pass<'_, F> {
                     false,
                 );
                 doc.observed = fingerprint;
-                doc.read = Some(publish::attributes(self.walk.stats[i]));
+                doc.read = self.report.confirm(id, self.walk.stats[i], self.now);
             }
             self.plan.update(
                 Change {
@@ -284,7 +294,7 @@ impl<F: Files> Pass<'_, F> {
                 && row.observed.map(|x| x.hash) == entry.hash
                 && (row.kind == NodeKind::Dir
                     || row.pause.is_some()
-                    || row.read == Some(publish::attributes(self.walk.stats[i])))
+                    || row.read == publish::reusable(self.walk.stats[i], self.now))
                 && row.chosen == decision.chosen_for
                 && self.folder.answer == Answer::None
         });
@@ -293,6 +303,9 @@ impl<F: Files> Pass<'_, F> {
             && !decision.move_node
             && !decision.conflict
         {
+            if entry.kind == NodeKind::Doc {
+                self.report.confirm(rec.node, self.walk.stats[i], self.now);
+            }
             return Ok(true);
         }
         let mut change = self.change(rec.node, Some(&self.walk.paths[i]))?;
@@ -317,7 +330,7 @@ impl<F: Files> Pass<'_, F> {
             if entry.hash != Some(doc.observed.hash) {
                 doc.read = None;
             } else if doc.pause.is_none() && record.answer == Answer::None {
-                doc.read = Some(publish::attributes(self.walk.stats[i]));
+                doc.read = self.report.confirm(rec.node, self.walk.stats[i], self.now);
             }
         }
         let note = if other {

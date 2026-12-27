@@ -239,3 +239,11 @@ Two HFS+ cases first failed with `PathNotFound`. Fixing the outgoing side alone 
 An invalid pattern in `.deveignore` still refuses the scan with `FolderIo`. Invalid UTF-8 still gives `NotUtf8`. A line error now includes the one-based physical line, counting blank lines and comments. A failure to compile the set as a whole has no invented location. The optional `deveignore_line` is in the new folder details and `folder.status`. The CLI uses it for the second request of `repo status` as well. No pattern or bad bytes are echoed.
 
 Both refusals originally lacked a location. Tests check the command, both status displays, machine output, detach, attachment with a bad file, and a repair followed by restart. Changes stayed on disk and entered the notebook once after repair. Four product tests passed. Zero-based numbering and omitting only the location from status each failed both new tests. Sources were restored exactly.
+
+### Which file times can stand for a read
+
+On HFS+ two writes of four bytes in one second had equal identity, size, modification and change times. After a restart an ordinary scan reused the first hash and missed the second text. Check both times against the wall clock sampled before the look. Only attributes at least two seconds old, to the nanosecond, can enter the record or supply a cached hash. Use the same decision at intake, both sides of pairing, an equal publish and the end of an open publish. Without a clock, read again.
+
+A matching fingerprint can still settle this pass. That includes an unchanged file at its original name if another name in the transaction was refused for lack of an editor grant. Stage checks the bytes again. No persistent state is added.
+
+Four reproductions failed before the fix. Allowing young attributes at all sites failed six checks, including the HFS+ restart and both publishing strategies. Requiring stored attributes after the grant refusal failed the clean neighbour case. The sources were restored and compared. The affected suites passed 110 ordinary core checks and six product checks. Two ignored checks were left for the heavy suites.

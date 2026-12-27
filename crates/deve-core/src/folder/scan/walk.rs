@@ -40,7 +40,6 @@ pub(super) struct Walk {
     pub blocked: BTreeMap<PathBuf, Code>,
     pub unfit: BTreeMap<usize, Code>,
     pub changing: BTreeSet<usize>,
-    pub recent: BTreeSet<NodeId>,
 }
 
 pub(super) struct Input<'a> {
@@ -51,25 +50,16 @@ pub(super) struct Input<'a> {
     pub options: Options<'a>,
 }
 
-pub(super) fn young(time: Time, now: Option<u64>) -> bool {
-    let ms = i128::from(time.seconds) * 1000 + i128::from(time.nanos) / 1_000_000;
-    now.is_none_or(|n| ms + 2000 > i128::from(n))
-}
-
 impl Input<'_> {
-    fn cached(&self, out: &mut Walk, path: &Path, stat: Stat) -> Option<Fingerprint> {
+    fn cached(&self, path: &Path, stat: Stat) -> Option<Fingerprint> {
         let node = *self.at.get(path)?;
         let row = &self.catalog.rows[&node];
-        let recent = young(stat.mtime, self.options.now) || young(stat.ctime, self.options.now);
-        if recent {
-            out.recent.insert(node);
-        }
+        let read = publish::reusable(stat, self.options.now)?;
         if self.options.full
             || self.options.again.contains(&node)
-            || recent
             || row.pause.is_some()
             || row.file != stat.id
-            || row.read != Some(publish::attributes(stat))
+            || row.read != Some(read)
         {
             None
         } else {
@@ -120,7 +110,7 @@ impl Input<'_> {
                         (NodeKind::Dir, None)
                     }
                     Kind::File if markdown(name) => {
-                        let hash = if let Some(fp) = self.cached(&mut out, &path, stat) {
+                        let hash = if let Some(fp) = self.cached(&path, stat) {
                             Some(fp.hash)
                         } else if stat.size > intake::MAX_FILE as u64 {
                             out.unfit.insert(index, Code::FileTooLarge);

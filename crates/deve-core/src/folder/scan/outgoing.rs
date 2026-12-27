@@ -94,11 +94,15 @@ impl Report {
                 && info.answer == Answer::None
                 && info.missing.is_none()
                 && info.file == walk.stats[index].id
-                && info.read.is_some()
+                && record.hash.is_some()
                 && record.hash == walk.listing.entries[index].hash
                 && let Ok(path) = catalog.path(&record.at)
                 && path == walk.paths[index]
             {
+                // The name transaction could not commit the observed
+                // attributes. The bytes at this exact path still matched.
+                self.checked
+                    .insert(node, publish::attributes(walk.stats[index]));
                 targets.push(publish::Target {
                     node,
                     path,

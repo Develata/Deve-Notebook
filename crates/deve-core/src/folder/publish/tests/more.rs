@@ -606,3 +606,48 @@ fn a_busy_file_is_not_removed_on_hfs_plus() {
         disk.remove(&path, false).unwrap();
     });
 }
+
+#[test]
+fn restart_must_not_certify_young_attributes_even_if_the_open_publish_landed() {
+    for way in [Strategy::Exchange, Strategy::TwoRenames] {
+        let (_store, mut writer, _) = fixture();
+        let fs = files();
+        let mut active = initial(&fs, &mut writer, way);
+        opened(&mut active, &mut writer)
+            .install(&fs, way, Some(NOW))
+            .unwrap();
+        drop(active);
+        let active = Bound::start(&fs, &mut writer, |_| {}).unwrap();
+        recover(&active, &mut writer).unwrap();
+        let doc = snapshot(&active, &writer).record.unwrap().doc.unwrap();
+        assert_eq!(doc.observed, Fingerprint::of(AFTER.as_bytes()));
+        assert!(doc.read.is_none(), "{way:?}");
+    }
+}
+
+#[test]
+fn neither_file_time_can_be_a_nanosecond_too_young_to_reuse() {
+    let fs = files();
+    let mut file = fs.create(Path::new(P), b"unchanged", 0o600, None).unwrap();
+    let boundary = Time {
+        seconds: 10,
+        nanos: 123_000_000,
+    };
+    file.mtime = boundary;
+    file.ctime = boundary;
+    let now = Some(12_123);
+    assert_eq!(reusable(file, now), Some(attributes(file)));
+    assert!(reusable(file, None).is_none());
+    assert!(reusable(file, Some(12_122)).is_none());
+    for changed in [true, false] {
+        let mut fresh = file;
+        let time = if changed {
+            &mut fresh.ctime
+        } else {
+            &mut fresh.mtime
+        };
+        time.nanos += 1;
+        assert!(reusable(fresh, now).is_none(), "ctime={changed}");
+        assert_eq!(reusable(fresh, Some(12_124)), Some(attributes(fresh)));
+    }
+}

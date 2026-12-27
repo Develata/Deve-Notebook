@@ -55,7 +55,9 @@ pub(super) struct Report {
     pub problems: BTreeMap<NodeId, Code>,
     pub system: BTreeMap<NodeId, i32>,
     pub blocked: BTreeMap<PathBuf, Code>,
-    pub recent: BTreeSet<NodeId>,
+    // A matching hash can settle the current pass without making
+    // young attributes a substitute for a read on the next scan.
+    pub checked: BTreeMap<NodeId, Attributes>,
     pub busy: BTreeMap<NodeId, Stat>,
     pub revisit: bool,
     pub missing: BTreeSet<NodeId>,
@@ -178,7 +180,6 @@ impl<F: Files> Bound<'_, F> {
         report.freeze(&tree, &catalog, &rules);
         restart::begin(self, writer, &mut catalog, &mut report, options.now)?;
         let (mut second, recs, pairs) = self.pair(&catalog, &rules, &mut report, options)?;
-        report.recent = std::mem::take(&mut second.recent);
         let mut scan = incoming::Pass {
             fs: self.fs,
             folder: &self.row,

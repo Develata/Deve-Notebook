@@ -182,13 +182,16 @@ fn a_verified_publish_can_rest_but_same_length_changes_wait_for_intake() {
     assert!(batch.publish(&mut e, || Some(NOW + 10)).unwrap().is_empty());
     // The first post-publish walk verified the exact bytes.
     names(&mut active, &mut e, NOW + 11);
+    assert!(record(&active, &e, node).doc.unwrap().read.is_none());
     let stat = fs.stat(Path::new("a.md")).unwrap();
+    let later = stat.ctime.max(stat.mtime).seconds as u64 * 1_000 + 3_000;
+    names(&mut active, &mut e, later);
     assert_eq!(
         record(&active, &e, node).doc.unwrap().read,
         Some(publish::attributes(stat))
     );
     put(&fs, "a.md", "bravo");
-    names(&mut active, &mut e, NOW + 12);
+    names(&mut active, &mut e, later + 1);
     assert_eq!(read(&e, node), "alpha");
     assert!(record(&active, &e, node).doc.unwrap().read.is_none());
     take(&mut active, &mut e, node);
@@ -370,6 +373,7 @@ fn a_busy_file_does_not_lose_the_restore_decision_over_a_restart() {
     names(&mut active, &mut e, NOW + 3_000);
     assert_eq!(record(&active, &e, a).answer, Answer::Notebook);
     let saved = intake::Saved {
+        looked: None,
         node: a,
         old: None,
         path: "a.md".into(),
@@ -420,4 +424,126 @@ fn the_other_199_files_can_enter_before_the_last_file_settles() {
     take(&mut active, &mut e, last);
     assert_eq!(read(&e, last), "changingchangingchanging");
     assert_eq!(id(&e, "199.md"), still);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn same_second_on_hfs_plus_is_read_by_an_ordinary_scan_after_a_restart() {
+    use deve_ledger::store::folder::Destination;
+    crate::folder::trials::tests::image::image("HFS+", |fs| {
+        let (store, mut e, w) = fixture();
+        admit(&mut e, &w.get("c0").op, "D1");
+        let node = NodeId(w.id("c0").0);
+        shift(&mut e, &w, node, NodeId::ROOT, "same.md", 9002);
+        let mut first = w.get("t0").op.clone();
+        first.payload = Payload::Insert {
+            pos: 0,
+            text: "one\n".into(),
+        };
+        admit(&mut e, &first, "D1");
+        let mut bound = Bound::attach(fs, &mut e, |_| {}).unwrap();
+        let at = tree(&e).nodes[&node].at.clone();
+        let path = Path::new(&at.name);
+        let disk = fs.location().unwrap().join(path);
+        let heads = e
+            .reader()
+            .at_cut(|c| c.heads(Target::Doc(node), BranchId::MAIN))
+            .unwrap();
+        // Cross a second boundary only by accident. No delay can
+        // stand in for observing the two equal timestamps.
+        for _ in 0..10 {
+            fs::write(&disk, "one\n").unwrap();
+            let before = fs.stat(path).unwrap();
+            let now = before.ctime.seconds as u64 * 1_000;
+            let mut batch = bound.batch(&mut e, store.path()).unwrap();
+            let to = Destination {
+                at: at.clone(),
+                chosen_for: at.clone(),
+            };
+            batch
+                .stage(
+                    &mut e,
+                    publish::Target {
+                        node,
+                        path: path.into(),
+                        to,
+                        missing: false,
+                    },
+                    heads.clone(),
+                    "one\n",
+                    Some(now),
+                )
+                .unwrap();
+            assert!(batch.publish(&mut e, || Some(now)).unwrap().is_empty());
+            fs::write(&disk, "two\n").unwrap();
+            let seen = fs.stat(path).unwrap();
+            if seen.id != before.id || publish::attributes(seen) != publish::attributes(before) {
+                continue;
+            }
+            let previous = Snapshot::read(&e, bound.id, node).unwrap().record.unwrap();
+            drop(bound);
+            let mut restarted = Bound::start(fs, &mut e, |_| {}).unwrap();
+            let later = now + 10_000;
+            let report = restarted
+                .scan_names(
+                    &mut e,
+                    store.path(),
+                    Options {
+                        now: Some(later),
+                        full: false,
+                        again: &BTreeSet::new(),
+                        limit: 10,
+                    },
+                )
+                .unwrap();
+            assert!(report.problems.is_empty());
+            let after = Snapshot::read(&e, restarted.id, node)
+                .unwrap()
+                .record
+                .unwrap();
+            assert!(
+                after.doc.unwrap().read.is_none(),
+                "ordinary scan missed a same-second save"
+            );
+            assert!(
+                previous.doc.unwrap().read.is_none(),
+                "publish trusted a fresh timestamp"
+            );
+            let saved = intake::Saved {
+                looked: Some(later),
+                node,
+                old: None,
+                path: path.into(),
+                seen,
+                quiet: Duration::from_secs(60),
+            };
+            assert!(matches!(
+                restarted
+                    .take_save(&mut e, store.path(), &saved, intake::Limits::default())
+                    .unwrap(),
+                intake::Taken::Edited
+            ));
+            assert_eq!(read(&e, node), "two\n");
+            return;
+        }
+        panic!("no pair of writes with identical HFS+ attributes");
+    });
+}
+
+#[test]
+fn young_files_remain_uncached_across_a_first_match_and_a_second_scan() {
+    let (_dir, mut e, w) = fixture();
+    let fs = disk();
+    admit(&mut e, &w.get("c0").op, "D1");
+    let node = NodeId(w.id("c0").0);
+    shift(&mut e, &w, node, NodeId::ROOT, "same.md", 9002);
+    put(&fs, "same.md", "");
+    let mut active = Bound::attach(&fs, &mut e, |_| {}).unwrap();
+    for at in [NOW, NOW + 1] {
+        names(&mut active, &mut e, at);
+        assert!(
+            record(&active, &e, node).doc.unwrap().read.is_none(),
+            "at {at}"
+        );
+    }
 }

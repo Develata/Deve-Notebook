@@ -121,7 +121,7 @@ pub(in crate::folder) fn end_open(
                 to,
                 present.map_or(*file, |s| s.id),
                 version.clone(),
-                present.map(attributes),
+                present.and_then(|s| reusable(s, now)),
                 now,
             );
             if let Some(previous) = record {

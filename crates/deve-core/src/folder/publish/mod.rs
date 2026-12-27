@@ -61,6 +61,16 @@ pub(super) fn attributes(file: Stat) -> Attributes {
     }
 }
 
+// Sample the clock before looking at the file. Even an equal
+// fingerprint cannot stand in for a future read
+// while the filesystem can still report the same timestamp.
+pub(super) fn reusable(file: Stat, looked: Option<u64>) -> Option<Attributes> {
+    let cutoff = (i128::from(looked?) - 2_000) * 1_000_000;
+    let newest = file.mtime.max(file.ctime);
+    let stamp = i128::from(newest.seconds) * 1_000_000_000 + i128::from(newest.nanos);
+    (stamp <= cutoff).then(|| attributes(file))
+}
+
 // A document can be on its way to a new public name. Its Old
 // row accounts for the private hop, never a licence to retire it.
 pub(super) fn parked(open: Option<&Publish>, name: Token) -> bool {
@@ -348,7 +358,7 @@ impl<F: Files> Batch<'_, F> {
                 &target.to,
                 file.id,
                 version,
-                Some(attributes(file)),
+                reusable(file, now),
                 last,
             );
             current.present = current.present.or(now);

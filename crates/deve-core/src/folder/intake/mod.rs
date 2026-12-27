@@ -15,8 +15,8 @@ use crate::diff::lines::{self, Script};
 use deve_ledger::store::{
     self, DiffRun,
     folder::{
-        Answer, Candidate, Document, Fingerprint, Folder, History, Mark, Old, Reason, Token,
-        Version, Visit,
+        Answer, Attributes, Candidate, Document, FileId, Fingerprint, Folder, History, Mark, Old,
+        Reason, Token, Version, Visit,
     },
 };
 use deve_model::{BranchId, DocId, Frontier};
@@ -72,13 +72,15 @@ pub(super) struct Saved {
     pub old: Option<Token>,
     pub path: PathBuf,
     pub seen: Stat,
+    pub looked: Option<u64>,
     pub quiet: Duration,
 }
 
 struct Source {
     before: Snapshot,
     old: Option<Displaced>,
-    seen: Stat,
+    file: FileId,
+    read: Option<Attributes>,
     answer: Answer,
 }
 
@@ -112,7 +114,8 @@ impl Source {
         Ok(Self {
             before,
             old,
-            seen: saved.seen,
+            file: saved.seen.id,
+            read: publish::reusable(saved.seen, saved.looked),
             answer,
         })
     }
@@ -162,7 +165,7 @@ impl Source {
             writes.set((id, old.name), &old.row)
         } else {
             let mut record = self.before.record.expect("source is a document");
-            record.file = self.seen.id;
+            record.file = self.file;
             record.missing = None;
             record.answer = Answer::None;
             let doc = record.doc.as_deref_mut().expect("source is a document");
@@ -170,7 +173,7 @@ impl Source {
                 state::visit(&mut doc.history, version, save);
             }
             doc.observed = fingerprint;
-            doc.read = Some(publish::attributes(self.seen));
+            doc.read = self.read;
             doc.pause = None;
             writes.set((id, self.before.node), &record)
         }
@@ -270,7 +273,7 @@ impl<F: Files> Bound<'_, F> {
             }
         } else if file.document().observed == fingerprint
             && file.document().pause.is_none()
-            && file.document().read == Some(publish::attributes(seen))
+            && file.document().read == file.read
             && file
                 .before
                 .record

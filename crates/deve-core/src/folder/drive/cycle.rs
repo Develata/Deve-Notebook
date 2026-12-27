@@ -38,11 +38,11 @@ impl<F: Files, W: Writer> Cycle<'_, '_, F, W> {
             Options {
                 now: self.time.wall,
                 full: self.full,
-                again: &self.plan.recent,
+                again: &self.plan.reread,
                 limit,
             },
         )?;
-        self.plan.recent = std::mem::take(&mut report.recent);
+        self.plan.reread.clear();
         let prior = std::mem::take(&mut self.plan.blocked);
         self.plan.blocked = std::mem::take(&mut report.blocked)
             .into_iter()
@@ -64,7 +64,7 @@ impl<F: Files, W: Writer> Cycle<'_, '_, F, W> {
         }
         for (&node, &seen) in &report.busy {
             self.plan.waiting.insert(node, self.time.wall);
-            self.plan.recent.insert(node);
+            self.plan.reread.insert(node);
             self.plan.pace.disturbed(node, seen, now);
         }
         if report.deferred {
@@ -118,7 +118,8 @@ impl<F: Files, W: Writer> Cycle<'_, '_, F, W> {
                 if seen.kind != Kind::File {
                     return Err(Error::Code(Code::PathBlocked));
                 }
-                if info.read != Some(publish::attributes(seen))
+                let verified = report.checked.get(&node).copied().or(info.read);
+                if verified != Some(publish::attributes(seen))
                     || info.file != seen.id
                     || info.pause.is_some()
                     || info.answer != Answer::None
@@ -243,6 +244,7 @@ impl<F: Files, W: Writer> Cycle<'_, '_, F, W> {
     ) -> Result<()> {
         let quiet = self.plan.pace.quiet(node, old, seen, self.time.now);
         let saved = Saved {
+            looked: self.time.wall,
             node,
             old,
             path,
