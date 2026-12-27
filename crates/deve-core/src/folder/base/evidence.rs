@@ -5,7 +5,7 @@ use std::cell::OnceCell;
 /// Only index a text when a long passage has to be looked up. Store byte
 /// offsets, not copies of all the windows. A window may cut a scalar.
 pub(super) struct Windows<'a> {
-    pub(super) text: &'a str,
+    text: &'a str,
     width: usize,
     offsets: OnceCell<Vec<u32>>,
 }
@@ -19,7 +19,16 @@ impl<'a> Windows<'a> {
         }
     }
 
-    fn has(&self, window: &[u8]) -> bool {
+    pub(super) fn at(text: &'a str, width: usize, mut offsets: Vec<u32>) -> Self {
+        offsets.sort_unstable_by_key(|&i| &text.as_bytes()[i as usize..][..width]);
+        Self {
+            text,
+            width,
+            offsets: OnceCell::from(offsets),
+        }
+    }
+
+    pub(super) fn has(&self, window: &[u8]) -> bool {
         if self.text.len() < self.width {
             return false;
         }
@@ -30,14 +39,6 @@ impl<'a> Windows<'a> {
             offsets
         });
         offsets.binary_search_by(|&i| key(i).cmp(window)).is_ok()
-    }
-
-    pub(super) fn brings_back(&self, old: &Self, text: &str) -> bool {
-        self.text.matches(text).count() > old.text.matches(text).count()
-            || text
-                .as_bytes()
-                .windows(self.width)
-                .any(|window| self.has(window) && !old.has(window))
     }
 
     pub(super) fn shares(&self, text: &str) -> bool {

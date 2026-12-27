@@ -6,7 +6,7 @@ mod nearby;
 mod tests;
 mod text;
 
-use crate::diff::lines::{self, Budget, Script, lines};
+use crate::diff::lines::{self, Comparisons, Script};
 use deve_ledger::store::{DiffRun, StoreError, codec::RangeReason};
 use deve_model::Frontier;
 use evidence::Windows;
@@ -93,15 +93,19 @@ struct Nearest {
 }
 
 impl Save<'_> {
-    pub(super) fn decide(self, history: &mut impl History) -> Result<Decision, Error> {
-        self.choose(history, 24, Budget::default())
+    pub(super) fn decide(
+        self,
+        history: &mut impl History,
+        work: Comparisons,
+    ) -> Result<Decision, Error> {
+        self.choose(history, 24, work)
     }
 
     fn choose(
         self,
         history: &mut impl History,
         trace: usize,
-        mut budget: Budget,
+        mut work: Comparisons,
     ) -> Result<Decision, Error> {
         let e = self.draft;
         if self.held.is_empty() || self.held.len() > 256 {
@@ -116,87 +120,78 @@ impl Save<'_> {
         if let Some(known) = self.known {
             return Ok(Decision::Known(known));
         }
-        let last = lines(&self.last.value, e, &mut budget, true)?;
-        if budget.spent {
-            return Ok(Decision::Ask(Reason::TooMuchWork, last));
-        }
+        // The gap is evidence only if the file showed none of the
+        // newer pieces. Include that pair in the same return search,
+        // but never in distances, evidence against a base, or marks.
+        let end = self.held.len() - 1;
+        let mut lengths = Vec::with_capacity(end);
+        let mut len = self.last.value.chars().count() as u64;
         let mut news = vec![];
         let mut shows_piece = false;
-        {
-            let changes = Changes::new(self.last, &last);
-            let returns = nearby::Returns::new(&self.last.value, e, &last, trace);
-            for at in 0..self.held.len() - 1 {
-                for whole in history.pieces(at)? {
-                    let group = news.len();
-                    for piece in whole.parts(trace) {
-                        budget.read(piece.value.chars().count());
-                        if budget.spent {
-                            return Ok(Decision::Ask(Reason::TooMuchWork, last));
-                        }
-                        let lost = if piece.came {
-                            let (shown, present) = piece.shows(self.last, &changes, trace);
-                            shows_piece |= shown && present;
-                            !shown
-                        } else {
-                            let returned = returns.brings_back(&piece.value, &mut budget);
-                            if budget.spent {
-                                return Ok(Decision::Ask(Reason::TooMuchWork, last));
-                            }
-                            returned
-                        };
-                        news.push(News {
-                            at,
-                            group,
-                            piece,
-                            lost,
-                        });
-                    }
+        let mut held_news = 0;
+        let changes = Changes::new(self.last, &work.latest);
+        for at in 0..=end {
+            if at == end && (!self.cut || shows_piece) {
+                break;
+            }
+            for whole in history.pieces(at)? {
+                // Undo this visit's insertions and deletions without
+                // materialising the previous text to find its length.
+                let chars = whole.runs.iter().map(|r| u64::from(r.len)).sum::<u64>();
+                len = if whole.came {
+                    len.checked_sub(chars).ok_or(Error::Invalid)?
+                } else {
+                    len + chars
+                };
+                let group = news.len();
+                for piece in whole.parts(trace) {
+                    let lost = if piece.came {
+                        let (shown, present) = piece.shows(self.last, &changes, trace);
+                        shows_piece |= shown && present;
+                        !shown
+                    } else {
+                        false
+                    };
+                    news.push(News {
+                        at,
+                        group,
+                        piece,
+                        lost,
+                    });
                 }
             }
-            if self.cut && !shows_piece {
-                for piece in history
-                    .pieces(self.held.len() - 1)?
-                    .into_iter()
-                    .flat_map(|p| p.parts(trace))
-                {
-                    budget.read(piece.value.chars().count());
-                    if budget.spent {
-                        return Ok(Decision::Ask(Reason::TooMuchWork, last));
-                    }
-                    let undone = if piece.came {
-                        !piece.shows(self.last, &changes, trace).0
-                    } else {
-                        let returned = returns.brings_back(&piece.value, &mut budget);
-                        if budget.spent {
-                            return Ok(Decision::Ask(Reason::TooMuchWork, last));
-                        }
-                        returned
-                    };
-                    if undone {
-                        return Ok(Decision::Ask(Reason::OldVersionUnknown, last));
-                    }
-                }
+            if at < end {
+                lengths.push(len);
+                held_news = news.len();
             }
         }
+        nearby::returns(&self.last.value, e, &work.latest, trace, &mut news);
+        if news[held_news..].iter().any(|p| p.lost) {
+            return Ok(Decision::Ask(Reason::OldVersionUnknown, work.latest));
+        }
+        news.truncate(held_news);
         let mut best = Nearest {
-            distance: last.distance(),
+            distance: work.latest.distance(),
             at: 0,
             tie: false,
             earlier: None,
         };
-        if news.iter().any(|p| p.lost) && !self.exact_older {
+        if !self.exact_older
+            && self.held[..end].contains(&Source::Publish)
+            && news.iter().any(|p| p.lost)
+        {
+            let draft_len = e.chars().count() as u64;
             let mut only_saves = true;
-            for i in 1..self.held.len() {
-                only_saves &= self.held[i - 1] == Source::Save;
+            for (j, len) in lengths.into_iter().enumerate() {
+                only_saves &= self.held[j] == Source::Save;
+                if len.abs_diff(draft_len) > best.distance {
+                    continue;
+                }
+                let i = j + 1;
                 let old = history.older(i)?;
-                budget.read(old.value.chars().count());
-                if budget.spent {
-                    return Ok(Decision::Ask(Reason::TooMuchWork, last));
-                }
-                let script = lines(&old.value, e, &mut budget, false)?;
-                if budget.spent {
-                    return Ok(Decision::Ask(Reason::TooMuchWork, last));
-                }
+                let Some(script) = work.earlier(&old.value, e)? else {
+                    return Ok(Decision::Ask(Reason::TooMuchWork, work.latest));
+                };
                 let cost = script.distance();
                 if cost > best.distance {
                     continue;
@@ -204,16 +199,14 @@ impl Save<'_> {
                 let mut impossible = false;
                 for (_, _, s) in script.inserted(e).filter(|(_, _, s)| s.len() >= trace) {
                     let added = Windows::new(s, trace);
-                    if news.iter().filter(|p| p.at < i && p.piece.came).any(|p| {
-                        budget.read(p.piece.value.len());
-                        budget.spent || added.shares(&p.piece.value)
-                    }) {
+                    if news
+                        .iter()
+                        .filter(|p| p.at < i && p.piece.came)
+                        .any(|p| added.shares(&p.piece.value))
+                    {
                         impossible = true;
                         break;
                     }
-                }
-                if budget.spent {
-                    return Ok(Decision::Ask(Reason::TooMuchWork, last));
                 }
                 if impossible {
                     continue;
@@ -236,29 +229,29 @@ impl Save<'_> {
             }
         }
         if best.tie {
-            return Ok(Decision::Ask(Reason::NoSingleBase, last));
+            return Ok(Decision::Ask(Reason::NoSingleBase, work.latest));
         }
         let at = best.at;
         let (base, script) = best
             .earlier
             .as_ref()
-            .map_or((self.last, &last), |(v, s)| (v, s));
+            .map_or((self.last, &work.latest), |(v, s)| (v, s));
         if script.len() > 100_000 {
             return Err(lines::Error::TooManyChanges.into());
         }
         let delta = history.since(at)?;
         let overlaps = crate::command::folder_overlaps(script, e, &delta)?;
         if at != 0 && !overlaps.is_empty() {
-            return Ok(Decision::Ask(Reason::Conflict, last));
+            return Ok(Decision::Ask(Reason::Conflict, work.latest));
         }
         if overlaps
             .iter()
             .any(|r| r.reason == RangeReason::AmbiguousSlide)
         {
-            return Ok(Decision::Ask(Reason::AmbiguousSlide, last));
+            return Ok(Decision::Ask(Reason::AmbiguousSlide, work.latest));
         }
         if evidence::twice(script, e, self.main, &delta) {
-            return Ok(Decision::Ask(Reason::StandsTwice, last));
+            return Ok(Decision::Ask(Reason::StandsTwice, work.latest));
         }
         let mut marks: Vec<Mark> = vec![];
         if !news.is_empty() {
@@ -280,15 +273,8 @@ impl Save<'_> {
                 let after = if piece.came {
                     !piece.shows(self.main, &changes, trace).0
                 } else {
-                    piece.value.len() >= trace
-                        && gained.iter().any(|s| {
-                            budget.read(piece.value.len());
-                            budget.spent || s.shares(&piece.value)
-                        })
+                    piece.value.len() >= trace && gained.iter().any(|s| s.shares(&piece.value))
                 };
-                if budget.spent {
-                    return Ok(Decision::Ask(Reason::TooMuchWork, last));
-                }
                 if lost || after {
                     let kind = if self.held[at] == Source::Save {
                         Kind::SavedOver
@@ -326,7 +312,7 @@ impl Save<'_> {
         }));
         Ok(Decision::Edit {
             at,
-            script: best.earlier.map_or(last, |(_, s)| s),
+            script: best.earlier.map_or(work.latest, |(_, s)| s),
             marks,
         })
     }

@@ -236,8 +236,8 @@ impl Connection {
 }
 
 fn compare(out: &mut String, old: &str, new: &str) -> Result<()> {
-    let changes = crate::diff::lines::lines(old, new, &mut Default::default(), false)
-        .map_err(|_| Error::Code(Code::TooManyChanges))?;
+    let changes =
+        crate::diff::lines::review(old, new).map_err(|_| Error::Code(Code::TooManyChanges))?;
     let mut left = old.chars();
     let mut position = 0;
     for (h, _, added) in changes.inserted(new) {

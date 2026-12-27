@@ -209,8 +209,9 @@ fn a_quiet_short_write_has_one_proposal_on_n_and_no_edit_on_main() {
         assert!(
             matches!(actual,Taken::Wait(t) if t==Duration::from_secs(1)),
             "length {length}: {actual:?}, script {:?}",
-            lines::lines(&original, draft, &mut Default::default(), true)
+            lines::Comparisons::new(&original, draft)
                 .unwrap()
+                .latest
                 .iter()
                 .last()
         );

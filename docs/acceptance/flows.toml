@@ -8428,6 +8428,18 @@ tests = [
 ]
 
 [[flows]]
+id = "folder_section_anew"
+outcome = "Rewriting a section enters the whole save unless lost app text leads to older comparisons that exceed their own search bound."
+surface = "cli"
+due = "M3"
+spec = "docs/work/3-intake.md#The work of one save"
+quote = "**All older versions together** may take another 10⁷."
+covers = ["folder.scan", "folder.candidates", "folder.candidates.show", "TooMuchWork", "doc.edit"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_folder", test = "product::limits::folder_section_anew" }]
+
+[[flows]]
 id = "folder_too_many_changes"
 outcome = "An operation, base, search, capacity or space limit preserves the saved bytes without admitting a partial edit."
 surface = "cli"

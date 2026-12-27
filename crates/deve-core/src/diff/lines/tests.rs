@@ -2,6 +2,21 @@ use super::*;
 use crate::allocations::{snapshot, start_peak};
 
 #[test]
+fn only_older_comparisons_share_the_second_budget() {
+    let mut cost = Budget::default();
+    lines("Xab", "Yab", &mut cost, false).unwrap();
+    assert!(cost.work > 0);
+    for spare in [2 * cost.work, 2 * cost.work - 1] {
+        let mut work = Comparisons::limited("Aab", "Yab", spare).unwrap();
+        assert!(work.earlier("Xab", "Yab").unwrap().is_some());
+        assert_eq!(
+            work.earlier("Zab", "Yab").unwrap().is_some(),
+            spare == 2 * cost.work
+        );
+    }
+}
+
+#[test]
 fn lines_vs_model() {
     type Vector = (
         String,

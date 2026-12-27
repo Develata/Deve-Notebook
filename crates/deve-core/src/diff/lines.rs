@@ -21,24 +21,57 @@ pub(crate) enum Error {
     Defect(#[from] DiffDefect),
 }
 
+/// A save has exactly one comparison against the latest file.
+/// Only the shared search of older versions can be inconclusive.
+/// Reading and looking for pieces never reach either counter.
+pub(crate) struct Comparisons {
+    pub(crate) latest: Script,
+    older: Budget,
+}
+
+impl Comparisons {
+    pub(crate) fn new(base: &str, draft: &str) -> Result<Self, Error> {
+        Self::start(base, draft, 0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn limited(base: &str, draft: &str, left: u64) -> Result<Self, Error> {
+        Self::start(base, draft, DiffLimits::V1.w_max - left)
+    }
+
+    fn start(base: &str, draft: &str, work: u64) -> Result<Self, Error> {
+        let fresh = || Budget {
+            work,
+            ..Default::default()
+        };
+        let latest = lines(base, draft, &mut fresh(), true)?;
+        Ok(Self {
+            latest,
+            older: fresh(),
+        })
+    }
+
+    pub(crate) fn earlier(&mut self, base: &str, draft: &str) -> Result<Option<Script>, Error> {
+        let script = lines(base, draft, &mut self.older, false)?;
+        Ok((!self.older.spent).then_some(script))
+    }
+}
+
+/// Reviewing a proposal needs a complete diff, including whole
+/// replacement blocks. It has no exact line-ending searches.
+pub(crate) fn review(base: &str, draft: &str) -> Result<Script, Error> {
+    lines(base, draft, &mut Budget::default(), false)
+}
+
 #[derive(Default, Debug)]
-pub(crate) struct Budget {
-    pub(crate) work: u64,
-    pub(crate) spent: bool,
+struct Budget {
+    work: u64,
+    spent: bool,
     searched: u32,
     fallbacks: u32,
 }
 
 impl Budget {
-    pub(crate) fn read(&mut self, len: usize) {
-        let limit = DiffLimits::V1.w_max;
-        self.work = self.work.saturating_add(len as u64);
-        if self.work > limit {
-            self.work = limit;
-            self.spent = true;
-        }
-    }
-
     /// The exact search is for the file's last version only. Even if a
     /// search goes over D, D132 charges it once, with no partial answer.
     fn run(
@@ -79,12 +112,7 @@ impl Budget {
     }
 }
 
-pub(crate) fn lines(
-    base: &str,
-    draft: &str,
-    budget: &mut Budget,
-    last: bool,
-) -> Result<Script, Error> {
+fn lines(base: &str, draft: &str, budget: &mut Budget, last: bool) -> Result<Script, Error> {
     if base == draft {
         return Ok(Script::default());
     }

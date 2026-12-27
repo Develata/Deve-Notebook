@@ -228,21 +228,26 @@ pub(super) fn decide(
         // The text is already in the ledger. Never turn a return to
         // an older file into an edit after the notebook was chosen.
         base::Decision::Known(Known::Candidate)
-    } else if file.answer() == Answer::Notebook {
-        base::Decision::Ask(Reason::Restored, diff(&last.value, draft)?)
     } else {
-        base::Save {
-            last,
-            main: &now,
-            draft,
-            held: &sources,
-            cut: visits.witness.is_some(),
-            known: None,
-            exact_older: exact,
+        let work = lines::Comparisons::new(&last.value, draft).map_err(base::Error::from)?;
+        if cut_short(&last.value, draft, &work.latest) {
+            base::Decision::Ask(Reason::CutShort, work.latest)
+        } else if file.answer() == Answer::Notebook {
+            base::Decision::Ask(Reason::Restored, work.latest)
+        } else {
+            base::Save {
+                last,
+                main: &now,
+                draft,
+                held: &sources,
+                cut: visits.witness.is_some(),
+                known: None,
+                exact_older: exact,
+            }
+            .decide(&mut versions, work)?
         }
-        .decide(&mut versions)?
     };
-    let mut choice = match choice {
+    let choice = match choice {
         base::Decision::Known(known) => {
             let version = match known {
                 Known::Main => Some(Version {
@@ -277,34 +282,18 @@ pub(super) fn decide(
             }
         }
     };
-    if !matches!(choice, Choice::Known(_))
-        && draft.len() < last.value.len()
-        && draft.len().is_multiple_of(4096)
-    {
-        // A cut is always compared with N, including when the nearest
-        // version was older. A question always starts on N.
-        let script = diff(&last.value, draft)?;
-        // A repeated suffix can slide all the way to the start.
-        // If any equivalent alignment ends at EOF, a partial write
-        // is possible. Keep the leftmost script for the actual ops.
-        if script
-            .iter()
-            .last()
-            .is_some_and(|(h, right)| (right + h.del) as usize == last.value.chars().count())
-        {
-            choice = Choice::Ask {
-                reason: Reason::CutShort,
-                script,
-            };
-        }
-    }
     Ok(Decision { main, choice })
 }
 
-fn diff(n: &str, e: &str) -> Result<Script> {
-    crate::diff::lines::lines(n, e, &mut Default::default(), true)
-        .map_err(base::Error::from)
-        .map_err(Error::from)
+/// Even an edit of an older version is checked for truncation on
+/// N. A repeated suffix can slide all the way to the beginning.
+fn cut_short(n: &str, draft: &str, script: &Script) -> bool {
+    draft.len() < n.len()
+        && draft.len().is_multiple_of(4096)
+        && script
+            .iter()
+            .last()
+            .is_some_and(|(h, right)| (right + h.del) as usize == n.chars().count())
 }
 
 #[cfg(test)]

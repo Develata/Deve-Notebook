@@ -1,8 +1,9 @@
 use super::*;
-use crate::diff::lines::Budget;
 use deve_ledger::store::codec::Run;
 use deve_model::OpId;
 use serde_json::Value;
+
+const NORMAL: u64 = crate::diff::DiffLimits::V1.thresholds().1;
 
 struct Example {
     seq: Vec<(u64, char, u32)>,
@@ -34,9 +35,10 @@ impl Example {
         trace: usize,
         cut: bool,
         known: Option<Known>,
-        budget: Budget,
+        work: u64,
     ) -> Decision {
         let (last, main) = (self.text(0), self.text(held.len()));
+        let search = Comparisons::limited(&last.value, draft, work).unwrap();
         let exact_older = (1..held.len()).any(|i| self.text(i).value == draft);
         Save {
             last: &last,
@@ -47,7 +49,7 @@ impl Example {
             known,
             exact_older,
         }
-        .choose(self, trace, budget)
+        .choose(self, trace, search)
         .unwrap()
     }
 }
@@ -80,7 +82,7 @@ fn a_concurrent_insertion_breaks_a_returning_run() {
             24,
             false,
             None,
-            Budget::default(),
+            NORMAL,
         ) else {
             panic!()
         };
@@ -105,14 +107,9 @@ fn what_the_merge_loses_has_a_mark_too() {
         older_reads: 0,
     };
     let e = format!("a{}", "x".repeat(24));
-    let Decision::Edit { marks, .. } = ex.decide(
-        &[Source::Publish; 2],
-        &e,
-        24,
-        false,
-        None,
-        Budget::default(),
-    ) else {
+    let Decision::Edit { marks, .. } =
+        ex.decide(&[Source::Publish; 2], &e, 24, false, None, NORMAL)
+    else {
         panic!()
     };
     assert!(marks.contains(&Mark {
@@ -168,8 +165,8 @@ fn reason(r: Reason) -> &'static str {
 }
 
 fn check_choice(line: &str) {
-    type Vector = (usize, Vec<bool>, Vec<(u64, char, u32)>, String, Value);
-    let (trace, who, seq, draft, want): Vector = serde_json::from_str(line).unwrap();
+    type Vector = (usize, Vec<bool>, Vec<(u64, char, u32)>, String, u64, Value);
+    let (trace, who, seq, draft, work, want): Vector = serde_json::from_str(line).unwrap();
     let held = who
         .iter()
         .map(|&s| if s { Source::Save } else { Source::Publish })
@@ -179,7 +176,7 @@ fn check_choice(line: &str) {
         count: held.len(),
         older_reads: 0,
     };
-    let got = match ex.decide(&held, &draft, trace, false, None, Budget::default()) {
+    let got = match ex.decide(&held, &draft, trace, false, None, work) {
         Decision::Known(_) => Value::from("known"),
         Decision::Ask(r, script) => {
             assert!(script.len() > 0);
@@ -227,8 +224,7 @@ fn fixture() -> Example {
 fn unknown_retained_and_already_observed() {
     let mut ex = fixture();
     let held = [Source::Publish; 2];
-    let run =
-        |ex: &mut Example, e: &str, known| ex.decide(&held, e, 24, false, known, Budget::default());
+    let run = |ex: &mut Example, e: &str, known| ex.decide(&held, e, 24, false, known, NORMAL);
     assert!(matches!(
         run(&mut ex, "Xabc", None),
         Decision::Edit { at: 0, .. }
@@ -250,7 +246,7 @@ fn unknown_retained_and_already_observed() {
         matches!(run(&mut ex,"abc",None),Decision::Edit{at:1,marks,..} if marks[0].kind==Kind::Kept)
     );
     assert!(
-        matches!(ex.decide(&[Source::Save,Source::Publish],"abc",24,false,None,Budget::default()),
+        matches!(ex.decide(&[Source::Save,Source::Publish],"abc",24,false,None,NORMAL),
         Decision::Edit{at:0,marks,..} if marks[0].kind==Kind::SavedOver)
     );
 }
@@ -263,23 +259,9 @@ fn oldest_dropped_witness() {
         older_reads: 0,
     };
     assert!(matches!(
-        cut.decide(&[Source::Save], "ab", 24, true, None, Budget::default()),
+        cut.decide(&[Source::Save], "ab", 24, true, None, NORMAL),
         Decision::Ask(Reason::OldVersionUnknown, _)
     ));
-}
-
-#[test]
-fn older_versions_are_still_charged() {
-    let mut ex = fixture();
-    let mut budget = Budget::default();
-    let mut cost = Budget::default();
-    lines("Xab", "abc", &mut cost, true).unwrap();
-    budget.read(10_000_000 - (cost.work as usize + 1 + 1));
-    assert!(matches!(
-        ex.decide(&[Source::Publish; 2], "abc", 24, false, None, budget),
-        Decision::Ask(Reason::TooMuchWork, _)
-    ));
-    assert_eq!(ex.older_reads, 1);
 }
 
 #[test]
@@ -288,14 +270,9 @@ fn twenty_four_bytes_not_characters() {
         let mut ex = fixture();
         ex.seq.splice(0..1, (0..10).map(|i| (i + 10, '文', 5)));
         let e = format!("{}ab", "文".repeat(n));
-        let Decision::Edit { marks, .. } = ex.decide(
-            &[Source::Publish; 2],
-            &e,
-            24,
-            false,
-            None,
-            Budget::default(),
-        ) else {
+        let Decision::Edit { marks, .. } =
+            ex.decide(&[Source::Publish; 2], &e, 24, false, None, NORMAL)
+        else {
             panic!()
         };
         assert_eq!(marks.is_empty(), n == 8);
@@ -327,14 +304,7 @@ fn ordinary_large_save_does_not_spend_a_document_per_changed_word() {
         }
     }
     let draft = ex.text(0).value + "end";
-    let decision = ex.decide(
-        &[Source::Publish; 2],
-        &draft,
-        24,
-        false,
-        None,
-        Budget::default(),
-    );
+    let decision = ex.decide(&[Source::Publish; 2], &draft, 24, false, None, NORMAL);
     assert!(
         matches!(decision, Decision::Edit {at:0, ref marks,..} if marks.is_empty()),
         "{decision:?}"
@@ -345,9 +315,7 @@ fn ordinary_large_save_does_not_spend_a_document_per_changed_word() {
 #[test]
 fn a_read_of_n_alone_has_no_charge() {
     let mut ex = fixture();
-    let mut budget = Budget::default();
-    budget.read(9_999_998);
-    let decision = ex.decide(&[Source::Publish; 2], "Xab ", 24, false, None, budget);
+    let decision = ex.decide(&[Source::Publish; 2], "Xab ", 24, false, None, 2);
     assert!(
         matches!(decision, Decision::Edit { at: 0, .. }),
         "{decision:?}"
@@ -374,14 +342,7 @@ fn piece_example(pieces: &[(&str, u32, u32, u32)]) -> Example {
 }
 
 fn saved_marks(mut ex: Example, e: &str) -> Vec<Mark> {
-    let decision = ex.decide(
-        &[Source::Save, Source::Publish],
-        e,
-        24,
-        false,
-        None,
-        Budget::default(),
-    );
+    let decision = ex.decide(&[Source::Save, Source::Publish], e, 24, false, None, NORMAL);
     let Decision::Edit { marks, .. } = decision else {
         panic!("{decision:?}")
     };
@@ -449,7 +410,7 @@ fn touching_parts_join_but_two_visits_do_not() {
         24,
         false,
         None,
-        Budget::default(),
+        NORMAL,
     );
     let Decision::Edit { marks, .. } = got else {
         panic!("{got:?}")
@@ -542,7 +503,7 @@ fn a_hidden_gap_at_the_end_of_the_list_also_uses_parts() {
         24,
         true,
         None,
-        Budget::default(),
+        NORMAL,
     );
     assert!(
         matches!(choice, Decision::Ask(Reason::OldVersionUnknown, _)),
@@ -599,4 +560,171 @@ fn insertion_breaks_surviving_bytes_after_the_merge_too() {
             end: 26 + late.len() as u32
         }]
     );
+}
+
+#[test]
+fn rewriting_a_section_uses_only_search_steps() {
+    let original = "a".repeat(6_000);
+    let new = "b".repeat(6_000);
+    let app = "a fresh neighbouring passage";
+    let mut ex = piece_example(&[(app, 1, 0, 5), (&original, 0, 0, 7)]);
+    let draft = format!("{app}{new}");
+    assert!(matches!(
+        ex.decide(&[Source::Publish; 2], &draft, 24, false, None, NORMAL),
+        Decision::Edit { at: 0, .. }
+    ));
+    assert_eq!(ex.older_reads, 0);
+    assert!(matches!(
+        ex.decide(&[Source::Publish; 2], &new, 24, false, None, NORMAL),
+        Decision::Ask(Reason::TooMuchWork, _)
+    ));
+    assert_eq!(ex.older_reads, 1);
+}
+
+#[test]
+fn when_only_saves_arrived_no_older_text_is_needed() {
+    let mut ex = fixture();
+    assert!(matches!(
+        ex.decide(
+            &[Source::Save, Source::Publish],
+            "abc",
+            24,
+            false,
+            None,
+            NORMAL
+        ),
+        Decision::Edit { at: 0, .. }
+    ));
+    assert_eq!(ex.older_reads, 0);
+}
+
+#[test]
+fn prune_by_scalar_distance_only_and_keep_ties() {
+    for (earlier, reads) in [("文", 1), ("文文", 0), ("文文文", 0)] {
+        let mut ex = piece_example(&[("x", 1, 0, 5), (earlier, 2, 0, 2), ("!", 0, 0, 7)]);
+        let got = ex.decide(&[Source::Publish; 2], "!", 24, false, None, NORMAL);
+        assert_eq!(
+            matches!(got, Decision::Ask(Reason::NoSingleBase, _)),
+            reads == 1,
+            "{got:?}"
+        );
+        assert_eq!(ex.older_reads, reads, "{earlier}");
+    }
+}
+
+#[test]
+fn the_nearest_possible_distance_tightens_the_bound() {
+    let mut ex = Example {
+        seq: "long"
+            .chars()
+            .map(|c| (c, 9))
+            .chain("older".chars().map(|c| (c, 4)))
+            .chain([('t', 15)])
+            .enumerate()
+            .map(|(i, (c, m))| (i as u64, c, m))
+            .collect(),
+        count: 3,
+        older_reads: 0,
+    };
+    let got = ex.decide(&[Source::Publish; 3], "t!", 24, false, None, NORMAL);
+    assert!(matches!(got, Decision::Edit { at: 1, .. }), "{got:?}");
+    assert_eq!(ex.older_reads, 1);
+}
+
+#[test]
+fn the_latest_comparison_cannot_spend_the_earlier_allowance() {
+    let first = "a".repeat(6_000);
+    let old = "b".repeat(6_000);
+    let mut ex = piece_example(&[
+        (&first, 1, 0, 5),
+        (&old, 2, 0, 2),
+        ("\ncommon line\nend\n", 0, 0, 7),
+    ]);
+    let draft = format!("{old}\ncommon line\nfinish\n");
+    let got = ex.decide(&[Source::Publish; 2], &draft, 24, false, None, NORMAL);
+    assert_eq!(ex.older_reads, 1);
+    assert!(matches!(got, Decision::Edit { at: 1, .. }), "{got:?}");
+}
+
+#[test]
+fn a_return_counts_each_overlapping_occurrence() {
+    let ex = piece_example(&[("aa", 1, 0, 2), ("aa!", 0, 0, 7)]);
+    let got = saved_marks(ex, "aaa!");
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].at, 1);
+}
+
+// The texts are long and the edits tiny. Only the first character
+// varies, so a full history can be read within a small search budget.
+#[test]
+fn reading_an_entire_list_does_not_buy_a_single_step() {
+    struct Typing {
+        tail: String,
+        reads: usize,
+    }
+    impl Typing {
+        fn at(&self, n: usize) -> Text {
+            let c = char::from_u32(0x4e00 + n as u32).unwrap();
+            Text::new(
+                format!("{c}{}", self.tail),
+                [
+                    Run {
+                        op: OpId::from_u64(n as u64 + 1),
+                        offset: 0,
+                        len: 1,
+                    },
+                    Run {
+                        op: OpId::from_u64(1000),
+                        offset: 0,
+                        len: self.tail.len() as u32,
+                    },
+                ],
+            )
+            .unwrap()
+        }
+    }
+    impl History for Typing {
+        fn pieces(&mut self, at: usize) -> Result<Vec<Piece>, Error> {
+            let first = |i: usize, came| Piece {
+                came,
+                start: 0,
+                value: char::from_u32(0x4e00 + i as u32).unwrap().to_string(),
+                runs: vec![Run {
+                    op: OpId::from_u64(i as u64 + 1),
+                    offset: 0,
+                    len: 1,
+                }],
+            };
+            Ok(vec![first(at, true), first(at + 1, false)])
+        }
+        fn older(&mut self, at: usize) -> Result<Text, Error> {
+            self.reads += 1;
+            Ok(self.at(at))
+        }
+        fn since(&mut self, _: usize) -> Result<Vec<DiffRun>, Error> {
+            unreachable!("all versions are equally near")
+        }
+    }
+    let mut typed = Typing {
+        tail: "x".repeat(99_999),
+        reads: 0,
+    };
+    let last = typed.at(0);
+    let draft = format!("!{}", typed.tail);
+    let choice = Save {
+        last: &last,
+        main: &last,
+        draft: &draft,
+        held: &[Source::Publish; 256],
+        cut: false,
+        known: None,
+        exact_older: false,
+    }
+    .decide(&mut typed, Comparisons::new(&last.value, &draft).unwrap())
+    .unwrap();
+    assert!(
+        matches!(choice, Decision::Ask(Reason::NoSingleBase, _)),
+        "{choice:?}"
+    );
+    assert_eq!(typed.reads, 255);
 }

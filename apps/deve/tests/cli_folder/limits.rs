@@ -210,3 +210,110 @@ fn low_space_defers_names_text_and_stage_without_stopping_the_app() {
     authors(&f, "/a.md", 2, 1);
     stop(host);
 }
+
+#[test]
+fn folder_section_anew() {
+    use deve_ledger::store::folder::{Fingerprint, Record};
+    let f = with_editor();
+    let host = root(&f);
+    create(&f, "/a.md");
+    let mut n = format!(
+        "{}\n{}\n{}",
+        "a".repeat(6_000),
+        "x".repeat(93_974),
+        ".".repeat(24)
+    );
+    assert_eq!(n.len(), 100_000);
+    edit(&f, "/a.md", 0, 0, &n);
+    stop(host);
+    let dir = notes(&f);
+    fs::create_dir(&dir).unwrap();
+    bind(&f, &dir);
+    let path = dir.join("a.md");
+    let hash = |s: &str| Fingerprint::of(s.as_bytes());
+    let mut visits = vec![hash(&n)];
+    let host = Child::start(&f, "fast");
+    scan(&f);
+    for i in 0..254 {
+        let p = 7_000 + 2 * i;
+        edit(&f, "/a.md", p, 1, "y");
+        n.replace_range(p..p + 1, "y");
+        scan(&f);
+        let expected = hash(&n);
+        assert_eq!(
+            Fingerprint::of(&fs::read(&path).unwrap()),
+            expected,
+            "visit {i}"
+        );
+        visits.push(expected);
+    }
+    let app = "abcdefghijklmnopqrstuvwx";
+    let last = n.len() - app.len();
+    let at = edit(&f, "/a.md", last, app.len(), app);
+    n.replace_range(last.., app);
+    scan(&f);
+    visits.push(hash(&n));
+    host.terminate();
+    let check_history = || {
+        let store = f.open();
+        let mut found = 0;
+        store
+            .reader()
+            .folder(|v| {
+                let (id, _) = v.attached()?.unwrap();
+                v.visit::<Record>(&id, |_, record| {
+                    let h = record.doc.unwrap().history;
+                    assert!(h.witness.is_none());
+                    assert_eq!(h.visits.len(), 256);
+                    for (entry, expected) in h.visits.iter().zip(&visits) {
+                        assert!(!entry.save);
+                        assert_eq!(&entry.version.text, expected);
+                    }
+                    found += 1;
+                    Ok(true)
+                })
+            })
+            .unwrap();
+        assert_eq!(found, 1);
+        store.close().unwrap();
+    };
+    check_history();
+
+    let mut plain = n.clone();
+    plain.replace_range(..6_000, &"b".repeat(6_000));
+    let lost = &plain[..last];
+    let host = Child::start(&f, "fast");
+    fs::write(&path, lost).unwrap();
+    scan(&f);
+    let proposals = command(&f, "candidates");
+    assert_eq!(proposals.lines().count(), 1, "{proposals}");
+    assert!(proposals.contains("TooMuchWork"), "{proposals}");
+    assert_eq!(hash(&text(&f, "/a.md")), hash(&n));
+    assert_eq!(Fingerprint::of(&fs::read(&path).unwrap()), hash(&n));
+    let branch = proposals.split_whitespace().next().unwrap();
+    let diff = done(ask(&f, &["folder", "candidates", "show"], &[branch]));
+    assert!(diff.contains(&"b".repeat(6_000)) && diff.contains(app));
+    host.terminate();
+    check_history();
+    super::restarts::recorded(&f, &[("a.md", &n, Some(lost))]);
+
+    // The same 256 published versions. This save retains every app
+    // change, so exhausting the latest comparison alone is harmless.
+    let host = Child::start(&f, "fast");
+    fs::write(&path, &plain).unwrap();
+    scan(&f);
+    let again = command(&f, "candidates");
+    assert_eq!(again, proposals);
+    assert_eq!(hash(&text(&f, "/a.md")), hash(&plain));
+    assert_eq!(Fingerprint::of(&fs::read(&path).unwrap()), hash(&plain));
+    host.terminate();
+    let host = root(&f);
+    scan(&f);
+    assert_eq!(command(&f, "candidates"), proposals);
+    let old = done(ask(&f, &["checkout"], &["--path", "/a.md", "--at", &at]));
+    assert_eq!(hash(&old), hash(&n));
+    assert_eq!(hash(&text(&f, "/a.md")), hash(&plain));
+    assert_eq!(Fingerprint::of(&fs::read(path).unwrap()), hash(&plain));
+    stop(host);
+    super::restarts::recorded(&f, &[("a.md", &plain, Some(lost))]);
+}

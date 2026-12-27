@@ -1,198 +1,242 @@
-//! Count returns of a short passage, including ones that cross the
-//! edge of a change. Non-overlapping matches can carry their phase an
-//! arbitrary distance through a periodic passage ("aa" in "aaaa...").
-use super::*;
-use std::cell::OnceCell;
+//! An occurrence wholly inside a kept run cancels against the same
+//! occurrence on the other side. Count the starts left over, including
+//! overlapping occurrences and words straddling an insertion or deletion.
+use super::{News, Script, Windows};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+};
 
-struct Kept {
-    old: u32,
-    new: u32,
-    len: u32,
+pub(super) fn returns(n: &str, e: &str, script: &Script, trace: usize, news: &mut [News]) {
+    let results = search(
+        n,
+        e,
+        script,
+        trace,
+        news.iter()
+            .filter(|p| !p.piece.came)
+            .map(|p| p.piece.value.as_str()),
+    );
+    for (p, returned) in news.iter_mut().filter(|p| !p.piece.came).zip(results) {
+        p.lost = returned;
+    }
 }
 
-pub(super) struct Returns<'a> {
-    old: Windows<'a>,
-    new: Windows<'a>,
-    script: &'a Script,
-    kept: OnceCell<Vec<Kept>>,
+fn search<'a>(
+    n: &str,
+    e: &str,
+    script: &Script,
     trace: usize,
+    pieces: impl Iterator<Item = &'a str>,
+) -> Vec<bool> {
+    // A visit can undo an earlier undo. Look up a given deletion
+    // only once, however often it appears on the list.
+    let mut words = BTreeMap::<usize, HashMap<&[u8], i64>>::new();
+    let pieces: Vec<_> = pieces.map(str::as_bytes).collect();
+    if pieces.is_empty() {
+        return vec![];
+    }
+    for &piece in &pieces {
+        words.entry(piece.len()).or_default().insert(piece, 0);
+    }
+    let (old, new) = touched(n, e, script);
+    let before = Windows::new(n, trace);
+    let mut added = None;
+    for (width, group) in &mut words {
+        old.count(*width, group, -1);
+        new.count(*width, group, 1);
+        if *width < trace {
+            continue;
+        }
+        // A novel window must touch a change in E. But the same
+        // window elsewhere in N disqualifies it, even far away.
+        for (&word, extra) in group {
+            if *extra <= 0 {
+                let after = added.get_or_insert_with(|| {
+                    let starts = new.starts(trace).flatten().map(|s| s as u32).collect();
+                    Windows::at(e, trace, starts)
+                });
+                if word.windows(trace).any(|w| after.has(w) && !before.has(w)) {
+                    *extra = 1;
+                }
+            }
+        }
+    }
+    pieces
+        .iter()
+        .map(|word| words[&word.len()][word] > 0)
+        .collect()
 }
 
-impl<'a> Returns<'a> {
-    pub fn new(n: &'a str, e: &'a str, script: &'a Script, trace: usize) -> Self {
-        Self {
-            old: Windows::new(n, trace),
-            new: Windows::new(e, trace),
-            script,
-            trace,
-            kept: OnceCell::new(),
-        }
+struct Side<'a> {
+    bytes: &'a [u8],
+    edits: Vec<Range<usize>>,
+}
+
+// Walk the scalar script once to get the corresponding byte ranges.
+// There is no per-character table and a trace can cut a scalar.
+fn touched<'a>(n: &'a str, e: &'a str, script: &Script) -> (Side<'a>, Side<'a>) {
+    let mut old = Side {
+        bytes: n.as_bytes(),
+        edits: vec![],
+    };
+    let mut new = Side {
+        bytes: e.as_bytes(),
+        edits: vec![],
+    };
+    let mut base = n.chars();
+    let (mut pos, mut out) = (0, 0);
+    for (h, _, inserted) in script.inserted(e) {
+        let before = base.as_str().len();
+        base.by_ref().take((h.pos - pos) as usize).for_each(drop);
+        out += before - base.as_str().len();
+        let start = n.len() - base.as_str().len();
+        base.by_ref().take(h.del as usize).for_each(drop);
+        old.edits.push(start..n.len() - base.as_str().len());
+        new.edits.push(out..out + inserted.len());
+        out += inserted.len();
+        pos = h.pos + h.del;
+    }
+    (old, new)
+}
+
+impl Side<'_> {
+    fn starts(&self, width: usize) -> impl Iterator<Item = Range<usize>> {
+        let limit = (self.bytes.len() + 1).saturating_sub(width);
+        let mut ranges = self
+            .edits
+            .iter()
+            .map(move |r| r.start.saturating_sub(width - 1)..r.end.min(limit))
+            .filter(|r| !r.is_empty())
+            .peekable();
+        std::iter::from_fn(move || {
+            let mut run = ranges.next()?;
+            while let Some(next) = ranges.next_if(|next| next.start <= run.end) {
+                run.end = run.end.max(next.end);
+            }
+            Some(run)
+        })
     }
 
-    fn unchanged(&self) -> Vec<Kept> {
-        // One pass through N and E to turn scalar offsets into byte
-        // ranges. No second text and no per-character index.
-        let mut base = self.old.text.chars();
-        let (mut old, mut new, mut pos) = (0u32, 0u32, 0u32);
-        let mut kept = Vec::new();
-        for (h, _, ins) in self.script.inserted(self.new.text) {
-            let before = base.as_str().len();
-            base.by_ref().take((h.pos - pos) as usize).for_each(drop);
-            let len = (before - base.as_str().len()) as u32;
-            if len != 0 {
-                kept.push(Kept { old, new, len });
+    fn count(&self, width: usize, group: &mut HashMap<&[u8], i64>, sign: i64) {
+        if width <= 64 {
+            for i in self.starts(width).flatten() {
+                if let Some(extra) = group.get_mut(&self.bytes[i..i + width]) {
+                    *extra += sign;
+                }
             }
-            base.by_ref().take(h.del as usize).for_each(drop);
-            old += (before - base.as_str().len()) as u32;
-            new += len + ins.len() as u32;
-            pos = h.pos + h.del;
+        } else if width <= self.bytes.len() {
+            // Hashing a long word again at every offset would cost
+            // quadratic work on a single large replacement.
+            for (&word, extra) in group {
+                let mut prefix = Vec::<u32>::new();
+                for r in self.starts(width) {
+                    *extra += sign
+                        * occurrences(&self.bytes[r.start..r.end + width - 1], word, &mut prefix);
+                }
+            }
         }
-        if !base.as_str().is_empty() {
-            kept.push(Kept {
-                old,
-                new,
-                len: base.as_str().len() as u32,
-            });
-        }
-        kept
-    }
-
-    pub fn brings_back(&self, piece: &str, budget: &mut Budget) -> bool {
-        let (n, e) = (self.old.text, self.new.text);
-        if piece.len() >= self.trace {
-            // Long passages can also come back as an arbitrary run of
-            // trace bytes, checked against both complete texts.
-            budget.read(n.chars().count() + e.chars().count());
-            return !budget.spent && self.new.brings_back(&self.old, piece);
-        }
-        let (mut x, mut y) = (0, 0);
-        let mut extra = 0i64;
-        for run in self.kept.get_or_init(|| self.unchanged()) {
-            let (a, b, len) = (run.old as usize, run.new as usize, run.len as usize);
-            let gap = &n[a..a + len];
-            let left = if a == 0 && b == 0 {
-                Some(0)
-            } else {
-                edge(gap, piece, false, budget)
-            };
-            if budget.spent {
-                return false;
-            }
-            let Some(left) = left else { continue };
-            let right = if a + len == n.len() && b + len == e.len() {
-                Some(len)
-            } else {
-                edge(gap, piece, true, budget)
-            };
-            if budget.spent {
-                return false;
-            }
-            let Some(right) = right else { continue };
-            if left >= right {
-                continue;
-            }
-            extra += difference(&n[x..a + left], &e[y..b + left], piece, budget);
-            if budget.spent {
-                return false;
-            }
-            // No occurrence crosses either cut. Greedy matching starts
-            // afresh at both. The equal middle cancels exactly.
-            (x, y) = (a + right, b + right);
-        }
-        extra + difference(&n[x..], &e[y..], piece, budget) > 0
     }
 }
 
-fn difference(n: &str, e: &str, piece: &str, budget: &mut Budget) -> i64 {
-    budget.read(n.chars().count() + e.chars().count());
-    if budget.spent {
-        return 0;
-    }
-    e.matches(piece).count() as i64 - n.matches(piece).count() as i64
-}
-
-fn edge(gap: &str, piece: &str, backwards: bool, budget: &mut Budget) -> Option<usize> {
-    let radius = piece.len() - 1;
-    if radius == 0 {
-        return Some(if backwards { gap.len() } else { 0 });
-    }
-    // Every match crossing a cut has at most radius bytes on either
-    // side. Extend the search when the text repeats across the cut.
-    let width = gap.len();
-    for distance in (radius..width).step_by(radius) {
-        let cut = if backwards {
-            gap.floor_char_boundary(width - distance)
-        } else {
-            gap.ceil_char_boundary(distance)
-        };
-        if cut < radius || cut + radius > width {
-            break;
+// Knuth-Morris-Pratt. Carry the longest matching proper prefix
+// past a match, so "aaa" has two occurrences of "aa".
+fn occurrences(text: &[u8], word: &[u8], prefix: &mut Vec<u32>) -> i64 {
+    fn advance(word: &[u8], prefix: &[u32], mut len: usize, byte: u8) -> usize {
+        while len > 0 && word[len] != byte {
+            len = prefix[len - 1] as usize;
         }
-        let region =
-            &gap[gap.floor_char_boundary(cut - radius)..gap.ceil_char_boundary(cut + radius)];
-        budget.read(region.chars().count());
-        if budget.spent {
-            break;
-        }
-        if !region.contains(piece) {
-            return Some(cut);
+        len + usize::from(word[len] == byte)
+    }
+    if prefix.is_empty() {
+        prefix.push(0);
+        for &b in &word[1..] {
+            let len = advance(word, prefix, *prefix.last().unwrap() as usize, b);
+            prefix.push(len as u32);
         }
     }
-    None
+    let mut len = 0;
+    let mut count = 0;
+    for &b in text {
+        len = advance(word, prefix, len, b);
+        if len == word.len() {
+            count += 1;
+            len = prefix[len - 1] as usize;
+        }
+    }
+    count
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::diff::lines::Comparisons;
     use proptest::prelude::*;
+
     #[test]
     fn repeated_runs_and_crossing_the_change() {
         let original = "abc ".repeat(12_500);
         let changed = format!("{original}end");
-        let mut budget = Budget::default();
-        let script = lines(&original, &changed, &mut budget, true).unwrap();
-        let returns = Returns::new(&original, &changed, &script, 24);
-        let before = budget.work;
-        for _ in 0..120 {
-            assert!(!returns.brings_back("xyz", &mut budget));
-        }
-        assert!(budget.work - before < 2_000);
+        let script = Comparisons::new(&original, &changed).unwrap().latest;
+        let (old, new) = touched(&original, &changed, &script);
+        assert_eq!(old.starts(3).flatten().count(), 0);
+        assert_eq!(new.starts(3).flatten().count(), 3);
+        assert_eq!(
+            search(
+                &original,
+                &changed,
+                &script,
+                24,
+                std::iter::repeat_n("xyz", 120)
+            ),
+            vec![false; 120]
+        );
+        let run = [b'a'; 200];
+        let mut prefix = vec![];
+        assert_eq!(occurrences(&run, &run[..65], &mut prefix), 136);
         for n in 1..101 {
             let a = format!("x{}b", "a".repeat(n));
             let b = format!("xa{}b", "a".repeat(n));
-            let mut budget = Budget::default();
-            let script = lines(&a, &b, &mut budget, true).unwrap();
-            let delta = Returns::new(&a, &b, &script, 24);
-            assert_eq!(delta.brings_back("aa", &mut budget), n % 2 == 1);
+            let script = Comparisons::new(&a, &b).unwrap().latest;
+            let long = "a".repeat(65);
+            assert_eq!(
+                search(&a, &b, &script, 24, ["aa", &long, "aa"].into_iter()),
+                [true, n == 23 || n >= 64, true]
+            );
         }
     }
 
     #[test]
-    fn charge_the_changed_scalars_exactly_at_the_limit() {
-        let script = lines("ab", "a文文文b", &mut Budget::default(), true).unwrap();
-        let r = Returns::new("ab", "a文文文b", &script, 24);
-        for spare in [3, 2] {
-            let mut budget = Budget::default();
-            budget.read(10_000_000 - spare);
-            r.brings_back("x", &mut budget);
-            assert_eq!(budget.spent, spare < 3);
+    fn novelty_is_global_even_when_a_window_crosses_a_seam() {
+        for (prefix, expected) in [("", true), ("文a!", false)] {
+            let n = format!("{prefix}文-a");
+            let e = format!("{prefix}文a");
+            let script = Comparisons::new(&n, &e).unwrap().latest;
+            assert_eq!(search(&n, &e, &script, 3, ["文ax"].into_iter()), [expected]);
         }
     }
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(1024))]
         #[test]
-        fn short_counts_agree_with_whole_strings(
+        fn grouped_returns_agree_with_whole_strings(
             a in "[abé文\\r\\n]{0,96}", b in "[abé文\\r\\n]{0,96}",
-            middle in "[abé文]{0,32}", piece in "[abé文\\r\\n]{1,7}") {
+            middle in "[abé文]{0,32}", piece in "[abé文\\r\\n]{1,7}",
+            trace in 1usize..25) {
             let n = format!("{a}{middle}{b}{middle}{a}");
-            let e = format!("{a}{b}{middle}{a}");
-            let mut budget = Budget::default();
-            let script = lines(&n, &e, &mut budget, true).unwrap();
-            let delta = Returns::new(&n,&e,&script,24);
-            let got = delta.brings_back(&piece, &mut budget);
-            prop_assert!(!budget.spent);
-            prop_assert_eq!(got, e.matches(&piece).count() > n.matches(&piece).count());
+            let e = format!("{a}{b}{middle}{piece}{a}");
+            let script = Comparisons::new(&n,&e).unwrap().latest;
+            let long = format!("{b}{middle}{piece}");
+            let words = [piece.as_str(), "a", "aa", "a文", "文a", &long, &piece];
+            let got = search(&n, &e, &script, trace, words.into_iter());
+            for (word, yes) in words.into_iter().zip(got) {
+                let count = |s: &str| s.as_bytes().windows(word.len()).filter(|&w| w == word.as_bytes()).count();
+                let novel = word.as_bytes().windows(trace).any(|w| {
+                    e.as_bytes().windows(trace).any(|p| p == w)
+                        && !n.as_bytes().windows(trace).any(|p| p == w)
+                });
+                prop_assert_eq!(yes, count(&e) > count(&n) || novel);
+            }
         }
     }
 }

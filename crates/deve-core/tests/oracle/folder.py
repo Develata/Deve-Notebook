@@ -70,7 +70,7 @@ def bases(walks=False):
                       hunks, [mark(m) for m in b.marks_of(log, versions, main, choice, hunks, marks)]]
         masks = [(i, c, sum(1 << j for j, (v, _) in enumerate(versions) if i in v)
                   | (int(i in main) << len(versions))) for i, c in log.seq]
-        send(b.TRACE, [who == "save" for _, who in versions], masks, draft, result)
+        send(b.TRACE, [who == "save" for _, who in versions], masks, draft, kwargs.get("w", b.diffs.W_MAX), result)
         return answer
 
     b.decide = vector

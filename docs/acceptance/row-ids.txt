@@ -350,6 +350,7 @@ folder_restore required
 folder_restored_store required
 folder_save_before_swap required
 folder_second_name required
+folder_section_anew required
 folder_stale_buffer required
 folder_status_forget required
 folder_too_many_changes required
