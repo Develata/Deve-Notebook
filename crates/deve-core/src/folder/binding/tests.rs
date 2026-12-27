@@ -291,3 +291,94 @@ fn a_persistent_missing_marker_does_not_rewrite_the_halt_on_each_retry() {
         .unwrap();
     halt(&mut retry, id, &row, Halt::Folder).unwrap();
 }
+
+#[test]
+fn a_restored_binding_uses_the_new_volume_only_after_a_successful_trial() {
+    let (_dir, mut writer, _) = fixture();
+    let fs = no_probe();
+    let mut active = Bound::attach(&fs, &mut writer, no_wait).unwrap();
+    let original = active.row.clone();
+    let mut previous = original.clone();
+    previous.can_ask = true;
+    previous.identity = !original.identity;
+    previous.strategy = if original.strategy == Strategy::Exchange {
+        Strategy::TwoRenames
+    } else {
+        Strategy::Exchange
+    };
+    previous.halt = Some(Halt::Restored);
+    active.set(&mut writer, previous.clone()).unwrap();
+    let run = read_run(&fs).unwrap();
+
+    // The change of volume is not represented by a path or its spelling.
+    fs.calls.borrow_mut().clear();
+    active.answer(&mut writer, Answer::Files).unwrap();
+    let accepted = jobs::attached(&writer).unwrap().1;
+    assert_eq!(accepted.strategy, original.strategy);
+    assert_eq!(accepted.identity, original.identity);
+    assert_eq!(accepted.can_ask, original.can_ask);
+    assert_eq!(accepted.answer, Answer::Files);
+    assert_eq!(accepted.halt, None);
+    let rename = fs
+        .calls
+        .borrow()
+        .iter()
+        .position(|(name, _)| *name == "rename")
+        .unwrap()
+        + 1;
+    assert_ne!(read_run(&fs).unwrap(), run);
+
+    // Stop the first exclusive rename trial and keep the question open.
+    previous.run = accepted.run;
+    active.set(&mut writer, previous).unwrap();
+    fs.calls.borrow_mut().clear();
+    fs.fail.set(Some(rename));
+    let error = active.answer(&mut writer, Answer::Notebook).unwrap_err();
+    fs.fail.set(None);
+    assert_eq!(error.code(), Code::FolderUnsupported);
+    let pending = jobs::attached(&writer).unwrap().1;
+    assert_eq!(pending.halt, Some(Halt::Restored));
+    assert_eq!(pending.answer, Answer::None);
+    assert_eq!(read_run(&fs).unwrap(), Some(accepted.run));
+    active.answer(&mut writer, Answer::Notebook).unwrap();
+    let after = jobs::attached(&writer).unwrap().1;
+    assert_eq!(after.strategy, original.strategy);
+    assert_eq!(after.halt, None);
+    assert_eq!(after.answer, Answer::Notebook);
+}
+
+#[test]
+fn a_matching_root_id_alone_cannot_vouch_for_the_open_probe() {
+    let (_dir, mut writer, _) = fixture();
+    let fs = no_probe();
+    let mut active = Bound::attach(&fs, &mut writer, no_wait).unwrap();
+    let original = active.row.clone();
+    // Inode numbers and birth times are local to a volume. Reproduce
+    // a matching identity with a stale open-file trial and another path.
+    let mut previous = original.clone();
+    previous.path.extend_from_slice(b"-former");
+    previous.can_ask = true;
+    previous.halt = Some(Halt::Folder);
+    active.set(&mut writer, previous).unwrap();
+    drop(active);
+    Bound::moved(&fs, &mut writer, no_wait).unwrap();
+    assert_eq!(jobs::attached(&writer).unwrap().1, original);
+}
+
+#[test]
+fn a_halted_move_checks_the_volume_when_the_files_are_accepted() {
+    let (_dir, mut writer, _) = fixture();
+    let fs = no_probe();
+    let mut active = Bound::attach(&fs, &mut writer, no_wait).unwrap();
+    let mut halted = active.row.clone();
+    halted.path.extend_from_slice(b"-former");
+    halted.can_ask = true;
+    halted.halt = Some(Halt::ManyMissing);
+    active.set(&mut writer, halted).unwrap();
+    drop(active);
+    Bound::moved(&fs, &mut writer, no_wait).unwrap();
+    let mut active = Bound::start(&fs, &mut writer, no_wait).unwrap();
+    assert_eq!(active.row.halt, Some(Halt::ManyMissing));
+    active.answer(&mut writer, Answer::Files).unwrap();
+    assert!(!jobs::attached(&writer).unwrap().1.can_ask);
+}

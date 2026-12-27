@@ -37,6 +37,16 @@ impl From<trials::Error> for Error {
     }
 }
 
+impl trials::Capabilities {
+    fn strategy(self) -> Strategy {
+        if self.exchange {
+            Strategy::Exchange
+        } else {
+            Strategy::TwoRenames
+        }
+    }
+}
+
 pub(super) fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut s = String::with_capacity(bytes.len() * 2);
@@ -146,6 +156,14 @@ fn private_dirs(fs: &impl Files, admin: &Path) -> Result<()> {
     for dir in ["new", "old"] {
         directory(fs, &admin.join(dir), 0o700)?;
     }
+    Ok(())
+}
+
+fn refresh(fs: &impl Files, row: &mut Folder) -> Result<()> {
+    let trial = trials::probe(fs, Path::new(ADMIN), u128::from_be_bytes(fs.token()?))?;
+    row.strategy = trial.strategy();
+    row.identity = trial.identity;
+    row.can_ask = trial.can_ask;
     Ok(())
 }
 
@@ -277,11 +295,7 @@ impl<'a, F: Files> Bound<'a, F> {
                 attached: true,
                 path,
                 root: root.id,
-                strategy: if trial.exchange {
-                    Strategy::Exchange
-                } else {
-                    Strategy::TwoRenames
-                },
+                strategy: trial.strategy(),
                 can_ask: trial.can_ask,
                 identity: trial.identity,
                 author,
@@ -428,6 +442,12 @@ impl<'a, F: Files> Bound<'a, F> {
         #[cfg(feature = "testkit")]
         crate::folder::probe::at("RunPrepared")?;
         private_dirs(self.fs, Path::new(ADMIN))?;
+        if answer.is_some() {
+            // A move while halted retains the original question, even
+            // when the new volume has different capabilities. Recheck
+            // after consent. A failed trial leaves the halt in place.
+            refresh(self.fs, &mut row)?;
+        }
         write_run(self.fs, next)?;
         #[cfg(feature = "testkit")]
         crate::folder::probe::at("RunSwitched")?;
@@ -513,6 +533,12 @@ impl<F: Files> Bound<'_, F> {
             next.halt = Some(Halt::Restored);
         } else if next.halt == Some(Halt::Folder) {
             next.halt = None;
+        }
+        if next.halt.is_none() {
+            // Both an inode and a birth time are local to a volume.
+            // A matching pair after a move cannot prove how to publish.
+            private_dirs(fs, Path::new(ADMIN))?;
+            refresh(fs, &mut next)?;
         }
         jobs::replace(writer, id, Some(row), next, false)
     }

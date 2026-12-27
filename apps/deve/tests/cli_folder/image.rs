@@ -353,3 +353,58 @@ fn a_same_tick_rewrite_between_export_blocks_cannot_publish_mixed_bytes() {
         stop(host);
     });
 }
+
+#[test]
+fn a_move_to_a_different_volume_uses_its_own_rename_trial() {
+    volume("HFS+", |mount| {
+        let f = restarts::prepared();
+        let host = root(&f);
+        scan(&f);
+        assert!(status(&f).contains("strategy: exchange"));
+        stop(host);
+
+        // The user moved the directory while the host was stopped.
+        // Preserve the marker and the run but change the volume.
+        let src = f.base.path().join("former");
+        fs::rename(notes(&f), &src).unwrap();
+        let dir = mount.join("moved");
+        fs::create_dir_all(dir.join(".deve/new")).unwrap();
+        fs::create_dir(dir.join(".deve/old")).unwrap();
+        for name in ["folder.json", ".gitignore", "lock", "run"] {
+            let path = Path::new(".deve").join(name);
+            fs::copy(src.join(&path), dir.join(&path)).unwrap();
+        }
+        let before = fs::read(dir.join(".deve/run")).unwrap();
+        fs::write(dir.join("a.md"), "outside\nbegin\nend\n").unwrap();
+        let host = root(&f);
+        failure(&f, &["folder", "scan"], &[], "FolderHalted");
+        done(ask(&f, &["folder", "move"], &[dir.to_str().unwrap()]));
+        failure(&f, &["folder", "scan"], &[], "FolderRestored");
+        assert_eq!(fs::read(dir.join(".deve/run")).unwrap(), before);
+        assert_eq!(
+            fs::read(dir.join("a.md")).unwrap(),
+            b"outside\nbegin\nend\n"
+        );
+        done(ask(&f, &["folder", "restore"], &["--yes"]));
+        let shown = status(&f);
+        assert!(shown.contains("strategy: two renames"), "{shown}");
+        scan(&f);
+        assert_eq!(fs::read(dir.join("a.md")).unwrap(), b"begin\nend\n");
+        let candidates = command(&f, "candidates");
+        assert_eq!(candidates.lines().count(), 1, "{candidates}");
+        let id = candidates.split_whitespace().next().unwrap();
+        assert!(done(ask(&f, &["folder", "candidates", "show"], &[id])).contains("outside"));
+        stop(host);
+
+        let host = root(&f);
+        scan(&f);
+        assert!(status(&f).contains("strategy: two renames"));
+        edit(&f, "/a.md", 10, 0, "after");
+        scan(&f);
+        assert_eq!(fs::read(dir.join("a.md")).unwrap(), b"begin\nend\nafter");
+        assert_eq!(text(&f, "/a.md"), "begin\nend\nafter");
+        assert_eq!(command(&f, "candidates"), candidates);
+        assert_eq!(fs::read(src.join("a.md")).unwrap(), b"begin\nend\n");
+        stop(host);
+    });
+}

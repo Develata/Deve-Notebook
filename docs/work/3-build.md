@@ -299,3 +299,9 @@ On HFS+ a writer even restored the original bytes between the second and third 6
 ### Tests after connecting the worker
 
 Remove the provisional dead-code allowances for the diff and the folder. The real two-device test checks the order of first publishes, so the unit test can exercise the suffix iterator without a second implementation of the selection rule. The worker needs only the outcome of a candidate write. Four tests now read back the only candidate from the committed store. A second candidate and skipping an available spelling failed three tests. All three passed again after restoring both files. The 57 affected core checks, the product case and Clippy for both targets passed.
+
+### A move can change the volume
+
+Copying an APFS folder to HFS+ with the same marker and run, then using `move` and `restore`, left the host trying to exchange files. An inode and birth time are local to a volume. An explicit move under lock now repeats the probes even if those numbers agree. When the folder is halted it keeps the question. Recheck on a whole-folder answer and commit the results with the answer after the new run is durable. A failed probe cannot release the halt.
+
+The HFS+ product test failed first. It checks the original file and run before consent, the candidate with the external save, two renames after restart and a subsequent edit. Core tests failed with stale capabilities for both a restored directory and a matching root, including a move during a missing majority. Reusing the previous results broke two tests. Skipping the probe for a missing majority broke one. Both controls were restored exactly. Eleven binding tests and the product tests of a move, lost acknowledgement and missing majority passed.
