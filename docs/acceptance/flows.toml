@@ -8493,7 +8493,7 @@ inputs = ["Cargo.lock"]
 external = { artifact = "evidence/{source_sha}/6b-1/desktop_dependency_boundary.json", command = '''
 set -o pipefail
 cargo tree --locked -p deve-shell -e normal --target all --prefix none |
-awk '{ print } NR == 1 && $1 == "deve-shell" { root = 1 } $1 ~ /^(objc2|winit|deve-core|deve-ledger|deve-crdt|redb)$/ { blocked = 1 } END { exit !root || blocked }'
+awk '{ print $1 } NR == 1 && $1 == "deve-shell" { root = 1 } $1 ~ /^(objc2|winit|deve-core|deve-ledger|deve-crdt|redb)$/ { blocked = 1 } END { exit !root || blocked }'
 ''', fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "dependency_tree"] }
 
 [[flows]]
