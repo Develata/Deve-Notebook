@@ -51,8 +51,8 @@ shows: at most `2q`. From them the move goes on as in Theorem 10. ∎
 A meter for each cascade alone fails: `k` sibling undos of `k` ops, their join, then `k` turns cost `k` entries in
 each cascade and order `k³` in all, where sweeps need order `k²` [C, control]. So does reading the bits off the counts
 after a stop [C, control]. The suite, with one walker from the start, stops 1,800 loads at random units, also inside a
-cascade [C]. At the end of the load Theorem 12 gives the counts back, once for all events and once for the prepare
-version.
+cascade [C]. At its end a load must also leave counts, stored covers and the `low` of each control. Theorem 12 does
+not give them for a text.
 
 Both wrong orders fail on `x`, its undo, and an unrelated root: shifting first retreats the undone `x`, and hiding
 before the shift, on the way back, hides an `x` that is absent [C, controls]. The suite checks every op, bit and count

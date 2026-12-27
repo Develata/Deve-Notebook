@@ -28,8 +28,7 @@ joins, so `n + E = O(Nd)`, and `(Nd)^(2−ε)` is `N^(2−ε)·poly(d)`. ∎
 
 Borassi ([arXiv 1602.02129](https://arxiv.org/abs/1602.02129)) has a similar theorem for reachability counts in
 acyclic graphs, from SETH. Nothing here rests on it. Consequence: **no** representation of covers, shared, persistent
-or compressed, can give today's tree state (`Counted.len`, `undone_by`) in near-linear time. Theorem 12 pays that
-price with the factor 1/64.
+or compressed, can give today's tree state (`Counted.len`, `undone_by`) in near-linear time.
 
 **Theorem 7 [P, conditional; C, M].** Under (OV) no algorithm computes the final text of a history without any undo in
 `O((n+E)^(2−ε))`. This holds for any rule that leaves each character between the two its author saw.

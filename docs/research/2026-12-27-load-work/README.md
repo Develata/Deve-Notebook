@@ -21,11 +21,10 @@ hypothesis it starts from is not.
    `12.8 m²` bytes. A limit on undo misses all three.
 4. **No load can be near linear in general** [P, conditional]. The final text alone needs `(n+E)^(2−o(1))` steps under
    the orthogonal vectors hypothesis, without any undo. So a linear load cannot be the aim.
-5. **For undo that is reachable** [P]. One backward pass over the graph per 64 undone intents tells which ops are
-   undone, without covers, counts or index questions about covers. One more per 64 undos gives back all that a load
-   stores today. So a tree loads in order `n + g + (n+E)·⌈U/64⌉`, sorting and placement apart. With one kept walker
-   the undo part of a text needs order `n` times the first pass. The deletes of a text are not covered by this: they
-   can still need cubic work (§4.2).
+5. **For undo in a tree the unit can fall** [P]. One backward pass over the graph per 64 undone intents tells which
+   ops are undone, without covers, counts or index questions about covers. One per 64 *undos* gives back the whole
+   undo state that a load of a tree leaves today, in order `(n+E)·⌈U/64⌉ + (n+E+g)·log n`, placement apart. That is
+   still quadratic for many undos, and on a plain line of edits today's index questions are fewer (§4.4).
 6. **No admission limit of the natural kind can bound a load** [P]: one that never retracts, gives the same answer in
    every arrival order, and treats alike ops that differ only in ID and own intent. A rule outside that class can,
    such as a fixed list of IDs, or a budget that depends on arrival (§5.1).
@@ -295,28 +294,43 @@ again [P, C: [`moves.py`](moves.py)]. So I know no quadratic bound for a text wi
 
 All of them pay Theorem 6 if they must give counts, the pass too, with its factor 1/64 (Theorem 12).
 
-### 4.4 Today's stored state, given back
+### 4.4 A tree's stored undo state, given back
 
 The pass of §4.1 gives bits. A later live op needs more: reverting one of two undos of `x` leaves `x` undone, which a
 bit cannot tell. So a load must end with the counts and the stored covers.
 
-**Theorem 12 [P, C].** The events in order of arrival are enough to find every stored cover form, the number of
-effective undos on each op, and the `low` of a text: exactly what a load leaves today. It takes one backward pass per
-64 *undos*, at most `n + 2g + (6n+E)·⌈U/64⌉` word steps beside sorting and the stored lists themselves, 8 bytes per
-event of scratch space, and no index question for a cover.
+**Theorem 12 [P, C].** For a **tree** the events in order of arrival are enough to find every stored cover form and
+the number of effective undos on each move: the undo state that a load leaves today. It takes one backward pass per 64
+*undos*, no index question for a cover, and order
+
+    (n + E)·⌈U/64⌉ + (n + E + g)·log n
+
+steps on words of 64 bits, placement apart. This is an order. No constant is claimed.
 
 *Proof.* Give each undo of a batch one bit, whatever its key. Go back from the newest of them to the oldest op of
 their keys. At `v`, set the bit of `v` if it is in the batch, then OR its word into those of its parents. When `v` is
 read, bit `j` says that `v` is `u_j` or in its past, by the induction of Theorem 9: a path towards the past never
 comes back into the window. So the ops of the key of `u_j` that carry bit `j` are `C(u_j)`. An op's word, cut down to
 the effective undos of its own key, has one bit for each of them that covers the op, so its population count adds to
-the op's number. The sizes are the sums of the columns, found with at most one carry-save adder step per word. The
-first op, the last op and the least `low` of a column are where its bit is met first or last in the key's order. Each
-primary is read a bounded number of times per batch. ∎
+the op's number. The sizes are the sums of the columns. The first op and the last op of a column are where its bit is
+met first and last in the key's order.
 
-[`restore.py`](restore.py) finds the forms, numbers and `low` of `literal.py` on 918 loads [C]. For 12,000 moves and
-12,000 sibling undos it takes 13,574,036 steps, where a load asks 144,011,999 questions today. For 20,000 ops in a
-line with one undo per 4 intents it takes 78,910, twice `n + E`.
+*Cost.* A batch clears its words, reads each event and link once and each op of its keys a bounded number of times:
+order `n + E`. Carry-save adders take the column sums in at most one step per word read, and leave them in at most two
+words on each of order `log n` levels, so reading the sums costs order `log n` for each undo. The second term holds
+these reads, the sorting, and the numbering by ordered maps (§4.1). ∎
+
+[`restore.py`](restore.py) finds the forms and numbers of the tree of `literal.py` on 918 loads [C]. It counts events,
+links, targets, words cleared, words read for ops and for column sums, and adders. It does not count sorting, map
+lookups or the writing of the lists.
+
+**Neither way is always the cheaper one [C].** For `m` moves of one intent and `m` sibling undos today asks order `m²`
+questions and the pass takes order `m²/64` steps. On a line of `m` moves and `m` undos, of one intent or of `m`, today
+asks `m` questions, because each undo takes over the cover of the one before or has one candidate. The pass still
+takes order `m²/64`. So a load should take the pass only once its questions have cost as much as the pass would.
+
+**Not for a text.** A text also stores `low`, the oldest op that an event reaches. For a delete that is the oldest op
+whose characters it hides, known only once the delete is placed. A pass over the graph does not give it.
 
 **What stays an error.** The pass does not replace the checks that keep a replica sound. A `Revert` of an undo outside
 its past would pass it unseen [C]. So a load still refuses: an ID twice, a missing parent, a move of a reserved node
@@ -412,8 +426,7 @@ is more than asking the index less. P2c offered two ways, the index or a walk th
 owner signed the index (item 1, 2026-12-07). D114 (2) then allowed one pass over the replica's own graph, but only to
 find a stored cover *again*. Q1 asks for the way not taken then, for loads alone. The state after a load
 stays what it is, and so do the errors of §4.4. Counts and stored covers are back at the end of the same load, before
-anyone can read the tree, for at most the word steps of Theorem 12: 13.6 million in place of 144 million index
-questions for 12,000 moves and as many undos. These sentences would change. They are quoted from the baseline,
+anyone can read the tree. These sentences would change. They are quoted from the baseline,
 `1852f6e3d`:
 
 | Signed text | Today | With the pass |
@@ -480,7 +493,7 @@ From this folder, each within a minute:
 
     gtimeout 55s python3 -B check.py     # first model, 1.5 s
     gtimeout 55s python3 -B verify.py    # second model, bounds, reductions, 19 controls, 4 s
-    gtimeout 55s python3 -B restore.py   # Theorem 12 and the errors that stay, 4 controls, 5 s
+    gtimeout 55s python3 -B restore.py   # Theorem 12 and the errors that stay, 4 controls, 2 s
     gtimeout 55s python3 -B moves.py     # Theorems 10, 13, 14, 5 controls, 4 s
     gtimeout 100s python3 -B kernel.py   # the Rust kernels, 15 s, see its header
 
@@ -498,10 +511,12 @@ From this folder, each within a minute:
   the formula without rounds, a first scan that is not charged, a `Revert` over two intents, a measure that falls when
   the graph grows.
 
-**Refuted on the way [R].** A quadratic bound for policy A on texts with deletes (§4.2). "No admission limit can bound
-a load" without the premise of symmetry (§5.1). One bit per op as enough for what a load must leave (§4.4). A meter
-for each cascade. Sizes added over parents: a diamond. A stack in the cascade, though every control ends with the
-right bit.
+**Refuted on the way [R].** An exact ceiling for Theorem 12 that left out the reading of the column sums: 30 chained
+moves of one intent and 64 sibling undos pass it (second review). The `low` of a text from the graph alone: insert
+`a`, append `b`, delete `b`, undo the delete (second review). A quadratic bound for policy A on texts with deletes
+(§4.2). "No admission limit can bound a load" without the premise of symmetry (§5.1). One bit per op as enough for
+what a load must leave (§4.4). A meter for each cascade. Sizes added over parents: a diamond. A stack in the cascade,
+though every control ends with the right bit.
 
 **Debt.** *Serious:* no other model family has read the repaired Theorems 4 and 6 to 11 or the new 12 to 14. *Minor:*
 the algorithms of §4 exist in Python only, and in the kernel the bits need a new precondition in `Walker::shift`; the

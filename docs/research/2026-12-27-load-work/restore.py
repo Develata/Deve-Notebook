@@ -1,11 +1,13 @@
-"""Fourth suite: today's whole undo state from the stored graph alone.
+"""Fourth suite: the whole undo state of a tree from its stored graph alone.
 
 Run with gtimeout 55s python3 -B restore.py. `judge` keeps the structural
-errors of docs/work/2-p2c.md. `restore` then finds every stored cover, count
-and `low` with one backward pass per 64 undos, and asks the index nothing.
-Both are compared with literal.py, which follows the kernels.
+errors of docs/work/2-p2c.md. `restore` then finds every stored cover and
+count with one backward pass per 64 undos, and asks the index nothing. Both
+are compared with the tree of literal.py, which follows the kernel. A text
+also needs `low` of its deletes, which only placing them gives: not here.
 """
 import random
+from math import log2
 
 import histories as H
 import literal as L
@@ -17,10 +19,9 @@ class Columns:
     """64 counters that take one word at a time, by carry-save adders."""
 
     def __init__(self):
-        self.level, self.words, self.adders = [], 0, 0
+        self.level, self.adders, self.reads = [], 0, 0
 
     def add(self, word):
-        self.words += 1
         at = 0
         while True:
             if at == len(self.level):
@@ -35,7 +36,7 @@ class Columns:
             word, at = a & b | b & c | a & c, at + 1
 
     def read(self, column):
-        need(self.adders <= self.words, "columns: one adder for each word")
+        self.reads += sum(map(len, self.level))
         return sum((word >> column & 1) << at for at, held in enumerate(self.level) for word in held)
 
 
@@ -60,10 +61,11 @@ def judge(ev, defect=None):
     return lamport, asked
 
 
-def restore(ev, text, limit, defect=None):
-    """Stored covers, counts and `low`, and the units spent.
+def restore(ev, limit, defect=None):
+    """Stored covers and counts of a tree, and the units spent.
 
-    A unit is an event, a parent link, a listed target, a word read or an adder.
+    A unit is an event, a parent link, a listed target, a word cleared or
+    read, or an adder. Not counted: sorting, map lookups, the stored lists.
     """
     lamport, asked = judge(ev, defect)
     n, units = len(ev), len(ev)
@@ -76,11 +78,9 @@ def restore(ev, text, limit, defect=None):
                 for t in ev[v][4] if effective[v] else ():
                     if defect != "one key" or ev[t][3] == ev[ev[v][4][0]][3]:
                         counts[t] += 1
-    order = (lambda o: o) if text else (lambda o: (lamport[o], ev[o][0]))
-    ops, low, kept = {}, [None]*n, {}
-    for v in sorted((v for v in range(n) if ev[v][1] in "ID"), key=order):
+    ops, kept = {}, {}
+    for v in sorted((v for v in range(n) if ev[v][1] in "ID"), key=lambda o: (lamport[o], ev[o][0])):
         ops.setdefault(ev[v][3], []).append(v)
-        low[v] = v if ev[v][1] == "I" else 0
     undos = [v for v in range(n) if ev[v][1] == "U"]
     for at in range(0, len(undos), 64):
         batch = undos[at:at+64]
@@ -93,6 +93,7 @@ def restore(ev, text, limit, defect=None):
         if defect == "short window":
             start += 1
         word = dict.fromkeys(range(start, batch[-1]+1), 0)
+        units += len(word)
         for j, u in enumerate(batch):
             word[u] = 1 << j
         for v in range(batch[-1], start-1, -1):
@@ -100,7 +101,7 @@ def restore(ev, text, limit, defect=None):
             for p in ev[v][2]:
                 if p >= start:
                     word[p] |= word[v]
-        size, first, last, least, short = Columns(), {}, {}, {}, 0
+        size, first, last = Columns(), {}, {}
         for key, mask in masks.items():
             seen = 0
             for o in reversed(ops[key]):
@@ -115,14 +116,9 @@ def restore(ev, text, limit, defect=None):
                 w = word.get(o, 0) & mask
                 first.update(dict.fromkeys(bits(w & ~seen), o))
                 seen |= w
-            seen = 0
-            for o in sorted(ops[key], key=low.__getitem__) if text else ():
-                w = word.get(o, 0) & mask
-                least.update(dict.fromkeys(bits(w & ~seen), low[o]))
-                seen |= w
-            units += (3 if text else 2)*len(ops[key])
-        units += size.adders
+            units += 2*len(ops[key])
         length = [size.read(j) for j in range(len(batch))]
+        units += size.adders + size.reads
         lists = {j: [] for j, c in enumerate(length) if c <= limit}
         short = sum(1 << j for j in lists)
         for key, mask in masks.items() if short else ():
@@ -131,19 +127,8 @@ def restore(ev, text, limit, defect=None):
                 for j in bits(word.get(o, 0) & mask & short):
                     lists[j].append(o)
         for j, u in enumerate(batch):
-            if j in lists:
-                kept[u] = ("list", lists[j])
-            elif text:
-                kept[u] = ("ends", first[j], last[j], length[j])
-            else:
-                kept[u] = ("count", last[j], length[j], lamport[first[j]])
-            low[u] = least.get(j)
-    if text:
-        for v in range(n):
-            if ev[v][1] == "R":
-                low[v] = min(low[t] for t in ev[v][4])
-                units += len(ev[v][4])
-    return kept, counts, low, units, asked
+            kept[u] = ("list", lists[j]) if j in lists else ("count", last[j], length[j], lamport[first[j]])
+    return kept, counts, units, asked
 
 
 def bits(word):
@@ -152,54 +137,38 @@ def bits(word):
         word &= word - 1
 
 
-def sizes(ev):
+def same(ev, limits=(8, 0, 3), defect=None):
     n, links = len(ev), sum(len(e[2]) for e in ev)
-    undos = sum(e[1] == "U" for e in ev)
-    return n, links, sum(len(e[4]) for e in ev), undos
-
-
-def same(ev, limits=(None, 0, 3), defect=None):
+    listed, undos = sum(len(e[4]) for e in ev), sum(e[1] == "U" for e in ev)
     for limit in limits:
-        t = L.Tree(ev, 8 if limit is None else limit)
-        kept, counts, _, units, asked = restore(ev, False, 8 if limit is None else limit, defect)
+        t = L.Tree(ev, limit)
+        kept, counts, units, asked = restore(ev, limit, defect)
         primary = [v for v, e in enumerate(ev) if e[1] in "ID"]
         need(kept == t.kept, "restore: stored covers")
         need([counts[o] for o in primary] == [t.times[o] for o in primary], "restore: undone_by")
-        x = L.Text(ev, 64 if limit is None else limit)
-        kept, counts, low, more, _ = restore(ev, True, max(64 if limit is None else limit, 2), defect)
-        need(kept == x.kept, "restore: stored covers")
-        need(counts == x.e_count, "restore: effect counts")
-        need(low == x.low, "restore: low")
-        n, links, listed, undos = sizes(ev)
-        need(max(units, more) <= n + 2*listed + (6*n + links)*-(-undos//64), "bound: restore")
         need(asked == listed, "bound: one question for each target")
+        # The order of Theorem 12 with a constant that has no other meaning.
+        order = (n + links)*-(-undos//64) + n + listed + undos*log2(2*n)
+        need(units <= 6*order, "bound: order of restore")
 
 
-def line(n, every, size=8):
-    """Typing in intents of `size` ops. Every `every`-th intent is undone at once."""
-    h, p, key = H.History(), (), 0
-    while len(h) < n:
-        for _ in range(size):
-            p = (h.put(parents=p, key=key),)
-        if key % every == 0:
-            p = (h.put("U", p, key),)
-        key += 1
-    return L.plain(h)
+def crossover():
+    """Neither the pass nor today's questions is always the cheaper one."""
+    def keys(m):
+        h, p = H.History(), ()
+        for kind in "IU":
+            for i in range(m):
+                p = (h.put(kind, p, i),)
+        return h
 
-
-def growth():
-    print("units of restore, tree, against questions of today's load:")
-    for name, ev in (("line, one undo in 4 intents", line(20_000, 4)),
-                     ("line, one undo in 40 intents", line(20_000, 40)),
-                     ("fork, 2000 by 2000", L.plain(H.line(2000, 2000, True)))):
-        n, links, _, undos = sizes(ev)
-        units = restore(ev, False, 8)[3]
-        ops = {}
-        for e in ev:
-            if e[1] in "ID":
-                ops[e[3]] = ops.get(e[3], 0) + 1
-        asked = sum(ops[e[3]] for e in ev if e[1] == "U")
-        print(f"  {name}: n+E {n+links}, undos {undos}, units {units}, pairs {asked}")
+    for name, shape in (("fork, one intent", lambda m: H.line(m, m, True)),
+                        ("line, one intent", lambda m: H.line(m, m, False)),
+                        ("line, m intents", keys)):
+        rows = []
+        for m in (64, 128, 256):
+            ev = L.plain(shape(m))
+            rows.append((m, L.Tree(ev, 8).n["questions"], restore(ev, 8)[2]))
+        print(f"{name}, m ops and m undos:", *(f"m={m}: {q} questions, {u} units;" for m, q, u in rows))
 
 
 # Histories that no ledger admits. Each must stay an error.
@@ -253,7 +222,7 @@ def two_keys():
 
 def refused(check, ev, defect=None):
     try:
-        restore(ev, False, 8, defect)
+        restore(ev, 8, defect)
     except Broken as error:
         need(str(error) == check, f"wrong error: {error}")
     else:
@@ -293,7 +262,7 @@ if __name__ == "__main__":
             loads += 3
     same(L.plain(H.line(70, 130, True)))   # three words, long covers
     same(L.plain(H.nested(12, 65, 2)))
-    print(f"{loads} loads: stored covers, counts and low as the kernels keep them")
-    growth()
+    print(f"{loads} loads: stored covers and counts as the tree keeps them")
+    crossover()
     controls()
     print("OK")
